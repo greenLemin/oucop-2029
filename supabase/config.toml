@@ -1,0 +1,4 @@
+project_id = "oucop-2029"
+
+[db.seed]
+enabled = false

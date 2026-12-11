@@ -1,4 +1,0 @@
-# The initial source snapshot targets Cloudflare Workers.
-[build]
-  ignore = "exit 0"
-  command = "echo 'OUCOP 2029 needs the Netlify runtime port before deploying.' >&2; exit 1"
