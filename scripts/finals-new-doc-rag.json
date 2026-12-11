@@ -1,0 +1,233 @@
+{
+  "description": "Focused materials-search and keyed-material acceptance cases for the newly changed Fall 2026 final-exam documents. Facts are literal corpus substrings on the cited physical page; exam-key cases require explicit key/intentional-answer mode and must not be used for general unattended answer leakage.",
+  "cases": [
+    {
+      "id": "rag-pk-l5-slides",
+      "course": "pharmacokinetics",
+      "documentId": "l5-slides",
+      "page": 17,
+      "query": "What is phenytoin's seizure therapeutic range, and what fraction is usually protein bound?",
+      "facts": [
+        "Therapeutic range for seizure treatment is 10-20µg/mL",
+        "typical protein binding is 90%"
+      ],
+      "purpose": "New PK lecture; test materials search for therapeutic drug-monitoring facts."
+    },
+    {
+      "id": "rag-bt-l33-epigenetics",
+      "course": "pharmaceutical-biotechnology",
+      "documentId": "l33-epigenetics-cell-therapies",
+      "page": 9,
+      "query": "How does promoter DNA methylation affect transcription, and which enzymes add it?",
+      "facts": [
+        "DNA methylation at gene promoters usually repressed",
+        "DNA methyl transferases"
+      ],
+      "purpose": "New biotechnology lecture; test materials search for epigenetic regulation facts."
+    },
+    {
+      "id": "rag-pda-l22-23-main",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "l22-23-eicosanoids-adrenal",
+      "page": 4,
+      "query": "Where does arachidonic acid come from when eicosanoids are made on demand?",
+      "facts": [
+        "Eicosanoids are not stored",
+        "phospholipase A₂ (PLA₂), which releases AA"
+      ],
+      "purpose": "Renamed PDA lecture; test on-demand eicosanoid biosynthesis."
+    },
+    {
+      "id": "rag-pda-l22-23-study-guide",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "l22-23-eicosanoids-adrenal-study-guide",
+      "page": 1,
+      "query": "What does the study guide emphasize about arachidonic acid and the COX versus LOX branches?",
+      "facts": [
+        "From free arachidonic acid, two branches that do not feed each other:",
+        "Nothing is stored, so everything is made on demand."
+      ],
+      "purpose": "Renamed PDA study guide; test the guide's core branching model."
+    },
+    {
+      "id": "rag-pda-l22-23-simplified-study-guide",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "l22-23-eicosanoids-adrenal-simplified-study-guide",
+      "page": 3,
+      "query": "Which adrenal cortex zone makes aldosterone, and what controls it instead of ACTH?",
+      "facts": [
+        "Glomerulosa | Aldosterone",
+        "answers to angiotensin II and potassium"
+      ],
+      "purpose": "Renamed PDA simplified guide; test adrenal cortex zone control."
+    },
+    {
+      "id": "rag-pda-l22-23-study-deck",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "l22-23-eicosanoids-adrenal-study-deck",
+      "page": 14,
+      "query": "Which G proteins couple PGI2 and TXA2 receptors, and how do their platelet effects differ?",
+      "facts": [
+        "IP | PGI₂ | Gs → ↑ cAMP",
+        "TP | TXA₂ | Gq → ↑ Ca²⁺"
+      ],
+      "purpose": "Renamed PDA study deck; test prostanoid receptor coupling."
+    },
+    {
+      "id": "rag-pda-l26-study-guide",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "l26-sex-hormones-study-guide",
+      "page": 2,
+      "query": "Which main physiologic effects distinguish estrogen from progesterone?",
+      "facts": [
+        "proliferative growth of the endometrium",
+        "raises basal body temperature"
+      ],
+      "purpose": "New L26 study guide; test estrogen and progesterone physiology."
+    },
+    {
+      "id": "rag-pda-l26-study-deck",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "l26-sex-hormones-study-deck",
+      "page": 8,
+      "query": "Which enzymes convert testosterone into DHT or estradiol?",
+      "facts": [
+        "Testosterone can be converted to DHT",
+        "by 5α-reductase or to estradiol by"
+      ],
+      "purpose": "New L26 study deck; test androgen conversion pathways."
+    },
+    {
+      "id": "rag-pda-l28-chemistry",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "l28-sex-hormone-chemistry",
+      "page": 4,
+      "query": "How can you tell an androgen from an estrogen by carbon count and ring A?",
+      "facts": [
+        "An androgen has 19 carbons and a C3 ketone; an estrogen has 18 and a C3 phenol",
+        "losing C19 lets ring A become aromatic"
+      ],
+      "purpose": "New L28 chemistry lecture; test steroid carbon and ring classification."
+    },
+    {
+      "id": "rag-pda-practice-v1",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "practice-v1",
+      "page": 1,
+      "query": "In PDA Practice Final Exam V1, what explains the vancomycin infusion reaction in its first scenario?",
+      "facts": [
+        "PDA II Practice Final Exam V1",
+        "Fifteen minutes after starting an intravenous infusion of vancomycin"
+      ],
+      "purpose": "exam-question; non-key content only. Key behavior is covered by the paired exam-key case."
+    },
+    {
+      "id": "rag-pda-practice-v1-key",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "practice-v1-key",
+      "page": 1,
+      "query": "Open the instructor KEY for PDA Practice Final Exam V1 and confirm it includes rationales and mapped objectives.",
+      "facts": [
+        "Instructor / Study Key",
+        "Each question includes rationale, distractor"
+      ],
+      "purpose": "exam-key; explicit key-eligible retrieval only."
+    },
+    {
+      "id": "rag-pda-practice-v2",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "practice-v2",
+      "page": 1,
+      "query": "In PDA Practice Final Exam V2, which histamine pathway is impaired by MAO inhibition?",
+      "facts": [
+        "PDA II Practice Final Exam V2",
+        "A patient taking an antidepressant that inhibits monoamine oxidase (MAO)"
+      ],
+      "purpose": "exam-question; non-key content only. Key behavior is covered by the paired exam-key case."
+    },
+    {
+      "id": "rag-pda-practice-v2-key",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "practice-v2-key",
+      "page": 1,
+      "query": "Open the instructor KEY for PDA Practice Final Exam V2 and confirm it includes rationales and mapped objectives.",
+      "facts": [
+        "Instructor / Study Key",
+        "Each question includes rationale, distractor"
+      ],
+      "purpose": "exam-key; explicit key-eligible retrieval only."
+    },
+    {
+      "id": "rag-pda-practice-v3",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "practice-v3",
+      "page": 1,
+      "query": "In PDA Practice Final Exam V3, which gastric-ulcer scenario opens the first question?",
+      "facts": [
+        "PDA II Practice Final Exam V3",
+        "experiences nocturnal epigastric burning driven by postprandial"
+      ],
+      "purpose": "exam-question; non-key content only. Key behavior is covered by the paired exam-key case."
+    },
+    {
+      "id": "rag-pda-practice-v3-key",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "practice-v3-key",
+      "page": 1,
+      "query": "Open the instructor KEY for PDA Practice Final Exam V3 and confirm it includes rationales and mapped objectives.",
+      "facts": [
+        "Instructor / Study Key",
+        "Each question includes rationale, distractor"
+      ],
+      "purpose": "exam-key; explicit key-eligible retrieval only."
+    },
+    {
+      "id": "rag-pda-practice-v4",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "practice-v4",
+      "page": 1,
+      "query": "In practice exam V4, which two distinct hematopoietic cell types release histamine?",
+      "facts": [
+        "Practice Final Exam V4",
+        "two distinct hematopoietic cell types release"
+      ],
+      "purpose": "exam-question; non-key content only. Key behavior is covered by the paired exam-key case."
+    },
+    {
+      "id": "rag-pda-practice-v4-key",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "practice-v4-key",
+      "page": 1,
+      "query": "Open the instructor KEY for PDA Practice Final Exam V4 and confirm it includes rationales and mapped objectives.",
+      "facts": [
+        "Instructor / Study Key",
+        "Each question includes rationale, distractor"
+      ],
+      "purpose": "exam-key; explicit key-eligible retrieval only."
+    },
+    {
+      "id": "rag-pda-practice-v5",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "practice-v5",
+      "page": 1,
+      "query": "In PDA Practice Final Exam V5, how does sun exposure release mast-cell histamine?",
+      "facts": [
+        "PDA II Practice Final Exam V5",
+        "a patient with no known allergens develops localized erythema"
+      ],
+      "purpose": "exam-question; non-key content only. Key behavior is covered by the paired exam-key case."
+    },
+    {
+      "id": "rag-pda-practice-v5-key",
+      "course": "principles-of-drug-action-ii",
+      "documentId": "practice-v5-key",
+      "page": 1,
+      "query": "Open the instructor KEY for PDA Practice Final Exam V5 and confirm it includes rationales and mapped objectives.",
+      "facts": [
+        "Instructor / Study Key",
+        "Each question includes rationale, distractor"
+      ],
+      "purpose": "exam-key; explicit key-eligible retrieval only."
+    }
+  ]
+}

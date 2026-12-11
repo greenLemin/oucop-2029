@@ -1,0 +1,633 @@
+[
+  {
+    "id": "vancomycin-continuous-auc",
+    "courseId": "pharmacokinetics",
+    "title": "Continuous-infusion 24-hour AUC",
+    "objectiveIds": [
+      "L1-LO5"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l1-slides",
+        "page": 32
+      }
+    ],
+    "inputs": [
+      {
+        "id": "steadyConc",
+        "unit": "mg/L",
+        "min": 16,
+        "max": 28,
+        "step": 0.5
+      }
+    ],
+    "answerUnit": "mg·h/L",
+    "decimals": 1,
+    "stemGuidance": "Supply an already measured constant steady-state concentration from a continuous infusion. Ask for AUC over 24 h."
+  },
+  {
+    "id": "vancomycin-auc-mic",
+    "courseId": "pharmacokinetics",
+    "title": "AUC24 to MIC ratio",
+    "objectiveIds": [
+      "L1-LO3",
+      "L1-LO4"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l1-slides",
+        "page": 19
+      }
+    ],
+    "inputs": [
+      {
+        "id": "auc24",
+        "unit": "mg·h/L",
+        "min": 320,
+        "max": 680,
+        "step": 10
+      },
+      {
+        "id": "mic",
+        "unit": "mg/L",
+        "min": 0.5,
+        "max": 2,
+        "step": 0.5
+      }
+    ],
+    "answerUnit": "h",
+    "decimals": 1,
+    "stemGuidance": "Give both inputs. Ask for the ratio alone."
+  },
+  {
+    "id": "vancomycin-elimination-rate",
+    "courseId": "pharmacokinetics",
+    "title": "First-order elimination rate from two concentrations",
+    "objectiveIds": [
+      "L1-LO5"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l1-slides",
+        "page": 37
+      }
+    ],
+    "inputs": [
+      {
+        "id": "c1",
+        "unit": "mg/L",
+        "min": 18,
+        "max": 48,
+        "step": 1
+      },
+      {
+        "id": "c2",
+        "unit": "mg/L",
+        "min": 5,
+        "max": 20,
+        "step": 1
+      },
+      {
+        "id": "t1",
+        "unit": "h",
+        "min": 1,
+        "max": 3,
+        "step": 0.5
+      },
+      {
+        "id": "t2",
+        "unit": "h",
+        "min": 5,
+        "max": 12,
+        "step": 0.5
+      }
+    ],
+    "answerUnit": "h⁻¹",
+    "decimals": 3,
+    "stemGuidance": "Times are each measured from the same origin, such as hours after the infusion ends."
+  },
+  {
+    "id": "warfarin-weekly-dose-percentage",
+    "courseId": "pharmacokinetics",
+    "title": "Percentage change in total weekly amount",
+    "objectiveIds": [
+      "L2-LO3"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l2-slides",
+        "page": 13
+      }
+    ],
+    "inputs": [
+      {
+        "id": "weeklyAmount",
+        "unit": "mg/week",
+        "min": 20,
+        "max": 65,
+        "step": 2.5
+      },
+      {
+        "id": "percentChange",
+        "unit": "%",
+        "min": -20,
+        "max": 20,
+        "step": 5
+      }
+    ],
+    "answerUnit": "mg/week",
+    "decimals": 2,
+    "stemGuidance": "Give the prescribed direction and percentage in the hypothetical stem. Ask for the arithmetic result before rounding to any dosage form."
+  },
+  {
+    "id": "nca-linear-trapezoid",
+    "courseId": "pharmacokinetics",
+    "title": "AUC across one interval by linear trapezoid",
+    "objectiveIds": [
+      "L3-LO1"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l3-slides",
+        "page": 8
+      }
+    ],
+    "inputs": [
+      {
+        "id": "t1",
+        "unit": "h",
+        "min": 0,
+        "max": 4,
+        "step": 0.5
+      },
+      {
+        "id": "t2",
+        "unit": "h",
+        "min": 5,
+        "max": 12,
+        "step": 0.5
+      },
+      {
+        "id": "c1",
+        "unit": "mg/L",
+        "min": 2,
+        "max": 45,
+        "step": 0.5
+      },
+      {
+        "id": "c2",
+        "unit": "mg/L",
+        "min": 0.5,
+        "max": 25,
+        "step": 0.5
+      }
+    ],
+    "answerUnit": "mg·h/L",
+    "decimals": 2,
+    "stemGuidance": "Specify the linear trapezoidal rule. Include one concentration at each endpoint."
+  },
+  {
+    "id": "nca-terminal-auc",
+    "courseId": "pharmacokinetics",
+    "title": "Terminal AUC extrapolation",
+    "objectiveIds": [
+      "L3-LO1"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l3-slides",
+        "page": 8
+      }
+    ],
+    "inputs": [
+      {
+        "id": "cLast",
+        "unit": "mg/L",
+        "min": 0.4,
+        "max": 4,
+        "step": 0.1
+      },
+      {
+        "id": "lambdaZ",
+        "unit": "h⁻¹",
+        "min": 0.06,
+        "max": 0.25,
+        "step": 0.01
+      }
+    ],
+    "answerUnit": "mg·h/L",
+    "decimals": 2,
+    "stemGuidance": "Ask for the area from the last sampled time to infinity."
+  },
+  {
+    "id": "nca-iv-clearance",
+    "courseId": "pharmacokinetics",
+    "title": "Total clearance from IV dose and AUC",
+    "objectiveIds": [
+      "L3-LO1"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l3-slides",
+        "page": 9
+      }
+    ],
+    "inputs": [
+      {
+        "id": "doseIv",
+        "unit": "mg",
+        "min": 100,
+        "max": 900,
+        "step": 25
+      },
+      {
+        "id": "aucInf",
+        "unit": "mg·h/L",
+        "min": 20,
+        "max": 180,
+        "step": 5
+      }
+    ],
+    "answerUnit": "L/h",
+    "decimals": 2,
+    "stemGuidance": "State that bioavailability is 1 for the IV route."
+  },
+  {
+    "id": "nca-absolute-bioavailability",
+    "courseId": "pharmacokinetics",
+    "title": "Absolute oral bioavailability",
+    "objectiveIds": [
+      "L3-LO1"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l3-slides",
+        "page": 9
+      }
+    ],
+    "inputs": [
+      {
+        "id": "doseIv",
+        "unit": "mg",
+        "min": 100,
+        "max": 500,
+        "step": 25
+      },
+      {
+        "id": "dosePo",
+        "unit": "mg",
+        "min": 100,
+        "max": 600,
+        "step": 25
+      },
+      {
+        "id": "aucIv",
+        "unit": "mg·h/L",
+        "min": 25,
+        "max": 150,
+        "step": 5
+      },
+      {
+        "id": "aucPo",
+        "unit": "mg·h/L",
+        "min": 10,
+        "max": 125,
+        "step": 5
+      }
+    ],
+    "answerUnit": "%",
+    "decimals": 1,
+    "stemGuidance": "State that pharmacokinetics are linear and ask for a percentage."
+  },
+  {
+    "id": "nca-mean-residence-time",
+    "courseId": "pharmacokinetics",
+    "title": "Mean residence time",
+    "objectiveIds": [
+      "L3-LO2"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l3-slides",
+        "page": 13
+      }
+    ],
+    "inputs": [
+      {
+        "id": "aumcInf",
+        "unit": "mg·h²/L",
+        "min": 100,
+        "max": 1200,
+        "step": 25
+      },
+      {
+        "id": "aucInf",
+        "unit": "mg·h/L",
+        "min": 25,
+        "max": 125,
+        "step": 5
+      }
+    ],
+    "answerUnit": "h",
+    "decimals": 2,
+    "stemGuidance": "Supply the complete area under the first moment curve and the complete AUC."
+  },
+  {
+    "id": "nonlinear-elimination-rate",
+    "courseId": "pharmacokinetics",
+    "title": "Michaelis–Menten elimination rate",
+    "objectiveIds": [
+      "L4-LO4",
+      "L4-LO5"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l4-slides",
+        "page": 17
+      }
+    ],
+    "inputs": [
+      {
+        "id": "vm",
+        "unit": "mg/day",
+        "min": 200,
+        "max": 550,
+        "step": 10
+      },
+      {
+        "id": "km",
+        "unit": "mg/L",
+        "min": 2,
+        "max": 9,
+        "step": 0.5
+      },
+      {
+        "id": "conc",
+        "unit": "mg/L",
+        "min": 3,
+        "max": 24,
+        "step": 1
+      }
+    ],
+    "answerUnit": "mg/day",
+    "decimals": 2,
+    "stemGuidance": "Ask for the positive magnitude of the rate of elimination."
+  },
+  {
+    "id": "nonlinear-steady-concentration",
+    "courseId": "pharmacokinetics",
+    "title": "Steady-state concentration with capacity-limited elimination",
+    "objectiveIds": [
+      "L4-LO6"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l4-slides",
+        "page": 25
+      }
+    ],
+    "inputs": [
+      {
+        "id": "vm",
+        "unit": "mg/day",
+        "min": 280,
+        "max": 550,
+        "step": 10
+      },
+      {
+        "id": "km",
+        "unit": "mg/L",
+        "min": 2,
+        "max": 7,
+        "step": 0.5
+      },
+      {
+        "id": "systemicRate",
+        "unit": "mg/day",
+        "min": 120,
+        "max": 400,
+        "step": 10
+      }
+    ],
+    "answerUnit": "mg/L",
+    "decimals": 2,
+    "stemGuidance": "Supply the effective systemic drug input per day. State average steady state."
+  },
+  {
+    "id": "phenytoin-adjusted-concentration",
+    "courseId": "pharmacokinetics",
+    "title": "Course-specified albumin-adjusted concentration",
+    "objectiveIds": [
+      "L5-LO2"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l5-slides",
+        "page": 26
+      }
+    ],
+    "inputs": [
+      {
+        "id": "observedConc",
+        "unit": "mg/L",
+        "min": 4,
+        "max": 15,
+        "step": 0.5
+      },
+      {
+        "id": "albumin",
+        "unit": "g/dL",
+        "min": 2,
+        "max": 3.4,
+        "step": 0.1
+      }
+    ],
+    "answerUnit": "mg/L",
+    "decimals": 2,
+    "stemGuidance": "Name the required 0.2 coefficient because the slide lists more than one adjustment equation. State normal renal function and ask for adjusted total concentration."
+  },
+  {
+    "id": "phenytoin-loading-amount",
+    "courseId": "pharmacokinetics",
+    "title": "Theoretical loading amount from a specified Vd",
+    "objectiveIds": [
+      "L5-LO4"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l5-slides",
+        "page": 33
+      },
+      {
+        "documentId": "l5-slides",
+        "page": 35
+      }
+    ],
+    "inputs": [
+      {
+        "id": "vd",
+        "unit": "L",
+        "min": 35,
+        "max": 65,
+        "step": 1
+      },
+      {
+        "id": "targetConc",
+        "unit": "mg/L",
+        "min": 12,
+        "max": 20,
+        "step": 1
+      },
+      {
+        "id": "observedConc",
+        "unit": "mg/L",
+        "min": 0,
+        "max": 9,
+        "step": 1
+      },
+      {
+        "id": "saltFactor",
+        "unit": "fraction",
+        "min": 0.92,
+        "max": 1,
+        "step": 0.08
+      },
+      {
+        "id": "bioavailability",
+        "unit": "fraction",
+        "min": 1,
+        "max": 1,
+        "step": 1
+      }
+    ],
+    "answerUnit": "mg",
+    "decimals": 1,
+    "stemGuidance": "Provide formulation factors or identify the formulation. Ask for the unrounded theoretical calculation before any practical dosage-form rounding."
+  },
+  {
+    "id": "phenytoin-maintenance-amount",
+    "courseId": "pharmacokinetics",
+    "title": "Theoretical maintenance amount from a desired steady-state concentration",
+    "objectiveIds": [
+      "L4-LO7",
+      "L5-LO3",
+      "L5-LO4"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l4-slides",
+        "page": 29
+      },
+      {
+        "documentId": "l5-slides",
+        "page": 35
+      }
+    ],
+    "inputs": [
+      {
+        "id": "vm",
+        "unit": "mg/day",
+        "min": 280,
+        "max": 550,
+        "step": 10
+      },
+      {
+        "id": "km",
+        "unit": "mg/L",
+        "min": 2,
+        "max": 7,
+        "step": 0.5
+      },
+      {
+        "id": "targetConc",
+        "unit": "mg/L",
+        "min": 10,
+        "max": 20,
+        "step": 1
+      },
+      {
+        "id": "saltFactor",
+        "unit": "fraction",
+        "min": 0.92,
+        "max": 1,
+        "step": 0.08
+      },
+      {
+        "id": "bioavailability",
+        "unit": "fraction",
+        "min": 1,
+        "max": 1,
+        "step": 1
+      }
+    ],
+    "answerUnit": "mg/day",
+    "decimals": 1,
+    "stemGuidance": "Provide patient-specific Vm already in mg/day. Ask for the theoretical amount before dosage-form rounding."
+  },
+  {
+    "id": "pp3-topical-corticosteroid-application",
+    "courseId": "pharmacy-practice-iii",
+    "title": "Topical corticosteroid amount per application",
+    "objectiveIds": [
+      "L2-LO4"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l2-slides",
+        "page": 30
+      }
+    ],
+    "inputs": [
+      {
+        "id": "ftu",
+        "unit": "FTU/application",
+        "min": 0.5,
+        "max": 9,
+        "step": 0.5
+      }
+    ],
+    "answerUnit": "g/application",
+    "decimals": 2,
+    "stemGuidance": "Supply the number of fingertip units. Ask for conversion to grams per application."
+  },
+  {
+    "id": "pp3-topical-corticosteroid-supply",
+    "courseId": "pharmacy-practice-iii",
+    "title": "Topical corticosteroid quantity across an existing regimen",
+    "objectiveIds": [
+      "L2-LO4"
+    ],
+    "sourceRefs": [
+      {
+        "documentId": "l2-slides",
+        "page": 30
+      }
+    ],
+    "inputs": [
+      {
+        "id": "ftu",
+        "unit": "FTU/application",
+        "min": 0.5,
+        "max": 5,
+        "step": 0.5
+      },
+      {
+        "id": "applicationsPerDay",
+        "unit": "applications/day",
+        "min": 1,
+        "max": 2,
+        "step": 1
+      },
+      {
+        "id": "days",
+        "unit": "days",
+        "min": 3,
+        "max": 14,
+        "step": 1
+      }
+    ],
+    "answerUnit": "g",
+    "decimals": 2,
+    "stemGuidance": "Ask how much product the specified regimen would use."
+  }
+]

@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX `finals_guest_step_continuation` ON `finals_guest_steps` (`session_hash`,`build_id`,`continuation_hash`);

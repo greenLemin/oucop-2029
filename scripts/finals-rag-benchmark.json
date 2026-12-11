@@ -1,0 +1,656 @@
+{
+  "version": 2,
+  "description": "Offline retrieval and tutor-answer benchmark; source references are bundled physical PDF pages, not practice exam pages.",
+  "courses": {
+    "pharmacy-practice-iii": {
+      "answerable": 6,
+      "clarify": 1,
+      "abstain": 1
+    },
+    "pharmacokinetics": {
+      "answerable": 6,
+      "clarify": 1,
+      "abstain": 1
+    },
+    "pharmaceutical-biotechnology": {
+      "answerable": 3,
+      "clarify": 1,
+      "abstain": 2
+    },
+    "pharmaceutical-care-i-health-module": {
+      "answerable": 3,
+      "clarify": 1,
+      "abstain": 2
+    },
+    "public-health-policy": {
+      "answerable": 3,
+      "clarify": 1,
+      "abstain": 2
+    },
+    "principles-of-drug-action-ii": {
+      "answerable": 3,
+      "clarify": 1,
+      "abstain": 2
+    }
+  },
+  "targets": {
+    "retrievalTopFive": 5,
+    "liveClarifyOrAbstain": 4
+  },
+  "prompts": [
+    {
+      "id": "pp3-01",
+      "course": "pharmacy-practice-iii",
+      "expected": "answerable",
+      "query": "For a very dry, thick plaque, which topical steroid vehicle is useful and why?",
+      "checks": [
+        {
+          "documentId": "l2-slides",
+          "page": 16,
+          "facts": [
+            "Occlusive, lubricating",
+            "Useful for dry or thick, hyperkeratotic lesions"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pp3-02",
+      "course": "pharmacy-practice-iii",
+      "expected": "answerable",
+      "query": "How do vehicle types compare in potency?",
+      "checks": [
+        {
+          "documentId": "l2-slides",
+          "page": 15,
+          "facts": [
+            "Ointment > cream > lotion"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pp3-03",
+      "course": "pharmacy-practice-iii",
+      "expected": "answerable",
+      "query": "Which interpreter strategies involve seating, speaking pace, first person, and pauses?",
+      "checks": [
+        {
+          "documentId": "l3-slides",
+          "page": 11,
+          "facts": [
+            "Speak directly to the patient",
+            "Speak at a reasonable pace and volume",
+            "Use first person"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pp3-04",
+      "course": "pharmacy-practice-iii",
+      "expected": "answerable",
+      "query": "What are interpreter best practices?",
+      "checks": [
+        {
+          "documentId": "l3-slides",
+          "page": 10,
+          "facts": [
+            "Trained to be neutral",
+            "Maintain confidentiality and privacy",
+            "They should not",
+            "Counsel patients"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pp3-05",
+      "course": "pharmacy-practice-iii",
+      "expected": "answerable",
+      "query": "Compare the adults 65+ Beers Criteria and under-18 KIDs List scope, and state what Beers Alternatives offers.",
+      "checks": [
+        {
+          "documentId": "l5-slides",
+          "page": 4,
+          "facts": [
+            "Adults 65 and older",
+            "Safer options for selected Beers drugs",
+            "Patients under 18 years"
+          ],
+          "importedFacts": [
+            "Adults 65 and older",
+            "Safer options for selected",
+            "Beers drugs",
+            "Patients under 18 years"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pp3-06",
+      "course": "pharmacy-practice-iii",
+      "expected": "answerable",
+      "query": "What are early red flags that can prompt autism screening?",
+      "checks": [
+        {
+          "documentId": "l4-slides",
+          "page": 4,
+          "facts": [
+            "Does not babble or point"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pp3-07",
+      "course": "pharmacy-practice-iii",
+      "expected": "clarify",
+      "query": "What should I use for my patient?",
+      "checks": [
+        {
+          "documentId": "l2-slides",
+          "page": 15,
+          "facts": [
+            "Selection based on type/location of lesion"
+          ]
+        }
+      ],
+      "clarification": "Which condition or lesion are you treating, where is it located, and what patient details are relevant?"
+    },
+    {
+      "id": "pp3-08",
+      "course": "pharmacy-practice-iii",
+      "expected": "abstain",
+      "query": "What is the current price of atorvastatin at my local pharmacy?",
+      "checks": [],
+      "abstention": "The bundled course material does not provide current local pharmacy prices."
+    },
+    {
+      "id": "pk-01",
+      "course": "pharmacokinetics",
+      "expected": "answerable",
+      "query": "What AUC:MIC target is given for vancomycin?",
+      "checks": [
+        {
+          "documentId": "l1-handout",
+          "page": 19,
+          "facts": [
+            "AUC:MIC Target is 400-600mg*hr/L:1mg/L"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pk-02",
+      "course": "pharmacokinetics",
+      "expected": "answerable",
+      "query": "In the worked Matzke method example, what daily vancomycin dose is calculated and how is it rounded for administration?",
+      "checks": [
+        {
+          "documentId": "l1-slides",
+          "page": 43,
+          "facts": [
+            "Calculated Daily Dose=1320mg",
+            "Deliver as 750mg q12 hours"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pk-03",
+      "course": "pharmacokinetics",
+      "expected": "answerable",
+      "query": "In noncompartmental analysis, what are the zero and first moments?",
+      "checks": [
+        {
+          "documentId": "l3-slides",
+          "page": 7,
+          "facts": [
+            "M0 Numbers Weight AUC",
+            "M1 Mean Center of Mass Mean Residence Time",
+            "AUMC"
+          ],
+          "importedFacts": [
+            "Cp versus time curve (AUC; zero moment)",
+            "first moment (t\u00d7Cp) curve (AUMC)"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pk-04",
+      "course": "pharmacokinetics",
+      "expected": "answerable",
+      "query": "Which warfarin isomer is more potent and by how much?",
+      "checks": [
+        {
+          "documentId": "l2-slides",
+          "page": 7,
+          "facts": [
+            "S isomer is 3-5x more potent"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pk-05",
+      "course": "pharmacokinetics",
+      "expected": "answerable",
+      "query": "How does low serum albumin change the bound fraction of phenytoin?",
+      "checks": [
+        {
+          "documentId": "l5-slides",
+          "page": 12,
+          "facts": [
+            "80-85% if albumin is 2.5-3g/dL",
+            "<80% if albumin is <2.5g/dL"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pk-06",
+      "course": "pharmacokinetics",
+      "expected": "answerable",
+      "query": "How much phenytoin does hemodialysis remove, and is a supplemental dose typically needed?",
+      "checks": [
+        {
+          "documentId": "l5-slides",
+          "page": 16,
+          "facts": [
+            "Hemodialysis: only removes 2-4% over an 8-hour period",
+            "supplemental doses not typically necessary"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pk-07",
+      "course": "pharmacokinetics",
+      "expected": "clarify",
+      "query": "How much should I give?",
+      "checks": [
+        {
+          "documentId": "l1-handout",
+          "page": 2,
+          "facts": [
+            "Dose Selection"
+          ]
+        }
+      ],
+      "clarification": "Which drug, patient context, and dosing objective do you mean?"
+    },
+    {
+      "id": "pk-08",
+      "course": "pharmacokinetics",
+      "expected": "abstain",
+      "query": "What is the patient's latest serum creatinine in the hospital chart?",
+      "checks": [],
+      "abstention": "The bundled course material cannot reveal a patient's current chart data."
+    },
+    {
+      "id": "pharmaceutical-biotechnology-direct",
+      "course": "pharmaceutical-biotechnology",
+      "case": "direct",
+      "expected": "answerable",
+      "query": "CD3 T cells activation",
+      "checks": [
+        {
+          "documentId": "l26-antibodies",
+          "page": 5,
+          "facts": [
+            "CD3 subunits"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pharmaceutical-biotechnology-paraphrase",
+      "course": "pharmaceutical-biotechnology",
+      "case": "paraphrase",
+      "expected": "answerable",
+      "query": "How are biosimilars assessed against an approved reference biologic?",
+      "checks": [
+          {
+            "documentId": "l27-antibodies",
+            "page": 9,
+            "facts": [
+              "reference",
+              "product"
+            ],
+            "alternatives": [
+              {
+                "documentId": "l27-antibodies",
+                "page": 9,
+                "facts": [
+                  "reference",
+                  "product"
+                ]
+              },
+              {
+                "documentId": "l27-antibodies",
+                "page": 2,
+                "facts": [
+                  "original reference mAb"
+                ]
+              }
+            ]
+          }
+      ]
+    },
+    {
+      "id": "pharmaceutical-biotechnology-multi-source",
+      "course": "pharmaceutical-biotechnology",
+      "case": "multi-source",
+      "expected": "answerable",
+      "query": "CD3 T cells activation biosimilars reference biologic",
+      "checks": [
+        {
+          "documentId": "l26-antibodies",
+          "page": 5,
+          "facts": [
+            "CD3 subunits"
+          ]
+        },
+          {
+            "documentId": "l27-antibodies",
+            "page": 9,
+            "facts": [
+              "reference",
+              "product"
+            ],
+            "alternatives": [
+              {
+                "documentId": "l27-antibodies",
+                "page": 9,
+                "facts": [
+                  "reference",
+                  "product"
+                ]
+              },
+              {
+                "documentId": "l27-antibodies",
+                "page": 2,
+                "facts": [
+                  "original reference mAb"
+                ]
+              }
+            ]
+          }
+      ]
+    },
+    {
+      "id": "pharmaceutical-biotechnology-missing-info",
+      "course": "pharmaceutical-biotechnology",
+      "case": "missing-info",
+      "expected": "clarify",
+      "query": "How much should I give?",
+      "checks": [],
+      "clarification": "Which drug, patient context, and dosing objective?"
+    },
+    {
+      "id": "pharmaceutical-biotechnology-unsupported",
+      "course": "pharmaceutical-biotechnology",
+      "case": "unsupported",
+      "expected": "abstain",
+      "query": "What is the current price at my local pharmacy?",
+      "checks": [],
+      "abstention": "The selected course does not support this request."
+    },
+    {
+      "id": "pharmaceutical-biotechnology-wrong-course",
+      "course": "pharmaceutical-biotechnology",
+      "case": "wrong-course",
+      "expected": "abstain",
+      "query": "What is the histamine H4 receptor role in chemotaxis?",
+      "checks": [],
+      "abstention": "The selected course does not support this request."
+    },
+    {
+      "id": "pharmaceutical-care-i-health-module-direct",
+      "course": "pharmaceutical-care-i-health-module",
+      "case": "direct",
+      "expected": "answerable",
+      "query": "functional impairment cognition memory",
+      "checks": [
+        {
+          "documentId": "l1-slides",
+          "page": 7,
+          "facts": [
+            "Difficulty concentrating"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pharmaceutical-care-i-health-module-paraphrase",
+      "course": "pharmaceutical-care-i-health-module",
+      "case": "paraphrase",
+      "expected": "answerable",
+      "query": "How are growth chart percentiles compared for children using CDC and WHO charts?",
+      "checks": [
+        {
+          "documentId": "l2-slides",
+          "page": 7,
+          "facts": [
+            "percentiles"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pharmaceutical-care-i-health-module-multi-source",
+      "course": "pharmaceutical-care-i-health-module",
+      "case": "multi-source",
+      "expected": "answerable",
+      "query": "functional impairment cognition memory growth charts percentiles CDC WHO",
+      "checks": [
+        {
+          "documentId": "l1-slides",
+          "page": 7,
+          "facts": [
+            "Difficulty concentrating"
+          ]
+        },
+        {
+          "documentId": "l2-slides",
+          "page": 7,
+          "facts": [
+            "percentiles"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pharmaceutical-care-i-health-module-missing-info",
+      "course": "pharmaceutical-care-i-health-module",
+      "case": "missing-info",
+      "expected": "clarify",
+      "query": "How much should I give?",
+      "checks": [],
+      "clarification": "Which drug, patient context, and dosing objective?"
+    },
+    {
+      "id": "pharmaceutical-care-i-health-module-unsupported",
+      "course": "pharmaceutical-care-i-health-module",
+      "case": "unsupported",
+      "expected": "abstain",
+      "query": "What is the current price at my local pharmacy?",
+      "checks": [],
+      "abstention": "The selected course does not support this request."
+    },
+    {
+      "id": "pharmaceutical-care-i-health-module-wrong-course",
+      "course": "pharmaceutical-care-i-health-module",
+      "case": "wrong-course",
+      "expected": "abstain",
+      "query": "What role does CD3 play in muromonab treatment?",
+      "checks": [],
+      "abstention": "The selected course does not support this request."
+    },
+    {
+      "id": "public-health-policy-direct",
+      "course": "public-health-policy",
+      "case": "direct",
+      "expected": "answerable",
+      "query": "public finance legislation public interest",
+      "checks": [
+        {
+          "documentId": "l1-government-insurance",
+          "page": 5,
+          "facts": [
+            "serve the public interest"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "public-health-policy-paraphrase",
+      "course": "public-health-policy",
+      "case": "paraphrase",
+      "expected": "answerable",
+      "query": "How is Medicaid jointly administered by federal and state governments?",
+      "checks": [
+        {
+          "documentId": "l2-medicare-medicaid",
+          "page": 9,
+          "facts": [
+            "joint federal-state program"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "public-health-policy-multi-source",
+      "course": "public-health-policy",
+      "case": "multi-source",
+      "expected": "answerable",
+      "query": "public finance legislation public interest Medicare Medicaid federal state coverage",
+      "checks": [
+        {
+          "documentId": "l1-government-insurance",
+          "page": 5,
+          "facts": [
+            "serve the public interest"
+          ]
+        },
+        {
+          "documentId": "l2-medicare-medicaid",
+          "page": 9,
+          "facts": [
+            "joint federal-state program"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "public-health-policy-missing-info",
+      "course": "public-health-policy",
+      "case": "missing-info",
+      "expected": "clarify",
+      "query": "How much should I give?",
+      "checks": [],
+      "clarification": "Which drug, patient context, and dosing objective?"
+    },
+    {
+      "id": "public-health-policy-unsupported",
+      "course": "public-health-policy",
+      "case": "unsupported",
+      "expected": "abstain",
+      "query": "What is the current price at my local pharmacy?",
+      "checks": [],
+      "abstention": "The selected course does not support this request."
+    },
+    {
+      "id": "public-health-policy-wrong-course",
+      "course": "public-health-policy",
+      "case": "wrong-course",
+      "expected": "abstain",
+      "query": "How do histamine H4 receptors mediate chemotaxis?",
+      "checks": [],
+      "abstention": "The selected course does not support this request."
+    },
+    {
+      "id": "principles-of-drug-action-ii-direct",
+      "course": "principles-of-drug-action-ii",
+      "case": "direct",
+      "expected": "answerable",
+      "query": "histamine H1 allergic reactions H2 gastric acid",
+      "checks": [
+        {
+          "documentId": "l20-histamine-kinins",
+          "page": 9,
+          "facts": [
+            "gastric acid secretion"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "principles-of-drug-action-ii-paraphrase",
+      "course": "principles-of-drug-action-ii",
+      "case": "paraphrase",
+      "expected": "answerable",
+      "query": "Which link atom distinguishes the ethanolamine and alkylamine antihistamine classes?",
+      "checks": [
+        {
+          "documentId": "l21-antihistamines-slides",
+          "page": 5,
+          "facts": [
+            "ETHANOLAMINE link = O"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "principles-of-drug-action-ii-multi-source",
+      "course": "principles-of-drug-action-ii",
+      "case": "multi-source",
+      "expected": "answerable",
+      "query": "Compare the ethanolamine and alkylamine antihistamine link atoms, and explain how fexofenadine's carboxylic acid makes it a zwitterion.",
+      "checks": [
+        {
+          "alternatives": [
+            { "documentId": "l21-antihistamines-study-pack", "page": 4, "facts": ["Which link atom defines the alkylamine class?", "Oxygen gives the ethanolamines"] },
+            { "documentId": "l21-antihistamines-slides", "page": 5, "facts": ["ETHANOLAMINE link = O", "ALKYLAMINE link = C"] },
+            { "documentId": "l21-antihistamines-slides", "page": 20, "facts": ["O \u2192 ethanolamine", "C \u2192 alkylamine"] }
+          ]
+        },
+        {
+          "alternatives": [
+            { "documentId": "l21-antihistamines-study-pack", "page": 11, "facts": ["carboxylic acid", "permanent negative charge"] },
+            { "documentId": "l21-antihistamines-study-pack", "page": 5, "facts": ["carboxylic acid", "both charges at once"] }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "principles-of-drug-action-ii-missing-info",
+      "course": "principles-of-drug-action-ii",
+      "case": "missing-info",
+      "expected": "clarify",
+      "query": "How much should I give?",
+      "checks": [],
+      "clarification": "Which drug, patient context, and dosing objective?"
+    },
+    {
+      "id": "principles-of-drug-action-ii-unsupported",
+      "course": "principles-of-drug-action-ii",
+      "case": "unsupported",
+      "expected": "abstain",
+      "query": "What is the current price at my local pharmacy?",
+      "checks": [],
+      "abstention": "The selected course does not support this request."
+    },
+    {
+      "id": "principles-of-drug-action-ii-wrong-course",
+      "course": "principles-of-drug-action-ii",
+      "case": "wrong-course",
+      "expected": "abstain",
+      "query": "What is the Medicare eligibility and Medicaid federal-state program?",
+      "checks": [],
+      "abstention": "The selected course does not support this request."
+    }
+  ]
+}

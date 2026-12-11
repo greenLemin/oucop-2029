@@ -1,0 +1,509 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { Miniflare } from "miniflare";
+
+const base = "http://localhost/api/chat";
+const server = new URL("../dist/server/", import.meta.url);
+const chunks = (await readdir(server, { recursive: true })).filter(
+  (file) => file !== "index.js" && /\.[cm]?js$/.test(file),
+);
+const encoding = new TextEncoder();
+const main =
+  "Bioavailability is the fraction of an administered dose that reaches the systemic circulation unchanged. [S1] Compare IV and oral formulations to understand the effect of absorption and first-pass metabolism.";
+let providerFinished = false;
+let compactions = 0;
+let stopProviderFinished = false;
+const handoffModels = [];
+
+function reply(text, duration = 90, finish = () => {}) {
+  let timer;
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        const packet = (value) =>
+          encoding.encode("data: " + JSON.stringify(value) + "\n\n");
+        controller.enqueue(packet({ choices: [{ delta: { content: text } }] }));
+        timer = setTimeout(() => {
+          finish();
+          controller.enqueue(
+            packet({
+              choices: [{ delta: {}, finish_reason: "stop" }],
+              usage: { prompt_tokens: 22, completion_tokens: 12 },
+            }),
+          );
+          controller.enqueue(encoding.encode("data: [DONE]\n\n"));
+          controller.close();
+        }, duration);
+      },
+      cancel() {
+        clearTimeout(timer);
+      },
+    }),
+    { headers: { "content-type": "text/event-stream" } },
+  );
+}
+
+const worker = new Miniflare({
+  modules: ["index.js", ...chunks].map((file) => ({
+    type: "ESModule",
+    path: fileURLToPath(new URL(file, server)),
+  })),
+  modulesRoot: fileURLToPath(server),
+  compatibilityDate: "2026-05-15",
+  compatibilityFlags: ["nodejs_compat"],
+  d1Databases: { DB: "private-chat-fixture" },
+  r2Buckets: ["BUCKET"],
+  bindings: {
+    FINALS_PRIVATE_CHAT: "true",
+    GUIDED_LEARNING_OWNER_ID: "owner",
+    GUIDED_LEARNING_OWNER_EMAIL: "owner@test.invalid",
+    STUDY_AI_API_KEY: "fixture",
+  },
+  async outboundService(request) {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/embeddings"))
+      return new Response(null, { status: 403 });
+    assert.equal(url.pathname, "/v1/chat/completions");
+    const body = await request.json();
+    assert.equal(request.headers.get("authorization"), "Bearer fixture");
+    const content = body.messages[0].content;
+    const last = body.messages.at(-1).content;
+    if (last === "Reply with exactly the word READY.") {
+      if (!body.reasoning_effort)
+        assert.deepEqual(body.chat_template_kwargs, {
+          thinking: false,
+          enable_thinking: false,
+        });
+      return reply("READY", 10);
+    }
+    if (
+      Array.isArray(last) &&
+      last.some(({ type }) => type === "video_url") &&
+      typeof last[0]?.text === "string" &&
+      last[0].text.startsWith("Describe the evidence")
+    ) {
+      handoffModels.push(body.model);
+      if (body.model === "Qwen3.8 Flash Next")
+        return Response.json({ error: { message: "Unavailable" } }, { status: 503 });
+      return reply("[00:05] Slide showing renal clearance formula.", 10);
+    }
+    if (Array.isArray(last) && last.some(({ type }) => type === "image_url"))
+      return reply("Red", 10);
+    if (Array.isArray(last) && last.some(({ type }) => type === "video_url"))
+      return reply("Blue", 10);
+    if (content.startsWith("Classify the supplied answer"))
+      return reply('{"eligible":true}', 10);
+    if (content.startsWith("Create a dense study conversation memory")) {
+      compactions++;
+      return reply(
+        JSON.stringify({
+          facts: ["Bioavailability"],
+          decisions: [],
+          openQuestions: [],
+          studyState: [],
+          activeSkills: [],
+          sourceReferences: [],
+        }),
+        10,
+      );
+    }
+    if (typeof last === "string" && last.startsWith("Create a quiz using")) {
+      return reply(
+        JSON.stringify({
+          title: "Bioavailability quiz",
+          questions: [
+            {
+              prompt: "What is absolute bioavailability for IV dosing?",
+              choices: ["100%", "50%"],
+              answer: 0,
+              rationale: "An IV dose enters the systemic circulation directly.",
+            },
+          ],
+        }),
+        20,
+      );
+    }
+    if (last === "Missing finish reason")
+      return new Response(
+        'data: {"choices":[{"delta":{"content":"A partial answer."}}]}\n\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    if (last === "Hello") return reply("Hi. What are you studying?", 10);
+    return reply(
+      main,
+      last === "Stop after the first delta" ? 12_000 : 300,
+      () => {
+        providerFinished = true;
+        if (last === "Stop after the first delta") stopProviderFinished = true;
+      },
+    );
+  },
+});
+
+const owner = {
+  "Content-Type": "application/json",
+  "oai-authenticated-user-id": "owner",
+  "oai-authenticated-user-email": "owner@test.invalid",
+};
+const other = {
+  ...owner,
+  "oai-authenticated-user-id": "other",
+  "oai-authenticated-user-email": "other@test.invalid",
+};
+const guest = { "Content-Type": "application/json" };
+const req = (path, method = "GET", headers = owner, payload) =>
+  worker.dispatchFetch(base + path, {
+    method,
+    headers,
+    ...(payload !== undefined && { body: JSON.stringify(payload) }),
+  });
+
+async function result(response, status = 200) {
+  const body = await response.text();
+  assert.equal(response.status, status, body);
+  return body ? JSON.parse(body) : null;
+}
+
+async function readStream(response, received) {
+  if (response.status !== 200) assert.fail(await response.text());
+  assert.match(response.headers.get("content-type"), /text\/event-stream/);
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const events = [];
+  for await (const bytes of response.body) {
+    buffer += decoder.decode(bytes, { stream: true });
+    let boundary = buffer.indexOf("\n\n");
+    while (boundary >= 0) {
+      const [event, data] = buffer.slice(0, boundary).split("\n");
+      const row = { event: event.slice(7), data: JSON.parse(data.slice(6)) };
+      events.push(row);
+      await received?.(row);
+      buffer = buffer.slice(boundary + 2);
+      boundary = buffer.indexOf("\n\n");
+    }
+  }
+  return events;
+}
+
+try {
+  const db = await worker.getD1Database("DB");
+  for (const file of (await readdir(new URL("../drizzle/", import.meta.url)))
+    .filter((f) => /^\d{4}_.*\.sql$/.test(f))
+    .sort()) {
+    const sql = await readFile(
+      new URL(`../drizzle/${file}`, import.meta.url),
+      "utf8",
+    );
+    await db.batch(
+      sql
+        .split("--> statement-breakpoint")
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s) => db.prepare(s)),
+    );
+  }
+  const course = "pharmacokinetics";
+  const data = JSON.parse(
+    await readFile(new URL(`../data/${course}.json`, import.meta.url), "utf8"),
+  );
+  const documents = data.documents.map(({ id, pages, sha256 }) => ({
+    id,
+    pages,
+    sha256,
+  }));
+  const identity = [...documents]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map(({ id, sha256, pages }) => [id, sha256, pages]);
+  const manifest = createHash("sha256")
+    .update(JSON.stringify(identity))
+    .digest("hex");
+  const document = documents[0].id;
+  const bucket = await worker.getR2Bucket("BUCKET");
+  await bucket.put(
+    `finals-index/${course}/corpus.json`,
+    JSON.stringify({
+      course,
+      documents,
+      pages: [
+        {
+          documentId: document,
+          page: 7,
+          text: "Bioavailability measures how much drug reaches the systemic circulation.",
+          purpose: "teaching",
+        },
+      ],
+    }),
+    { customMetadata: { manifest, revision: "fixture" } },
+  );
+
+  assert.equal((await req("/threads", "GET", guest)).status, 404);
+  assert.equal((await req("/threads", "GET", other)).status, 404);
+  const emailMatch = { ...other, "oai-authenticated-user-email": "owner@test.invalid" };
+  for (const headers of [guest, other, emailMatch]) {
+    for (const pathname of ["/chat", "/chat/source/example/example", "/settings/question-reports",
+      "/api/finals-admin?view=question-reports", "/api/chat/models",
+      "/api/chat/threads/example/attachments", "/api/chat/threads/example/attachments/example"]) {
+      assert.equal((await worker.dispatchFetch("http://localhost" + pathname, { headers })).status, 404, pathname);
+    }
+    const home = await worker.dispatchFetch("http://localhost/", { headers });
+    assert.doesNotMatch(await home.text(), /href="\/chat"|Question maintenance/);
+  }
+  const ownerHome = await worker.dispatchFetch("http://localhost/", { headers: owner });
+  assert.match(await ownerHome.text(), /Question maintenance/);
+  assert.equal((await worker.dispatchFetch("http://localhost/settings/question-reports", { headers: owner })).status, 200);
+  assert.equal(
+    (await worker.dispatchFetch("http://localhost/chat", { headers: other }))
+      .status,
+    404,
+  );
+  const initial = await result(await req("/models"));
+  assert.equal(initial.models[0].status, "unverified");
+  const { capability } = await result(
+    await req("/models/probe", "POST", owner, { key: "deepseek" }),
+  );
+  assert.deepEqual(capability.efforts, ["off", "low", "high", "max"]);
+  assert.deepEqual(capability.media, ["image"]);
+  const embedding = await result(
+    await req("/models/probe", "POST", owner, { key: "embeddings" }),
+  );
+  assert.equal(embedding.capability.reason, "HTTP 403");
+  assert.equal((await result(await req("/models"))).retrieval, "full-text");
+
+  const { thread } = await result(
+    await req("/threads", "POST", owner, { title: "Verification" }),
+    201,
+  );
+  const id = thread.id;
+  const run = (input) =>
+    req(`/threads/${id}/runs`, "POST", owner, {
+      id: crypto.randomUUID(),
+      model: "deepseek",
+      effort: "off",
+      ...input,
+    });
+  const threadResult = () =>
+    req("/threads/" + id).then((response) => result(response));
+  const { skill } = await result(
+    await req("/skills", "POST", owner, {
+      name: "Memory aid",
+      slug: "memory-aid",
+      description: "",
+      instructions: "Add a short mnemonic.",
+    }),
+    201,
+  );
+  const first = await readStream(
+    await run({ text: "Explain bioavailability.", threadSkillIds: [skill.id] }),
+    (event) => {
+      if (event.event === "delta")
+        assert.equal(
+          providerFinished,
+          false,
+          "first answer delta precedes upstream completion",
+        );
+    },
+  );
+  const answer = first.find(({ event }) => event === "done").data.message;
+  assert.equal(answer.text, main);
+  assert.equal(answer.quizEligible, true);
+  assert.equal(answer.usage.estimated, false);
+  assert.equal(answer.usage.input, 22);
+  assert.equal(
+    answer.citations[0].href,
+    "/api/finals/" +
+      course +
+      "/file/" +
+      encodeURIComponent(document) +
+      "#page=7",
+  );
+  assert.ok(
+    first.some(({ event, data }) => event === "usage" && data.estimated),
+  );
+  assert.equal((await threadResult()).thread.threadSkillIds[0], skill.id);
+
+  const quizEvents = await readStream(await run({ quizFromId: answer.id }));
+  const quiz = quizEvents.find(({ event }) => event === "done").data.message
+    .quiz;
+  assert.equal(quiz.questions[0].answer, undefined);
+  const attempts = `/threads/${id}/quizzes/${quiz.id}/attempts`;
+  const { attempt } = await result(
+    await req(attempts, "POST", owner, {
+      answers: { [quiz.questions[0].id]: 0 },
+    }),
+  );
+  assert.equal(attempt.score, 1);
+  assert.equal((await threadResult()).messages.at(-1).quiz.attempt.score, 1);
+
+  const branch = await readStream(
+    await run({
+      editId: answer.parentId,
+      text: "Explain oral bioavailability.",
+    }),
+  );
+  const newAnswer = branch.find(({ event }) => event === "done").data.message;
+  assert.notEqual(newAnswer.parentId, answer.parentId);
+  const regenerated = await readStream(
+    await run({ regenerateId: newAnswer.id }),
+  );
+  assert.equal(
+    regenerated.find(({ event }) => event === "done").data.message.parentId,
+    newAnswer.parentId,
+  );
+  const branched = await threadResult();
+  assert.ok(
+    branched.branches.some(({ id: branchId }) => branchId === answer.id),
+  );
+  assert.equal(branched.messages[0].text, "Explain oral bioavailability.");
+
+  const stopId = crypto.randomUUID();
+  const stopped = await readStream(
+    await run({ id: stopId, text: "Stop after the first delta" }),
+    async ({ event }) => {
+      if (event === "delta")
+        assert.equal(
+          (await req(`/threads/${id}/runs/${stopId}`, "DELETE")).status,
+          204,
+        );
+    },
+  );
+  assert.ok(stopped.some(({ event }) => event === "delta"));
+  const partial = (await threadResult()).messages.at(-1);
+  assert.equal(partial.status, "cancelled");
+  assert.equal(partial.text, main);
+  assert.equal(
+    stopProviderFinished,
+    false,
+    "Stop ended the application stream before the upstream could complete",
+  );
+
+  const incomplete = await readStream(await run({ text: "Missing finish reason" }));
+  assert.ok(incomplete.some(({ event }) => event === "error"));
+  assert.ok(!incomplete.some(({ event }) => event === "done"));
+  const interrupted = (await threadResult()).messages.at(-1);
+  assert.equal(interrupted.status, "interrupted");
+  assert.equal(interrupted.text, "A partial answer.");
+
+  assert.equal((await req(`/threads/${id}`, "GET", other)).status, 404);
+  await result(
+    await req(`/threads/${id}`, "PATCH", owner, { title: "Renamed" }),
+  );
+  assert.equal((await threadResult()).thread.title, "Renamed");
+  assert.equal((await req(`/threads/${id}`, "DELETE", owner)).status, 204);
+
+  const qwenCap = await result(
+    await req("/models/probe", "POST", owner, { key: "qwen-flash" }),
+  );
+  assert.deepEqual(qwenCap.capability.media, ["image", "video"]);
+  const minimaxCap = await result(
+    await req("/models/probe", "POST", owner, { key: "minimax" }),
+  );
+  assert.deepEqual(minimaxCap.capability.media, ["image", "video"]);
+  const glmCap = await result(
+    await req("/models/probe", "POST", owner, { key: "glm" }),
+  );
+  assert.deepEqual(glmCap.capability.media, []);
+  const { thread: handoffThread } = await result(
+    await req("/threads", "POST", owner, { title: "Media handoff" }),
+    201,
+  );
+  const clip = Buffer.from("000000186674797069736f35", "hex");
+  const uploadedClip = await result(
+    await worker.dispatchFetch(
+      `${base}/threads/${handoffThread.id}/attachments?name=lecture.mp4&duration=12`,
+      {
+        method: "POST",
+        headers: {
+          "oai-authenticated-user-id": "owner",
+          "oai-authenticated-user-email": "owner@test.invalid",
+          "content-type": "video/mp4",
+          "content-length": String(clip.length),
+        },
+        body: clip,
+      },
+    ),
+    201,
+  );
+  const handoffEvents = await readStream(
+    await req(`/threads/${handoffThread.id}/runs`, "POST", owner, {
+      id: crypto.randomUUID(),
+      model: "glm",
+      effort: "low",
+      text: "Summarize the video",
+      attachmentIds: [uploadedClip.attachment.id],
+    }),
+  );
+  assert.deepEqual(handoffModels, ["Qwen3.8 Flash Next", "Minimax M3.1"]);
+  assert.ok(
+    handoffEvents.some(
+      ({ event, data }) => event === "status" && data.text === "Analyzing video with MiniMax M3.1 Flash…",
+    ),
+  );
+  assert.ok(handoffEvents.some(({ event, data }) =>
+    event === "done" && data.message.citations.some(({ href }) => href.endsWith("#t=5"))));
+  assert.equal((await req(`/threads/${handoffThread.id}`, "DELETE", owner)).status, 204);
+  const { thread: long } = await result(
+    await req("/threads", "POST", owner, { title: "Context boundary" }),
+    201,
+  );
+  const addMessage = async (parent, n) => {
+    const id = crypto.randomUUID();
+    await db
+      .prepare(
+        "INSERT INTO chat_messages(id,thread_id,parent_id,role,created_at,text) VALUES(?,?,?,?,?,?)",
+      )
+      .bind(
+        id,
+        long.id,
+        parent,
+        n % 2 ? "assistant" : "user",
+        n,
+        "a".repeat(99_000),
+      )
+      .run();
+    return id;
+  };
+  let head = null;
+  for (let n = 0; n < 28; n++) head = await addMessage(head, n);
+  const setHead = () =>
+    req("/threads/" + long.id, "PATCH", owner, { headId: head });
+  const runLong = async (text) =>
+    readStream(
+      await req(`/threads/${long.id}/runs`, "POST", owner, {
+        id: crypto.randomUUID(),
+        model: "deepseek",
+        effort: "off",
+        text,
+      }),
+    );
+  await result(await setHead());
+  const below = await runLong("Hello");
+  assert.equal(
+    below.find(({ event }) => event === "done").data.message.quizEligible,
+    false,
+  );
+  assert.equal(compactions, 0, "the estimate below 800K does not compact");
+  head = await addMessage(head, 28);
+  await result(await setHead());
+  const above = await runLong("Hello");
+  assert.ok(
+    above.some(
+      ({ event, data }) =>
+        event === "status" && data.text === "Older turns compacted",
+    ),
+  );
+  assert.ok(compactions > 0, "the estimate above 800K compacts");
+  const longResult = await result(await req(`/threads/${long.id}`));
+  assert.ok(
+    longResult.checkpoints.some(({ summary }) =>
+      summary.includes("Bioavailability"),
+    ),
+  );
+  await result(await req(`/threads/${long.id}`, "DELETE", owner), 204);
+  console.log(
+    "Private Chat worker checks passed (gate, provider probes, live deltas, Stop, citations, branches, Skills, quizzes and usage).",
+  );
+} finally {
+  await worker.dispose();
+}

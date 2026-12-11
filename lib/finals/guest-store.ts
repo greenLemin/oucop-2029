@@ -1,0 +1,693 @@
+import { answerComplete, fieldCorrect, gradeAnswer, sanitizeAnswer, writtenValues } from "@/lib/finals/answers";
+import type { Answer, Attempt, AttemptSummary, Objective, Question, QuestionReview, QuestionView } from "@/lib/finals/types";
+import type { CalculationImportItem } from "./calculation-templates";
+import type { GuestDrillExportRecord } from "./guest-drill-contract";
+
+const dbName = "p2-finals-guest-v1";
+const storeName = "attempts";
+const aiStoreName = "guest-ai";
+const tutorStoreName = "guest-tutor";
+const writtenSyncGraceMs = 2_000;
+export type GuestRecord = {
+  id: string; course: string; version: string | null; kind?: "premade" | "drill" | "ai"; drillType?: "catalog" | "calculation"; title?: string; guestAIId?: string;
+  mode: "exam" | "study"; createdAt: number; updatedAt: number;
+  deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
+  questions: Question[];
+};
+export type GuestExportRecord = Pick<GuestRecord, "id" | "course" | "version" | "mode" | "createdAt" | "updatedAt" | "deadline" | "submittedAt" | "answers" | "flags" | "checked" | "cursor"> & { version: string };
+export type GuestAIRecord = {
+  id: string; course: string; title: string; createdAt: number; updatedAt: number;
+  continuation?: string; artifact?: string; status: string; build?: unknown; settings?: unknown; lastError?: string; manualPause?: boolean; lease?: { owner: string; until: number };
+  pendingStep?: { id: string; action: "advance" | "resume"; createdAt: number };
+};
+export type GuestAIImportAttempt = {
+  id: string; guestAIId: string; mode: "exam" | "study"; createdAt: number; updatedAt: number;
+  deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
+};
+export type GuestAIImportBatch = { id: string; artifact: string; attempts: GuestAIImportAttempt[] };
+export type GuestAIDraftExport = { id: string; course: string; title: string; updatedAt: number; continuation: string };
+export type GuestTutorChat = { id: string; course: string; title: string; createdAt: number; updatedAt: number; messages: import("./types").TutorMessage[] };
+export type GuestTutorAttemptContext = { id: string; title: string; mode: "exam" | "study"; version: string | null; guestAIId?: string;
+  submittedAt: number | null; questions: { id: string; stem: string; correct: boolean; answered: Answer | null }[];
+  objectives: { id: string; correct: number; total: number }[] };
+export type GuestReviewItem = { question: Question; review: QuestionReview; attemptId: string; flagged: boolean; missed: boolean; updatedAt: number };
+export type GuestAttemptSummary = AttemptSummary & { needsRefresh?: boolean };
+
+function openDb(): Promise<IDBDatabase> {
+  if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB is unavailable in this browser."));
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(dbName, 4);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(storeName)) {
+        const store = db.createObjectStore(storeName, { keyPath: "id" });
+        store.createIndex("course", "course", { unique: false });
+        store.createIndex("updatedAt", "updatedAt", { unique: false });
+      }
+      const attemptStore = request.transaction!.objectStore(storeName);
+      if (!attemptStore.indexNames.contains("guestAIId")) attemptStore.createIndex("guestAIId", "guestAIId", { unique: false });
+      if (!db.objectStoreNames.contains(aiStoreName)) {
+        const store = db.createObjectStore(aiStoreName, { keyPath: "id" });
+        store.createIndex("course", "course", { unique: false });
+        store.createIndex("updatedAt", "updatedAt", { unique: false });
+      }
+      if (!db.objectStoreNames.contains(tutorStoreName)) {
+        const store = db.createObjectStore(tutorStoreName, { keyPath: "id" });
+        store.createIndex("course", "course", { unique: false });
+        store.createIndex("updatedAt", "updatedAt", { unique: false });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error("Could not open browser storage."));
+    request.onblocked = () => reject(new Error("Browser storage is blocked by another tab."));
+  });
+}
+
+async function transact<T>(mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, mode);
+    let request: IDBRequest<T>;
+    let value: T;
+    try { request = operation(tx.objectStore(storeName)); }
+    catch (error) { db.close(); reject(error); return; }
+    request.onsuccess = () => { value = request.result; };
+    request.onerror = () => reject(request.error ?? new Error("Browser storage request failed."));
+    tx.oncomplete = () => { db.close(); resolve(value); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Browser storage transaction failed.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Browser storage transaction was interrupted.")); };
+  });
+}
+
+function summary(item: GuestRecord, needsRefresh = false): GuestAttemptSummary {
+  return { id: item.id, version: item.version, kind: item.kind ?? (item.version ? "premade" : "drill"),
+    title: item.title ?? (item.version ? "Practice exam " + item.version : "Quick drill"), mode: item.mode, createdAt: item.createdAt,
+    updatedAt: item.updatedAt, deadline: item.deadline, submittedAt: item.submittedAt, score: item.submittedAt === null ? null : item.questions.filter((q) => review(q, item.answers[q.id]).correct).length,
+    total: item.questions.length, answered: item.questions.filter((q) => answerComplete(q, item.answers[q.id])).length, ...(needsRefresh ? { needsRefresh: true } : {}) };
+}
+function viewQuestion(question: Question): QuestionView {
+  return { id: question.id, number: question.number, stem: question.stem, options: question.options,
+    ...(question.provenance ? { provenance: question.provenance } : {}),
+    ...(question.fields?.length ? { fields: question.fields.map(({ id, label, unit, decimals }) => ({ id, label, unit, decimals })) } : {}),
+    ...(question.figures?.length ? { figures: question.figures.map(({ id, alt, documentId, page }) => ({ id, alt, documentId, page })) } : {}) };
+}
+function review(question: Question, answer: Answer | undefined): QuestionReview {
+  const response = answer ?? null;
+  const fieldResults = question.fields?.map(({ id, label, unit, decimals, expected, ...rest }) => {
+    const value = answer && typeof answer === "object" ? answer[id] ?? "" : "";
+    return { id, label, unit, decimals, expected, response: value, correct: fieldCorrect({ id, label, unit, decimals, expected, ...rest }, value) };
+  });
+  return { id: question.id, ...(question.answer ? { answer: question.answer } : {}), ...(question.answerText ? { answerText: question.answerText } : {}),
+    ...(fieldResults ? { fieldResults } : {}), response, correct: fieldResults ? fieldResults.every(({ correct }) => correct) : gradeAnswer(question, answer),
+    rationale: question.rationale, objectiveIds: question.objectiveIds, sources: question.sources,
+    ...(question.provenance ? { provenance: question.provenance } : {}) };
+}
+function toAttempt(item: GuestRecord, objectives: Objective[], gradingDeferred = false): Attempt {
+  const shown = new Set(item.submittedAt !== null ? item.questions.map(({ id }) => id) : item.checked);
+  const feedback = Object.fromEntries(item.questions.filter(({ id }) => shown.has(id)).map((q) => [q.id, review(q, item.answers[q.id])]));
+  const results = Object.values(feedback);
+  const objectiveScores = item.submittedAt === null ? [] : objectives.flatMap((objective) => {
+    const matching = results.filter((r) => r.objectiveIds.includes(objective.id));
+    return matching.length ? [{ ...objective, total: matching.length, correct: matching.filter((r) => r.correct).length }] : [];
+  });
+  return { ...summary(item), ...(gradingDeferred ? { gradingDeferred: true } : {}), serverTime: Date.now(), revision: 0, questions: item.questions.map(viewQuestion), answers: item.answers,
+    flags: item.flags, cursor: item.cursor, feedback, objectives: objectiveScores };
+}
+
+function preset(item: GuestRecord) { return item.kind === "premade" || item.kind === undefined && typeof item.version === "string"; }
+function archivePreset(item: GuestRecord): GuestRecord {
+  const version = item.version ? " " + item.version : "";
+  return {
+    ...item,
+    kind: "drill",
+    drillType: "catalog",
+    version: null,
+    title: item.title || "Practice exam" + version,
+  };
+}
+export function reconcileGuestPreset(item: GuestRecord, banks?: Record<string, Question[]>): GuestRecord | undefined {
+  if (!preset(item) || !item.version || !banks) return item;
+  const current = banks[item.version];
+  if (!current) return;
+  const byId = new Map(current.map((question) => [question.id, question]));
+  if (item.questions.length !== current.length || item.questions.some(({ id }) => !byId.has(id)))
+    return archivePreset(item);
+  return { ...item, kind: "premade", questions: item.questions.map(({ id }) => byId.get(id)!) };
+}
+export async function listGuestAttempts(course: string, banks?: Record<string, Question[]>): Promise<GuestAttemptSummary[]> {
+  const rows = await transact("readonly", (store) => store.index("course").getAll(course));
+  const attempts: GuestAttemptSummary[] = [];
+  for (const item of rows as GuestRecord[]) {
+    const current = reconcileGuestPreset(item, banks);
+    if (!current) attempts.push(summary(item, true));
+    else {
+      if (current !== item && JSON.stringify(current.questions) !== JSON.stringify(item.questions))
+        await transact("readwrite", (store) => store.put(current));
+      attempts.push(summary(current));
+    }
+  }
+  return attempts.sort((a, b) => b.updatedAt - a.updatedAt);
+}
+export async function getGuestAttempt(course: string, id: string, objectives: Objective[], banks?: Record<string, Question[]>, correctionsUnavailable = false): Promise<Attempt | undefined> {
+  let item = await transact("readonly", (store) => store.get(id)) as GuestRecord | undefined;
+  if (!item || item.course !== course) return;
+  const reconciled = reconcileGuestPreset(item, banks);
+  if (!reconciled) throw new Error("The exam questions or answer key have changed and this saved attempt cannot be safely reconciled. Start a new exam to use the current version.");
+  if (JSON.stringify(reconciled.questions) !== JSON.stringify(item.questions)) {
+    item = reconciled;
+    await transact("readwrite", (store) => store.put(item!));
+  }
+  const gradingDeferred = correctionsUnavailable && preset(item) && item.submittedAt === null;
+  if (!gradingDeferred && item.submittedAt === null && item.deadline !== null && item.deadline <= Date.now())
+    return updateGuestAttempt(course, id, { submit: true }, objectives);
+  return toAttempt(item, objectives, gradingDeferred);
+}
+
+export async function guestQuestionReportSource(course: string, attemptId: string, questionId: string) {
+  const item = await transact("readonly", (store) => store.get(attemptId)) as GuestRecord | undefined;
+  if (!item || item.course !== course || !item.questions.some(({ id }) => id === questionId)) return;
+  if (item.kind === "ai") {
+    if (!item.guestAIId) return;
+    const generated = await getGuestAI(item.guestAIId);
+    if (!generated?.artifact) return;
+    return { kind: "ai" as const, artifact: generated.artifact, artifactId: item.guestAIId, qid: questionId };
+  }
+  if (item.version) return { kind: "premade" as const, version: item.version, qid: questionId };
+  return { kind: "drill" as const, qid: questionId };
+}
+export async function startGuestAttempt(course: string, version: string, questions: Question[], mode: "exam" | "study", minutes?: number): Promise<AttemptSummary> {
+  return startGuestSession(course, version, "premade", "Practice exam " + version, questions, mode, minutes);
+}
+export async function startGuestDrill(course: string, title: string, questions: Question[], drillType: "catalog" | "calculation" = "catalog"): Promise<AttemptSummary> {
+  return startGuestSession(course, null, "drill", title, questions, "study", undefined, undefined, drillType);
+}
+export async function startGuestAIExam(course: string, title: string, questions: Question[], mode: "exam" | "study", minutes?: number, guestAIId?: string): Promise<AttemptSummary> {
+  if (!guestAIId) return startGuestSession(course, null, "ai", title, questions, mode, minutes);
+  const item = newGuestRecord(course, null, "ai", title, questions, mode, minutes, guestAIId);
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([aiStoreName, storeName], "readwrite");
+    let validationError: Error | undefined;
+    const request = tx.objectStore(aiStoreName).get(guestAIId);
+    request.onsuccess = () => {
+      const ai = request.result as GuestAIRecord | undefined;
+      if (!ai?.artifact) { validationError = new Error("This generated exam is no longer available to import. Rebuild it before starting another attempt."); return; }
+      tx.objectStore(storeName).add(item);
+    };
+    request.onerror = () => { validationError = new Error("Could not verify the generated exam artifact."); };
+    tx.oncomplete = () => { db.close(); if (validationError) reject(validationError); else resolve(summary(item)); };
+    tx.onerror = () => { db.close(); reject(validationError ?? tx.error ?? new Error("Generated guest exam could not be saved.")); };
+    tx.onabort = () => { db.close(); reject(validationError ?? tx.error ?? new Error("Generated guest exam could not be saved.")); };
+  });
+}
+async function startGuestSession(course: string, version: string | null, kind: "premade" | "drill" | "ai", title: string, questions: Question[], mode: "exam" | "study", minutes?: number, guestAIId?: string, drillType?: "catalog" | "calculation"): Promise<AttemptSummary> {
+  const item = newGuestRecord(course, version, kind, title, questions, mode, minutes, guestAIId, drillType);
+  await transact("readwrite", (store) => store.add(item));
+  return summary(item);
+}
+function newGuestRecord(course: string, version: string | null, kind: "premade" | "drill" | "ai", title: string, questions: Question[], mode: "exam" | "study", minutes?: number, guestAIId?: string, drillType?: "catalog" | "calculation"): GuestRecord {
+  const now = Date.now();
+  const compactQuestions = questions.map((q) => ({ ...q, figures: q.figures?.map((figure) => ({ ...figure, image: "" })) }));
+  return { id: crypto.randomUUID(), course, version, kind, ...(drillType ? { drillType } : {}), title, ...(guestAIId ? { guestAIId } : {}), mode, createdAt: now, updatedAt: now,
+    deadline: minutes ? now + minutes * 60_000 : null, submittedAt: null, answers: {}, flags: [], checked: [], cursor: 0, questions: compactQuestions };
+}
+export async function updateGuestAttempt(course: string, id: string, changes: { qid?: string; answer?: Answer; flagged?: boolean; cursor?: number; check?: boolean; submit?: boolean; finalSync?: boolean }, objectives: Objective[], correctionsUnavailable = false): Promise<Attempt | undefined> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, "readwrite");
+    const store = tx.objectStore(storeName);
+    let result: Attempt | undefined;
+    const request = store.get(id);
+    request.onsuccess = () => {
+      const item = request.result as GuestRecord | undefined;
+      if (!item || item.course !== course) return;
+      if (item.submittedAt !== null) {
+        if (changes.qid && changes.flagged !== undefined && item.questions.some(({ id: qid }) => qid === changes.qid)) {
+          const next: GuestRecord = { ...item, flags: [...item.flags], updatedAt: Date.now() };
+          next.flags = changes.flagged ? [...new Set([...next.flags, changes.qid])] : next.flags.filter((qid) => qid !== changes.qid);
+          result = toAttempt(next, objectives);
+          store.put(next);
+          queueGlobalFlagSync(store, course, id, changes.qid, changes.flagged, next.updatedAt);
+        } else result = toAttempt(item, objectives);
+        return;
+      }
+      const now = Date.now();
+      const gradingDeferred = correctionsUnavailable && preset(item);
+      if (gradingDeferred && item.deadline !== null && item.deadline <= now &&
+          !(changes.finalSync && changes.qid && typeof changes.answer === "object" &&
+            now - item.deadline < writtenSyncGraceMs && item.questions.some((q) => q.id === changes.qid && q.fields?.length))) {
+        result = toAttempt(item, objectives, true);
+        return;
+      }
+      const next: GuestRecord = { ...item, answers: { ...item.answers }, flags: [...item.flags], checked: [...item.checked], updatedAt: now };
+      if (changes.qid && changes.answer !== undefined && next.questions.some((q) => q.id === changes.qid) &&
+          !(next.mode === "study" && next.checked.includes(changes.qid))) {
+        const q = next.questions.find(({ id: qid }) => qid === changes.qid)!;
+        const answer = sanitizeAnswer(q, typeof changes.answer === "object" ? writtenValues(changes.answer) : changes.answer);
+        if (answer === undefined) delete next.answers[changes.qid]; else next.answers[changes.qid] = answer;
+      }
+      if (changes.qid && changes.flagged !== undefined) next.flags = changes.flagged ? [...new Set([...next.flags, changes.qid])] : next.flags.filter((qid) => qid !== changes.qid);
+      if (changes.qid && changes.flagged !== undefined) queueGlobalFlagSync(store, course, id, changes.qid, changes.flagged, next.updatedAt);
+      if (!gradingDeferred && changes.qid && changes.check && next.mode === "study") {
+        const question = next.questions.find(({ id: qid }) => qid === changes.qid);
+        if (question && answerComplete(question, next.answers[question.id])) next.checked = [...new Set([...next.checked, changes.qid])];
+      }
+      if (typeof changes.cursor === "number") next.cursor = Math.max(0, Math.min(next.questions.length - 1, changes.cursor));
+      if (!gradingDeferred && (changes.submit || (next.deadline !== null && next.deadline <= now))) next.submittedAt = now;
+      result = toAttempt(next, objectives, gradingDeferred);
+      store.put(next);
+    };
+    request.onerror = () => reject(request.error ?? new Error("Could not read guest attempt."));
+    tx.oncomplete = () => { db.close(); resolve(result); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not save guest attempt.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not save guest attempt.")); };
+  });
+}
+function queueGlobalFlagSync(store: IDBObjectStore, course: string, sourceId: string, qid: string, flagged: boolean, updatedAt: number) {
+  const request = store.index("course").getAll(course);
+  request.onsuccess = () => {
+    for (const record of request.result as GuestRecord[]) {
+      if (record.id === sourceId || !record.questions.some(({ id }) => id === qid)) continue;
+      const flags = flagged ? [...new Set([...record.flags, qid])] : record.flags.filter((id) => id !== qid);
+      if (flags.length === record.flags.length && flags.every((id, index) => id === record.flags[index])) continue;
+      store.put({ ...record, flags, updatedAt });
+    }
+  };
+}
+
+export async function listGuestReview(course: string, banks?: Record<string, Question[]>): Promise<{ items: GuestReviewItem[]; staleCount: number }> {
+  const rows = await transact("readonly", (store) => store.index("course").getAll(course)) as GuestRecord[];
+  const globalFlags = new Set(rows.flatMap(({ flags }) => flags));
+  const latest = new Map<string, { question: Question; item: GuestRecord }>();
+  let staleCount = 0;
+  const submitted = rows.filter(({ submittedAt }) => submittedAt !== null)
+    .sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0) || b.updatedAt - a.updatedAt);
+  for (const saved of submitted) {
+    const item = reconcileGuestPreset(saved, banks);
+    if (!item) { staleCount++; continue; }
+    if (item !== saved && JSON.stringify(item.questions) !== JSON.stringify(saved.questions))
+      await transact("readwrite", (store) => store.put(item));
+    for (const question of item.questions) if (!latest.has(question.id)) latest.set(question.id, { question, item });
+  }
+  const items = [...latest.entries()].flatMap(([qid, { question, item }]) => {
+    const result = review(question, item.answers[qid]);
+    const flagged = globalFlags.has(qid);
+    const missed = !result.correct;
+    return missed || flagged ? [{ question, review: result, attemptId: item.id, flagged, missed, updatedAt: item.submittedAt ?? item.updatedAt }] : [];
+  }).sort((a, b) => Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt);
+  return { items, staleCount };
+}
+export async function acknowledgeGuestAttempts(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const db = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(storeName, "readwrite");
+    const store = tx.objectStore(storeName);
+    ids.forEach((id) => store.delete(id));
+    tx.oncomplete = () => { db.close(); resolve(); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest attempts.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest attempts.")); };
+  });
+}
+export async function acknowledgeUnchangedGuestAttempts(records: GuestExportRecord[]): Promise<string[]> {
+  if (!records.length) return [];
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, "readwrite");
+    const store = tx.objectStore(storeName);
+    const deleted: string[] = [];
+    for (const expected of records) {
+      const request = store.get(expected.id);
+      request.onsuccess = () => {
+        const current = request.result as GuestRecord | undefined;
+        const currentExport = current && isImportableGuestExam(current) ? toExportRecord(current) : undefined;
+        const unchanged = currentExport && JSON.stringify(stableValue(currentExport)) === JSON.stringify(stableValue(expected));
+        if (unchanged) { store.delete(expected.id); deleted.push(expected.id); }
+      };
+    }
+    tx.oncomplete = () => { db.close(); resolve(deleted); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest attempts.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest attempts.")); };
+  });
+}
+function toExportRecord(row: GuestRecord & { version: string }): GuestExportRecord {
+  return { id: row.id, course: row.course, version: row.version, mode: row.mode,
+    createdAt: row.createdAt, updatedAt: row.updatedAt, deadline: row.deadline, submittedAt: row.submittedAt,
+    answers: row.answers, flags: row.flags, checked: row.checked, cursor: row.cursor };
+}
+function stableValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, child]) => [key, stableValue(child)]));
+  return value;
+}
+export async function exportGuestAttempts(course?: string): Promise<GuestExportRecord[]> {
+  const rows = course
+    ? await transact("readonly", (store) => store.index("course").getAll(course))
+    : await transact("readonly", (store) => store.getAll());
+  return (rows as GuestRecord[]).filter(isImportableGuestExam).map(toExportRecord);
+}
+function toGuestDrillExport(row: GuestRecord): GuestDrillExportRecord | undefined {
+  if (row.kind !== "drill" || !row.questions.length) return;
+  const common = { id: row.id, course: row.course, title: row.title ?? "Quick drill", mode: row.mode,
+    createdAt: row.createdAt, updatedAt: row.updatedAt, deadline: row.deadline, submittedAt: row.submittedAt,
+    answers: row.answers, flags: row.flags, checked: row.checked, cursor: row.cursor };
+  if (row.drillType === "calculation") {
+    const calculations = row.questions.map((question) => question.calculationSource && ({
+      id: question.id, templateId: question.calculationSource.templateId, inputs: question.calculationSource.inputs,
+      objectiveIds: question.objectiveIds,
+    }));
+    if (calculations.some((item) => !item)) return;
+    return { ...common, kind: "calculation", calculations: calculations as CalculationImportItem[] };
+  }
+  return { ...common, kind: "catalog", questionIds: row.questions.map(({ id }) => id) };
+}
+export async function exportGuestDrillAttempts(course?: string): Promise<GuestDrillExportRecord[]> {
+  const rows = course ? await transact("readonly", (store) => store.index("course").getAll(course)) : await transact("readonly", (store) => store.getAll());
+  return (rows as GuestRecord[]).flatMap((row) => { const exported = toGuestDrillExport(row); return exported ? [exported] : []; });
+}
+export async function acknowledgeUnchangedGuestDrills(records: GuestDrillExportRecord[]): Promise<string[]> {
+  if (!records.length) return [];
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, "readwrite");
+    const store = tx.objectStore(storeName);
+    const deleted: string[] = [];
+    for (const expected of records) {
+      const request = store.get(expected.id);
+      request.onsuccess = () => {
+        const current = request.result as GuestRecord | undefined;
+        const currentExport = current && toGuestDrillExport(current);
+        if (currentExport && JSON.stringify(stableValue(currentExport)) === JSON.stringify(stableValue(expected))) {
+          store.delete(expected.id); deleted.push(expected.id);
+        }
+      };
+    }
+    tx.oncomplete = () => { db.close(); resolve(deleted); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest drills.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest drills.")); };
+  });
+}
+export async function countUnimportableGuestAttempts(course?: string): Promise<number> {
+  const rows = course
+    ? await transact("readonly", (store) => store.index("course").getAll(course))
+    : await transact("readonly", (store) => store.getAll());
+  const attempts = rows as GuestRecord[];
+  const ai = await listAllGuestAI();
+  const validArtifacts = new Set(ai.filter(({ artifact }) => typeof artifact === "string" && artifact.length > 0).map(({ id }) => id));
+  return attempts.filter((row) => !isImportableGuestExam(row) && !toGuestDrillExport(row) && !(row.kind === "ai" && row.guestAIId && validArtifacts.has(row.guestAIId))).length;
+}
+export async function countUnimportableGuestAIRecords(): Promise<number> {
+  const rows = await listAllGuestAI();
+  return rows.filter(({ artifact, continuation }) => !artifact && !continuation).length;
+}
+function isImportableGuestExam(item: GuestRecord): item is GuestRecord & { version: string } {
+  return preset(item) && typeof item.version === "string";
+}
+
+function aiTransact<T>(mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>, name = aiStoreName): Promise<T> {
+  return openDb().then((db) => new Promise<T>((resolve, reject) => {
+    const tx = db.transaction(name, mode);
+    let result: T;
+    let request: IDBRequest<T>;
+    try { request = operation(tx.objectStore(name)); }
+    catch (error) { db.close(); reject(error); return; }
+    request.onsuccess = () => { result = request.result; };
+    tx.oncomplete = () => { db.close(); resolve(result); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Guest study data could not be saved.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest study data could not be saved.")); };
+  }));
+}
+export async function listGuestAI(course: string): Promise<GuestAIRecord[]> {
+  const rows = await aiTransact("readonly", (store) => store.index("course").getAll(course));
+  return (rows as GuestAIRecord[]).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+export async function listAllGuestAI(): Promise<GuestAIRecord[]> {
+  const rows = await aiTransact("readonly", (store) => store.getAll());
+  return (rows as GuestAIRecord[]).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+export async function getGuestAI(id: string): Promise<GuestAIRecord | undefined> {
+  return aiTransact("readonly", (store) => store.get(id)) as Promise<GuestAIRecord | undefined>;
+}
+export async function putGuestAI(record: GuestAIRecord): Promise<void> { await aiTransact("readwrite", (store) => store.put(record)); }
+// Compare the input continuation in the same IndexedDB transaction as the write.
+// A delayed response must never replace newer progress or resurrect a deleted draft.
+export async function guestAILease(id: string, owner: string, release = false): Promise<boolean> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(aiStoreName, "readwrite");
+    const store = tx.objectStore(aiStoreName);
+    let claimed = false;
+    const request = store.get(id);
+    request.onsuccess = () => {
+      const current = request.result as GuestAIRecord | undefined;
+      if (!current) return;
+      const held = current.lease && current.lease.owner !== owner && current.lease.until > Date.now();
+      if (release) {
+        if (current.lease?.owner === owner) { delete current.lease; store.put(current); }
+      } else if (!held) {
+        current.lease = { owner, until: Date.now() + 105_000 };
+        store.put(current); claimed = true;
+      }
+    };
+    tx.oncomplete = () => { db.close(); resolve(claimed); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not coordinate guest drafts.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest coordination was interrupted.")); };
+  });
+}
+export async function setGuestAIManualPause(id: string, paused: boolean): Promise<GuestAIRecord | undefined> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(aiStoreName, "readwrite");
+    const store = tx.objectStore(aiStoreName);
+    let saved: GuestAIRecord | undefined;
+    const request = store.get(id);
+    request.onsuccess = () => {
+      const current = request.result as GuestAIRecord | undefined;
+      if (current) {
+        const build = current.build && typeof current.build === "object"
+          ? current.build as Record<string, unknown> : undefined;
+        const pause = build?.pause && typeof build.pause === "object" ? build.pause as Record<string, unknown> : undefined;
+        const nextBuild = build ? {
+          ...build,
+          status: paused ? "paused" : build.status === "ready" ? "ready" : "building",
+          ...(paused ? { pause: { kind: "user" }, issue: null }
+            : pause?.kind === "user" ? { pause: undefined } : {}),
+        } : current.build;
+        saved = { ...current, manualPause: paused, build: nextBuild, updatedAt: Date.now() };
+        store.put(saved);
+      }
+    };
+    tx.oncomplete = () => { db.close(); resolve(saved); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Guest pause could not be saved.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest pause was interrupted.")); };
+  });
+}
+export async function saveGuestAIResponse(expected: GuestAIRecord, next: GuestAIRecord): Promise<GuestAIRecord | undefined> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(aiStoreName, "readwrite");
+    const store = tx.objectStore(aiStoreName);
+    let saved: GuestAIRecord | undefined;
+    const request = store.get(expected.id);
+    request.onsuccess = () => {
+      const current = request.result as GuestAIRecord | undefined;
+      if (!current || current.continuation !== expected.continuation || current.artifact) { saved = current; return; }
+      const nextBuild = next.build && typeof next.build === "object" ? next.build as Record<string, unknown> : undefined;
+      const nextPause = nextBuild?.pause && typeof nextBuild.pause === "object" ? nextBuild.pause as Record<string, unknown> : undefined;
+      if (current.manualPause && nextPause?.kind !== "user") { saved = current; return; }
+      saved = { ...next, manualPause: current.manualPause, lease: current.lease, pendingStep: undefined };
+      store.put(saved);
+    };
+    tx.oncomplete = () => { db.close(); resolve(saved); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Guest progress could not be saved.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest progress save was interrupted.")); };
+  });
+}
+
+export async function deleteGuestAI(id: string): Promise<void> { await aiTransact("readwrite", (store) => store.delete(id)); }
+
+export async function listGuestTutorChats(course: string): Promise<GuestTutorChat[]> {
+  const rows = await aiTransact("readonly", (store) => store.index("course").getAll(course), tutorStoreName);
+  return (rows as GuestTutorChat[]).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+export async function exportGuestTutorChats(course?: string): Promise<GuestTutorChat[]> {
+  const rows = course ? await aiTransact("readonly", (store) => store.index("course").getAll(course), tutorStoreName)
+    : await aiTransact("readonly", (store) => store.getAll(), tutorStoreName);
+  return rows as GuestTutorChat[];
+}
+export async function acknowledgeGuestTutorChats(records: Pick<GuestTutorChat, "id" | "updatedAt" | "messages">[]): Promise<string[]> {
+  if (!records.length) return [];
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(tutorStoreName, "readwrite");
+    const store = tx.objectStore(tutorStoreName);
+    const deleted: string[] = [];
+    for (const expected of records) {
+      const request = store.get(expected.id);
+      request.onsuccess = () => {
+        const current = request.result as GuestTutorChat | undefined;
+        if (current && current.updatedAt === expected.updatedAt && JSON.stringify(stableValue(current.messages)) === JSON.stringify(stableValue(expected.messages))) {
+          store.delete(expected.id); deleted.push(expected.id);
+        }
+      };
+    }
+    tx.oncomplete = () => { db.close(); resolve(deleted); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest tutor chats.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest tutor chats.")); };
+  });
+}
+export async function listGuestTutorAttemptContexts(course: string, objectives: Objective[], banks?: Record<string, Question[]>): Promise<GuestTutorAttemptContext[]> {
+  const rows = await transact("readonly", (store) => store.index("course").getAll(course)) as GuestRecord[];
+  const contexts: GuestTutorAttemptContext[] = [];
+  for (const saved of rows) {
+    const item = reconcileGuestPreset(saved, banks);
+    if (!item || item.kind === "ai" && !item.guestAIId) continue;
+    const visible = new Set(item.submittedAt !== null ? item.questions.map(({ id }) => id) : item.checked);
+    if (!visible.size) continue;
+    const results = item.questions.filter(({ id }) => visible.has(id)).map((question) => ({ question, result: review(question, item.answers[question.id]) }));
+    const objectiveTotals = new Map<string, { correct: number; total: number }>();
+    for (const { result } of results) for (const objectiveId of result.objectiveIds) {
+      const current = objectiveTotals.get(objectiveId) ?? { correct: 0, total: 0 };
+      current.total++;
+      if (result.correct) current.correct++;
+      objectiveTotals.set(objectiveId, current);
+    }
+    contexts.push({ id: item.id, title: item.title ?? (item.version ? "Practice exam " + item.version : "Quick drill"),
+      mode: item.mode, version: item.version, ...(item.guestAIId ? { guestAIId: item.guestAIId } : {}), submittedAt: item.submittedAt,
+      questions: results.map(({ question, result }) => ({ id: question.id, stem: question.stem, correct: result.correct, answered: result.response })),
+      objectives: [...objectiveTotals].flatMap(([id, score]) => objectives.some((objective) => objective.id === id) ? [{ id, ...score }] : []),
+    });
+  }
+  return contexts.sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0));
+}
+export async function getGuestTutorChat(id: string): Promise<GuestTutorChat | undefined> {
+  return aiTransact("readonly", (store) => store.get(id), tutorStoreName) as Promise<GuestTutorChat | undefined>;
+}
+export async function putGuestTutorChat(chat: GuestTutorChat): Promise<void> { await aiTransact("readwrite", (store) => store.put(chat), tutorStoreName); }
+export async function deleteGuestTutorChat(id: string): Promise<void> { await aiTransact("readwrite", (store) => store.delete(id), tutorStoreName); }
+
+export async function exportGuestAIImports(): Promise<GuestAIImportBatch[]> {
+  const [aiRecords, attemptRecords] = await Promise.all([
+    listAllGuestAI(), transact("readonly", (store) => store.getAll()),
+  ]);
+  const attempts = attemptRecords as GuestRecord[];
+  return aiRecords.flatMap((record) => {
+    if (!record.artifact) return [];
+    const linked = attempts.filter((item) => item.kind === "ai" && item.guestAIId === record.id).map((item) => ({
+      id: item.id, guestAIId: record.id, mode: item.mode, createdAt: item.createdAt, updatedAt: item.updatedAt,
+      deadline: item.deadline, submittedAt: item.submittedAt, answers: item.answers, flags: item.flags, checked: item.checked, cursor: item.cursor,
+    }));
+    return [{ id: record.id, artifact: record.artifact, attempts: linked }];
+  });
+}
+export async function exportGuestAIDrafts(): Promise<GuestAIDraftExport[]> {
+  const records = await listAllGuestAI();
+  return records.flatMap((record) => {
+    if (!record.continuation || record.artifact) return [];
+    const build = record.build && typeof record.build === "object" ? record.build as Record<string, unknown> : undefined;
+    const pause = build?.pause && typeof build.pause === "object" ? build.pause as Record<string, unknown> : undefined;
+    if (record.manualPause && pause?.kind !== "user") return [];
+    return [{ id: record.id, course: record.course, title: record.title, updatedAt: record.updatedAt, continuation: record.continuation }];
+  });
+}
+export async function acknowledgeUnchangedGuestAIDrafts(records: GuestAIDraftExport[]): Promise<string[]> {
+  if (!records.length) return [];
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([aiStoreName, storeName], "readwrite");
+    const stored = tx.objectStore(aiStoreName);
+    const attempts = tx.objectStore(storeName);
+    const deleted: string[] = [];
+    for (const expected of records) {
+      let current: GuestAIRecord | undefined;
+      let linked: GuestRecord[] | undefined;
+      const maybeDelete = () => {
+        if (!current || !linked) return;
+        if (current.continuation === expected.continuation && current.updatedAt === expected.updatedAt && linked.length === 0) {
+          stored.delete(expected.id);
+          deleted.push(expected.id);
+        }
+      };
+      const recordRequest = stored.get(expected.id);
+      recordRequest.onsuccess = () => { current = recordRequest.result as GuestAIRecord | undefined; maybeDelete(); };
+      const attemptRequest = attempts.index("guestAIId").getAll(expected.id);
+      attemptRequest.onsuccess = () => { linked = attemptRequest.result as GuestRecord[]; maybeDelete(); };
+    }
+    tx.oncomplete = () => { db.close(); resolve(deleted); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest AI drafts.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest AI drafts.")); };
+  });
+}
+export async function acknowledgeGuestAIArtifact(id: string, expectedArtifact: string): Promise<boolean> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([aiStoreName, storeName], "readwrite");
+    const store = tx.objectStore(aiStoreName);
+    const attemptStore = tx.objectStore(storeName);
+    let acknowledged = false;
+    let artifactRead = false;
+    let current: GuestAIRecord | undefined;
+    let linkedAttempts: GuestRecord[] | undefined;
+    const maybeDelete = () => {
+      if (!linkedAttempts || !artifactRead) return;
+      if (current?.artifact === expectedArtifact && linkedAttempts.length === 0) {
+        store.delete(id);
+        acknowledged = true;
+      }
+    };
+    const artifactRequest = store.get(id);
+    artifactRequest.onsuccess = () => { current = artifactRequest.result as GuestAIRecord | undefined; artifactRead = true; maybeDelete(); };
+    const attemptsRequest = attemptStore.index("guestAIId").getAll(id);
+    attemptsRequest.onsuccess = () => { linkedAttempts = attemptsRequest.result as GuestRecord[]; maybeDelete(); };
+    tx.oncomplete = () => { db.close(); resolve(acknowledged); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest exam.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest exam.")); };
+  });
+}
+export async function acknowledgeGuestAIImports(records: GuestAIImportAttempt[]): Promise<string[]> {
+  if (!records.length) return [];
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, "readwrite");
+    const store = tx.objectStore(storeName);
+    const deleted: string[] = [];
+    for (const expected of records) {
+      const request = store.get(expected.id);
+      request.onsuccess = () => {
+        const current = request.result as GuestRecord | undefined;
+        if (!current || current.kind !== "ai" || current.guestAIId !== expected.guestAIId) return;
+        const snapshot: GuestAIImportAttempt = {
+          id: current.id, guestAIId: current.guestAIId, mode: current.mode, createdAt: current.createdAt, updatedAt: current.updatedAt,
+          deadline: current.deadline, submittedAt: current.submittedAt, answers: current.answers, flags: current.flags, checked: current.checked, cursor: current.cursor,
+        };
+        if (JSON.stringify(stableValue(snapshot)) === JSON.stringify(stableValue(expected))) { store.delete(expected.id); deleted.push(expected.id); }
+      };
+    }
+    tx.oncomplete = () => { db.close(); resolve(deleted); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest AI attempts.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest AI attempts.")); };
+  });
+}
+
+export async function exportGuestBrowserData() {
+  const [attempts, ai, tutor] = await Promise.all([
+    transact("readonly", (store) => store.getAll()),
+    listAllGuestAI(),
+    aiTransact("readonly", (store) => store.getAll(), tutorStoreName),
+  ]);
+  return { version: 1 as const, exportedAt: Date.now(), attempts, ai, tutor };
+}
+
+export async function clearGuestBrowserData(): Promise<void> {
+  const database = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = database.transaction([storeName, aiStoreName, tutorStoreName], "readwrite");
+    tx.objectStore(storeName).clear();
+    tx.objectStore(aiStoreName).clear();
+    tx.objectStore(tutorStoreName).clear();
+    tx.oncomplete = () => { database.close(); resolve(); };
+    tx.onerror = () => { database.close(); reject(tx.error ?? new Error("Could not clear guest browser data.")); };
+    tx.onabort = () => { database.close(); reject(tx.error ?? new Error("Guest browser cleanup was interrupted.")); };
+  });
+}

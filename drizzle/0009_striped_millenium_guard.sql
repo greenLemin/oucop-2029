@@ -1,0 +1,1 @@
+CREATE INDEX `finals_ai_calls_day` ON `finals_ai_calls` (`day`);

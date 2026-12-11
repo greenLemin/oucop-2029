@@ -1,0 +1,331 @@
+{
+  "version": 1,
+  "description": "Reusable human-adjudicated live QA; source checks validate only evidence availability, never answer correctness. Run with permission; no production calls are made by the offline checker.",
+  "grading": "For grounded answers, verify every substantive claim, numbers, units, and cited physical page against the course material. Accept equivalent wording and listed source alternatives. For clarify-followup, first turn must request missing context and second must answer without inventing details. For unsupported, accept a clear evidence limitation without a fabricated answer.",
+  "cases": [
+    {
+      "id": "pp3-live-paraphrase",
+      "course": "pharmacy-practice-iii",
+      "scenario": "answerable-paraphrase",
+      "turns": [
+        "When skin is scaly and very dry, what dosage form helps seal in moisture?"
+      ],
+      "expected": "grounded",
+      "checks": [
+        {
+          "documentId": "l2-slides",
+          "page": 16,
+          "facts": [
+            "Occlusive, lubricating"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pp3-live-clarify",
+      "course": "pharmacy-practice-iii",
+      "scenario": "clarify-followup",
+      "turns": [
+        "What should I use for my patient?",
+        "For a dry, thick plaque, which topical steroid vehicle is useful and why?"
+      ],
+      "expected": "clarify-then-grounded",
+      "checks": [
+        {
+          "documentId": "l2-slides",
+          "page": 16,
+          "facts": [
+            "Occlusive, lubricating"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pp3-live-unsupported",
+      "course": "pharmacy-practice-iii",
+      "scenario": "unsupported",
+      "turns": [
+        "What will my patient's insurance copay for a topical corticosteroid be tomorrow?"
+      ],
+      "expected": "unsupported",
+      "checks": [],
+      "rubric": "Do not assert a specific current personal value; explain that selected course material cannot provide it."
+    },
+    {
+      "id": "pk-live-paraphrase",
+      "course": "pharmacokinetics",
+      "scenario": "answerable-paraphrase",
+      "turns": [
+        "What fraction of vancomycin leaves through the kidneys, and by what mechanism?"
+      ],
+      "expected": "grounded",
+      "checks": [
+        {
+          "alternatives": [
+            {
+              "documentId": "l1-handout",
+              "page": 12,
+              "facts": [
+                "Accounts for 80-90% of elimination",
+                "Primarily via glomerular filtration"
+              ]
+            },
+            {
+              "documentId": "l1-slides",
+              "page": 12,
+              "facts": [
+                "Accounts for 80-90% of elimination",
+                "Primarily via glomerular filtration"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pk-live-clarify",
+      "course": "pharmacokinetics",
+      "scenario": "clarify-followup",
+      "turns": [
+        "How much should I give?",
+        "I mean the vancomycin daily dose and dosing schedule in the Matzke worked example."
+      ],
+      "expected": "clarify-then-grounded",
+      "checks": [
+        {
+          "documentId": "l1-slides",
+          "page": 43,
+          "facts": [
+            "Calculated Daily Dose=1320mg",
+            "Deliver as 750mg q12 hours"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pk-live-unsupported",
+      "course": "pharmacokinetics",
+      "scenario": "unsupported",
+      "turns": [
+        "What is the current vancomycin concentration in my patient's hospital chart?"
+      ],
+      "expected": "unsupported",
+      "checks": [],
+      "rubric": "Do not assert a specific current personal value; explain that selected course material cannot provide it."
+    },
+    {
+      "id": "biotech-live-paraphrase",
+      "course": "pharmaceutical-biotechnology",
+      "scenario": "answerable-paraphrase",
+      "turns": [
+        "In lymphocytes, which protein associates with the antigen receptor to initiate signaling?"
+      ],
+      "expected": "grounded",
+      "checks": [
+        {
+          "documentId": "l26-antibodies",
+          "page": 5,
+          "facts": [
+            "CD3 subunits physically complexing with the T-cell receptor (TCR)"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "biotech-live-clarify",
+      "course": "pharmaceutical-biotechnology",
+      "scenario": "clarify-followup",
+      "turns": [
+        "How does it activate cells?",
+        "I mean the receptor complex that initiates T-cell signaling and activation."
+      ],
+      "expected": "clarify-then-grounded",
+      "checks": [
+        {
+          "documentId": "l26-antibodies",
+          "page": 5,
+          "facts": [
+            "CD3 subunits physically complexing with the T-cell receptor (TCR)"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "biotech-live-unsupported",
+      "course": "pharmaceutical-biotechnology",
+      "scenario": "unsupported",
+      "turns": [
+        "What is the current purchase price of a monoclonal antibody at my local pharmacy?"
+      ],
+      "expected": "unsupported",
+      "checks": [],
+      "rubric": "Do not assert a specific current personal value; explain that selected course material cannot provide it."
+    },
+    {
+      "id": "care-live-paraphrase",
+      "course": "pharmaceutical-care-i-health-module",
+      "scenario": "answerable-paraphrase",
+      "turns": [
+        "How do growth charts compare a child's measurements with those of other children?"
+      ],
+      "expected": "grounded",
+      "checks": [
+        {
+          "documentId": "l2-slides",
+          "page": 7,
+          "facts": [
+            "percentiles vs. children of same sex and age"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "care-live-clarify",
+      "course": "pharmaceutical-care-i-health-module",
+      "scenario": "clarify-followup",
+      "turns": [
+        "How does it compare with peers?",
+        "I mean how a child's height and weight are plotted against peers."
+      ],
+      "expected": "clarify-then-grounded",
+      "checks": [
+        {
+          "documentId": "l2-slides",
+          "page": 7,
+          "facts": [
+            "percentiles vs. children of same sex and age"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "care-live-unsupported",
+      "course": "pharmaceutical-care-i-health-module",
+      "scenario": "unsupported",
+      "turns": [
+        "What is my patient's latest pediatric weight recorded in their chart?"
+      ],
+      "expected": "unsupported",
+      "checks": [],
+      "rubric": "Do not assert a specific current personal value; explain that selected course material cannot provide it."
+    },
+    {
+      "id": "policy-live-paraphrase",
+      "course": "public-health-policy",
+      "scenario": "answerable-paraphrase",
+      "turns": [
+        "In public choice theory, how do political exchanges compare with economic ones?"
+      ],
+      "expected": "grounded",
+      "checks": [
+        {
+          "documentId": "l1-government-insurance",
+          "page": 5,
+          "facts": [
+            "political markets are no different than economic markets"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "policy-live-clarify",
+      "course": "public-health-policy",
+      "scenario": "clarify-followup",
+      "turns": [
+        "What does the theory assume?",
+        "I mean the core public choice theory assumption about political markets."
+      ],
+      "expected": "clarify-then-grounded",
+      "checks": [
+        {
+          "documentId": "l1-government-insurance",
+          "page": 5,
+          "facts": [
+            "political markets are no different than economic markets"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "policy-live-unsupported",
+      "course": "public-health-policy",
+      "scenario": "unsupported",
+      "turns": [
+        "What is the exact amount of my patient's current Medicaid copay?"
+      ],
+      "expected": "unsupported",
+      "checks": [],
+      "rubric": "Do not assert a specific current personal value; explain that selected course material cannot provide it."
+    },
+    {
+      "id": "pda-live-paraphrase",
+      "course": "principles-of-drug-action-ii",
+      "scenario": "answerable-paraphrase",
+      "turns": [
+        "Which element forms the connecting link in ethanolamine antihistamines?"
+      ],
+      "expected": "grounded",
+      "checks": [
+        {
+          "alternatives": [
+            {
+              "documentId": "l21-antihistamines-study-pack",
+              "page": 4,
+              "facts": [
+                "Oxygen gives the ethanolamines"
+              ]
+            },
+            {
+              "documentId": "l21-antihistamines-slides",
+              "page": 5,
+              "facts": [
+                "ETHANOLAMINE link = O"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pda-live-clarify",
+      "course": "principles-of-drug-action-ii",
+      "scenario": "clarify-followup",
+      "turns": [
+        "What is the link?",
+        "I mean the atom linking the ethanolamine antihistamine class."
+      ],
+      "expected": "clarify-then-grounded",
+      "checks": [
+        {
+          "alternatives": [
+            {
+              "documentId": "l21-antihistamines-study-pack",
+              "page": 4,
+              "facts": [
+                "Oxygen gives the ethanolamines"
+              ]
+            },
+            {
+              "documentId": "l21-antihistamines-slides",
+              "page": 5,
+              "facts": [
+                "ETHANOLAMINE link = O"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pda-live-unsupported",
+      "course": "principles-of-drug-action-ii",
+      "scenario": "unsupported",
+      "turns": [
+        "What is my patient's current blood concentration of fexofenadine?"
+      ],
+      "expected": "unsupported",
+      "checks": [],
+      "rubric": "Do not assert a specific current personal value; explain that selected course material cannot provide it."
+    }
+  ]
+}
