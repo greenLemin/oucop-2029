@@ -291,10 +291,12 @@ async function reviewDetails(scope: Scope, entries: ReviewStateRow[]) {
 }
 
 async function refreshCorrectedReviewEntries(scope: Scope) {
+  const builtInRepair = scope.course === publicHealthRepair.course ? publicHealthRepair.questionId : null;
   const { results } = await db().prepare(`SELECT r.* FROM finals_review_state r WHERE r.user_id=? AND r.course=?
-    AND EXISTS (SELECT 1 FROM finals_question_corrections c
-      WHERE c.course=r.course AND c.question_id=r.question_id AND c.subject IN ('',r.user_id))`)
-    .bind(scope.user, scope.course).all<ReviewStateRow>();
+    AND (EXISTS (SELECT 1 FROM finals_question_corrections c
+      WHERE c.course=r.course AND c.question_id=r.question_id AND c.subject IN ('',r.user_id))
+      ${builtInRepair ? "OR r.question_id=?" : ""})`)
+    .bind(scope.user, scope.course, ...(builtInRepair ? [builtInRepair] : [])).all<ReviewStateRow>();
   const changed = (await reviewDetails(scope, results)).filter(({ entry, missed }) => Number(missed) !== entry.missed);
   for (let offset = 0; offset < changed.length; offset += 25) {
     await db().batch(changed.slice(offset, offset + 25).map(({ entry, missed }) => db().prepare(`
