@@ -16,6 +16,20 @@ export function tokens(text: string) {
   return [...new Set((text.match(wordPattern) ?? []).map(searchTerm).filter(Boolean))];
 }
 
+function rawSearchTerm(raw: string) {
+  const word = raw.normalize("NFKC").toLowerCase();
+  if (shortTerms.has(word)) return word;
+  return word.length >= 3 && !ignored.has(word) ? word : "";
+}
+
+export function searchTerms(question: string) {
+  const cleaned = question.replace(/^\s*(?:state|list|compare)\s+/i, "");
+  const terms = new Set((cleaned.match(wordPattern) ?? []).map(rawSearchTerm).filter(Boolean));
+  if (/\b(?:structural|molecular) (?:template|motif|pattern)\b/i.test(question)) terms.add("pharmacophore");
+  if (/\bbiosimilar\w*\b/i.test(question) && /\b(?:approved|existing|original) biologic\b/i.test(question)) terms.add("reference");
+  return [...terms];
+}
+
 export function askTerms(question: string) {
   const terms = new Set(tokens(question.replace(/^\s*(?:state|list|compare)\s+/i, "")));
   if (/\b(?:structural|molecular) (?:template|motif|pattern)\b/i.test(question)) terms.add("pharmacophore");
