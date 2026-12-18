@@ -2308,6 +2308,11 @@
     gap: .4rem;
   }
 
+  .review-row-actions .icon-button {
+    width: 2.75rem;
+    height: 2.75rem;
+  }
+
   .review-lower-grid {
     display: grid;
     grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
