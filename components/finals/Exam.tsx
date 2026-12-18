@@ -1202,7 +1202,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             })}
           </div>
 
-          <div className={styles.reviewLegend} aria-label="Question status legend">
+          <div className={styles.reviewLegend} role="group" aria-label="Question status legend">
             {attempt.mode === "study" && <>
               <span className={styles.legendItem}>
                 <span className={`${styles.legendSwatch} ${styles.legendCorrect}`} aria-hidden="true"><Check size={10} /></span>
