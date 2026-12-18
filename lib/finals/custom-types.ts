@@ -28,8 +28,16 @@ export type ProviderProgress = {
   lastKind?: string;
   serviceCode?: string;
 };
+export type BuildStage = "reading" | "drafting" | "verifying" | "ready";
+export type ReadingProgress = {
+  sectionsRead: number;
+  totalSections: number;
+};
 export type CustomSummary = {
-  stage?: "drafting"|"verifying"|"ready";
+  stage?: BuildStage;
+  readingProgress?: ReadingProgress;
+  pendingCount?: number;
+  activeLabel?: string;
   id: string;
   title: string;
   settings: CustomSettings;
@@ -77,4 +85,42 @@ export function isProviderRetryPause(pause?: { kind: string }) {
 
 export function providerRetryDeadline(pause?: { kind: string; retryAt?: number }) {
   return isProviderRetryPause(pause) && Number.isFinite(pause?.retryAt) ? pause?.retryAt : undefined;
+}
+
+export function summarizeBuildProgress(
+  status: CustomStatus,
+  state: {
+    pending?: { items: unknown[] };
+    reading?: { notes: string[]; totalSections?: number };
+    activeTopic?: string;
+    activeObjective?: string;
+  },
+): {
+  stage: BuildStage;
+  pendingCount: number;
+  readingProgress?: ReadingProgress;
+  activeLabel?: string;
+} {
+  const pendingCount = state.pending?.items.length ?? 0;
+  const totalSections = state.reading?.totalSections;
+  const readingProgress = typeof totalSections === "number" && Number.isInteger(totalSections) && totalSections > 0
+    ? { sectionsRead: Math.min(state.reading?.notes.length ?? 0, totalSections), totalSections }
+    : undefined;
+  const stage: BuildStage = status === "ready"
+    ? "ready"
+    : pendingCount > 0
+      ? "verifying"
+      : status === "building" && readingProgress && readingProgress.sectionsRead < readingProgress.totalSections
+        ? "reading"
+        : "drafting";
+  const rawLabel = status === "ready" ? undefined : (state.activeObjective || state.activeTopic)?.trim();
+  const activeLabel = rawLabel
+    ? (rawLabel.length > 119 ? rawLabel.slice(0, 118).trimEnd() + "…" : rawLabel)
+    : undefined;
+  return {
+    stage,
+    pendingCount,
+    ...(readingProgress ? { readingProgress } : {}),
+    ...(activeLabel ? { activeLabel } : {}),
+  };
 }

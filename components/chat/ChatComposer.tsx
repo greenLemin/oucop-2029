@@ -1,15 +1,17 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
-import { useAnchoredPopover } from "./popover";
 import { RecoverableErrorBanner } from "@/components/ui/async-state";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 import type { AttachmentItem, Model, Skill } from "./types";
 
 type Props = {
   courseTitle?: string;
+  uploadsAllowed?: boolean;
+  signInHref?: string;
   text: string;
   onTextChange: (value: string) => void;
   onSend: () => void;
@@ -19,6 +21,8 @@ type Props = {
   error: string;
   onDismissError?: () => void;
   onRetryError?: () => void;
+  onRetry?: () => void;
+  retryAfterSeconds?: number;
   canSend: boolean;
   editing: boolean;
   onCancelEdit: () => void;
@@ -36,8 +40,9 @@ type Props = {
   threadSkillIds: string[];
   onRemoveSkill: (id: string) => void;
   onActivateSkill: (id: string) => void;
-  sourceIds: string[];
+  selectedSources: { id: string; label: string }[];
   evidenceOnly: boolean;
+  onRemoveSource: (id: string) => void;
   onClearSources: () => void;
   files: File[];
   onAddFiles: (incoming: File[]) => void;
@@ -62,15 +67,19 @@ function fileIcon(name: string) {
 }
 
 export function ChatComposer(props: Props) {
+  const uploadsAllowed = props.uploadsAllowed ?? true;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const listboxId = useId();
   const [dragging, setDragging] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState(false);
   const [skillIndex, setSkillIndex] = useState(0);
+  const [dismissedForText, setDismissedForText] = useState<string | null>(null);
   const {
     id: ringPopoverId,
     triggerRef: ringTriggerRef,
     popoverRef: ringPopoverRef,
-  } = useAnchoredPopover("end");
+  } = useAnchoredMenu("top", "end");
 
   const triggerMatch = /(?:^|\s)[@/]([a-z0-9-]*)$/i.exec(props.text);
   const matchingSkills = triggerMatch
@@ -81,6 +90,14 @@ export function ChatComposer(props: Props) {
   const activeSkillIndex = matchingSkills.length
     ? skillIndex % matchingSkills.length
     : 0;
+  const isAutocompleteOpen =
+    matchingSkills.length > 0 && dismissedForText !== props.text;
+  const activeSkill = isAutocompleteOpen
+    ? (matchingSkills[activeSkillIndex] ?? matchingSkills[0])
+    : undefined;
+  const activeOptionId = activeSkill
+    ? `${listboxId}-option-${activeSkill.id}`
+    : undefined;
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -103,6 +120,7 @@ export function ChatComposer(props: Props) {
       props.text.replace(/[@/][a-z0-9-]*$/i, "@" + skill.slug + " "),
     );
     props.onActivateSkill(skill.id);
+    setDismissedForText(null);
     setSkillIndex(0);
     requestAnimationFrame(() => textareaRef.current?.focus());
   };
@@ -119,7 +137,7 @@ export function ChatComposer(props: Props) {
     props.study ||
     props.quiz ||
     activeSkills.length > 0 ||
-    props.sourceIds.length > 0 ||
+    props.selectedSources.length > 0 ||
     props.evidenceOnly ||
     props.files.length > 0 ||
     selectedSavedFiles.length > 0;
@@ -138,8 +156,21 @@ export function ChatComposer(props: Props) {
           compact
           className="chat-error-banner-wrap"
           message={props.error}
-          onRetry={props.onRetryError}
           onDismiss={props.onDismissError}
+          onRetry={
+            props.onRetryError ??
+            (props.onRetry
+              ? () => {
+                  if ((props.retryAfterSeconds ?? 0) > 0) return;
+                  props.onRetry?.();
+                }
+              : undefined)
+          }
+          retryLabel={
+            (props.retryAfterSeconds ?? 0) > 0
+              ? `Retry in ${props.retryAfterSeconds}s`
+              : "Retry"
+          }
           retrying={props.busy}
         />
       )}
@@ -151,22 +182,49 @@ export function ChatComposer(props: Props) {
         </div>
       )}
 
+      {uploadNotice && !uploadsAllowed && (
+        <div role="status" className="chat-upload-signin-banner">
+          <span>Sign in to upload files or media to Tutor chats.</span>
+          <div className="chat-upload-signin-actions">
+            {props.signInHref && (
+              <a className="chat-btn-primary" href={props.signInHref} target="_top">
+                Sign in
+              </a>
+            )}
+            <button
+              type="button"
+              className="chat-icon-btn"
+              aria-label="Dismiss upload notice"
+              onClick={() => setUploadNotice(false)}
+            >
+              <X size={15} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <div
         className={"chat-composer" + (dragging ? " is-dragging" : "")}
         onDragOver={(e) => {
           e.preventDefault();
-          setDragging(true);
+          if (uploadsAllowed) setDragging(true);
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={(e) => {
           e.preventDefault();
           setDragging(false);
           const dropped = Array.from(e.dataTransfer.files);
-          if (dropped.length) props.onAddFiles(dropped);
+          if (!dropped.length) return;
+          if (!uploadsAllowed) {
+            setUploadNotice(true);
+            return;
+          }
+          props.onAddFiles(dropped);
         }}
       >
-        {matchingSkills.length > 0 && (
+        {isAutocompleteOpen && (
           <div
+            id={listboxId}
             className="chat-skill-autocomplete"
             role="listbox"
             aria-label="Skill suggestions"
@@ -174,10 +232,13 @@ export function ChatComposer(props: Props) {
             {matchingSkills.map((s, idx) => (
               <button
                 key={s.id}
+                id={`${listboxId}-option-${s.id}`}
                 type="button"
                 role="option"
+                tabIndex={-1}
                 aria-selected={idx === activeSkillIndex}
                 className={idx === activeSkillIndex ? "is-highlighted" : ""}
+                onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setSkillIndex(idx)}
                 onClick={() => applySkill(s)}
               >
@@ -240,25 +301,57 @@ export function ChatComposer(props: Props) {
                 </button>
               </span>
             ))}
-            {(props.sourceIds.length > 0 || props.evidenceOnly) && (
-              <span className="chat-pill is-source">
-                <button
-                  type="button"
-                  className="chat-pill-label-btn"
-                  onClick={props.onOpenSources}
-                >
-                  {props.sourceIds.length > 0
-                    ? `${props.sourceIds.length} source${props.sourceIds.length === 1 ? "" : "s"}`
-                    : "Sources only"}
-                </button>
-                <button
-                  type="button"
-                  aria-label="Reset source focus"
-                  onClick={props.onClearSources}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              </span>
+            {props.selectedSources.length > 0 ? (
+              <>
+                {props.selectedSources.slice(0, 2).map((s) => (
+                  <span className="chat-pill is-source" key={s.id}>
+                    <FileText size={13} aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="chat-pill-label-btn"
+                      onClick={props.onOpenSources}
+                      title={s.label}
+                    >
+                      {s.label}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={"Remove " + s.label}
+                      onClick={() => props.onRemoveSource(s.id)}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+                {props.selectedSources.length > 2 && (
+                  <button
+                    type="button"
+                    className="chat-pill is-source is-more"
+                    onClick={props.onOpenSources}
+                  >
+                    +{props.selectedSources.length - 2} more
+                  </button>
+                )}
+              </>
+            ) : (
+              props.evidenceOnly && (
+                <span className="chat-pill is-source">
+                  <button
+                    type="button"
+                    className="chat-pill-label-btn"
+                    onClick={props.onOpenSources}
+                  >
+                    Sources only
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Reset source focus"
+                    onClick={props.onClearSources}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                </span>
+              )
             )}
             {selectedSavedFiles.map((a) => (
               <span className="chat-pill is-file" key={a.id}>
@@ -294,11 +387,19 @@ export function ChatComposer(props: Props) {
           rows={1}
           value={props.text}
           onChange={(e) => {
+            setDismissedForText(null);
             setSkillIndex(0);
             props.onTextChange(e.target.value);
           }}
           onKeyDown={(e) => {
-            if (matchingSkills.length > 0) {
+            if (isAutocompleteOpen) {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setDismissedForText(props.text);
+                setSkillIndex(0);
+                return;
+              }
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setSkillIndex((i) => (i + 1) % matchingSkills.length);
@@ -311,11 +412,12 @@ export function ChatComposer(props: Props) {
                 );
                 return;
               }
-              if (e.key === "Enter" || e.key === "Tab") {
+              if (
+                (e.key === "Enter" || e.key === "Tab") &&
+                !e.nativeEvent.isComposing
+              ) {
                 e.preventDefault();
-                applySkill(
-                  matchingSkills[activeSkillIndex] ?? matchingSkills[0],
-                );
+                if (activeSkill) applySkill(activeSkill);
                 return;
               }
             }
@@ -326,35 +428,49 @@ export function ChatComposer(props: Props) {
           }}
           onPaste={(e) => {
             if (e.clipboardData.files.length) {
+              if (!uploadsAllowed) {
+                e.preventDefault();
+                setUploadNotice(true);
+                return;
+              }
               props.onAddFiles(Array.from(e.clipboardData.files));
             }
           }}
           placeholder={props.courseTitle ? "Ask about " + props.courseTitle + "…" : "Ask anything about your courses…"}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={isAutocompleteOpen}
+          aria-controls={isAutocompleteOpen ? listboxId : undefined}
+          aria-activedescendant={activeOptionId}
           aria-label="Message"
         />
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          hidden
-          onChange={(e) => {
-            const picked = Array.from(e.target.files || []);
-            if (picked.length) props.onAddFiles(picked);
-            e.target.value = "";
-          }}
-        />
+        {uploadsAllowed && (
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              const picked = Array.from(e.target.files || []);
+              if (picked.length) props.onAddFiles(picked);
+              e.target.value = "";
+            }}
+          />
+        )}
 
         <div className="chat-composer-bar">
           <div className="chat-composer-left">
             <ComposerPlusMenu
               courseTitle={props.courseTitle}
+              uploadsAllowed={uploadsAllowed}
+              signInHref={props.signInHref}
               study={props.study}
               onToggleStudy={props.onToggleStudy}
               quiz={props.quiz}
               onToggleQuiz={props.onToggleQuiz}
               activeSkillCount={activeSkills.length}
-              focusedSourceCount={props.sourceIds.length}
+              focusedSourceCount={props.selectedSources.length}
               evidenceOnly={props.evidenceOnly}
               threadFileCount={props.attachments.length}
               onAttachClick={() => fileInputRef.current?.click()}
@@ -403,6 +519,8 @@ export function ChatComposer(props: Props) {
                 id={ringPopoverId}
                 ref={ringPopoverRef}
                 popover="auto"
+                role="dialog"
+                aria-label="Conversation memory"
                 className="chat-popover chat-ring-popover"
                 data-align="end"
               >
@@ -423,7 +541,6 @@ export function ChatComposer(props: Props) {
               effort={props.effort}
               onSelect={props.onSelectModel}
               disabled={props.busy}
-              loading={props.loadingModels}
             />
 
             {props.busy ? (

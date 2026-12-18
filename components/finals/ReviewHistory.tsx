@@ -1,5 +1,6 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import type { AttemptSummary } from "@/lib/finals/types";
 import { ActionEmptyState, AsyncLoadingState, RecoverableErrorBanner } from "@/components/ui/async-state";
 import { dateLabel } from "./client";
@@ -30,9 +31,23 @@ export function ReviewHistory({
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
   const [kind, setKind] = useState("all");
+  const announce = useAnnounce();
+  const interacted = useRef(false);
   const shown = attempts.filter((entry) => entry.title.toLowerCase().includes(query.trim().toLowerCase()) &&
     (status === "all" || (status === "completed" ? Boolean(entry.submittedAt) : !entry.submittedAt)) &&
     (kind === "all" || (entry.kind ?? (entry.customExamId ? "ai" : entry.version ? "premade" : "drill")) === kind));
+
+  useEffect(() => {
+    if (!interacted.current) return;
+    const timer = window.setTimeout(() => {
+      if (shown.length === 0) {
+        announce(attempts.length ? "No matching sessions." : "No sessions yet.", "polite");
+      } else {
+        announce(`Showing ${shown.length} ${shown.length === 1 ? "session" : "sessions"}.`, "polite");
+      }
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [query, status, kind, shown.length, attempts.length, announce]);
 
   return <section className="panel" aria-labelledby="review-history-title">
     <div className="panel-split">
@@ -49,9 +64,9 @@ export function ReviewHistory({
       />
     ) : <>
       <div className={styles.controls}>
-        <label className="field">Search<input type="search" placeholder="Session title" value={query} onChange={(event) => setQuery(event.target.value)} /></label>
-        <label className="field">Status<select value={status} onChange={(event) => setStatus(event.target.value)}><option value="all">All statuses</option><option value="completed">Completed</option><option value="active">In progress</option></select></label>
-        <label className="field">Type<select value={kind} onChange={(event) => setKind(event.target.value)}><option value="all">All types</option><option value="premade">Premade</option><option value="drill">Drill</option><option value="ai">AI exam</option></select></label>
+        <label className="field">Search<input type="search" placeholder="Session title" value={query} onChange={(event) => { interacted.current = true; setQuery(event.target.value); }} /></label>
+        <label className="field">Status<select value={status} onChange={(event) => { interacted.current = true; setStatus(event.target.value); }}><option value="all">All statuses</option><option value="completed">Completed</option><option value="active">In progress</option></select></label>
+        <label className="field">Type<select value={kind} onChange={(event) => { interacted.current = true; setKind(event.target.value); }}><option value="all">All types</option><option value="premade">Premade</option><option value="drill">Drill</option><option value="ai">AI exam</option></select></label>
       </div>
       {shown.length ? <ul className="content-list">{shown.map((entry) => {
         const type = entry.kind ?? (entry.customExamId ? "ai" : entry.version ? "premade" : "drill");
