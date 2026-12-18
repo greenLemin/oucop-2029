@@ -13,6 +13,7 @@
     "verify:classmate": "node scripts/verify-classmate-ready.mjs",
     "verify:final-sync": "npx tsx scripts/verify-final-exam-sync.ts",
     "verify:pda": "npx tsx scripts/verify-pda.ts data/principles-of-drug-action-ii.json",
+    "verify:pdf-pruning": "node scripts/verify-pdf-pruning.mjs",
     "verify:guest-practice": "npx tsx scripts/verify-guest-practice.ts",
     "verify:chat": "node --env-file=.dev.vars scripts/migration/verify.mjs https://migration-oucop-2029.jacobalmeida200211.workers.dev --embedding",
     "verify:worker-size": "node scripts/verify-worker-size.mjs",
