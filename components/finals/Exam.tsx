@@ -5,7 +5,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   AlertCircle,
   ArrowLeft,
+  BookOpen,
   Check,
+  Eraser,
   Minus,
   Bookmark,
   CheckCircle2,
@@ -13,19 +15,34 @@ import {
   Clock3,
   FileText,
   Keyboard,
+  Layers,
   MessageCircle,
+  Pause,
+  Play,
   Strikethrough,
   X,
   XCircle,
 } from "lucide-react";
 import { courseLink, sourceLink } from "@/lib/finals/links";
+import { safeStudyLink } from "@/lib/finals/study-items";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
+import { effectiveQuestionAnswer, reconcilePendingChoice, resolvePendingAnswer, type PendingChoice } from "@/lib/finals/exam-recovery";
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import type { Answer, Attempt, Choice, QuestionReview } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
+import { ExamCalculator } from "./ExamCalculator";
+import { ExamReferenceDrawer } from "./ExamReferenceDrawer";
+import {
+  loadQuestionMarks,
+  saveQuestionMarks,
+  splitBlockSegments,
+  toggleHighlightRange,
+  type QuestionMarks,
+  type StemHighlight,
+} from "./exam-annotations";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
-import { Notice, SourceLinks } from "./Shared";
+import { Notice, SourceLinks, cleanSourceLabel } from "./Shared";
 import styles from "./Exam.module.css";
 
 const resultFilters = ["all", "missed", "flagged", "correct", "incorrect", "unanswered"] as const;
@@ -156,12 +173,13 @@ export type GuestExamTransport = {
   retryMissed?: () => Promise<void>;
   load: (signal?: AbortSignal) => Promise<Attempt>;
   mutate: (body: Record<string, unknown>) => Promise<Attempt>;
-  reportQuestion: (body: { qid: string; category: string }) => Promise<{ id: string; status: string; detail: string | null }>;
+  reportQuestion: (body: { qid: string; category: string; comment?: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
 export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, guestTransport }: {
   customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; guestTransport?: GuestExamTransport;
 }) {
+  const { items: studyItems, save: saveStudy, status: studyStatus } = useStudy(course);
   const [attempt, setAttempt] = useState<Attempt>();
   const [index, setIndex] = useState(0);
   const [deadlineReached, setDeadlineReached] = useState(false);
@@ -205,14 +223,22 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const shortcutsDialog = useRef<HTMLDialogElement>(null);
   const navigator = useRef<HTMLDetailsElement>(null);
   const navigatorScroll = useRef<HTMLDivElement>(null);
+  const referenceTriggerRef = useRef<HTMLButtonElement>(null);
+  const [referenceOpen, setReferenceOpen] = useState(false);
+  const [activeFieldId, setActiveFieldId] = useState<string>();
+  const [marksByQuestion, setMarksByQuestion] = useState<Record<string, QuestionMarks>>({});
   const [draft, setDraft] = useState<Draft>();
+  const [pendingChoice, setPendingChoice] = useState<PendingChoice>();
   const [optimisticEliminated, setOptimisticEliminated] = useState<Record<string, Choice[]>>({});
   const queuedEliminated = useRef<{ qid: string; eliminated: Choice[] } | undefined>(undefined);
   const triedDraft = useRef<Draft | undefined>(undefined);
   const deadline = attempt?.deadline;
   const submittedAt = attempt?.submittedAt;
+  const paused = Boolean(!submittedAt && typeof attempt?.pausedAt === "number" && typeof attempt?.pausedRemainingMs === "number");
+  const isTimed = Boolean(deadline || paused);
+  const pauseSeconds = paused ? Math.max(0, Math.ceil((attempt?.pausedRemainingMs ?? 0) / 1000)) : undefined;
   const gradingDeferred = Boolean(attempt?.gradingDeferred);
-  const expired = Boolean(deadline && !submittedAt && (deadlineReached || deadline <= serverClock.time));
+  const expired = Boolean(!paused && deadline && !submittedAt && (deadlineReached || deadline <= serverClock.time));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -220,6 +246,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       const initial = data.questions.findIndex((question) => question.id === initialQuestion);
       syncClock(data);
       setAttempt(data);
+      setPendingChoice(undefined);
       setSaveStatus("");
       setActiveFilter("all");
       activeFilterRef.current = "all";
@@ -306,6 +333,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
   const save = useCallback(async (changes: Changes) => {
     if (lock.current || !attempt || attempt.submittedAt) return false;
+    if (!attempt.submittedAt && typeof attempt.pausedAt === "number" && typeof attempt.pausedRemainingMs === "number") return false;
     lock.current = true;
     setPending(true);
     setError("");
@@ -323,13 +351,18 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         changes.cursor !== undefined && next.cursor !== changes.cursor;
       if (next.submittedAt && mismatch && changes.answer !== undefined) {
         setDraft(undefined);
+        setPendingChoice(undefined);
         throw new Error("Your last answer did not sync before time ended. The result uses your saved answers.");
       }
-      if (mismatch && !next.submittedAt) throw new Error(next.deadline && next.deadline <= next.serverTime
-        ? "Time ended before this change could be saved."
-        : "This attempt changed on another device. Your latest saved progress is shown. Try your action again.");
+      if (mismatch && !next.submittedAt) {
+        setPendingChoice(undefined);
+        throw new Error(next.deadline && next.deadline <= next.serverTime
+          ? "Time ended before this change could be saved."
+          : "This attempt changed on another device. Your latest saved progress is shown. Try your action again.");
+      }
       if (changes.answer !== undefined) {
         setDraft((current) => current?.qid === qid && sameAnswer(next.answers[qid], writtenValues(current.values)) ? undefined : current);
+        setPendingChoice((current) => reconcilePendingChoice(current, next, qid, false));
       }
       if (changes.eliminated !== undefined && queuedEliminated.current?.qid !== qid) {
         setOptimisticEliminated((current) => {
@@ -375,8 +408,42 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     }
   }, [attempt, id, mutate, focusQuestion, showFilterNotice, syncClock]);
 
+  const togglePause = useCallback(async () => {
+    if (lock.current || !attempt || attempt.submittedAt || gradingDeferred) return;
+    const currentlyPaused = typeof attempt.pausedAt === "number" && typeof attempt.pausedRemainingMs === "number";
+    if (!currentlyPaused && !attempt.deadline) return;
+    lock.current = true;
+    setPending(true);
+    setError("");
+    try {
+      let latest = attempt;
+      if (!currentlyPaused && draft) {
+        const answer = writtenValues(draft.values);
+        latest = await mutate({ action: "save", id, revision: attempt.revision, qid: draft.qid, answer, finalSync: true });
+        syncClock(latest);
+        setAttempt(latest);
+        if (sameAnswer(latest.answers[draft.qid], answer)) setDraft(undefined);
+      }
+      if (latest.submittedAt) return;
+      const next = await mutate({
+        action: currentlyPaused ? "resume" : "pause",
+        id,
+        revision: latest.revision,
+      });
+      syncClock(next);
+      setAttempt(next);
+      setSaveStatus("Saved");
+      if (currentlyPaused) focusQuestion();
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      lock.current = false;
+      setPending(false);
+    }
+  }, [attempt, draft, focusQuestion, gradingDeferred, id, mutate, syncClock]);
+
   useEffect(() => {
-    if (!draft || pending || submittedAt || expired || triedDraft.current === draft) return;
+    if (!draft || pending || submittedAt || expired || paused || triedDraft.current === draft) return;
     const estimatedNow = serverClock.time + Math.max(0, performance.now() - serverClock.received);
     const nearDeadline = Boolean(deadline && deadline - estimatedNow < 1500);
     const timer = window.setTimeout(() => {
@@ -385,7 +452,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       void save({ qid: draft.qid, answer: writtenValues(draft.values), ...(nearDeadline ? { finalSync: true } : {}) });
     }, nearDeadline ? 0 : 650);
     return () => window.clearTimeout(timer);
-  }, [draft, pending, submittedAt, expired, deadline, serverClock, save]);
+  }, [draft, pending, submittedAt, expired, paused, deadline, serverClock, save]);
 
   const submit = useCallback(async () => {
     if (lock.current || !attempt || attempt.submittedAt || gradingDeferred) return;
@@ -395,12 +462,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     setSubmitting(true);
     try {
       let latest = attempt;
-      if (draft) {
-        const answer = writtenValues(draft.values);
-        latest = await mutate({ action: "save", id, revision: attempt.revision, qid: draft.qid, answer, finalSync: true });
+      const unsaved = resolvePendingAnswer(attempt, draft, pendingChoice);
+      if (unsaved) {
+        latest = await mutate({ action: "save", id, revision: attempt.revision, qid: unsaved.qid, answer: unsaved.answer, finalSync: true });
         setAttempt(latest);
-        if (!sameAnswer(latest.answers[draft.qid], answer)) {
-          if (!latest.submittedAt) throw new Error("Your written answers could not be saved. Try submitting again.");
+        if (!sameAnswer(latest.answers[unsaved.qid], unsaved.answer)) {
+          if (!latest.submittedAt) throw new Error("Your answers could not be saved. Try submitting again.");
           setError("Your last answer did not sync before time ended. The result uses your saved answers.");
         }
       }
@@ -412,10 +479,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       setSaveStatus("");
       setIndex(0);
       setDraft(undefined);
+      setPendingChoice(undefined);
       requestAnimationFrame(() => summaryHeading.current?.focus());
     } catch (cause) { setError(messageFrom(cause)); }
     finally { lock.current = false; setPending(false); setSubmitting(false); }
-  }, [attempt, id, draft, mutate, gradingDeferred, syncClock]);
+  }, [attempt, id, draft, pendingChoice, mutate, gradingDeferred, syncClock]);
 
   useEffect(() => {
     if (!expired || pending || gradingDeferred && (!draft || finalSyncDraft.current === draft)) return;
@@ -437,7 +505,10 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           setAttempt(latest);
           if (draft && !sameAnswer(latest.answers[draft.qid], writtenValues(draft.values)))
             setError("Your last answer did not sync before time ended. The result uses your saved answers.");
+          else if (pendingChoice && !sameAnswer(latest.answers[pendingChoice.qid], pendingChoice.answer))
+            setError("Your last answer did not sync before time ended. The result uses your saved answers.");
           setDraft(undefined);
+          setPendingChoice(undefined);
           setReviewOpen(false);
           requestAnimationFrame(() => summaryHeading.current?.focus());
         }
@@ -448,14 +519,24 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     const timer = gradingDeferred ? undefined : window.setInterval(() => void finish(), 500);
     void finish();
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [expired, pending, draft, save, course, id, guestTransport, gradingDeferred]);
+  }, [expired, pending, draft, pendingChoice, save, course, id, guestTransport, gradingDeferred]);
 
-  const dirty = Boolean(draft && attempt && !attempt.submittedAt &&
-    !sameAnswer(attempt.answers[draft.qid], writtenValues(draft.values)));
+  const pendingAnswer = resolvePendingAnswer(attempt, draft, pendingChoice);
+  const dirty = Boolean(pendingAnswer);
+
+  useEffect(() => {
+    if (!pendingAnswer || submittedAt || expired) return;
+    const onOnline = () => {
+      if (lock.current || pending) return;
+      void save({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, finalSync: Boolean(deadline) });
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [pendingAnswer, submittedAt, expired, pending, deadline, save]);
 
   async function retryCorrections() {
     if (pending || lock.current) return;
-    if (dirty && draft && !expired && !await save({ qid: draft.qid, answer: writtenValues(draft.values), finalSync: Boolean(deadline) })) return;
+    if (pendingAnswer && !expired && !await save({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, finalSync: Boolean(deadline) })) return;
     leaving.current = true;
     location.reload();
   }
@@ -484,7 +565,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
   useEffect(() => {
     if (!destination || pending || lock.current) return;
-    if (!dirty || !draft) {
+    if (!pendingAnswer) {
       leaving.current = true;
       location.assign(destination);
       return;
@@ -492,12 +573,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     if (expired) {
       return;
     }
-    // This effect resumes navigation only after the pending draft has been saved.
+    // This effect resumes navigation only after the pending answer has been saved.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void save({ qid: draft.qid, answer: writtenValues(draft.values), finalSync: Boolean(deadline) }).then((saved) => {
+    void save({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, finalSync: Boolean(deadline) }).then((saved) => {
       if (!saved) setDestination(undefined);
     });
-  }, [destination, pending, dirty, draft, expired, deadline, save]);
+  }, [destination, pending, pendingAnswer, expired, deadline, save]);
 
   useEffect(() => {
     const queued = queuedEliminated.current;
@@ -509,7 +590,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   }, [pending, attempt, expired, save]);
 
   const toggleEliminated = useCallback((qid: string, letter: Choice) => {
-    if (!attempt || attempt.submittedAt !== null || expired || attempt.feedback[qid]) return;
+    if (!attempt || attempt.submittedAt !== null || expired || paused || attempt.feedback[qid]) return;
     const currentList = optimisticEliminated[qid] ?? attempt.eliminated?.[qid] ?? [];
     const nextList = currentList.includes(letter)
       ? currentList.filter((item) => item !== letter)
@@ -520,10 +601,10 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       return;
     }
     void save({ qid, eliminated: nextList });
-  }, [attempt, expired, optimisticEliminated, save]);
+  }, [attempt, expired, paused, optimisticEliminated, save]);
 
   const selectChoice = useCallback((qid: string, letter: Choice) => {
-    if (!attempt || attempt.submittedAt !== null || expired || pending || attempt.feedback[qid]) return;
+    if (!attempt || attempt.submittedAt !== null || expired || paused || pending || attempt.feedback[qid]) return;
     const currentList = optimisticEliminated[qid] ?? attempt.eliminated?.[qid] ?? [];
     if (currentList.includes(letter)) {
       const nextList = currentList.filter((item) => item !== letter);
@@ -532,8 +613,9 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       void save({ qid, answer: letter, eliminated: nextList });
       return;
     }
+    setPendingChoice({ qid, answer: letter });
     void save({ qid, answer: letter });
-  }, [attempt, expired, optimisticEliminated, pending, save]);
+  }, [attempt, expired, paused, optimisticEliminated, pending, save]);
 
   const attemptQuestions = attempt?.questions;
   const attemptFlags = attempt?.flags;
@@ -561,7 +643,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     const missing: Attempt["questions"] = [];
     const partial: Attempt["questions"] = [];
     for (const question of attempt.questions) {
-      const answer = draft?.qid === question.id ? draftAnswer : attempt.answers[question.id];
+      const answer = effectiveQuestionAnswer(attempt.answers, question.id, draft, pendingChoice);
       const responded = hasResponse(answer);
       if (!isSubmitted && !responded) missing.push(question);
       if (responded && !answerComplete(question, answer)) partial.push(question);
@@ -570,7 +652,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       unanswered: isSubmitted ? groups.unanswered : missing,
       partiallyAnswered: partial,
     };
-  }, [attempt, draft, draftAnswer, groups.unanswered]);
+  }, [attempt, draft, pendingChoice, groups.unanswered]);
 
   const updateReviewFlag = useCallback(async (questionId: string, flagged: boolean) => {
     if (flagBusy) return;
@@ -657,6 +739,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         return;
       }
       if (reviewOpen) return;
+      if (paused) return;
 
       const lower = event.key.toLowerCase();
       if (!event.shiftKey && (event.key === "ArrowLeft" || lower === "p")) {
@@ -709,7 +792,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeFilter, attempt, draft, expired, flagBusy, flagSet, focusQuestion, gradingDeferred, groups, index, pending, questionIndexById, resultFilter, reviewOpen, save, selectChoice, toggleEliminated, unanswered, updateReviewFlag]);
+  }, [activeFilter, attempt, draft, expired, flagBusy, flagSet, focusQuestion, gradingDeferred, groups, index, paused, pending, questionIndexById, resultFilter, reviewOpen, save, selectChoice, toggleEliminated, unanswered, updateReviewFlag]);
 
   async function retryMisses() {
     if (guestTransport && !guestTransport.retryMissed) return;
@@ -741,13 +824,45 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const review = attempt.feedback[current.id];
   const saved = attempt.answers[current.id];
   const written = draft?.qid === current.id ? draft.values : typeof saved === "object" ? saved : {};
-  const draftChanges: Changes = draft?.qid === current.id ? { qid: current.id, answer: writtenValues(written) } : {};
+  const draftChanges: Changes = draft?.qid === current.id
+    ? { qid: current.id, answer: writtenValues(written) }
+    : pendingChoice?.qid === current.id
+      ? { qid: current.id, answer: pendingChoice.answer }
+      : {};
   const answered = attempt.answered + (draftChanges.answer === undefined ? 0 :
     Number(answerComplete(current, draftChanges.answer)) - Number(answerComplete(current, saved)));
   const isExam = attempt.kind ? attempt.kind !== "drill" : Boolean(attempt.version || attempt.customExamId);
   const formulaPage = attempt.version ? formulaPages[attempt.version] : undefined;
+  const formulaUrl = formulaPage && attempt.version
+    ? sourceLink(course, { documentId: examDocumentId(attempt.version), page: formulaPage, label: "" })
+    : undefined;
+  const currentMarks: QuestionMarks = marksByQuestion[current.id] ?? loadQuestionMarks(attempt.id, current.id);
+  const hasMarks = currentMarks.highlights.length > 0;
+  const updateCurrentMarks = (updater: (prev: QuestionMarks) => QuestionMarks) => {
+    setMarksByQuestion((prev) => {
+      const base = prev[current.id] ?? loadQuestionMarks(attempt.id, current.id);
+      const next = updater(base);
+      saveQuestionMarks(attempt.id, current.id, next);
+      return { ...prev, [current.id]: next };
+    });
+  };
+  const handleToggleHighlight = (block: number, start: number, end: number) => {
+    if (paused) return;
+    updateCurrentMarks((prev) => ({
+      ...prev,
+      highlights: toggleHighlightRange(prev.highlights, block, start, end),
+    }));
+  };
+  const clearCurrentMarks = () => {
+    updateCurrentMarks(() => ({ highlights: [], struck: [] }));
+  };
+  const insertCalcValue = (value: string) => {
+    if (paused || submitted || Boolean(review) || !current.fields?.length) return;
+    const targetField = current.fields.find((f) => f.id === activeFieldId)?.id ?? current.fields[0].id;
+    setDraft({ qid: current.id, values: { ...written, [targetField]: value } });
+  };
   const { missed, flagged } = groups;
-  const effectiveAnswer = (qid: string) => draft?.qid === qid ? draftAnswer : attempt.answers[qid];
+  const effectiveAnswer = (qid: string) => effectiveQuestionAnswer(attempt.answers, qid, draft, pendingChoice);
   const activeGroups: Record<ActiveFilter, Attempt["questions"]> = {
     all: attempt.questions,
     unanswered,
@@ -889,7 +1004,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           const label = filter === "all" ? "All" : filter === "unanswered" ? "Unanswered" : "Flagged";
           return <button key={filter} type="button" className={styles.filterPill}
             aria-pressed={effectiveActiveFilter === filter}
-            disabled={pending || expired || (filter !== "all" && count === 0)}
+            disabled={pending || expired || paused || (filter !== "all" && count === 0)}
             onClick={() => selectActiveFilter(filter)}>
             {label} <span>{count}</span>
           </button>;
@@ -903,13 +1018,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         const state = tileState(question);
         const isTileFlagged = flagSet.has(question.id);
         return <button key={question.id} type="button" data-state={state} data-flagged={isTileFlagged} aria-current={at === index ? "step" : undefined}
-          aria-label={"Question " + (at + 1) + ", " + state + (isTileFlagged ? ", flagged" : "")} disabled={pending || expired} onClick={() => jump(at)}>
+          aria-label={"Question " + (at + 1) + ", " + state + (isTileFlagged ? ", flagged" : "")} disabled={pending || expired || paused} onClick={() => jump(at)}>
           {at + 1}
           {tileIcon(state)}
         </button>;
       })}</div>
     </div>
-    {!submitted && <button className="button secondary full" type="button" aria-pressed={reviewOpen} disabled={pending || expired || gradingDeferred} onClick={toggleReview}>Review &amp; submit</button>}
+    {!submitted && <button className="button secondary full" type="button" aria-pressed={reviewOpen} disabled={pending || expired || paused || gradingDeferred} onClick={toggleReview}>Review &amp; submit</button>}
   </details>;
 
   return <div className={`workspace ${styles.exam}`} style={{ marginTop: 0 }}>
@@ -941,19 +1056,53 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               <Keyboard size={14} aria-hidden="true" />
               <span>? Shortcuts</span>
             </button>
-            {deadline && <ExamTimer deadline={deadline} serverClock={serverClock} />}
-            {formulaPage && attempt.version && (
-              <a className="citation-pill" target="_blank" rel="noreferrer"
-                href={sourceLink(course, { documentId: examDocumentId(attempt.version), page: formulaPage, label: "" })}>
-                <FileText size={13} aria-hidden="true" />
-                Formula sheet
-              </a>
+            {paused && pauseSeconds !== undefined && (
+              <span
+                className={`timer ${styles.timerPaused}`}
+                role="timer"
+                aria-label="Timer paused"
+              >
+                <Clock3 size={14} aria-hidden="true" />
+                Paused · {Math.floor(pauseSeconds / 60)}:{String(pauseSeconds % 60).padStart(2, "0")}
+              </span>
             )}
+            {!paused && deadline && <ExamTimer deadline={deadline} serverClock={serverClock} />}
+            <div className={styles.toolbarGroup} role="toolbar" aria-label="Exam tools">
+              <ExamCalculator
+                disabled={paused}
+                canInsert={Boolean(!paused && !review && current.fields?.length)}
+                onInsert={insertCalcValue}
+              />
+              <button
+                ref={referenceTriggerRef}
+                type="button"
+                className={referenceOpen ? styles.toolbarBtnActive : styles.toolbarBtn}
+                aria-expanded={referenceOpen}
+                aria-haspopup="dialog"
+                disabled={paused}
+                onClick={() => setReferenceOpen(true)}
+              >
+                {formulaUrl ? <FileText size={15} aria-hidden="true" /> : <BookOpen size={15} aria-hidden="true" />}
+                <span>{formulaUrl ? "Formula sheet" : "Reference"}</span>
+              </button>
+              {isTimed && !expired && (
+                <button
+                  type="button"
+                  className={paused ? styles.toolbarBtnActive : styles.toolbarBtn}
+                  aria-pressed={paused}
+                  disabled={pending || gradingDeferred}
+                  onClick={() => void togglePause()}
+                >
+                  {paused ? <Play size={15} aria-hidden="true" /> : <Pause size={15} aria-hidden="true" />}
+                  <span>{paused ? "Resume" : "Pause"}</span>
+                </button>
+              )}
+            </div>
             <button
               className="button secondary small exam-mobile-submit"
               type="button"
               aria-pressed={reviewOpen}
-              disabled={pending || expired || gradingDeferred}
+              disabled={pending || expired || paused || gradingDeferred}
               onClick={toggleReview}
             >
               Review &amp; submit
@@ -976,9 +1125,9 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
     {gradingDeferred && <Notice error>{expired ? "Grading will resume when exam corrections are available." : "Keep working. Grading is paused while exam corrections are unavailable."}{" "}
       <button className="inline-action" type="button" disabled={pending} onClick={() => void retryCorrections()}>Try again</button></Notice>}
-    {error && <Notice error>{error} {dirty && draft && !expired
+    {error && <Notice error>{error} {pendingAnswer && !expired
       ? <button className="inline-action" type="button" disabled={pending} onClick={() =>
-        void save({ qid: draft.qid, answer: writtenValues(draft.values), finalSync: Boolean(deadline) })}>Retry save</button>
+        void save({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, finalSync: Boolean(deadline) })}>Retry save</button>
       : <button className="inline-action" type="button" onClick={() => { setError(""); setReload((n) => n + 1); }}>Reload attempt</button>}</Notice>}
     {retryError && <Notice error>{retryError}</Notice>}
     {flagError && <Notice error>{flagError}</Notice>}
@@ -1100,27 +1249,71 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         </section>
       ) : (
       <section className="panel question-panel" aria-labelledby="question-heading">
+        {paused ? (
+          <div className={styles.pauseOverlay} role="region" aria-labelledby="pause-heading">
+            <div className={styles.pauseIcon} aria-hidden="true">
+              <Pause size={22} />
+            </div>
+            <h3 id="pause-heading" ref={heading} tabIndex={-1} className={styles.pauseTitle}>
+              {isExam ? "Exam paused" : "Drill paused"}
+            </h3>
+            {pauseSeconds !== undefined && (
+              <p className={styles.pauseTimer}>
+                {Math.floor(pauseSeconds / 60)}:{String(pauseSeconds % 60).padStart(2, "0")} remaining
+              </p>
+            )}
+            <p className={styles.pauseCopy}>
+              Your countdown is suspended and saved progress is protected. Resume when you are ready to continue.
+            </p>
+            <button
+              type="button"
+              className="button primary"
+              disabled={pending || gradingDeferred}
+              onClick={() => void togglePause()}
+            >
+              <Play size={16} aria-hidden="true" />
+              Resume {isExam ? "exam" : "drill"}
+            </button>
+          </div>
+        ) : (<>
         <div className="question-meta-row">
           <h3 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : !submitted && effectiveActiveFilter !== "all" ? ` · ${effectiveActiveFilter} ${activeIndex >= 0 ? `${activeIndex + 1} of ${shown.length}` : `${shown.length} left`}` : ""}</span></h3>
-          {!submitted ? (
-            <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={pending || expired}
-              onClick={() => void save({ qid: current.id, ...draftChanges, flagged: !isFlagged })}>
-              <Bookmark size={14} aria-hidden="true" />
-              {isFlagged ? "Flagged" : "Flag"}
-              <kbd className={styles.kbd} aria-hidden="true">F</kbd>
-            </button>
-          ) : (
-            <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={flagBusy}
-              onClick={() => void updateReviewFlag(current.id, !isFlagged)}>
-              <Bookmark size={14} aria-hidden="true" />
-              {isFlagged ? "Flagged" : "Flag"}
-              <kbd className={styles.kbd} aria-hidden="true">F</kbd>
-            </button>
-          )}
+          <div className={styles.questionMetaActions}>
+            {!submitted && hasMarks && (
+              <button
+                className="button secondary small"
+                type="button"
+                disabled={pending || expired}
+                onClick={clearCurrentMarks}
+              >
+                <Eraser size={14} aria-hidden="true" />
+                Clear marks
+              </button>
+            )}
+            {!submitted ? (
+              <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={pending || expired}
+                onClick={() => void save({ qid: current.id, ...draftChanges, flagged: !isFlagged })}>
+                <Bookmark size={14} aria-hidden="true" />
+                {isFlagged ? "Flagged" : "Flag"}
+                <kbd className={styles.kbd} aria-hidden="true">F</kbd>
+              </button>
+            ) : (
+              <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={flagBusy}
+                onClick={() => void updateReviewFlag(current.id, !isFlagged)}>
+                <Bookmark size={14} aria-hidden="true" />
+                {isFlagged ? "Flagged" : "Flag"}
+                <kbd className={styles.kbd} aria-hidden="true">F</kbd>
+              </button>
+            )}
+          </div>
         </div>
 
         {current.provenance === "general-knowledge" && <p className="notice" style={{ marginBottom: ".9rem" }}>General subject knowledge · Not verified against course slides.</p>}
-        <QuestionStem text={current.stem} />
+        <QuestionStem
+          text={current.stem}
+          highlights={currentMarks.highlights}
+          onToggleHighlight={!submitted ? handleToggleHighlight : undefined}
+        />
         {current.figures?.map(({ id: figureId, alt, documentId }) => <figure className="exam-figure" key={figureId}>
           {/* eslint-disable-next-line @next/next/no-img-element -- Figures are served from authenticated course assets. */}
           <img src={sourceLink(course, { documentId, page: null, label: "" }) + "?figure=" + encodeURIComponent(figureId)} alt={alt} />
@@ -1132,18 +1325,20 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             <span>{field.label}{field.unit ? " · " + field.unit : ""}{field.decimals !== undefined ? " · " + field.decimals + (field.decimals === 1 ? " decimal place" : " decimal places") : ""}</span>
             <input type="text" inputMode={field.decimals === undefined ? "text" : "decimal"} autoComplete="off" maxLength={140}
               disabled={submitted || expired || submitting || Boolean(review)} value={written[field.id] ?? ""}
+              onFocus={() => setActiveFieldId(field.id)}
               onChange={(event) => setDraft({ qid: current.id, values: { ...written, [field.id]: event.target.value } })} />
           </label>)}
         </fieldset> : <fieldset className="answers"><legend className="sr-only">Choose one answer</legend>
           {current.options.map((option, i) => {
             const letter = choices[i];
-            const selected = attempt.answers[current.id] === letter;
+            const displayedChoice = effectiveQuestionAnswer(attempt.answers, current.id, draft, pendingChoice);
+            const selected = sameAnswer(displayedChoice, letter);
             const eliminatedList = optimisticEliminated[current.id] ?? attempt.eliminated?.[current.id] ?? [];
             const isEliminated = eliminatedList.includes(letter);
             const isCorrectChoice = review?.answer === letter;
             const isWrongSelected = Boolean(review && selected && review.answer !== letter);
             const stateClass = isCorrectChoice ? " correct" : isWrongSelected ? " wrong" : selected && !review ? " selected" : "";
-            const canEliminate = !submitted && !expired && !review;
+            const canEliminate = !submitted && !expired && !paused && !review;
             return <div
               key={letter}
               className={"answer" + stateClass + (isEliminated && !review ? ` ${styles.eliminated}` : "")}
@@ -1190,7 +1385,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                   aria-pressed={isEliminated}
                   aria-label={isEliminated ? `Remove strikethrough from option ${letter}` : `Strikethrough option ${letter}`}
                   title={isEliminated ? `Remove strikethrough (Shift+${i + 1})` : `Strike out option ${letter} (Shift+${i + 1})`}
-                  disabled={expired}
+                  disabled={expired || paused}
                   onClick={() => toggleEliminated(current.id, letter)}
                 >
                   <Strikethrough size={15} aria-hidden="true" />
@@ -1207,19 +1402,46 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             Check answer
           </button>
         )}
+        <div className={styles.confidenceRow} role="group" aria-label="Confidence">
+          <span className={styles.confidenceLabel}>Confidence</span>
+          {(["Unsure", "Getting there", "Confident"] as const).map((label, levelIndex) => {
+            const confidenceId = "confidence:" + current.id;
+            const level = levelIndex + 1;
+            return (
+              <button
+                key={label}
+                type="button"
+                className="filter-chip"
+                disabled={studyStatus === "Loading…"}
+                aria-pressed={studyItems.some((item) => item.id === confidenceId && item.confidence === level)}
+                onClick={() => saveStudy({
+                  kind: "note",
+                  id: confidenceId,
+                  confidence: level,
+                  title: label,
+                  body: "",
+                  ...(review?.objectiveIds ? { objectiveIds: review.objectiveIds } : {}),
+                  updatedAt: Date.now(),
+                })}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
-        {review && <Feedback guest={guest} course={course} review={review} question={current.id}
+        {review && <Feedback guest={guest} course={course} review={review} question={current.id} stem={current.stem}
           attempt={attempt.id} tutor={tutor + "&question=" + encodeURIComponent(current.id)}
           guestReport={guestTransport?.reportQuestion} />}
 
         <div className="question-controls">
-          <button className="button secondary" type="button" disabled={!prevQuestion || pending || expired} onClick={() => jumpToQuestion(prevQuestion)}>
+          <button className="button secondary" type="button" disabled={!prevQuestion || pending || expired || paused} onClick={() => jumpToQuestion(prevQuestion)}>
             <kbd className={styles.kbd} aria-hidden="true">←</kbd>
             Previous
           </button>
           <div className="question-controls-right">
             {nextQuestion && (
-              <button className="button primary" type="button" disabled={pending || expired} onClick={() => jumpToQuestion(nextQuestion)}>
+              <button className="button primary" type="button" disabled={pending || expired || paused} onClick={() => jumpToQuestion(nextQuestion)}>
                 Next question
                 <kbd className={`${styles.kbd} ${styles.kbdPrimary}`} aria-hidden="true">→</kbd>
               </button>
@@ -1227,12 +1449,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             {submitted && !nextQuestion &&
               <a className="button primary" href={reviewReturn}>{section === "history" ? "Back to history" : "Finish review"}</a>}
             {!submitted && !nextQuestion && (
-              <button className="button primary" type="button" disabled={pending || expired || gradingDeferred} onClick={openReview}>
+              <button className="button primary" type="button" disabled={pending || expired || paused || gradingDeferred} onClick={openReview}>
                 Review &amp; submit
               </button>
             )}
           </div>
         </div>
+        </>)}
       </section>
       )}
     </div>
@@ -1279,6 +1502,16 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         </div>
       </details>;
     })()}
+
+    {!submitted && (
+      <ExamReferenceDrawer
+        open={referenceOpen}
+        onClose={() => setReferenceOpen(false)}
+        formulaUrl={formulaUrl}
+        formulaPage={formulaPage}
+        returnFocusRef={referenceTriggerRef}
+      />
+    )}
 
     <dialog ref={shortcutsDialog} className="app-dialog" aria-labelledby="shortcuts-title" closedby="any"
       onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
@@ -1333,7 +1566,16 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     </div>;
 }
 
-function QuestionStem({ text }: { text: string }) {
+function QuestionStem({
+  text,
+  highlights = [],
+  onToggleHighlight,
+}: {
+  text: string;
+  highlights?: StemHighlight[];
+  onToggleHighlight?: (block: number, start: number, end: number) => void;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const blocks: { rows: string[]; table: boolean }[] = [];
   for (const line of text.split("\n")) {
     const table = / {2,}\| {2,}/.test(line);
@@ -1341,8 +1583,78 @@ function QuestionStem({ text }: { text: string }) {
     if (previous?.table === table) previous.rows.push(line);
     else blocks.push({ rows: [line], table });
   }
-  return <div className="question-stem">{blocks.map(({ rows, table }, index) => {
-    if (!table) return <p key={index}>{rows.join("\n")}</p>;
+
+  const handleMouseUp = () => {
+    if (!onToggleHighlight || !containerRef.current) return;
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+    const selRange = selection.getRangeAt(0);
+    if (!containerRef.current.contains(selRange.commonAncestorContainer)) return;
+
+    const blockEls = containerRef.current.querySelectorAll<HTMLElement>("[data-stem-block]");
+    let applied = false;
+    for (const blockEl of blockEls) {
+      if (!selRange.intersectsNode(blockEl)) continue;
+      const blockIdx = Number(blockEl.dataset.stemBlock);
+      const totalLen = blockEl.textContent?.length ?? 0;
+      if (totalLen === 0) continue;
+
+      const blockRange = document.createRange();
+      blockRange.selectNodeContents(blockEl);
+
+      const startCmp = selRange.compareBoundaryPoints(Range.START_TO_START, blockRange);
+      const endCmp = selRange.compareBoundaryPoints(Range.END_TO_END, blockRange);
+
+      let start = 0;
+      if (startCmp > 0) {
+        const pre = document.createRange();
+        pre.setStart(blockEl, 0);
+        pre.setEnd(selRange.startContainer, selRange.startOffset);
+        start = pre.toString().length;
+      }
+
+      let end = totalLen;
+      if (endCmp < 0) {
+        const preEnd = document.createRange();
+        preEnd.setStart(blockEl, 0);
+        preEnd.setEnd(selRange.endContainer, selRange.endOffset);
+        end = preEnd.toString().length;
+      }
+
+      if (end > start) {
+        onToggleHighlight(blockIdx, start, end);
+        applied = true;
+      }
+    }
+    if (applied) {
+      selection.removeAllRanges();
+    }
+  };
+
+  return <div ref={containerRef} className="question-stem" onMouseUp={handleMouseUp}>{blocks.map(({ rows, table }, index) => {
+    if (!table) {
+      const paragraphText = rows.join("\n");
+      const segments = splitBlockSegments(paragraphText, highlights, index);
+      return <p key={index} data-stem-block={index}>{segments.map((seg) =>
+        seg.highlighted ? (
+          <mark
+            key={`${index}-${seg.start}-${seg.end}`}
+            className={styles.stemMark}
+            title={onToggleHighlight ? "Click to remove highlight" : undefined}
+            onClick={() => {
+              if (!onToggleHighlight) return;
+              const sel = window.getSelection();
+              if (sel && !sel.isCollapsed) return;
+              onToggleHighlight(index, seg.start, seg.end);
+            }}
+          >
+            {seg.text}
+          </mark>
+        ) : (
+          <span key={`${index}-${seg.start}-${seg.end}`}>{seg.text}</span>
+        ),
+      )}</p>;
+    }
     const [head, ...body] = rows.map((row) => row.split(/ {2,}\| {2,}/).map((cell) => cell.trim()));
     if (!body.length || body.some((row) => row.length !== head.length))
       return <pre className="question-table" key={index} tabIndex={0}>{rows.join("\n")}</pre>;
@@ -1357,13 +1669,45 @@ function QuestionStem({ text }: { text: string }) {
   })}</div>;
 }
 
-function Feedback({ guest, course, review, question, attempt, tutor, guestReport }: {
-  guest?: boolean; course: string; review: QuestionReview; question: string; attempt: string; tutor: string;
+function Feedback({ guest, course, review, question, stem, attempt, tutor, guestReport }: {
+  guest?: boolean; course: string; review: QuestionReview; question: string; stem: string; attempt: string; tutor: string;
   guestReport?: GuestExamTransport["reportQuestion"];
 }) {
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
   const {items,save,status}=useStudy(course);
   const confidenceId="confidence:"+question;
+  const noteId="clip:note:"+question;
+  const cardId="clip:card:"+question;
+  const noteSaved=items.some(i=>i.id===noteId&&!i.deleted);
+  const cardSaved=items.some(i=>i.id===cardId&&!i.deleted);
+  const clippedSources=review.sources
+    .map((source)=>({
+      label:cleanSourceLabel(source.label)||(source.page&&source.page>0?`p. ${source.page}`:"Source"),
+      href:sourceLink(course,source),
+    }))
+    .filter((source)=>safeStudyLink(source.href))
+    .slice(0,25);
+  const questionHref=courseLink(course)+"?attempt="+encodeURIComponent(attempt)+"&question="+encodeURIComponent(question);
+  const safeHref=safeStudyLink(questionHref)?questionHref:undefined;
+  const clippedTitle=stem.replace(/\s+/g," ").trim().slice(0,4000)||"Exam rationale";
+  const answerSummary=review.answerText?review.answerText:review.answer?"Answer "+review.answer:"";
+  const clippedBody=[answerSummary,rationale].filter(Boolean).join("\n\n").slice(0,65000);
+  const clipToNotebook=()=>{
+    if(noteSaved)return;
+    save({
+      id:noteId,kind:"note",title:clippedTitle,body:clippedBody,href:safeHref,
+      objectiveIds:review.objectiveIds,sources:clippedSources.length?clippedSources:undefined,
+      updatedAt:Date.now(),
+    });
+  };
+  const saveAsFlashcard=()=>{
+    if(cardSaved)return;
+    save({
+      id:cardId,kind:"card",title:clippedTitle,body:clippedBody,href:safeHref,
+      objectiveIds:review.objectiveIds,sources:clippedSources.length?clippedSources:undefined,
+      dueAt:Date.now(),updatedAt:Date.now(),
+    });
+  };
   const tone = review.correct ? "good" : review.response ? "wrong" : "caution";
   const Icon = review.correct ? CheckCircle2 : review.response ? XCircle : AlertCircle;
 
@@ -1390,11 +1734,31 @@ function Feedback({ guest, course, review, question, attempt, tutor, guestReport
         <a className="button secondary small" href={tutor+"&mode=quiz"}>Similar questions</a>
         <a className="button secondary small" href={tutor+"&mode=cards"}>Make flashcards</a>
       </div>
-      <div className="button-row" role="group" aria-label="Confidence"><span>Confidence</span>
-        {["Unsure","Getting there","Confident"].map((label,index)=><button key={label} className="filter-chip" disabled={status==="Loading…"} aria-pressed={items.some(i=>i.id===confidenceId&&i.confidence===index+1)} onClick={()=>save({kind:"note",id:confidenceId,confidence:index+1,title:label,body:"",objectiveIds:review.objectiveIds,updatedAt:Date.now()})}>{label}</button>)}
-      </div>
     </details>
     <div className="feedback-footer">
+      <button
+        type="button"
+        className="button secondary small"
+        disabled={status==="Loading…"||noteSaved}
+        aria-pressed={noteSaved}
+        onClick={clipToNotebook}
+      >
+        {noteSaved ? <Check size={14} aria-hidden="true" /> : <BookOpen size={14} aria-hidden="true" />}
+        {noteSaved ? "Saved to Notebook" : "Clip to Notebook"}
+      </button>
+      <button
+        type="button"
+        className="button secondary small"
+        disabled={status==="Loading…"||cardSaved}
+        aria-pressed={cardSaved}
+        onClick={saveAsFlashcard}
+      >
+        {cardSaved ? <Check size={14} aria-hidden="true" /> : <Layers size={14} aria-hidden="true" />}
+        {cardSaved ? "Saved as Flashcard" : "Save as Flashcard"}
+      </button>
+      {(noteSaved || cardSaved) && (
+        <a className="text-link" href="/notebooks">Open Study Notebook</a>
+      )}
       {(
         <a className="button secondary small" href={tutor} rel="noreferrer">
           <MessageCircle size={14} aria-hidden="true" />
@@ -1402,7 +1766,7 @@ function Feedback({ guest, course, review, question, attempt, tutor, guestReport
         </a>
       )}
       {guest && guestReport
-        ? <GuestQuestionReport key={question} questionId={question} send={(qid, category) => guestReport({ qid, category })} />
+        ? <GuestQuestionReport key={question} questionId={question} send={(qid, category, comment) => guestReport({ qid, category, comment })} />
         : <QuestionReport key={question} course={course} attemptId={attempt} questionId={question} />}
     </div>
   </div>;

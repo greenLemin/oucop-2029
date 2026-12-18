@@ -16,6 +16,7 @@ type Props = {
   effort: string;
   onSelect: (modelKey: string, effort: string) => void;
   disabled?: boolean;
+  loading?: boolean;
 };
 
 export function ModelThinkingPicker({
@@ -24,6 +25,7 @@ export function ModelThinkingPicker({
   effort,
   onSelect,
   disabled,
+  loading = false,
 }: Props) {
   const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu("top", "end");
   const verified = models.filter((m) => m.status === "verified");
@@ -64,15 +66,17 @@ export function ModelThinkingPicker({
         className="chat-model-pill"
         popoverTarget={id}
         aria-expanded={open}
-        disabled={disabled || verified.length === 0}
+        disabled={disabled || loading || verified.length === 0}
         title={
-          active
-            ? `${active.label} · Thinking: ${effortLabel(activeEffort)}`
-            : "Select model"
+          loading
+            ? "Loading models…"
+            : active
+              ? `${active.label} · Thinking: ${effortLabel(activeEffort)}`
+              : "Select model"
         }
       >
         <span className="chat-model-pill-name">
-          {active ? compactModelName(active.label) : "No model ready"}
+          {loading ? "Loading models…" : active ? compactModelName(active.label) : "No model ready"}
         </span>
         {active && activeEffort && (
           <>

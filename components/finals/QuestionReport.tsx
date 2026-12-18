@@ -28,7 +28,9 @@ function ReportModal({
   busy,
   error,
   category,
+  comment,
   onCategoryChange,
+  onCommentChange,
   onClose,
   onSubmit,
 }: {
@@ -36,7 +38,9 @@ function ReportModal({
   busy: boolean;
   error: string;
   category: Category;
+  comment: string;
   onCategoryChange: (next: Category) => void;
+  onCommentChange: (next: string) => void;
   onClose: () => void;
   onSubmit: () => void;
 }) {
@@ -79,6 +83,22 @@ function ReportModal({
             );
           })}
         </fieldset>
+        <label className="field">
+          <span>
+            Details <span className="muted">(optional)</span>
+          </span>
+          <textarea
+            rows={3}
+            maxLength={600}
+            disabled={busy}
+            value={comment}
+            placeholder="Cite a lecture slide, page number, or explain why the key or rationale seems off…"
+            onChange={(event) => onCommentChange(event.target.value)}
+          />
+          <small className="muted" style={{ textAlign: "right" }}>
+            {comment.length}/600
+          </small>
+        </label>
         {error && <Notice error>{error}</Notice>}
         <div className="app-dialog-actions">
           <button type="button" className="button secondary" disabled={busy} onClick={onClose}>
@@ -104,6 +124,7 @@ export function QuestionReport({
 }) {
   const [open, setOpen] = useState(false);
   const [category, setCategory] = useState<Category>("answer_key");
+  const [comment, setComment] = useState("");
   const [report, setReport] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -274,15 +295,18 @@ export function QuestionReport({
     setBusy(true);
     setError("");
     try {
+      const trimmed = comment.trim();
       const next = await postData<Report>(course, {
         action: "report-question",
         attemptId,
         qid: questionId,
         category,
+        ...(trimmed ? { comment: trimmed } : {}),
       });
       setPollState("active");
       setPollError("");
       setReport(next);
+      setComment("");
       setOpen(false);
       handoffFocus(confirmationRef);
     } catch (cause) {
@@ -338,8 +362,14 @@ export function QuestionReport({
         busy={busy}
         error={error}
         category={category}
+        comment={comment}
         onCategoryChange={setCategory}
-        onClose={() => setOpen(false)}
+        onCommentChange={setComment}
+        onClose={() => {
+          setOpen(false);
+          setComment("");
+          setError("");
+        }}
         onSubmit={() => void send()}
       />
     </>
@@ -351,10 +381,11 @@ export function GuestQuestionReport({
   send,
 }: {
   questionId: string;
-  send: (questionId: string, category: Category) => Promise<Report>;
+  send: (questionId: string, category: Category, comment?: string) => Promise<Report>;
 }) {
   const [open, setOpen] = useState(false);
   const [category, setCategory] = useState<Category>("answer_key");
+  const [comment, setComment] = useState("");
   const [report, setReport] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -364,8 +395,10 @@ export function GuestQuestionReport({
     setBusy(true);
     setError("");
     try {
-      const next = await send(questionId, category);
+      const trimmed = comment.trim();
+      const next = await send(questionId, category, trimmed || undefined);
       setReport(next);
+      setComment("");
       setOpen(false);
       handoffFocus(confirmationRef);
     } catch (cause) {
@@ -394,8 +427,14 @@ export function GuestQuestionReport({
         busy={busy}
         error={error}
         category={category}
+        comment={comment}
         onCategoryChange={setCategory}
-        onClose={() => setOpen(false)}
+        onCommentChange={setComment}
+        onClose={() => {
+          setOpen(false);
+          setComment("");
+          setError("");
+        }}
         onSubmit={() => void submit()}
       />
     </>

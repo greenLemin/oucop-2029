@@ -30,7 +30,17 @@ import {
 } from "lucide-react";
 import {SaveResponse,cardLines,type Library} from "./StudyOptions";
 import { cleanSourceLabel } from "../finals/Shared";
-import { remarkCitationLinks } from "./citations";
+import {
+  isCitationHref,
+  remarkCitationLinks,
+  splitCitationLabel,
+  type CitationItem,
+} from "./citations";
+import {
+  InlineCitationChip,
+  shouldInterceptCitationClick,
+} from "./InlineCitationChip";
+import type { TutorCourse } from "./tutorContext";
 import {
   buildSiblingMap,
   findBranchLeaf,
@@ -41,7 +51,7 @@ import {
 
 type Props = {
   library?:Library;onFollow:(p:string)=>void;
-  tutor?: { title: string; signedIn: boolean };
+  tutor?: { title: string; signedIn: boolean; objectives?: TutorCourse["objectives"] };
   contextLabel?: string;
   messages: Message[];
   branches: BranchRef[];
@@ -62,6 +72,8 @@ type Props = {
   onQuizFrom: (messageId: string) => void;
   onSwitchBranch: (headId: string) => void;
   onOpenCheckpoint: (checkpoint: Checkpoint) => void;
+  activeCitationHref?: string;
+  onOpenCitation?: (citation: CitationItem) => void;
 };
 
 const CARET_CONTAINER_TAGS = new Set(["ul", "ol", "blockquote"]);
@@ -128,27 +140,49 @@ function CopyableCodeBlock({ children }: { children?: ReactNode }) {
   );
 }
 
-const MARKDOWN_COMPONENTS: Components = {
-  pre: ({ children }) => <CopyableCodeBlock>{children}</CopyableCodeBlock>,
-  a: ({ href, children }) => {
-    const isCitation =
-      href && /^\/(?:api\/(?:finals|chat)\/|chat\/source\/)/.test(href);
-    return (
-      <a
-        href={href}
-        className={isCitation ? "chat-inline-cite" : undefined}
-        target={
-          isCitation || /\.pdf(?:[?#]|$)/i.test(href ?? "")
-            ? "_blank"
-            : undefined
-        }
-        rel="noreferrer"
-      >
-        {children}
-      </a>
-    );
-  },
-};
+function citationMarkdownComponents(
+  citations: Message["citations"] | undefined,
+  activeCitationHref: string | undefined,
+  onOpenCitation: ((citation: CitationItem) => void) | undefined,
+): Components {
+  return {
+    pre: ({ children }) => <CopyableCodeBlock>{children}</CopyableCodeBlock>,
+    a: ({ href, title, children }) => {
+      if (isCitationHref(href)) {
+        const matched =
+          (title
+            ? citations?.find(
+                (item) => item.id.toUpperCase() === title.toUpperCase(),
+              )
+            : undefined) ?? citations?.find((item) => item.href === href);
+        const citation: CitationItem = matched ?? {
+          id: title,
+          label: typeof children === "string" ? children : "Course source",
+          href,
+        };
+        return (
+          <InlineCitationChip
+            citation={citation}
+            active={activeCitationHref === citation.href}
+            onOpen={onOpenCitation}
+            fallbackText={children}
+          />
+        );
+      }
+      return (
+        <a
+          href={href}
+          target={/\.pdf(?:[?#]|$)/i.test(href ?? "") ? "_blank" : undefined}
+          rel="noreferrer"
+        >
+          {children}
+        </a>
+      );
+    },
+  };
+}
+
+
 
 const EMPTY_CITATIONS: NonNullable<Message["citations"]> = [];
 const EMPTY_CHECKPOINTS: Checkpoint[] = [];
@@ -169,10 +203,14 @@ const AssistantMarkdown = memo(function AssistantMarkdown({
   text,
   citations,
   isStreaming = false,
+  activeCitationHref,
+  onOpenCitation,
 }: {
   text: string;
   citations?: Message["citations"];
   isStreaming?: boolean;
+  activeCitationHref?: string;
+  onOpenCitation?: (citation: CitationItem) => void;
 }) {
   const remarkPlugins = useMemo(
     () => [
@@ -185,6 +223,15 @@ const AssistantMarkdown = memo(function AssistantMarkdown({
     ],
     [citations],
   );
+  const markdownComponents = useMemo(
+    () =>
+      citationMarkdownComponents(
+        citations,
+        activeCitationHref,
+        onOpenCitation,
+      ),
+    [citations, activeCitationHref, onOpenCitation],
+  );
   return (
     <div className={"chat-markdown" + (isStreaming ? " is-streaming" : "")}>
       <ReactMarkdown
@@ -192,7 +239,7 @@ const AssistantMarkdown = memo(function AssistantMarkdown({
         rehypePlugins={
           isStreaming ? STREAMING_REHYPE_PLUGINS : STATIC_REHYPE_PLUGINS
         }
-        components={MARKDOWN_COMPONENTS}
+        components={markdownComponents}
       >
         {text}
       </ReactMarkdown>
@@ -291,6 +338,8 @@ type RowProps = {
   onQuizFrom: (messageId: string) => void;
   onSwitchBranch: (headId: string) => void;
   onOpenCheckpoint: (checkpoint: Checkpoint) => void;
+  activeCitationHref?: string;
+  onOpenCitation?: (citation: CitationItem) => void;
 };
 
 export const MessageRow = memo(function MessageRow({
@@ -314,6 +363,8 @@ export const MessageRow = memo(function MessageRow({
   onQuizFrom,
   onSwitchBranch,
   onOpenCheckpoint,
+  activeCitationHref,
+  onOpenCitation,
 }: RowProps) {
   if (m.role === "user") {
     return (
@@ -408,26 +459,32 @@ export const MessageRow = memo(function MessageRow({
             text={m.text}
             citations={m.citations}
             isStreaming={isStreaming}
+            activeCitationHref={activeCitationHref}
+            onOpenCitation={onOpenCitation}
           />
         )}
 
         {m.status === "complete" && m.text && (!m.quiz || m.quiz.attempt) && (
-          <SaveResponse library={library} m={m} follow={onFollow} />
+          <SaveResponse library={library} m={m} follow={onFollow} onOpenCitation={onOpenCitation} />
         )}
         {m.citations?.length ? (
           <div className="chat-citations" aria-label="Sources">
-            {m.citations.map((c) => (
-              <a
-                href={c.href}
-                key={c.id}
-                className="chat-citation-pill"
-                target="_blank"
-                rel="noreferrer"
-              >
-                <span>{cleanSourceLabel(c.label) || "Source"}</span>
-                <ArrowUpRight size={13} aria-hidden="true" />
-              </a>
-            ))}
+            {m.citations.map((c) => {
+              const isActive = activeCitationHref === c.href;
+              const { chipText } = splitCitationLabel(c.label, c.href, c.id);
+              return (
+                <button
+                  type="button"
+                  key={c.id}
+                  className={"chat-citation-pill" + (isActive ? " is-active" : "")}
+                  aria-pressed={isActive}
+                  onClick={() => onOpenCitation?.(c)}
+                >
+                  <span className="chat-citation-pill-dot" aria-hidden="true" />
+                  <span>{chipText || cleanSourceLabel(c.label) || "Source"}</span>
+                </button>
+              );
+            })}
           </div>
         ) : null}
 
@@ -502,8 +559,15 @@ export const MessageRow = memo(function MessageRow({
                           <summary>Check the evidence</summary>
                           <a
                             href={result.source.href}
-                            target="_blank"
-                            rel="noreferrer"
+                            onClick={(event) => {
+                              if (
+                                onOpenCitation &&
+                                shouldInterceptCitationClick(event)
+                              ) {
+                                event.preventDefault();
+                                onOpenCitation(result.source!);
+                              }
+                            }}
                           >
                             {result.source.label}
                           </a>
@@ -587,6 +651,46 @@ const STARTERS = [
   "Walk me through a practice problem",
   "Quiz me on a topic",
 ];
+
+const STARTER_TEMPLATES = [
+  (topic: string) => `Explain ${topic}`,
+  (topic: string) => `Walk me through ${topic}`,
+  (topic: string) => `Quiz me on ${topic}`,
+];
+
+function objectiveStarters(objectives?: TutorCourse["objectives"]): string[] {
+  if (!objectives?.length) return STARTERS;
+  const ordered = [
+    ...objectives.filter((o) => o.coveragePriority),
+    ...objectives.filter((o) => !o.coveragePriority),
+  ];
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  for (const o of ordered) {
+    const topic = o.topic?.trim();
+    if (!topic) continue;
+    const key = topic.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    labels.push(topic);
+    if (labels.length === 3) break;
+  }
+  if (labels.length < 3) {
+    for (const o of ordered) {
+      const title = o.title?.trim().replace(/\.$/, "");
+      if (!title) continue;
+      const short =
+        title.length > 72 ? title.slice(0, 71).trimEnd() + "…" : title;
+      const key = short.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      labels.push(short);
+      if (labels.length === 3) break;
+    }
+  }
+  if (!labels.length) return STARTERS;
+  return labels.map((label, i) => STARTER_TEMPLATES[i](label));
+}
 
 export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const announce = useAnnounce();
@@ -690,6 +794,10 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const siblingMap = useMemo(
     () => buildSiblingMap(props.branches),
     [props.branches],
+  );
+  const starters = useMemo(
+    () => objectiveStarters(props.tutor?.objectives),
+    [props.tutor?.objectives],
   );
   const checkpointsByMessage = useMemo(() => {
     const map = new Map<string, Checkpoint[]>();
@@ -795,7 +903,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
                       "Give me a hint",
                       "Quiz me on this",
                     ]
-                  : STARTERS
+                  : starters
                 ).map((prompt) => (
                   <button
                     key={prompt}
@@ -854,6 +962,8 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
                 onQuizFrom={onQuizFrom}
                 onSwitchBranch={onSwitchBranch}
                 onOpenCheckpoint={onOpenCheckpoint}
+                activeCitationHref={props.activeCitationHref}
+                onOpenCitation={props.onOpenCitation}
               />
             );
           })}

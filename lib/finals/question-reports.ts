@@ -18,7 +18,7 @@ type Status = "pending" | "reviewing" | "corrected" | "no_change" | "needs_owner
 type Scope = { course: string; user: string; data: CourseData; customOnly?: boolean };
 type Report = {
   id: string; course: string; subject: string; question_id: string; reporter_id: string; attempt_id: string;
-  based_on: string; category: Category; status: Status; lease: string | null; detail: string | null; updated_at: number;
+  based_on: string; category: Category; comment: string | null; status: Status; lease: string | null; detail: string | null; updated_at: number;
 };
 type Proof = { source: Source; quote: string };
 const judgment = z.object({
@@ -223,18 +223,19 @@ async function processReport(report: Report) {
   }
 }
 
-export async function reportQuestion(scope: Scope, input: { attemptId: string; qid: string; category: Category }) {
+export async function reportQuestion(scope: Scope, input: { attemptId: string; qid: string; category: Category; comment?: string }) {
   await gradedQuestion(scope, input.attemptId, input.qid);
   const subject = drillPool(scope.data).some(({ id }) => id === input.qid) || Object.values(scope.data.exams).some(exam => exam.some(({ id }) => id === input.qid)) ? "" : scope.user;
   const current = await loadQuestionCorrections(scope);
   const basedOn = current.get(input.qid)?.id ?? originalRevision(scope.course, input.qid);
   const now = Date.now();
+  const comment = input.comment?.trim() || null;
   const inserted = await db().prepare(`INSERT INTO finals_question_reports
-    (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,created_at,updated_at)
-    SELECT ?,?,?,?,?,?,?,?,'pending',?,?
+    (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,comment,status,created_at,updated_at)
+    SELECT ?,?,?,?,?,?,?,?,?,'pending',?,?
     WHERE (SELECT COUNT(*) FROM finals_question_reports WHERE reporter_id=? AND created_at>=?)<12
     ON CONFLICT DO NOTHING RETURNING *`)
-    .bind(crypto.randomUUID(), scope.course, subject, input.qid, scope.user, input.attemptId, basedOn, input.category, now, now,
+    .bind(crypto.randomUUID(), scope.course, subject, input.qid, scope.user, input.attemptId, basedOn, input.category, comment, now, now,
       scope.user, now - 86_400_000)
     .first<Report>();
   if (inserted) return processReport(inserted);
@@ -245,7 +246,7 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
 }
 
 export async function listQuestionReports() {
-  const rows = await db().prepare(`SELECT id,course,question_id,category,status,detail,updated_at,
+  const rows = await db().prepare(`SELECT id,course,question_id,category,comment,status,detail,updated_at,
     CASE WHEN subject='' THEN 1 ELSE 0 END AS shared
     FROM finals_question_reports ORDER BY status IN ('pending','needs_owner','reviewing') DESC, updated_at DESC LIMIT 100`).all();
   return { autoPublish: config.FINALS_QUESTION_REPORT_AUTO === "true", reports: rows.results };

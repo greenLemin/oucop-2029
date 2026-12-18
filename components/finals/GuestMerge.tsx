@@ -41,17 +41,33 @@ function httpErrorMessage(status: number, subject: string): GuestSyncError {
 }
 
 export function GuestMerge() {
-  useEffect(()=>{void import("./useStudy").then(m=>m.importStudy()).catch(()=>{/* Keep local entries for the next sync. */});},[]);
   const announce = useAnnounce();
   const router = useRouter();
   const [status, setStatus] = useState("");
   const [warning, setWarning] = useState("");
   const [error, setError] = useState("");
+  const [studyError, setStudyError] = useState("");
   const [pending, setPending] = useState(0);
   const [syncing, setSyncing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const running = useRef(false);
-
+  const runStudyImport = useCallback(async () => {
+    try {
+      const m = await import("./useStudy");
+      await m.importStudy();
+      setStudyError("");
+    } catch (cause) {
+      setStudyError(
+        cause instanceof Error && cause.message
+          ? `Study notes could not sync: ${cause.message}. Your local copy remains on this device.`
+          : "Study notes could not sync. Your local copy remains on this device.",
+      );
+    }
+  }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => void runStudyImport(), 0);
+    return () => window.clearTimeout(timer);
+  }, [runStudyImport]);
   useEffect(() => {
     if (status) announce(status, "polite");
   }, [status, announce]);
@@ -61,12 +77,16 @@ export function GuestMerge() {
   useEffect(() => {
     if (warning) announce(warning, "polite");
   }, [warning, announce]);
+  useEffect(() => {
+    if (studyError) announce(studyError, "assertive");
+  }, [studyError, announce]);
   const run = useCallback(async (force = false) => {
     if (running.current) return;
     running.current = true;
     setError(""); setStatus(""); setWarning("");
     let currentFingerprint = "";
     try {
+      if (force) await runStudyImport();
       const tutorPending = hasPendingGuestTutorSync();
       const all = (await exportGuestAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const drills = (await exportGuestDrillAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
@@ -270,12 +290,16 @@ export function GuestMerge() {
       const message = cause instanceof GuestSyncError
         ? cause.message
         : "Could not reach the server to sync your study progress. Your work is still saved on this device — retry sync when your connection returns.";
+      const unfinished = await countUnimportableGuestAIRecords().catch(() => 0);
+      const detail = unfinished
+        ? ` ${unfinished} unfinished AI ${unfinished === 1 ? "build remains" : "builds remain"} locally. Retry sync while its session is still active.`
+        : "";
       const [unsupportedCount, unsupportedAIRecords] = await Promise.all([
         countUnimportableGuestAttempts().catch(() => 0),
         countUnimportableGuestAIRecords().catch(() => 0),
       ]);
       setWarning(formatUnimportableWarning(unsupportedCount, unsupportedAIRecords));
-      setError(message);
+      setError(message + detail);
       if (shouldPersistSyncBlock(kind)) {
         writeBlockedFingerprint(currentFingerprint || blockedFingerprint({ message }));
       }
@@ -283,7 +307,7 @@ export function GuestMerge() {
       setSyncing(false);
       running.current = false;
     }
-  }, [router, announce]);
+  }, [router, announce, runStudyImport]);
   useEffect(() => { const timer = window.setTimeout(() => void run(), 0); return () => window.clearTimeout(timer); }, [run]);
 
   async function download() {
@@ -303,11 +327,13 @@ export function GuestMerge() {
     clearBlockedFingerprint();
     setPending(0);
     setError("");
+    setStudyError("");
     setWarning("");
     setStatus("Unsynced study data was removed from this device.");
   }
 
-  if (!syncing && !status && !warning && !error) return null;
+  const displayError = [error, studyError].filter(Boolean).join(" ");
+  if (!syncing && !status && !warning && !displayError) return null;
 
   const recoveryActions = (
     <div className="import-banner-actions">
@@ -341,20 +367,20 @@ export function GuestMerge() {
           </div>
         </div>
       )}
-      {!syncing && error && (
+      {!syncing && displayError && (
         <div className="import-banner is-error">
           <div className="import-banner-head">
             <span className="import-banner-icon" aria-hidden="true"><AlertCircle size={18} /></span>
             <div className="import-banner-body">
               <p className="import-banner-title">Sync needs attention</p>
-              <p className="import-banner-copy">{error}</p>
+              <p className="import-banner-copy">{displayError}</p>
               {warning && <p className="import-banner-copy">{warning}</p>}
             </div>
           </div>
           {recoveryActions}
         </div>
       )}
-      {!syncing && !error && warning && (
+      {!syncing && !displayError && warning && (
         <div className="import-banner is-warning">
           <div className="import-banner-head">
             <span className="import-banner-icon" aria-hidden="true"><AlertTriangle size={18} /></span>
