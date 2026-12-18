@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import type { StudyItem } from '@/lib/finals/study-items';
 import { nextReview, planSteps, studyPriorities, type Coverage } from '@/lib/finals/study-plan';
 import { useStudy } from './useStudy';
+import { StatusAnnouncer } from '@/components/ui/status-announcer';
 import styles from './StudyDesk.module.css';
 
 const timestamp = () => Date.now();
@@ -37,7 +38,7 @@ export default function StudyDesk({ course, coverage, misses, onDue, dueCount }:
   const printGuide = (id:string) => { setPrintId(id); window.setTimeout(() => { window.print(); setPrintId(null); }, 50); };
   const sources = (item:StudyItem) => item.sources?.map((source,index) => <a key={index} href={source.href} target="_blank" rel="noreferrer">{source.label}</a>);
   return <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
-    <div className={styles.heading}><div><h2>Study desk</h2><p>Your next steps, in one place.</p></div><small>{status}</small></div>
+    <div className={styles.heading}><div><h2>Study desk</h2><p>Your next steps, in one place.</p></div><StatusAnnouncer as="small" message={status} /></div>
     <div className={styles.grid}>
       <article className={styles.panel}><h3>What to study next</h3>{focus ? <><strong>{focus.title}</strong><p>{focus.reason} · {focus.topic}</p><div className={styles.links}><a href={`?tool=drills&objective=${encodeURIComponent(focus.id)}`}>Practice</a><a href={`?view=tutor&objective=${encodeURIComponent(focus.id)}&mode=teach`}>Learn</a><a href={`?tool=ai&objective=${encodeURIComponent(focus.id)}`}>Build a quiz</a></div></> : <p>Answer questions to see personalized recommendations.</p>}{dueCount > 0 && onDue && <button onClick={onDue}>Review {dueCount} due question{dueCount === 1 ? '' : 's'}</button>}</article>
       <article className={styles.panel}><h3>Make a study plan</h3><label>Exam date <input type="date" value={plan?.examDate || ''} onChange={e => setPlan({ examDate:e.target.value })}/></label>{examDays !== null && <p>{examDays < 0 ? 'Exam date has passed. Choose a new date for your next exam.' : examDays === 0 ? 'Exam day is here. Focus on recall and a short review.' : `${examDays} day${examDays === 1 ? '' : 's'} until your exam. ${examDays <= 2 ? 'Prioritize missed questions and recall.' : 'Make time for practice and review.'}`}</p>}<label>Time available <select value={minutes} onChange={e => setPlan({ minutes:Number(e.target.value), completed:[] })}>{[10,20,30,60].map(n => <option key={n} value={n}>{n} minutes</option>)}</select></label><p>{remaining} minutes remaining</p><ul className={styles.checks}>{steps.map((step,index) => <li key={step.label}><label><input type="checkbox" checked={(plan?.completed || []).includes(stepId(index))} onChange={e => setPlan({ completed:e.target.checked ? [...(plan?.completed || []), stepId(index)] : (plan?.completed || []).filter(x => x !== stepId(index)) })}/><span><a href={step.href}>{step.label}</a> · {step.minutes} min</span></label></li>)}</ul><button onClick={() => setPlan({ completed:[] })}>Reset plan</button></article>

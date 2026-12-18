@@ -18,6 +18,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import {SaveResponse,cardLines,type Library} from "./StudyOptions";
+import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import { cleanSourceLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
 import {
@@ -87,25 +88,44 @@ function QuizText({ text }: { text: string }) {
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
   return (
-    <button
-      type="button"
-      className="chat-action-btn"
-      aria-label="Copy message"
-      title="Copy"
-      onClick={() => {
-        void navigator.clipboard.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1600);
-      }}
-    >
-      {copied ? (
-        <Check size={14} aria-hidden="true" />
-      ) : (
-        <Copy size={14} aria-hidden="true" />
-      )}
-      <span>{copied ? "Copied" : "Copy"}</span>
-    </button>
+    <>
+      <button
+        type="button"
+        className="chat-action-btn"
+        aria-label="Copy message"
+        title="Copy"
+        onClick={() => {
+          void navigator.clipboard?.writeText(text).catch(() => {});
+          setCopied(true);
+          if (timerRef.current !== null) {
+            window.clearTimeout(timerRef.current);
+          }
+          timerRef.current = window.setTimeout(() => {
+            timerRef.current = null;
+            setCopied(false);
+          }, 1600);
+        }}
+      >
+        {copied ? (
+          <Check size={14} aria-hidden="true" />
+        ) : (
+          <Copy size={14} aria-hidden="true" />
+        )}
+        <span>{copied ? "Copied" : "Copy"}</span>
+      </button>
+      <StatusAnnouncer srOnly message={copied ? "Message copied" : ""} />
+    </>
   );
 }
 
@@ -396,11 +416,14 @@ export function ChatMessageList(props: Props) {
                   <div className="chat-quiz-card">
                     <div className="chat-quiz-head">
                       <h3>{m.quiz.title}</h3>
-                      {m.quiz.attempt && (
-                        <span className="chat-quiz-score">
-                          Score: {m.quiz.attempt.score} / {m.quiz.attempt.total}
-                        </span>
-                      )}
+                      <StatusAnnouncer
+                        className="chat-quiz-score"
+                        message={
+                          m.quiz.attempt
+                            ? `Score: ${m.quiz.attempt.score} / ${m.quiz.attempt.total}`
+                            : ""
+                        }
+                      />
                     </div>
                     {m.quiz.questions.map((q, qi) => {
                       const result = m.quiz?.attempt?.results.find(
