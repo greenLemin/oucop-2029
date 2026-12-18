@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { DocumentSummary, Objective } from "@/lib/finals/types";
 import { sourceLink } from "@/lib/finals/links";
+import { modeLabel } from "@/lib/finals/mode-labels";
 import styles from "./ExamBlueprint.module.css";
 
 type BlueprintSettings = CustomSettings & { preset?: string; difficulty?: "foundational" | "applied" | "challenging" | "mixed"; documentIds?: string[] };
@@ -52,7 +53,7 @@ export function ExamBlueprint({ course, documents, coverage, total, calculations
         id === "weak" && !weak.length ? null : <button type="button" key={id} onClick={() => preset(id)}>{label}</button>
       )}
     </div>
-    <div className={styles.row}><label className="field">Difficulty <select value={settings.difficulty ?? "mixed"} onChange={(event) => onChange({ ...settings, preset: "custom", difficulty: event.target.value as NonNullable<BlueprintSettings["difficulty"]> } as BlueprintSettings)}><option value="mixed">Mixed</option><option value="foundational">Foundational</option><option value="applied">Applied</option><option value="challenging">Challenging</option></select></label><span>{calculations > 0 && `${total - calculations} multiple choice · ${calculations} calculations · `}{settings.mode==="study"?"Immediate feedback":"Feedback after submission"}{settings.minutes?" · "+settings.minutes+" min":""}</span></div>
+    <div className={styles.row}><label className="field">Difficulty <select value={settings.difficulty ?? "mixed"} onChange={(event) => onChange({ ...settings, preset: "custom", difficulty: event.target.value as NonNullable<BlueprintSettings["difficulty"]> } as BlueprintSettings)}><option value="mixed">Mixed</option><option value="foundational">Foundational</option><option value="applied">Applied</option><option value="challenging">Challenging</option></select></label><span>{calculations > 0 && `${total - calculations} multiple choice · ${calculations} calculations · `}{modeLabel(settings.mode)}{settings.minutes?" · "+settings.minutes+" min":""}</span></div>
     {teaching.length > 0 && <details className="builder-options">
       <summary>Filter by document {selected.length > 0 && `(${selected.length} selected)`}</summary>
       <p>Leave all unchecked to use every teaching document in your focus.</p>

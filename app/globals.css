@@ -3620,11 +3620,13 @@
     grid-template-columns: minmax(0, 1fr); align-content: space-between;
     background: var(--surface-subtle); border-radius: var(--radius);
   }
+  .exam-preferences-note { margin: 0; font-size: .84rem; line-height: 1.45; color: var(--muted); }
   .exam-preferences .field { display: grid; gap: .45rem; }
   .exam-preferences select { min-height: 3rem; }
   .exam-preferences legend { margin-bottom: .45rem; }
   .exam-preferences .segmented-control { width: 100%; display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); background: var(--paper-raised); }
-  .exam-preferences button { justify-content: center; text-align: center; padding: .35rem; }
+  .exam-preferences button { justify-content: center; text-align: center; padding: .45rem .5rem; white-space: normal; line-height: 1.25; }
+  .launch-bar { display: grid; gap: .6rem; }
   .launch-bar .button { width: 100%; min-height: 3rem; font-size: 1rem; white-space: normal; }
   .ai-workspace .panel p { margin: .4rem 0 1rem; }
   .course-page :is(button, a, input, summary, select, textarea, [tabindex]) { scroll-margin-block: 5rem 6rem; }

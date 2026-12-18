@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, Clock, LoaderCircle, Pause, Pencil, Play, RotateCcw, Sparkles } from "lucide-react";
 import { courseApi } from "@/lib/finals/links";
+import { FEEDBACK_TIMING_LABEL, modeOptionLabel } from "@/lib/finals/mode-labels";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import type { CustomFocus, CustomSettings, CustomSummary } from "@/lib/finals/custom-types";
 import type { Attempt, DocumentSummary, Objective } from "@/lib/finals/types";
@@ -332,8 +333,8 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           <div className="form-stack">
             <label className="field">Exam title <input maxLength={80} value={form.title} placeholder="Optional" onChange={(event) => change("title", event.target.value)} /></label>
             <div className="form-pair">
-              <label className="field">Feedback <select value={form.mode} onChange={(event) => change("mode", event.target.value === "study" ? "study" : "exam")}>
-                <option value="exam">After submission</option><option value="study">After each question</option>
+              <label className="field">{FEEDBACK_TIMING_LABEL} <select value={form.mode} onChange={(event) => change("mode", event.target.value === "study" ? "study" : "exam")}>
+                <option value="exam">{modeOptionLabel("exam")}</option><option value="study">{modeOptionLabel("study")}</option>
               </select></label>
               <label className="field">Timer <select value={form.minutes} onChange={(event) => change("minutes", event.target.value)}>
                 <option value="">Untimed</option>{timeOptions.map((value) => <option value={value} key={value}>{value} minutes</option>)}

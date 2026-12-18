@@ -1,9 +1,12 @@
 "use client";
 
+import { useId, useState } from "react";
 import { Check, FileText } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
+import { FEEDBACK_TIMING_LABEL, modeLabel, modeOptionLabel, timerOptionsFor, type PracticeMode } from "@/lib/finals/mode-labels";
 import { bookletVersion, examDocumentId, isMockVersion, versionTitle } from "@/lib/finals/premade";
 import { attemptLink } from "./client";
+import { ConfirmDialog } from "./ConfirmDialog";
 import type { PracticeFormat, VersionActivity } from "@/lib/finals/types";
 
 export function PremadePicker({ activity, course, versions, details, minutes, points, value, onSelect, documents, name }: {
@@ -28,6 +31,7 @@ export function PremadePicker({ activity, course, versions, details, minutes, po
   ].filter(({ id }) => documents.some((doc) => doc.id === id));
 
   const previous = activity.find(item => item.version === value);
+  const completed = previous?.submittedAt ? previous : undefined;
   const selected = details[value];
   const showPoints = points && (course !== "pharmacy-practice-iii" || isMockVersion(value));
   return <>
@@ -61,11 +65,11 @@ export function PremadePicker({ activity, course, versions, details, minutes, po
         {showPoints ? ` · ${selected.total * points} pts` : ""}
         {minutes ? ` · ${minutes} min suggested` : ""}
       </p>
-      {(previous || links.length > 0) && (
+      {(completed || links.length > 0) && (
         <div className="button-row" role="group" aria-label={versionTitle(value) + " resources"}>
-          {previous && <a className="text-link version-attempt" aria-label={previous.submittedAt ? "View results" : "Resume " + versionTitle(value)}
-            href={attemptLink(course, previous.id) + (previous.submittedAt ? "&section=history" : "")}>
-            {previous.submittedAt ? "Results" : "Resume"}
+          {completed && <a className="text-link version-attempt" aria-label="View results"
+            href={attemptLink(course, completed.id) + "&section=history"}>
+            Results
           </a>}
           {links.map(({ id, label }) => (
             <a key={id} className="text-link" target="_blank" rel="noreferrer" aria-label={`Open ${label}`}
@@ -79,30 +83,103 @@ export function PremadePicker({ activity, course, versions, details, minutes, po
   </>;
 }
 
-export function ExamSettings({ version, mode, minutes, setMode, setMinutes, busy, onStart }: {
-  version: string; mode: "exam" | "study"; minutes: string; busy: boolean;
-  setMode: (value: "exam" | "study") => void; setMinutes: (value: string) => void; onStart?: () => void;
+export function ExamSettings({
+  version,
+  mode,
+  minutes,
+  suggestedMinutes,
+  savedAttempt,
+  resumeHref,
+  onResume,
+  setMode,
+  setMinutes,
+  busy,
+  onStart,
+  onStartFresh,
+}: {
+  version: string;
+  mode: PracticeMode;
+  minutes: string;
+  suggestedMinutes?: number;
+  savedAttempt?: VersionActivity;
+  resumeHref?: string;
+  onResume?: (attemptId: string) => void;
+  busy: boolean;
+  setMode: (value: PracticeMode) => void;
+  setMinutes: (value: string) => void;
+  onStart?: () => void;
+  onStartFresh?: () => Promise<void> | void;
 }) {
+  const [confirmFresh, setConfirmFresh] = useState(false);
+  const noteId = useId();
+  const examName = (isMockVersion(version) ? "mock exam " : "practice exam ") + bookletVersion(version);
+  const timerOptions = timerOptionsFor(suggestedMinutes);
+  const freshSettingsSummary = `${modeLabel(mode)} · ${minutes ? `${minutes} minutes` : "Untimed"}`;
+
   return <>
     <div className="exam-preferences">
-      <fieldset>
-        <legend>Show answers</legend>
-        <div className="segmented-control" role="group" aria-label="Feedback mode">
-          <button type="button" aria-pressed={mode === "exam"} onClick={() => setMode("exam")}>After submission</button>
-          <button type="button" aria-pressed={mode === "study"} onClick={() => setMode("study")}>After each question</button>
+      {savedAttempt && (
+        <p id={noteId} className="exam-preferences-note">
+          Saved attempt keeps its original settings. Changes below apply only to a fresh attempt.
+        </p>
+      )}
+      <fieldset aria-describedby={savedAttempt ? noteId : undefined}>
+        <legend>{FEEDBACK_TIMING_LABEL}</legend>
+        <div className="segmented-control" role="group" aria-label={FEEDBACK_TIMING_LABEL}>
+          <button type="button" aria-pressed={mode === "exam"} onClick={() => setMode("exam")}>{modeOptionLabel("exam")}</button>
+          <button type="button" aria-pressed={mode === "study"} onClick={() => setMode("study")}>{modeOptionLabel("study")}</button>
         </div>
       </fieldset>
       <label className="field">Timer
-        <select value={minutes} onChange={event => setMinutes(event.target.value)}>
+        <select value={minutes} aria-describedby={savedAttempt ? noteId : undefined} onChange={event => setMinutes(event.target.value)}>
           <option value="">Untimed</option>
-          {[45, 60, 75, 90, 120].map(n => <option key={n} value={n}>{n} minutes</option>)}
+          {timerOptions.map(n => (
+            <option key={n} value={n}>
+              {n} minutes{suggestedMinutes === n ? " (suggested)" : ""}
+            </option>
+          ))}
         </select>
       </label>
       <div className="launch-bar">
-        <button className="button primary" type={onStart ? "button" : "submit"} disabled={busy} onClick={onStart}>
-          {busy ? "Starting…" : "Start " + (isMockVersion(version) ? "mock exam " : "practice exam ") + bookletVersion(version)}
-        </button>
+        {savedAttempt ? (
+          <>
+            {resumeHref ? (
+              <a className="button primary" href={resumeHref}>
+                {"Resume " + examName}
+              </a>
+            ) : (
+              <button className="button primary" type="button" disabled={busy} onClick={() => onResume?.(savedAttempt.id)}>
+                {"Resume " + examName}
+              </button>
+            )}
+            <button
+              className="button secondary"
+              type="button"
+              disabled={busy}
+              onClick={() => setConfirmFresh(true)}
+            >
+              {busy ? "Starting…" : "Start fresh attempt"}
+            </button>
+          </>
+        ) : (
+          <button className="button primary" type={onStart ? "button" : "submit"} disabled={busy} onClick={onStart}>
+            {busy ? "Starting…" : "Start " + examName}
+          </button>
+        )}
       </div>
     </div>
+    <ConfirmDialog
+      open={confirmFresh && Boolean(savedAttempt)}
+      title={`Start fresh ${examName}?`}
+      message={`Your saved ${examName} will remain in attempt history while a new attempt starts (${freshSettingsSummary}).`}
+      confirmLabel="Start fresh attempt"
+      cancelLabel="Keep saved attempt"
+      tone="primary"
+      onClose={() => setConfirmFresh(false)}
+      onConfirm={async () => {
+        if (onStartFresh) await onStartFresh();
+        else if (onStart) onStart();
+      }}
+    />
   </>;
 }

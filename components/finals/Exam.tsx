@@ -20,6 +20,7 @@ import { courseLink, sourceLink } from "@/lib/finals/links";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
+import { modeLabel } from "@/lib/finals/mode-labels";
 import type { Answer, Attempt, QuestionReview } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
@@ -452,7 +453,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           <div className="exam-status-left">
             <strong style={{ fontSize: ".95rem" }}>{attempt.title}</strong>
             <span>{answered}/{attempt.total} answered</span>
-            <span className="meta-pill">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
+            <span className="meta-pill">{modeLabel(attempt.mode)}</span>
           </div>
           <div className="exam-status-right">
             <span className="save-pill" role="status">

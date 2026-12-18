@@ -272,6 +272,7 @@ export function GuestPractice({
   const versionActivity = history.filter(item => item.version && (item.submittedAt || !item.deadline || item.deadline > reviewClock))
     .sort((a, b) => Number(Boolean(a.submittedAt)) - Number(Boolean(b.submittedAt)) ||
       (b.submittedAt ?? b.updatedAt) - (a.submittedAt ?? a.updatedAt));
+  const savedAttempt = versionActivity.find((item) => item.version === version && !item.submittedAt);
 
   return <div className="workspace">
     {section !== "review" && <PracticeChoices selected={section} onSelect={chooseSection} hasPremade={hasPremade} hasDrills />}
@@ -290,8 +291,19 @@ export function GuestPractice({
           <PremadePicker activity={versionActivity} course={course} versions={versions} details={examDetails}
             minutes={suggestedMinutes} points={pointsPerQuestion}
             value={version} onSelect={setVersion} documents={calculationDocuments} name="guest-version" />
-          <ExamSettings version={version} mode={mode} minutes={minutes}
-            setMode={setMode} setMinutes={setMinutes} busy={busy} onStart={() => void openExam()} />
+          <ExamSettings
+            version={version}
+            mode={mode}
+            minutes={minutes}
+            suggestedMinutes={suggestedMinutes}
+            savedAttempt={savedAttempt}
+            onResume={(id) => openAttempt(id)}
+            setMode={setMode}
+            setMinutes={setMinutes}
+            busy={busy}
+            onStart={() => void openExam()}
+            onStartFresh={openExam}
+          />
         </div>}
       </section>}
 

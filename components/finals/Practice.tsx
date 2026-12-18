@@ -69,6 +69,8 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
     setTool(next);
   }
 
+  const savedAttempt = versionActivity.find((item) => item.version === version && !item.submittedAt);
+
   return <div className="workspace">
     <PracticeChoices selected={tool} onSelect={selectTool} hasPremade={hasPreset} hasDrills={hasDrills} />
     {activityUnavailable && <Notice error>Couldn’t check for unfinished or timed practice.{" "}
@@ -87,13 +89,27 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
         <h2 id="exam-launch-title">Choose an exam</h2>
         <form className="form-stack" onSubmit={(event) => {
           event.preventDefault();
+          if (savedAttempt) {
+            location.assign(attemptLink(course, savedAttempt.id));
+            return;
+          }
           void start({ version, mode, ...(minutes ? { minutes: Number(minutes) } : {}) });
         }}>
           <PremadePicker activity={versionActivity} course={course} versions={versions} details={format.versions} minutes={format.suggestedMinutes} points={format.pointsPerQuestion}
             value={version} onSelect={setVersion} documents={documents} name="version" />
 
-          <ExamSettings version={version} mode={mode} minutes={minutes}
-            setMode={setMode} setMinutes={setMinutes} busy={busy} />
+          <ExamSettings
+            version={version}
+            mode={mode}
+            minutes={minutes}
+            suggestedMinutes={format.suggestedMinutes}
+            savedAttempt={savedAttempt}
+            resumeHref={savedAttempt ? attemptLink(course, savedAttempt.id) : undefined}
+            setMode={setMode}
+            setMinutes={setMinutes}
+            busy={busy}
+            onStartFresh={() => start({ version, mode, ...(minutes ? { minutes: Number(minutes) } : {}) })}
+          />
         </form>
       </section>}
 

@@ -8,6 +8,7 @@ import type { DocumentSummary, Objective, Question } from "@/lib/finals/types";
 import type { CustomFocus, CustomSettings, ProviderProgress } from "@/lib/finals/custom-types";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import { courseApi } from "@/lib/finals/links";
+import { FEEDBACK_TIMING_LABEL, modeOptionLabel } from "@/lib/finals/mode-labels";
 import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, type GuestAIRecord } from "@/lib/finals/guest-store";
 import { isTransientRequestError, requestError } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -435,8 +436,8 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
           <div className="form-stack">
             <label className="field">Exam title<input maxLength={80} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="AI practice exam" /></label>
             <div className="form-pair">
-              <label className="field">Feedback<select value={mode} onChange={(event) => setMode(event.target.value === "study" ? "study" : "exam")}>
-                <option value="exam">After submission</option><option value="study">After each question</option>
+              <label className="field">{FEEDBACK_TIMING_LABEL}<select value={mode} onChange={(event) => setMode(event.target.value === "study" ? "study" : "exam")}>
+                <option value="exam">{modeOptionLabel("exam")}</option><option value="study">{modeOptionLabel("study")}</option>
               </select></label>
               <label className="field">Timer<select value={minutes} onChange={(event) => setMinutes(event.target.value)}>
                 <option value="">Untimed</option>{[15, 30, 45, 60, 75, 90, 100, 120, 180, 240].map((value) => <option key={value} value={value}>{value} minutes</option>)}
