@@ -98,7 +98,7 @@ export async function POST(request: Request) {
       await recordCall(user.userId, "diagnostic");
       return json(await embeddingProbe());
     }
-    if (search.get("action") === "embed-corpus") return json(await indexEmbeddingBatch(course.id));
+    if (search.get("action") === "embed-corpus") return json(await indexEmbeddingBatch(course.id, request.signal));
     const document = findDocument(course.data, search.get("file") ?? "");
     if (!document) throw new FinalsError("This course file is unavailable.", 404);
     await importPdf(course.id, document, request);

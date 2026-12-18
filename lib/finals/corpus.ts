@@ -364,6 +364,7 @@ async function discoverEmbeddingModel(): Promise<ModelDiscovery> {
 }
 
 async function embeddings(input: string[], signal?: AbortSignal, timeoutMs = 25_000, identity?:AdmissionInput): Promise<EmbeddingResult> {
+  signal?.throwIfAborted();
   const user=identity??{user:"index-service",pool:"diagnostic"};
   if(!config.OU_LITELLM_API_KEY?.trim()||config.FINALS_LIVE_AI==="false"||(timeoutMs<=10_000&&queryEmbeddingCooldownUntil>Date.now()))throw new EmbeddingError();
   const lease=await admitProviderCall(user);
@@ -458,13 +459,17 @@ export async function corpusStatus(course: string) {
     chunks:total.count,embedded:total.count-pending.count,vectorReady:total.count>0&&!pending.count};
 }
 
-export async function indexEmbeddingBatch(course: string) {
+export async function indexEmbeddingBatch(course: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const client=database();
   const {data,error}=await client.from("chunks").select("id,body").eq("course",course).is("embedding",null).order("id").limit(32);
+  signal?.throwIfAborted();
   if(error||!data)throw new FinalsError("Index unavailable.",503);
   if(data.length){
-    const {vectors}=await embeddings(data.map(row=>row.body));
+    const {vectors}=await embeddings(data.map(row=>row.body), signal);
+    signal?.throwIfAborted();
     const saved=await client.rpc("save_embeddings",{items:data.map((row,i)=>({id:row.id,embedding:Array.from(vectors[i])}))});
+    signal?.throwIfAborted();
     if(saved.error)throw new FinalsError("Embedding save failed.",503);
   }
   return corpusStatus(course);

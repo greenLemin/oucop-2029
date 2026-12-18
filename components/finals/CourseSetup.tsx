@@ -4,8 +4,76 @@ import { useEffect, useRef, useState } from "react";
 import { messageFrom, readData } from "./client";
 import { Notice } from "./Shared";
 
-type CorpusStatus = { documents: number; pages: number; searchable: number; chunks: number; embedded: number; vectorReady: boolean };
+export type CorpusStatus = { documents: number; pages: number; searchable: number; chunks: number; embedded: number; vectorReady: boolean };
 type Status = { files: { id: string; available: boolean }[]; corpus: CorpusStatus | null };
+
+export const EMBEDDING_MAX_BATCHES = 200;
+export const EMBEDDING_MAX_STALLED_BATCHES = 2;
+export const USER_CANCEL_REASON = "user-cancel";
+
+function abortError(signal?: AbortSignal) {
+  if (signal?.reason !== undefined) return signal.reason;
+  return new DOMException("Aborted", "AbortError");
+}
+
+export function waitForDelay(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(abortError(signal));
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError(signal));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export async function runEmbeddingLoop({
+  embedBatch,
+  signal,
+  onProgress,
+  initialEmbedded = null,
+  maxBatches = EMBEDDING_MAX_BATCHES,
+  maxStalledBatches = EMBEDDING_MAX_STALLED_BATCHES,
+  delayMs = 300,
+}: {
+  embedBatch: (signal: AbortSignal) => Promise<CorpusStatus | null>;
+  signal: AbortSignal;
+  onProgress?: (result: CorpusStatus) => void;
+  initialEmbedded?: number | null;
+  maxBatches?: number;
+  maxStalledBatches?: number;
+  delayMs?: number;
+}): Promise<CorpusStatus> {
+  let lastEmbedded = initialEmbedded;
+  let stalledBatches = 0;
+
+  for (let batch = 0; batch < maxBatches; batch++) {
+    signal.throwIfAborted();
+    const result = await embedBatch(signal);
+    signal.throwIfAborted();
+    if (!result || result.chunks === 0) {
+      throw new Error("No searchable chunks are available to embed. Import the course index first.");
+    }
+    onProgress?.(result);
+    if (result.vectorReady) return result;
+    if (lastEmbedded !== null && result.embedded <= lastEmbedded) {
+      stalledBatches++;
+      if (stalledBatches >= maxStalledBatches) {
+        throw new Error("Semantic indexing stalled without embedding more chunks. Try again.");
+      }
+    } else {
+      lastEmbedded = result.embedded;
+      stalledBatches = 0;
+    }
+    if (batch + 1 < maxBatches) await waitForDelay(delayMs, signal);
+  }
+
+  throw new Error("Semantic indexing paused after " + maxBatches + " batches. Run Build semantic index again to resume.");
+}
 type EmbeddingProbe = {
   available: boolean;
   model: string;
@@ -31,19 +99,41 @@ export function CourseSetup({ course, customOnly, documents }: {
   const [corpusFile, setCorpusFile] = useState<File>();
   const [files, setFiles] = useState<File[]>([]);
   const [working, setWorking] = useState(false);
+  const [embedding, setEmbedding] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const canary = useRef<AbortController | undefined>(undefined);
+  const activeRequest = useRef<AbortController | undefined>(undefined);
+  const mounted = useRef(true);
 
-  async function update() {
-    setStatus(await readData<Status>(await fetch(url, { cache: "no-store" })));
+  function startRequest() {
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    return controller;
+  }
+
+  function cancelEmbedding() {
+    activeRequest.current?.abort(USER_CANCEL_REASON);
+  }
+
+  async function update(signal?: AbortSignal) {
+    const next = await readData<Status>(await fetch(url, { cache: "no-store", signal }));
+    if (!signal?.aborted && mounted.current) setStatus(next);
   }
 
   useEffect(() => {
+    mounted.current = true;
     const controller = new AbortController();
-    void fetch(url, { cache: "no-store", signal: controller.signal }).then(readData<Status>).then(setStatus)
-      .catch((cause) => { if (!controller.signal.aborted) setError(messageFrom(cause)); });
-    return () => { controller.abort(); canary.current?.abort(); };
+    void fetch(url, { cache: "no-store", signal: controller.signal }).then(readData<Status>).then((next) => {
+      if (!controller.signal.aborted && mounted.current) setStatus(next);
+    }).catch((cause) => { if (!controller.signal.aborted && mounted.current) setError(messageFrom(cause)); });
+    return () => {
+      mounted.current = false;
+      controller.abort();
+      canary.current?.abort();
+      activeRequest.current?.abort();
+    };
   }, [url]);
 
   async function upload() {
@@ -59,20 +149,35 @@ export function CourseSetup({ course, customOnly, documents }: {
       setError("No selected files need importing or match the course manifest.");
       return;
     }
+    const controller = startRequest();
     const failures: string[] = [];
     let done = 0;
-    for (const { document, file } of candidates) {
-      try {
-        await readData(await fetch(url + "&file=" + encodeURIComponent(document.id), {
-          method: "POST", headers: { "Content-Type": "application/pdf" }, body: file,
-        }));
-      } catch (cause) { failures.push(document.file + " · " + messageFrom(cause)); }
-      setNote("Checked " + ++done + " of " + candidates.length + " selected PDFs.");
+    try {
+      for (const { document, file } of candidates) {
+        if (controller.signal.aborted) return;
+        try {
+          await readData(await fetch(url + "&file=" + encodeURIComponent(document.id), {
+            method: "POST", headers: { "Content-Type": "application/pdf" }, body: file, signal: controller.signal,
+          }));
+        } catch (cause) {
+          if (controller.signal.aborted) return;
+          failures.push(document.file + " · " + messageFrom(cause));
+        }
+        if (controller.signal.aborted || !mounted.current) return;
+        setNote("Checked " + ++done + " of " + candidates.length + " selected PDFs.");
+      }
+      if (controller.signal.aborted) return;
+      try { await update(controller.signal); } catch (cause) {
+        if (controller.signal.aborted) return;
+        failures.push(messageFrom(cause));
+      }
+      if (controller.signal.aborted || !mounted.current) return;
+      if (failures.length) setError(failures.join("\n"));
+      else setNote(candidates.length + " PDFs uploaded and verified.");
+    } finally {
+      if (activeRequest.current === controller) activeRequest.current = undefined;
+      if (mounted.current && !controller.signal.aborted) setWorking(false);
     }
-    try { await update(); } catch (cause) { failures.push(messageFrom(cause)); }
-    setWorking(false);
-    if (failures.length) setError(failures.join("\n"));
-    else setNote(candidates.length + " PDFs uploaded and verified.");
   }
 
   async function probe(profile: "primary" | "alternate") {
@@ -80,14 +185,21 @@ export function CourseSetup({ course, customOnly, documents }: {
     setWorking(true);
     setError("");
     setNote("Checking the " + profile + " OU LiteLLM model…");
+    const controller = startRequest();
     try {
-      const result = await readData<{ sources: unknown[] }>(await fetch(url + "&action=probe&profile=" + profile, { method: "POST" }));
+      const result = await readData<{ sources: unknown[] }>(await fetch(
+        url + "&action=probe&profile=" + profile, { method: "POST", signal: controller.signal }));
+      if (controller.signal.aborted || !mounted.current) return;
       setNote(label + " returned a grounded answer with " + result.sources.length + " verified course " +
         (result.sources.length === 1 ? "citation." : "citations."));
     } catch (cause) {
+      if (controller.signal.aborted || !mounted.current) return;
       setNote("");
       setError(messageFrom(cause));
-    } finally { setWorking(false); }
+    } finally {
+      if (activeRequest.current === controller) activeRequest.current = undefined;
+      if (mounted.current && !controller.signal.aborted) setWorking(false);
+    }
   }
 
   async function probeBuilder(profile: "primary" | "alternate") {
@@ -107,32 +219,37 @@ export function CourseSetup({ course, customOnly, documents }: {
           { method: "POST", signal: controller.signal }));
         if (!result.valid) throw new Error(label + " returned an invalid structured result.");
       }
+      if (controller.signal.aborted || !mounted.current) return;
       setNote(label + " passed " + (result?.streak ?? 3) + "/3 structured proposal and verification cycles in " +
         Math.max(1, Math.round((Date.now() - started) / 1000)) + " seconds." +
         (profile === "alternate" ? result?.eligible ? " The alternate is eligible for promotion." : " The alternate is not yet eligible." : ""));
     } catch (cause) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !mounted.current) return;
       setNote("");
       setError(messageFrom(cause));
     } finally {
       if (canary.current === controller) canary.current = undefined;
-      setWorking(false);
+      if (mounted.current) setWorking(false);
     }
   }
 
   async function indexAction(action: "import-corpus" | "probe-embedding" | "embed-corpus") {
     setWorking(true);
+    if (action === "embed-corpus") setEmbedding(true);
     setError("");
     setNote("Checking the course index…");
+    const controller = startRequest();
     try {
       if (action === "import-corpus" && corpusFile) {
         const result = await readData<CorpusStatus>(await fetch(url + "&action=import-corpus", {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: corpusFile,
+          method: "POST", headers: { "Content-Type": "application/json" }, body: corpusFile, signal: controller.signal,
         }));
+        if (controller.signal.aborted || !mounted.current) return;
         setNote(result.documents + " documents and " + result.pages + " pages indexed.");
       } else if (action === "probe-embedding") {
         const result = await readData<EmbeddingProbe>(
-          await fetch(url + "&action=probe-embedding", { method: "POST" }));
+          await fetch(url + "&action=probe-embedding", { method: "POST", signal: controller.signal }));
+        if (controller.signal.aborted || !mounted.current) return;
         const details = [result.contentType, result.providerCode, result.messageCategory].filter(Boolean).join(" · ");
         const discovery = result.modelDiscovery;
         const discoveryDetails = [discovery?.contentType, discovery?.providerCode, discovery?.messageCategory].filter(Boolean).join(" · ");
@@ -144,18 +261,38 @@ export function CourseSetup({ course, customOnly, documents }: {
           result.model + " is unavailable" + (result.status ? " (HTTP " + result.status + ")" : "") +
           (details ? " · " + details : "") + "." + listing + " Full-text search remains active.");
       } else if (action === "embed-corpus") {
-        for (;;) {
-          const result = await readData<CorpusStatus>(await fetch(url + "&action=embed-corpus", { method: "POST" }));
-          setNote(result.embedded + " of " + result.chunks + " chunks embedded.");
-          if (result.vectorReady) break;
-          await new Promise<void>((resolve) => setTimeout(resolve, 300));
-        }
+        await runEmbeddingLoop({
+          signal: controller.signal,
+          initialEmbedded: status?.corpus?.embedded ?? null,
+          embedBatch: async (signal) => readData<CorpusStatus | null>(
+            await fetch(url + "&action=embed-corpus", { method: "POST", signal }),
+          ),
+          onProgress: (result) => {
+            if (controller.signal.aborted || !mounted.current) return;
+            setNote(result.embedded + " of " + result.chunks + " chunks embedded.");
+            setStatus((current) => current ? { ...current, corpus: result } : current);
+          },
+        });
       }
-      await update();
+      await update(controller.signal);
     } catch (cause) {
+      if (controller.signal.aborted) {
+        if (controller.signal.reason === USER_CANCEL_REASON && mounted.current) {
+          setError("");
+          setNote("Semantic indexing canceled.");
+        }
+        return;
+      }
+      if (!mounted.current) return;
       setNote("");
       setError(messageFrom(cause));
-    } finally { setWorking(false); }
+    } finally {
+      if (activeRequest.current === controller) activeRequest.current = undefined;
+      if (mounted.current) {
+        if (action === "embed-corpus") setEmbedding(false);
+        setWorking(false);
+      }
+    }
   }
 
   const present = status?.files.filter((file) => file.available).length;
@@ -184,8 +321,9 @@ export function CourseSetup({ course, customOnly, documents }: {
         <div className="custom-actions">
           <button className="button primary" type="button" disabled={!corpusFile || working} onClick={() => void indexAction("import-corpus")}>Import course index</button>
           <button className="button secondary" type="button" disabled={working} onClick={() => void indexAction("probe-embedding")}>Check OU embeddings</button>
-          {status?.corpus && !status.corpus.vectorReady && <button className="button secondary" type="button" disabled={working}
+          {status?.corpus && status.corpus.chunks > 0 && !status.corpus.vectorReady && <button className="button secondary" type="button" disabled={working}
             onClick={() => void indexAction("embed-corpus")}>Build semantic index</button>}
+          {embedding && <button className="button secondary" type="button" onClick={cancelEmbedding}>Cancel</button>}
         </div>
       </div>
     </section>
