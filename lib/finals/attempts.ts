@@ -1,7 +1,7 @@
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
 import { activeCourses, drillPool, drillQuestions, findCourse, objectiveScores, publicQuestion, questionBankMap, resolveQuestions, reviewQuestion, versionTitle } from "./catalog";
-import { calculationDrill } from "./calculation-templates";
+import { calculationDrill, calculationDrillCapabilities } from "./calculation-templates";
 import { db, FinalsError } from "./db";
 import { readySet, readySets } from "./custom-store";
 import { applyQuestionCorrections, loadQuestionCorrections, publicHealthRepair } from "./question-grading";
@@ -41,7 +41,6 @@ type Start = {
   sourceAttemptId?: string; reviewFilter?: ReviewFilter; calculationFocus?: string; dailyReviewCap?: number;
 };
 const FINAL_SYNC_MS = 2000;
-const calculationTitle = "PK calculation drill";
 
 type Save = { finalSync?: boolean; id: string; revision: number; qid?: string; answer?: Answer; flagged?: boolean; cursor?: number; check?: boolean };
 
@@ -470,9 +469,16 @@ export async function startAttempt(scope: Scope, input: Start) {
   if (isRetry && (input.version || input.customExamId || input.focus || input.reviewFilter)) {
     throw new FinalsError("Choose one practice activity.");
   }
-  if (input.calculationFocus && (scope.course !== "pharmacokinetics" || isRetry || input.version ||
+  const calculationCapabilities = input.calculationFocus
+    ? calculationDrillCapabilities(scope.course, scope.data.objectives)
+    : null;
+  if (input.calculationFocus && (!calculationCapabilities?.supported || isRetry || input.version ||
     input.customExamId || input.focus || input.reviewFilter)) {
-    throw new FinalsError("Choose a pharmacokinetics calculation drill by itself.");
+    throw new FinalsError(
+      calculationCapabilities?.supported
+        ? "Choose a calculation drill by itself."
+        : "Calculation drills are not available for this course.",
+    );
   }
   if (input.reviewFilter && input.focus !== "review") throw new FinalsError("Choose a review drill to use a review filter.");
   const isDue = input.focus === "due" && !input.version && !input.customExamId;
@@ -497,14 +503,16 @@ export async function startAttempt(scope: Scope, input: Start) {
     title = "Retry missed questions";
     mode = "study";
     minutes = undefined;
-  } else if (input.calculationFocus) {
-    const recent = await db().prepare(`SELECT state FROM finals_attempts WHERE user_id=? AND course=? AND title=?
+  } else if (input.calculationFocus && calculationCapabilities) {
+    const titles = [...new Set([calculationCapabilities.title, ...calculationCapabilities.legacyTitles])];
+    const recent = await db().prepare(`SELECT state FROM finals_attempts WHERE user_id=? AND course=?
+      AND title IN (${titles.map(() => "?").join(",")})
       AND version IS NULL AND custom_exam_id IS NULL ORDER BY updated_at DESC, id DESC LIMIT 12`)
-      .bind(scope.user, scope.course, calculationTitle).all<Pick<AttemptRow, "state">>();
+      .bind(scope.user, scope.course, ...titles).all<Pick<AttemptRow, "state">>();
     const previous = recent.results.flatMap((row) => (JSON.parse(row.state) as AttemptState).snapshot ?? []);
     questions = calculationDrill(scope.course, scope.data, input.calculationFocus, previous);
     if (questions.length !== 3) throw new FinalsError("Could not create a calculation drill for this topic. Try another topic.", 422);
-    title = calculationTitle;
+    title = calculationCapabilities.title;
     mode = "study";
     minutes = undefined;
   } else if (customExamId) {
