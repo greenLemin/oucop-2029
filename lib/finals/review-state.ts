@@ -97,7 +97,7 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
     `).bind(...values, id, scope.user, scope.course, submittedAt, isDueDrill ? day : 0, Number(isDueDrill), 3 * day,
       Number(isDueDrill), Number(isDueDrill), 3 * day, 7 * day));
 
-    // A newer answer owns the grading state. Import older flags independently.
+    // A newer answer owns the grading state. Backfill flags from legacy (0) and pending (2) unsynced attempts independently.
     if (legacyFlags.length) statements.push(database.prepare(`
       UPDATE finals_review_state SET flagged=1,
         due_from_flag=CASE WHEN due_at IS NULL THEN 1 ELSE due_from_flag END,
@@ -106,7 +106,7 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
         AND question_id IN (${legacyFlags.map(() => "?").join(",")})
         AND EXISTS (
           SELECT 1 FROM finals_attempts
-          WHERE id=? AND user_id=? AND course=? AND submitted_at=? AND review_synced=0
+          WHERE id=? AND user_id=? AND course=? AND submitted_at=? AND review_synced IN (0, 2)
         )
     `).bind(submittedAt, scope.user, scope.course, ...legacyFlags, id, scope.user, scope.course, submittedAt));
   }
