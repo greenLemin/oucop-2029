@@ -83,13 +83,13 @@ export function ModelThinkingPicker({
         popoverTarget={id}
         aria-expanded={open}
         aria-busy={loading || undefined}
-        disabled={disabled || loading || verified.length === 0}
+        disabled={disabled || loading}
         title={
           loading
             ? "Loading model…"
             : active
               ? `${active.label} · Thinking: ${effortLabel(activeEffort)}`
-              : "Select model"
+              : "No models verified yet"
         }
       >
         <span className="chat-model-pill-name">

@@ -57,7 +57,7 @@ type Props = {
   onAnswerChange: (questionId: string, choiceIndex: number) => void;
   onGradeQuiz: (quizId: string, questionIds: string[]) => Promise<void>;
   onDrillQuiz: (quizId: string) => void;
-  onLoadOlder: () => void;
+  onLoadOlder: () => void | Promise<void>;
   onStarterClick: (prompt: string) => void;
   onEdit: (message: Message) => void;
   onRegenerate: (messageId: string) => void;
@@ -79,7 +79,7 @@ function QuizText({ text }: { text: string }) {
 }
 
 function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const timerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
@@ -92,43 +92,66 @@ function CopyButton({ text }: { text: string }) {
     };
   }, []);
 
-  const handleCopy = async () => {
-    if (!navigator.clipboard?.writeText) return;
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      return;
-    }
+  const flashState = (next: "copied" | "failed") => {
     if (!mountedRef.current) return;
-    setCopied(true);
+    setCopyState(next);
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
     }
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
-      setCopied(false);
+      if (mountedRef.current) setCopyState("idle");
     }, 1600);
   };
+
+  const handleCopy = async () => {
+    if (!navigator.clipboard?.writeText) {
+      flashState("failed");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      flashState("copied");
+    } catch {
+      flashState("failed");
+    }
+  };
+
+  const label =
+    copyState === "copied"
+      ? "Copied"
+      : copyState === "failed"
+        ? "Copy failed"
+        : "Copy";
 
   return (
     <>
       <button
         type="button"
         className="chat-action-btn"
-        title={copied ? "Copied" : "Copy"}
+        title={label}
         onClick={() => {
           void handleCopy();
         }}
       >
-        {copied ? (
+        {copyState === "copied" ? (
           <Check size={14} aria-hidden="true" />
         ) : (
           <Copy size={14} aria-hidden="true" />
         )}
-        <span>{copied ? "Copied" : "Copy"}</span>
+        <span>{label}</span>
         <span className="sr-only"> message</span>
       </button>
-      <StatusAnnouncer srOnly message={copied ? "Message copied" : ""} />
+      <StatusAnnouncer
+        srOnly
+        message={
+          copyState === "copied"
+            ? "Message copied"
+            : copyState === "failed"
+              ? "Copy failed"
+              : ""
+        }
+      />
     </>
   );
 }
@@ -228,6 +251,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
   onOpenCheckpoint,
   onOpenCitation,
 }: TurnProps) {
+  const [grading, setGrading] = useState(false);
   const thinkingText = isStreamingThis
     ? liveReasoning || liveSummary || m.reasoning || ""
     : m.reasoning || m.reasoningSummary || "";
@@ -425,7 +449,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                             type="radio"
                             name={q.id}
                             checked={selected}
-                            disabled={Boolean(m.quiz?.attempt)}
+                            disabled={Boolean(m.quiz?.attempt) || grading}
                             onChange={() => onAnswerChange(q.id, i)}
                           />
                           <span className="chat-quiz-choice-body">
@@ -515,17 +539,26 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                 <button
                   type="button"
                   className="chat-quiz-submit"
-                  disabled={m.quiz.questions.some(
-                    ({ id }) => answers[id] === undefined,
-                  )}
-                  onClick={() =>
-                    void onGradeQuiz(
-                      m.quiz!.id,
-                      m.quiz!.questions.map(({ id }) => id),
+                  disabled={
+                    grading ||
+                    m.quiz.questions.some(
+                      ({ id }) => answers[id] === undefined,
                     )
                   }
+                  onClick={async () => {
+                    if (grading || !m.quiz) return;
+                    setGrading(true);
+                    try {
+                      await onGradeQuiz(
+                        m.quiz.id,
+                        m.quiz.questions.map(({ id }) => id),
+                      );
+                    } finally {
+                      setGrading(false);
+                    }
+                  }}
                 >
-                  Check answers
+                  {grading ? "Checking answers…" : "Check answers"}
                 </button>
               ) : m.quiz.attempt.score < m.quiz.attempt.total ? (
                 <button
@@ -588,6 +621,7 @@ export function ChatMessageList(props: Props) {
   const { openCitation } = useCitationDrawer();
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const lastId = props.messages.at(-1)?.id;
   useEffect(() => {
     following.current = true;
@@ -689,9 +723,18 @@ export function ChatMessageList(props: Props) {
             <button
               type="button"
               className="chat-older-btn"
-              onClick={props.onLoadOlder}
+              disabled={loadingOlder || props.busy}
+              onClick={async () => {
+                if (loadingOlder) return;
+                setLoadingOlder(true);
+                try {
+                  await props.onLoadOlder();
+                } finally {
+                  setLoadingOlder(false);
+                }
+              }}
             >
-              Load earlier messages
+              {loadingOlder ? "Loading earlier messages…" : "Load earlier messages"}
             </button>
           </div>
         )}

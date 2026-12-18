@@ -410,7 +410,7 @@ export function GuestPractice({
           <span className="notice-actions">
             <button className="inline-action" type="button"
               disabled={loadingHistory || busy || Boolean(flaggingId)} onClick={retryFailedAction}>
-              {loadingHistory || busy || Boolean(flaggingId) ? "Retrying…" : "Retry"}
+              {loadingHistory || busy || Boolean(flaggingId) ? "Retrying…" : "Try again"}
             </button>
             <button className="inline-action notice-dismiss" type="button" onClick={() => setError(undefined)}>
               Dismiss
@@ -476,7 +476,7 @@ export function GuestPractice({
     </>}
 
     {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} historyCount={history.length} objectives={objectiveCoverage.length} />
+      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} historyCount={history.length} objectives={objectiveCoverage.length} loading={loadingHistory} />
       {reviewSection === "queue" && <>
       {!loadingHistory && <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} />}
       <section className="panel" aria-labelledby="guest-review-title">
@@ -485,7 +485,7 @@ export function GuestPractice({
             <h2 id="guest-review-title">Review queue</h2>
             <p>Missed, flagged, and due questions from your completed attempts stay in this browser.</p>
           </div>
-          {(dueItems.length > 0 || filteredReview.length > 0) && (
+          {!loadingHistory && (dueItems.length > 0 || filteredReview.length > 0) && (
             <div className="button-row">
               {dueItems.length > 0 ? (
                 <>
@@ -509,6 +509,11 @@ export function GuestPractice({
             </div>
           )}
         </div>
+        {loadingHistory && (
+          <div style={{ marginTop: ".75rem" }}>
+            <Notice>Loading saved review history…</Notice>
+          </div>
+        )}
         {staleReviewCount > 0 && !staleDismissed && (
           <div style={{ marginTop: ".75rem" }}>
             <Notice>
@@ -518,7 +523,7 @@ export function GuestPractice({
                 </span>
                 <span className="notice-actions">
                   <button className="inline-action" type="button" disabled={loadingHistory} onClick={refreshDashboard}>
-                    {loadingHistory ? "Retrying…" : "Retry"}
+                    {loadingHistory ? "Retrying…" : "Try again"}
                   </button>
                   <button className="inline-action notice-dismiss" type="button" onClick={() => setStaleDismissed(true)}>
                     Dismiss
@@ -530,11 +535,11 @@ export function GuestPractice({
         )}
         <div className="filter-chips" role="group" aria-label="Filter guest review questions">
           {([["all", "All"], ["missed", "Missed"], ["flagged", "Flagged"]] as const).map(([value, label]) =>
-            <button type="button" className="filter-chip" key={value} aria-pressed={filter === value} onClick={() => { navigate("queue", value); setVisibleReviewCount(10); }}>
-              {label} · {value === "all" ? reviewItems.length : reviewItems.filter((item) => value === "missed" ? item.missed : item.flagged).length}
+            <button type="button" className="filter-chip" key={value} aria-pressed={filter === value} disabled={loadingHistory} onClick={() => { navigate("queue", value); setVisibleReviewCount(10); }}>
+              {label} · {loadingHistory ? "—" : value === "all" ? reviewItems.length : reviewItems.filter((item) => value === "missed" ? item.missed : item.flagged).length}
             </button>)}
         </div>
-        {visibleReview.length ? <>
+        {loadingHistory ? null : visibleReview.length ? <>
           <ul className="content-list">{visibleReview.map((item, index) => {
             const canNote = item.missed || item.flagged;
             const noteId = `mistake:${item.attemptId}:${item.question.id}`;
@@ -594,7 +599,7 @@ export function GuestPractice({
           />
         )}
 
-        {reviewSection === "history" && <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
+        {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
       </div>
     </>}
   </div>;

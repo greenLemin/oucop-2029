@@ -36,19 +36,58 @@ const PDF_HREF_RE = /\.pdf(?:[?#]|$)/i;
 
 function CopyableCodeBlock({ children }: { children?: ReactNode }) {
   const block = useRef<HTMLPreElement>(null);
-  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+
+  useEffect(() => {
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const flashState = (next: "copied" | "failed") => {
+    if (!mountedRef.current) return;
+    setCopyState(next);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      if (mountedRef.current) setCopyState("idle");
+    }, 1600);
+  };
+
+  const handleCopy = async () => {
+    if (!block.current) return;
+    if (!navigator.clipboard?.writeText) {
+      flashState("failed");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(block.current.innerText);
+      flashState("copied");
+    } catch {
+      flashState("failed");
+    }
+  };
+
   return (
     <div className="chat-code">
       <button
         type="button"
         onClick={() => {
-          if (!block.current) return;
-          void navigator.clipboard.writeText(block.current.innerText);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1600);
+          void handleCopy();
         }}
       >
-        {copied ? "Copied" : "Copy"}
+        {copyState === "copied"
+          ? "Copied"
+          : copyState === "failed"
+            ? "Copy failed"
+            : "Copy"}
       </button>
       <pre ref={block}>{children}</pre>
     </div>
