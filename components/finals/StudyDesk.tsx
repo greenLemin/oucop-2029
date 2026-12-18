@@ -374,18 +374,20 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
                 const checkboxId = `${planStepIdPrefix}-${index}`;
                 return (
                   <li key={step.label}>
-                    <input
-                      id={checkboxId}
-                      type="checkbox"
-                      checked={(plan?.completed || []).includes(stepId(index))}
-                      onChange={e =>
-                        setPlan({
-                          completed: e.target.checked
-                            ? [...(plan?.completed || []), stepId(index)]
-                            : (plan?.completed || []).filter(x => x !== stepId(index)),
-                        })
-                      }
-                    />
+                    <label htmlFor={checkboxId} className={styles.checkControl}>
+                      <input
+                        id={checkboxId}
+                        type="checkbox"
+                        checked={(plan?.completed || []).includes(stepId(index))}
+                        onChange={e =>
+                          setPlan({
+                            completed: e.target.checked
+                              ? [...(plan?.completed || []), stepId(index)]
+                              : (plan?.completed || []).filter(x => x !== stepId(index)),
+                          })
+                        }
+                      />
+                    </label>
                     <span>
                       <a href={step.href}>{step.label}</a>{' '}
                       <label htmlFor={checkboxId}>
