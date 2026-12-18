@@ -34,7 +34,7 @@
   place-items: center;
   flex: none;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--muted);
   transition: background-color 120ms ease, color 120ms ease;
@@ -84,7 +84,7 @@
   gap: 0.45rem;
   min-height: 2.25rem;
   padding: 0.25rem 0.5rem;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   color: var(--muted);
   font-size: 0.875rem;
   font-weight: 650;
@@ -108,7 +108,7 @@
   gap: 0.55rem;
   padding: 0.55rem 0.75rem;
   border: 1px solid var(--control-line);
-  border-radius: var(--radius-sm, 10px);
+  border-radius: var(--radius-md);
   background: var(--surface-subtle);
   color: var(--ink);
   font-size: 0.9rem;
@@ -140,7 +140,7 @@
   min-height: 2.35rem;
   padding: 0.4rem 0.7rem 0.4rem 2.1rem;
   border: 1px solid var(--control-line);
-  border-radius: var(--radius-sm, 10px);
+  border-radius: var(--radius-md);
   background: var(--surface-subtle);
   color: var(--ink);
   font-size: 0.875rem;
@@ -175,7 +175,7 @@
 .chat-thread-row {
   display: flex;
   align-items: center;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   transition: background-color 120ms ease;
 }
 
@@ -232,7 +232,7 @@
   display: inline-grid;
   place-items: center;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--muted);
 }
@@ -260,7 +260,7 @@
   gap: 0.5rem;
   padding: 0.4rem 0.6rem;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--muted);
   font-size: 0.84rem;
@@ -275,7 +275,7 @@
 .chat-status-dot {
   width: 7px;
   height: 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   margin-left: auto;
 }
 
@@ -335,7 +335,7 @@
   min-height: 2.25rem;
   padding: 0.25rem 0.55rem;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--ink);
   font-size: 0.95rem;
@@ -364,7 +364,7 @@
   padding: 0.65rem 0.9rem;
   border: 1px solid var(--line);
   border-left: 3px solid var(--caution);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--surface);
   font-size: 0.875rem;
 }
@@ -401,7 +401,7 @@
 .chat-older-btn {
   padding: 0.4rem 0.85rem;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--muted);
   font-size: 0.82rem;
@@ -448,7 +448,7 @@
   min-height: 2.35rem;
   padding: 0.45rem 0.9rem;
   border: 1px solid var(--control-line);
-  border-radius: var(--radius-pill, 999px);
+  border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--ink);
   font-size: 0.875rem;
@@ -479,7 +479,7 @@
 
 .chat-checkpoint-divider button {
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--muted);
   padding: 0.25rem 0.75rem;
@@ -512,7 +512,7 @@
 
 .chat-user-bubble {
   padding: 0.75rem 1.05rem;
-  border-radius: 18px 18px 6px 18px;
+  border-radius: var(--radius-lg) var(--radius-lg) var(--radius-sm) var(--radius-lg);
   background: var(--surface);
   border: 1px solid var(--line);
   color: var(--ink);
@@ -568,7 +568,7 @@
   width: 6px;
   height: 6px;
   margin-right: 0.45rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--accent);
   vertical-align: middle;
   animation: chatPulse 1.2s ease-in-out infinite;
@@ -645,7 +645,7 @@
 
 .chat-markdown code:not(pre code) {
   padding: 0.12rem 0.38rem;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   background: var(--paper-raised);
   font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
   font-size: 0.88em;
@@ -655,7 +655,7 @@
   position: relative;
   margin: 0.85rem 0;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--surface-subtle);
   overflow: hidden;
 }
@@ -667,7 +667,7 @@
   z-index: 1;
   padding: 0.2rem 0.55rem;
   border: 1px solid var(--line);
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--muted);
   font-size: 0.76rem;
@@ -770,7 +770,7 @@
   align-items: center;
   padding: 0 0.36rem;
   margin-inline: 0.1rem;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   background: var(--info-tint);
   color: var(--info);
   font-size: 0.78em;
@@ -795,7 +795,7 @@
   gap: 0.25rem;
   padding: 0.28rem 0.65rem;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface);
   color: var(--info);
   font-size: 0.8rem;
@@ -813,7 +813,7 @@
   margin-top: 0.25rem;
   padding: 1.15rem;
   border: 1px solid var(--line);
-  border-radius: var(--radius, 14px);
+  border-radius: var(--radius);
   background: var(--surface);
   box-shadow: var(--shadow-card);
   display: flex;
@@ -836,7 +836,7 @@
 
 .chat-quiz-score {
   padding: 0.22rem 0.65rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--good-bg);
   color: var(--good);
   font-size: 0.84rem;
@@ -874,7 +874,7 @@
   gap: 0.6rem;
   padding: 0.65rem 0.85rem;
   border: 1px solid var(--control-line);
-  border-radius: var(--radius-sm, 10px);
+  border-radius: var(--radius-md);
   background: var(--surface);
   cursor: pointer;
   font-size: 0.93rem;
@@ -903,7 +903,7 @@
 .chat-quiz-rationale {
   margin: 0.55rem 0 0;
   padding: 0.55rem 0.75rem;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   font-size: 0.875rem;
   line-height: 1.5;
 }
@@ -933,7 +933,7 @@
   gap: 0.4rem;
   padding: 0.45rem 1rem;
   border: 1px solid var(--accent-fill);
-  border-radius: var(--radius-sm, 10px);
+  border-radius: var(--radius-md);
   background: var(--accent-fill);
   color: var(--on-accent);
   font-family: var(--font-display), var(--font-sans), sans-serif;
@@ -956,7 +956,7 @@
   gap: 0.4rem;
   padding: 0.4rem 0.85rem;
   border: 1px solid var(--control-line);
-  border-radius: var(--radius-sm, 10px);
+  border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--ink);
   font-family: var(--font-display), var(--font-sans), sans-serif;
@@ -973,7 +973,7 @@
   min-height: 2.4rem;
   padding: 0.45rem 1rem;
   border: 1px solid var(--danger-fill);
-  border-radius: var(--radius-sm, 10px);
+  border-radius: var(--radius-md);
   background: var(--danger-fill);
   color: var(--on-danger-fill);
   font-family: var(--font-display), var(--font-sans), sans-serif;
@@ -1007,7 +1007,7 @@
   min-height: 1.9rem;
   padding: 0.2rem 0.5rem;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--muted);
   font-size: 0.8rem;
@@ -1026,7 +1026,7 @@
   min-height: 1.95rem;
   padding: 0.22rem 0.72rem;
   border: 1px solid var(--accent-line);
-  border-radius: 999px;
+  border-radius: var(--radius-md);
   background: var(--accent-tint);
   color: var(--accent-ink);
   font-size: 0.8rem;
@@ -1055,7 +1055,7 @@
   display: inline-grid;
   place-items: center;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: inherit;
 }
@@ -1078,7 +1078,7 @@
 .chat-error-banner {
   margin-bottom: 0.55rem;
   padding: 0.55rem 0.85rem;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   border-left: 3px solid var(--danger);
   background: var(--danger-bg);
   color: var(--ink);
@@ -1098,7 +1098,7 @@
 .chat-live-dot {
   width: 7px;
   height: 7px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--info);
   animation: chatPulse 1.2s ease-in-out infinite;
 }
@@ -1110,7 +1110,7 @@
   gap: 0.45rem;
   padding: 0.65rem 0.75rem 0.55rem;
   border: 1px solid var(--control-line);
-  border-radius: var(--radius-composer, 22px);
+  border-radius: var(--radius-composer);
   background: var(--surface);
   box-shadow: var(--shadow-float);
   transition: border-color 120ms ease;
@@ -1139,7 +1139,7 @@
   max-width: 15rem;
   min-height: 1.7rem;
   padding: 0.15rem 0.45rem 0.15rem 0.6rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   border: 1px solid var(--line);
   background: var(--surface-subtle);
   color: var(--ink);
@@ -1180,7 +1180,7 @@
   height: 1.15rem;
   padding: 0;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   color: inherit;
   opacity: 0.75;
@@ -1219,7 +1219,7 @@
   flex-direction: column;
   padding: 0.35rem;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius);
   background: var(--surface);
   box-shadow: var(--shadow);
   max-height: 14rem;
@@ -1232,7 +1232,7 @@
   gap: 0.6rem;
   padding: 0.45rem 0.65rem;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--ink);
   text-align: left;
@@ -1278,7 +1278,7 @@
   display: inline-grid;
   place-items: center;
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--surface-subtle);
   color: var(--ink);
   transition: background-color 120ms ease, border-color 120ms ease;
@@ -1296,7 +1296,7 @@
   display: inline-grid;
   place-items: center;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: transparent;
   color: var(--muted);
   opacity: 0.45;
@@ -1345,7 +1345,7 @@
   gap: 0.3rem;
   padding: 0.3rem 0.7rem;
   border: 1px solid transparent;
-  border-radius: 999px;
+  border-radius: var(--radius-md);
   background: var(--surface-subtle);
   color: var(--ink);
   font-size: 0.82rem;
@@ -1377,7 +1377,7 @@
   place-items: center;
   flex: none;
   border: 0;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--accent-fill);
   color: var(--on-accent);
   transition: background-color 120ms ease, transform 100ms ease;
@@ -1407,7 +1407,7 @@
 
 .chat-popover[popover] {
   border: 1px solid var(--line);
-  border-radius: var(--radius, 14px);
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--ink);
   box-shadow: var(--shadow-float);
@@ -1462,7 +1462,7 @@
   gap: 0.7rem;
   padding: 0.55rem 0.65rem;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--ink);
   text-align: left;
@@ -1501,7 +1501,7 @@
 
 .chat-menu-badge {
   padding: 0.1rem 0.45rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   background: var(--paper-raised);
   color: var(--ink);
   font-size: 0.74rem;
@@ -1565,7 +1565,7 @@
   gap: 0.5rem;
   padding: 0.5rem 0.6rem;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--ink);
   text-align: left;
@@ -1614,7 +1614,7 @@
   min-height: 2rem;
   padding: 0.25rem 0.55rem;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--surface-subtle);
   color: var(--ink);
   font-size: 0.8rem;
@@ -1638,7 +1638,7 @@
   max-height: min(85dvh, 42rem);
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: var(--radius, 14px);
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--ink);
   box-shadow: var(--shadow-float);
@@ -1726,7 +1726,7 @@
   width: 100%;
   padding: 0.55rem 0.75rem;
   border: 1px solid var(--control-line);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--surface-subtle);
   color: var(--ink);
   font-weight: 450;
@@ -1745,7 +1745,7 @@
   gap: 0.6rem;
   padding: 0.65rem 0.75rem;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--surface-subtle);
   cursor: pointer;
 }
@@ -1790,7 +1790,7 @@
   align-items: center;
   gap: 0.55rem;
   padding: 0.32rem 0.4rem;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: 0.88rem;
   cursor: pointer;
 }
@@ -1816,7 +1816,7 @@
   gap: 0.75rem;
   padding: 0.65rem 0.8rem;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   background: var(--surface-subtle);
   flex-wrap: wrap;
 }
@@ -1894,7 +1894,7 @@
 
 .chat-status-pill {
   padding: 0.12rem 0.5rem;
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: 0.75rem;
   font-weight: 650;
 }
@@ -2053,7 +2053,7 @@
   justify-content: space-between;
   padding: .25rem .4rem .25rem .85rem;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--ink);
   overflow: auto;
