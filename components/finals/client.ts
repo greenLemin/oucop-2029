@@ -68,3 +68,16 @@ export function attemptLink(course: string, id: string) {
 export function dateLabel(time: number) {
   return new Date(time).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 }
+
+export function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, Math.max(0, Math.min(ms, 2_147_000_000)));
+    signal?.addEventListener("abort", finish, { once: true });
+  });
+}

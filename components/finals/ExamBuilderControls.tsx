@@ -1,9 +1,84 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Search } from "lucide-react";
-import type { CustomFocus } from "@/lib/finals/custom-types";
+import { ChevronDown, Search } from "lucide-react";
+import type { CustomFocus, CustomSettings } from "@/lib/finals/custom-types";
 import type { Objective } from "@/lib/finals/types";
+import { Notice } from "./Shared";
+
+const EXAM_TIMER_OPTIONS = [15, 30, 45, 60, 75, 90, 100, 120, 180, 240] as const;
+
+export function HybridModeNotice() {
+  return (
+    <Notice>
+      Some course materials are unavailable. New exams use verified course sources only and may pause if evidence is missing. You can continue saved work.
+    </Notice>
+  );
+}
+
+export function ExamSettingsPanel({
+  title,
+  titlePlaceholder,
+  mode,
+  minutes,
+  onTitleChange,
+  onModeChange,
+  onMinutesChange,
+}: {
+  title: string;
+  titlePlaceholder: string;
+  mode: CustomSettings["mode"];
+  minutes: string;
+  onTitleChange: (nextTitle: string) => void;
+  onModeChange: (nextMode: CustomSettings["mode"]) => void;
+  onMinutesChange: (nextMinutes: string) => void;
+}) {
+  return (
+    <details className="builder-options">
+      <summary>
+        <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
+        Exam settings
+      </summary>
+      <div className="form-stack">
+        <label className="field">
+          Exam title
+          <input
+            maxLength={80}
+            value={title}
+            placeholder={titlePlaceholder}
+            onChange={(event) => onTitleChange(event.target.value)}
+          />
+        </label>
+        <div className="form-pair">
+          <label className="field">
+            Feedback
+            <select
+              value={mode}
+              onChange={(event) => onModeChange(event.target.value === "study" ? "study" : "exam")}
+            >
+              <option value="exam">After submission</option>
+              <option value="study">After each question</option>
+            </select>
+          </label>
+          <label className="field">
+            Timer
+            <select
+              value={minutes}
+              onChange={(event) => onMinutesChange(event.target.value)}
+            >
+              <option value="">Untimed</option>
+              {EXAM_TIMER_OPTIONS.map((value) => (
+                <option value={value} key={value}>
+                  {value} minutes
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </div>
+    </details>
+  );
+}
 
 export function filterObjectivesByTopic(
   objectives: Objective[],

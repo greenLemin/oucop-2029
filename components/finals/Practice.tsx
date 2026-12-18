@@ -13,6 +13,9 @@ import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 import { ObjectivesMatrix } from "./ObjectivesMatrix";
 import { ExamSettings, PremadePicker } from "./PremadePicker";
+import { CalculationTopicSelect, ObjectiveDrillSelect } from "./DrillSelectors";
+import { ReviewQueueFilterChips, ReviewQueueLoadMore } from "./ReviewQueueControls";
+import { useObjectiveQueryParam } from "./hooks";
 
 const currentTime = () => Date.now();
 
@@ -53,7 +56,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState(() => (format.suggestedMinutes ? String(format.suggestedMinutes) : ""));
   const [focus, setFocus] = useState("mixed");
-  useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
+  useObjectiveQueryParam(objectives, setFocus);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
   const { start, busy, error } = useStart(course);
 
@@ -110,15 +113,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
           event.preventDefault();
           void start({ mode: "study", focus });
         }}>
-          <label className="field">What to practice
-            <select value={focus} onChange={(event) => setFocus(event.target.value)}>
-              <option value="mixed">Mixed practice</option>
-              {[...new Set(objectives.map(({ topic }) => topic))].map((topic) => <optgroup key={topic} label={topic}>
-                <option value={topic}>All {topic}</option>
-                {objectives.filter((item) => item.topic === topic).map((item) => <option key={item.id} value={item.id}>{item.id} · {item.title}</option>)}
-              </optgroup>)}
-            </select>
-          </label>
+          <ObjectiveDrillSelect objectives={objectives} value={focus} onChange={setFocus} />
           <button type="submit" className="button primary" disabled={busy}>Start drill</button>
         </form>
       </section>}
@@ -130,12 +125,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
         event.preventDefault();
         void start({ mode: "study", calculationFocus });
       }}>
-        <label className="field narrow">Calculation topic
-          <select value={calculationFocus} onChange={(event) => setCalculationFocus(event.target.value)}>
-            <option value="mixed">Mixed calculations</option>
-            {calculationTopics.map((topic) => <option key={topic} value={topic}>{topic}</option>)}
-          </select>
-        </label>
+        <CalculationTopicSelect topics={calculationTopics} value={calculationFocus} onChange={setCalculationFocus} />
         <button type="submit" className="button secondary" disabled={busy}>Start calculation drill</button>
       </form>
     </section>}
@@ -312,13 +302,11 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
             <a href={courseLink(course) + "?view=practice"} className="text-link">Go to practice</a></>
             : <p>You’re caught up. <a className="text-link" href={courseLink(course) + "?tool=drills"}>Start a quick drill</a></p>}
         </Empty> : <>
-          <div className="filter-chips" role="group" aria-label="Filter review questions">
-            {([["all", "All"], ["missed", "Missed"], ["flagged", "Flagged"]] as const).map(([value, label]) => {
-              const count = value === "all" ? review.items.length : review.items.filter((item) => value === "missed" ? item.missed : item.flagged).length;
-              return <button type="button" className="filter-chip" key={value} aria-pressed={filter === value}
-                onClick={() => { navigate("queue", value); setVisibleCount(10); }}>{label} · {count}</button>;
-            })}
-          </div>
+          <ReviewQueueFilterChips
+            items={review.items}
+            filter={filter}
+            onSelect={(value) => { navigate("queue", value); setVisibleCount(10); }}
+          />
           {!items.length && <Empty title="No questions match this filter">
             <button type="button" className="button secondary" onClick={() => navigate("queue", "all")}>Show all questions</button>
           </Empty>}
@@ -361,11 +349,11 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
               </li>;
             })}
           </ul>
-          {items.length > visibleCount && <button className="button secondary small" style={{ marginTop: ".75rem" }} type="button" onClick={() => {
-            const next = visibleCount;
-            setVisibleCount((count) => Math.min(items.length, count + 10));
-            requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-review-index="' + next + '"]')?.focus());
-          }}>Show {Math.min(10, items.length - visibleCount)} more questions</button>}
+          <ReviewQueueLoadMore
+            totalCount={items.length}
+            visibleCount={visibleCount}
+            onShowMore={setVisibleCount}
+          />
         </>}
       </>}
     </section>}

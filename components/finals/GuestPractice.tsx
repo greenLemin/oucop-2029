@@ -22,6 +22,9 @@ import { Notice, PracticeChoices, type PracticeTool } from "./Shared";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 import { ObjectivesMatrix } from "./ObjectivesMatrix";
+import { CalculationTopicSelect, ObjectiveDrillSelect } from "./DrillSelectors";
+import { ReviewQueueFilterChips, ReviewQueueLoadMore } from "./ReviewQueueControls";
+import { useObjectiveQueryParam } from "./hooks";
 
 type Section = PracticeTool | "review";
 
@@ -75,7 +78,7 @@ export function GuestPractice({
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState(() => (suggestedMinutes ? String(suggestedMinutes) : ""));
   const [focus, setFocus] = useState("mixed");
-  useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
+  useObjectiveQueryParam(objectives, setFocus);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
   const { section: reviewSection, filter, navigate } = useReviewNavigation();
   const [visibleReviewCount, setVisibleReviewCount] = useState(10);
@@ -239,6 +242,10 @@ export function GuestPractice({
       { kind: "calculation-drill" });
   };
   const hasCalculationDrills = eligibleTemplates(course, objectives).length > 0;
+  const calculationTopics = useMemo(
+    () => [...new Set(objectives.map(({ topic }) => topic))].filter((topic) => eligibleTemplates(course, objectives.filter((item) => item.topic === topic)).length > 0),
+    [course, objectives],
+  );
   const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));
   const visibleReview = filteredReview.slice(0, visibleReviewCount);
   const objectiveCoverage = useMemo(() => {
@@ -452,23 +459,13 @@ export function GuestPractice({
         <div className="panel-heading"><RotateCcw size={20} aria-hidden="true" /><h2 id="guest-drill-title">Quick drills</h2></div>
         <p>Practice up to 10 questions with immediate feedback. Recently missed questions appear first.</p>
         <div className="form-stack">
-          <label className="field">What to practice<select value={focus} onChange={(event) => setFocus(event.target.value)}>
-            <option value="mixed">Mixed practice</option>
-            {[...new Set(objectives.map(({ topic }) => topic))].map((topic) => <optgroup key={topic} label={topic}>
-              <option value={topic}>All {topic}</option>
-              {objectives.filter((item) => item.topic === topic).map((item) => <option key={item.id} value={item.id}>{item.id} · {item.title}</option>)}
-            </optgroup>)}
-          </select></label>
+          <ObjectiveDrillSelect objectives={objectives} value={focus} onChange={setFocus} />
           <button className="button primary" type="button" disabled={busy} onClick={() => startQuickDrill(focus)}>{busy ? "Starting…" : "Start quick drill"}</button>
         </div>
         {hasCalculationDrills && <section className="calculation-drill" aria-labelledby="guest-calculation-title">
           <h3 id="guest-calculation-title">Practice calculations</h3>
           <p>Three written problems with fresh values and immediate feedback.</p>
-          <label className="field narrow">Calculation topic<select value={calculationFocus} onChange={(event) => setCalculationFocus(event.target.value)}>
-            <option value="mixed">Mixed calculations</option>
-            {[...new Set(objectives.map(({ topic }) => topic))].filter((topic) => eligibleTemplates(course, objectives.filter((item) => item.topic === topic)).length > 0)
-              .map((topic) => <option key={topic} value={topic}>{topic}</option>)}
-          </select></label>
+          <CalculationTopicSelect topics={calculationTopics} value={calculationFocus} onChange={setCalculationFocus} />
           <button className="button secondary" type="button" disabled={busy} onClick={startCalculationDrill}>{busy ? "Starting…" : "Start calculation drill"}</button>
         </section>}
       </section>
@@ -528,12 +525,12 @@ export function GuestPractice({
             </Notice>
           </div>
         )}
-        <div className="filter-chips" role="group" aria-label="Filter guest review questions">
-          {([["all", "All"], ["missed", "Missed"], ["flagged", "Flagged"]] as const).map(([value, label]) =>
-            <button type="button" className="filter-chip" key={value} aria-pressed={filter === value} onClick={() => { navigate("queue", value); setVisibleReviewCount(10); }}>
-              {label} · {value === "all" ? reviewItems.length : reviewItems.filter((item) => value === "missed" ? item.missed : item.flagged).length}
-            </button>)}
-        </div>
+        <ReviewQueueFilterChips
+          items={reviewItems}
+          filter={filter}
+          ariaLabel="Filter guest review questions"
+          onSelect={(value) => { navigate("queue", value); setVisibleReviewCount(10); }}
+        />
         {visibleReview.length ? <>
           <ul className="content-list">{visibleReview.map((item, index) => {
             const canNote = item.missed || item.flagged;
@@ -571,11 +568,11 @@ export function GuestPractice({
               {canNote && noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.question.id} stem={item.question.stem} study={study} />}
             </li>;
           })}</ul>
-          {filteredReview.length > visibleReviewCount && <button className="button secondary small" style={{ marginTop: ".75rem" }} type="button" onClick={() => {
-            const next = visibleReviewCount;
-            setVisibleReviewCount((count) => Math.min(filteredReview.length, count + 10));
-            requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-review-index="' + next + '"]')?.focus());
-          }}>Show {Math.min(10, filteredReview.length - visibleReviewCount)} more questions</button>}
+          <ReviewQueueLoadMore
+            totalCount={filteredReview.length}
+            visibleCount={visibleReviewCount}
+            onShowMore={setVisibleReviewCount}
+          />
         </> : <div className="empty"><h3>{reviewItems.length ? "No questions match this filter" : "Nothing waiting for review"}</h3><p>{reviewItems.length ? "Choose another filter to see your queue." : "Complete an exam or flag a question to build your review queue."}</p>{reviewItems.length ? <button type="button" className="button secondary small" onClick={() => navigate("queue", "all")}>Show all questions</button> : <a className="text-link" href={courseLink(course) + "?view=practice"}>Start practice</a>}</div>}
       </section>
       {!loadingHistory && <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} />}

@@ -1,17 +1,18 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, ChevronDown, Clock, Info, Pause, Play, Sparkles } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Clock, Info, Pause, Play, Sparkles } from "lucide-react";
 import { courseApi } from "@/lib/finals/links";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import type { CustomFocus, CustomSettings, CustomSummary, LeaseOwner } from "@/lib/finals/custom-types";
 import type { Attempt, DocumentSummary, Objective } from "@/lib/finals/types";
-import { attemptLink, dateLabel, getData, isTransientRequestError, messageFrom, postData, readData } from "./client";
+import { attemptLink, dateLabel, getData, isTransientRequestError, messageFrom, postData, readData, waitWithAbort } from "./client";
 import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
 import { ExamBlueprint } from "./ExamBlueprint";
-import { ExamBuilderControls } from "./ExamBuilderControls";
+import { ExamBuilderControls, ExamSettingsPanel, HybridModeNotice } from "./ExamBuilderControls";
+import { useObjectiveQueryParam, useRetryCountdown } from "./hooks";
 import { ReplaceQuestionDialog, SavedExamMenu, type SavedExamMenuItem } from "./SavedExamActions";
 
 type Library = {
@@ -20,7 +21,6 @@ type Library = {
 };
 type Form = { title: string; total: string; multipleChoice: string; calculations: string; scope: CustomFocus["kind"]; ids: string[]; mode: CustomSettings["mode"]; minutes: string };
 const blank: Form = { title: "", total: "5", multipleChoice: "5", calculations: "0", scope: "all", ids: [], mode: "study", minutes: "" };
-const timeOptions = [15, 30, 45, 60, 75, 90, 100, 120, 180, 240];
 const resumeTime = new Intl.DateTimeFormat(undefined, {
   month: "short", day: "numeric", hour: "numeric", minute: "numeric",
 });
@@ -54,10 +54,10 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const [form, setForm] = useState<Form>(blank);
   const [extras, setExtras] = useState<Pick<CustomSettings, "difficulty" | "documentIds" | "preset">>({});
   const [coverage, setCoverage] = useState<{ id: string; answered: number; correct: number }[]>([]);
-  useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some((item) => item.id === id)) setForm((current) => ({ ...current, scope: "objectives", ids: [id] })); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
+  useObjectiveQueryParam(objectives, (id) => setForm((current) => ({ ...current, scope: "objectives", ids: [id] })));
   useEffect(() => { void getData<{ coverage: { id: string; answered: number; correct: number }[] }>(course, { view: "review" }).then((result) => setCoverage(result.coverage)).catch(() => {}); }, [course]);
   const [active, setActive] = useState<{ id: string; revision: number }>();
-  const [now, setNow] = useState(Date.now);
+  const { now, refresh: refreshClock } = useRetryCountdown((library?.exams ?? []).map(({ pause }) => providerRetryDeadline(pause)));
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState("");
   const [leaseStatus, setLeaseStatus] = useState<LeaseOwner | null>(null);
@@ -107,7 +107,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   }, []);
 
   function record(row: CustomSummary) {
-    setNow(Date.now());
+    refreshClock();
     setLibrary((before) => {
       if (!before || before.exams.some(({ id, revision }) => id === row.id && revision > row.revision)) return before;
       return {
@@ -123,16 +123,6 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
       (status === "building" || status === "paused" && isProviderRetryPause(pause)));
     if (candidate) { autoStarted.current.add(candidate.id); setActive({ id: candidate.id, revision: candidate.revision }); }
   }, [active, busy, library]);
-
-  useEffect(() => {
-    const next = Math.min(...(library?.exams ?? []).flatMap(({ pause }) => {
-      const retryAt = providerRetryDeadline(pause);
-      return retryAt !== undefined && retryAt > now ? [retryAt] : [];
-    }));
-    if (!Number.isFinite(next)) return;
-    const timer = setTimeout(() => setNow(Date.now()), Math.min(next - Date.now(), 2_147_483_647));
-    return () => clearTimeout(timer);
-  }, [library?.exams, now]);
 
   useEffect(() => {
     if (!activeId) return;
@@ -154,11 +144,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
       let retries = 0;
       let progress = -1;
       let row = libraryRef.current?.exams.find((item) => item.id === id);
-      const wait = (ms: number) => new Promise<void>((resolve) => {
-        const finish = () => { clearTimeout(timer); owner.signal.removeEventListener("abort", finish); resolve(); };
-        const timer = setTimeout(finish, Math.min(ms, 2_147_000_000));
-        owner.signal.addEventListener("abort", finish, { once: true });
-      });
+      const wait = (ms: number) => waitWithAbort(ms, owner.signal);
       while (!owner.signal.aborted) {
         try {
           if (row?.status === "paused") {
@@ -339,9 +325,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
         <h2 id="custom-builder-title" tabIndex={-1} ref={formTitle}>Build an AI practice exam</h2>
       </div>
       <p>Choose which course materials to practice.</p>
-      {library?.generationMode === "hybrid" && <Notice>
-        Some course materials are unavailable. New exams use verified course sources only and may pause if evidence is missing. You can continue saved work.
-      </Notice>}
+      {library?.generationMode === "hybrid" && <HybridModeNotice />}
 
       {library?.generationReady === false && <Notice>{library.generationIssue} Saved exams remain ready below.{" "}
         {onPremade && <button type="button" className="inline-action" onClick={onPremade}>Open premade exams</button>}
@@ -391,23 +375,15 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
         />
         {library && calculations > 0 && !canCalculate && selection.length > 0 &&
           <p className="muted" style={{ fontSize: ".86rem" }}>This focus has no calculation problems yet. Adjust your selection or mix.</p>}
-        <details className="builder-options">
-          <summary>
-            <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
-            Exam settings
-          </summary>
-          <div className="form-stack">
-            <label className="field">Exam title <input maxLength={80} value={form.title} placeholder="Optional" onChange={(event) => change("title", event.target.value)} /></label>
-            <div className="form-pair">
-              <label className="field">Feedback <select value={form.mode} onChange={(event) => { markCustomPreset(); change("mode", event.target.value === "study" ? "study" : "exam"); }}>
-                <option value="exam">After submission</option><option value="study">After each question</option>
-              </select></label>
-              <label className="field">Timer <select value={form.minutes} onChange={(event) => { markCustomPreset(); change("minutes", event.target.value); }}>
-                <option value="">Untimed</option>{timeOptions.map((value) => <option value={value} key={value}>{value} minutes</option>)}
-              </select></label>
-            </div>
-          </div>
-        </details>
+        <ExamSettingsPanel
+          title={form.title}
+          titlePlaceholder="Optional"
+          mode={form.mode}
+          minutes={form.minutes}
+          onTitleChange={(nextTitle) => change("title", nextTitle)}
+          onModeChange={(nextMode) => { markCustomPreset(); change("mode", nextMode); }}
+          onMinutesChange={(nextMinutes) => { markCustomPreset(); change("minutes", nextMinutes); }}
+        />
         {invalid && !typesMatch && <Notice error>Set the question counts so they add up to your total.</Notice>}
         {invalid && !selection.length && <Notice error>Choose at least one lecture or objective.</Notice>}
         <div className="custom-actions">
