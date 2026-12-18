@@ -14,6 +14,7 @@ export const config = env as typeof env & {
   FINALS_AI_USER_CONCURRENT?: string;
   FINALS_AI_IP_CONCURRENT?: string;
   FINALS_AI_GLOBAL_CONCURRENT?: string;
+  FINALS_GUEST_REPORT_IP_PER_DAY?: string;
   FINALS_EMBEDDING_ENDPOINT?: string;
   FINALS_EMBEDDING_MODEL?: string;
   FINALS_EMBEDDING_DIMENSIONS?: string;

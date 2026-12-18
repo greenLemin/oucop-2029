@@ -15,7 +15,7 @@ import type { CourseData, Question, QuestionReview, QuestionView, Source } from 
 export const reportCategories = ["answer_key", "rationale", "wording", "citation"] as const;
 type Category = typeof reportCategories[number];
 type Status = "pending" | "reviewing" | "corrected" | "no_change" | "needs_owner" | "rolled_back";
-type Scope = { course: string; user: string; data: CourseData; customOnly?: boolean };
+type Scope = { course: string; user: string; data: CourseData; customOnly?: boolean; clientIp?: string };
 type Report = {
   id: string; course: string; subject: string; question_id: string; reporter_id: string; attempt_id: string;
   based_on: string; category: Category; status: Status; lease: string | null; detail: string | null; updated_at: number;
@@ -106,13 +106,13 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category) {
     let response;
     try {
       response = await completeWithOu({ ...request, schema: judgmentSchema }, config.OU_LITELLM_API_KEY, 19_000, {
-        signal, admission: { user: scope.user, pool: "question-report" },
+        signal, admission: { user: scope.user, pool: "question-report", clientIp: scope.clientIp },
         onAdmitted: () => recordCall(scope.user, "question-report"),
       });
     } catch (cause) {
       if (!(cause instanceof OuError) || cause.kind !== "parameter" && cause.kind !== "bad_request" || cause.parameter !== "response_format") throw cause;
       response = await completeWithOu(request, config.OU_LITELLM_API_KEY, 16_000, {
-        signal, admission: { user: scope.user, pool: "question-report" },
+        signal, admission: { user: scope.user, pool: "question-report", clientIp: scope.clientIp },
         onAdmitted: () => recordCall(scope.user, "question-report"),
       });
     }
@@ -143,7 +143,7 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category) {
   return { correction: { answer: first.choice, rationale: first.rationale, sources }, proofs };
 }
 
-async function processReport(report: Report) {
+async function processReport(report: Report, admission?: { user?: string; clientIp?: string }) {
   const lease = crypto.randomUUID();
   const now = Date.now();
   const claim = await db().prepare(`UPDATE finals_question_reports SET lease=?,lease_until=?,status='reviewing',updated_at=?
@@ -160,7 +160,13 @@ async function processReport(report: Report) {
   try {
     const catalog = findCourse(report.course);
     if (!catalog) return finish("needs_owner", "Course material is unavailable.");
-    const scope = { course: catalog.id, user: report.reporter_id, data: catalog.data, customOnly: catalog.customOnly };
+    const scope: Scope = {
+      course: catalog.id,
+      user: admission?.user ?? report.reporter_id,
+      data: catalog.data,
+      customOnly: catalog.customOnly,
+      clientIp: admission?.clientIp,
+    };
     const item = await reportItem(scope, report);
     if (!providerAvailable()) return finish("needs_owner", "The AI reviewer is unavailable. The owner can retry.");
     if (item.question.fields?.length || !item.feedback.answer || report.category === "wording") {
@@ -175,7 +181,7 @@ async function processReport(report: Report) {
           key: item.feedback.answer, writtenKey: item.feedback.fieldResults?.map(({ label, expected, unit }) => ({ label, expected, unit })),
           passages: evidence.slice(0, 4).map(({ text }) => text) }),
       }, config.OU_LITELLM_API_KEY, 16_000, {
-        signal, admission: { user: scope.user, pool: "question-report" },
+        signal, admission: { user: scope.user, pool: "question-report", clientIp: scope.clientIp },
         onAdmitted: () => recordCall(scope.user, "question-report"),
       });
       const { finding } = z.object({ finding: z.enum(["possible_issue", "supported", "insufficient_evidence"]) })
@@ -237,10 +243,28 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
     .bind(crypto.randomUUID(), scope.course, subject, input.qid, scope.user, input.attemptId, basedOn, input.category, now, now,
       scope.user, now - 86_400_000)
     .first<Report>();
-  if (inserted) return processReport(inserted);
+  if (inserted) return processReport(inserted, { user: scope.user, clientIp: scope.clientIp });
   const prior = await db().prepare(`SELECT * FROM finals_question_reports
     WHERE course=? AND subject=? AND question_id=? AND based_on=?`).bind(scope.course, subject, input.qid, basedOn).first<Report>();
   if (!prior) throw new FinalsError("You’ve reached the question report limit. Try again tomorrow.", 429);
+  if (prior.subject === "" && prior.reporter_id.startsWith("p2guest:") && prior.status === "needs_owner") {
+    const promoted = await db().prepare(`UPDATE finals_question_reports
+      SET reporter_id=?,attempt_id=?,category=?,status='pending',detail=NULL,created_at=?,updated_at=?
+      WHERE id=? AND subject='' AND reporter_id LIKE 'p2guest:%' AND status='needs_owner'
+        AND NOT EXISTS (SELECT 1 FROM finals_report_proposals WHERE report_id=finals_question_reports.id)
+        AND (SELECT COUNT(*) FROM finals_question_reports WHERE reporter_id=? AND created_at>=?)<12
+      RETURNING *`)
+      .bind(scope.user, input.attemptId, input.category, now, now, prior.id, scope.user, now - 86_400_000)
+      .first<Report>();
+    if (promoted) return processReport(promoted, { user: scope.user, clientIp: scope.clientIp });
+    const latest = await findReport(prior.id);
+    if (latest.subject === "" && latest.reporter_id.startsWith("p2guest:") && latest.status === "needs_owner") {
+      const proposal = await db().prepare("SELECT 1 AS present FROM finals_report_proposals WHERE report_id=?")
+        .bind(latest.id).first<{ present: number }>();
+      if (!proposal) throw new FinalsError("You’ve reached the question report limit. Try again tomorrow.", 429);
+    }
+    return publicReport(latest);
+  }
   return publicReport(prior);
 }
 

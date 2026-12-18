@@ -5,6 +5,7 @@ type Scope = { key: string; callsPerMinute: number; concurrent: number };
 
 const windowMs = 60_000;
 const activeMs = 135_000;
+const dayMs = 24 * 60 * 60 * 1000;
 const encoder = new TextEncoder();
 
 function limitFor(pool: string) {
@@ -15,8 +16,9 @@ function limitFor(pool: string) {
   };
 }
 
-async function digest(namespace: string, value: string) {
-  const secret = config.FINALS_RATE_LIMIT_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim();
+async function digest(namespace: string, value: string, allowGuestSecret = false) {
+  const secret = config.FINALS_RATE_LIMIT_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim() ||
+    (allowGuestSecret ? config.FINALS_GUEST_SIGNING_KEY?.trim() : undefined);
   if (!secret) throw new FinalsError("Rate limiting unavailable.",503);
   const body = namespace + "\0" + value;
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -95,4 +97,27 @@ export async function releaseProviderCall(callId: string) {
     }
   }
   throw last;
+}
+
+export async function admitGuestReportIp(clientIp?: string) {
+  const ip = clientIp?.trim();
+  if (!ip) return;
+  const now = Date.now();
+  const limit = Math.max(1, Math.floor(Number(config.FINALS_GUEST_REPORT_IP_PER_DAY) || 40));
+  const scopeKey = "guest-report-ip:" + await digest("guest-report-ip", ip, true);
+  const callId = crypto.randomUUID();
+  const expiresAt = now + dayMs;
+  const results = await db().batch([
+    db().prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(now),
+    db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
+      SELECT ?,?,0,? WHERE (
+        SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=0 AND expires_at>?
+      )<?`).bind(callId, scopeKey, expiresAt, scopeKey, now, limit),
+  ]);
+  if (Number(results[1]?.meta.changes ?? 0) !== 1) {
+    console.warn("finals_guest_report_ip_denied", { scope: "guest-report-ip" });
+    throw new FinalsError("Too many question reports were submitted from this network. Try again tomorrow.", 429, {
+      "Retry-After": String(Math.ceil(dayMs / 1000)),
+    });
+  }
 }
