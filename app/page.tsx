@@ -2,7 +2,7 @@ import { chatAllowed } from "@/lib/chat/access";
 import { getAccount } from "./account";
 import { SiteHeader } from "@/components/finals/Shell";
 import { Bookshelf } from "@/components/finals/Bookshelf";
-import { activeCourses, findCourse } from "@/lib/finals/catalog";
+import { activeCourses, courseExamVersions, findCourse } from "@/lib/finals/catalog";
 import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestLauncherPractice, latestLauncherResult, launcherReadiness } from "@/lib/finals/attempts";
 import { config, isOwner } from "@/lib/finals/db";
@@ -14,7 +14,7 @@ const courses = activeCourses.map(({ id, title, code, customOnly }) => {
   const data = findCourse(id)!.data;
   return {
     id, title, code, customOnly,
-    exams: Object.keys(data.exams).length,
+    exams: courseExamVersions(data).length,
     documents: data.documents.length,
     objectives: finalObjectives(data).length,
   };

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { findCourse, findDocument } from "@/lib/finals/catalog";
+import { database } from "@/db";
+import { findCourse, findDocument, isInactiveCourseStub } from "@/lib/finals/catalog";
 import { getAttempt, listAttempts, reviewQueue, saveAttempt, setPersistentReviewFlag, startAttempt, submitAttempt } from "@/lib/finals/attempts";
 import { errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { generationCorpusReady, retrieveEvidence } from "@/lib/finals/corpus";
@@ -38,6 +39,7 @@ async function scopeFor(request: Request, context: Context) {
   const { course } = await context.params;
   const catalog = findCourse(course);
   if (!catalog) throw new FinalsError("This course is unavailable.", 404);
+  if (isInactiveCourseStub(catalog.data)) throw new FinalsError("This course is unavailable.", 404);
   return {
     user: person.userId, course, courseTitle: catalog.title, data: catalog.data, customOnly: catalog.customOnly,
     clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
@@ -59,6 +61,7 @@ export async function GET(request: Request, context: Context) {
       const { course } = await context.params;
       const catalog = findCourse(course);
       if (!catalog) throw new FinalsError("This course is unavailable.", 404);
+      if (isInactiveCourseStub(catalog.data)) throw new FinalsError("This course is unavailable.", 404);
       const query = (search.get("q") ?? "").trim().slice(0, 150);
       const requestedGroup = (search.get("group") ?? "").trim().slice(0, 80);
       const group = catalog.data.documents.some((doc) => doc.group === requestedGroup) ? requestedGroup : undefined;
@@ -69,6 +72,7 @@ export async function GET(request: Request, context: Context) {
       const { course } = await context.params;
       const catalog = findCourse(course);
       if (!catalog) throw new FinalsError("This course is unavailable.", 404);
+      if (isInactiveCourseStub(catalog.data)) throw new FinalsError("This course is unavailable.", 404);
       const documentId = (search.get("document") ?? "").trim();
       const doc = documentId ? findDocument(catalog.data, documentId) : undefined;
       if (!doc) throw new FinalsError("This course file is unavailable.", 404);
@@ -77,14 +81,25 @@ export async function GET(request: Request, context: Context) {
       if (!Number.isInteger(pageNum) || pageNum < 1 || pageNum > doc.pages) {
         return json({ error: "That page is unavailable.", totalPages: doc.pages }, 404);
       }
-      const entry = catalog.data.pages.find((item) => item.documentId === doc.id && item.page === pageNum);
+      let text = catalog.data.pages.find((item) => item.documentId === doc.id && item.page === pageNum)?.text;
+      if (text === undefined) {
+        const { data: row, error } = await database()
+          .from("pages")
+          .select("body")
+          .eq("course", course)
+          .eq("document_id", doc.id)
+          .eq("page", pageNum)
+          .maybeSingle();
+        if (error) throw new FinalsError("That page is temporarily unavailable.", 503);
+        text = row?.body ?? "";
+      }
       return new Response(
         JSON.stringify({
           documentId: doc.id,
           title: doc.title,
           page: pageNum,
           totalPages: doc.pages,
-          text: entry?.text ?? "",
+          text,
         }),
         {
           headers: {

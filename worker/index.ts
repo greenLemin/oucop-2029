@@ -5,6 +5,7 @@ import { safeRelativeReturnPath } from "../lib/account-links";
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
 import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
 import { runWithExecutionContext } from "../lib/worker-context";
+import { runWithCatalogRequestScope } from "../lib/finals/catalog";
 import { runWithSubrequestBudget, trackedFetch } from "../lib/subrequest-budget";
 
 const MAX_SIGNIN_BODY_BYTES = 8_192;
@@ -39,7 +40,7 @@ function loginForm(message = "", status = 200) {
 
 const worker = {
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
-    return runWithExecutionContext(ctx, () => runWithSubrequestBudget(async () => {
+    return runWithCatalogRequestScope(() => runWithExecutionContext(ctx, () => runWithSubrequestBudget(async () => {
     const url = new URL(request.url);
     const cookie = request.headers.get("cookie") || "";
     const refresh = cookie.match(/(?:^|;\s*)oucop_refresh=([^;]+)/)?.[1];
@@ -138,7 +139,7 @@ const worker = {
     const updated = new Response(response.body, response);
     sessionCookies(updated.headers, session);
     return updated;
-    }));
+    })));
   },
   async scheduled(
     controller: ScheduledController,

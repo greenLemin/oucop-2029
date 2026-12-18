@@ -3,6 +3,7 @@ import {settleCleanup} from "../worker-context";
 import { database } from "@/db";
 
 import { z } from "zod";
+import { loadCourseExam } from "./catalog";
 import { config, bucket, FinalsError } from "./db";
 import { trackedFetch } from "../subrequest-budget";
 import { askTerms, ftsTerms, tokens, excerpt, overlappingPassages } from "./evidence";
@@ -13,7 +14,7 @@ import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
 import { canonicalQuote, normalizedQuote, quoteMatchesSource } from "./source-quote";
 import type { Evidence } from "./evidence";
-import type { CourseData, Source } from "./types";
+import type { CourseData, Question, Source } from "./types";
 
 type CorpusScope = { user?:string; clientIp?:string; anonymous?:boolean; course: string; data: CourseData; customOnly?: boolean };
 type PracticeReference = { version: string; question?: string; wantsKey?: boolean };
@@ -299,9 +300,7 @@ export async function questionTeachingPages(scope: CorpusScope, sources: Source[
     if (!source.page || !doc || ["exam", "exam-key", "assignment-key", "scope-guide"].includes(doc.kind) ||
         !finalTeachingPage(scope.data, source.documentId, source.page)) return [];
     const page = index?.pages.find(({ documentId, page }) => documentId === source.documentId && page === source.page);
-    const bundled = scope.customOnly ? undefined : scope.data.pages.find(({ documentId, page }) =>
-      documentId === source.documentId && page === source.page);
-    const text = page && !["noncontent", "practice", "key"].includes(page.purpose) ? page.text : bundled?.text;
+    const text = page && !["noncontent", "practice", "key"].includes(page.purpose) ? page.text : undefined;
     return text ? [{ id: "", source, text: excerpt(text, words, 1450) }] : [];
   }).slice(0, 4);
 }
@@ -816,8 +815,8 @@ export async function verifiedPracticeKeySource(
 
 function practiceQuestion(
   index: Pick<Corpus, "pages">, scope: CorpusScope, version: string, question: string,
-  { includeKey, wantsKey, maxExcerptChars, physicalOnly }: {
-    includeKey: boolean; wantsKey: boolean; maxExcerptChars?: number; physicalOnly: boolean;
+  { includeKey, wantsKey, maxExcerptChars, physicalOnly, examQuestions }: {
+    includeKey: boolean; wantsKey: boolean; maxExcerptChars?: number; physicalOnly: boolean; examQuestions?: Question[];
   },
 ) {
   const number = Number(question);
@@ -833,7 +832,7 @@ function practiceQuestion(
   };
   const book = examDocumentId(version);
   const key = examDocumentId(version, true);
-  const item = scope.data.exams[version]?.find((entry) => entry.number === number);
+  const item = (examQuestions ?? scope.data.exams[version])?.find((entry) => entry.number === number);
   const documentIds = includeKey ? wantsKey ? [key, book] : [book, key] : [book];
   for (const id of documentIds) {
     const document = scope.data.documents.find((item) => item.id === id);
@@ -944,8 +943,10 @@ export async function retrieveEvidence(
   const anchorPages = new Set(opts.anchorSources?.map(({ documentId, page }) => documentId + ":" + page));
   const docs = new Map(scope.data.documents.map((document) => [document.id, document]));
   if (variant && question) {
+    const examQuestions = await waitForRead(loadCourseExam(scope.course, variant, scope.data), signal).catch(() => undefined);
+    signal?.throwIfAborted();
     if (!ownerAsk && scope.course === "pharmaceutical-care-i-health-module" && wantsKey) {
-      const item = scope.data.exams[variant]?.find(({ number }) => number === Number(question));
+      const item = examQuestions?.find(({ number }) => number === Number(question));
       const source = item?.sources.find(({ documentId }) => documentId === examDocumentId(variant, true));
       if (item && source) {
         const answer = item.answer
@@ -957,7 +958,7 @@ export async function retrieveEvidence(
         }]);
       }
     }
-    const exact = practiceQuestion(index, scope, variant, question, { includeKey: allowKey, wantsKey, maxExcerptChars, physicalOnly: ownerAsk });
+    const exact = practiceQuestion(index, scope, variant, question, { includeKey: allowKey, wantsKey, maxExcerptChars, physicalOnly: ownerAsk, examQuestions });
     if (exact.length || !inferReference) return result("exact", exact);
   }
   const semantic = purpose === "materials" || variant || !words.length
@@ -1078,9 +1079,13 @@ export async function retrieveWorkspaceCourseEvidence(
   // A named practice item is different from a general search of the
   // teaching slides. Use the exact booklet and key from this same corpus.
   const reference = tutorPrompt && !selected ? inferredPracticeReference(tutorPrompt) : undefined;
+  const examQuestions = reference?.question
+    ? await waitForRead(loadCourseExam(scope.course, reference.version, scope.data), signal).catch(() => undefined)
+    : undefined;
+  signal?.throwIfAborted();
   const exact = reference?.question ? practiceQuestion(corpus, scope, reference.version, reference.question, {
     includeKey: reference.wantsKey && !/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt!),
-    wantsKey: reference.wantsKey, physicalOnly: true,
+    wantsKey: reference.wantsKey, physicalOnly: true, examQuestions,
   }) : [];
   const terms = askTerms([query, ...exact.map(({ text }) => text)].join(" ")).slice(0, 24);
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));

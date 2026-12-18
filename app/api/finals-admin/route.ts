@@ -1,11 +1,10 @@
 import { backfillPublicHealthScores } from "@/lib/finals/attempts";
 import { findCourse, findDocument } from "@/lib/finals/catalog";
 import { config, errorResponse, FinalsError, json, requireOwner } from "@/lib/finals/db";
-import { corpusStatus, embeddingProbe, importCorpus, indexEmbeddingBatch } from "@/lib/finals/corpus";
+import { corpusStatus, embeddingProbe, importCorpus, indexEmbeddingBatch, retrieveEvidence } from "@/lib/finals/corpus";
 import { probeBuilderProfile } from "@/lib/finals/custom-generator";
 import { decideQuestionReport, inspectQuestionReport, listQuestionReports, probeQuestionReport, retryQuestionReport, rollbackQuestionReport } from "@/lib/finals/question-reports";
 import { generateTutorReply, recordCall } from "@/lib/finals/tutor-ai";
-import { findEvidence } from "@/lib/finals/evidence";
 import { fileAvailable, importPdf, verifyStoredPdf } from "@/lib/finals/files";
 
 export const dynamic = "force-dynamic";
@@ -84,7 +83,7 @@ export async function POST(request: Request) {
       const profile = search.get("profile");
       if (profile !== null && profile !== "primary" && profile !== "alternate") throw new FinalsError("Choose a configured model profile.");
       const question = course.id === "pharmacokinetics" ? "How does the course define AUC in noncompartmental analysis?" : "What makes an ointment an occlusive vehicle in the course material?";
-      const evidence = findEvidence(course.data, question).slice(0, 3);
+      const evidence = (await retrieveEvidence({ course: course.id, data: course.data, customOnly: course.customOnly }, question, undefined, { purpose: "teaching", signal: request.signal })).slice(0, 3);
       const reply = await generateTutorReply({ user: user.userId, courseTitle: course.title, mode: "ask", question, evidence, history: [], context: "",
         signal: request.signal, pool: "diagnostic", diagnosticProfile: profile ?? undefined,
         clientIp: request.headers.get("cf-connecting-ip") ?? undefined });

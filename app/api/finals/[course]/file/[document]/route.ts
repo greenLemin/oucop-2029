@@ -1,4 +1,4 @@
-import { allQuestions, findCourse, findDocument } from "@/lib/finals/catalog";
+import { findCourse, findDocument, loadAllQuestions } from "@/lib/finals/catalog";
 import { errorResponse, FinalsError } from "@/lib/finals/db";
 import { servePdf } from "@/lib/finals/files";
 
@@ -93,7 +93,7 @@ export async function GET(request: Request, context: { params: Promise<{ course:
     const search = new URL(request.url).searchParams;
     const figureId = search.get("figure");
     if (figureId) {
-      const figure = allQuestions(catalog.data).flatMap((question) => question.figures ?? [])
+      const figure = (await loadAllQuestions(course, catalog.data)).flatMap((question) => question.figures ?? [])
         .find((item) => item.id === figureId && item.documentId === document);
       if (figure?.image && /^\/finals\/figures\/[a-z0-9-]+\.webp$/.test(figure.image)) {
         return new Response(null, {

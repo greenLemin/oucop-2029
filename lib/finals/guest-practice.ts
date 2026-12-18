@@ -5,7 +5,7 @@ import type { GuestReviewItem } from "./guest-store";
 
 export function guestDrillPool(data: CourseData, versions: string[]) {
   const pool = [
-    ...featuredVersions(versions).flatMap((version) => data.exams[version]),
+    ...featuredVersions(versions).flatMap((version) => data.exams[version] ?? []),
     ...(data.drills ?? []),
   ].filter((question) => !question.archived);
   if (!data.finalScope) return pool;

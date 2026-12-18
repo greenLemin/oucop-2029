@@ -4,7 +4,7 @@ import { z } from "zod";
 import { getAccount } from "@/app/account";
 import { admitGuestQuestionReport, refundGuestQuestionReport, saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
-import { drillPool, findCourse, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
+import { findCourse, isInactiveCourseStub, loadCourseExam, loadDrillPool, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
 import { calculationObjectives } from "@/lib/finals/custom-capabilities";
 import { advanceGuestBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
@@ -135,6 +135,7 @@ export async function GET(request: Request, context: Context) {
     const { course } = await context.params;
     const catalog = findCourse(course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
+    if (isInactiveCourseStub(catalog.data)) throw new FinalsError("This course is unavailable.", 404);
     const corpusReady = (!catalog.customOnly && !catalog.data.finalScope) ||
       await generationCorpusReady({ course, data: catalog.data }).catch(() => false);
     const signingAvailable = Boolean(config.FINALS_GUEST_SIGNING_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim());
@@ -158,6 +159,7 @@ export async function POST(request: Request, context: Context) {
     const { course } = await context.params;
     const catalog = findCourse(course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
+    if (isInactiveCourseStub(catalog.data)) throw new FinalsError("This course is unavailable.", 404);
     const parsed = actions.safeParse(await readJson(request));
     if (!parsed.success) throw new FinalsError("This guest study action is invalid.", 400);
     const action = parsed.data;
@@ -176,9 +178,9 @@ export async function POST(request: Request, context: Context) {
       let question;
       let identity = "";
       if (action.source.kind === "premade") {
-        question = catalog.data.exams[action.source.version]?.find(({ id }) => id === action.source.qid);
+        question = (await loadCourseExam(course, action.source.version, catalog.data))?.find(({ id }) => id === action.source.qid);
       } else if (action.source.kind === "drill") {
-        question = drillPool(catalog.data).find(({ id }) => id === action.source.qid);
+        question = (await loadDrillPool(course, catalog.data)).find(({ id }) => id === action.source.qid);
       } else {
         const verifiedArtifact = await verifyGuestExamArtifact(action.source.artifact, course);
         if (verifiedArtifact.id !== action.source.artifactId)

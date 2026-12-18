@@ -8,7 +8,7 @@ import { GuestPractice } from "@/components/finals/GuestPractice";
 import { GuestMerge } from "@/components/finals/GuestMerge";
 import { ChatDesk } from "@/components/chat/ChatDesk";
 import { Materials } from "@/components/finals/Materials";
-import { activeCourses, findCourse } from "@/lib/finals/catalog";
+import { activeCourses, courseExamMeta, courseExamVersions, findCourse, hydrateCourseData, isInactiveCourseStub } from "@/lib/finals/catalog";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestCoursePractice } from "@/lib/finals/attempts";
@@ -150,7 +150,8 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
       : null;
   const objectives = finalObjectives(catalog.data);
   const calculationTopics = calculationDrillCapabilities(course, objectives).topics;
-  const examVersions = Object.keys(catalog.data.exams);
+  const examMeta = courseExamMeta(catalog.data);
+  const examVersions = courseExamVersions(catalog.data);
   const offlineHealthExams = current === "practice" && !attemptId
     && await healthExamsUnavailable(course, catalog.data).catch(() => true);
   const versions = offlineHealthExams ? [] : examVersions;
@@ -159,10 +160,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
     ...(course === "pharmaceutical-care-i-health-module"
       ? { pointsPerQuestion: 2 }
       : course === "pharmacy-practice-iii" && hasMocks ? { pointsPerQuestion: 2.5 } : {}),
-    versions: Object.fromEntries(versions.map((version) => {
-      const questions = catalog.data.exams[version];
-      return [version, { total: questions.length, written: questions.filter((question) => question.fields?.length).length }];
-    })),
+    versions: Object.fromEntries(versions.map((version) => [version, examMeta[version]])),
     suggestedMinutes: catalog.suggestedMinutes,
     formulaPages: Object.fromEntries(
       examVersions.flatMap((version) => {
@@ -193,10 +191,13 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const tool = get("tool");
   const practiceTool =
     tool === "ai" || tool === "drills" || tool === "premade" ? tool : undefined;
-  const guestPractice = !user && (current === "practice" || current === "review");
-  const revisions = guestPractice ? await guestRevisions(course, catalog.data, versions).catch(() => null) : null;
-  const drillableIds = guestPractice && !attemptId && revisions
-    ? [...new Set(guestDrillPool(catalog.data, versions).flatMap(q => q.objectiveIds))] : [];
+  const inactiveCourse = isInactiveCourseStub(catalog.data);
+  const guestPractice = !user && !inactiveCourse && (current === "practice" || current === "review");
+  const guestData = guestPractice ? await hydrateCourseData(course, catalog.data).catch(() => null) : null;
+  const guestBankReady = Boolean(guestData && versions.every((version) => Boolean(guestData.exams[version]?.length)));
+  const revisions = guestData && guestBankReady ? await guestRevisions(course, guestData, versions).catch(() => null) : null;
+  const drillableIds = guestData && guestBankReady && !attemptId && revisions
+    ? [...new Set(guestDrillPool(guestData, versions).flatMap(q => q.objectiveIds))] : [];
   // Evidence page lists are used server-side. The picker and local grader
   // need only the objective labels, including those on historical attempts.
   const guestObjectives = catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic }));

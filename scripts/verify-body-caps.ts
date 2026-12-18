@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -276,6 +276,22 @@ async function runWorkerTests() {
       studyBatchCalls += 1;
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify([{ results: [], meta: { changes: 1 }, success: true }]));
+      return;
+    }
+
+    if (reqUrl.pathname === "/rest/v1/rpc/course_question_bank") {
+      const body = JSON.parse(rawBody || "{}") as { course_id?: string; exam_version?: string | null };
+      let payload: { exams: Record<string, unknown>; drills: unknown[] } = { exams: {}, drills: [] };
+      try {
+        const data = JSON.parse(readFileSync(path.join(rootDir, "data", `${body.course_id ?? ""}.json`), "utf8"));
+        payload = body.exam_version
+          ? { exams: data.exams?.[body.exam_version] ? { [body.exam_version]: data.exams[body.exam_version] } : {}, drills: [] }
+          : { exams: data.exams ?? {}, drills: data.drills ?? [] };
+      } catch {
+        /* unknown fixture course returns empty catalog */
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(payload));
       return;
     }
 
