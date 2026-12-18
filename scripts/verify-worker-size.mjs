@@ -11,6 +11,21 @@ const limit = 2 * 1024 * 1024; // 2.0 MiB cap (retains >= 1,024 KiB headroom bel
 const TRACKED_EXTENSIONS = [".js", ".mjs", ".wasm"];
 const ALLOWED_EXTENSIONS = new Set(TRACKED_EXTENSIONS);
 const TOP_MODULE_COUNT = 5;
+const CHAT_DESK_SSR_LIMIT = 45 * 1024; // 45 KiB gzip cap for SSR ChatDesk chunk
+const FORBIDDEN_SSR_RENDERERS = [
+  {
+    name: "katex",
+    pattern: /KaTeX parse error|katex-mathml|rehype-katex/,
+  },
+  {
+    name: "highlight.js",
+    pattern: /highlightAuto|hljs-|rehype-highlight/,
+  },
+  {
+    name: "react-markdown",
+    pattern: /remarkRehypeOptions|react-markdown/,
+  },
+];
 const modules = [];
 
 function formatKiB(bytes) {
@@ -32,6 +47,7 @@ function walk(directory) {
           extension,
           bytes: bytes.length,
           gzip: gzipSync(bytes, { level: 9 }).length,
+          text: extension === ".js" || extension === ".mjs" ? bytes.toString("utf8") : "",
         });
       }
     }
@@ -81,3 +97,19 @@ assert.ok(
   modules[0].gzip < limit,
   `${modules[0].path} gzip ${modules[0].gzip} B (${formatKiB(modules[0].gzip)} KiB) exceeds ${limit} B (${formatKiB(limit)} KiB) cap (remaining headroom: ${formatKiB(limit - modules[0].gzip)} KiB)`,
 );
+
+for (const mod of modules) {
+  if (!mod.text) continue;
+  for (const renderer of FORBIDDEN_SSR_RENDERERS) {
+    assert.ok(
+      !renderer.pattern.test(mod.text),
+      `Worker module ${mod.path} unexpectedly bundles client-only renderer "${renderer.name}"`,
+    );
+  }
+  if (/^ssr\/.*ChatDesk.*\.(?:js|mjs)$/i.test(mod.path)) {
+    assert.ok(
+      mod.gzip <= CHAT_DESK_SSR_LIMIT,
+      `${mod.path} gzip ${mod.gzip} B (${formatKiB(mod.gzip)} KiB) exceeds ${CHAT_DESK_SSR_LIMIT} B (${formatKiB(CHAT_DESK_SSR_LIMIT)} KiB) ChatDesk SSR cap`,
+    );
+  }
+}
