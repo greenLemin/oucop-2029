@@ -49,7 +49,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   const [tool, setTool] = useState<PracticeTool>(initialTool ?? (hasPreset ? "premade" : "ai"));
   const [version, setVersion] = useState(versions[0]);
   const [mode, setMode] = useState<"exam" | "study">("exam");
-  const [minutes, setMinutes] = useState("");
+  const [minutes, setMinutes] = useState(() => (format.suggestedMinutes ? String(format.suggestedMinutes) : ""));
   const [focus, setFocus] = useState("mixed");
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
@@ -94,7 +94,8 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
           <PremadePicker activity={versionActivity} course={course} versions={versions} details={format.versions} minutes={format.suggestedMinutes} points={format.pointsPerQuestion}
             value={version} onSelect={setVersion} documents={documents} name="version" />
 
-          <ExamSettings version={version} mode={mode} minutes={minutes}
+          <ExamSettings course={course} version={version} previous={versionActivity.find(item => item.version === version)}
+            mode={mode} minutes={minutes} suggestedMinutes={format.suggestedMinutes}
             setMode={setMode} setMinutes={setMinutes} busy={busy} />
         </form>
       </section>}

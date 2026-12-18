@@ -1,12 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { syncGuestTutor } from "@/components/chat/tutorSync";
+import { clearGuestTutorMarker, hasGuestTutorMarker, syncGuestTutor } from "@/components/chat/tutorSync";
 import { useRouter } from "next/navigation";
 import type { GuestAIImportAttempt, GuestExportRecord, GuestTutorChat } from "@/lib/finals/guest-store";
 import { acknowledgeGuestAIArtifact, acknowledgeGuestAIImports, acknowledgeUnchangedGuestAIDrafts, acknowledgeUnchangedGuestAttempts,
   clearGuestBrowserData, countUnimportableGuestAIRecords, acknowledgeUnchangedGuestDrills, countUnimportableGuestAttempts, exportGuestAIDrafts,
-  exportGuestAIImports, exportGuestAttempts, exportGuestBrowserData, exportGuestDrillAttempts, remapGuestReviewSources } from "@/lib/finals/guest-store";
+  exportGuestAIImports, exportGuestAttempts, exportGuestBrowserData, exportGuestDrillAttempts, listGuestStudyEntries, remapGuestReviewSources } from "@/lib/finals/guest-store";
 import { acknowledgeGuestTutorChats, exportGuestTutorChats } from "@/lib/finals/guest-store";
 import type { GuestDrillExportRecord } from "@/lib/finals/guest-drill-contract";
 import {
@@ -15,6 +15,7 @@ import {
   computeRetryCooldownMs,
   MAX_AUTO_RETRIES,
   nowMs,
+  PermanentMergeError,
   postMergeJson,
   readBlockedFingerprint,
   TransientMergeError,
@@ -22,6 +23,7 @@ import {
 } from "@/lib/finals/guest-merge";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
+import { importStudy } from "./useStudy";
 
 type ExportRecord = GuestExportRecord;
 const maxRecords = 20;
@@ -29,7 +31,6 @@ const maxBytes = 512 * 1024;
 function sizeOf(records: unknown[]) { return new TextEncoder().encode(JSON.stringify({ version: 1, records })).byteLength; }
 
 export function GuestMerge() {
-  useEffect(()=>{void import("./useStudy").then(m=>m.importStudy()).catch(()=>{/* Keep local entries for the next sync. */});},[]);
   const router = useRouter();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -61,15 +62,30 @@ export function GuestMerge() {
     let aiArtifactsImported = 0;
     let aiDraftsImported = 0;
     let chatsImported = 0;
+    let studyImported = 0;
+    let tutorThreadsImported = 0;
+    let tutorSkillsImported = 0;
+    let tutorAnyImported = false;
+    let rejected = false;
+    let failureMessage = "";
+    const errors: string[] = [];
+    const transientErrors: string[] = [];
+    const addError = (message: string) => {
+      if (message && !errors.includes(message)) errors.push(message);
+    };
+    const addTransientError = (message: string) => {
+      if (message && !transientErrors.includes(message)) transientErrors.push(message);
+    };
     try {
-      void syncGuestTutor().catch((cause: Error) => setError(cause.message));
       const all = (await exportGuestAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const drills = (await exportGuestDrillAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const aiBatches = await exportGuestAIImports();
       const aiDrafts = (await exportGuestAIDrafts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const tutorChats = (await exportGuestTutorChats()).sort((a, b) => b.updatedAt - a.updatedAt);
+      const studyEntries = (await listGuestStudyEntries()).sort((a, b) => b.item.updatedAt - a.item.updatedAt);
+      const hasTutorMarker = hasGuestTutorMarker();
       const aiAttempts = aiBatches.flatMap((batch) => batch.attempts);
-      const pendingCount = all.length + drills.length + aiAttempts.length + aiBatches.length + aiDrafts.length + tutorChats.length;
+      const pendingCount = all.length + drills.length + aiAttempts.length + aiBatches.length + aiDrafts.length + tutorChats.length + studyEntries.length;
       setPending(pendingCount);
       const fingerprint = computeMergeFingerprint({
         attempts: all,
@@ -78,16 +94,53 @@ export function GuestMerge() {
         aiAttempts,
         drafts: aiDrafts,
         chats: tutorChats,
+        study: studyEntries.map(({ key, item }) => ({ id: key, updatedAt: item.updatedAt })),
+        tutorSync: hasTutorMarker,
       });
       currentFingerprint = fingerprint;
       const blocked = readBlockedFingerprint();
-      if (!force && blocked === fingerprint && pendingCount) {
-        setError("Some guest records could not be imported. The local copy remains available to export or remove.");
+      if (!force && blocked === fingerprint && (pendingCount || hasTutorMarker)) {
+        setError(pendingCount
+          ? "Some guest records could not be imported. The local copy remains available to export or remove."
+          : "Guest Tutor chats could not be synced. Retry import or remove browser guest data.");
         return;
       }
-      let rejected = false;
-      let failureMessage = "";
-      let expiredDraftsSkipped = 0;
+
+      try {
+        const tutorResult = await syncGuestTutor({ force });
+        tutorThreadsImported = tutorResult.threads;
+        tutorSkillsImported = tutorResult.skills;
+        tutorAnyImported = tutorResult.status === "imported";
+        if (tutorResult.expiredSession) {
+          addError("Your guest Tutor session expired or its cookie is missing, so guest Tutor chats could not be synced.");
+        }
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "Guest Tutor chats could not be synced.";
+        if (cause instanceof PermanentMergeError) addError(message);
+        else if (cause instanceof TransientMergeError) addTransientError(message);
+        else addTransientError(message);
+      }
+
+      if (studyEntries.length > 0) {
+        try {
+          const studyResult = await importStudy((removed) => {
+            setPending((count) => Math.max(0, count - removed));
+          });
+          studyImported = studyResult.imported;
+          if (studyResult.rejected > 0) {
+            addError(
+              `${studyResult.rejected} guest study ${studyResult.rejected === 1 ? "item" : "items"} could not be imported. ${studyResult.rejected === 1 ? "Its local copy remains" : "Their local copies remain"} in this browser.`,
+            );
+          }
+          for (const studyError of studyResult.errors) addError(studyError);
+          for (const transientError of studyResult.transientErrors) addTransientError(transientError);
+        } catch (cause) {
+          const message = cause instanceof Error ? cause.message : "Guest study items could not be imported.";
+          if (cause instanceof PermanentMergeError) addError(message);
+          else addTransientError(message);
+        }
+      }
+
       const recordFailure = (message: string) => {
         if (!failureMessage) failureMessage = message;
       };
@@ -197,6 +250,7 @@ export function GuestMerge() {
         else if (!attemptsRemoved) recordFailure("A generated attempt changed while syncing. Its local copy remains in this browser for retry.");
       }
 
+      let expiredDraftsSkipped = 0;
       for (const draft of aiDrafts) {
         const res = await postMergeJson<{ acknowledgedIds?: unknown }>(
           "/api/guest/import-draft",
@@ -300,38 +354,58 @@ export function GuestMerge() {
         drillsImported += await importBatch("/api/guest/import-drill", [next], acknowledgeUnchangedGuestDrills);
       }
 
-      needsTransientRetry.current = false;
-      transientRetries.current = 0;
-      nextRetryAt.current = 0;
-
-      if (rejected || failureMessage) {
-        setError(failureMessage || "Some records could not be verified. Their local copies are safe. Retry sync or export a backup.");
-      }
       const totalImported = imported + drillsImported + aiImported;
+      const anyImported = Boolean(
+        totalImported || chatsImported || aiArtifactsImported || aiDraftsImported || studyImported || tutorAnyImported,
+      );
       const unsupportedCount = await countUnimportableGuestAttempts();
       const unsupportedAIRecords = (await countUnimportableGuestAIRecords()) + expiredDraftsSkipped;
-      if (totalImported || chatsImported || aiArtifactsImported || aiDraftsImported) {
+      if (anyImported) {
         const importedParts = [
           ...(totalImported ? [`${totalImported} guest ${totalImported === 1 ? "attempt was" : "attempts were"}`] : []),
+          ...(studyImported ? [`${studyImported} study ${studyImported === 1 ? "item was" : "items were"}`] : []),
           ...(aiDraftsImported ? [`${aiDraftsImported} AI ${aiDraftsImported === 1 ? "draft was" : "drafts were"}`] : []),
           ...(chatsImported ? [`${chatsImported} tutor ${chatsImported === 1 ? "conversation was" : "conversations were"}`] : []),
-          ...(!totalImported && !aiDraftsImported && aiArtifactsImported ? [`${aiArtifactsImported} generated exam ${aiArtifactsImported === 1 ? "was" : "were"}`] : []),
+          ...(tutorThreadsImported ? [`${tutorThreadsImported} guest Tutor ${tutorThreadsImported === 1 ? "thread was" : "threads were"}`] : []),
+          ...(!tutorThreadsImported && tutorSkillsImported ? [`${tutorSkillsImported} guest Tutor ${tutorSkillsImported === 1 ? "skill was" : "skills were"}`] : []),
+          ...(!tutorThreadsImported && !tutorSkillsImported && tutorAnyImported ? ["guest Tutor data was"] : []),
+          ...(!totalImported && !studyImported && !aiDraftsImported && aiArtifactsImported ? [`${aiArtifactsImported} generated exam ${aiArtifactsImported === 1 ? "was" : "were"}`] : []),
         ];
         setStatus(importedParts.join(" and ") + " imported into your account." +
         (unsupportedCount ? ` ${unsupportedCount} local-only guest ${unsupportedCount === 1 ? "attempt remains" : "attempts remain"} in this browser and is not imported.` : ""));
       }
       if (unsupportedAIRecords) setStatus((current) => current + (current ? " " : "") + `${unsupportedAIRecords} unfinished AI ${unsupportedAIRecords === 1 ? "build remains" : "builds remain"} in this browser because its session expired.`);
-      else if (!totalImported && !chatsImported && !aiArtifactsImported && !aiDraftsImported && unsupportedCount) setStatus(`${unsupportedCount} local-only guest ${unsupportedCount === 1 ? "attempt remains" : "attempts remain"} in this browser and is not imported.`);
-      if (rejected) writeBlockedFingerprint(currentFingerprint);
-      else clearBlockedFingerprint();
-      if (totalImported || chatsImported || aiArtifactsImported || aiDraftsImported) router.refresh();
+      else if (!anyImported && unsupportedCount) setStatus(`${unsupportedCount} local-only guest ${unsupportedCount === 1 ? "attempt remains" : "attempts remain"} in this browser and is not imported.`);
+
+      if (rejected || failureMessage || errors.length > 0) {
+        needsTransientRetry.current = false;
+        transientRetries.current = 0;
+        nextRetryAt.current = 0;
+        const permanentMessage = [failureMessage, ...errors].filter(Boolean).join(" ") ||
+          "Some records could not be verified. Their local copies are safe. Retry sync or export a backup.";
+        const combinedMessage = [permanentMessage, ...transientErrors.filter((item) => !permanentMessage.includes(item))].join(" ");
+        setError(combinedMessage);
+        writeBlockedFingerprint(currentFingerprint);
+      } else if (transientErrors.length > 0) {
+        throw new TransientMergeError(transientErrors.join(" "));
+      } else {
+        clearBlockedFingerprint();
+        needsTransientRetry.current = false;
+        transientRetries.current = 0;
+        nextRetryAt.current = 0;
+      }
+      if (anyImported) router.refresh();
     } catch (cause) {
       needsTransientRetry.current = true;
       nextRetryAt.current = nowMs() + computeRetryCooldownMs(transientRetries.current);
       const message = cause instanceof Error ? cause.message : "Guest attempts could not be imported. They remain in this browser.";
       const unfinished = await countUnimportableGuestAIRecords().catch(() => 0);
-      setError(message + (unfinished ? ` ${unfinished} unfinished AI ${unfinished === 1 ? "build remains" : "builds remain"} locally. Retry the import while its session is still active.` : ""));
-      if (imported + drillsImported + aiImported || chatsImported || aiArtifactsImported || aiDraftsImported) {
+      const permanentParts = [failureMessage, ...errors].filter(Boolean);
+      const combined = [message, ...transientErrors.filter((item) => !message.includes(item)), ...permanentParts.filter((item) => !message.includes(item))].join(" ");
+      setError(combined + (unfinished ? ` ${unfinished} unfinished AI ${unfinished === 1 ? "build remains" : "builds remain"} locally. Retry the import while its session is still active.` : ""));
+      if (rejected || permanentParts.length > 0) writeBlockedFingerprint(currentFingerprint);
+      else clearBlockedFingerprint();
+      if (imported + drillsImported + aiImported || chatsImported || aiArtifactsImported || aiDraftsImported || studyImported || tutorAnyImported) {
         router.refresh();
       }
     } finally { running.current = false; }
@@ -376,7 +450,12 @@ export function GuestMerge() {
 
   async function clear() {
     await clearGuestBrowserData();
+    clearGuestTutorMarker();
     clearBlockedFingerprint();
+    if (retryTimer.current !== null) {
+      window.clearTimeout(retryTimer.current);
+      retryTimer.current = null;
+    }
     needsTransientRetry.current = false;
     transientRetries.current = 0;
     nextRetryAt.current = 0;
