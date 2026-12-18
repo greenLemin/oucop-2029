@@ -375,7 +375,7 @@ export function GuestPractice({
                       if (busy) return;
                       setBusy(true);
                       try {
-                        openAttempt((await startGuestReview(course, due.map(i => ({ attemptId: i.attemptId, qid: i.question.id })), currentBanks)).id);
+                        openAttempt((await startGuestReview(course, due.map(i => ({ attemptId: i.attemptId, qid: i.question.id })), currentBanks, { dueDrill: true })).id);
                       } catch (e) { setError(messageFrom(e)); }
                       finally { setBusy(false); }
                     }}>
