@@ -618,14 +618,16 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         ? {
             items: desk.items,
             status: desk.status,
+            ready: desk.ready,
             save: (item: Parameters<typeof desk.save>[0]) =>
               deskRef.current.save(item),
             remove: (id: string) => deskRef.current.remove(id),
+            retry: () => deskRef.current.retry(),
             href: courseHref + "?view=tutor&thread=" + encodeURIComponent(current.id),
             review: courseHref + "?view=review",
           }
         : undefined,
-    [tutor, current, courseHref, desk.items, desk.status],
+    [tutor, current, courseHref, desk.items, desk.status, desk.ready],
   );
 
   return (
@@ -642,10 +644,10 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         backHref={courseHref}
         open={!desktopHistoryCollapsed || mobileOpen}
         mobileOpen={mobileOpen}
+        returnFocusRef={mobileHistoryButton}
         onClose={() => {
           if (mobileOpen) {
             setMobileHistoryOpen(false);
-            requestAnimationFrame(() => mobileHistoryButton.current?.focus());
           } else setDesktopHistoryCollapsed(true);
         }}
         threads={threads}
