@@ -346,6 +346,8 @@
   align-items: center;
   gap: .6rem;
   min-height: var(--target-min, 2.75rem);
+  margin: 0;
+  cursor: pointer;
 }
 
 .checks input {
