@@ -45,7 +45,9 @@ import "highlight.js/styles/github.css";
 
 export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse }) {
   const apiBase = tutor ? courseApi(tutor.id) + "/tutor-chat" : "/api/chat";
+  const isGuest = Boolean(tutor && !tutor.signedIn);
   const courseHref = tutor ? courseLink(tutor.id) : undefined;
+  const signInHref = tutor ? accountSignInPath(courseHref + "?view=tutor") : undefined;
   const reviewHref = tutor?.attempt ? courseHref + "?attempt=" + encodeURIComponent(tutor.attempt) +
     (tutor.question ? "&question=" + encodeURIComponent(tutor.question) : "") : undefined;
   const [studyContext, setStudyContext] = useState<Message["studyContext"]>();
@@ -316,9 +318,9 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       setLiveSummary("");
       setLiveUsage(null);
       thinkingStartRef.current = null;
-      if (files.length) setStatus("Uploading files…");
+      if (!isGuest && files.length) setStatus("Uploading files…");
       const uploaded: string[] = [];
-      for (const f of files) {
+      for (const f of isGuest ? [] : files) {
         const duration = await videoDuration(f);
         const attachmentId = await uploadFile(thread.id, f, duration, apiBase);
         uploaded.push(attachmentId);
@@ -555,7 +557,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         {tutor && <>
           {reviewHref && <a className="chat-status-btn" href={reviewHref}>Return to practice session</a>}
           <TutorArchive course={tutor.id} signedIn={tutor.signedIn} onContinue={create} />
-          {!tutor.signedIn && <a className="chat-status-btn" href={accountSignInPath(courseHref + "?view=tutor")} target="_top">Sign in to sync chats</a>}
+          {!tutor.signedIn && signInHref && <a className="chat-status-btn" href={signInHref} target="_top">Sign in to sync chats</a>}
         </>}
       </ChatSidebar>
 
@@ -730,9 +732,11 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
               onClick={() => setStudyContext(undefined)}><X size={16} /></button>
           </div>
         )}
-        <StudyOptions value={preferences} set={setPreferences} busy={busy} ocr={ocr} setOcr={setOcr}/>
+        <StudyOptions value={preferences} set={setPreferences} busy={busy} ocr={ocr} setOcr={setOcr} allowOcr={!isGuest}/>
         <ChatComposer
           courseTitle={tutor?.title}
+          uploadsAllowed={!isGuest}
+          signInHref={signInHref}
           text={text}
           onTextChange={setText}
           onSend={() => void send(editing ? { editId: editing } : {})}
@@ -775,7 +779,9 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             setEvidenceOnly(false);
           }}
           files={files}
-          onAddFiles={(incoming) => setFiles((prev) => [...prev, ...incoming])}
+          onAddFiles={(incoming) => {
+            if (!isGuest) setFiles((prev) => [...prev, ...incoming]);
+          }}
           onRemoveFile={(index) =>
             setFiles((prev) => prev.filter((_, j) => j !== index))
           }
@@ -862,6 +868,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       <SkillsDialog
         open={skillsOpen}
         onClose={() => setSkillsOpen(false)}
+        readOnly={isGuest}
+        signInHref={signInHref}
         skills={skills}
         skillIds={skillIds}
         threadSkillIds={threadSkillIds}

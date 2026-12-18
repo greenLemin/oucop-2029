@@ -2091,3 +2091,23 @@
 .chat-saved-context { margin-top: .4rem; font-size: .88rem; color: var(--muted); }
 .chat-archive-turn { margin: 1.25rem 0; }
 .chat-status-btn { text-decoration: none; }
+a.chat-menu-item, a.chat-btn-primary { text-decoration: none; }
+.chat-upload-signin-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.75rem;
+  margin-bottom: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.875rem;
+}
+.chat-upload-signin-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: none;
+}
