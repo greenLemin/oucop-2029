@@ -1,0 +1,57 @@
+# AGENTS.md
+
+## Environment and Bootstrap
+
+- **Node.js**: Requires Node `>=22.13.0` (`engines.node` in `package.json`; CI runs Node 22).
+- **Install dependencies**: Run `npm ci` to install exact lockfile versions before running any checks or builds.
+
+## Local Verification Gate
+
+Run the full offline release gate locally before pushing changes:
+
+```sh
+npm run verify:ai-exam
+```
+
+All checks in `verify:ai-exam` and in `.github/workflows/ci.yml` run completely offline — no Cloudflare API tokens, Supabase secrets, `.dev.vars`, or live OU network calls are required.
+
+`npm run verify:preview` exercises live Cloudflare/Supabase/OU services (and consumes OU API quota); it is excluded from CI.
+
+## CI Workflow Commands (`.github/workflows/ci.yml`)
+
+CI runs two jobs in parallel on `ubuntu-latest` (Node 22) for every pull request targeting `main` and every push to `main`:
+
+### `checks` job (static & domain invariants — no `dist/` required)
+
+```sh
+npx tsc --noEmit
+npm run lint
+npm run verify:contrast
+npm run verify:citation-drawer
+npm run verify:final-sync
+npm run verify:exam-queue
+npm run verify:pda
+npm run verify:guest-practice
+npm run verify:catalog-loaders
+npm run verify:chat-runs
+npm run verify:chat-ui
+npm run verify:storage-gc
+npm run verify:ai-admission-sql
+npm run verify:dual-fts
+npm run verify:corpus-snapshots
+npm run verify:chat-subrequests
+npx tsx scripts/verify-quote-quality.ts
+```
+
+### `build` job (production build & Worker checks — requires `dist/`)
+
+```sh
+npm run build
+npm run verify:worker-size
+npm run verify:waituntil-cleanup
+npm run verify:body-caps
+npm run verify:guest-chat-quotas
+npx wrangler deploy --dry-run
+```
+
+`npm run verify:worker-size` enforces the 2.0 MiB Worker gzip cap (`scripts/verify-worker-size.mjs`) and SSR bundle invariants against `dist/server/`.
