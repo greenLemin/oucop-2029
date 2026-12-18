@@ -1198,6 +1198,65 @@
     margin-inline-start: .25rem;
   }
 
+  .route-status-frame {
+    padding-block: clamp(1.5rem, 3.2vw, 3rem);
+  }
+
+  .route-error-panel {
+    max-width: 34rem;
+    margin-inline: auto;
+    margin-top: 2rem;
+    border-radius: var(--radius);
+  }
+
+  .route-error-head {
+    display: flex;
+    align-items: center;
+    gap: .65rem;
+  }
+
+  .route-error-head h1 {
+    font-family: var(--font-sans), sans-serif;
+    font-size: 1.25rem;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -.015em;
+  }
+
+  .route-error-icon {
+    width: 2rem;
+    height: 2rem;
+    flex: none;
+    display: inline-grid;
+    place-items: center;
+    border-radius: var(--radius-pill);
+    background: var(--danger-bg);
+    color: var(--danger);
+  }
+
+  .route-error-copy {
+    margin-top: .65rem;
+    color: var(--muted);
+    font-size: .9375rem;
+    line-height: 1.55;
+  }
+
+  .route-error-actions {
+    margin-top: 1.25rem;
+  }
+
+  .route-error-actions .button {
+    min-height: 2.75rem;
+    border-radius: 10px;
+  }
+
+  .route-loading-status {
+    margin-top: 1rem;
+    color: var(--muted);
+    font-size: .9375rem;
+    line-height: 1.55;
+  }
+
   .empty {
     margin-top: .95rem;
     border: 1px dashed var(--line-strong);
