@@ -1064,7 +1064,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               </span>
               <span className="meta-pill exam-status-mode">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
               {attempt.mode === "study" && checkedCount > 0 && (
-                <span className={`meta-pill exam-status-mode ${styles.accuracyPill}`}>
+                <span className={`meta-pill ${styles.accuracyPill}`}>
                   {checkedCorrect}/{checkedCount} checked · {checkedPct}%
                 </span>
               )}
