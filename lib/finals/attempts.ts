@@ -5,7 +5,7 @@ import { calculationDrill, calculationDrillCapabilities } from "./calculation-te
 import { db, FinalsError } from "./db";
 import { readySet, readySets } from "./custom-store";
 import { applyQuestionCorrections, loadQuestionCorrections, publicHealthRepair } from "./question-grading";
-import { dueDrillTitle, listDueReview, listReviewState, reviewSubmissionStatements, setReviewFlag,
+import { dueDrillTitle, listDueReview, listReviewState, reconcileStaleReviewState, reviewSubmissionStatements, setReviewFlag,
   syncReviewHistory } from "./review-state";
 import type { ReviewStateRow } from "./review-state";
 import { practiceKeySource } from "./tutor-study";
@@ -322,13 +322,17 @@ export async function setPersistentReviewFlag(scope: Scope, input: { attemptId: 
     throw new FinalsError("Open a submitted question to update its review flag.", 404);
   }
   await setReviewFlag(scope, { attemptId: input.attemptId, questionId: input.qid, flagged: input.flagged });
-  return { flagged: input.flagged };
+  const updated = await db().prepare(`
+    SELECT due_at FROM finals_review_state WHERE user_id=? AND course=? AND question_id=?
+  `).bind(scope.user, scope.course, input.qid).first<{ due_at: number | null }>();
+  return { flagged: input.flagged, dueAt: updated?.due_at ?? null };
 }
 
 export async function reviewQueue(scope: Scope) {
   const { records, answered, hasSubmissions } = await reviewRecords(scope);
   const importingHistory = await importReviewHistory(scope);
   await refreshCorrectedReviewEntries(scope);
+  await reconcileStaleReviewState(scope);
   const now = Date.now();
   const [all, due] = await Promise.all([listReviewState(scope, now), listDueReview(scope, now)]);
   const details = await reviewDetails(scope, all);
@@ -419,6 +423,7 @@ export async function startAttempt(scope: Scope, input: Start) {
     await finalizeExpired(scope);
     await importReviewHistory(scope);
     await refreshCorrectedReviewEntries(scope);
+    await reconcileStaleReviewState(scope);
     const now = Date.now();
     const entries = isDue ? await listDueReview(scope, now, 5) : await listReviewState(scope, now);
     const filter = input.reviewFilter ?? "all";

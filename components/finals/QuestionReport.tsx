@@ -40,7 +40,7 @@ function ReportModal({
   onSubmit: () => void;
 }) {
   return (
-    <ModalDialog open={open} title="Report a question issue" onClose={() => !busy && onClose()}>
+    <ModalDialog open={open} locked={busy} title="Report a question issue" onClose={() => !busy && onClose()}>
       <form
         className="form-stack"
         style={{ marginTop: 0 }}

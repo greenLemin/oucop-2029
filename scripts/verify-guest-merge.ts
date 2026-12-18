@@ -3,12 +3,14 @@ import {
   BLOCKED_STORAGE_KEY,
   BLOCKED_TTL_MS,
   classifyHttpStatus,
+  classifyMergeError,
   clearBlockedFingerprint,
   computeMergeFingerprint,
   computeRetryCooldownMs,
   isGuestDraftContinuationExpired,
   isPermanentHttpStatus,
   isTransientHttpStatus,
+  PermanentMergeError,
   postMergeJson,
   readBlockedFingerprint,
   writeBlockedFingerprint,
@@ -101,6 +103,12 @@ const fpUpdatedAIAttempt = computeMergeFingerprint({
 });
 assert.notEqual(fpBase, fpUpdatedArtifact, "in-place AI artifact edit changes fingerprint");
 assert.notEqual(fpBase, fpUpdatedAIAttempt, "in-place AI attempt edit changes fingerprint");
+const fpStudy = computeMergeFingerprint({ ...baseInput, study: [{ id: "study-1", updatedAt: 700 }] });
+const fpStudyUpdated = computeMergeFingerprint({ ...baseInput, study: [{ id: "study-1", updatedAt: 701 }] });
+assert.notEqual(fpStudy, fpStudyUpdated, "in-place study item edit changes fingerprint");
+assert.notEqual(fpBase, computeMergeFingerprint({ ...baseInput, tutorSync: true }), "tutor sync marker changes fingerprint");
+assert.equal(classifyMergeError(new PermanentMergeError("Busy", 409)), "permanent");
+assert.equal(classifyMergeError(new Error("Network down")), "transient");
 
 // 4. Blocked fingerprint storage TTL and legacy format handling
 function createMemoryStorage() {
