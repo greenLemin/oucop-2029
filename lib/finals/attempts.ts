@@ -5,7 +5,7 @@ import { calculationDrill, calculationDrillCapabilities } from "./calculation-te
 import { db, FinalsError } from "./db";
 import { readySet, readySets } from "./custom-store";
 import { applyQuestionCorrections, loadQuestionCorrections, publicHealthRepair } from "./question-grading";
-import { dueDrillTitle, listDueReview, listReviewState, reviewSubmissionStatements, setReviewFlag,
+import { dueDrillTitle, listDueReview, listReviewState, reconcileStaleReviewState, reviewSubmissionStatements, setReviewFlag,
   syncReviewHistory } from "./review-state";
 import type { ReviewStateRow } from "./review-state";
 import { practiceKeySource } from "./tutor-study";
@@ -329,6 +329,7 @@ export async function reviewQueue(scope: Scope) {
   const { records, answered, hasSubmissions } = await reviewRecords(scope);
   const importingHistory = await importReviewHistory(scope);
   await refreshCorrectedReviewEntries(scope);
+  await reconcileStaleReviewState(scope);
   const [all, due] = await Promise.all([listReviewState(scope), listDueReview(scope)]);
   const details = await reviewDetails(scope, all);
   const items: ReviewItem[] = details.flatMap(({ entry, question, missed, response }) => {
@@ -417,6 +418,7 @@ export async function startAttempt(scope: Scope, input: Start) {
     await finalizeExpired(scope);
     await importReviewHistory(scope);
     await refreshCorrectedReviewEntries(scope);
+    await reconcileStaleReviewState(scope);
     const entries = isDue ? await listDueReview(scope) : await listReviewState(scope);
     const filter = input.reviewFilter ?? "all";
     const selected = entries.filter(({ flagged, missed }) =>

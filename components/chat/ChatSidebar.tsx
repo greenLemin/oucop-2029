@@ -159,7 +159,7 @@ export function ChatSidebar({
                   }}
                 >
                   <span className="chat-thread-title">
-                    {t.pinned?<Pin size={13} aria-label="Pinned"/>:null} {t.title || "New chat"}
+                    {t.pinned?<Pin size={13} role="img" aria-label="Pinned"/>:null} {t.title || "New chat"}
                   </span>
                 </button>
                 <div className="chat-thread-actions">

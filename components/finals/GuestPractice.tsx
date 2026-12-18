@@ -328,7 +328,7 @@ export function GuestPractice({
           </select></label>
           <button className="button primary" type="button" disabled={busy} onClick={() => startQuickDrill(focus)}>{busy ? "Starting…" : "Start quick drill"}</button>
         </div>
-        {hasCalculationDrills && <div className="calculation-drill" aria-labelledby="guest-calculation-title">
+        {hasCalculationDrills && <section className="calculation-drill" aria-labelledby="guest-calculation-title">
           <h3 id="guest-calculation-title">Practice calculations</h3>
           <p>Three written problems with fresh values and immediate feedback.</p>
           <label className="field narrow">Calculation topic<select value={calculationFocus} onChange={(event) => setCalculationFocus(event.target.value)}>
@@ -337,7 +337,7 @@ export function GuestPractice({
               .map((topic) => <option key={topic} value={topic}>{topic}</option>)}
           </select></label>
           <button className="button secondary" type="button" disabled={busy} onClick={startCalculationDrill}>{busy ? "Starting…" : "Start calculation drill"}</button>
-        </div>}
+        </section>}
       </section>
       <AttemptHistory course={course} loading={loadingHistory} attempts={history.filter(({ kind }) => kind === "drill")} open={openAttempt} />
     </>}
@@ -375,7 +375,7 @@ export function GuestPractice({
                       if (busy) return;
                       setBusy(true);
                       try {
-                        openAttempt((await startGuestReview(course, due.map(i => ({ attemptId: i.attemptId, qid: i.question.id })), currentBanks)).id);
+                        openAttempt((await startGuestReview(course, due.map(i => ({ attemptId: i.attemptId, qid: i.question.id })), currentBanks, { dueDrill: true })).id);
                       } catch (e) { setError(messageFrom(e)); }
                       finally { setBusy(false); }
                     }}>

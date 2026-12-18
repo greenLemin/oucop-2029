@@ -341,16 +341,23 @@
   margin: .5rem 0;
 }
 
-.checks label {
+.checks li {
   display: flex;
   align-items: center;
   gap: .6rem;
   min-height: 2.75rem;
 }
 
+.checks label {
+  display: inline;
+  margin: 0;
+  cursor: pointer;
+}
+
 .checks input {
   width: 20px;
   height: 20px;
+  flex-shrink: 0;
 }
 
 .pre {

@@ -233,6 +233,7 @@ export function SkillsDialog({
   ) => Promise<void>;
   onDeleteSkill: (skill: Skill) => void;
 }) {
+  const skillsIdPrefix = useId();
   const [editing, setEditing] = useState<Skill | "new" | null>(null);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
@@ -453,10 +454,14 @@ export function SkillsDialog({
             </p>
           ) : (
             <div className="chat-skill-rows">
-              {skills.map((s) => (
+              {skills.map((s) => {
+                const nameId = `${skillsIdPrefix}-${s.id}-name`;
+                const messageToggleId = `${skillsIdPrefix}-${s.id}-message`;
+                const chatToggleId = `${skillsIdPrefix}-${s.id}-chat`;
+                return (
                 <div className="chat-skill-row" key={s.id}>
                   <div className="chat-skill-info">
-                    <strong>{s.name}</strong>
+                    <strong id={nameId}>{s.name}</strong>
                     <span className="chat-skill-tag">@{s.slug}</span>
                     {s.description && <p>{s.description}</p>}
                   </div>
@@ -466,16 +471,18 @@ export function SkillsDialog({
                         type="checkbox"
                         checked={skillIds.includes(s.id)}
                         onChange={() => onToggleSkill(s.id)}
+                        aria-labelledby={`${messageToggleId} ${nameId}`}
                       />
-                      <span>This message</span>
+                      <span id={messageToggleId}>This message</span>
                     </label>
                     <label>
                       <input
                         type="checkbox"
                         checked={threadSkillIds.includes(s.id)}
                         onChange={() => onToggleThreadSkill(s.id)}
+                        aria-labelledby={`${chatToggleId} ${nameId}`}
                       />
-                      <span>This chat</span>
+                      <span id={chatToggleId}>This chat</span>
                     </label>
                     <button
                       type="button"
@@ -495,7 +502,8 @@ export function SkillsDialog({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

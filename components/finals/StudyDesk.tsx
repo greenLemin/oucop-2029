@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
 import { nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
@@ -249,6 +249,7 @@ type Props = {
 };
 
 export default function StudyDesk({ course, coverage, misses, study }: Props) {
+  const planStepIdPrefix = useId();
   const { items, save, remove } = study;
   const [clock, setClock] = useState(0);
   useEffect(() => {
@@ -340,10 +341,12 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
             </label>
             <p>{remaining} minutes remaining</p>
             <ul className={styles.checks}>
-              {steps.map((step, index) => (
-                <li key={step.label}>
-                  <label>
+              {steps.map((step, index) => {
+                const checkboxId = `${planStepIdPrefix}-${index}`;
+                return (
+                  <li key={step.label}>
                     <input
+                      id={checkboxId}
                       type="checkbox"
                       checked={(plan?.completed || []).includes(stepId(index))}
                       onChange={e =>
@@ -354,10 +357,15 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
                         })
                       }
                     />
-                    <span><a href={step.href}>{step.label}</a> · {step.minutes} min</span>
-                  </label>
-                </li>
-              ))}
+                    <span>
+                      <a href={step.href}>{step.label}</a>{' '}
+                      <label htmlFor={checkboxId}>
+                        <span className="sr-only">Mark {step.label} complete </span>· {step.minutes} min
+                      </label>
+                    </span>
+                  </li>
+                );
+              })}
             </ul>
             <button type="button" onClick={() => setPlan({ completed: [] })}>Reset plan</button>
           </div>
