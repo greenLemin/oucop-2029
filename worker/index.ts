@@ -1,6 +1,7 @@
 import handler from "vinext/server/fetch-handler";
 import { createClient, type Session } from "@supabase/supabase-js";
 import { safeRelativeReturnPath } from "../lib/account-links";
+import { runStorageGcForEnv } from "../lib/storage-gc";
 
 function sessionCookies(headers: Headers, session?: Session) {
   for (const [key, value, ttl] of [
@@ -112,6 +113,18 @@ const worker = {
     const updated = new Response(response.body, response);
     sessionCookies(updated.headers, session);
     return updated;
+  },
+  async scheduled(
+    controller: ScheduledController,
+    env: Cloudflare.Env,
+    ctx: ExecutionContext,
+  ) {
+    const sweep = runStorageGcForEnv(env, {
+      cron: controller.cron,
+      scheduledTime: controller.scheduledTime,
+    });
+    ctx.waitUntil(sweep);
+    await sweep;
   },
 };
 export default worker;

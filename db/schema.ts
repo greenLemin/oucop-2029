@@ -199,6 +199,7 @@ export const finalsGuestSteps = sqliteTable("finals_guest_steps", {
   primaryKey({ columns: [table.sessionHash, table.buildId, table.stepId] }),
   uniqueIndex("finals_guest_step_continuation").on(table.sessionHash, table.buildId, table.continuationHash),
   index("finals_guest_step_build").on(table.sessionHash, table.buildId, table.expiresAt),
+  index("finals_guest_steps_expires_at").on(table.expiresAt),
 ]);
 
 export const finalsAiAdmissions = sqliteTable("finals_ai_admissions", {
