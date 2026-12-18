@@ -28,7 +28,7 @@ export type GuestAIImportAttempt = {
   id: string; guestAIId: string; mode: "exam" | "study"; createdAt: number; updatedAt: number;
   deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
 };
-export type GuestAIImportBatch = { id: string; artifact: string; attempts: GuestAIImportAttempt[] };
+export type GuestAIImportBatch = { id: string; updatedAt?: number; artifact: string; attempts: GuestAIImportAttempt[] };
 export type GuestAIDraftExport = { id: string; course: string; title: string; updatedAt: number; continuation: string };
 export type GuestTutorChat = { id: string; course: string; title: string; createdAt: number; updatedAt: number; messages: import("./types").TutorMessage[] };
 export type GuestTutorAttemptContext = { id: string; title: string; mode: "exam" | "study"; version: string | null; guestAIId?: string;
@@ -719,8 +719,55 @@ export async function exportGuestAIImports(): Promise<GuestAIImportBatch[]> {
       id: item.id, guestAIId: record.id, mode: item.mode, createdAt: item.createdAt, updatedAt: item.updatedAt,
       deadline: item.deadline, submittedAt: item.submittedAt, answers: item.answers, flags: item.flags, checked: item.checked, cursor: item.cursor,
     }));
-    return [{ id: record.id, artifact: record.artifact, attempts: linked }];
+    return [{ id: record.id, updatedAt: record.updatedAt, artifact: record.artifact, attempts: linked }];
   });
+}
+
+export type GuestSyncFingerprintInput = {
+  attempts: Pick<GuestExportRecord, "id" | "updatedAt">[];
+  drills: Pick<GuestDrillExportRecord, "id" | "updatedAt">[];
+  aiBatches: { id: string; updatedAt?: number; attempts: Pick<GuestAIImportAttempt, "id" | "updatedAt">[] }[];
+  aiDrafts: Pick<GuestAIDraftExport, "id" | "updatedAt">[];
+  tutorChats: Pick<GuestTutorChat, "id" | "updatedAt">[];
+};
+
+export function buildGuestSyncFingerprint(input: GuestSyncFingerprintInput): string {
+  const sortEntries = (rows: { id: string; updatedAt: number }[]) =>
+    rows
+      .map(({ id, updatedAt }) => [id, updatedAt] as const)
+      .sort(([aId, aAt], [bId, bAt]) => aId.localeCompare(bId) || aAt - bAt);
+
+  const ai = input.aiBatches
+    .map((batch) => [
+      batch.id,
+      batch.updatedAt ?? 0,
+      sortEntries(batch.attempts),
+    ] as const)
+    .sort(([aId, aAt], [bId, bAt]) => aId.localeCompare(bId) || aAt - bAt);
+
+  return JSON.stringify({
+    attempts: sortEntries(input.attempts),
+    drills: sortEntries(input.drills),
+    ai,
+    drafts: sortEntries(input.aiDrafts),
+    chats: sortEntries(input.tutorChats),
+  }).slice(0, 200_000);
+}
+
+export async function readGuestSyncFingerprint(): Promise<{ fingerprint: string; pendingCount: number }> {
+  const [attempts, drills, aiBatches, aiDrafts, tutorChats] = await Promise.all([
+    exportGuestAttempts(),
+    exportGuestDrillAttempts(),
+    exportGuestAIImports(),
+    exportGuestAIDrafts(),
+    exportGuestTutorChats(),
+  ]);
+  const aiAttemptCount = aiBatches.reduce((total, batch) => total + batch.attempts.length, 0);
+  const pendingCount = attempts.length + drills.length + aiAttemptCount + aiBatches.length + aiDrafts.length + tutorChats.length;
+  return {
+    fingerprint: buildGuestSyncFingerprint({ attempts, drills, aiBatches, aiDrafts, tutorChats }),
+    pendingCount,
+  };
 }
 export async function exportGuestAIDrafts(): Promise<GuestAIDraftExport[]> {
   const records = await listAllGuestAI();
