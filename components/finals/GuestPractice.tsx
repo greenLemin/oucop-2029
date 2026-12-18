@@ -25,6 +25,18 @@ import { ObjectivesMatrix } from "./ObjectivesMatrix";
 
 type Section = PracticeTool | "review";
 
+type RetryAction =
+  | { kind: "dashboard" }
+  | { kind: "exam" }
+  | { kind: "ai"; title: string; questions: Question[]; settings: CustomSettings; guestAIId: string }
+  | { kind: "quick-drill"; topic: string }
+  | { kind: "calculation-drill" }
+  | { kind: "spaced" }
+  | { kind: "queued" }
+  | { kind: "flag"; item: GuestReviewItem; flagged: boolean };
+
+type PracticeError = { message: string; retry: RetryAction };
+
 function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestBanks {
   // Only share concurrent reads. A later start should see newly published corrections.
   const pending = new Map<string, Promise<GuestBank>>();
@@ -80,13 +92,13 @@ export function GuestPractice({
   const [dashboardRetry, setDashboardRetry] = useState(0);
   const [flaggingId, setFlaggingId] = useState<string>();
   const flagLock = useRef(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<PracticeError>();
   const [busy, setBusy] = useState(false);
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
   const study = useStudy(section === "review" ? course : "");
 
   const refreshDashboard = useCallback(() => {
-    setError("");
+    setError(undefined);
     setStaleDismissed(false);
     setLoadingHistory(true);
     setDashboardRetry((count) => count + 1);
@@ -152,8 +164,12 @@ export function GuestPractice({
         setReviewItems(review);
         setStaleReviewCount(staleCount);
         setContexts(contexts);
+        setError((current) => current?.retry.kind === "dashboard" ? undefined : current);
       }).catch(() => {
-        if (active) setError("Browser storage is unavailable. Guest practice cannot be saved in this browser.");
+        if (active) setError({
+          message: "Browser storage is unavailable. Guest practice cannot be saved in this browser.",
+          retry: { kind: "dashboard" },
+        });
       }).finally(() => { if (active) setLoadingHistory(false); });
     };
     const restore = (event: PageTransitionEvent) => { if (event.persisted) refresh(); };
@@ -168,35 +184,44 @@ export function GuestPractice({
 
   const openExam = async () => {
     if (!version || busy || correctionsUnavailable) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(undefined);
     try {
       const bank = await currentBanks.load(version);
       const item = await startGuestAttempt(course, version, bank.questions, mode, minutes ? Number(minutes) : undefined, bank.revision);
+      setError(undefined);
       openAttempt(item.id);
-    } catch (cause) { setError("Could not start this exam. Try again. " + messageFrom(cause)); }
-    finally { setBusy(false); }
+    } catch (cause) {
+      setError({ message: "Could not start this exam. Try again. " + messageFrom(cause), retry: { kind: "exam" } });
+    } finally { setBusy(false); }
   };
 
   const launchAIExam = useCallback(async (title: string, questions: Question[], settings: CustomSettings, guestAIId: string) => {
     if (busy) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(undefined);
     try {
       const item = await startGuestAIExam(course, title, questions, settings.mode, settings.minutes, guestAIId);
+      setError(undefined);
       openAttempt(item.id);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "The generated exam could not be started in this browser."); }
-    finally { setBusy(false); }
+    } catch (cause) {
+      setError({
+        message: cause instanceof Error ? cause.message : "The generated exam could not be started in this browser.",
+        retry: { kind: "ai", title, questions, settings, guestAIId },
+      });
+    } finally { setBusy(false); }
   }, [busy, course, openAttempt]);
 
-  const makeDrill = async (title: string, drillType: "catalog" | "calculation", loadQuestions: () => Question[] | Promise<Question[]>) => {
+  const makeDrill = async (title: string, drillType: "catalog" | "calculation", loadQuestions: () => Question[] | Promise<Question[]>, retry: RetryAction) => {
     if (busy) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(undefined);
     try {
       const questions = await loadQuestions();
       if (!questions.length) throw new Error("No questions are available for this topic.");
       const item = await startGuestDrill(course, title, questions, drillType);
+      setError(undefined);
       openAttempt(item.id);
-    } catch (cause) { setError("Could not start this drill. Try again. " + messageFrom(cause)); }
-    finally { setBusy(false); }
+    } catch (cause) {
+      setError({ message: "Could not start this drill. Try again. " + messageFrom(cause), retry });
+    } finally { setBusy(false); }
   };
   const startQuickDrill = (topic: string) => {
     const title = topic === "mixed" ? "Mixed practice" : objectives.find(o => o.id === topic)?.title ?? topic;
@@ -206,11 +231,12 @@ export function GuestPractice({
       });
       const { questions } = await readData<{ questions: Question[] }>(response);
       return selectGuestDrillQuestions({}, questions, objectives, topic, reviewItems);
-    });
+    }, { kind: "quick-drill", topic });
   };
   const startCalculationDrill = () => {
     void makeDrill("Calculation drill · " + (calculationFocus === "mixed" ? "Mixed calculations" : calculationFocus),
-      "calculation", () => calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []));
+      "calculation", () => calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []),
+      { kind: "calculation-drill" });
   };
   const hasCalculationDrills = eligibleTemplates(course, objectives).length > 0;
   const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));
@@ -248,12 +274,14 @@ export function GuestPractice({
   const startSpacedReview = async () => {
     if (busy || !due.length) return;
     setBusy(true);
-    setError("");
+    setError(undefined);
     try {
       const sources = due.map(i => ({ attemptId: i.attemptId, qid: i.question.id }));
-      openAttempt((await startGuestReview(course, sources, currentBanks)).id);
+      const item = await startGuestReview(course, sources, currentBanks, { dueDrill: true });
+      setError(undefined);
+      openAttempt(item.id);
     } catch (cause) {
-      setError(messageFrom(cause));
+      setError({ message: messageFrom(cause), retry: { kind: "spaced" } });
     } finally {
       setBusy(false);
     }
@@ -262,24 +290,28 @@ export function GuestPractice({
   const startQueuedReview = async () => {
     if (busy || !filteredReview.length) return;
     setBusy(true);
-    setError("");
+    setError(undefined);
     try {
       const sources = filteredReview.slice(0, 15).map(item => ({ attemptId: item.attemptId, qid: item.question.id }));
-      openAttempt((await startGuestReview(course, sources, currentBanks)).id);
+      const item = await startGuestReview(course, sources, currentBanks);
+      setError(undefined);
+      openAttempt(item.id);
     } catch {
-      setError("Unable to open these questions. Your original results are still saved.");
+      setError({
+        message: "Unable to open these questions. Your original results are still saved.",
+        retry: { kind: "queued" },
+      });
     } finally {
       setBusy(false);
     }
   };
 
-  const toggleGuestFlag = async (item: GuestReviewItem) => {
+  const applyGuestFlag = async (item: GuestReviewItem, flagged: boolean) => {
     if (flagLock.current || loadingHistory) return;
     flagLock.current = true;
-    setError("");
+    setError(undefined);
     setFlaggingId(item.question.id);
     try {
-      const flagged = !item.flagged;
       const updated = await updateGuestAttempt(course, item.attemptId, { qid: item.question.id, flagged }, historicalObjectives);
       if (!updated) throw new Error("Could not update this review flag. Try again.");
       setReviewItems((current) => current.flatMap((row) => row.question.id === item.question.id
@@ -287,12 +319,31 @@ export function GuestPractice({
           ? [{ ...row, flagged }]
           : []
         : [row]));
+      setError(undefined);
       setDashboardRetry((count) => count + 1);
     } catch (cause) {
-      setError(messageFrom(cause));
+      setError({ message: messageFrom(cause), retry: { kind: "flag", item, flagged } });
     } finally {
       flagLock.current = false;
       setFlaggingId(undefined);
+    }
+  };
+  const toggleGuestFlag = (item: GuestReviewItem) => applyGuestFlag(item, !item.flagged);
+
+  const retryFailedAction = () => {
+    const retry = error?.retry;
+    setError(undefined);
+    if (!retry) return;
+    if (retry.kind === "dashboard") refreshDashboard();
+    else if (retry.kind === "exam") void openExam();
+    else if (retry.kind === "ai") void launchAIExam(retry.title, retry.questions, retry.settings, retry.guestAIId);
+    else if (retry.kind === "quick-drill") startQuickDrill(retry.topic);
+    else if (retry.kind === "calculation-drill") startCalculationDrill();
+    else if (retry.kind === "spaced") void startSpacedReview();
+    else if (retry.kind === "queued") void startQueuedReview();
+    else {
+      const current = reviewItems.find((row) => row.attemptId === retry.item.attemptId && row.question.id === retry.item.question.id) ?? retry.item;
+      void applyGuestFlag(current, retry.flagged);
     }
   };
 
@@ -352,12 +403,13 @@ export function GuestPractice({
     {error && (
       <Notice error>
         <span className="notice-layout">
-          <span>{error}</span>
+          <span>{error.message}</span>
           <span className="notice-actions">
-            <button className="inline-action" type="button" disabled={loadingHistory || busy} onClick={refreshDashboard}>
-              {loadingHistory ? "Retrying…" : "Retry"}
+            <button className="inline-action" type="button"
+              disabled={loadingHistory || busy || Boolean(flaggingId)} onClick={retryFailedAction}>
+              {loadingHistory || busy || Boolean(flaggingId) ? "Retrying…" : "Retry"}
             </button>
-            <button className="inline-action notice-dismiss" type="button" onClick={() => setError("")}>
+            <button className="inline-action notice-dismiss" type="button" onClick={() => setError(undefined)}>
               Dismiss
             </button>
           </span>
@@ -406,7 +458,7 @@ export function GuestPractice({
           </select></label>
           <button className="button primary" type="button" disabled={busy} onClick={() => startQuickDrill(focus)}>{busy ? "Starting…" : "Start quick drill"}</button>
         </div>
-        {hasCalculationDrills && <div className="calculation-drill" aria-labelledby="guest-calculation-title">
+        {hasCalculationDrills && <section className="calculation-drill" aria-labelledby="guest-calculation-title">
           <h3 id="guest-calculation-title">Practice calculations</h3>
           <p>Three written problems with fresh values and immediate feedback.</p>
           <label className="field narrow">Calculation topic<select value={calculationFocus} onChange={(event) => setCalculationFocus(event.target.value)}>
@@ -415,7 +467,7 @@ export function GuestPractice({
               .map((topic) => <option key={topic} value={topic}>{topic}</option>)}
           </select></label>
           <button className="button secondary" type="button" disabled={busy} onClick={startCalculationDrill}>{busy ? "Starting…" : "Start calculation drill"}</button>
-        </div>}
+        </section>}
       </section>
       <AttemptHistory course={course} loading={loadingHistory} attempts={history.filter(({ kind }) => kind === "drill")} open={openAttempt} />
     </>}
@@ -437,7 +489,7 @@ export function GuestPractice({
                   {filteredReview.length > 0 && (
                     <button className="button secondary" type="button" disabled={busy}
                       onClick={() => void startQueuedReview()}>
-                      Practice queue ({Math.min(15, filteredReview.length)})
+                      {busy ? "Starting…" : `Practice queue (${Math.min(15, filteredReview.length)})`}
                     </button>
                   )}
                   <button className="button primary" type="button" disabled={busy}
