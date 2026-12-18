@@ -1,7 +1,7 @@
 import { finalObjectives } from "./final-scope";
 import { featuredVersions } from "./premade";
-import type { CourseData, Objective, Question } from "./types";
 import type { GuestReviewItem } from "./guest-store";
+import type { CourseData, Objective, Question } from "./types";
 
 export function guestDrillPool(data: CourseData, versions: string[]) {
   const pool = [

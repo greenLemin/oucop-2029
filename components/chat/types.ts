@@ -100,7 +100,30 @@ export type CourseSource = {
   id: string;
   label: string;
   course: string;
+  kind?: string;
+  pages?: number;
 };
+
+const DOCUMENT_KIND_LABELS: Record<string, string> = {
+  slide: "Slides",
+  handout: "Handout",
+  assignment: "Assignment",
+  "assignment-key": "Assignment key",
+  reference: "Reference",
+  case: "Case",
+  supplement: "Study pack",
+  drugs: "Drug reference",
+  exam: "Practice exam",
+  "exam-key": "Answer key",
+  "scope-guide": "Scope guide",
+  "calculation-reference": "Calculation reference",
+  "study-guide": "Final exam notes",
+};
+
+export function documentKindLabel(kind?: string) {
+  if (!kind) return "";
+  return DOCUMENT_KIND_LABELS[kind] ?? kind.replace(/-/g, " ");
+}
 
 export type AttachmentItem = {
   id: string;

@@ -42,9 +42,17 @@ export async function loadTutorContext(course: TutorCourse): Promise<TutorContex
   }
   const objective=course.objectives.find(o=>o.id===course.objective);
   if(course.documents?.length||objective){
-    const label=course.documents?.map(d=>d.title).join(" vs ")||objective!.title;
-    const topic=label+(course.page?" · page "+course.page:"");
-    return {label:topic,context:limit(topic),prompt:({guide:"Build a study guide for ",cards:"Make flashcards for ",quiz:"Quiz me on ",compare:"Compare the main ideas in ",teach:"Teach me "}[course.mode??""]??"Explain the key points in ")+topic+"."};
+    const docs=course.documents??[];
+    const label=docs.length>2
+      ? `${docs[0].title} + ${docs.length-1} more`
+      : docs.map(d=>d.title).join(" vs ")||objective!.title;
+    const fullLabel=docs.length>2
+      ? docs.map(d=>d.title).join(", ")
+      : label;
+    const suffix=course.page?" · page "+course.page:"";
+    const topic=label+suffix;
+    const fullTopic=fullLabel+suffix;
+    return {label:topic,context:limit(fullTopic),prompt:({guide:"Build a study guide for ",cards:"Make flashcards for ",quiz:"Quiz me on ",compare:"Compare the main ideas in ",teach:"Teach me "}[course.mode??""]??"Explain the key points in ")+fullTopic+"."};
   }
   if (course.focus !== "plan") return undefined;
   let scores: { id: string; correct: number; total: number }[];

@@ -40,6 +40,83 @@ function HighlightText({ text, query }: { text: string; query: string }) {
   );
 }
 
+const MAX_COMPARE_EXTRA = 5;
+
+function CompareForm({
+  course,
+  doc,
+  options,
+}: {
+  course: string;
+  doc: DocumentSummary;
+  options: DocumentSummary[];
+}) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const toggleOption = (id: string) => {
+    setSelected((prev) => {
+      if (prev.includes(id)) return prev.filter((item) => item !== id);
+      if (prev.length >= MAX_COMPARE_EXTRA) return prev;
+      return [...prev, id];
+    });
+  };
+  const atLimit = selected.length >= MAX_COMPARE_EXTRA;
+  return (
+    <form
+      action={"/courses/" + encodeURIComponent(course)}
+      method="get"
+      className={styles.studyForm}
+    >
+      <input type="hidden" name="view" value="tutor" />
+      <input type="hidden" name="document" value={doc.id} />
+      <label className={styles.pageField}>
+        Specific page
+        <input
+          type="number"
+          min={1}
+          max={doc.pages}
+          name="page"
+          placeholder={"1–" + doc.pages}
+        />
+      </label>
+      {options.length > 0 && (
+        <fieldset className={styles.compareFieldset}>
+          <legend>
+            Compare with{" "}
+            <span>
+              ({selected.length}/{MAX_COMPARE_EXTRA})
+            </span>
+          </legend>
+          <div className={styles.compareList}>
+            {options.map((o) => {
+              const checked = selected.includes(o.id);
+              return (
+                <label
+                  key={o.id}
+                  className={
+                    styles.compareOption +
+                    (!checked && atLimit ? " " + styles.compareOptionDisabled : "")
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    name="document"
+                    value={o.id}
+                    checked={checked}
+                    disabled={!checked && atLimit}
+                    onChange={() => toggleOption(o.id)}
+                  />
+                  <span>{o.title}</span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+      )}
+      <button className="button secondary small">Open Tutor</button>
+    </form>
+  );
+}
+
 export function Materials({ course, documents }: { course: string; documents: DocumentSummary[] }) {
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
@@ -342,14 +419,15 @@ export function Materials({ course, documents }: { course: string; documents: Do
                               <a href={tutorHref("ask")}>Ask</a><a href={tutorHref("guide")}>Study guide</a>
                               <a href={tutorHref("quiz")}>Quiz me</a><a href={tutorHref("cards")}>Flashcards</a>
                               <a href={tutorHref("teach")}>Teach-back</a>
-                              <form action={"/courses/"+encodeURIComponent(course)} method="get">
-                                <input type="hidden" name="view" value="tutor"/><input type="hidden" name="document" value={doc.id}/>
-                                <label>Specific page<input type="number" min={1} max={doc.pages} name="page" placeholder={"1–"+doc.pages}/></label>
-                                <label>Compare with<select name="document" defaultValue=""><option value="">None</option>
-                                  {documents.filter(o=>o.id!==doc.id&&!["exam","exam-key","assignment-key"].includes(o.kind)).map(o=><option value={o.id} key={o.id}>{o.title}</option>)}
-                                </select></label>
-                                <button className="button secondary small">Open Tutor</button>
-                              </form>
+                              <CompareForm
+                                course={course}
+                                doc={doc}
+                                options={documents.filter(
+                                  (o) =>
+                                    o.id !== doc.id &&
+                                    !["exam", "exam-key", "assignment-key"].includes(o.kind),
+                                )}
+                              />
                             </nav>
                           </details>}
                           <a
