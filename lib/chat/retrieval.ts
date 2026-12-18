@@ -54,8 +54,48 @@ const vectorWidth = 256;
 // attachment turns; semantic hits outside the 240-row preload are fetched
 // exactly by hit ID in chunked IN statements inside one folded batch.
 const maxVectorShardReads = 10;
+const maxConcurrentCourses = 6;
 const chunkLookupLimit = 240;
 const hitChunkFetchBatchSize = 50;
+
+function withAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    void promise.then(resolve, reject).finally(() => {
+      signal.removeEventListener("abort", onAbort);
+    });
+  });
+}
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  signal: AbortSignal,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> {
+  const results = new Array<PromiseSettledResult<R>>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.max(1, Math.min(limit, items.length));
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        signal.throwIfAborted();
+        const index = nextIndex++;
+        if (index >= items.length) return;
+        try {
+          const value = await fn(items[index], index);
+          results[index] = { status: "fulfilled", value };
+        } catch (reason) {
+          signal.throwIfAborted();
+          results[index] = { status: "rejected", reason };
+        }
+      }
+    }),
+  );
+  return results;
+}
 
 export function courseSources(course?: string) {
   return courses.filter(({ id }) => !course || id === course).flatMap(({ id, title }) =>
@@ -520,7 +560,7 @@ export async function retrieveContext(input: {
   const selected = new Set(input.attachments);
   const attachmentsPromise = input.preloadedAttachments
     ? Promise.resolve(input.preloadedAttachments)
-    : attachmentRows(owner, thread);
+    : withAbort(attachmentRows(owner, thread), signal);
   const embedPromise =
     embedding?.alias && terms.length
       ? embedContent(
@@ -536,6 +576,7 @@ export async function retrieveContext(input: {
           })
       : Promise.resolve(undefined);
   const [all, semantic] = await Promise.all([attachmentsPromise, embedPromise]);
+  signal.throwIfAborted();
   if ([...selected].some((id) => !all.some((file) => file.id === id)))
     throw new FinalsError("An attachment is unavailable in this thread.", 404);
   const restrict = chosen.size > 0 || (input.evidenceOnly && selected.size > 0);
@@ -624,6 +665,13 @@ export async function retrieveContext(input: {
         ) - 1
       : -1;
 
+  let courseUnavailableNotified = false;
+  const notifyCourseUnavailable = () => {
+    if (courseUnavailableNotified) return;
+    courseUnavailableNotified = true;
+    input.onStatus("Some course materials are temporarily unavailable.");
+  };
+
   const coursesPromise = (async () => {
     if (!activeCourses.length) return [] as PromiseSettledResult<Candidate[]>[];
     signal.throwIfAborted();
@@ -635,13 +683,19 @@ export async function retrieveContext(input: {
           manifest: await manifestDigest(scope.data),
         })),
       );
-      revisions = await currentCorpusRevisions(manifests);
+      signal.throwIfAborted();
+      revisions = await withAbort(currentCorpusRevisions(manifests), signal);
+      signal.throwIfAborted();
     } catch {
       signal.throwIfAborted();
-      input.onStatus("Some course materials are temporarily unavailable.");
+      notifyCourseUnavailable();
+      return [] as PromiseSettledResult<Candidate[]>[];
     }
-    return Promise.allSettled(
-      activeCourses.map(async ({ id, scope, include }) => {
+    return mapWithConcurrency(
+      activeCourses,
+      maxConcurrentCourses,
+      signal,
+      async ({ id, scope, include }) => {
         signal.throwIfAborted();
         const matches = await retrieveWorkspaceCourseEvidence(
           { course: id, ...scope },
@@ -659,14 +713,16 @@ export async function retrieveContext(input: {
           href: sourceLink(id, match.source),
           text: match.text,
         }));
-      }),
+      },
     );
   })();
 
   const sqlAndPrivatePromise = (async () => {
+    signal.throwIfAborted();
     const sqlResults = sqlStatements.length
-      ? await db().batch(sqlStatements)
+      ? await withAbort(db().batch(sqlStatements), signal)
       : [];
+    signal.throwIfAborted();
     const initialChunks =
       privateChunksIdx >= 0
         ? (sqlResults[privateChunksIdx]?.results as Chunk[])
@@ -703,13 +759,15 @@ export async function retrieveContext(input: {
       signal,
     );
     if (privateResult.missingHitIds.length) {
+      signal.throwIfAborted();
       const statements = chunkLookupStatements(
         thread,
         owner,
         privateResult.missingHitIds,
       );
       if (statements.length) {
-        const fetched = await db().batch(statements);
+        const fetched = await withAbort(db().batch(statements), signal);
+        signal.throwIfAborted();
         const returned = new Set(
           privateResult.chunks.map((chunk) => chunk.id),
         );
@@ -727,13 +785,14 @@ export async function retrieveContext(input: {
 
   const [courseResults, { privateResult, forcedResults, historyLexical, historyVectors }] =
     await Promise.all([coursesPromise, sqlAndPrivatePromise]);
+  signal.throwIfAborted();
 
   for (const result of courseResults) {
     if (result.status === "fulfilled") {
       candidates.push(...result.value);
     } else {
       signal.throwIfAborted();
-      input.onStatus("Some course materials are temporarily unavailable.");
+      notifyCourseUnavailable();
     }
   }
 
@@ -882,7 +941,9 @@ export async function retrieveContext(input: {
   }
   const diverse = new Map<string, number>();
   const evidence = candidates
-    .sort((a, b) => b.score - a.score)
+    .map((candidate, index) => ({ candidate, index }))
+    .sort((a, b) => b.candidate.score - a.candidate.score || a.index - b.index)
+    .map(({ candidate }) => candidate)
     .filter(({ sourceId }) => {
       const n = diverse.get(sourceId) ?? 0;
       diverse.set(sourceId, n + 1);
