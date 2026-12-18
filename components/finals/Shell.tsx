@@ -124,18 +124,19 @@ export function SiteHeader({
   courses?: HeaderCourseOption[];
 }) {
   return (
-    <header className={library ? "site-header library-header" : "site-header"}>
+    <header className={library ? "site-header library-header" : focus ? "site-header focus-header" : "site-header"}>
       <div className={"frame masthead" + (focus ? " focus-masthead" : "")}>
         {focus ? (
           <>
-            <a href={focus.href} className="focus-back-link">
-              <ChevronLeft size={18} aria-hidden="true" />
-              <span className="mark" aria-hidden="true">
-                <GraduationCap size={17} />
-              </span>
-              <span className="focus-title">{focus.label}</span>
-            </a>
+            <div className="focus-masthead-left">
+              <a href={focus.href} className="focus-back-link">
+                <ChevronLeft size={18} aria-hidden="true" />
+                <span className="focus-title">{focus.label}</span>
+              </a>
+              <div id="exam-focus-meta-slot" className="focus-meta-slot" />
+            </div>
             <div className="focus-context">
+              <div id="exam-focus-status-slot" className="focus-status-slot" />
               <AppearanceControl />
               <a className="header-quiet-link" href={focus.href}>
                 Exit focus
@@ -192,6 +193,7 @@ export function SiteHeader({
           </>
         )}
       </div>
+      {focus && <div id="exam-focus-progress-slot" className="focus-progress-slot" />}
     </header>
   );
 }

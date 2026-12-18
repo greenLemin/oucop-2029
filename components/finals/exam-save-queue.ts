@@ -1,0 +1,393 @@
+import { sameAnswer } from "@/lib/finals/answers";
+import type { Answer, Attempt } from "@/lib/finals/types";
+
+export type QueuedSaveInput = {
+  qid?: string;
+  answer?: Answer;
+  flagged?: boolean;
+  cursor?: number;
+  check?: boolean;
+  finalSync?: boolean;
+};
+
+type QuestionMutation = {
+  answer?: Answer;
+  flagged?: boolean;
+  check?: boolean;
+  finalSync?: boolean;
+};
+
+type InFlightBatch = {
+  qid?: string;
+  mutation?: QuestionMutation;
+  cursor?: number;
+  sentRevision: number;
+};
+
+export type ExamQueueSnapshot = {
+  optimisticAnswers: Record<string, Answer>;
+  optimisticFlags: Record<string, boolean>;
+  saving: boolean;
+  hasPending: boolean;
+  paused: boolean;
+  checkingQid: string | null;
+  saveStatus: "" | "Saving…" | "Saved" | "Not saved";
+  error: string;
+};
+
+export type ExamQueueOptions = {
+  attemptId: string;
+  mutate: (body: Record<string, unknown>, signal?: AbortSignal) => Promise<Attempt>;
+  onAttempt: (next: Attempt) => void;
+  onStateChange: (snapshot: ExamQueueSnapshot) => void;
+  formatError: (cause: unknown) => string;
+};
+
+function mergeQuestionMutation(existing: QuestionMutation | undefined, incoming: QuestionMutation): QuestionMutation {
+  const next: QuestionMutation = {
+    ...existing,
+    ...(incoming.answer !== undefined ? { answer: incoming.answer } : {}),
+    ...(incoming.flagged !== undefined ? { flagged: incoming.flagged } : {}),
+    ...(incoming.check ? { check: true } : {}),
+    ...(incoming.finalSync ? { finalSync: true } : {}),
+  };
+  if (incoming.answer !== undefined && !incoming.finalSync) {
+    delete next.finalSync;
+  }
+  return next;
+}
+
+function isWrittenFinalSync(mutation: QuestionMutation): boolean {
+  return Boolean(mutation.finalSync && typeof mutation.answer === "object");
+}
+
+export class ExamSaveQueue {
+  private readonly attemptId: string;
+  private readonly mutate: ExamQueueOptions["mutate"];
+  private readonly onAttempt: ExamQueueOptions["onAttempt"];
+  private readonly onStateChange: ExamQueueOptions["onStateChange"];
+  private readonly formatError: ExamQueueOptions["formatError"];
+
+  private latestAttempt: Attempt | undefined;
+  private pendingQuestions = new Map<string, QuestionMutation>();
+  private pendingCursor: number | undefined;
+  private inFlight: InFlightBatch | null = null;
+  private flushPromise: Promise<void> | null = null;
+  private paused = false;
+  private disposed = false;
+
+  private optimisticAnswers: Record<string, Answer> = {};
+  private optimisticFlags: Record<string, boolean> = {};
+  private saveStatus: ExamQueueSnapshot["saveStatus"] = "";
+  private error = "";
+
+  constructor(options: ExamQueueOptions) {
+    this.attemptId = options.attemptId;
+    this.mutate = options.mutate;
+    this.onAttempt = options.onAttempt;
+    this.onStateChange = options.onStateChange;
+    this.formatError = options.formatError;
+  }
+
+  syncAttempt(attempt: Attempt, options?: { reset?: boolean }) {
+    this.latestAttempt = attempt;
+    if (options?.reset || attempt.submittedAt !== null) {
+      this.pendingQuestions.clear();
+      this.pendingCursor = undefined;
+      this.optimisticAnswers = {};
+      this.optimisticFlags = {};
+      this.paused = false;
+      this.error = "";
+      this.saveStatus = "";
+      this.emit();
+    }
+  }
+
+  dispose() {
+    this.disposed = true;
+  }
+
+  getAttempt(): Attempt | undefined {
+    return this.latestAttempt;
+  }
+
+  getSnapshot(): ExamQueueSnapshot {
+    const hasPending = this.pendingQuestions.size > 0 || this.pendingCursor !== undefined || this.inFlight !== null;
+    const checkingQid =
+      this.inFlight?.mutation?.check && this.inFlight.qid
+        ? this.inFlight.qid
+        : Array.from(this.pendingQuestions.entries()).find(([, m]) => m.check)?.[0] ?? null;
+    return {
+      optimisticAnswers: { ...this.optimisticAnswers },
+      optimisticFlags: { ...this.optimisticFlags },
+      saving: this.inFlight !== null,
+      hasPending,
+      paused: this.paused,
+      checkingQid,
+      saveStatus: this.saveStatus,
+      error: this.error,
+    };
+  }
+
+  enqueue(input: QueuedSaveInput) {
+    if (this.disposed || !this.latestAttempt || this.latestAttempt.submittedAt !== null) return;
+
+    if (input.qid) {
+      const existing = this.pendingQuestions.get(input.qid);
+      const next = mergeQuestionMutation(existing, {
+        answer: input.answer,
+        flagged: input.flagged,
+        check: input.check,
+        finalSync: input.finalSync,
+      });
+      this.pendingQuestions.set(input.qid, next);
+      if (input.answer !== undefined) {
+        this.optimisticAnswers = { ...this.optimisticAnswers, [input.qid]: input.answer };
+      }
+      if (input.flagged !== undefined) {
+        this.optimisticFlags = { ...this.optimisticFlags, [input.qid]: input.flagged };
+      }
+    }
+
+    if (typeof input.cursor === "number") {
+      this.pendingCursor = input.cursor;
+    }
+
+    this.paused = false;
+    this.error = "";
+    this.saveStatus = "Saving…";
+    this.emit();
+    this.scheduleFlush();
+  }
+
+  clearError() {
+    if (!this.error) return;
+    this.error = "";
+    this.emit();
+  }
+
+  async retry(): Promise<boolean> {
+    if (this.disposed || !this.latestAttempt || this.latestAttempt.submittedAt !== null) return true;
+    this.paused = false;
+    this.error = "";
+    if (this.pendingQuestions.size > 0 || this.pendingCursor !== undefined || this.inFlight !== null) {
+      this.saveStatus = "Saving…";
+      this.emit();
+    }
+    return this.drain();
+  }
+
+  async drain(): Promise<boolean> {
+    if (this.disposed) return false;
+    this.paused = false;
+    this.scheduleFlush();
+    if (this.flushPromise) {
+      await this.flushPromise;
+    }
+    return !this.paused && this.pendingQuestions.size === 0 && this.pendingCursor === undefined;
+  }
+
+  private emit() {
+    if (this.disposed) return;
+    this.onStateChange(this.getSnapshot());
+  }
+
+  private scheduleFlush() {
+    if (this.flushPromise || this.paused || this.disposed) return;
+    if (this.pendingQuestions.size === 0 && this.pendingCursor === undefined) return;
+    this.flushPromise = this.flushLoop().finally(() => {
+      this.flushPromise = null;
+      if (!this.disposed && !this.paused && (this.pendingQuestions.size > 0 || this.pendingCursor !== undefined)) {
+        this.scheduleFlush();
+      }
+    });
+  }
+
+  private popNextBatch(revision: number): InFlightBatch | null {
+    const firstEntry = this.pendingQuestions.entries().next();
+    if (!firstEntry.done) {
+      const [qid, mutation] = firstEntry.value;
+      if (isWrittenFinalSync(mutation)) {
+        // lib/finals/attempts.ts only honors finalSync for written answers without cursor/flagged/check.
+        const remaining: QuestionMutation = {};
+        if (mutation.flagged !== undefined) remaining.flagged = mutation.flagged;
+        if (mutation.check) remaining.check = true;
+        if (Object.keys(remaining).length > 0) {
+          this.pendingQuestions.set(qid, remaining);
+        } else {
+          this.pendingQuestions.delete(qid);
+        }
+        return {
+          qid,
+          mutation: { answer: mutation.answer, finalSync: true },
+          sentRevision: revision,
+        };
+      }
+      this.pendingQuestions.delete(qid);
+      const cursor = this.pendingCursor;
+      this.pendingCursor = undefined;
+      return { qid, mutation, cursor, sentRevision: revision };
+    }
+
+    if (this.pendingCursor !== undefined) {
+      const cursor = this.pendingCursor;
+      this.pendingCursor = undefined;
+      return { cursor, sentRevision: revision };
+    }
+
+    return null;
+  }
+
+  private restoreBatchToFront(batch: InFlightBatch) {
+    if (batch.qid && batch.mutation) {
+      const newer = this.pendingQuestions.get(batch.qid);
+      const merged: QuestionMutation = {
+        ...batch.mutation,
+        ...(newer?.answer !== undefined ? { answer: newer.answer } : {}),
+        ...(newer?.flagged !== undefined ? { flagged: newer.flagged } : {}),
+        ...(newer?.check ? { check: true } : {}),
+        ...(newer?.finalSync ? { finalSync: true } : {}),
+      };
+      if (newer?.answer !== undefined && !newer.finalSync) {
+        delete merged.finalSync;
+      }
+      const nextMap = new Map<string, QuestionMutation>();
+      nextMap.set(batch.qid, merged);
+      for (const [k, v] of this.pendingQuestions.entries()) {
+        if (k !== batch.qid) nextMap.set(k, v);
+      }
+      this.pendingQuestions = nextMap;
+    }
+    if (batch.cursor !== undefined && this.pendingCursor === undefined) {
+      this.pendingCursor = batch.cursor;
+    }
+  }
+
+  private reconcileConfirmed(batch: InFlightBatch, next: Attempt) {
+    if (batch.qid && batch.mutation) {
+      const queued = this.pendingQuestions.get(batch.qid);
+      if (batch.mutation.answer !== undefined && queued?.answer === undefined) {
+        if (sameAnswer(next.answers[batch.qid], batch.mutation.answer) || next.submittedAt !== null) {
+          const rest = { ...this.optimisticAnswers };
+          delete rest[batch.qid];
+          this.optimisticAnswers = rest;
+        }
+      }
+      if (batch.mutation.flagged !== undefined && queued?.flagged === undefined) {
+        if (next.flags.includes(batch.qid) === batch.mutation.flagged || next.submittedAt !== null) {
+          const rest = { ...this.optimisticFlags };
+          delete rest[batch.qid];
+          this.optimisticFlags = rest;
+        }
+      }
+    }
+  }
+
+  private async flushLoop() {
+    while (!this.disposed && !this.paused) {
+      const currentAttempt = this.latestAttempt;
+      if (!currentAttempt || currentAttempt.submittedAt !== null) {
+        this.pendingQuestions.clear();
+        this.pendingCursor = undefined;
+        this.optimisticAnswers = {};
+        this.optimisticFlags = {};
+        this.inFlight = null;
+        this.emit();
+        return;
+      }
+
+      const batch = this.popNextBatch(currentAttempt.revision);
+      if (!batch) return;
+
+      this.inFlight = batch;
+      this.saveStatus = "Saving…";
+      this.emit();
+
+      const payload: Record<string, unknown> = {
+        action: "save",
+        id: this.attemptId,
+        revision: batch.sentRevision,
+        ...(batch.qid ? { qid: batch.qid } : {}),
+        ...(batch.mutation?.answer !== undefined ? { answer: batch.mutation.answer } : {}),
+        ...(batch.mutation?.flagged !== undefined ? { flagged: batch.mutation.flagged } : {}),
+        ...(batch.mutation?.check ? { check: true } : {}),
+        ...(batch.mutation?.finalSync ? { finalSync: true } : {}),
+        ...(batch.cursor !== undefined ? { cursor: batch.cursor } : {}),
+      };
+
+      try {
+        const next = await this.mutate(
+          payload,
+          batch.mutation?.finalSync ? AbortSignal.timeout(10_000) : undefined,
+        );
+        if (this.disposed) return;
+
+        this.latestAttempt = next;
+        this.onAttempt(next);
+
+        const qid = batch.qid ?? "";
+        const answerMismatch = batch.mutation?.answer !== undefined && !sameAnswer(next.answers[qid], batch.mutation.answer);
+        const flagMismatch = batch.mutation?.flagged !== undefined && next.flags.includes(qid) !== batch.mutation.flagged;
+        const checkMismatch = Boolean(batch.mutation?.check && !next.feedback[qid]);
+        const cursorMismatch = batch.cursor !== undefined && next.cursor !== batch.cursor;
+        const mismatch = answerMismatch || flagMismatch || checkMismatch || cursorMismatch;
+
+        if (next.submittedAt !== null) {
+          this.pendingQuestions.clear();
+          this.pendingCursor = undefined;
+          this.optimisticAnswers = {};
+          this.optimisticFlags = {};
+          this.inFlight = null;
+          if (mismatch && batch.mutation?.answer !== undefined) {
+            this.error = "Your last answer did not sync before time ended. The result uses your saved answers.";
+          } else {
+            this.error = "";
+          }
+          this.saveStatus = "";
+          this.emit();
+          return;
+        }
+
+        if (mismatch) {
+          this.inFlight = null;
+          if (next.deadline && next.deadline <= next.serverTime) {
+            this.pendingQuestions.clear();
+            this.pendingCursor = undefined;
+            this.optimisticAnswers = {};
+            this.optimisticFlags = {};
+            this.paused = true;
+            this.saveStatus = "Not saved";
+            this.error = "Time ended before this change could be saved.";
+            this.emit();
+            return;
+          }
+          // Revision changed elsewhere or server rejected stale revision: restore batch so Retry save can replay on next.revision.
+          this.restoreBatchToFront(batch);
+          this.paused = true;
+          this.saveStatus = "Not saved";
+          this.error = "This attempt changed on another device. Your latest saved progress is shown. Retry save to apply your pending changes.";
+          this.emit();
+          return;
+        }
+
+        this.reconcileConfirmed(batch, next);
+        this.inFlight = null;
+
+        if (this.pendingQuestions.size === 0 && this.pendingCursor === undefined) {
+          this.saveStatus = "Saved";
+          this.error = "";
+        }
+        this.emit();
+      } catch (cause) {
+        if (this.disposed) return;
+        this.inFlight = null;
+        this.restoreBatchToFront(batch);
+        this.paused = true;
+        this.saveStatus = "Not saved";
+        this.error = this.formatError(cause);
+        this.emit();
+        return;
+      }
+    }
+  }
+}

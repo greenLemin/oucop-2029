@@ -767,31 +767,116 @@
     background: var(--good);
   }
 
-  /* Focus Exam Masthead */
+  /* Focus Exam Masthead (Unified Single Sticky Header) */
+  .site-header.focus-header {
+    height: auto;
+    min-height: 3.5rem;
+    position: sticky;
+    top: 0;
+    z-index: 30;
+  }
+
   .focus-masthead {
-    height: 100%;
+    height: auto;
     min-height: 3.5rem;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: .75rem;
+    gap: .5rem .9rem;
+    padding-block: .35rem;
+  }
+
+  .focus-masthead-left {
+    min-width: 0;
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    gap: .45rem;
+  }
+
+  .focus-meta-slot {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+  }
+
+  .focus-meta-slot:empty,
+  .focus-status-slot:empty,
+  .focus-progress-slot:empty {
+    display: none;
+  }
+
+  .focus-sep {
+    color: var(--line-strong);
+    user-select: none;
+    flex: none;
+  }
+
+  .focus-exam-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink);
+    font-family: var(--font-display), var(--font-sans), sans-serif;
+    font-size: .95rem;
+    font-weight: 600;
+  }
+
+  .focus-answered-pill {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    padding: .2rem .55rem;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-xs);
+    background: var(--surface-subtle);
+    color: var(--accent-ink);
+    font-family: var(--font-mono), ui-monospace, monospace;
+    font-size: .78rem;
+    font-weight: 550;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .focus-status-slot {
+    display: flex;
+    align-items: center;
+    gap: .55rem;
+    flex: none;
+  }
+
+  .focus-progress-slot {
+    width: 100%;
+    line-height: 0;
+  }
+
+  .focus-header-progress {
+    height: 3px;
+    border-radius: 0;
+    background: var(--paper-raised);
   }
 
   .focus-back-link {
     min-width: 0;
-    min-height: 2.25rem;
+    min-height: 2.75rem;
+    flex: 0 1 auto;
     display: inline-flex;
     align-items: center;
-    gap: .45rem;
-    color: var(--ink);
+    gap: .3rem;
+    padding-inline: .35rem;
+    border-radius: var(--radius-xs);
+    color: var(--muted);
     font-family: var(--font-display), var(--font-sans), sans-serif;
-    font-size: .92rem;
-    font-weight: 600;
+    font-size: .88rem;
+    font-weight: 550;
     text-decoration: none;
   }
 
   .focus-back-link:hover {
-    color: var(--accent-ink);
+    color: var(--ink);
+    background: var(--surface-subtle);
   }
 
   .focus-back-link span.focus-title {
@@ -805,7 +890,7 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: .45rem;
+    gap: .5rem;
     flex: none;
   }
 
@@ -2571,7 +2656,12 @@
     gap: .35rem;
     font-size: .82rem;
     font-weight: 550;
-    color: var(--muted);
+    color: var(--accent-ink);
+    white-space: nowrap;
+  }
+
+  .save-pill.is-error {
+    color: var(--danger);
   }
 
   .save-dot {
@@ -2589,14 +2679,17 @@
     display: inline-flex;
     align-items: center;
     gap: .35rem;
-    min-height: 2rem;
-    padding: .2rem .65rem;
-    border: 1px solid var(--line);
-    border-radius: var(--radius-pill);
-    background: var(--surface);
+    min-height: 2.15rem;
+    padding: .2rem .6rem;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-xs);
+    background: var(--surface-subtle);
     color: var(--ink);
-    font-size: .875rem;
+    font-family: var(--font-mono), ui-monospace, monospace;
+    font-size: .9rem;
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
   .timer.urgent {
@@ -2836,11 +2929,75 @@
     font-weight: 600;
   }
 
+  .answer.answer-tile {
+    padding: 0;
+    align-items: stretch;
+    gap: 0;
+  }
+
+  .answer-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: flex-start;
+    gap: .85rem;
+    padding: .85rem .75rem .85rem 1rem;
+    cursor: pointer;
+  }
+
+  .answer.answer-tile:has(input:disabled) .answer-select {
+    cursor: default;
+  }
+
   .answer-body {
     flex: 1;
     min-width: 0;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: .35rem .75rem;
     font-size: .96rem;
     line-height: 1.5;
+  }
+
+  .answer-text {
+    flex: 1 1 14rem;
+    min-width: 0;
+  }
+
+  .answer-text.is-struck {
+    text-decoration: line-through;
+    color: var(--muted);
+  }
+
+  .answer.struck {
+    background: color-mix(in srgb, var(--surface) 75%, var(--surface-subtle));
+  }
+
+  .answer-strike-btn {
+    flex: none;
+    align-self: center;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+    margin-right: .35rem;
+    display: inline-grid;
+    place-items: center;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: var(--muted);
+  }
+
+  .answer-strike-btn:hover {
+    color: var(--ink);
+    background: var(--surface-raised);
+  }
+
+  .answer-strike-btn[aria-pressed="true"] {
+    color: var(--ink);
+    background: var(--surface-subtle);
+    border-color: var(--line-strong);
   }
 
   .answer.selected {
@@ -3301,7 +3458,7 @@
       grid-column: 2;
       grid-row: 1;
       position: sticky;
-      top: 8.5rem;
+      top: 4.75rem;
     }
 
     .navigator > summary .accordion-chevron {
@@ -3508,7 +3665,62 @@
     }
 
     .focus-masthead {
+      flex-wrap: wrap;
+      row-gap: .25rem;
+      padding-block: .25rem .35rem;
+    }
+
+    .focus-masthead-left {
+      width: 100%;
+    }
+
+    .focus-context {
+      width: 100%;
+      justify-content: space-between;
       flex-wrap: nowrap;
+      gap: .35rem;
+    }
+
+    .focus-status-slot {
+      flex: 0 1 auto;
+      min-width: 0;
+      flex-wrap: nowrap;
+      gap: .35rem;
+    }
+
+    .focus-header .save-pill {
+      font-size: .75rem;
+      gap: .2rem;
+    }
+
+    .focus-header .exam-mobile-submit {
+      padding-inline: .5rem;
+      font-size: .78rem;
+    }
+
+    .focus-header .theme-trigger {
+      width: 2.25rem;
+      min-width: 2.25rem;
+      padding: 0;
+    }
+
+    .focus-header .header-quiet-link {
+      font-size: .78rem;
+      padding-inline: .2rem;
+      white-space: nowrap;
+    }
+
+    .focus-header .timer {
+      font-size: .8rem;
+      padding: .15rem .4rem;
+    }
+
+    .focus-answered-pill {
+      display: none;
+    }
+
+    .focus-formula-link span {
+      display: none;
     }
 
     .question-panel {

@@ -1,0 +1,245 @@
+import assert from "node:assert/strict";
+import { ExamSaveQueue, type ExamQueueSnapshot } from "../components/finals/exam-save-queue";
+import type { Answer, Attempt } from "../lib/finals/types";
+
+function makeAttempt(overrides: Partial<Attempt> = {}): Attempt {
+  return {
+    id: "att-1",
+    version: "V1",
+    kind: "premade",
+    title: "Practice Exam V1",
+    mode: "exam",
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    deadline: Date.now() + 60 * 60_000,
+    submittedAt: null,
+    score: null,
+    total: 3,
+    answered: 0,
+    serverTime: Date.now(),
+    revision: 0,
+    questions: [
+      { id: "q1", number: 1, stem: "Stem 1", options: ["A1", "B1", "C1", "D1"] },
+      { id: "q2", number: 2, stem: "Stem 2", options: ["A2", "B2", "C2", "D2"] },
+      {
+        id: "q3",
+        number: 3,
+        stem: "Stem 3",
+        options: [],
+        fields: [{ id: "f1", label: "Dose", unit: "mg" }],
+      },
+    ],
+    answers: {},
+    flags: [],
+    cursor: 0,
+    feedback: {},
+    objectives: [],
+    ...overrides,
+  };
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function testSequentialCoalescingAndNoParallelSaves() {
+  let server = makeAttempt();
+  let inFlightCount = 0;
+  let maxConcurrent = 0;
+  const sentRevisions: number[] = [];
+  const calls: { body: Record<string, unknown>; deferred: ReturnType<typeof createDeferred<Attempt>> }[] = [];
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: server.id,
+    mutate: (body) => {
+      inFlightCount++;
+      maxConcurrent = Math.max(maxConcurrent, inFlightCount);
+      sentRevisions.push(Number(body.revision));
+      const deferred = createDeferred<Attempt>();
+      calls.push({ body, deferred });
+      return deferred.promise.finally(() => {
+        inFlightCount--;
+      });
+    },
+    onAttempt: (next) => {
+      server = next;
+    },
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(server, { reset: true });
+
+  // Rapid clicks on q1 (A -> B -> C) while first save is in flight
+  queue.enqueue({ qid: "q1", answer: "A" });
+  assert.equal(latestSnapshot?.optimisticAnswers.q1, "A");
+  assert.equal(calls.length, 1);
+
+  queue.enqueue({ qid: "q1", answer: "B" });
+  queue.enqueue({ qid: "q1", answer: "C" });
+  queue.enqueue({ qid: "q1", flagged: true });
+  queue.enqueue({ cursor: 1 });
+
+  // Never sends parallel saves while the first is in flight
+  assert.equal(calls.length, 1);
+  assert.equal(maxConcurrent, 1);
+  assert.equal(latestSnapshot?.optimisticAnswers.q1, "C");
+  assert.equal(latestSnapshot?.optimisticFlags.q1, true);
+
+  // Resolve first request (answer A, revision 0 -> 1)
+  calls[0].deferred.resolve({
+    ...server,
+    revision: 1,
+    answers: { ...server.answers, q1: "A" },
+  });
+  await new Promise((r) => setTimeout(r, 0));
+
+  // Second request should coalesce C + flagged:true + cursor:1 with revision 1
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.revision, 1);
+  assert.equal(calls[1].body.answer, "C");
+  assert.equal(calls[1].body.flagged, true);
+  assert.equal(calls[1].body.cursor, 1);
+  // Optimistic answer must remain C even after A returned
+  assert.equal(latestSnapshot?.optimisticAnswers.q1, "C");
+
+  calls[1].deferred.resolve({
+    ...server,
+    revision: 2,
+    answers: { ...server.answers, q1: "C" },
+    flags: ["q1"],
+    cursor: 1,
+  });
+  const drained = await queue.drain();
+  assert.equal(drained, true);
+  assert.equal(maxConcurrent, 1);
+  assert.deepEqual(sentRevisions, [0, 1]);
+  assert.equal(latestSnapshot?.saveStatus, "Saved");
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+  assert.deepEqual(latestSnapshot?.optimisticFlags, {});
+}
+
+async function testFailureRetainsSelectionAndRecoversOnRetry() {
+  let server = makeAttempt();
+  let shouldFail = true;
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: server.id,
+    mutate: async (body) => {
+      if (shouldFail) throw new Error("Network offline");
+      assert.equal(body.revision, server.revision);
+      const next: Attempt = {
+        ...server,
+        revision: server.revision + 1,
+        answers:
+          typeof body.qid === "string" && body.answer !== undefined
+            ? { ...server.answers, [body.qid]: body.answer as Answer }
+            : server.answers,
+        flags:
+          typeof body.qid === "string" && typeof body.flagged === "boolean"
+            ? body.flagged
+              ? [...new Set([...server.flags, body.qid])]
+              : server.flags.filter((f) => f !== body.qid)
+            : server.flags,
+      };
+      return next;
+    },
+    onAttempt: (next) => {
+      server = next;
+    },
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(server, { reset: true });
+  queue.enqueue({ qid: "q1", answer: "B" });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(latestSnapshot?.saveStatus, "Not saved");
+  assert.equal(latestSnapshot?.error, "Network offline");
+  assert.equal(latestSnapshot?.optimisticAnswers.q1, "B");
+  assert.equal(latestSnapshot?.hasPending, true);
+  assert.equal(latestSnapshot?.paused, true);
+
+  // Recover on Retry save
+  shouldFail = false;
+  const ok = await queue.retry();
+  assert.equal(ok, true);
+  assert.equal(server.answers.q1, "B");
+  assert.equal(server.revision, 1);
+  assert.equal(latestSnapshot?.saveStatus, "Saved");
+  assert.equal(latestSnapshot?.error, "");
+  assert.equal(latestSnapshot?.hasPending, false);
+}
+
+async function testFinalSyncIsolationAndDrainBeforeSubmit() {
+  let server = makeAttempt();
+  const payloads: Record<string, unknown>[] = [];
+
+  const queue = new ExamSaveQueue({
+    attemptId: server.id,
+    mutate: async (body) => {
+      payloads.push(body);
+      assert.equal(body.revision, server.revision);
+      const next: Attempt = {
+        ...server,
+        revision: server.revision + 1,
+        answers:
+          typeof body.qid === "string" && body.answer !== undefined
+            ? { ...server.answers, [body.qid]: body.answer as Answer }
+            : server.answers,
+        flags:
+          typeof body.qid === "string" && typeof body.flagged === "boolean"
+            ? body.flagged
+              ? [...new Set([...server.flags, body.qid])]
+              : server.flags.filter((f) => f !== body.qid)
+            : server.flags,
+        cursor: typeof body.cursor === "number" ? body.cursor : server.cursor,
+      };
+      return next;
+    },
+    onAttempt: (next) => {
+      server = next;
+    },
+    onStateChange: () => {},
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(server, { reset: true });
+  queue.enqueue({ qid: "q3", answer: { f1: "250" }, finalSync: true });
+  queue.enqueue({ qid: "q3", flagged: true });
+  queue.enqueue({ cursor: 2 });
+
+  const drained = await queue.drain();
+  assert.equal(drained, true);
+
+  // First payload must be isolated finalSync (no flagged, no cursor)
+  assert.equal(payloads.length, 2);
+  assert.equal(payloads[0].finalSync, true);
+  assert.equal(payloads[0].flagged, undefined);
+  assert.equal(payloads[0].cursor, undefined);
+  assert.deepEqual(payloads[0].answer, { f1: "250" });
+
+  // Second payload sends flagged + cursor on revision 1
+  assert.equal(payloads[1].revision, 1);
+  assert.equal(payloads[1].flagged, true);
+  assert.equal(payloads[1].cursor, 2);
+  assert.equal(server.revision, 2);
+}
+
+await testSequentialCoalescingAndNoParallelSaves();
+await testFailureRetainsSelectionAndRecoversOnRetry();
+await testFinalSyncIsolationAndDrainBeforeSubmit();
+console.log("ExamSaveQueue verification passed.");
