@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { courses, drillPool, findCourse, reviewQuestion } from "../lib/finals/catalog";
 import { calculationDrill } from "../lib/finals/calculation-templates";
 import { guestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
-import { reconcileGuestPreset } from "../lib/finals/guest-store";
-import type { GuestReviewItem } from "../lib/finals/guest-store";
+import { computeGuestReviewItems, reconcileGuestPreset } from "../lib/finals/guest-store";
+import type { GuestRecord, GuestReviewItem } from "../lib/finals/guest-store";
 
 const course = findCourse("pharmacokinetics");
 assert.ok(course, "PK course exists");
@@ -63,6 +63,62 @@ for (const versions of [Object.keys(biotech.data.exams), []]) {
     question.objectiveIds.some((id) => excludedBiotechObjectives.has(id)),
   );
   assert.deepEqual(leaked.map(({ id }) => id), [], "Pharmaceutical Biotechnology omits excluded L26/L27 objectives from guestDrillPool");
+}
+
+// Guest spaced repetition scheduling parity with server rules
+{
+  const day = 86_400_000;
+  const q = all.find((item) => Boolean(item.answer))!;
+  const wrong = q.answer === "A" ? "B" : "A";
+  const t0 = 1_700_000_000_000;
+  const makeRecord = (id: string, submittedAt: number, correct: boolean, flags: string[] = [], title = "Quick drill"): GuestRecord => ({
+    id, course: course.id, version: null, kind: "drill", title, mode: "study",
+    createdAt: submittedAt - 1000, updatedAt: submittedAt, deadline: null, submittedAt,
+    answers: { [q.id]: correct ? q.answer! : wrong }, flags, checked: [q.id], cursor: 0, questions: [q],
+  });
+
+  // Never-missed unflagged correct stays unscheduled
+  assert.deepEqual(computeGuestReviewItems([makeRecord("g1", t0, true)], new Set(), t0 + 1000), [],
+    "never-missed unflagged guest question stays unscheduled");
+
+  // Miss -> due immediately; correct retry -> +3d (not due immediately, due at +3d)
+  const missed = makeRecord("g-miss", t0, false);
+  const retry1 = makeRecord("g-retry1", t0 + 3600_000, true, [], "Review drill");
+  const afterMiss = computeGuestReviewItems([missed], new Set(), t0 + 1000);
+  assert.equal(afterMiss.length, 1);
+  assert.equal(afterMiss[0].missed, true);
+  assert.equal(afterMiss[0].dueAt, t0);
+
+  assert.deepEqual(computeGuestReviewItems([missed, retry1], new Set(), retry1.submittedAt! + 1000), [],
+    "correct retry clears missed and schedules 3 days out");
+  const dueAt3d = computeGuestReviewItems([missed, retry1], new Set(), retry1.submittedAt! + 3 * day);
+  assert.equal(dueAt3d.length, 1);
+  assert.equal(dueAt3d[0].dueAt, retry1.submittedAt! + 3 * day);
+
+  // Same-day repeat correct before 3-day due date preserves 3-day schedule (does not skip to 7d)
+  const sameDay = makeRecord("g-same-day", retry1.submittedAt! + 3600_000, true);
+  const afterSameDay = computeGuestReviewItems([missed, retry1, sameDay], new Set(), retry1.submittedAt! + 3 * day);
+  assert.equal(afterSameDay.length, 1);
+  assert.equal(afterSameDay[0].dueAt, retry1.submittedAt! + 3 * day,
+    "same-day repeat correct does not skip 3-day interval");
+
+  // Second correct after 3-day due time passes advances to +7d
+  const retry2 = makeRecord("g-retry2", retry1.submittedAt! + 3 * day + 1000, true);
+  assert.deepEqual(computeGuestReviewItems([missed, retry1, sameDay, retry2], new Set(), retry2.submittedAt! + 6 * day), [],
+    "second correct after 3d schedules 7 days out");
+  const dueAt7d = computeGuestReviewItems([missed, retry1, sameDay, retry2], new Set(), retry2.submittedAt! + 7 * day);
+  assert.equal(dueAt7d.length, 1);
+  assert.equal(dueAt7d[0].dueAt, retry2.submittedAt! + 7 * day);
+
+  // Flag-only never-missed question keeps flag-only dueAt, does not inflate streak, and clears on unflag
+  const flaggedCorrect1 = makeRecord("g-flag1", t0, true, [q.id]);
+  const flaggedCorrect2 = makeRecord("g-flag2", t0 + 3600_000, true, [q.id]);
+  const flaggedItems = computeGuestReviewItems([flaggedCorrect1, flaggedCorrect2], new Set([q.id]), t0 + 2 * 3600_000);
+  assert.equal(flaggedItems.length, 1);
+  assert.equal(flaggedItems[0].flagged, true);
+  assert.equal(flaggedItems[0].dueAt, t0, "flag-only correct retry preserves flag-only dueAt without advancing");
+  assert.deepEqual(computeGuestReviewItems([flaggedCorrect1, flaggedCorrect2], new Set(), t0 + 2 * 3600_000), [],
+    "unflagging flag-only question clears its due time");
 }
 
 console.log("Guest quick-drill and calculation checks passed.");

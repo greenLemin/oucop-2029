@@ -129,7 +129,7 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
   }));
 
   const acknowledgedIds: string[] = [];
-  const reviewWrites: import("@/db").Statement[] = [];
+  const pendingReview: Array<{ course: string; id: string; submittedAt: number; state: AttemptState; questions: Question[] }> = [];
   for (const entry of prepared) {
     const { record, catalog, state, questions } = entry;
     const stored = await database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,
@@ -142,12 +142,15 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
       const score = questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
       await database.prepare("UPDATE finals_attempts SET score=? WHERE id=? AND user_id=? AND submitted_at=?")
         .bind(score, record.id, userId, record.submittedAt).run();
-      if (stored.review_synced !== 1) reviewWrites.push(...reviewSubmissionStatements({ user: userId, course: catalog.id }, {
-        id: record.id, submittedAt: record.submittedAt, isDueDrill: false, state, questions,
-      }));
+      if (stored.review_synced !== 1) pendingReview.push({
+        course: catalog.id, id: record.id, submittedAt: record.submittedAt, state, questions,
+      });
     }
     acknowledgedIds.push(record.id);
   }
+  pendingReview.sort((a, b) => a.submittedAt - b.submittedAt || a.id.localeCompare(b.id));
+  const reviewWrites = pendingReview.flatMap(({ course, id, submittedAt, state, questions }) =>
+    reviewSubmissionStatements({ user: userId, course }, { id, submittedAt, isDueDrill: false, state, questions }));
   if (reviewWrites.length) await database.batch(reviewWrites);
   return { acknowledgedIds };
 }

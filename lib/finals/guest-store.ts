@@ -408,24 +408,64 @@ function queueGlobalFlagSync(store: IDBObjectStore, course: string, sourceId: st
   };
 }
 
-function reviewItems(rows: GuestRecord[], globalFlags: Set<string>): GuestReviewItem[] {
-  const latest = new Map<string, { question: Question; item: GuestRecord }>();
+const dayMs = 86_400_000;
+
+export function computeGuestReviewItems(rows: GuestRecord[], globalFlags: Set<string>, now = Date.now()): GuestReviewItem[] {
   const submitted = rows.filter(({ submittedAt }) => submittedAt !== null)
-    .sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0) || b.updatedAt - a.updatedAt);
+    .sort((a, b) => (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.id.localeCompare(b.id));
+  const latest = new Map<string, { question: Question; item: GuestRecord }>();
   for (const item of submitted) {
-    for (const question of item.questions) if (!latest.has(question.id)) latest.set(question.id, { question, item });
+    for (const question of item.questions) latest.set(question.id, { question, item });
+  }
+  const states = new Map<string, { missed: boolean; streak: number; dueAt: number | undefined; dueFromFlag: boolean }>();
+  for (const item of submitted) {
+    const submittedAt = item.submittedAt ?? item.updatedAt;
+    const isDueDrill = item.title === "Due review drill" && !item.version && item.kind !== "ai";
+    for (const entry of item.questions) {
+      const qid = entry.id;
+      const question = latest.get(qid)!.question;
+      const correct = review(question, item.answers[qid]).correct;
+      const rowFlagged = item.flags.includes(qid);
+      const current = states.get(qid) ?? { missed: false, streak: 0, dueAt: undefined, dueFromFlag: false };
+      if (!correct) {
+        current.missed = true;
+        current.streak = 0;
+        current.dueAt = submittedAt + (isDueDrill ? dayMs : 0);
+        current.dueFromFlag = false;
+      } else {
+        const shouldAdvance = current.missed
+          || (!current.dueFromFlag && current.dueAt !== undefined && current.dueAt <= submittedAt)
+          || (isDueDrill && (current.dueAt === undefined || current.dueAt <= submittedAt));
+        current.missed = false;
+        if (shouldAdvance) {
+          current.dueAt = submittedAt + (current.streak === 0 ? 3 : 7) * dayMs;
+          current.streak = Math.min(current.streak + 1, 2);
+          current.dueFromFlag = false;
+        } else if (current.dueAt === undefined && rowFlagged) {
+          current.dueAt = submittedAt;
+          current.dueFromFlag = true;
+        }
+      }
+      states.set(qid, current);
+    }
   }
   const items = [...latest.entries()].flatMap(([qid, { question, item }]) => {
     const result = review(question, item.answers[qid]);
     const flagged = globalFlags.has(qid);
-    const missed = !result.correct;
-    const history=submitted.filter(row=>row.questions.some(q=>q.id===qid));
-    const streak=history.findIndex(row=>!review(question,row.answers[qid]).correct);
-    const interval=missed?0:streak===1?3:streak>1?7:0;
-    const dueAt=(item.submittedAt??item.updatedAt)+interval*86400000;
-    return missed || flagged || (interval>0 && dueAt<=Date.now()) ? [{ question, dueAt, review: result, attemptId: item.id, flagged, missed, updatedAt: item.submittedAt ?? item.updatedAt }] : [];
+    const state = states.get(qid)!;
+    const missed = state.missed;
+    let dueAt = state.dueAt;
+    if (flagged && dueAt === undefined) dueAt = item.submittedAt ?? item.updatedAt;
+    else if (!flagged && state.dueFromFlag) dueAt = undefined;
+    return missed || flagged || (dueAt !== undefined && dueAt <= now)
+      ? [{ question, dueAt, review: result, attemptId: item.id, flagged, missed, updatedAt: item.submittedAt ?? item.updatedAt }]
+      : [];
   }).sort((a, b) => Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt);
   return items;
+}
+
+function reviewItems(rows: GuestRecord[], globalFlags: Set<string>): GuestReviewItem[] {
+  return computeGuestReviewItems(rows, globalFlags);
 }
 export async function acknowledgeGuestAttempts(ids: string[]): Promise<void> {
   if (!ids.length) return;

@@ -163,6 +163,7 @@ export async function POST(request: Request) {
       if (imported.submittedAt !== null && stored.review_synced !== 1)
         reviewSubmissions.push({ id: imported.id, submittedAt: imported.submittedAt, state: imported.state });
     }
+    reviewSubmissions.sort((a, b) => a.submittedAt - b.submittedAt || a.id.localeCompare(b.id));
     for (const submission of reviewSubmissions) await db().batch(reviewSubmissionStatements({ user: user.userId, course: catalog.id }, {
       id: submission.id, submittedAt: submission.submittedAt, isDueDrill: false, state: submission.state, questions: artifact.questions,
     }));
