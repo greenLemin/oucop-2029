@@ -1,6 +1,7 @@
 "use client";
 import {useCallback,useEffect,useRef,useState} from "react";
 import type {StudyItem} from "@/lib/finals/study-items";
+import {extractStudyItemsMetrics} from "@/lib/finals/today-study";
 import {courseApi} from "@/lib/finals/links";
 type Entry={key:string;owner:string;course:string;item:StudyItem;pending:boolean};
 const key=(owner:string,course:string,id:string)=>JSON.stringify([owner,course,id]);
@@ -62,6 +63,26 @@ function serialize<T>(course:string,fn:()=>Promise<T>){
 export async function importStudy(){
   const courses=await store("readonly",s=>s.getAll()).then((rows:Entry[])=>new Set(rows.filter(e=>e.owner===guest).map(e=>e.course)));
   for(const course of courses)await serialize(course,()=>sync(course));
+}
+export async function guestStudyItemsSummary(
+  courses: string[],
+  now = Date.now(),
+): Promise<Record<string, { dueCards: number; examDate?: string }>> {
+  if (typeof indexedDB === "undefined") return {};
+  const courseSet = new Set(courses);
+  const rows = await store("readonly", (s) => s.getAll()) as Entry[];
+  const byCourse = new Map<string, StudyItem[]>();
+  for (const entry of rows) {
+    if (entry.owner !== guest || !courseSet.has(entry.course) || entry.item.deleted) continue;
+    const items = byCourse.get(entry.course) ?? [];
+    items.push(entry.item);
+    byCourse.set(entry.course, items);
+  }
+  const result: Record<string, { dueCards: number; examDate?: string }> = {};
+  for (const [course, items] of byCourse.entries()) {
+    result[course] = extractStudyItemsMetrics(items, now);
+  }
+  return result;
 }
 export function useStudy(course:string){
   const [items,setItems]=useState<StudyItem[]>([]),[status,setStatus]=useState("Loading…");

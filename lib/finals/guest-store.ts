@@ -427,6 +427,33 @@ function reviewItems(rows: GuestRecord[], globalFlags: Set<string>): GuestReview
   }).sort((a, b) => Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt);
   return items;
 }
+
+export async function guestDueReviewSummary(
+  courses: string[],
+  now = Date.now(),
+): Promise<{ byCourse: Record<string, number>; hasAttempts: boolean }> {
+  const courseSet = new Set(courses);
+  const rows = await transact("readonly", (store) => store.getAll()) as GuestRecord[];
+  const byCourseRows = new Map<string, GuestRecord[]>();
+  let hasAttempts = false;
+
+  for (const row of rows) {
+    if (!courseSet.has(row.course)) continue;
+    hasAttempts = true;
+    const list = byCourseRows.get(row.course) ?? [];
+    list.push(row);
+    byCourseRows.set(row.course, list);
+  }
+
+  const byCourse: Record<string, number> = {};
+  for (const [course, courseRows] of byCourseRows.entries()) {
+    const flags = new Set(courseRows.flatMap(({ flags: rowFlags }) => rowFlags));
+    const items = reviewItems(courseRows, flags);
+    byCourse[course] = items.filter((item) => item.dueAt !== undefined && item.dueAt <= now).length;
+  }
+
+  return { byCourse, hasAttempts };
+}
 export async function acknowledgeGuestAttempts(ids: string[]): Promise<void> {
   if (!ids.length) return;
   const db = await openDb();
