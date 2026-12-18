@@ -1,5 +1,19 @@
-import type { Objective, Question } from "./types";
+import { finalObjectives } from "./final-scope";
+import { featuredVersions } from "./premade";
 import type { GuestReviewItem } from "./guest-store";
+import type { CourseData, Objective, Question } from "./types";
+
+export function guestDrillPool(data: CourseData, versions: string[]) {
+  const pool = [
+    ...featuredVersions(versions).flatMap((version) => data.exams[version]),
+    ...(data.drills ?? []).filter((question) => !question.archived),
+  ];
+  if (data.finalScope) {
+    const active = new Set(finalObjectives(data).map(({ id }) => id));
+    return pool.filter((question) => question.objectiveIds.every((id) => active.has(id)));
+  }
+  return pool;
+}
 
 export function selectGuestDrillPool(
   questions: Question[],
