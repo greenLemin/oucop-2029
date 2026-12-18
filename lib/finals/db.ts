@@ -4,6 +4,7 @@ import { getAccount } from "@/app/account";
 
 export const config = env as typeof env & {
   OU_LITELLM_API_KEY?: string;
+  STUDY_AI_API_KEY?: string;
   FINALS_GUEST_SIGNING_KEY?: string;
   FINALS_RATE_LIMIT_KEY?: string;
   FINALS_AI_ANON_PER_MINUTE?: string;
@@ -16,6 +17,11 @@ export const config = env as typeof env & {
   FINALS_AI_USER_CONCURRENT?: string;
   FINALS_AI_IP_CONCURRENT?: string;
   FINALS_AI_GLOBAL_CONCURRENT?: string;
+  FINALS_GUEST_THREAD_USER_PER_MINUTE?: string;
+  FINALS_GUEST_THREAD_IP_PER_MINUTE?: string;
+  FINALS_GUEST_THREAD_GLOBAL_PER_MINUTE?: string;
+  FINALS_GUEST_MAX_THREADS_PER_OWNER?: string;
+  FINALS_GUEST_MAX_THREADS_GLOBAL?: string;
   FINALS_EMBEDDING_ENDPOINT?: string;
   FINALS_EMBEDDING_MODEL?: string;
   FINALS_EMBEDDING_DIMENSIONS?: string;
