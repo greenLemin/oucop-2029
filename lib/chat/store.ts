@@ -1,6 +1,7 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
   GUEST_CHAT_TTL_MS,
+  GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS,
   GUEST_MAX_MESSAGE_CHARS,
   GUEST_MAX_SKILLS,
   GUEST_MAX_STUDY_CONTEXT_CHARS,
@@ -583,7 +584,8 @@ export async function beginRun(
         owner,
         input.regenerateId ? 1 : 2,
         (input.regenerateId ? 0 : text.length) +
-          payload.length * (input.regenerateId ? 1 : 2),
+          payload.length * (input.regenerateId ? 1 : 2) +
+          GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS,
       )
     : undefined;
   const title =
@@ -722,6 +724,7 @@ export async function saveRun(
   const pending = state.status === "pending";
   const now = Date.now();
   const citationsJson = JSON.stringify(state.citations ?? []);
+  const usageJson = state.usage ? JSON.stringify(state.usage) : "";
   const reasoning = state.reasoning ?? "";
   const reasoningSummary = state.reasoningSummary ?? "";
   const guestQuota = guest
@@ -730,7 +733,9 @@ export async function saveRun(
         state.text.length +
           reasoning.length +
           reasoningSummary.length +
-          citationsJson.length,
+          citationsJson.length +
+          usageJson.length +
+          GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS,
         assistantId,
       )
     : undefined;
@@ -750,7 +755,7 @@ export async function saveRun(
         runId,
         state.status,
         citationsJson,
-        state.usage ? JSON.stringify(state.usage) : null,
+        state.usage ? usageJson : null,
         state.quizEligible ? 1 : 0,
         assistantId,
         threadId,
@@ -796,12 +801,49 @@ export async function saveRun(
       : [
           db()
             .prepare(
-              "UPDATE chat_threads SET active_run_id=NULL WHERE id=? AND owner_id=? AND active_run_id=?",
+              `UPDATE chat_threads SET active_run_id=NULL
+               WHERE id=? AND owner_id=? AND active_run_id=?
+                 AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.id=? AND m.thread_id=? AND m.status<>'pending')${quotaClause}`,
             )
-            .bind(threadId, owner, runId),
+            .bind(
+              threadId,
+              owner,
+              runId,
+              assistantId,
+              threadId,
+              ...(guestQuota?.args ?? []),
+            ),
         ]),
   ]);
-  return result[guest ? 1 : 0].meta.changes === 1;
+  const updated = result[guest ? 1 : 0]?.meta.changes === 1;
+  if (!updated && guestQuota) {
+    const allowed = await db()
+      .prepare(`SELECT 1 AS ok WHERE ${guestQuota.sql}`)
+      .bind(...guestQuota.args)
+      .first();
+    if (!allowed) {
+      const finalStatus =
+        state.status === "cancelled" ? "cancelled" : "interrupted";
+      await db().batch([
+        db()
+          .prepare(
+            "UPDATE chat_messages SET status=?, quiz_eligible=0 WHERE id=? AND thread_id=? AND status='pending'",
+          )
+          .bind(finalStatus, assistantId, threadId),
+        db()
+          .prepare(
+            "UPDATE chat_runs SET status=?, updated_at=? WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling')",
+          )
+          .bind(finalStatus, now, runId, owner, threadId),
+        db()
+          .prepare(
+            "UPDATE chat_threads SET active_run_id=NULL WHERE id=? AND owner_id=? AND active_run_id=?",
+          )
+          .bind(threadId, owner, runId),
+      ]);
+    }
+  }
+  return updated;
 }
 
 export async function listSkills(owner: string) {
@@ -906,13 +948,49 @@ export async function snapshotRunSkills(
   threadId: string,
   id: string,
   skills: SkillInput[],
+  assistantId?: string,
+  guest = false,
 ) {
-  await db()
+  if (!guest) {
+    await db()
+      .prepare(
+        "UPDATE chat_runs SET payload=jsonb_set(payload::jsonb,'{skills}',?::jsonb)::text WHERE id=? AND owner_id=? AND thread_id=?",
+      )
+      .bind(JSON.stringify(skills), id, owner, threadId)
+      .run();
+    return true;
+  }
+  if (!assistantId) return false;
+  const raw = await db()
     .prepare(
-      "UPDATE chat_runs SET payload=jsonb_set(payload::jsonb,'{skills}',?::jsonb)::text WHERE id=? AND owner_id=? AND thread_id=?",
+      "SELECT payload FROM chat_runs WHERE id=? AND owner_id=? AND thread_id=?",
     )
-    .bind(JSON.stringify(skills), id, owner, threadId)
-    .run();
+    .bind(id, owner, threadId)
+    .first<string>("payload");
+  if (raw === null) return false;
+  let nextPayload: string;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    nextPayload = JSON.stringify({ ...parsed, skills });
+  } catch {
+    return false;
+  }
+  const delta =
+    Array.from(nextPayload).length - Array.from(raw).length;
+  const quota = guestSaveRunQuotaSql(
+    owner,
+    GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS + delta,
+    assistantId,
+  );
+  const result = await db().batch([
+    guestQuotaLock(),
+    db()
+      .prepare(
+        `UPDATE chat_runs SET payload=? WHERE id=? AND owner_id=? AND thread_id=? AND ${quota.sql}`,
+      )
+      .bind(nextPayload, id, owner, threadId, ...quota.args),
+  ]);
+  return result[1]?.meta.changes === 1;
 }
 
 function publicQuiz(quiz: Quiz) {
@@ -933,6 +1011,7 @@ export async function saveQuiz(
   thread: string,
   message: string,
   input: QuizInput,
+  guest = false,
 ) {
   const id = crypto.randomUUID();
   const quiz = {
@@ -943,12 +1022,36 @@ export async function saveQuiz(
       id: crypto.randomUUID(),
     })),
   };
-  await db()
-    .prepare(
-      "INSERT INTO chat_quizzes(id,owner_id,thread_id,message_id,payload,created_at) VALUES(?,?,?,?,?,?)",
-    )
-    .bind(id, owner, thread, message, JSON.stringify(quiz), Date.now())
-    .run();
+  const payload = JSON.stringify(quiz);
+  const createdAt = Date.now();
+  if (guest) {
+    const quota = guestSaveRunQuotaSql(
+      owner,
+      Array.from(payload).length + GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS,
+      message,
+    );
+    const result = await db().batch([
+      guestQuotaLock(),
+      db()
+        .prepare(
+          `INSERT INTO chat_quizzes(id,owner_id,thread_id,message_id,payload,created_at)
+           SELECT ?,?,?,?,?,? WHERE ${quota.sql}`,
+        )
+        .bind(id, owner, thread, message, payload, createdAt, ...quota.args),
+    ]);
+    if (!result[1]?.meta.changes)
+      throw new FinalsError(
+        "Guest quiz storage limit reached. Delete an old chat or sign in for more space.",
+        429,
+      );
+  } else {
+    await db()
+      .prepare(
+        "INSERT INTO chat_quizzes(id,owner_id,thread_id,message_id,payload,created_at) VALUES(?,?,?,?,?,?)",
+      )
+      .bind(id, owner, thread, message, payload, createdAt)
+      .run();
+  }
   return publicQuiz(quiz);
 }
 

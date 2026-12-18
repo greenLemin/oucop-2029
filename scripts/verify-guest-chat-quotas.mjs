@@ -158,6 +158,15 @@ const studyBatchLog = [];
 const sqlite = new DatabaseSync(":memory:");
 sqlite.exec(schemaSql);
 
+function assertBooleanWhere(sql) {
+  if (
+    /\bWHERE\s+-?\d+(?=\s*(?:$|\)|AND\b|OR\b|ON\b|ORDER\b|LIMIT\b|GROUP\b|UNION\b))/i.test(
+      sql,
+    )
+  )
+    throw new Error("Invalid non-boolean WHERE predicate: " + sql);
+}
+
 function translateQuery(pgQuery, args) {
   const trimmed = pgQuery.trim();
   if (
@@ -172,8 +181,18 @@ function translateQuery(pgQuery, args) {
     bound.push(args[Number(idx)]);
     return "?";
   });
+  assertBooleanWhere(sql);
   return { sql, bound };
 }
+assert.throws(
+  () =>
+    translateQuery(
+      "INSERT INTO finals_ai_admissions(call_id) SELECT ($1->>'0') WHERE 0",
+      ["lock"],
+    ),
+  /non-boolean WHERE/,
+  "mock must reject integer WHERE predicates like PostgreSQL",
+);
 
 function runStudyBatch(statements) {
   studyBatchLog.push(statements.map((item) => item.query));
@@ -181,6 +200,15 @@ function runStudyBatch(statements) {
   sqlite.exec("BEGIN");
   try {
     for (const item of statements) {
+      if (
+        /\b(chat_search|to_tsvector|websearch_to_tsquery|#>>)\b/i.test(
+          item.query,
+        ) ||
+        /\bWITH RECURSIVE\b/i.test(item.query)
+      ) {
+        out.push({ results: [], meta: { changes: 0 }, success: true });
+        continue;
+      }
       const { sql, bound } = translateQuery(item.query, item.args ?? []);
       const stmt = sqlite.prepare(sql);
       if (/^(select|with recursive)\s|\breturning\b/i.test(sql)) {
@@ -239,6 +267,20 @@ const server = createServer(async (req, res) => {
       res.writeHead(400, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ message: error.message, code: "P0001" }));
     }
+    return;
+  }
+  if (url.pathname === "/chat/completions" && req.method === "POST") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const bodyText = Buffer.concat(chunks).toString("utf8");
+    const eligibilityCall = bodyText.includes("Classify the supplied answer");
+    const content = eligibilityCall ? '{"eligible":false}' : "A".repeat(5_000);
+    const payload =
+      `data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: null }] })}\n\n` +
+      `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n` +
+      "data: [DONE]\n\n";
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.end(payload);
     return;
   }
   res.writeHead(404, { "Content-Type": "application/json" });
@@ -739,6 +781,11 @@ try {
       /INSERT INTO finals_ai_admissions/i,
       "every guest quota write batch must include the study_batch advisory-lock marker",
     );
+    assert.match(
+      queries[0] || "",
+      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
+      "guest quota advisory-lock marker must use a valid boolean WHERE predicate",
+    );
   }
   console.log("PASS 10: concurrent guest thread writes serialize with advisory-lock marker and honor cap");
 
@@ -947,8 +994,13 @@ try {
     .slice(chunkLogStart)
     .filter((queries) => queries.some((query) => /INSERT INTO chat_attachment_chunks\(id,attachment_id,ordinal,content,locator\)/i.test(query)));
   assert.ok(chunkBatches.length >= 2, "expected guest chunk insert batches");
-  for (const queries of chunkBatches)
+  for (const queries of chunkBatches) {
     assert.match(queries[0] || "", /INSERT INTO finals_ai_admissions/i);
+    assert.match(
+      queries[0] || "",
+      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
+    );
+  }
   console.log("PASS 13: per-owner and global extracted chunk text caps enforced atomically");
 
   // 14. Guest message/run count and transcript text caps
@@ -1029,9 +1081,260 @@ try {
     .slice(runLogStart)
     .filter((queries) => queries.some((query) => /UPDATE chat_threads SET title=/i.test(query)));
   assert.ok(runBatches.length >= 2, "expected guest beginRun quota batches");
-  for (const queries of runBatches)
+  for (const queries of runBatches) {
     assert.match(queries[0] || "", /INSERT INTO finals_ai_admissions/i);
+    assert.match(
+      queries[0] || "",
+      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
+    );
+  }
   console.log("PASS 14: guest message/run count and transcript text caps enforced");
+
+  // 15. Final saveRun quota rejection leaves message/run/thread coherent and
+  // guards snapshotRunSkills payload growth
+  const consistencyIp = "198.51.100.32";
+  const seedThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(consistencyIp),
+    body: JSON.stringify({ title: "quota-seed-thread" }),
+  });
+  assert.equal(seedThreadRes.status, 201);
+  const consistencyCookie =
+    seedThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
+  const seedThreadId = (await seedThreadRes.json()).thread.id;
+  const runThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(consistencyIp, consistencyCookie),
+    body: JSON.stringify({ title: "quota-run-thread" }),
+  });
+  assert.equal(runThreadRes.status, 201);
+  const runThreadId = (await runThreadRes.json()).thread.id;
+  const capSkillIds = [];
+  for (let i = 0; i < 3; i++) {
+    const skillRes = await mf.dispatchFetch(`${base}/skills`, {
+      method: "POST",
+      headers: jsonHeaders(consistencyIp, consistencyCookie),
+      body: JSON.stringify({
+        name: `Cap skill ${i}`,
+        slug: `cap-skill-${i}`,
+        description: "d",
+        instructions: `INSTRUCTIONS-${i}-` + "s".repeat(4400),
+      }),
+    });
+    assert.equal(skillRes.status, 201);
+    capSkillIds.push((await skillRes.json()).skill.id);
+  }
+  sqlite
+    .prepare(
+      "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,?,'complete','{}')",
+    )
+    .run(
+      crypto.randomUUID(),
+      seedThreadId,
+      Date.now(),
+      "q".repeat(1_998_000),
+    );
+  const consistencyRunId = crypto.randomUUID();
+  const consistencyRunRes = await mf.dispatchFetch(
+    `${base}/threads/${runThreadId}/runs`,
+    {
+      method: "POST",
+      headers: jsonHeaders(consistencyIp, consistencyCookie),
+      body: JSON.stringify({
+        id: consistencyRunId,
+        text: "hi",
+        model: "deepseek",
+        effort: "off",
+        threadSkillIds: capSkillIds,
+      }),
+    },
+  );
+  assert.equal(consistencyRunRes.status, 200);
+  const consistencyBody = await consistencyRunRes.text();
+  assert.ok(
+    consistencyBody.includes("event: error"),
+    "quota-rejected final save must emit an error event",
+  );
+  assert.ok(
+    consistencyBody.includes("Guest chat storage limit reached"),
+    "quota-rejected final save must propagate the quota error",
+  );
+  assert.ok(
+    !consistencyBody.includes("event: done"),
+    "quota-rejected final save must not emit done",
+  );
+  for (let i = 0; i < 50; i++) {
+    const thread = sqlite
+      .prepare("SELECT active_run_id FROM chat_threads WHERE id=?")
+      .get(runThreadId);
+    const run = sqlite
+      .prepare("SELECT status FROM chat_runs WHERE id=?")
+      .get(consistencyRunId);
+    if (thread?.active_run_id === null && run && run.status !== "running")
+      break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const runRow = sqlite
+    .prepare("SELECT status,assistant_id,payload FROM chat_runs WHERE id=?")
+    .get(consistencyRunId);
+  assert.ok(runRow, "run row must exist");
+  assert.equal(runRow.status, "interrupted");
+  assert.equal(
+    sqlite
+      .prepare("SELECT active_run_id FROM chat_threads WHERE id=?")
+      .get(runThreadId).active_run_id,
+    null,
+    "thread active_run_id must be released after quota failure",
+  );
+  const assistantRow = sqlite
+    .prepare("SELECT status,text FROM chat_messages WHERE id=?")
+    .get(runRow.assistant_id);
+  assert.equal(
+    assistantRow.status,
+    "interrupted",
+    "assistant message must not remain pending after quota failure",
+  );
+  assert.equal(assistantRow.text, "", "over-cap assistant answer must not be stored");
+  assert.ok(
+    !runRow.payload.includes("INSTRUCTIONS-0"),
+    "snapshotRunSkills must not bypass guest transcript quota",
+  );
+  const storedTotal = sqlite
+    .prepare(
+      `SELECT
+        (SELECT COALESCE(SUM(length(m.text)+length(m.payload)+length(COALESCE(m.citations,''))+length(COALESCE(m.usage,''))),0)
+           FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id
+          WHERE t.owner_id=(SELECT owner_id FROM chat_threads WHERE id=?))
+        + (SELECT COALESCE(SUM(length(r.content)+length(r.summary)),0)
+             FROM chat_message_reasoning r JOIN chat_messages m ON m.id=r.message_id
+             JOIN chat_threads t ON t.id=m.thread_id
+            WHERE t.owner_id=(SELECT owner_id FROM chat_threads WHERE id=?))
+        + (SELECT COALESCE(SUM(length(cr.payload)),0)
+             FROM chat_runs cr JOIN chat_threads t ON t.id=cr.thread_id
+            WHERE t.owner_id=(SELECT owner_id FROM chat_threads WHERE id=?))
+        + (SELECT COALESCE(SUM(length(q.payload)),0)
+             FROM chat_quizzes q JOIN chat_threads t ON t.id=q.thread_id
+            WHERE t.owner_id=(SELECT owner_id FROM chat_threads WHERE id=?)) AS total`,
+    )
+    .get(runThreadId, runThreadId, runThreadId, runThreadId).total;
+  assert.ok(
+    Number(storedTotal) <= 2_000_000,
+    `guest transcript storage must stay capped, got ${storedTotal}`,
+  );
+  const snapshotBatches = studyBatchLog
+    .slice(runLogStart)
+    .filter((queries) => queries.some((query) => /UPDATE chat_runs SET payload=/i.test(query)));
+  assert.ok(snapshotBatches.length > 0, "expected guarded guest skill snapshot batch");
+  for (const queries of snapshotBatches) {
+    assert.match(queries[0] || "", /INSERT INTO finals_ai_admissions/i);
+    assert.match(
+      queries[0] || "",
+      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
+    );
+  }
+  console.log(
+    "PASS 15: quota-rejected saveRun keeps message/run/thread consistent and guards skill snapshots",
+  );
+
+  // 16. Missing CF-Connecting-IP uses the fallback write-limit scope
+  const missingIpHeaders = {
+    "Content-Type": "application/json",
+    Origin: "http://localhost",
+    // Miniflare injects 127.0.0.1 unless the header is explicitly blank.
+    "CF-Connecting-IP": "",
+  };
+  for (let i = 0; i < 8; i++) {
+    const r = await mf.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: missingIpHeaders,
+      body: JSON.stringify({ title: `missing-ip-${i}` }),
+    });
+    assert.equal(r.status, 201, `missing-IP guest request ${i} should fit fallback limit`);
+  }
+  const missingIpBlocked = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: missingIpHeaders,
+    body: JSON.stringify({ title: "missing-ip-blocked" }),
+  });
+  assert.equal(
+    missingIpBlocked.status,
+    429,
+    "9th missing-IP guest write must hit chat-write:ip:missing fallback scope",
+  );
+  assert.ok(Number(missingIpBlocked.headers.get("retry-after")) >= 1);
+  const missingIpRows = sqlite
+    .prepare(
+      "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key='chat-write:ip:missing'",
+    )
+    .get().c;
+  const ipScopeRows = sqlite
+    .prepare(
+      "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key LIKE 'chat-write:ip:%'",
+    )
+    .get().c;
+  assert.ok(
+    missingIpRows === 8 || (missingIpRows === 0 && ipScopeRows >= 8),
+    "blank CF-Connecting-IP requests must consume an IP-scoped write admission",
+  );
+  const builtSource = readdirSync("dist/server", { recursive: true })
+    .filter((file) => /\.[cm]?js$/.test(file))
+    .map((file) => readFileSync(join("dist/server", file), "utf8"))
+    .join("\n");
+  assert.ok(
+    builtSource.includes("chat-write:ip:missing"),
+    "built worker must include the missing-IP write-limit fallback scope",
+  );
+  assert.ok(
+    builtSource.includes("WHERE FALSE"),
+    "built worker must use boolean WHERE FALSE for the guest quota lock marker",
+  );
+  console.log("PASS 16: missing CF-Connecting-IP write limiter fallback scope enforced");
+
+  // 17. Invalid limit config values fall back to finite positive floors
+  const limitsWorker = new Miniflare({
+    compatibilityDate: "2026-05-15",
+    compatibilityFlags: ["nodejs_compat"],
+    modules: loadServerModules("dist/server"),
+    r2Buckets: ["COURSE_PDFS"],
+    bindings: {
+      SUPABASE_URL: supabaseUrl,
+      SUPABASE_PUBLISHABLE_KEY: "test-pub-key",
+      SUPABASE_SECRET_KEY: "test-secret-key",
+      OU_LITELLM_BASE_URL: supabaseUrl,
+      OU_LITELLM_API_KEY: "test-litellm-key",
+      FINALS_RATE_LIMIT_KEY: "test-rate-limit-key",
+      FINALS_GUEST_SIGNING_KEY: "test-guest-signing-key",
+      FINALS_PRIVATE_CHAT: "true",
+      FINALS_GUEST_CHAT_WRITES_USER_PER_MINUTE: "2.9",
+      FINALS_GUEST_CHAT_WRITES_IP_PER_MINUTE: "-5",
+      FINALS_GUEST_CHAT_WRITES_GLOBAL_PER_MINUTE: "-1",
+    },
+  });
+  try {
+    const limitIp = "198.51.100.60";
+    const firstLimit = await limitsWorker.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders(limitIp),
+      body: JSON.stringify({ title: "limit-floor-1" }),
+    });
+    assert.equal(firstLimit.status, 201, "negative/zero limit env values must fall back");
+    const limitCookie = firstLimit.headers.get("set-cookie")?.split(";")[0] || "";
+    const secondLimit = await limitsWorker.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders(limitIp, limitCookie),
+      body: JSON.stringify({ title: "limit-floor-2" }),
+    });
+    assert.equal(secondLimit.status, 201, "floor(2.9) allows second guest write");
+    const thirdLimit = await limitsWorker.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders(limitIp, limitCookie),
+      body: JSON.stringify({ title: "limit-floor-3" }),
+    });
+    assert.equal(thirdLimit.status, 429, "floor(2.9) blocks third guest write");
+  } finally {
+    await limitsWorker.dispose();
+  }
+  console.log("PASS 17: invalid/negative write-limit env values are parsed with finite floor fallback");
   console.log("ALL GUEST CHAT QUOTA & RATE LIMIT CHECKS PASSED");
 } finally {
   await mf.dispose();

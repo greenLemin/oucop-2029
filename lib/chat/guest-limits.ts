@@ -19,6 +19,7 @@ export const GUEST_MAX_MESSAGES = 300;
 export const GUEST_MAX_TRANSCRIPT_CHARS = 2_000_000;
 export const GUEST_MAX_ANSWER_CHARS = 24_000;
 export const GUEST_MAX_REASONING_CHARS = 24_000;
+export const GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS = 2;
 
 function configuredLimit(raw: string | undefined, fallback: number) {
   const parsed = Number(raw);
@@ -69,7 +70,7 @@ export function guestMaxGlobalTranscriptChars() {
 export function guestQuotaLock() {
   return db()
     .prepare(
-      "INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) SELECT ?,?,?,? WHERE 0",
+      "INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) SELECT ?,?,?,? WHERE FALSE",
     )
     .bind("guest-quota-lock", "guest-quota-lock", 0, 0);
 }
@@ -98,7 +99,7 @@ function transcriptCharsSql(
 ) {
   const exclude = excludeMessageId ? " AND m.id<>?" : "";
   const messages =
-    `(SELECT COALESCE(SUM(length(m.text)+length(m.payload)+length(COALESCE(m.citations,''))),0) FROM chat_messages m ` +
+    `(SELECT COALESCE(SUM(length(m.text)+length(m.payload)+length(COALESCE(m.citations,''))+length(COALESCE(m.usage,''))),0) FROM chat_messages m ` +
     `JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id ${op} ?${exclude})`;
   args.push(ownerValue);
   if (excludeMessageId) args.push(excludeMessageId);
@@ -112,7 +113,11 @@ function transcriptCharsSql(
     `(SELECT COALESCE(SUM(length(cr.payload)),0) FROM chat_runs cr ` +
     `JOIN chat_threads t ON t.id=cr.thread_id WHERE t.owner_id ${op} ?)`;
   args.push(ownerValue);
-  return `(${messages}+${reasoning}+${runs})`;
+  const quizzes =
+    `(SELECT COALESCE(SUM(length(q.payload)),0) FROM chat_quizzes q ` +
+    `JOIN chat_threads t ON t.id=q.thread_id WHERE t.owner_id ${op} ?)`;
+  args.push(ownerValue);
+  return `(${messages}+${reasoning}+${runs}+${quizzes})`;
 }
 
 export function guestBeginRunQuotaSql(

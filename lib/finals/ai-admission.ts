@@ -127,21 +127,26 @@ export async function admitGuestChatWrite(input: { user: string; clientIp?: stri
   const windowStart = Math.floor(now / windowMs) * windowMs;
   const expiresAt = windowStart + windowMs * 2;
   const userKey = await rateLimitDigest("chat-write-user", input.user);
-  const ipKey = input.clientIp ? await rateLimitDigest("chat-write-ip", input.clientIp) : undefined;
+  const clientIp = input.clientIp?.trim();
+  const ipKey = clientIp ? await rateLimitDigest("chat-write-ip", clientIp) : undefined;
+  const ipLimit = positiveLimit(config.FINALS_GUEST_CHAT_WRITES_IP_PER_MINUTE, 30);
   const scopes = [
     {
       key: "chat-write:user:" + userKey,
-      perMinute: Number(config.FINALS_GUEST_CHAT_WRITES_USER_PER_MINUTE) || 20,
+      perMinute: positiveLimit(config.FINALS_GUEST_CHAT_WRITES_USER_PER_MINUTE, 20),
     },
-    ...(ipKey
-      ? [{
+    ipKey
+      ? {
           key: "chat-write:ip:" + ipKey,
-          perMinute: Number(config.FINALS_GUEST_CHAT_WRITES_IP_PER_MINUTE) || 30,
-        }]
-      : []),
+          perMinute: ipLimit,
+        }
+      : {
+          key: "chat-write:ip:missing",
+          perMinute: Math.min(10, ipLimit),
+        },
     {
       key: "chat-write:global",
-      perMinute: Number(config.FINALS_GUEST_CHAT_WRITES_GLOBAL_PER_MINUTE) || 120,
+      perMinute: positiveLimit(config.FINALS_GUEST_CHAT_WRITES_GLOBAL_PER_MINUTE, 120),
     },
   ];
   await db().prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(now).run();

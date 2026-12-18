@@ -381,7 +381,14 @@ export async function startRun(
             void emitStatus().catch(() => {});
           },
         }),
-        snapshotRunSkills(owner, threadId, options.id, skillSnapshot),
+        snapshotRunSkills(
+          owner,
+          threadId,
+          options.id,
+          skillSnapshot,
+          run.assistantId,
+          guest,
+        ),
       ]);
       await emitStatus();
       const evidence = context.evidence;
@@ -487,9 +494,17 @@ export async function startRun(
           messages,key:registry.key,alias:model.alias,effort:auxiliaryEffort(model),signal,includeUsage:model.includeUsage,maxTokens:5200
         }));
         // Keep all quotes and supporting links sealed with the answer key until grading.
-        createdQuiz = await saveQuiz(owner, threadId, run.assistantId, {
-          ...parsed.data,questions,citations:[],
-        });
+        createdQuiz = await saveQuiz(
+          owner,
+          threadId,
+          run.assistantId,
+          {
+            ...parsed.data,
+            questions,
+            citations: [],
+          },
+          guest,
+        );
         text = parsed.data.title;
         await emit("delta", { text });
       } else {
@@ -509,7 +524,12 @@ export async function startRun(
               await emit("delta", { text: delta });
               if (Date.now() - lastSave >= 4500) {
                 lastSave = Date.now();
-                await save("pending");
+                const saved = await save("pending");
+                if (!saved && guest)
+                  throw new FinalsError(
+                    "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
+                    429,
+                  );
               }
             },
             async reasoning(delta, summary) {
@@ -555,7 +575,7 @@ export async function startRun(
       const quizEligible = !createdQuiz && eligible;
       signal.throwIfAborted();
       const completed = await save("complete", quizEligible);
-      finalized = true;
+      finalized = completed || !guest;
       stopPolling();
       if (!completed && guest)
         throw new FinalsError(
