@@ -438,7 +438,7 @@
 
 .chat-older-btn {
   padding: 0.4rem 0.85rem;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line);
   border-radius: 999px;
   background: var(--surface);
   color: var(--muted);
@@ -448,7 +448,7 @@
 
 .chat-older-btn:hover {
   color: var(--ink);
-  border-color: var(--line-strong);
+  border-color: var(--accent-line);
 }
 
 .chat-welcome {
@@ -516,7 +516,7 @@
 }
 
 .chat-checkpoint-divider button {
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line);
   border-radius: 999px;
   background: var(--surface);
   color: var(--muted);
@@ -527,7 +527,7 @@
 
 .chat-checkpoint-divider button:hover {
   color: var(--ink);
-  border-color: var(--line-strong);
+  border-color: var(--accent-line);
 }
 
 .chat-turn {
@@ -1743,7 +1743,7 @@
 /* --- Native Popovers (Anchored above triggers) --- */
 
 .chat-popover[popover] {
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line);
   border-radius: var(--radius, 14px);
   background: var(--surface);
   color: var(--ink);
@@ -1950,7 +1950,7 @@
   min-width: 4.1rem;
   min-height: 2rem;
   padding: 0.25rem 0.55rem;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line);
   border-radius: 8px;
   background: var(--surface-subtle);
   color: var(--ink);
@@ -1959,7 +1959,7 @@
 }
 
 .chat-effort-chip:hover {
-  border-color: var(--line-strong);
+  border-color: var(--accent-line);
 }
 
 .chat-effort-chip.is-selected {
@@ -1974,7 +1974,7 @@
   width: min(calc(100vw - 1.5rem), 28rem);
   max-height: min(85dvh, 42rem);
   padding: 0;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line);
   border-radius: var(--radius, 14px);
   background: var(--surface);
   color: var(--ink);

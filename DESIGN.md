@@ -338,7 +338,7 @@ motion:
 
 ## Components
 
-Use control-line for inputs and line-strong for secondary buttons and answer choices. Keep keyboard focus visible with a 2px outline and a 2px offset.
+Use control-line for inputs, secondary buttons, answer choices, and other interactive borders. Keep keyboard focus visible with a 2px outline and a 2px offset.
 
 
 - **Buttons (`button-primary`, `button-secondary`, `button-danger`):** Minimum `44px` interactive height (`40px` compact desktop toolbar controls), `10px` radius (`{rounded.md}`), `label-lg` typography. Never wrap primary task CTAs in full pills.
