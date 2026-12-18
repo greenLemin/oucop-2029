@@ -1,12 +1,24 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { BookOpen, List, History, Ellipsis, ClipboardList, MessageCircle, Sparkles, Zap, Files, Monitor } from "lucide-react";
+import {
+  BookOpen, List, History, Ellipsis, ClipboardList, MessageCircle,
+  Sparkles, Zap, Files, Monitor, CalendarClock, ArrowRight, X,
+} from "lucide-react";
+import { accountSignInPath } from "@/lib/account-links";
 import { courseLink } from "@/lib/finals/links";
-import { latestGuestPractice, latestGuestResult } from "@/lib/finals/guest-store";
+import { guestDueReviewSummary, latestGuestPractice, latestGuestResult } from "@/lib/finals/guest-store";
+import {
+  diagnosticDrillHref,
+  formatExamCountdown,
+  reviewQueueHref,
+  summarizeTodayStudy,
+  type TodayStudySummary,
+} from "@/lib/finals/today-study";
 import type { AttemptSummary } from "@/lib/finals/types";
 import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 import { TimeRemaining } from "./TimeRemaining";
+import { guestStudyItemsSummary } from "./useStudy";
 
 type Book = {
   id: string;
@@ -19,6 +31,7 @@ type Book = {
 };
 type Resume = { course: string; attempt: AttemptSummary; serverTime: number };
 const viewKey = "p2-finals-course-view";
+const firstRunDismissKey = "p2-finals-first-run-dismissed";
 
 const shortcuts = [
   ["Premade exams", "?tool=premade", ClipboardList],
@@ -92,17 +105,21 @@ function StudyTools({ book, list }: { book: Book; list: boolean }) {
   </>;
 }
 
-export function Bookshelf({ courses, signedIn, resume, recent, initialList = false }: {
+export function Bookshelf({ courses, signedIn, resume, recent, studySummary = null, initialList = false }: {
   courses: Book[];
   signedIn: boolean;
   resume: Resume | null;
   recent: { course: string; id: string; title: string } | null;
+  studySummary?: TodayStudySummary | null;
   initialList?: boolean;
 }) {
   const [result, setResult] = useState(recent);
   const [list, setList] = useState(initialList);
   const [failedCovers, setFailedCovers] = useState<Set<string>>(() => new Set());
   const [local, setLocal] = useState<Resume | null>(null);
+  const [localStudy, setLocalStudy] = useState<TodayStudySummary | null>(null);
+  const [dismissedFirstRun, setDismissedFirstRun] = useState(false);
+  const [quickCourseId, setQuickCourseId] = useState(courses[0]?.id ?? "");
 
   const handleCoverError = useCallback((id: string) => {
     setFailedCovers((prev) => {
@@ -114,15 +131,46 @@ export function Bookshelf({ courses, signedIn, resume, recent, initialList = fal
   }, []);
 
   useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const stored = localStorage.getItem(viewKey);
+        if (stored === "list" || stored === "books") setList(stored === "list");
+        setDismissedFirstRun(localStorage.getItem(firstRunDismissKey) === "1");
+      } catch {}
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
     if (signedIn) return;
     let active = true;
+    const courseIds = courses.map(({ id }) => id);
     const refresh = () => {
-      latestGuestResult(courses.map(({ id }) => id)).then((record) => {
+      const now = Date.now();
+      latestGuestResult(courseIds).then((record) => {
         if (active) setResult(record);
       }).catch(() => { if (active) setResult(null); });
-      latestGuestPractice(courses.map(({ id }) => id)).then((record) => {
+      latestGuestPractice(courseIds).then((record) => {
         if (active) setLocal(record);
       }).catch(() => { if (active) setLocal(null); });
+      Promise.all([
+        guestDueReviewSummary(courseIds, now).catch(() => ({ byCourse: {} as Record<string, number>, hasAttempts: false })),
+        guestStudyItemsSummary(courseIds, now).catch(() => ({} as Record<string, { dueCards: number; examDate?: string }>)),
+      ]).then(([dueReview, studyItems]) => {
+        if (!active) return;
+        setLocalStudy({
+          courses: courseIds.map((courseId) => ({
+            course: courseId,
+            dueQuestions: dueReview.byCourse[courseId] ?? 0,
+            dueCards: studyItems[courseId]?.dueCards ?? 0,
+            ...(studyItems[courseId]?.examDate ? { examDate: studyItems[courseId].examDate } : {}),
+          })),
+          hasAttempts: dueReview.hasAttempts,
+          generatedAt: now,
+        });
+      }).catch(() => {
+        if (active) setLocalStudy(null);
+      });
     };
     refresh();
     window.addEventListener("pageshow", refresh);
@@ -142,6 +190,11 @@ export function Bookshelf({ courses, signedIn, resume, recent, initialList = fal
     try { localStorage.setItem(viewKey, value); } catch {}
   }
 
+  function dismissFirstRun() {
+    setDismissedFirstRun(true);
+    try { localStorage.setItem(firstRunDismissKey, "1"); } catch {}
+  }
+
   const last = signedIn ? recent : result;
   const lastCourse = courses.find(({ id }) => id === last?.course);
   const current = signedIn ? resume : local;
@@ -149,6 +202,25 @@ export function Bookshelf({ courses, signedIn, resume, recent, initialList = fal
   const attempt = current?.attempt;
   const ViewIcon = list ? BookOpen : List;
   const action = list ? "Show book covers" : "Show course list and counts";
+
+  const rawSummary = signedIn ? studySummary : localStudy;
+  const effectiveSummary: TodayStudySummary = {
+    courses: rawSummary?.courses ?? [],
+    hasAttempts: Boolean(rawSummary?.hasAttempts || current || last),
+    generatedAt: rawSummary?.generatedAt ?? 0,
+  };
+  const today = summarizeTodayStudy(effectiveSummary, courses, effectiveSummary.generatedAt);
+  const pickedCourse = courses.find(({ id }) => id === quickCourseId) ?? courses[0];
+  const hasContinueBanner = Boolean(current && course && attempt);
+
+  const dueBreakdown =
+    today.totalDueQuestions > 0 && today.totalDueCards > 0
+      ? `${today.totalDueQuestions} question${today.totalDueQuestions === 1 ? "" : "s"} · ${today.totalDueCards} card${today.totalDueCards === 1 ? "" : "s"}`
+      : today.totalDueQuestions > 0
+        ? `${today.dueCourseCount} course${today.dueCourseCount === 1 ? "" : "s"}`
+        : today.totalDueCards > 0
+          ? `${today.totalDueCards} review card${today.totalDueCards === 1 ? "" : "s"}`
+          : "All caught up";
 
   return <>
     {current && course && attempt && (
@@ -174,6 +246,103 @@ export function Bookshelf({ courses, signedIn, resume, recent, initialList = fal
       <History size={17} aria-hidden /><span>Latest results</span>
       <strong>{lastCourse.title} · {last.title}</strong>
     </a>}
+    {!today.isFirstRun && today.urgentCourse && (
+      <section className="today-study" aria-labelledby="today-study-title">
+        <div className="today-study-main">
+          <p className="today-study-eyebrow" id="today-study-title">
+            <CalendarClock size={16} aria-hidden />
+            <span>Today&apos;s study</span>
+          </p>
+          <div className="today-study-metrics">
+            <span className="today-study-stat">
+              <strong className="count">{today.totalDue}</strong>{" "}
+              <span>due review{today.totalDue === 1 ? "" : "s"}</span>
+              <span className="today-study-detail">({dueBreakdown})</span>
+            </span>
+            <span className="today-study-sep" aria-hidden="true">·</span>
+            {today.nearestExam ? (
+              <span className="today-study-stat">
+                <strong className="count">{formatExamCountdown(today.nearestExam.days)}</strong>{" "}
+                <span>{today.nearestExam.title}</span>
+              </span>
+            ) : today.passedExam ? (
+              <span className="today-study-stat">
+                <strong>Exam date passed</strong>{" "}
+                <span>{today.passedExam.title}</span>
+              </span>
+            ) : (
+              <span className="today-study-muted">No exam date set</span>
+            )}
+            {today.totalDue > 0 && today.nearestExam?.course !== today.urgentCourse.course && (
+              <>
+                <span className="today-study-sep" aria-hidden="true">·</span>
+                <span className="today-study-muted">Next: {today.urgentCourse.title}</span>
+              </>
+            )}
+          </div>
+        </div>
+        <div className="today-study-actions">
+          <a
+            className={"button today-study-cta " + (hasContinueBanner ? "secondary" : "primary")}
+            href={today.urgentCourse.href}
+            aria-label={`Open review queue for ${today.urgentCourse.title}`}
+          >
+            <span>{today.totalDue > 0 ? "Review queue" : "Open study desk"}</span>
+            <ArrowRight size={16} aria-hidden />
+          </a>
+        </div>
+      </section>
+    )}
+    {today.isFirstRun && !dismissedFirstRun && pickedCourse && (
+      <section className="today-study today-study-quickstart" aria-labelledby="quickstart-title">
+        <div className="today-study-main">
+          <div className="today-study-quickstart-head">
+            <p className="today-study-eyebrow" id="quickstart-title">
+              <Zap size={16} aria-hidden />
+              <span>Start studying</span>
+            </p>
+            <button
+              type="button"
+              className="today-study-dismiss"
+              aria-label="Dismiss quick start"
+              title="Dismiss quick start"
+              onClick={dismissFirstRun}
+            >
+              <X size={17} aria-hidden />
+            </button>
+          </div>
+          <p className="today-study-copy">
+            Choose a course to run a short diagnostic drill or set an exam date.
+          </p>
+        </div>
+        <div className="today-study-controls">
+          <label className="sr-only" htmlFor="quickstart-course">Select a course</label>
+          <select
+            id="quickstart-course"
+            className="today-study-select"
+            value={pickedCourse.id}
+            onChange={(event) => setQuickCourseId(event.target.value)}
+          >
+            {courses.map((book) => (
+              <option key={book.id} value={book.id}>{book.title}</option>
+            ))}
+          </select>
+          <a
+            className={"button today-study-cta " + (hasContinueBanner ? "secondary" : "primary")}
+            href={diagnosticDrillHref(pickedCourse)}
+          >
+            <span>Start diagnostic drill</span>
+            <ArrowRight size={16} aria-hidden />
+          </a>
+          <a
+            className="text-link today-study-secondary"
+            href={reviewQueueHref(pickedCourse.id)}
+          >
+            Set exam date
+          </a>
+        </div>
+      </section>
+    )}
     <div className="shelf-heading">
       <h1 id="courses-title">Courses</h1>
       <a className="text-link notebook-link" href="/notebooks"><BookOpen size={17} aria-hidden /> Study Notebook</a>
@@ -219,8 +388,14 @@ export function Bookshelf({ courses, signedIn, resume, recent, initialList = fal
         );
       })}
     </nav>
-    {!signedIn && <p className="library-storage"><Monitor size={17} aria-hidden />
-      <span>Guest exam progress stays in this browser. Sign in to study across devices.</span>
-    </p>}
+    {!signedIn && (
+      <div className="library-storage">
+        <Monitor size={17} aria-hidden />
+        <span>Guest exam progress stays in this browser. Sign in to study across devices.</span>
+        <a className="button secondary small library-storage-signin" href={accountSignInPath("/")} target="_top">
+          Sign in
+        </a>
+      </div>
+    )}
   </>;
 }

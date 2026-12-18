@@ -8,6 +8,8 @@ import { applyQuestionCorrections, loadQuestionCorrections, publicHealthRepair }
 import { dueDrillTitle, listDueReview, listDueReviewStatement, listReviewState, listReviewStateStatement,
   reviewSubmissionStatements, setReviewFlag, syncReviewHistory } from "./review-state";
 import type { ReviewFilter, ReviewStateRow } from "./review-state";
+import type { StudyItem } from "./study-items";
+import { extractStudyItemsMetrics, type CourseStudySnapshot, type TodayStudySummary } from "./today-study";
 import { DEFAULT_DAILY_REVIEW_CAP, examDateCutoff, MAX_DAILY_REVIEW_CAP, normalizeDailyReviewCap } from "./study-plan";
 import { practiceKeySource } from "./tutor-study";
 import { choices } from "./types";
@@ -249,6 +251,62 @@ export async function latestLauncherPractice(user: string) {
   if (!row) return null;
   const course = findCourse(row.course);
   return course ? { course: course.id, courseTitle: course.title, attempt: summary(row, course.data), serverTime: Date.now() } : null;
+}
+
+export async function launcherStudySummary(user: string, now = Date.now()): Promise<TodayStudySummary> {
+  const ids = activeCourses.map(({ id }) => id);
+  const placeholders = ids.map(() => "?").join(", ");
+  const [dueRows, studyRows, attemptRow] = await Promise.all([
+    db().prepare(`SELECT course, COUNT(*) AS due_count FROM finals_review_state
+      WHERE user_id=? AND course IN (${placeholders}) AND due_at IS NOT NULL AND due_at<=?
+      GROUP BY course`)
+      .bind(user, ...ids, now)
+      .all<{ course: string; due_count: number | string }>()
+      .catch(() => ({ results: [] as { course: string; due_count: number | string }[] })),
+    db().prepare(`SELECT course, payload FROM finals_study_items
+      WHERE user_id=? AND course IN (${placeholders})`)
+      .bind(user, ...ids)
+      .all<{ course: string; payload: string }>()
+      .catch(() => ({ results: [] as { course: string; payload: string }[] })),
+    db().prepare(`SELECT id FROM finals_attempts
+      WHERE user_id=? AND course IN (${placeholders}) LIMIT 1`)
+      .bind(user, ...ids)
+      .first<{ id: string }>()
+      .catch(() => null),
+  ]);
+
+  const dueByCourse = new Map<string, number>();
+  for (const row of dueRows.results) {
+    dueByCourse.set(row.course, Number(row.due_count) || 0);
+  }
+
+  const itemsByCourse = new Map<string, StudyItem[]>();
+  for (const row of studyRows.results) {
+    try {
+      const parsed = JSON.parse(row.payload) as StudyItem;
+      const list = itemsByCourse.get(row.course) ?? [];
+      list.push(parsed);
+      itemsByCourse.set(row.course, list);
+    } catch {
+      // Ignore malformed study item payload.
+    }
+  }
+
+  const courses: CourseStudySnapshot[] = ids.map((courseId) => {
+    const metrics = extractStudyItemsMetrics(itemsByCourse.get(courseId) ?? [], now);
+    return {
+      course: courseId,
+      dueQuestions: dueByCourse.get(courseId) ?? 0,
+      dueCards: metrics.dueCards,
+      ...(metrics.examDate ? { examDate: metrics.examDate } : {}),
+    };
+  });
+
+  return {
+    courses,
+    hasAttempts: Boolean(attemptRow),
+    generatedAt: now,
+  };
 }
 
 async function finalizeExpired(scope: Scope) {
