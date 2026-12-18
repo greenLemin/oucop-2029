@@ -1,4 +1,5 @@
-import { bucket, db, FinalsError } from "@/lib/finals/db";
+import { bucket, config, db, FinalsError } from "@/lib/finals/db";
+import { LEASE_MS } from "@/lib/chat/multipart";
 
 export type Citation = { id: string; label: string; href: string; excerpt?:string };
 export type Usage = {
@@ -108,9 +109,33 @@ export async function getThread(owner: string, id: string) {
   return threadView(row);
 }
 
-export async function createThread(owner: string, title = "New chat") {
+export async function createThread(
+  owner: string,
+  title = "New chat",
+  options?: { guest?: boolean },
+) {
   const id = crypto.randomUUID();
   const now = Date.now();
+  const isGuest = options?.guest ?? /^tutor:[^:]+:guest:/.test(owner);
+  if (isGuest) {
+    const maxPerOwner = Number(config.FINALS_GUEST_MAX_THREADS_PER_OWNER) || 10;
+    const maxGlobal = Number(config.FINALS_GUEST_MAX_THREADS_GLOBAL) || 5000;
+    const result = await db()
+      .prepare(
+        `INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at)
+         SELECT ?,?,?,?,?
+         WHERE (SELECT COUNT(*) FROM chat_threads WHERE owner_id=?)<?
+           AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE 'tutor:%:guest:%')<?`,
+      )
+      .bind(id, owner, title, now, now, owner, maxPerOwner, maxGlobal)
+      .run();
+    if (Number(result.meta.changes ?? 0) !== 1)
+      throw new FinalsError(
+        "Guest chat limit reached. Delete an older chat or sign in to continue.",
+        429,
+      );
+    return getThread(owner, id);
+  }
   await db()
     .prepare(
       "INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at) VALUES(?,?,?,?,?)",
@@ -121,17 +146,21 @@ export async function createThread(owner: string, title = "New chat") {
 }
 
 export function fullTextQuery(query: string) {
-  return (query.normalize("NFKC").match(/[\p{L}\p{N}]{2,}/gu) ?? [])
-    .slice(0, 18)
-    .map((word) => '"' + word + '"*')
-    .join(" OR ");
+  const words = [
+    ...new Set(
+      (query.normalize("NFKC").match(/[\p{L}\p{N}]{2,}/gu) ?? [])
+        .map((word) => word.toLowerCase())
+        .filter((word) => word !== "or"),
+    ),
+  ];
+  return words.slice(0, 18).join(" OR ");
 }
 
 export async function listThreads(owner: string, q = "") {
   const match = fullTextQuery(q);
   const like = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
   const where = match
-    ? " AND (title ILIKE ? ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_search WHERE to_tsvector('simple',content) @@ websearch_to_tsquery('simple',?) AND kind='message'))"
+    ? " AND (title ILIKE ? ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_messages WHERE search @@ websearch_to_tsquery('english',?)))"
     : q
       ? " AND title ILIKE ? ESCAPE '\\'"
       : "";
@@ -203,15 +232,16 @@ export async function deleteThread(owner: string, id: string) {
       "Stop the active response before deleting this chat.",
       409,
     );
+  const leaseCutoff = Date.now() - LEASE_MS;
   const reserved = await db()
     .prepare(
       `UPDATE chat_threads SET active_run_id='deleting' WHERE id=? AND owner_id=?
      AND active_run_id IS NULL
      AND NOT EXISTS (SELECT 1 FROM chat_attachments a LEFT JOIN chat_upload_sessions s ON s.attachment_id=a.id
-       WHERE a.thread_id=chat_threads.id AND a.status='uploading' AND (s.state IS NULL OR s.state NOT IN ('open','complete')))
+       WHERE a.thread_id=chat_threads.id AND a.status='uploading' AND (s.state IS NULL OR (s.state NOT IN ('open','complete') AND (s.lease_at IS NULL OR s.lease_at >= ?))))
      RETURNING id`,
     )
-    .bind(id, owner)
+    .bind(id, owner, leaseCutoff)
     .first();
   if (!reserved && thread.activeRunId !== "deleting")
     throw new FinalsError("The chat is busy.", 409);
@@ -227,12 +257,13 @@ export async function deleteThread(owner: string, id: string) {
     const uploads = await db()
       .prepare(
         `SELECT a.object_key,s.upload_id FROM chat_upload_sessions s
-      JOIN chat_attachments a ON a.id=s.attachment_id WHERE a.thread_id=? AND a.user_id=? AND s.state='open'`,
+      JOIN chat_attachments a ON a.id=s.attachment_id WHERE a.thread_id=? AND a.user_id=? AND s.state!='complete'`,
       )
       .bind(id, owner)
       .all<{ object_key: string; upload_id: string }>();
     for (const { object_key, upload_id } of uploads.results) {
-      await bucket().resumeMultipartUpload(object_key, upload_id).abort();
+      if (!(await bucket().head(object_key)))
+        await bucket().resumeMultipartUpload(object_key, upload_id).abort();
     }
     for (let i = 0; i < results.length; i += 1000)
       await bucket().delete(

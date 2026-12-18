@@ -1,5 +1,5 @@
 import {meter} from "./meter";
-import {admitProviderCall,releaseProviderCall} from "@/lib/finals/ai-admission";
+import {admitGuestThreadWrite,admitProviderCall,releaseProviderCall} from "@/lib/finals/ai-admission";
 import { z } from "zod";
 import type { TutorScope } from "./tutor";
 import { deleteAttachment, listAttachments, readAttachment, saveExtractedPages, uploadAttachment } from "./files";
@@ -103,7 +103,7 @@ async function body<Shape extends z.ZodType>(
 export async function chatAction(request: Request, path: string[], owner: string, tutor?: TutorScope) {
   return meter.run(async (kind,call)=>{
     const pool=tutor?(tutor.guest?"anonymous":"tutor"):"private-chat";
-    const id=await admitProviderCall({user:tutor?.user??owner,pool,clientIp:request.headers.get("cf-connecting-ip")??undefined});
+    const id=await admitProviderCall({user:tutor?.user??owner,pool,clientIp:request.headers.get("cf-connecting-ip")?.trim()||undefined,unseededGuest:tutor?.unseededGuest});
     const start=Date.now();
     let success=false;
     try{const result=await call();success=true;return result}
@@ -161,16 +161,20 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
   if (resource === "skills" && !action) {
     if (!item && method === "GET")
       return json({ skills: await listSkills(owner) });
-    if (!item && method === "POST")
+    if (!item && method === "POST") {
+      if (tutor?.guest) throw new FinalsError("Sign in to save custom skills.", 401);
       return json(
         { skill: await putSkill(owner, await body(request, skillShape)) },
         201,
       );
+    }
     if (id.safeParse(item).success) {
-      if (method === "PATCH")
+      if (method === "PATCH") {
+        if (tutor?.guest) throw new FinalsError("Sign in to save custom skills.", 401);
         return json({
           skill: await putSkill(owner, await body(request, skillShape), item),
         });
+      }
       if (method === "DELETE") {
         await deleteSkill(owner, item);
         return new Response(null, { status: 204 });
@@ -187,11 +191,26 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
           ),
         });
       if (method === "POST") {
+        if (tutor?.guest) {
+          await admitGuestThreadWrite({
+            user: tutor.user,
+            clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+          });
+        }
         const input = await body(
           request,
           z.object({ title: title.optional() }),
         );
-        return json({ thread: await createThread(owner, input.title) }, 201);
+        return json(
+          {
+            thread: await createThread(
+              owner,
+              input.title,
+              tutor?.guest ? { guest: true } : undefined,
+            ),
+          },
+          201,
+        );
       }
     } else if (id.safeParse(item).success) {
       if (!action) {
@@ -223,7 +242,7 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
         }
       }
       if (action === "attachments")
-        return attachmentAction(request, owner, item, path.slice(3));
+        return attachmentAction(request, owner, item, path.slice(3), tutor);
       if (action === "runs" && !subaction) {
         if (method === "POST" && !target) {
           const input = await body(request, runShape);
@@ -244,6 +263,7 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
         }
       }
       if (action === "index" && !target && method === "POST") {
+        if (tutor?.guest) throw new FinalsError("Sign in to upload files.", 401);
         const { id: attachment } = await body(request, z.object({ id }));
         const { key, embedding } = await chatConfiguration();
         if (!key || !embedding?.alias)
@@ -279,14 +299,24 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
   throw new FinalsError("Chat action not found.", 404);
 }
 
-async function attachmentAction(request: Request, owner: string, thread: string, path: string[]) {
+async function attachmentAction(
+  request: Request,
+  owner: string,
+  thread: string,
+  path: string[],
+  tutor?: TutorScope,
+) {
   const [file, action, part] = path;
   const method = request.method;
   if (!file) {
     if (method === "GET") return json({ attachments: await listAttachments(thread, owner) });
-    if (method === "POST") return json({ attachment: await uploadAttachment(request, thread, owner) }, 201);
+    if (method === "POST") {
+      if (tutor?.guest) throw new FinalsError("Sign in to upload files.", 401);
+      return json({ attachment: await uploadAttachment(request, thread, owner) }, 201);
+    }
   }
   if (file === "multipart" && !action && method === "POST") {
+    if (tutor?.guest) throw new FinalsError("Sign in to upload files.", 401);
     const input = await body(request, z.object({
       attachmentId: id.optional(), name: z.string().optional(), mimeType: z.string().optional(),
       size: z.number().optional(), duration: z.number().optional(),
@@ -299,11 +329,16 @@ async function attachmentAction(request: Request, owner: string, thread: string,
       await deleteAttachment(thread, owner, file);
       return new Response(null, { status: 204 });
     }
-    if (action === "parts" && part && method === "PUT")
+    if (action === "parts" && part && method === "PUT") {
+      if (tutor?.guest) throw new FinalsError("Sign in to upload files.", 401);
       return json({ part: await uploadPart(request, thread, owner, file, Number(part)) });
-    if (action === "complete" && !part && method === "POST")
+    }
+    if (action === "complete" && !part && method === "POST") {
+      if (tutor?.guest) throw new FinalsError("Sign in to upload files.", 401);
       return json({ attachment: await completeMultipart(thread, owner, file) });
+    }
     if (action === "extract" && !part && method === "POST") {
+      if (tutor?.guest) throw new FinalsError("Sign in to upload files.", 401);
       const input = await body(request, z.object({
         pages: z.array(z.object({
           content: z.string(),

@@ -8,7 +8,7 @@ import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemptContext } from "@/lib/finals/guest-store";
 import { calculationDrill, eligibleTemplates } from "@/lib/finals/calculation-templates";
-import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
+import type { GuestBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
 import { courseApi, courseLink } from "@/lib/finals/links";
 import {
@@ -188,11 +188,22 @@ export function GuestPractice({
   const startQuickDrill = (topic: string) => {
     const title = topic === "mixed" ? "Mixed practice" : objectives.find(o => o.id === topic)?.title ?? topic;
     void makeDrill("Quick drill · " + title, "catalog", async () => {
-      const response = await fetch(courseApi(course) + "/guest-bank?pool=drills", {
-        cache: "no-store", signal: AbortSignal.timeout(15000),
+      const reviewMap = new Map(reviewItems.map(({ question, missed }) => [question.id, missed]));
+      const missedIds: string[] = [];
+      const reviewedIds: string[] = [];
+      for (const [id, missed] of reviewMap) {
+        if (missed) { if (missedIds.length < 1000) missedIds.push(id); }
+        else if (reviewedIds.length < 1000) reviewedIds.push(id);
+      }
+      const response = await fetch(courseApi(course) + "/guest-bank", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ focus: topic, missedIds, reviewedIds }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
       });
       const { questions } = await readData<{ questions: Question[] }>(response);
-      return selectGuestDrillQuestions({}, questions, objectives, topic, reviewItems);
+      return questions;
     });
   };
   const startCalculationDrill = () => {
