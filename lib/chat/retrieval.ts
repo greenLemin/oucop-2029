@@ -1,6 +1,10 @@
 import { courses, findCourse } from "@/lib/finals/catalog";
-import { retrieveWorkspaceCourseEvidence } from "@/lib/finals/corpus";
-import { askTerms, excerpt } from "@/lib/finals/evidence";
+import { findCourseMeta } from "@/lib/finals/catalog-meta";
+import {
+  retrieveWorkspaceCourseEvidence,
+  retrieveWorkspaceMultiCourseEvidence,
+} from "@/lib/finals/corpus";
+import { askTerms, excerpt, searchTerms } from "@/lib/finals/evidence";
 import { sourceLink } from "@/lib/finals/links";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
@@ -16,7 +20,7 @@ import {
 } from "./provider";
 import { fullTextQuery, type Citation, type Turn } from "./store";
 
-type Attachment = {
+export type Attachment = {
   id: string;
   name: string;
   mime_type: string;
@@ -50,7 +54,7 @@ const vectorWidth = 256;
 
 export function courseSources(course?: string) {
   return courses.filter(({ id }) => !course || id === course).flatMap(({ id, title }) =>
-    (findCourse(id)?.data.documents ?? []).map((document) => ({
+    (findCourseMeta(id)?.documents ?? []).map((document) => ({
       id: id + ":" + document.id,
       course: title,
       label: document.title,
@@ -58,7 +62,7 @@ export function courseSources(course?: string) {
   );
 }
 
-async function attachmentRows(owner: string, thread: string) {
+export async function attachmentRows(owner: string, thread: string) {
   const { results } = await db()
     .prepare(
       `SELECT id,name,mime_type,object_key,size,status FROM chat_attachments
@@ -80,11 +84,10 @@ function chunksAt(thread: string, owner: string, ids: string[], match: string) {
   return match
     ? db()
         .prepare(
-          `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_search s
-      JOIN chat_attachment_chunks c ON s.item_id=c.id
+          `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c
       JOIN chat_attachments a ON a.id=c.attachment_id
-      WHERE to_tsvector('simple',s.content) @@ websearch_to_tsquery('simple',?) AND s.kind='chunk' AND s.thread_id=? AND a.user_id=? AND a.id IN (${param})
-      ORDER BY item_id LIMIT 36`,
+      WHERE c.search @@ websearch_to_tsquery('english',?) AND a.thread_id=? AND a.user_id=? AND a.id IN (${param})
+      ORDER BY c.id LIMIT 36`,
         )
         .bind(match, thread, owner, ...ids)
         .all<Chunk>()
@@ -365,8 +368,8 @@ async function searchHistory(
     fts
       ? db()
           .prepare(
-            `SELECT item_id AS id FROM chat_search WHERE to_tsvector('simple',content) @@ websearch_to_tsquery('simple',?) AND thread_id=?
-      AND kind='message' ORDER BY item_id LIMIT 30`,
+            `SELECT id FROM chat_messages WHERE search @@ websearch_to_tsquery('english',?) AND thread_id=?
+      ORDER BY id LIMIT 30`,
           )
           .bind(fts, thread)
           .all<{ id: string }>()
@@ -386,8 +389,9 @@ async function searchHistory(
   const semanticMatches: string[] = [];
   if (semantic && vectorRows.length) {
     const query = vector(semantic.values);
+    const results = vectorRows;
     semanticMatches.push(
-      ...vectorRows
+      ...results
         .filter(({ id }) => ancestorIds.has(id))
         .map(({ id, data }) => {
           const embedding = new Float32Array(Uint8Array.from(data).buffer);
@@ -455,6 +459,7 @@ export async function retrieveContext(input: {
   query: string;
   history: Turn[];
   attachments: string[];
+  prefetchedAttachments?: Attachment[];
   sourceIds: string[];
   evidenceOnly: boolean;
   credential: string;
@@ -466,10 +471,10 @@ export async function retrieveContext(input: {
 }) {
   const { thread, owner, query, signal, embedding } = input;
   const terms = askTerms(query);
-  const fts = fullTextQuery(terms.join(" "));
+  const fts = fullTextQuery(searchTerms(query).join(" "));
   const chosen = new Set(input.sourceIds);
   const selected = new Set(input.attachments);
-  const all = await attachmentRows(owner, thread);
+  const all = input.prefetchedAttachments ?? (await attachmentRows(owner, thread));
   if ([...selected].some((id) => !all.some((file) => file.id === id)))
     throw new FinalsError("An attachment is unavailable in this thread.", 404);
   const restrict = chosen.size > 0 || (input.evidenceOnly && selected.size > 0);
@@ -494,60 +499,97 @@ export async function retrieveContext(input: {
   if (!semantic && (terms.length || files.length))
     input.onStatus("Full-text retrieval");
 
-  signal.throwIfAborted();
-  const courseTasks = courses.flatMap(({ id }) => {
-    if (input.course && id !== input.course) return [];
-    const include = restrict
-      ? new Set(
-          [...chosen]
-            .filter((source) => source.startsWith(id + ":"))
-            .map((source) => source.slice(id.length + 1)),
-        )
-      : undefined;
-    if ((include && !include.size) || (!terms.length && !include?.size))
-      return [];
-    const scope = findCourse(id);
-    return scope ? [{ id, include, scope }] : [];
-  });
+  const targets = courses
+    .filter(({ id }) => !input.course || id === input.course)
+    .map(({ id }) => {
+      const include = restrict
+        ? new Set(
+            [...chosen]
+              .filter((source) => source.startsWith(id + ":"))
+              .map((source) => source.slice(id.length + 1)),
+          )
+        : undefined;
+      if ((include && !include.size) || (!terms.length && !include?.size))
+        return null;
+      const scope = findCourse(id);
+      return scope ? { id, scope, include } : null;
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+
   const forcedIds = files
     .filter(({ id }) => selected.has(id) || chosen.has(id))
     .map(({ id }) => id);
-  const [courseResults, { chunks, hits, matchedMedia }, forced, history] =
-    await Promise.all([
-      Promise.all(
-        courseTasks.map(async ({ id, include, scope }) => {
-          try {
-            const matches = await retrieveWorkspaceCourseEvidence(
-              { course: id, ...scope },
-              query,
-              include,
-              semantic,
-              signal,
-              input.tutorPrompt,
-            );
-            return matches.map((match) => ({
-              score: match.score,
-              sourceId: id + ":" + match.source.documentId,
-              label: match.source.label,
-              href: sourceLink(id, match.source),
-              text: match.text,
-            }));
-          } catch {
-            signal.throwIfAborted();
-            input.onStatus("Some course materials are temporarily unavailable.");
-            return [] as Candidate[];
-          }
-        }),
-      ),
-      privateSearch(thread, owner, files, fts, semantic, signal),
-      chunksAt(thread, owner, forcedIds, ""),
-      !input.evidenceOnly
-        ? searchHistory(thread, input.history, fts, semantic)
-        : Promise.resolve([] as string[]),
-    ]);
-  signal.throwIfAborted();
-  for (const matches of courseResults) candidates.push(...matches);
 
+  const [courseCandidates, privateResult, forced, history] = await Promise.all([
+    (async () => {
+      const items: Candidate[] = [];
+      if (targets.length > 1 && !restrict) {
+        signal.throwIfAborted();
+        try {
+          const matches = await retrieveWorkspaceMultiCourseEvidence(
+            targets.map(({ id, scope }) => ({ course: id, ...scope })),
+            query,
+            semantic,
+            signal,
+            input.tutorPrompt,
+            () => input.onStatus("Some course materials are temporarily unavailable."),
+          );
+          for (const match of matches) {
+            items.push({
+              score: match.score,
+              sourceId: match.course + ":" + match.source.documentId,
+              label: match.source.label,
+              href: sourceLink(match.course, match.source),
+              text: match.text,
+            });
+          }
+        } catch {
+          signal.throwIfAborted();
+          input.onStatus("Some course materials are temporarily unavailable.");
+        }
+      } else {
+        let unavailable = false;
+        const perCourse = await Promise.all(
+          targets.map(async ({ id, scope, include }) => {
+            signal.throwIfAborted();
+            try {
+              const matches = await retrieveWorkspaceCourseEvidence(
+                { course: id, ...scope },
+                query,
+                include,
+                semantic,
+                signal,
+                input.tutorPrompt,
+              );
+              return matches.map((match) => ({
+                score: match.score,
+                sourceId: id + ":" + match.source.documentId,
+                label: match.source.label,
+                href: sourceLink(id, match.source),
+                text: match.text,
+              }));
+            } catch {
+              signal.throwIfAborted();
+              unavailable = true;
+              return [];
+            }
+          }),
+        );
+        if (unavailable)
+          input.onStatus("Some course materials are temporarily unavailable.");
+        for (const courseItems of perCourse) items.push(...courseItems);
+      }
+      return items;
+    })(),
+    privateSearch(thread, owner, files, fts, semantic, signal),
+    chunksAt(thread, owner, forcedIds, ""),
+    !input.evidenceOnly
+      ? searchHistory(thread, input.history, fts, semantic)
+      : Promise.resolve([] as string[]),
+  ]);
+  candidates.push(...courseCandidates);
+
+  const { chunks, hits, matchedMedia } = privateResult;
   const existing = new Set(chunks.map(({ id }) => id));
   chunks.push(...forced.results.filter(({ id }) => !existing.has(id)));
   for (const chunk of chunks) {

@@ -64,6 +64,12 @@ try {
     version: "V1",
   });
   assert.equal(start.questions.length, 34);
+  const startedCourse = await call("/courses/pharmacokinetics");
+  assert.ok(
+    startedCourse.includes(`aria-label="Resume Practice exam V1"`) &&
+      startedCourse.includes(`href="/courses/pharmacokinetics?attempt=${id}"`),
+    "Expected V1 booklet resume link on /courses/pharmacokinetics after starting V1",
+  );
   const qid = start.questions[0].id;
   await call(endpoint, {
     action: "save",
@@ -96,10 +102,8 @@ try {
   };
   await call("/api/guest/import", guest);
   await call("/api/guest/import", guest);
-  assert.equal(
-    (await call(endpoint + "?view=attempt&id=" + importedId)).answers[qid],
-    "B",
-  );
+  const imported = await call(endpoint + "?view=attempt&id=" + importedId);
+  assert.equal(imported.answers[qid], "B");
   const resume = await call(endpoint + "?view=attempt&id=" + id);
   assert.equal(resume.answers[qid], "A");
   const graded = await call(endpoint, {
@@ -108,6 +112,28 @@ try {
     revision: resume.revision,
   });
   assert.ok(graded.submittedAt);
+  const openStillRanked = await call("/courses/pharmacokinetics");
+  assert.ok(
+    openStillRanked.includes(`aria-label="Resume Practice exam V1"`) &&
+      openStillRanked.includes(
+        `href="/courses/pharmacokinetics?attempt=${importedId}"`,
+      ),
+    "Expected open V1 attempt to stay ranked ahead of submitted attempt",
+  );
+  const gradedImported = await call(endpoint, {
+    action: "submit",
+    id: importedId,
+    revision: imported.revision,
+  });
+  assert.ok(gradedImported.submittedAt);
+  const submittedCourse = await call("/courses/pharmacokinetics");
+  assert.ok(
+    submittedCourse.includes(`aria-label="View results"`) &&
+      submittedCourse.includes(
+        `href="/courses/pharmacokinetics?attempt=${importedId}&amp;section=history"`,
+      ),
+    "Expected V1 booklet results link on /courses/pharmacokinetics after submitting V1",
+  );
   await call(endpoint + "?view=review");
   await call(endpoint + "?view=attempts");
   await db.auth.admin.updateUserById(user.id, {
