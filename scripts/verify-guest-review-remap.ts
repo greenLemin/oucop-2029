@@ -8,6 +8,7 @@ import {
   putGuestAI,
   remapGuestReviewSources,
   startGuestAIExam,
+  startGuestDrill,
   startGuestReview,
   updateGuestAttempt,
 } from "../lib/finals/guest-store";
@@ -307,5 +308,15 @@ assert.deepEqual(await acknowledgeUnchangedGuestDrills([preReview2]), [review2.i
 // 6. Legacy orphan drill remains intact in IndexedDB because it was not acknowledged.
 const remaining = await exportGuestDrillAttempts();
 assert.deepEqual(remaining.map((d) => d.id), [legacyDrillId]);
+
+// 7. Due review drills persist and export the explicit dueDrill marker with the server-compatible title.
+const dueSource = await startGuestDrill(course, "Quick drill", questions);
+await updateGuestAttempt(course, dueSource.id, { qid: "q-ai-1", answer: "B" }, objectives);
+await updateGuestAttempt(course, dueSource.id, { submit: true }, objectives);
+const dueDrill = await startGuestReview(course, [{ attemptId: dueSource.id, qid: "q-ai-1" }], banks, { dueDrill: true });
+const dueExport = (await exportGuestDrillAttempts()).find((record) => record.id === dueDrill.id);
+assert.ok(dueExport, "due review drill is exported");
+assert.equal(dueExport.title, "Due review drill");
+assert.equal(dueExport.dueDrill, true, "due review drill persists and exports the explicit dueDrill marker");
 
 console.log("Guest review drill source remapping checks passed.");

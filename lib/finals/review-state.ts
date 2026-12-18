@@ -1,6 +1,9 @@
 import { gradeAnswer } from "./answers";
 import { db } from "./db";
+import { dueDrillTitle } from "./review-constants";
 import type { AttemptState, Question } from "./types";
+
+export { dueDrillTitle } from "./review-constants";
 
 type Scope = { user: string; course: string };
 type Submission = {
@@ -32,7 +35,11 @@ type PendingAttempt = {
 const day = 86_400_000;
 const historyPageSize = 16;
 const historyBatchSize = 4;
-export const dueDrillTitle = "Due review drill";
+const advanceCondition = `(
+          finals_review_state.missed=1
+          OR (finals_review_state.due_from_flag=0 AND finals_review_state.due_at IS NOT NULL AND finals_review_state.due_at<=excluded.last_submission_at)
+          OR (excluded.streak=1 AND (finals_review_state.due_at IS NULL OR finals_review_state.due_at<=excluded.last_submission_at))
+        )`;
 
 export function reviewSubmissionStatements(scope: Scope, submission: Submission) {
   const database = db();
@@ -74,18 +81,18 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
         missed=excluded.missed,
         due_at=CASE
           WHEN excluded.missed=1 THEN excluded.due_at
-          WHEN excluded.streak=1 THEN excluded.last_submission_at + CASE WHEN finals_review_state.streak=0 THEN ? ELSE ? END
+          WHEN ${advanceCondition} THEN excluded.last_submission_at + CASE WHEN finals_review_state.streak=0 THEN ? ELSE ? END
           WHEN finals_review_state.flagged=0 AND finals_review_state.explicit_flag=1 THEN finals_review_state.due_at
           ELSE COALESCE(finals_review_state.due_at, excluded.due_at)
         END,
         due_from_flag=CASE
-          WHEN excluded.missed=1 OR excluded.streak=1 THEN 0
+          WHEN excluded.missed=1 OR ${advanceCondition} THEN 0
           WHEN finals_review_state.due_at IS NOT NULL OR finals_review_state.explicit_flag=1 THEN finals_review_state.due_from_flag
           ELSE excluded.due_from_flag
         END,
         streak=CASE
           WHEN excluded.missed=1 THEN 0
-          WHEN excluded.streak=1 THEN LEAST(finals_review_state.streak+1, 2)
+          WHEN ${advanceCondition} THEN LEAST(finals_review_state.streak+1, 2)
           ELSE finals_review_state.streak
         END,
         last_submission_at=excluded.last_submission_at,
@@ -150,6 +157,23 @@ export async function syncReviewHistory(scope: Scope, loadQuestions: (attemptId:
     await database.batch(submissions.flatMap((submission) => reviewSubmissionStatements(scope, submission)));
   }
   return rows.length > historyPageSize;
+}
+
+export async function reconcileStaleReviewState(scope: Scope) {
+  await db().prepare(`
+    UPDATE finals_review_state SET
+      due_at=CASE
+        WHEN due_from_flag=1 THEN NULL
+        ELSE last_submission_at + CASE WHEN streak=0 THEN ? ELSE ? END
+      END,
+      due_from_flag=0,
+      streak=CASE
+        WHEN due_from_flag=1 THEN streak
+        ELSE LEAST(streak+1, 2)
+      END
+    WHERE user_id=? AND course=? AND missed=0 AND flagged=0
+      AND due_at IS NOT NULL AND due_at<=last_submission_at
+  `).bind(3 * day, 7 * day, scope.user, scope.course).run();
 }
 
 export async function listReviewState(scope: Scope) {
