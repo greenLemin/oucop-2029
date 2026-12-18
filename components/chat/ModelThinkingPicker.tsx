@@ -107,6 +107,7 @@ export function ModelThinkingPicker({
         id={id}
         ref={popoverRef}
         popover="auto"
+        role="group"
         className="chat-popover chat-model-popover"
         data-align="end"
         aria-label="Model and thinking level"
