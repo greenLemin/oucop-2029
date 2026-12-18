@@ -25,6 +25,7 @@ export async function guestQuestions(course: string, questions: Question[], corr
 // Authored arrays are immutable for the lifetime of a Worker. Cache only a
 // digest, never a student's data or an in-flight request from another context.
 const revisions = new WeakMap<Question[], { corrections: string; digest: string }>();
+const noQuestions: Question[] = [];
 
 export async function guestRevisions(course: string, data: CourseData, versions: string[]) {
   const [active, hydrated] = await Promise.all([
@@ -32,7 +33,7 @@ export async function guestRevisions(course: string, data: CourseData, versions:
     versions.length ? hydrateCourseData(course, data) : Promise.resolve(data),
   ]);
   return Object.fromEntries(await Promise.all(versions.map(async version => {
-    const questions = hydrated.exams[version] ?? [];
+    const questions = hydrated.exams[version] ?? noQuestions;
     const key = active.size ? JSON.stringify(questions.map(q => active.get(q.id)?.revision)) : "";
     const cached = revisions.get(questions);
     if (cached?.corrections === key) return [version, cached.digest] as const;

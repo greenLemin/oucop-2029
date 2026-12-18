@@ -193,8 +193,9 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
     tool === "ai" || tool === "drills" || tool === "premade" ? tool : undefined;
   const guestPractice = !user && (current === "practice" || current === "review");
   const guestData = guestPractice ? await hydrateCourseData(course, catalog.data).catch(() => null) : null;
-  const revisions = guestData ? await guestRevisions(course, guestData, versions).catch(() => null) : null;
-  const drillableIds = guestData && !attemptId && revisions
+  const guestBankReady = Boolean(guestData && versions.every((version) => Boolean(guestData.exams[version]?.length)));
+  const revisions = guestData && guestBankReady ? await guestRevisions(course, guestData, versions).catch(() => null) : null;
+  const drillableIds = guestData && guestBankReady && !attemptId && revisions
     ? [...new Set(guestDrillPool(guestData, versions).flatMap(q => q.objectiveIds))] : [];
   // Evidence page lists are used server-side. The picker and local grader
   // need only the objective labels, including those on historical attempts.

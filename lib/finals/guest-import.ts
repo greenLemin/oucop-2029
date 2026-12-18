@@ -1,11 +1,11 @@
 import { z } from "zod";
-import { findCourse, loadCourseExam, versionTitle } from "./catalog";
+import { findCourse, loadCourseBank, versionTitle } from "./catalog";
 import { gradeAnswer, sanitizeAnswer } from "./answers";
 import { db, FinalsError } from "./db";
 import { applyQuestionCorrections, loadQuestionCorrections } from "./question-grading";
 import { reviewSubmissionStatements } from "./review-state";
 import { guestAttemptId, isSameGuestAttempt } from "./guest-import-contract";
-import type { AttemptState, Question } from "./types";
+import type { AttemptState, CourseData, Question } from "./types";
 
 const uuid = z.string().uuid();
 const answer = z.union([
@@ -52,9 +52,21 @@ function parseBody(value: unknown) {
   return parsed.data.records;
 }
 
-async function validRecord(record: ImportRecord) {
+type CourseBank = Awaited<ReturnType<typeof loadCourseBank>>;
+
+function loadBank(banks: Map<string, Promise<CourseBank>>, course: string, data: CourseData) {
+  let bank = banks.get(course);
+  if (!bank) {
+    bank = loadCourseBank(course, data);
+    banks.set(course, bank);
+  }
+  return bank;
+}
+
+async function validRecord(record: ImportRecord, banks: Map<string, Promise<CourseBank>>) {
   const catalog = findCourse(record.course);
-  const questions = catalog ? await loadCourseExam(record.course, record.version, catalog.data) : undefined;
+  const bank = catalog ? await loadBank(banks, catalog.id, catalog.data) : undefined;
+  const questions = bank && Object.hasOwn(bank.exams, record.version) ? bank.exams[record.version] : undefined;
   if (!catalog || !questions?.length) throw new FinalsError("A guest record refers to an unavailable exam.", 422);
   const allowed = new Set(questions.map(({ id }) => id));
   if (Object.keys(record.answers).some((id) => !allowed.has(id)) ||
@@ -81,7 +93,8 @@ async function validRecord(record: ImportRecord) {
 
 export async function importGuestRecords(userId: string, value: unknown) {
   const records = parseBody(value);
-  const validated = await Promise.all(records.map(validRecord));
+  const banks = new Map<string, Promise<CourseBank>>();
+  const validated = await Promise.all(records.map((record) => validRecord(record, banks)));
   const database = db();
   const now = Date.now();
 

@@ -9,9 +9,9 @@ import { choices } from "./types";
 import { featuredVersions } from "./premade";
 import { finalObjectives } from "./final-scope";
 export { versionTitle } from "./premade";
-import type { AttemptState, CourseData, CourseSummary, Objective, Question, QuestionReview, QuestionView } from "./types";
+import type { AttemptState, CourseData, Objective, Question, QuestionReview, QuestionView } from "./types";
 
-import { courses, activeCourses } from "./course-meta";
+import { courses } from "./course-meta";
 export { courses, activeCourses } from "./course-meta";
 
 const dataByCourse: Readonly<Record<string, CourseData>> = {
@@ -54,6 +54,12 @@ const MAX_CACHED_BANKS = 2;
 const MAX_CACHED_EXAMS = 6;
 const bankCache = new Map<string, { bank: CourseBank; until: number }>();
 const examCache = new Map<string, { questions: Question[]; until: number }>();
+const pendingBanks = new Map<string, Promise<CourseBank>>();
+const pendingExams = new Map<string, Promise<Question[] | undefined>>();
+
+function isHydratedCourseData(data?: CourseData): boolean {
+  return Boolean(data && (Object.keys(data.exams).length > 0 || (data.drills?.length ?? 0) > 0));
+}
 
 function pruneAndSet<T>(cache: Map<string, { until: number } & T>, key: string, entry: { until: number } & T, max: number) {
   const now = Date.now();
@@ -70,6 +76,14 @@ function pruneAndSet<T>(cache: Map<string, { until: number } & T>, key: string, 
   cache.set(key, entry);
 }
 
+function trackPending<T>(pending: Map<string, Promise<T>>, key: string, promise: Promise<T>) {
+  const tracked = promise.finally(() => {
+    if (pending.get(key) === tracked) pending.delete(key);
+  });
+  pending.set(key, tracked);
+  return tracked;
+}
+
 function orderExams(exams: Record<string, Question[]>, data?: CourseData): Record<string, Question[]> {
   const orderedKeys = data?.examMeta
     ? [...Object.keys(data.examMeta).filter((version) => Object.hasOwn(exams, version)),
@@ -82,6 +96,22 @@ function orderExams(exams: Record<string, Question[]>, data?: CourseData): Recor
   return Object.fromEntries(orderedKeys.map((version) => [version, exams[version]]));
 }
 
+function normalizeBank(payload: unknown): CourseBank | undefined {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+  const raw = payload as { exams?: unknown; drills?: unknown };
+  if (raw.exams !== undefined && (!raw.exams || typeof raw.exams !== "object" || Array.isArray(raw.exams))) return undefined;
+  if (raw.drills !== undefined && !Array.isArray(raw.drills)) return undefined;
+  const exams: Record<string, Question[]> = {};
+  for (const [version, questions] of Object.entries((raw.exams ?? {}) as Record<string, unknown>)) {
+    if (!Array.isArray(questions)) return undefined;
+    exams[version] = questions as Question[];
+  }
+  return {
+    exams,
+    drills: Array.isArray(raw.drills) ? raw.drills as Question[] : [],
+  };
+}
+
 async function fetchCourseBankFromSupabase(course: string, version?: string): Promise<CourseBank> {
   const [{ database }, { FinalsError }] = await Promise.all([import("@/db"), import("./db")]);
   const client = database();
@@ -89,12 +119,9 @@ async function fetchCourseBankFromSupabase(course: string, version?: string): Pr
     course_id: course,
     exam_version: version ?? null,
   });
-  if (!rpc.error && rpc.data && typeof rpc.data === "object") {
-    const payload = rpc.data as { exams?: Record<string, Question[]>; drills?: Question[] };
-    return {
-      exams: payload.exams && typeof payload.exams === "object" ? payload.exams : {},
-      drills: Array.isArray(payload.drills) ? payload.drills : [],
-    };
+  if (!rpc.error) {
+    const bank = normalizeBank(rpc.data);
+    if (bank) return bank;
   }
 
   // Fallback to direct PostgREST queries on primary-key-indexed tables if the
@@ -151,21 +178,25 @@ async function fetchCourseBankFromSupabase(course: string, version?: string): Pr
 }
 
 export async function loadCourseBank(course: string, data?: CourseData): Promise<CourseBank> {
-  if (data && (Object.keys(data.exams).length > 0 || (data.drills?.length ?? 0) > 0)) {
-    return { exams: data.exams, drills: data.drills ?? [] };
-  }
+  if (data && isHydratedCourseData(data)) return { exams: data.exams, drills: data.drills ?? [] };
   const now = Date.now();
   const cached = bankCache.get(course);
   if (cached && cached.until > now) return cached.bank;
-  const fetched = await fetchCourseBankFromSupabase(course);
-  const bank: CourseBank = { exams: orderExams(fetched.exams, data), drills: fetched.drills };
-  pruneAndSet(bankCache, course, { bank, until: Date.now() + BANK_TTL_MS }, MAX_CACHED_BANKS);
-  return bank;
+  const pending = pendingBanks.get(course);
+  if (pending) return pending;
+  return trackPending(pendingBanks, course, (async () => {
+    const fetched = await fetchCourseBankFromSupabase(course);
+    const bank: CourseBank = { exams: orderExams(fetched.exams, data), drills: fetched.drills };
+    pruneAndSet(bankCache, course, { bank, until: Date.now() + BANK_TTL_MS }, MAX_CACHED_BANKS);
+    return bank;
+  })());
 }
 
 export async function loadCourseExam(course: string, version: string, data?: CourseData): Promise<Question[] | undefined> {
-  if (data && Object.hasOwn(data.exams, version)) return data.exams[version];
-  if (data?.examMeta && !Object.hasOwn(data.examMeta, version)) return undefined;
+  if (data && isHydratedCourseData(data)) {
+    return Object.hasOwn(data.exams, version) ? data.exams[version] : undefined;
+  }
+  if (data?.examMeta && (!Object.hasOwn(data.examMeta, version) || data.examMeta[version]?.total === 0)) return undefined;
   const now = Date.now();
   const cachedBank = bankCache.get(course);
   if (cachedBank && cachedBank.until > now) {
@@ -174,27 +205,31 @@ export async function loadCourseExam(course: string, version: string, data?: Cou
   const cacheKey = course + ":" + version;
   const cachedExam = examCache.get(cacheKey);
   if (cachedExam && cachedExam.until > now) return cachedExam.questions;
-  const fetched = await fetchCourseBankFromSupabase(course, version);
-  const questions = Object.hasOwn(fetched.exams, version) ? fetched.exams[version] : undefined;
-  if (!questions?.length) return undefined;
-  pruneAndSet(examCache, cacheKey, { questions, until: Date.now() + BANK_TTL_MS }, MAX_CACHED_EXAMS);
-  return questions;
+  const pending = pendingExams.get(cacheKey);
+  if (pending) return pending;
+  return trackPending(pendingExams, cacheKey, (async () => {
+    const fetched = await fetchCourseBankFromSupabase(course, version);
+    const questions = Object.hasOwn(fetched.exams, version) ? fetched.exams[version] : undefined;
+    if (!questions?.length) return undefined;
+    pruneAndSet(examCache, cacheKey, { questions, until: Date.now() + BANK_TTL_MS }, MAX_CACHED_EXAMS);
+    return questions;
+  })());
 }
 
 export async function hydrateCourseData(course: string, data: CourseData): Promise<CourseData> {
-  if (Object.keys(data.exams).length > 0 || (data.drills?.length ?? 0) > 0) return data;
+  if (isHydratedCourseData(data)) return data;
   const bank = await loadCourseBank(course, data);
   return { ...data, exams: bank.exams, drills: bank.drills };
 }
 
 export async function loadAllQuestions(course: string, data?: CourseData): Promise<Question[]> {
-  if (data && Object.keys(data.exams).length > 0) return allQuestions(data);
+  if (data && isHydratedCourseData(data)) return allQuestions(data);
   const bank = await loadCourseBank(course, data);
   return Object.values(bank.exams).flat();
 }
 
 export async function loadQuestionBank(course: string, data?: CourseData): Promise<Question[]> {
-  if (data && (Object.keys(data.exams).length > 0 || (data.drills?.length ?? 0) > 0)) return questionBank(data);
+  if (data && isHydratedCourseData(data)) return questionBank(data);
   const bank = await loadCourseBank(course, data);
   return [...Object.values(bank.exams).flat(), ...bank.drills];
 }
@@ -209,9 +244,7 @@ export async function loadResolveQuestions(
   ids: string[],
   version?: string | null,
 ): Promise<Question[]> {
-  if (Object.keys(data.exams).length > 0 || (data.drills?.length ?? 0) > 0) {
-    return resolveQuestions(data, ids);
-  }
+  if (data && isHydratedCourseData(data)) return resolveQuestions(data, ids);
   if (version) {
     const exam = await loadCourseExam(course, version, data);
     if (exam?.length) {

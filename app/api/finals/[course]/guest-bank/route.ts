@@ -25,11 +25,14 @@ export async function GET(request: Request, context: { params: Promise<{ course:
     const corrections = await loadQuestionCorrections({ course, user: "" });
     if (version) {
       const exam = await loadCourseExam(course, version, data);
-      if (!exam?.length) throw new FinalsError("Choose an available exam or quick drill.", 404);
+      if (!exam?.length) throw new FinalsError("Course questions are temporarily unavailable. Try again soon.", 503);
       const questions = await guestQuestions(course, exam, corrections);
       return json({ version, revision: await guestBankDigest(questions), questions });
     }
     const hydrated = await hydrateCourseData(course, data);
+    if (!unavailable && versions.some((version) => !hydrated.exams[version]?.length)) {
+      throw new FinalsError("Course questions are temporarily unavailable. Try again soon.", 503);
+    }
     const questions = guestDrillPool(hydrated, unavailable ? [] : versions);
     return json({ questions: await guestQuestions(course, questions, corrections) });
   } catch (error) {
