@@ -1396,6 +1396,16 @@ export function ChatDesk({
         sourceIds={sourceIds}
         evidenceOnly={evidenceOnly}
         onToggleSource={(id) => toggle(id, sourceIds, setSourceIds)}
+        onBatchToggleSources={(ids, selected) =>
+          setSourceIds((prev) => {
+            const next = new Set(prev);
+            for (const id of ids) {
+              if (selected) next.add(id);
+              else next.delete(id);
+            }
+            return Array.from(next);
+          })
+        }
         onToggleEvidenceOnly={() => setEvidenceOnly((e) => !e)}
         onClear={() => {
           setSourceIds([]);

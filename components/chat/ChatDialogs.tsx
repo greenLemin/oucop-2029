@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import {
+  documentKindLabel,
   skillSlug,
   type AttachmentItem,
   type Checkpoint,
@@ -463,6 +464,7 @@ export function SourcesDialog({
   sourceIds,
   evidenceOnly,
   onToggleSource,
+  onBatchToggleSources,
   onToggleEvidenceOnly,
   onClear,
 }: {
@@ -473,10 +475,12 @@ export function SourcesDialog({
   sourceIds: string[];
   evidenceOnly: boolean;
   onToggleSource: (id: string) => void;
+  onBatchToggleSources: (ids: string[], selected: boolean) => void;
   onToggleEvidenceOnly: () => void;
   onClear: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const selectedSet = useMemo(() => new Set(sourceIds), [sourceIds]);
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase();
     const map = new Map<string, CourseSource[]>();
@@ -484,7 +488,8 @@ export function SourcesDialog({
       if (
         q &&
         !s.label.toLowerCase().includes(q) &&
-        !s.course.toLowerCase().includes(q)
+        !s.course.toLowerCase().includes(q) &&
+        !documentKindLabel(s.kind).toLowerCase().includes(q)
       )
         continue;
       const list = map.get(s.course);
@@ -525,28 +530,79 @@ export function SourcesDialog({
           <input
             type="search"
             aria-label="Filter course materials"
-            placeholder="Filter documents by name or course…"
+            placeholder="Filter documents by name, type, or course…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
         </div>
 
         <div className="chat-source-groups">
-          {grouped.map(([course, items]) => (
-            <div className="chat-source-group" key={course}>
-              <h4>{course}</h4>
-              {items.map((item) => (
-                <label className="chat-source-item" key={item.id}>
-                  <input
-                    type="checkbox"
-                    checked={sourceIds.includes(item.id)}
-                    onChange={() => onToggleSource(item.id)}
-                  />
-                  <span>{item.label}</span>
-                </label>
-              ))}
-            </div>
-          ))}
+          {grouped.length === 0 ? (
+            <p className="chat-dialog-empty">No matching sources.</p>
+          ) : (
+            grouped.map(([course, items]) => {
+              const visibleIds = items.map((item) => item.id);
+              const selectedCount = items.filter((item) =>
+                selectedSet.has(item.id),
+              ).length;
+              const allSelected =
+                items.length > 0 && selectedCount === items.length;
+              return (
+                <div className="chat-source-group" key={course}>
+                  <div className="chat-source-group-head">
+                    <h4>{course}</h4>
+                    <div className="chat-source-group-actions">
+                      <button
+                        type="button"
+                        className="chat-source-bulk-btn"
+                        disabled={allSelected}
+                        aria-label={`Select all visible sources in ${course}`}
+                        onClick={() => onBatchToggleSources(visibleIds, true)}
+                      >
+                        Select all
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-source-bulk-btn"
+                        disabled={selectedCount === 0}
+                        aria-label={`Clear visible sources in ${course}`}
+                        onClick={() => onBatchToggleSources(visibleIds, false)}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+                  {items.map((item) => {
+                    const kindLabel = documentKindLabel(item.kind);
+                    return (
+                      <label className="chat-source-item" key={item.id}>
+                        <input
+                          type="checkbox"
+                          checked={selectedSet.has(item.id)}
+                          onChange={() => onToggleSource(item.id)}
+                        />
+                        <span className="chat-source-label">{item.label}</span>
+                        {(kindLabel || typeof item.pages === "number") && (
+                          <span className="chat-source-meta">
+                            {kindLabel && (
+                              <span className="chat-source-badge">
+                                {kindLabel}
+                              </span>
+                            )}
+                            {typeof item.pages === "number" && (
+                              <span className="chat-source-pages">
+                                {item.pages} {item.pages === 1 ? "p." : "pp."}
+                              </span>
+                            )}
+                          </span>
+                        )}
+                      </label>
+                    );
+                  })}
+                </div>
+              );
+            })
+          )}
         </div>
 
         <div className="chat-dialog-actions">

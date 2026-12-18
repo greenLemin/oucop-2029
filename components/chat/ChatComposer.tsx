@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
+import { ArrowUp, BookOpen, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
 import { RecoverableErrorBanner } from "@/components/ui/async-state";
@@ -479,6 +479,31 @@ export function ChatComposer(props: Props) {
               onOpenFiles={props.onOpenFiles}
               disabled={props.busy}
             />
+            <button
+              type="button"
+              className={
+                "chat-sources-chip" +
+                (props.selectedSources.length > 0 || props.evidenceOnly ? " is-active" : "")
+              }
+              onClick={props.onOpenSources}
+              disabled={props.busy}
+              aria-label={
+                props.selectedSources.length > 0
+                  ? `Focus on sources (${props.selectedSources.length} selected)`
+                  : props.evidenceOnly
+                    ? "Focus on sources (sources only)"
+                    : "Focus on specific sources"
+              }
+            >
+              <BookOpen size={15} aria-hidden="true" />
+              <span>
+                {props.selectedSources.length > 0
+                  ? `Sources (${props.selectedSources.length})`
+                  : props.evidenceOnly
+                    ? "Sources (Only)"
+                    : "Sources"}
+              </span>
+            </button>
           </div>
 
           <div className="chat-composer-right">

@@ -5,7 +5,7 @@ import { SiteHeader } from "@/components/finals/Shell";
 import { Bookshelf } from "@/components/finals/Bookshelf";
 import { activeCourses } from "@/lib/finals/catalog";
 import { findCourseMeta } from "@/lib/finals/catalog-meta";
-import { latestLauncherPractice, latestLauncherResult } from "@/lib/finals/attempts";
+import { launcherStudySummary, latestLauncherPractice, latestLauncherResult } from "@/lib/finals/attempts";
 import { config, isOwner } from "@/lib/finals/db";
 import { GuestMerge } from "@/components/finals/GuestMerge";
 
@@ -25,10 +25,11 @@ export default async function Launcher() {
   const [user, cookieStore] = await Promise.all([getAccount(), cookies()]);
   const initialList = cookieStore.get("p2-finals-course-view")?.value === "list";
   const canChat = chatAllowed(user);
-  const [resume, recent] = user ? await Promise.all([
+  const [resume, recent, studySummary] = user ? await Promise.all([
     latestLauncherPractice(user.userId).catch(() => null),
     latestLauncherResult(user.userId).catch(() => null),
-  ]) : [null, null];
+    launcherStudySummary(user.userId).catch(() => null),
+  ]) : [null, null, null];
 
   return (
     <>
@@ -45,6 +46,7 @@ export default async function Launcher() {
           signedIn={Boolean(user)}
           resume={resume}
           recent={recent}
+          studySummary={studySummary}
           initialList={initialList}
         />
         {canChat && (
