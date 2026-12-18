@@ -76,7 +76,8 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const objectives = finalObjectives(catalog.data);
   const calculationTopics = calculationDrillCapabilities(course, objectives).topics;
   const examVersions = Object.keys(catalog.data.exams);
-  const offlineHealthExams = current === "practice" && !attemptId && await healthExamsUnavailable(course, catalog.data);
+  const offlineHealthExams = current === "practice" && !attemptId
+    && await healthExamsUnavailable(course, catalog.data).catch(() => true);
   const versions = offlineHealthExams ? [] : examVersions;
   const hasMocks = versions.some(isMockVersion);
   const format = {

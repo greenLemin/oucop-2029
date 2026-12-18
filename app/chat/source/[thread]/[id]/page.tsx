@@ -16,20 +16,37 @@ export default async function SourcePage({ params, searchParams }: Props) {
   if (!user || !chatAllowed(user)) notFound();
   const { thread, id } = await params;
   const { chunk, t } = await searchParams;
-  const file = await db()
-    .prepare(
-      "SELECT a.name, a.mime_type FROM chat_attachments a JOIN chat_threads t ON t.id = a.thread_id WHERE a.id = ? AND a.thread_id = ? AND a.user_id = ? AND t.owner_id = ?",
-    )
-    .bind(id, thread, user.userId, user.userId)
-    .first<{ name: string; mime_type: string }>();
+  let file: { name: string; mime_type: string } | null = null;
+  try {
+    file = await db()
+      .prepare(
+        "SELECT a.name, a.mime_type FROM chat_attachments a JOIN chat_threads t ON t.id = a.thread_id WHERE a.id = ? AND a.thread_id = ? AND a.user_id = ? AND t.owner_id = ?",
+      )
+      .bind(id, thread, user.userId, user.userId)
+      .first<{ name: string; mime_type: string }>();
+  } catch (error) {
+    console.error("chat_source_file_error", {
+      name: error instanceof Error ? error.name : "Unknown",
+    });
+    throw new Error("Could not load this private source.");
+  }
   if (!file) notFound();
-  const part = chunk
-    ? await db()
+  let part: { content: string; locator: string | null } | null = null;
+  let partUnavailable = false;
+  if (chunk) {
+    try {
+      part = await db()
         .prepare("SELECT content, locator FROM chat_attachment_chunks WHERE id = ? AND attachment_id = ?")
         .bind(chunk, id)
-        .first<{ content: string; locator: string | null }>()
-    : null;
-  if (chunk && !part) notFound();
+        .first<{ content: string; locator: string | null }>();
+    } catch (error) {
+      console.error("chat_source_chunk_error", {
+        name: error instanceof Error ? error.name : "Unknown",
+      });
+      partUnavailable = true;
+    }
+    if (!partUnavailable && !part) notFound();
+  }
   let locator: { page?: number; slide?: number; section?: string } = {};
   try {
     locator = JSON.parse(part?.locator || "{}");
@@ -81,7 +98,15 @@ export default async function SourcePage({ params, searchParams }: Props) {
         </section>
       )}
 
-      {!part && !video && (
+      {partUnavailable && (
+        <section className="source-viewer-card" role="status">
+          <p className="notice">
+            This source excerpt is temporarily unavailable. You can still download the original file above.
+          </p>
+        </section>
+      )}
+
+      {!part && !partUnavailable && !video && (
         <div className="source-viewer-card">
           <p className="muted">Download the original file above to view its full contents.</p>
         </div>

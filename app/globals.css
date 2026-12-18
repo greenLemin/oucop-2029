@@ -3817,3 +3817,242 @@
     .library-header .masthead-actions { gap: .25rem; }
   }
 }
+
+@layer components {
+  /* --- Route Error Boundaries --- */
+  .route-error-panel {
+    margin-top: 1.5rem;
+    padding: clamp(1.5rem, 3.2vw, 2.5rem);
+  }
+
+  .route-error-inner {
+    max-width: 36rem;
+    text-align: left;
+  }
+
+  .route-error-heading {
+    font-family: var(--font-title), Palatino, serif;
+    font-size: clamp(1.375rem, 2.2vw, 1.5rem);
+    font-weight: 500;
+    line-height: 1.25;
+    letter-spacing: -0.015em;
+    color: var(--ink);
+  }
+
+  .route-error-body {
+    margin-top: .65rem;
+    color: var(--muted);
+    font-size: .9375rem;
+    line-height: 1.6;
+  }
+
+  .route-error-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .75rem;
+    margin-top: 1.75rem;
+  }
+
+  .route-error-action {
+    min-height: 2.75rem;
+    border-radius: 10px;
+    padding: .6rem 1.25rem;
+  }
+
+  .route-error-link {
+    min-height: 2.75rem;
+    padding: .5rem .65rem;
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    color: var(--accent-ink);
+    font-size: .875rem;
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .route-error-link:hover {
+    text-decoration: underline;
+    text-underline-offset: .25em;
+  }
+
+  /* --- Route Loading Skeletons --- */
+  .skeleton-block {
+    display: block;
+    background: var(--surface-subtle);
+    border-radius: 8px;
+  }
+
+  .skeleton-block.is-raised {
+    background: var(--paper-raised);
+  }
+
+  .skeleton-shelf-title {
+    width: min(14rem, 55%);
+    height: 2rem;
+  }
+
+  .skeleton-shelf-action {
+    width: 7.5rem;
+    height: 2.5rem;
+    border-radius: 10px;
+  }
+
+  .skeleton-book-entry {
+    display: flex;
+    flex-direction: column;
+    gap: .65rem;
+  }
+
+  .skeleton-book-cover {
+    width: 100%;
+    aspect-ratio: 255 / 396;
+    border-radius: 6px;
+  }
+
+  .skeleton-book-meta {
+    width: 72%;
+    height: .95rem;
+  }
+
+  .skeleton-course-header {
+    display: flex;
+    align-items: center;
+    gap: .85rem;
+    padding-bottom: .75rem;
+  }
+
+  .skeleton-course-glyph {
+    width: 2.25rem;
+    height: 2.75rem;
+    border-radius: 6px;
+    flex: none;
+  }
+
+  .skeleton-course-title {
+    width: min(19rem, 62%);
+    height: 1.85rem;
+  }
+
+  .skeleton-course-code {
+    width: 5.5rem;
+    height: 1.1rem;
+  }
+
+  .skeleton-course-nav {
+    display: flex;
+    align-items: center;
+    gap: 1.5rem;
+    padding-block: .65rem .75rem;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .skeleton-course-tab {
+    width: 4.5rem;
+    height: 1.15rem;
+  }
+
+  .skeleton-panel {
+    margin-top: 1.5rem;
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+    padding: clamp(1.5rem, 3vw, 2.25rem);
+  }
+
+  .skeleton-line {
+    height: 1rem;
+    width: 100%;
+  }
+
+  .skeleton-line.is-heading {
+    height: 1.5rem;
+    width: min(18rem, 65%);
+  }
+
+  .skeleton-line.is-medium {
+    width: 78%;
+  }
+
+  .skeleton-line.is-short {
+    width: 48%;
+  }
+
+  .skeleton-button {
+    width: 9.5rem;
+    height: 2.75rem;
+    border-radius: 10px;
+    margin-top: .5rem;
+  }
+
+  .chat-loading-shell {
+    display: grid;
+    grid-template-columns: 268px minmax(0, 1fr);
+    min-height: 100dvh;
+    background: var(--paper);
+  }
+
+  .chat-loading-sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: .75rem;
+    padding: 1rem .85rem;
+    background: var(--surface);
+    border-right: 1px solid var(--line);
+  }
+
+  .chat-loading-main {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    width: 100%;
+    max-width: 46rem;
+    margin-inline: auto;
+    padding: 2rem var(--gutter) 1.5rem;
+    gap: 2rem;
+  }
+
+  .chat-loading-thread {
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+  }
+
+  .chat-loading-composer {
+    height: 3.5rem;
+    width: 100%;
+    border-radius: var(--radius-composer);
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+
+  .skeleton-notebook-row {
+    display: flex;
+    align-items: center;
+    gap: 1.1rem;
+    padding-block: 1rem;
+    border-top: 1px solid var(--line);
+  }
+
+  @media (max-width: 52rem) {
+    .chat-loading-shell {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .chat-loading-sidebar {
+      display: none;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    @keyframes clarity-skeleton-pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.62; }
+    }
+
+    .skeleton-block {
+      animation: clarity-skeleton-pulse 1.8s cubic-bezier(0.2, 0, 0, 1) infinite;
+    }
+  }
+}
