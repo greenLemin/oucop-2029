@@ -197,9 +197,20 @@ async function replayRun(request: Request, run: RunReplay) {
   const encoder = new TextEncoder();
   const flow = new TransformStream<Uint8Array, Uint8Array>();
   const writer = flow.writable.getWriter();
+  const disconnect = new AbortController();
+  void writer.closed.then(
+    () => disconnect.abort(),
+    () => disconnect.abort(),
+  );
+  const timeoutController = new AbortController();
+  const timeoutTimer = setTimeout(
+    () => timeoutController.abort(),
+    120_000,
+  );
   const signal = AbortSignal.any([
     request.signal,
-    AbortSignal.timeout(120_000),
+    timeoutController.signal,
+    disconnect.signal,
   ]);
   const emit = async (event: string, data: unknown) => {
     signal.throwIfAborted();
@@ -207,7 +218,6 @@ async function replayRun(request: Request, run: RunReplay) {
       encoder.encode("event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n"),
     );
   };
-  void writer.closed.catch(() => {});
   const task = (async () => {
     try {
       await emit("start", {
@@ -259,6 +269,7 @@ async function replayRun(request: Request, run: RunReplay) {
           .catch(() => {});
       }
     } finally {
+      clearTimeout(timeoutTimer);
       await writer.close().catch(() => {});
     }
   })();
@@ -279,8 +290,6 @@ export async function startRun(
   options: RunInput,
   tutor?: TutorScope,
 ) {
-  const existing = await getRunReplay(owner, threadId, options.id);
-  if (existing) return replayRun(request, existing);
   const registry = await chatConfiguration();
   const model = registry.models.find(({ key }) => key === options.model);
   if (
@@ -293,6 +302,15 @@ export async function startRun(
       "Choose a model and reasoning level that passed OU verification.",
       409,
     );
+  }
+  const existing = await getRunReplay(owner, threadId, options);
+  if (existing) {
+    if (tutor?.guest)
+      await admitGuestChatWrite({
+        user: tutor.user,
+        clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+      });
+    return replayRun(request, existing);
   }
   const thread = await getThread(owner, threadId);
   const [precursor, missed] = await Promise.all([

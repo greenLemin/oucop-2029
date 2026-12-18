@@ -24,7 +24,7 @@
     "verify:body-caps": "npx tsx scripts/verify-body-caps.ts",
     "verify:contrast": "node scripts/verify-contrast-tokens.mjs",
     "verify:dual-fts": "npx tsx scripts/verify-dual-fts.ts",
-    "verify:ai-exam": "npm run build && npm run verify:contrast && npm run verify:final-sync && npm run verify:pda && npm run verify:guest-practice && npm run verify:storage-gc && npm run verify:waituntil-cleanup && npm run verify:worker-size && npm run verify:body-caps && npm run verify:guest-chat-quotas && npm run verify:ai-admission-sql && tsx scripts/verify-dual-fts.ts && tsx scripts/verify-quote-quality.ts && tsc --noEmit && npm run lint && wrangler deploy --dry-run",
+    "verify:ai-exam": "npm run build && npm run verify:contrast && npm run verify:final-sync && npm run verify:pda && npm run verify:guest-practice && npm run verify:chat-runs && npm run verify:storage-gc && npm run verify:waituntil-cleanup && npm run verify:worker-size && npm run verify:body-caps && npm run verify:guest-chat-quotas && npm run verify:ai-admission-sql && tsx scripts/verify-dual-fts.ts && tsx scripts/verify-quote-quality.ts && tsc --noEmit && npm run lint && wrangler deploy --dry-run",
     "verify:preview": "npm run verify:classmate && npm run verify:chat && node scripts/migration/guest.mjs https://migration-oucop-2029.jacobalmeida200211.workers.dev"
   },
   "dependencies": {

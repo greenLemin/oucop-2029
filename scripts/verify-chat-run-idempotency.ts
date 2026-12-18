@@ -109,6 +109,15 @@ sqlite.exec(`
   );
 `);
 
+let messageLookupCount = 0;
+const guestAdmissionState = { count: 0 };
+let batchHook:
+  | {
+      test: (items: SqliteStatement[]) => boolean;
+      run: () => void;
+    }
+  | null = null;
+
 class SqliteStatement {
   constructor(
     readonly sql: string,
@@ -118,6 +127,8 @@ class SqliteStatement {
     return new SqliteStatement(this.sql, args);
   }
   private execute<T = Record<string, unknown>>() {
+    if (this.sql.includes("FROM chat_messages WHERE thread_id=? AND id=?"))
+      messageLookupCount++;
     const stmt = sqlite.prepare(this.sql);
     const trimmed = this.sql.trim().toUpperCase();
     const returnsRows =
@@ -152,13 +163,20 @@ class SqliteStatement {
 
 const mockStudy = {
   prepare: (sql: string) => new SqliteStatement(sql),
-  batch: async <T = Record<string, unknown>>(items: SqliteStatement[]) =>
-    Promise.all(items.map((item) => item.all<T>())),
+  batch: async <T = Record<string, unknown>>(items: SqliteStatement[]) => {
+    if (batchHook?.test(items)) {
+      const hook = batchHook;
+      batchHook = null;
+      hook.run();
+    }
+    return Promise.all(items.map((item) => item.all<T>()));
+  },
 };
 
 const g = globalThis as Record<string, unknown>;
 g.__VERIFY_ENV__ = { COURSE_PDFS: {} };
 g.__VERIFY_STUDY__ = mockStudy;
+g.__VERIFY_GUEST_ADMISSIONS__ = guestAdmissionState;
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -170,6 +188,18 @@ registerHooks({
     }
     if (specifier === "@/app/account") {
       return { url: "verify:account", shortCircuit: true };
+    }
+    if (
+      specifier === "./models" &&
+      context.parentURL?.endsWith("/lib/chat/runs.ts")
+    ) {
+      return { url: "verify:chat-models", shortCircuit: true };
+    }
+    if (
+      specifier === "@/lib/finals/ai-admission" &&
+      context.parentURL?.endsWith("/lib/chat/runs.ts")
+    ) {
+      return { url: "verify:ai-admission", shortCircuit: true };
     }
     return nextResolve(specifier, context);
   },
@@ -193,6 +223,42 @@ registerHooks({
         format: "module",
         shortCircuit: true,
         source: "export async function getAccount() { return null; }",
+      };
+    }
+    if (url === "verify:ai-admission") {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `export async function admitGuestChatWrite() {
+          globalThis.__VERIFY_GUEST_ADMISSIONS__.count++;
+        }`,
+      };
+    }
+    if (url === "verify:chat-models") {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `export async function chatConfiguration() {
+          return {
+            key: "verify-key",
+            embedding: undefined,
+            models: [{
+              key: "deepseek",
+              alias: "deepseek",
+              label: "DeepSeek",
+              context: 100000,
+              efforts: ["off", "high"],
+              defaultEffort: "off",
+              status: "verified",
+              reason: undefined,
+              media: [],
+              includeUsage: false,
+            }],
+          };
+        }
+        export function auxiliaryEffort(model) {
+          return model.efforts.includes("off") ? "off" : model.efforts[0];
+        }`,
       };
     }
     return nextLoad(url, context);
@@ -261,7 +327,7 @@ sqlite
   .prepare("UPDATE chat_threads SET active_run_id=NULL WHERE id=?")
   .run(THREAD);
 
-const replay = await getRunReplay(OWNER, THREAD, input.id);
+const replay = await getRunReplay(OWNER, THREAD, input);
 assert.ok(replay, "completed run must be replayable");
 assert.equal(replay.runId, input.id);
 const third = await beginRun(OWNER, THREAD, input);
@@ -388,5 +454,352 @@ assert.equal(regenReplay.assistantId, regenFirst.assistantId);
 assert.equal(regenReplay.userId, userTurn);
 assert.equal(regenReplay.text, "Original prompt");
 assert.deepEqual(counts(), beforeRegenReplay);
+
+
+async function expectConflict(fn: () => Promise<unknown>, label: string) {
+  let caught: unknown;
+  try {
+    await fn();
+  } catch (error) {
+    caught = error;
+  }
+  assert.ok(isFinalsError(caught), `${label}: expected FinalsError, got ${String(caught)}`);
+  assert.equal(caught.status, 409, `${label}: expected 409`);
+}
+
+// Input mismatch on an existing run id is rejected without creating writes.
+const countsBeforeMismatch = counts();
+const mismatchCases: Array<[string, Record<string, unknown>]> = [
+  ["text", { text: "Different prompt" }],
+  ["model", { model: "other-model" }],
+  ["effort", { effort: "high" }],
+  ["studyContext", { studyContext: { label: "Other", context: "Different" } }],
+  [
+    "preferences",
+    { preferences: { mode: "quiz", depth: "brief", count: 3, difficulty: "challenge" } },
+  ],
+  ["attachmentIds", { attachmentIds: [crypto.randomUUID()] }],
+  ["sourceIds", { sourceIds: ["other-source"] }],
+  ["skillIds", { skillIds: [crypto.randomUUID()] }],
+  ["study", { study: true }],
+  ["quiz", { quiz: true }],
+  ["evidenceOnly", { evidenceOnly: true }],
+  ["parentId", { parentId: crypto.randomUUID() }],
+  ["editId", { editId: crypto.randomUUID() }],
+  ["regenerateId", { regenerateId: crypto.randomUUID() }],
+];
+for (const [label, patch] of mismatchCases) {
+  await expectConflict(
+    () => getRunReplay(OWNER, THREAD, { ...input, ...patch } as typeof input),
+    `input mismatch ${label}`,
+  );
+  await expectConflict(
+    () => beginRun(OWNER, THREAD, { ...input, ...patch } as typeof input),
+    `beginRun mismatch ${label}`,
+  );
+}
+assert.deepEqual(counts(), countsBeforeMismatch);
+
+
+// Replay still validates the model/effort and applies guest write admission;
+// invalid or mismatched replay requests do not consume guest admission budget.
+await expectConflict(
+  () =>
+    startRun(
+      new Request("http://localhost/api/chat"),
+      OWNER,
+      THREAD,
+      { ...input, model: "other-model" },
+    ),
+  "replay model validation",
+);
+const guestScope = {
+  course: "pharmacokinetics",
+  title: "Pharmacokinetics",
+  user: "guest-1",
+  guest: true,
+};
+const admissionsBefore = guestAdmissionState.count;
+const guestReplay = await startRun(
+  new Request("http://localhost/api/chat"),
+  OWNER,
+  THREAD,
+  input,
+  guestScope,
+);
+assert.equal(guestReplay.status, 200);
+await guestReplay.text();
+assert.equal(guestAdmissionState.count, admissionsBefore + 1);
+await expectConflict(
+  () =>
+    startRun(
+      new Request("http://localhost/api/chat"),
+      OWNER,
+      THREAD,
+      { ...input, text: "guest mismatch" },
+      guestScope,
+    ),
+  "guest replay mismatch",
+);
+assert.equal(guestAdmissionState.count, admissionsBefore + 1);
+await expectConflict(
+  () =>
+    startRun(
+      new Request("http://localhost/api/chat"),
+      OWNER,
+      THREAD,
+      { ...input, model: "other-model" },
+      guestScope,
+    ),
+  "guest replay model validation",
+);
+assert.equal(guestAdmissionState.count, admissionsBefore + 1);
+
+// Cross-owner and cross-thread mismatch are rejected.
+await expectConflict(
+  () => getRunReplay("other-owner", THREAD, input),
+  "cross-owner replay",
+);
+await expectConflict(
+  () => getRunReplay(OWNER, OTHER, input),
+  "cross-thread replay",
+);
+
+// Completed run replays; interrupted/cancelled runs report an error event.
+for (const status of ["interrupted", "cancelled"] as const) {
+  const STATE_THREAD = `thread-${status}-replay`;
+  sqlite
+    .prepare(
+      "INSERT INTO chat_threads (id, owner_id, title, created_at, updated_at) VALUES (?, ?, 'New chat', ?, ?)",
+    )
+    .run(STATE_THREAD, OWNER, now, now);
+  const stateInput = {
+    id: crypto.randomUUID(),
+    text: `Prompt for ${status}`,
+    model: "deepseek",
+    effort: "off",
+  };
+  const stateRun = await beginRun(OWNER, STATE_THREAD, stateInput);
+  assert.equal(stateRun.replay, false);
+  if ("replay" in stateRun && stateRun.replay) throw new Error("unexpected replay");
+  sqlite
+    .prepare("UPDATE chat_runs SET status=?, updated_at=? WHERE id=?")
+    .run(status, Date.now(), stateInput.id);
+  sqlite
+    .prepare("UPDATE chat_messages SET status=? WHERE id=?")
+    .run(status, stateRun.assistantId);
+  sqlite
+    .prepare("UPDATE chat_threads SET active_run_id=NULL WHERE id=?")
+    .run(STATE_THREAD);
+  const beforeStateCounts = counts();
+  const stateResponse = await startRun(
+    new Request("http://localhost/api/chat"),
+    OWNER,
+    STATE_THREAD,
+    stateInput,
+  );
+  assert.equal(stateResponse.status, 200);
+  const stateBody = await stateResponse.text();
+  assert.ok(stateBody.includes("event: start"));
+  assert.ok(stateBody.includes("event: error"));
+  assert.ok(!stateBody.includes("event: done"));
+  assert.ok(
+    stateBody.includes(status === "cancelled" ? "stopped" : "interrupted"),
+  );
+  assert.deepEqual(counts(), beforeStateCounts);
+}
+
+// Edit requests replay the edited prompt and reject changed edit payloads.
+const EDIT_THREAD = "thread-edit-replay";
+sqlite
+  .prepare(
+    "INSERT INTO chat_threads (id, owner_id, title, created_at, updated_at) VALUES (?, ?, 'Saved', ?, ?)",
+  )
+  .run(EDIT_THREAD, OWNER, now, now);
+const editTarget = crypto.randomUUID();
+sqlite
+  .prepare(
+    "INSERT INTO chat_messages(id,thread_id,parent_id,role,text,status,payload,created_at) VALUES (?,?,NULL,'user',?,'complete',?,?)",
+  )
+  .run(editTarget, EDIT_THREAD, "Original edit target", JSON.stringify({ text: "Original edit target" }), now);
+const editInput = {
+  id: crypto.randomUUID(),
+  editId: editTarget,
+  text: "Edited prompt",
+  model: "deepseek",
+  effort: "off",
+};
+const editFirst = await beginRun(OWNER, EDIT_THREAD, editInput);
+assert.equal(editFirst.replay, false);
+if ("replay" in editFirst && editFirst.replay) throw new Error("unexpected replay");
+const afterEditCounts = counts();
+const editReplay = await beginRun(OWNER, EDIT_THREAD, editInput);
+assert.equal(editReplay.replay, true);
+assert.equal(editReplay.assistantId, editFirst.assistantId);
+assert.equal(editReplay.userId, editFirst.userId);
+assert.equal(editReplay.text, "Edited prompt");
+assert.equal(editReplay.input.editId, editTarget);
+assert.deepEqual(counts(), afterEditCounts);
+await expectConflict(
+  () => beginRun(OWNER, EDIT_THREAD, { ...editInput, text: "Changed edit" }),
+  "edit mismatch",
+);
+await expectConflict(
+  () => beginRun(OWNER, EDIT_THREAD, { ...editInput, editId: crypto.randomUUID() }),
+  "editId mismatch",
+);
+assert.deepEqual(counts(), afterEditCounts);
+
+// Regenerate replay validation compares regenerate options too.
+await expectConflict(
+  () => getRunReplay(OWNER, REGEN_THREAD, { ...regenInput, model: "other-model" }),
+  "regenerate model mismatch",
+);
+await expectConflict(
+  () => getRunReplay(OWNER, REGEN_THREAD, { ...regenInput, effort: "high" }),
+  "regenerate effort mismatch",
+);
+await expectConflict(
+  () => getRunReplay(OWNER, REGEN_THREAD, { ...regenInput, regenerateId: crypto.randomUUID() }),
+  "regenerate id mismatch",
+);
+await expectConflict(
+  () =>
+    getRunReplay(OWNER, REGEN_THREAD, {
+      ...regenInput,
+      preferences: { mode: "quiz", depth: "brief", count: 3, difficulty: "challenge" },
+    }),
+  "regenerate preferences mismatch",
+);
+
+// Concurrent same-runId cross-thread race: winner inserts a run on thread A
+// just before loser's batch for thread B. Loser must not update thread B.
+const RACE_A = "thread-race-a";
+const RACE_B = "thread-race-b";
+for (const id of [RACE_A, RACE_B]) {
+  sqlite
+    .prepare(
+      "INSERT INTO chat_threads (id, owner_id, title, created_at, updated_at) VALUES (?, ?, 'New chat', ?, ?)",
+    )
+    .run(id, OWNER, now, now);
+}
+const raceInput = {
+  id: crypto.randomUUID(),
+  text: "Concurrent race prompt",
+  model: "deepseek",
+  effort: "off",
+};
+const raceWinnerAssistant = crypto.randomUUID();
+const raceWinnerUser = crypto.randomUUID();
+const racePayload = JSON.stringify({ ...raceInput, text: undefined });
+let raceWinnerAfter: unknown;
+batchHook = {
+  test: (items) =>
+    items.some((item) =>
+      item.sql.includes("UPDATE chat_threads SET title=?,head_id=?,active_run_id=?"),
+    ),
+  run: () => {
+    sqlite
+      .prepare(
+        "UPDATE chat_threads SET title=?,head_id=?,active_run_id=?,revision=revision+1,updated_at=? WHERE id=?",
+      )
+      .run("Concurrent race prompt", raceWinnerAssistant, raceInput.id, now, RACE_A);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_messages(id,thread_id,parent_id,role,text,status,payload,created_at) VALUES (?,?,NULL,'user',?,'complete',?,?)",
+      )
+      .run(raceWinnerUser, RACE_A, raceInput.text, racePayload, now);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_messages(id,thread_id,parent_id,role,text,status,payload,created_at) VALUES (?,?,?,'assistant',?,'pending',?,?)",
+      )
+      .run(raceWinnerAssistant, RACE_A, raceWinnerUser, "", "{}", now);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_runs(id,thread_id,owner_id,assistant_id,status,created_at,updated_at,model,effort,payload) VALUES (?,?,?,?,'running',?,?,?,?,?)",
+      )
+      .run(
+        raceInput.id,
+        RACE_A,
+        OWNER,
+        raceWinnerAssistant,
+        now,
+        now,
+        raceInput.model,
+        raceInput.effort,
+        racePayload,
+      );
+    raceWinnerAfter = sqlite.prepare("SELECT * FROM chat_threads WHERE id=?").get(RACE_A);
+  },
+};
+const raceBefore = {
+  a: sqlite.prepare("SELECT * FROM chat_threads WHERE id=?").get(RACE_A),
+  b: sqlite.prepare("SELECT * FROM chat_threads WHERE id=?").get(RACE_B),
+  counts: counts(),
+};
+await expectConflict(() => beginRun(OWNER, RACE_B, raceInput), "concurrent race loser");
+batchHook = null;
+assert.deepEqual(
+  sqlite.prepare("SELECT * FROM chat_threads WHERE id=?").get(RACE_B),
+  raceBefore.b,
+  "loser must not mutate thread active_run_id/head_id/revision",
+);
+assert.deepEqual(
+  sqlite.prepare("SELECT * FROM chat_threads WHERE id=?").get(RACE_A),
+  raceWinnerAfter,
+  "winner thread state must remain intact",
+);
+assert.equal(
+  (sqlite.prepare("SELECT COUNT(*) AS c FROM chat_messages WHERE thread_id=?").get(RACE_B) as { c: number }).c,
+  0,
+  "loser must not insert messages",
+);
+assert.equal(
+  (sqlite.prepare("SELECT COUNT(*) AS c FROM chat_runs WHERE thread_id=?").get(RACE_B) as { c: number }).c,
+  0,
+  "loser must not insert runs",
+);
+const raceRunRow = sqlite.prepare("SELECT * FROM chat_runs WHERE id=?").get(raceInput.id) as Record<string, unknown>;
+assert.equal(raceRunRow.thread_id, RACE_A);
+assert.equal(raceRunRow.assistant_id, raceWinnerAssistant);
+
+// Disconnected replay clients stop polling promptly instead of running 120s.
+const DISC_THREAD = "thread-disconnect-replay";
+sqlite
+  .prepare(
+    "INSERT INTO chat_threads (id, owner_id, title, created_at, updated_at) VALUES (?, ?, 'New chat', ?, ?)",
+  )
+  .run(DISC_THREAD, OWNER, now, now);
+const discInput = {
+  id: crypto.randomUUID(),
+  text: "Disconnect replay prompt",
+  model: "deepseek",
+  effort: "off",
+};
+const discRun = await beginRun(OWNER, DISC_THREAD, discInput);
+assert.equal(discRun.replay, false);
+if ("replay" in discRun && discRun.replay) throw new Error("unexpected replay");
+const discResponse = await startRun(
+  new Request("http://localhost/api/chat"),
+  OWNER,
+  DISC_THREAD,
+  discInput,
+);
+assert.equal(discResponse.status, 200);
+const discReader = discResponse.body!.getReader();
+const firstChunk = await discReader.read();
+assert.ok(!firstChunk.done, "replay should emit initial chunk");
+messageLookupCount = 0;
+await new Promise((resolve) => setTimeout(resolve, 40));
+await discReader.cancel();
+await new Promise((resolve) => setTimeout(resolve, 600));
+const afterCancelCount = messageLookupCount;
+await new Promise((resolve) => setTimeout(resolve, 600));
+assert.equal(
+  messageLookupCount,
+  afterCancelCount,
+  "disconnected replay must stop polling and clean its timer",
+);
+assert.ok(afterCancelCount <= 2, `expected polling to stop quickly, saw ${afterCancelCount}`);
 
 console.log("Chat run idempotency and lost-response retry checks passed.");
