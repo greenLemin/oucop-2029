@@ -40,7 +40,7 @@ export const config = env as typeof env & {
 export function db() { return study; }
 export function bucket() { return env.COURSE_PDFS; }
 
-function assertSameOrigin(request: Request) {
+export function assertSameOrigin(request: Request) {
   const method = request.method.toUpperCase();
   if (method === "GET" || method === "HEAD") return;
   const origin = request.headers.get("Origin");
