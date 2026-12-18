@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import {
@@ -66,17 +66,23 @@ type Props = {
   onOpenCheckpoint: (checkpoint: Checkpoint) => void;
 };
 
-function QuizText({ text }: { text: string }) {
+const QUIZ_REMARK_PLUGINS = [remarkMath];
+const QUIZ_REHYPE_PLUGINS = [rehypeKatex];
+const QUIZ_MARKDOWN_COMPONENTS: Components = {
+  p: ({ children }) => <span>{children}</span>,
+};
+
+const QuizText = memo(function QuizText({ text }: { text: string }) {
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkMath]}
-      rehypePlugins={[rehypeKatex]}
-      components={{ p: ({ children }) => <span>{children}</span> }}
+      remarkPlugins={QUIZ_REMARK_PLUGINS}
+      rehypePlugins={QUIZ_REHYPE_PLUGINS}
+      components={QUIZ_MARKDOWN_COMPONENTS}
     >
       {text}
     </ReactMarkdown>
   );
-}
+});
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -584,7 +590,7 @@ const STARTERS = [
   "Quiz me on a topic",
 ];
 
-export function ChatMessageList(props: Props) {
+export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const { openCitation } = useCitationDrawer();
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -782,4 +788,4 @@ export function ChatMessageList(props: Props) {
       </div>
     </div>
   );
-}
+});
