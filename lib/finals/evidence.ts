@@ -1,8 +1,9 @@
 import { findDocument } from "./catalog";
+import { normalizedQuote } from "./source-quote";
 import type { CourseData, CoursePage, Document, Source } from "./types";
 
 const ignored = new Set("about again also and are ask been can could course describe explain for from have how identify into like more of on please some than that the their them then there these they this those use very was what when where which who why will with would you your".split(" "));
-const shortTerms = new Set("cl er h1 h2 im ir iv ka ke km pk pd po sc vd xr".split(" "));
+const shortTerms = new Set("bp c0 c1 cl cv dr dx ed er gi h1 h2 hr hx im ir iv ka ke kg km mg ml ms pd ph pk po pt rx sc t1 td tx vd wt xr".split(" "));
 const wordPattern = /[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*/gu;
 
 function searchTerm(raw: string) {
@@ -23,8 +24,7 @@ export function askTerms(question: string) {
 }
 
 export function excerpt(text: string, words: string[], limit = 670) {
-  const compact = text.normalize("NFKC").replace(/\r/g, "").replace(/\s*\|\s*/g, " ")
-    .replace(/\s+/g, " ").trim();
+  const compact = normalizedQuote(text);
   if (compact.length <= limit) return compact;
   if (limit < 2) return compact.slice(0, Math.max(0, limit));
   const terms = new Set(words);
@@ -59,7 +59,7 @@ export function excerpt(text: string, words: string[], limit = 670) {
 export type Evidence = { id: string; text: string; source: Source };
 
 export function overlappingPassages(text: string, limit = 560) {
-  const compact = text.replace(/\s+/g, " ").trim();
+  const compact = normalizedQuote(text);
   const passages: string[] = [];
   let start = 0;
   while (start < compact.length) {

@@ -13,6 +13,20 @@ type Manifest = { version: number; courses: Record<string, { answerable: number;
 const manifest = JSON.parse(await readFile(new URL("./finals-rag-benchmark.json", import.meta.url), "utf8")) as Manifest;
 const resultsArg = process.argv.find((arg) => arg.startsWith("--results="));
 assert.ok(tokens("Vd IV").includes("vd") && tokens("Vd IV").includes("iv"), "Allowlisted short PK terms should remain searchable");
+for (const [query, expected] of [
+  ["pH", ["ph"]],
+  ["mg/kg", ["mg", "kg"]],
+  ["mL/hr", ["ml", "hr"]],
+  ["GI", ["gi"]],
+  ["Rx", ["rx"]],
+  ["C0", ["c0"]],
+  ["BP", ["bp"]],
+  ["t1/2", ["t1"]],
+  ["ED ms", ["ed", "ms"]],
+] as const) {
+  assert.deepEqual(tokens(query), expected, `Short pharmacy token query ${query} should remain searchable`);
+}
+assert.deepEqual(tokens("to in of on or is at as by be it no"), [], "Common two-character English stopwords should remain excluded");
 const tailProbe = excerpt("lead phrase " + "middle context ".repeat(14) + "distinctive terminal phrase", ["terminal"], 58);
 assert.ok(tailProbe.includes("terminal") && tailProbe.length <= 58, "Short excerpts should retain a matched tail term inside the character budget");
 const history: TutorMessage[] = [
