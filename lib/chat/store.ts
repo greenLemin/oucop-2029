@@ -3,6 +3,7 @@ import {
   abortMultipartUploadIfExists,
   UPLOAD_LEASE_MS,
 } from "@/lib/chat/multipart";
+import { ftsQuery, ftsWordPattern, normalizeFtsText } from "../fts-query";
 
 export type Citation = { id: string; label: string; href: string; excerpt?:string };
 export type Usage = {
@@ -101,6 +102,8 @@ function threadView({ skillJson, ...row }: ThreadRow) {
   return { ...row, threadSkillIds: parse<string[]>(skillJson, []) };
 }
 
+export type ThreadView = ReturnType<typeof threadView>;
+
 export async function getThread(owner: string, id: string) {
   const row = await db()
     .prepare(
@@ -125,17 +128,26 @@ export async function createThread(owner: string, title = "New chat") {
 }
 
 export function fullTextQuery(query: string) {
-  return (query.normalize("NFKC").match(/[\p{L}\p{N}]{2,}/gu) ?? [])
-    .slice(0, 18)
-    .map((word) => '"' + word + '"*')
-    .join(" OR ");
+  const normalized = normalizeFtsText(query);
+  const matches = normalized.match(ftsWordPattern) ?? [];
+  const seen = new Set<string>();
+  const words: string[] = [];
+  for (const raw of matches) {
+    const word = raw.toLowerCase();
+    if (word !== "t1/2" && word.length < 2) continue;
+    if (seen.has(word)) continue;
+    seen.add(word);
+    words.push(word);
+    if (words.length === 18) break;
+  }
+  return ftsQuery(words);
 }
 
 export async function listThreads(owner: string, q = "") {
   const match = fullTextQuery(q);
   const like = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
   const where = match
-    ? " AND (title ILIKE ? ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_search WHERE to_tsvector('simple',content) @@ websearch_to_tsquery('simple',?) AND kind='message'))"
+    ? " AND (title ILIKE ? ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_search WHERE (to_tsvector('english',translate(replace(content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',translate(replace(content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('simple',?)) AND kind='message'))"
     : q
       ? " AND title ILIKE ? ESCAPE '\\'"
       : "";
@@ -144,7 +156,7 @@ export async function listThreads(owner: string, q = "") {
       `SELECT ${threadColumns} FROM chat_threads WHERE owner_id=?${where}
     ORDER BY pinned DESC,updated_at DESC LIMIT 200`,
     )
-    .bind(owner, ...(match ? [like, match] : q ? [like] : []))
+    .bind(owner, ...(match ? [like, match, match] : q ? [like] : []))
     .all<ThreadRow>();
   return results.map(threadView);
 }
@@ -160,7 +172,7 @@ async function getTurn(thread: string, id: string) {
 
 async function reconcileRun(owner: string, thread: string) {
   const now = Date.now();
-  await db().batch([
+  const result = await db().batch([
     db()
       .prepare(
         `UPDATE chat_messages SET status='interrupted' WHERE thread_id=? AND status='pending' AND id IN (
@@ -179,6 +191,7 @@ async function reconcileRun(owner: string, thread: string) {
       )
       .bind(thread, owner, thread),
   ]);
+  return result[2]?.meta.changes === 1;
 }
 
 export async function updateThread(
@@ -346,53 +359,130 @@ export async function beginRun(
   owner: string,
   threadId: string,
   input: RunInput,
+  existingThread?: ThreadView,
 ) {
-  await reconcileRun(owner, threadId);
-  const thread = await getThread(owner, threadId);
-  if (thread.activeRunId)
-    throw new FinalsError("A response is already running in this chat.", 409);
-  if (
-    await db()
-      .prepare("SELECT id FROM chat_runs WHERE id=?")
-      .bind(input.id)
-      .first()
-  ) {
+  if (input.editId && input.regenerateId)
     throw new FinalsError(
-      "This request was already received. Reopen the chat to see its response.",
-      409,
+      "Choose either a message to edit or a response to regenerate.",
     );
+  let thread: ThreadView;
+  if (existingThread) {
+    if (existingThread.activeRunId) {
+      const cleared = await reconcileRun(owner, threadId);
+      if (!cleared)
+        throw new FinalsError("A response is already running in this chat.", 409);
+      thread = { ...existingThread, activeRunId: null };
+    } else {
+      thread = existingThread;
+    }
+  } else {
+    await reconcileRun(owner, threadId);
+    thread = await getThread(owner, threadId);
+    if (thread.activeRunId)
+      throw new FinalsError("A response is already running in this chat.", 409);
   }
 
   let parentId = input.parentId ?? thread.headId;
   let userId = crypto.randomUUID();
   let text = input.text?.trim() ?? "";
-  if (input.editId) {
-    const original = await getTurn(threadId, input.editId);
-    if (original?.role !== "user")
-      throw new FinalsError("The message to edit is unavailable.", 404);
-    parentId = original.parentId;
-  }
-  if (input.regenerateId) {
-    const answer = await getTurn(threadId, input.regenerateId);
-    const prompt =
-      answer?.role === "assistant" && answer.parentId
-        ? await getTurn(threadId, answer.parentId)
-        : null;
-    if (prompt?.role !== "user")
-      throw new FinalsError("The response to regenerate is unavailable.", 404);
-    const previous = parse<Partial<RunInput>>(prompt.payload, {});
-    input = {
-      ...previous,
-      ...Object.fromEntries(
-        Object.entries(input).filter(([, value]) => value !== undefined),
-      ),
-      id: input.id,
-      model: input.model,
-      effort: input.effort,
-    };
-    parentId = prompt.parentId;
-    userId = prompt.id;
-    text = prompt.text;
+  let hasHistory = thread.title !== "New chat" || Boolean(input.regenerateId);
+  let parentVerified = false;
+
+  if (!input.editId && !input.regenerateId) {
+    const checkParent = Boolean(parentId);
+    const checkHistory = !hasHistory;
+    const checks = [
+      db().prepare("SELECT id FROM chat_runs WHERE id=?").bind(input.id),
+      ...(checkParent
+        ? [
+            db()
+              .prepare(
+                `SELECT ${messageColumns} FROM chat_messages WHERE thread_id=? AND id=?`,
+              )
+              .bind(threadId, parentId),
+          ]
+        : []),
+      ...(checkHistory
+        ? [
+            db()
+              .prepare(
+                "SELECT id FROM chat_messages WHERE thread_id=? AND role='user' LIMIT 1",
+              )
+              .bind(threadId),
+          ]
+        : []),
+    ];
+    const results = await db().batch(checks);
+    let idx = 0;
+    if (results[idx++].results.length) {
+      throw new FinalsError(
+        "This request was already received. Reopen the chat to see its response.",
+        409,
+      );
+    }
+    if (checkParent) {
+      if (!results[idx++].results.length)
+        throw new FinalsError("Branch not found.", 404);
+      parentVerified = true;
+    }
+    if (checkHistory) {
+      hasHistory = results[idx++].results.length > 0;
+    }
+  } else {
+    const checkHistory = !hasHistory;
+    const targetId = input.editId ?? input.regenerateId!;
+    const checks = [
+      db().prepare("SELECT id FROM chat_runs WHERE id=?").bind(input.id),
+      db()
+        .prepare(
+          `SELECT ${messageColumns} FROM chat_messages WHERE thread_id=? AND id=?`,
+        )
+        .bind(threadId, targetId),
+      ...(checkHistory
+        ? [
+            db()
+              .prepare(
+                "SELECT id FROM chat_messages WHERE thread_id=? AND role='user' LIMIT 1",
+              )
+              .bind(threadId),
+          ]
+        : []),
+    ];
+    const results = await db().batch(checks);
+    if (results[0].results.length) {
+      throw new FinalsError(
+        "This request was already received. Reopen the chat to see its response.",
+        409,
+      );
+    }
+    const target = results[1].results[0] as MessageRow | undefined;
+    if (checkHistory) hasHistory = results[2].results.length > 0;
+    if (input.editId) {
+      if (target?.role !== "user")
+        throw new FinalsError("The message to edit is unavailable.", 404);
+      parentId = target.parentId;
+    }
+    if (input.regenerateId) {
+      const prompt =
+        target?.role === "assistant" && target.parentId
+          ? await getTurn(threadId, target.parentId)
+          : null;
+      if (prompt?.role !== "user")
+        throw new FinalsError("The response to regenerate is unavailable.", 404);
+      const previous = parse<Partial<RunInput>>(prompt.payload, {});
+      input = {
+        ...previous,
+        ...Object.fromEntries(
+          Object.entries(input).filter(([, value]) => value !== undefined),
+        ),
+        id: input.id,
+        model: input.model,
+        effort: input.effort,
+      };
+      parentId = prompt.parentId;
+      userId = prompt.id;
+      text = prompt.text;
+    }
   }
   if (!text && input.quizFromId) text = "Quiz me on this answer.";
   if (!text && input.drillQuizId)
@@ -400,7 +490,7 @@ export async function beginRun(
   if (!text && input.quiz) text = "Quiz me on the current topic.";
   if (!text && !input.attachmentIds?.length)
     throw new FinalsError("Enter a message or attach a file.");
-  if (parentId && !(await getTurn(threadId, parentId)))
+  if (parentId && !parentVerified && !(await getTurn(threadId, parentId)))
     throw new FinalsError("Branch not found.", 404);
 
   const assistantId = crypto.randomUUID();
@@ -408,19 +498,10 @@ export async function beginRun(
   const owned =
     "EXISTS (SELECT id FROM chat_threads WHERE id=? AND owner_id=? AND active_run_id=?)";
   const { id: runId } = input;
-  const settings = JSON.stringify(
-    input.threadSkillIds ?? thread.threadSkillIds,
-  );
-  const { results: historyRows } = input.regenerateId
-    ? { results: [] }
-    : await db()
-        .prepare(
-          "SELECT id FROM chat_messages WHERE thread_id=? AND role='user' LIMIT 1",
-        )
-        .bind(threadId)
-        .all();
+  const threadSkillIds = input.threadSkillIds ?? thread.threadSkillIds;
+  const settings = JSON.stringify(threadSkillIds);
   const title =
-    thread.title === "New chat" && !historyRows.length && !input.regenerateId
+    thread.title === "New chat" && !hasHistory && !input.regenerateId
       ? text.slice(0, 75) || "Attachment chat"
       : thread.title;
   const result = await db().batch([
@@ -489,7 +570,7 @@ export async function beginRun(
       "The chat changed in another tab. Reload and try again.",
       409,
     );
-  return { assistantId, userId, input, text };
+  return { assistantId, userId, input, text, threadSkillIds };
 }
 
 export async function cancelRun(

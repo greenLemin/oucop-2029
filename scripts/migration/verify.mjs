@@ -37,10 +37,26 @@ async function call(path, body, status = 200) {
     ? JSON.parse(text)
     : text;
 }
+async function postStatus(path, headers = {}) {
+  const r = await fetch(base + path, {
+    method: "POST",
+    headers: { cookie, "content-type": "application/json", ...headers },
+    body: "{}",
+  });
+  await r.text();
+  return r.status;
+}
 try {
   assert.ok((await anon.rpc("study_batch", { statements: [] })).error);
   assert.ok((await anon.from("pages").select().limit(1)).error);
   await call(endpoint + "?view=attempts", null, 401);
+  await call("/api/finals-admin?view=question-reports", null, 401);
+  const strictAction = "/api/finals-admin?action=approve-question-report&id=invalid";
+  assert.equal(await postStatus(strictAction, { origin: base }), 401);
+  assert.equal(await postStatus(strictAction, { origin: "https://evil.example" }), 403);
+  assert.equal(await postStatus(strictAction, { origin: base, "sec-fetch-site": "same-site" }), 403);
+  assert.equal(await postStatus(strictAction, { origin: base, "sec-fetch-site": "cross-site" }), 403);
+  assert.equal(await postStatus(strictAction), 403);
   const login = await fetch(base + "/signin", {
     method: "POST",
     redirect: "manual",
@@ -53,7 +69,7 @@ try {
     .map((x) => x.split(";")[0])
     .join("; ");
   assert.equal((await call("/api/session")).userId, user.id);
-  await call("/api/finals-admin?view=question-reports", null, 404);
+  await call("/api/finals-admin?view=question-reports", null, 403);
   await call("/");
   await call("/courses/pharmacokinetics");
   const id = crypto.randomUUID();
@@ -96,8 +112,22 @@ try {
   };
   await call("/api/guest/import", guest);
   await call("/api/guest/import", guest);
+  const digest = new Uint8Array(
+    await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(`${user.id}\0guest-attempt-v1\0${importedId}`),
+    ),
+  );
+  digest[6] = (digest[6] & 0x0f) | 0x50;
+  digest[8] = (digest[8] & 0x3f) | 0x80;
+  const hex = [...digest.subarray(0, 16)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+  const derivedImportedId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   assert.equal(
-    (await call(endpoint + "?view=attempt&id=" + importedId)).answers[qid],
+    (await call(endpoint + "?view=attempt&id=" + derivedImportedId)).answers[
+      qid
+    ],
     "B",
   );
   const resume = await call(endpoint + "?view=attempt&id=" + id);
@@ -114,6 +144,12 @@ try {
     app_metadata: { oucop_admin: true },
   });
   await call("/api/finals-admin?view=question-reports");
+  assert.equal(await postStatus(strictAction, { origin: base }), 400);
+  assert.equal(await postStatus(strictAction, { origin: base, "sec-fetch-site": "same-origin" }), 400);
+  assert.equal(await postStatus(strictAction, { origin: "https://evil.example" }), 403);
+  assert.equal(await postStatus(strictAction, { origin: base, "sec-fetch-site": "same-site" }), 403);
+  assert.equal(await postStatus(strictAction, { origin: base, "sec-fetch-site": "cross-site" }), 403);
+  assert.equal(await postStatus(strictAction), 403);
   await call("/chat");
   await call("/api/chat/models");
   await call("/api/chat/threads");
