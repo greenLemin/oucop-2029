@@ -3,6 +3,7 @@ import type { TutorScope } from "./tutor";
 import {directions} from "./study";
 import {verifyQuiz} from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
+import { waitUntil, withCleanupTimeout } from "@/lib/worker-context";
 import { fitContext, jsonOutput } from "./context";
 import { auxiliaryEffort, chatConfiguration, type ChatModel } from "./models";
 import {
@@ -208,8 +209,18 @@ export async function startRun(
   const writer = flow.writable.getWriter();
   const encoder = new TextEncoder();
   let cancelled = false;
+  let finalized = false;
+  let cleanupAttempted = false;
   let poll: ReturnType<typeof setInterval> | undefined;
   let polling = false;
+  const clearPoll = () => {
+    if (poll !== undefined) {
+      clearInterval(poll);
+      poll = undefined;
+    }
+  };
+  const isStopped = () =>
+    cancelled || request.signal.aborted || stopper.signal.aborted;
   let text = "";
   let reasoning = "";
   let reasoningSummary = "";
@@ -246,7 +257,7 @@ export async function startRun(
     stopper.abort();
   });
 
-  void (async () => {
+  const streamTask = (async () => {
     try {
       poll = setInterval(() => {
         if (polling) return;
@@ -503,6 +514,8 @@ export async function startRun(
       }
       signal.throwIfAborted();
       await save("complete", !quiz && eligible);
+      finalized = true;
+      clearPoll();
       const message = await getMessage(threadId, run.assistantId);
       await emit("done", { message });
       if (registry.embedding?.alias && context.semantic) {
@@ -518,30 +531,44 @@ export async function startRun(
         }).catch(() => {});
       }
     } catch (error) {
-      const stopped =
-        cancelled || request.signal.aborted || stopper.signal.aborted;
-      await save(stopped ? "cancelled" : "interrupted").catch(() => {});
+      clearPoll();
+      const stopped = isStopped();
+      if (!finalized && !cleanupAttempted) {
+        cleanupAttempted = true;
+        const saved = await withCleanupTimeout(
+          save(stopped ? "cancelled" : "interrupted"),
+        );
+        if (saved !== undefined) finalized = true;
+      }
       if (!stopped) {
         console.warn(tutor ? "course_tutor_run" : "private_chat_run", {
           status: error instanceof ProviderError ? error.status : undefined,
           kind: error instanceof ProviderError ? error.code : "interrupted",
         });
-        await writer
-          .write(
+        await withCleanupTimeout(
+          writer.write(
             encoder.encode(
               "event: error\ndata: " +
                 JSON.stringify({ error: shownError(error) }) +
                 "\n\n",
             ),
-          )
-          .catch(() => {});
+          ),
+        );
       }
     } finally {
-      if (poll !== undefined) clearInterval(poll);
-
-      await writer.close().catch(() => {});
+      clearPoll();
+      const stopped = isStopped();
+      if (!finalized && !cleanupAttempted) {
+        cleanupAttempted = true;
+        const saved = await withCleanupTimeout(
+          save(stopped ? "cancelled" : "interrupted"),
+        );
+        if (saved !== undefined) finalized = true;
+      }
+      await withCleanupTimeout(stopped ? writer.abort() : writer.close());
     }
   })();
+  waitUntil(streamTask);
 
   return new Response(flow.readable, {
     headers: {

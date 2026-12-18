@@ -1,6 +1,7 @@
 import handler from "vinext/server/fetch-handler";
 import { createClient, type Session } from "@supabase/supabase-js";
 import { safeRelativeReturnPath } from "../lib/account-links";
+import { runWithExecutionContext } from "../lib/worker-context";
 
 function sessionCookies(headers: Headers, session?: Session) {
   for (const [key, value, ttl] of [
@@ -32,6 +33,7 @@ function loginForm(message = "", status = 200) {
 
 const worker = {
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
+    return runWithExecutionContext(ctx, async () => {
     const url = new URL(request.url);
     const cookie = request.headers.get("cookie") || "";
     const refresh = cookie.match(/(?:^|;\s*)oucop_refresh=([^;]+)/)?.[1];
@@ -112,6 +114,7 @@ const worker = {
     const updated = new Response(response.body, response);
     sessionCookies(updated.headers, session);
     return updated;
+    });
   },
 };
 export default worker;
