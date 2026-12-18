@@ -1,3 +1,4 @@
+import { env } from "cloudflare:workers";
 import {measured} from "./meter";
 export type MediaKind = "image" | "video";
 export type ChatContent =
@@ -239,7 +240,7 @@ async function streamCompletionRaw(input: {
   callbacks?: StreamCallbacks;
 }) {
   const response = await fetch(
-    "https://litellm.lib.ou.edu/v1/chat/completions",
+    env.OU_LITELLM_BASE_URL?.replace(/\/$/, "") + "/chat/completions",
     {
       method: "POST",
       redirect: "manual",
@@ -371,7 +372,7 @@ async function embedContentRaw(
   input: string[] | ChatContent[][],
   signal: AbortSignal,
 ) {
-  const response = await fetch("https://litellm.lib.ou.edu/v1/embeddings", {
+  const response = await fetch(env.FINALS_EMBEDDING_ENDPOINT, {
     method: "POST",
     redirect: "manual",
     headers: {

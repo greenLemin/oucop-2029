@@ -78,7 +78,7 @@ async function rewriteQuery(
     const completion = await completeWithOu({
       ...profile, reasoningOptions: false, system: searchSystem, maxTokens: 250,
       content: JSON.stringify({ course: scope.courseTitle, question, recent }),
-    }, config.STUDY_AI_API_KEY, 5000, providerOptions(scope, signal));
+    }, config.OU_LITELLM_API_KEY, 5000, providerOptions(scope, signal));
     const result = searchReply.safeParse(parseOuJson(completion.text));
     return result.success && result.data.query ? result.data.query : fallback;
   } catch (error) {
@@ -169,7 +169,7 @@ export async function ownerAskReply(
         ...profile,
         system: repair ? answerSystem + " The previous output failed validation. Return one concise JSON answer, with an exact quotation copied from the current evidence for every course block." : answerSystem,
         content, maxTokens: 2200,
-      }, config.STUDY_AI_API_KEY, 14_500, providerOptions(scope, signal));
+      }, config.OU_LITELLM_API_KEY, 14_500, providerOptions(scope, signal));
       return parseAnswer(completion.text, supplied, courseOnly, social);
     } catch (error) {
       failure = error;

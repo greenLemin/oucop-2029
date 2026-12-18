@@ -167,7 +167,7 @@ async function runBuilderCall(
       system,
       content: body,
       maxTokens: tokens,
-    }, config.STUDY_AI_API_KEY, timeoutMs, {
+    }, config.OU_LITELLM_API_KEY, timeoutMs, {
       signal,
       admission: { user: scope.user, pool: scope.anonymous ? "anonymous" : "builder", clientIp: scope.clientIp },
       onAdmitted: () => recordCall(scope.user, scope.anonymous ? "anonymous" : "builder"),
@@ -303,7 +303,7 @@ async function ask<T>(
   budget: BuilderBudget, schema: { name: string; definition: object }, validate: (value: unknown) => T,
 ): Promise<{ data: T; meta: AttemptMeta }> {
   signal.throwIfAborted();
-  if (config.FINALS_LIVE_AI === "false" || !config.STUDY_AI_API_KEY?.trim())
+  if (config.FINALS_LIVE_AI === "false" || !config.OU_LITELLM_API_KEY?.trim())
     throw new FinalsError("AI generation is temporarily unavailable. Your draft is saved.", 503);
   const plan = generationPlan(attempt, budget.profiles);
   const validated = (result: ModelResult) => {

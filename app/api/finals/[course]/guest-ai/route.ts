@@ -1,6 +1,6 @@
 import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
-import { getChatGPTUser } from "@/app/chatgpt-auth";
+import { getAccount } from "@/app/account";
 import { saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
 import { drillPool, findCourse, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
@@ -129,13 +129,13 @@ function summary(title: string, state: BuildState) {
 export async function GET(request: Request, context: Context) {
   try {
     requireGuestSameOrigin(request);
-    if (await getChatGPTUser()) throw new FinalsError("Use the signed-in study APIs for this account.", 403);
+    if (await getAccount()) throw new FinalsError("Use the signed-in study APIs for this account.", 403);
     const { course } = await context.params;
     const catalog = findCourse(course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
     const corpusReady = (!catalog.customOnly && !catalog.data.finalScope) ||
       await generationCorpusReady({ course, data: catalog.data }).catch(() => false);
-    const signingAvailable = Boolean(config.FINALS_GUEST_SIGNING_KEY?.trim() || config.STUDY_AI_API_KEY?.trim());
+    const signingAvailable = Boolean(config.FINALS_GUEST_SIGNING_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim());
     const available = providerAvailable() && signingAvailable;
     return json({ available, generationReady: available,
       corpusReady, generationMode: corpusReady ? "grounded" : "hybrid",
@@ -151,7 +151,7 @@ export async function POST(request: Request, context: Context) {
   let stepCommitted = false;
   try {
     requireGuestSameOrigin(request);
-    if (await getChatGPTUser()) throw new FinalsError("Use the signed-in study APIs for this account.", 403);
+    if (await getAccount()) throw new FinalsError("Use the signed-in study APIs for this account.", 403);
     session = await guestSession(request);
     const { course } = await context.params;
     const catalog = findCourse(course);

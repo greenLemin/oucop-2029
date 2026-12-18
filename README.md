@@ -1,157 +1,117 @@
-# vinext-starter
+# OUCOP 2029
 
-A clean full-stack starter running on [vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and Drizzle support.
+[Cloudflare migration preview](https://migration-oucop-2029.jacobalmeida200211.workers.dev) · [Supabase project](https://supabase.com/dashboard/project/yeixenfglbqgzbyxfsoe)
 
-## Prerequisites
+The original P2 Finals Launcher remains independent. This project uses Vinext on Cloudflare Workers, R2 for files and Supabase for Auth, PostgreSQL and hybrid search. Existing Sites identities, personal progress and private chats were excluded.
 
-- Node.js `>=22.13.0`
-- Portable: Windows, macOS, or Linux; no Bash required
-- Managed Linux: managed Linux runtime with Bash, `flock`, `curl`, `sha256sum`, and GNU `timeout`
-- Git and `tar` (including Windows `tar.exe`) are required for publishing; portable publication does not require Bash
+## Build and test
 
-## Sites Lifecycle
+Use Node 22.13 or later. Run `npm ci`, then `npm run verify:ai-exam` for the build, catalog, question, size, TypeScript, lint and deployment dry-run checks. Vite and the Cloudflare plugin create `dist/server/index.js`, `dist/client` and the Wrangler deployment configuration. Run `npm run dev` with local bindings for development. Local R2 starts empty.
 
-The Sites initializer copies the shared starter and selects managed-linux only when `SITES_MANAGED_LINUX_CONTAINER=1`; otherwise it selects portable. It saves the selection only in ignored `.sites-runtime/execution-profile.json`. Both profiles copy/configure first, then use the plugin's separate `install-dependencies.mjs` step to measure installation independently. Edit source under `app/` and follow the Sites skill for installation, preview, builds, and publishing.
+`npm run verify:preview` exercises live services. It downloads and hashes all PDFs, creates and removes a temporary account, tests guest import and signed-in study, probes the embedding provider and generates a small guest exam per course. OU calls consume quota. The older Sites and D1 fixture scripts are historical and excluded from these commands.
 
-Run `node <plugin-root>/scripts/configure-execution-profile.mjs` only when the profile is unknown for the current checkout and environment. Profile changes do not alter tracked source or require reinstalling otherwise-valid dependencies; restart an existing preview to use the new selection. Do not commit or upload `.sites-runtime/`.
+## Runtime settings
 
-This starter does not use `wrangler.jsonc`.
+Cloudflare binds `COURSE_PDFS` to the private bucket `course-pdfs`. Preserve dashboard variables with `keep_vars`. Keep credentials in Worker secrets and a gitignored, owner-readable `.dev.vars` for local work. Never expose the secret key to the browser.
 
-Publish archives outside the source checkout or under its ignored `outputs/` directory. Local `.env*`, `.dev.vars*`, TypeScript build state, and tool runtime directories are ignored; keep the hosting manifest, migrations, and authored scripts in source control.
+| Name | Setting |
+| --- | --- |
+| SUPABASE_URL | https://yeixenfglbqgzbyxfsoe.supabase.co |
+| SUPABASE_PUBLISHABLE_KEY | Project publishable key |
+| SUPABASE_SECRET_KEY | Project secret key, server only |
+| FINALS_GUEST_SIGNING_KEY | Independent random secret, 32 bytes |
+| FINALS_RATE_LIMIT_KEY | Separate random secret, 32 bytes |
+| OU_LITELLM_API_KEY | OU secret |
+| OU_LITELLM_BASE_URL | https://litellm.lib.ou.edu/v1 |
+| FINALS_EMBEDDING_ENDPOINT | https://litellm.lib.ou.edu/v1/embeddings |
+| FINALS_EMBEDDING_MODEL | Qwen3 VL Embedding 8B |
+| FINALS_EMBEDDING_DIMENSIONS | 512 |
+| FINALS_AI_ALTERNATE_ENABLED | false |
+| FINALS_LIVE_AI | true |
+| FINALS_MAINTENANCE | false |
+| FINALS_PRIVATE_CHAT | true |
+| FINALS_QUESTION_REPORT_AUTO | true |
 
-`install:ci` runs `npm ci` once against the shared lockfile, disables parent-workspace discovery, and includes required dev/optional dependencies despite production/omit settings. Sharp defaults to prebuilt binaries unless explicitly configured otherwise. Do not overlap installers.
+The preview includes the five new Supabase and signing settings. For an authorized production rollout, promote the tested Worker version with its bindings, or supply the same settings before an independent deployment. Cloudflare Builds follows main. Set the Supabase Auth site URL and exact allowed sign-in redirect to the production origin and its `/signin` path at cutover. Keep the preview redirect only while in use.
 
-- **Portable:** Preserve host HOME, npm cache, registry, proxy, temporary paths, retry/concurrency settings, and lifecycle-script policy. Use `--prefer-offline --no-audit --no-fund`.
-- **Managed Linux:** Use the existing project-local HOME/cache/tmp setup and Linux install lock, tarball preflight, and timeout. Restore the image-seeded npm cache only when its lockfile hash matches; retain network fallback. Builds keep their existing timeout. These helpers are not invoked by the portable profile.
+Guests keep progress in browser storage. Sign-in uses verified Supabase email accounts and secure HttpOnly cookies. To grant administration, verify the intended account UUID and set `app_metadata.oucop_admin` to boolean true via the trusted Supabase Admin API. User-editable metadata cannot grant access. Private Chat requires that role and the private Chat flag. Maintenance remains closed. No permanent administrator was provisioned.
 
-`scripts/sites-env.mjs` preserves the caller's HOME, npm cache, proxy, XDG, and temporary-directory configuration while defaulting Wrangler and Miniflare state to the checkout. If npm reports an unwritable cache, select a writable path with `npm_config_cache` for that install. The `dev` and `start` scripts also keep Wrangler logs inside the checkout. Generated `.sites-runtime/` and `.wrangler/` directories are disposable and ignored by Git.
+## Data operations
 
-On portable, `npm run dev` uses `vinext dev` with HMR, starting at port 5173. Vinext records the running server in ignored `.vinext/` state, rejects an ordinary duplicate launch, and recovers stale state after a stopped process; exactly simultaneous starts can race. Pass `--port <port>` or `--hostname <host>` after `npm run dev --` when needed; keep portable previews on loopback.
+The initial database is populated. Apply the SQL files in `supabase/migrations` in order only on a fresh project. The historical SQLite migrations are reference material. Keep the study schema private. The privileged study_batch RPC executes server-defined PostgreSQL statements with separate bound parameters. Never accept a SQL statement from client input or grant this function to public, anon or authenticated roles.
 
-For managed Linux browser QA, follow the Sites skill's managed preview reference. The daemon runs the project's Vite dev script with `--host 0.0.0.0 --port 4173 --strictPort`; use the CLI's returned URL. The ignored local profile survives the daemon's cleared environment.
-
-The portable profile simulates ChatGPT sign-in only for loopback development requests. Visit `/signin-with-chatgpt?return_to=/` to sign in as `local_seedy` (`seedy@sites.test`, display name `Seedy`) and `/signout-with-chatgpt?return_to=/` to sign out. The development cookie preserves that identity across server restarts. Mock auth is disabled in the managed-linux profile and is not included in production builds; hosted authentication remains dispatch-owned.
-
-The Worker uses `vinext/server/fetch-handler`, including Vinext's config-aware image handling. After building, `npm start` runs that Worker locally through Wrangler on `127.0.0.1`, sharing `.wrangler/state` with dev preview and local D1 migrations; it does not deploy the site or simulate sign-in. Use the URL printed by the server. Pass `npm start -- --port <port>` to select a different built-preview port.
-
-Local previews use Miniflare's placeholder `Request.cf` metadata without a network lookup. Set `CLOUDFLARE_CF_FETCH_ENABLED=true` to opt into fetching preview metadata; this setting does not change hosted request metadata.
-
-Local tool usage metrics are disabled by default. Set `WRANGLER_SEND_METRICS=true` to opt in.
-
-## Included Shape
-
-- edit site code under `app/`
-- `app/chatgpt-auth.ts` provides optional dispatch-owned ChatGPT sign-in helpers
-- `.openai/hosting.json` declares optional Sites D1 and R2 bindings
-- `vite.config.ts` simulates declared bindings for local development
-- `worker/index.ts` is the production Worker entrypoint and preserves request-scoped connector bindings
-- `scripts/vite/` contains the maintained Vite integrations and the vendored Sites plugin license
-- `scripts/connector-preview/` contains the local connector preview Worker and session helpers
-- the remaining `scripts/` files select execution profiles and run installation, development, and builds; the plugin's helpers orchestrate the Sites lifecycle
-- `dist/` contains generated deployment output; `.vinext/`, `.wrangler/`, and `.sites-runtime/` contain ignored local tool state
-- `db/index.ts` reads the D1 binding from the Cloudflare Worker environment
-- `db/schema.ts` starts intentionally empty
-- `@cloudflare/workers-types` provides Worker types; `cloudflare-env.d.ts` declares optional `DB`/`BUCKET` bindings—update these declarations if binding names change
-- `examples/d1/` contains an optional D1 example surface
-- `drizzle.config.ts` supports local migration generation when needed
-
-## Workspace Auth Headers
-
-Signed-in visitors receive both `oai-authenticated-user-id` and `oai-authenticated-user-email`. Private Sites require every visitor to sign in; public Sites may also have anonymous visitors, for whom neither header is present.
-
-The user ID is stable for the same user on the same Site and different across Sites. Use it as the durable user key; use email and name for display or contact purposes.
-
-Anonymous AI generation uses a separately provisioned `FINALS_GUEST_SIGNING_KEY` Worker secret when present. It falls back to the server-only `STUDY_AI_API_KEY` so the public site remains functional in environments where runtime secrets cannot yet be extended. Provision the dedicated key when possible and keep it stable so completed guest exam artifacts remain verifiable after OU provider key changes. The signed payload domains keep guest continuations separate from provider requests. Anonymous build and tutor state stays in the browser; short-lived D1 coordination, R2 step responses, retained usage rows, and admission counters support replay safety and provider capacity. Signed guest artifacts contain answer data and are study capabilities, not confidential or proctored assessments.
-
-Semantic retrieval uses the OU LiteLLM `Qwen3 VL Embedding 8B` profile at `https://litellm.lib.ou.edu/v1/embeddings` with the same server-only `STUDY_AI_API_KEY`. The model is text-indexed in batches and reduced to at most a 512-dimensional normalized vector index for Worker memory bounds. Relevant pages are combined with lexical retrieval for tutor and exam-generation requests. Missing or failed embeddings leave full-text search active. `FINALS_EMBEDDING_MODEL`, `FINALS_EMBEDDING_ENDPOINT`, and `FINALS_EMBEDDING_DIMENSIONS` may override those defaults.
-
-Owner maintenance routes accept the stable `GUIDED_LEARNING_OWNER_ID` or any comma-separated verified email in `GUIDED_LEARNING_OWNER_EMAIL`.
-
-The exam builder drafts and verifies at most two questions per model call, honors the configured thinking-control profile, and uses a six-step structured-output ladder: primary schema, primary JSON mode, alternate schema, alternate JSON mode, then one-question variants. A complete malformed response gets one same-request repair; `length`, content filtering, abrupt streams, and empty proposals never receive that repair. Any `length` finish, including partial non-empty JSON, records `output_limit` and retries the same batch with one item. Batch identity and recovery counts persist across resume. Completions stream from LiteLLM and are bounded by a 75-second provider timeout, 85-second work deadline, 95-second request envelope, and 105-second lease.
-
-The owner Course Setup page can canary each configured builder profile through three grounded-course and general-knowledge proposal and verification cycles. Alternate builder selection is default-deny: `FINALS_AI_ALTERNATE_ENABLED` must be exactly `true` and a matching canary pass must be unexpired. A missing gate or D1 error never removes the primary profile.
-
-New AI exams are course-grounded. The builder balances the requested multiple-choice count across the selected learning objectives, varies question structures, and reallocates work when one objective repeatedly yields no verified source-supported question. It uses current R2 pages first and bundled teaching pages as the fallback. Course-evidence questions require an exact quote. Catalog exams, drills, and prior AI questions are duplicate-detection inputs only and are never returned as generated questions. If every source objective is exhausted, the draft pauses and the learner may retry or keep the verified questions as a separate ready exam.
-
-Provider admissions are enforced before each actual model call: anonymous sessions allow 120 calls/minute and one active call by default; signed-in users allow 180/minute and two active calls; trusted IP hashes allow 600/minute and 48 active; the global circuit allows 1,200/minute and 96 active. These values are configurable with `FINALS_AI_*` Worker variables. A denied request receives `429` with `Retry-After`, makes no provider request, and does not record provider usage.
-
-Run `npm run verify:ai-exam` before publishing; it builds once and runs every signed, guest, admission, migration, tutor, course, grading, type, and lint gate against that bundle. For rollback proof, extract the prior `dist/server`, then run `P2_V95_SERVER=<absolute-path> npm run verify:ai-exam:rollback`.
-
-SIWC-authenticated workspace sites may also receive `oai-authenticated-user-full-name` when the user's SIWC profile has a non-empty `name` claim. The full-name value is percent-encoded UTF-8 and is accompanied by `oai-authenticated-user-full-name-encoding: percent-encoded-utf-8`.
-
-Treat the full name as optional and fall back to email when it is absent:
-
-```tsx
-import { headers } from "next/headers";
-
-export default async function Home() {
-  const requestHeaders = await headers();
-  const userId = requestHeaders.get("oai-authenticated-user-id");
-  const email = requestHeaders.get("oai-authenticated-user-email");
-  const encodedFullName = requestHeaders.get("oai-authenticated-user-full-name");
-  const fullName =
-    encodedFullName &&
-    requestHeaders.get("oai-authenticated-user-full-name-encoding") ===
-      "percent-encoded-utf-8"
-      ? decodeURIComponent(encodedFullName)
-      : null;
-
-  const displayName = fullName ?? email;
-  // ...
-}
-```
-
-## Optional Dispatch-Owned ChatGPT Sign-In
-
-Import the ready-to-use helpers from `app/chatgpt-auth.ts` when the site needs optional or required ChatGPT sign-in:
-
-- Use `getChatGPTUser()` for optional signed-in UI.
-- Use the returned `userId` as the stable user key for user-owned records; do not use email as a durable identifier.
-- Use `requireChatGPTUser(returnTo)` for server-rendered pages that should send anonymous visitors through Sign in with ChatGPT.
-- In a Server Component, start sign-in with `<a href={chatGPTSignInPath(returnTo)} target="_top">`. The auth helper module is server-only; do not import it into a Client Component.
-- Do not use `fetch`, XHR, a client-side router, or a framework link that can prefetch the sign-in route. SIWC must start as a top-level navigation.
-- Never request the AuthAPI authorization endpoint directly. The dispatch-owned `/signin-with-chatgpt` route must start the SIWC flow.
-- Use `chatGPTSignOutPath(returnTo)` for browser sign-out links or actions.
-- Pass a same-origin relative `returnTo` path for the destination after sign-in or sign-out. The helper validates and safely encodes it.
-- Mark protected pages with `export const dynamic = "force-dynamic"` because they depend on per-request identity headers.
-
-Dispatch owns `/signin-with-chatgpt`, `/signout-with-chatgpt`, `/callback`, the OAuth cookies, and identity header injection. Do not implement app routes for those reserved paths. Routes that do not import and call the helper remain anonymous-compatible.
-
-SIWC establishes identity only; it does not prove workspace membership. Use the Sites hosting platform's access policy controls for workspace-wide restrictions, or enforce explicit server-side membership or allowlist checks.
-
-Use SIWC for account pages, user-specific dashboards, saved records, and write actions tied to the current ChatGPT user. Leave public content anonymous.
-
-## Local D1 migrations
-
-For a D1-backed local preview, generate SQL with `npm run db:generate`. Build once through the Sites skill's build entrypoint (or `npm run build` for standalone use) to generate `dist/server/wrangler.json`, rebuilding if bindings change. From the project root, apply each pending migration in order:
+For a fresh import, set `P2_EXPORT` to the original outputs directory containing the upchecks and final-mock-release exports. Retain the sibling public/finals/editions directory. Run these from the checkout root with Wrangler authenticated. The OCR step requires PyMuPDF and Tesseract with English data.
 
 ```sh
-node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js d1 execute DB --local --config dist/server/wrangler.json --persist-to .wrangler/state --file drizzle/0000_example.sql
+npx tsx scripts/migration/collect.ts
+python3 scripts/migration/ocr.py
+python3 scripts/migration/upload.py
+node --env-file=.dev.vars scripts/migration/seed.mjs
+node --env-file=.dev.vars scripts/migration/embed.mjs
 ```
 
-Replace the filename with the pending migration and `DB` with your D1 binding name if different. Use `.wrangler/state`, not `.wrangler/state/v3`; Wrangler adds the versioned directories. Do not replay migrations already applied locally. This updates only the preview database; publishing applies production migrations separately.
+The import scripts target this catalog snapshot. For a different catalog, review OCR decisions and start with fresh staging and chunk IDs. Reusing IDs for changed text can misalign existing embeddings. The admin corpus replacement transaction invalidates changed course vectors. Rerun embedding generation after replacement.
 
-## Diagnostic Commands
+## Migration results
 
-- `npm run install:ci`: perform the one locked dependency install
-- `npm run dev`: start the Vite/Vinext development server
-- `npm run build`: build the deployable Sites artifact
-- `npm run start`: preview the built Worker locally with D1/R2 support
-- `npm run db:generate`: generate Drizzle migrations after schema changes
+Cloudflare build 051aba19-cc06-42ec-b30a-78bb93e7c6e1 compiled successfully. Its deploy failed with error 10181 because DB referenced 00000000-0000-4000-8000-000000000000. The new deployment configuration removes D1 and uses the correct Worker and R2 names.
 
-When using the Sites plugin, follow its skill instructions for installation, builds, and publishing. These npm commands remain available for standalone use.
+Preview version `7e3bc20e-0249-4867-9c44-4b7f1f1e50c3` passed live PDF downloads, authentication, session refresh, sign-out, duplicate guest import, saved exam resume, submission, grading, review and role checks. The Qwen probe passed in the application after a standalone indexing probe received an HTML 403. Bulk vectors were generated locally through the OU endpoint. One-question guest generation reached ready across all six courses during migration testing. The broad Health Module test was still drafting after six steps. Single-lecture generation completed. Long all-lecture completion, delivery of signup email, and class-wide concurrency remain unverified.
 
-The portable build runs Vinext directly without a host `timeout` command. The managed-linux build uses `scripts/build-verified.sh` and its existing `SITES_BUILD_TIMEOUT` setting.
+All 202 PDFs totaling 187,118,791 bytes passed SHA-256 checks after remote upload and again through the preview viewer routes. R2 keys follow `finals/{course}/{documentId}/{sha256}.pdf` with zero database mismatches. OCR supplemented 56 low-text pages. One image-only photo slide remains without searchable text, Pharmacy Practice III lecture 4 page 23. All 5,741 physical page records are present. The 9,437 text chunks have 512-dimensional half-precision embeddings.
 
-## Learn More
+The database measured 94,975,667 bytes at verification. Operational rows include test diagnostics and expiring rate and guest records. Temporary test users were removed.
 
-- [vinext Documentation](https://github.com/cloudflare/vinext)
-- [Drizzle D1 Guide](https://orm.drizzle.team/docs/get-started/d1-new)
+### Public RPCs and search
 
-## Private Chat
+- `hybrid_search` combines halfvec cosine HNSW and full-page GIN text search through reciprocal rank fusion. Results carry the source document ID and physical page.
+- `save_embeddings` writes missing vectors in batches.
+- `replace_corpus` verifies the manifest and atomically replaces the course pages and chunks.
+- `study_batch` runs study operations atomically. The private `study.chat_search` view unifies message and attachment text.
 
-The Chat workspace uses the existing Sites owner ID. Set `FINALS_PRIVATE_CHAT=true` on Sites to enable it for that exact account. Keep the existing deployment audience. The owner can check each model and the embedding profiles from Chat’s provider diagnostics. The model selector enables only the capabilities verified with the current hosted key.
+### Table counts at verification
 
-Alias overrides use `FINALS_CHAT_MODEL_ALIASES`, a JSON object keyed by `deepseek`, `qwen-flash`, `minimax`, `glm`, and `qwen-small`. `FINALS_CHAT_EMBEDDING_MODEL` and `FINALS_CHAT_EMBEDDING_FALLBACK` override the two embedding aliases. Changing an alias requires re-verification.
-
-Run `npm run verify:chat` for the built-Worker checks using simulated OU responses and local D1/R2. With a separately authorized `STUDY_AI_API_KEY` in the environment, `npm run verify:chat:ou` checks live OU aliases and capabilities. The hosted diagnostics use the existing Sites secret directly.
+| Table | Rows |
+| --- | ---: |
+| `public.chunks` | 9437 |
+| `public.courses` | 6 |
+| `public.documents` | 202 |
+| `public.drills` | 551 |
+| `public.objectives` | 242 |
+| `public.pages` | 5741 |
+| `public.practice_exams` | 55 |
+| `public.practice_questions` | 2590 |
+| `study.attempts` | 0 |
+| `study.chat_attachment_chunks` | 0 |
+| `study.chat_attachments` | 0 |
+| `study.chat_capabilities` | 1 |
+| `study.chat_checkpoints` | 0 |
+| `study.chat_history_vectors` | 0 |
+| `study.chat_message_reasoning` | 0 |
+| `study.chat_messages` | 0 |
+| `study.chat_quiz_attempts` | 0 |
+| `study.chat_quizzes` | 0 |
+| `study.chat_runs` | 0 |
+| `study.chat_skills` | 0 |
+| `study.chat_threads` | 0 |
+| `study.chat_upload_parts` | 0 |
+| `study.chat_upload_sessions` | 0 |
+| `study.chat_vector_shards` | 0 |
+| `study.explanation_quota` | 0 |
+| `study.finals_ai_active` | 0 |
+| `study.finals_ai_admissions` | 18 |
+| `study.finals_ai_calls` | 25 |
+| `study.finals_attempts` | 0 |
+| `study.finals_builder_canaries` | 1 |
+| `study.finals_chats` | 0 |
+| `study.finals_custom_exams` | 0 |
+| `study.finals_guest_steps` | 11 |
+| `study.finals_question_corrections` | 0 |
+| `study.finals_question_reports` | 0 |
+| `study.finals_report_proposals` | 0 |
+| `study.finals_report_snapshots` | 0 |
+| `study.finals_review_state` | 0 |
+| `study.finals_study_items` | 0 |
+| `study.guided_quota` | 0 |
+| `study.guided_sessions` | 0 |
+| `study.study_artifacts` | 0 |

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { messageFrom, readData } from "./client";
 import { Notice } from "./Shared";
 
-type CorpusStatus = { documents: number; pages: number; searchable: number; embedded: number; vectorReady: boolean };
+type CorpusStatus = { documents: number; pages: number; searchable: number; chunks: number; embedded: number; vectorReady: boolean };
 type Status = { files: { id: string; available: boolean }[]; corpus: CorpusStatus | null };
 type EmbeddingProbe = {
   available: boolean;
@@ -146,7 +146,7 @@ export function CourseSetup({ course, customOnly, documents }: {
       } else if (action === "embed-corpus") {
         for (;;) {
           const result = await readData<CorpusStatus>(await fetch(url + "&action=embed-corpus", { method: "POST" }));
-          setNote(result.embedded + " of " + result.pages + " pages embedded.");
+          setNote(result.embedded + " of " + result.chunks + " chunks embedded.");
           if (result.vectorReady) break;
           await new Promise<void>((resolve) => setTimeout(resolve, 300));
         }

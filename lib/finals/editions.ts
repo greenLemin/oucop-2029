@@ -1,14 +1,9 @@
 import editions from "../../data/edition-pages.json";
-import type { CourseData, Document } from "./types";
+import type { CourseData } from "./types";
 
 type Edition = { before: string; after: string; files: Record<string,string>; texts: Record<string,string[]> };
 export function edition(course: string): Edition | undefined {
   return Object.hasOwn(editions, course) ? editions[course as keyof typeof editions] : undefined;
-}
-
-export function editionFile(course: string, doc: Document) {
-  if (edition(course)?.files[doc.id] === doc.sha256)
-    return "/finals/editions/" + doc.sha256 + "/" + encodeURIComponent(doc.file);
 }
 
 // Page templates reference question fields to avoid shipping a second copy

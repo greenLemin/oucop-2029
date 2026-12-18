@@ -1,7 +1,7 @@
 import { AiOverview } from "@/components/finals/AiOverview";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
-import { getChatGPTUser } from "../../chatgpt-auth";
+import { getAccount } from "../../account";
 import { Label, SiteHeader } from "@/components/finals/Shell";
 import { QuestionReportAdmin } from "@/components/finals/QuestionReportAdmin";
 import { chatAllowed } from "@/lib/chat/access";
@@ -10,8 +10,8 @@ import { config } from "@/lib/finals/db";
 export const dynamic = "force-dynamic";
 
 export default async function QuestionReportsPage() {
-  const user = await getChatGPTUser();
-  if (!chatAllowed(user?.userId)) notFound();
+  const user = await getAccount();
+  if (!chatAllowed(user)) notFound();
   return <><SiteHeader owner={config.FINALS_MAINTENANCE === "true"} />
     <main className="frame admin-layout" id="main-content">
       {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- Vinext deployment uses document navigation. */}

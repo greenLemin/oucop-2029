@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { edition, editionFile, editionPages } from "../lib/finals/editions";
-import { createHash } from "node:crypto";
-import { readFileSync, existsSync } from "node:fs";
+import { edition, editionPages } from "../lib/finals/editions";
+
+import { existsSync } from "node:fs";
 import { finalObjectives, finalQuestionTargets, finalTeachingPage } from "../lib/finals/final-scope";
 import { examDocumentId, featuredVersions, isMockVersion, versionTitle } from "../lib/finals/premade";
 import { courses, drillPool, findCourse, questionBank, resolveQuestions, validateCourse } from "../lib/finals/catalog";
@@ -45,10 +45,7 @@ for (const summary of courses) {
   if (update) {
     const pages = editionPages(course.data, update);
     for (const doc of course.data.documents.filter(d => Object.hasOwn(update.files, d.id))) {
-      const file = editionFile(course.id, doc);
-      assert.ok(file);
-      const bytes = readFileSync(new URL("../public" + file, import.meta.url));
-      assert.equal(createHash("sha256").update(bytes).digest("hex"), doc.sha256);
+      assert.equal(update.files[doc.id], doc.sha256);
       assert.equal(pages.filter(p => p.documentId === doc.id).length, doc.pages);
     }
     assert.ok(pages.every(p => !/§\d+_|undefined/.test(p.text)));
@@ -232,4 +229,4 @@ assert.ok(Object.values(pda.data.exams).flat().some(({ figures }) => figures?.le
 assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures ?? [])
   .every(({ image }) => image.startsWith("/finals/figures/") && image.endsWith(".webp")));
 
-console.log(`Verified ${totalDocuments} Final Exam PDFs, ${totalPages} pages, ${totalMocks} current mocks with ${totalMockQuestions} questions, and legacy compatibility.`);
+console.log(`Verified ${totalDocuments} Final Exam PDF catalog entries, ${totalPages} pages, ${totalMocks} current mocks with ${totalMockQuestions} questions, and legacy compatibility.`);

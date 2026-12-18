@@ -1,8 +1,9 @@
+import { env } from "cloudflare:workers";
 import { z } from "zod";
 import { admitProviderCall, releaseProviderCall } from "./ai-admission";
 import type { AdmissionInput } from "./ai-admission";
 
-const endpoint = "https://litellm.lib.ou.edu/v1/chat/completions";
+const endpoint = env.OU_LITELLM_BASE_URL?.replace(/\/$/, "") + "/chat/completions";
 const encode = new TextEncoder();
 
 type Content = string | readonly (

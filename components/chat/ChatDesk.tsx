@@ -5,7 +5,7 @@ import {initialPreferences} from "@/lib/chat/study";
 import {StudyOptions} from "./StudyOptions";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
-import { chatGPTSignInPath } from "@/app/chatgpt-auth";
+import { accountSignInPath } from "@/lib/account-links";
 import { courseApi, courseLink } from "@/lib/finals/links";
 import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
@@ -200,7 +200,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   const loadModels = async (preferKey?: string) => {
     const d = await api("/models");
-    const next = d.models as Model[];
+    const next = (d.models as Model[]).map(m=>m.label==="DeepSeek V4.1 Flash 1017"?{...m,label:"DeepSeek V4.1 Flash 1214"}:m);
     setModels(next);
     setEmbeddingInfo(d.embedding);
     const currentValid = next.find(
@@ -239,7 +239,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     void readInitial("/models")
       .then((d) => {
         if (!active) return;
-        const next = d.models as Model[];
+        const next = (d.models as Model[]).map(m=>m.label==="DeepSeek V4.1 Flash 1017"?{...m,label:"DeepSeek V4.1 Flash 1214"}:m);
         setModels(next);
         setEmbeddingInfo(d.embedding);
         const chosen = next.find((x) => x.status === "verified");
@@ -547,7 +547,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         {tutor && <>
           {reviewHref && <a className="chat-status-btn" href={reviewHref}>Return to practice session</a>}
           <TutorArchive course={tutor.id} signedIn={tutor.signedIn} onContinue={create} />
-          {!tutor.signedIn && <a className="chat-status-btn" href={chatGPTSignInPath(courseHref + "?view=tutor")} target="_top">Sign in to sync chats</a>}
+          {!tutor.signedIn && <a className="chat-status-btn" href={accountSignInPath(courseHref + "?view=tutor")} target="_top">Sign in to sync chats</a>}
         </>}
       </ChatSidebar>
 

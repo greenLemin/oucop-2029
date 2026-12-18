@@ -27,7 +27,7 @@ function embeddingAliases() {
 
 async function fingerprint(parts: string[]) {
   const data = new TextEncoder().encode(
-    JSON.stringify([config.STUDY_AI_API_KEY?.trim(), ...parts]),
+    JSON.stringify([config.OU_LITELLM_API_KEY?.trim(), ...parts]),
   );
   const digest = await crypto.subtle.digest("SHA-256", data);
   return Array.from(new Uint8Array(digest), (byte) =>
@@ -84,7 +84,7 @@ export async function chatConfiguration() {
     key: embeddingKey,
     fingerprint: await fingerprint(embeddingAliases()),
   });
-  return { models, embedding, key: config.STUDY_AI_API_KEY?.trim() ?? "" };
+  return { models, embedding, key: config.OU_LITELLM_API_KEY?.trim() ?? "" };
 }
 
 export type ChatModel = Awaited<
@@ -98,7 +98,7 @@ export function auxiliaryEffort(model: ChatModel) {
 }
 
 export async function runProbe(key: string, signal: AbortSignal) {
-  const credential = config.STUDY_AI_API_KEY?.trim();
+  const credential = config.OU_LITELLM_API_KEY?.trim();
   if (!credential)
     throw new FinalsError("The hosted OU API credential is unavailable.", 503);
   const aliases = embeddingAliases();

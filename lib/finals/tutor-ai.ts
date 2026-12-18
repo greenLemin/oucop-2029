@@ -33,7 +33,7 @@ const system = [
 ].join(" ");
 
 export function providerAvailable() {
-  return config.FINALS_LIVE_AI !== "false" && Boolean(config.STUDY_AI_API_KEY?.trim());
+  return config.FINALS_LIVE_AI !== "false" && Boolean(config.OU_LITELLM_API_KEY?.trim());
 }
 
 export async function recordCall(user: string, pool: "learner" | "builder" | "diagnostic" | "question-report" | "anonymous" = "learner") {
@@ -143,7 +143,7 @@ export async function generateTutorReply(input: TutorPrompt & {
   diagnosticProfile?: "primary" | "alternate"; clientIp?: string;
 }): Promise<TutorReply> {
   const diagnostic = input.pool === "diagnostic";
-  if (!config.STUDY_AI_API_KEY?.trim() || (!diagnostic && !providerAvailable()))
+  if (!config.OU_LITELLM_API_KEY?.trim() || (!diagnostic && !providerAvailable()))
     throw new FinalsError("AI is temporarily unavailable.", 503);
   const profiles = modelProfiles(diagnostic && input.diagnosticProfile === "alternate");
   const selected = diagnostic && input.diagnosticProfile ? profiles[input.diagnosticProfile === "primary" ? 0 : 1] : undefined;
@@ -163,7 +163,7 @@ export async function generateTutorReply(input: TutorPrompt & {
         ...profile, system: exactLookup ? system + " " + exactAnswerInstruction : system, content, maxTokens: activity ? 2600 : 1700,
       };
       attempts++;
-      const answer = await completeWithOu(request, config.STUDY_AI_API_KEY, activity ? 19500 : 14500, {
+      const answer = await completeWithOu(request, config.OU_LITELLM_API_KEY, activity ? 19500 : 14500, {
         signal: input.signal,
         admission: { user: input.user, pool: input.pool ?? "learner", clientIp: input.clientIp },
         onAdmitted: () => recordCall(input.user, input.pool ?? "learner"),

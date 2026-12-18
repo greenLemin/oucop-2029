@@ -38,7 +38,7 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
   const database = db();
   const { id, submittedAt, isDueDrill, questions, state } = submission;
   const flagged = new Set(state.flags);
-  const statements: D1PreparedStatement[] = [];
+  const statements: import("@/db").Statement[] = [];
 
   // Keep each statement below D1's limit of 100 bound parameters.
   const questionsPerStatement = 24;
@@ -69,7 +69,7 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
         attempt_id=excluded.attempt_id,
         flagged=CASE
           WHEN finals_review_state.explicit_flag=1 THEN finals_review_state.flagged
-          ELSE MAX(finals_review_state.flagged, excluded.flagged)
+          ELSE GREATEST(finals_review_state.flagged, excluded.flagged)
         END,
         missed=excluded.missed,
         due_at=CASE
@@ -85,7 +85,7 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
         END,
         streak=CASE
           WHEN excluded.missed=1 THEN 0
-          WHEN excluded.streak=1 THEN MIN(finals_review_state.streak+1, 2)
+          WHEN excluded.streak=1 THEN LEAST(finals_review_state.streak+1, 2)
           ELSE finals_review_state.streak
         END,
         last_submission_at=excluded.last_submission_at,

@@ -1,5 +1,5 @@
 import { chatAllowed } from "@/lib/chat/access";
-import { getChatGPTUser } from "./chatgpt-auth";
+import { getAccount } from "./account";
 import { SiteHeader } from "@/components/finals/Shell";
 import { Bookshelf } from "@/components/finals/Bookshelf";
 import { activeCourses, findCourse } from "@/lib/finals/catalog";
@@ -21,8 +21,8 @@ const courses = activeCourses.map(({ id, title, code, customOnly }) => {
 });
 
 export default async function Launcher() {
-  const user = await getChatGPTUser();
-  const canChat = chatAllowed(user?.userId);
+  const user = await getAccount();
+  const canChat = chatAllowed(user);
   const [resume, recent] = user ? await Promise.all([
     latestLauncherPractice(user.userId).catch(() => null),
     latestLauncherResult(user.userId).catch(() => null),
