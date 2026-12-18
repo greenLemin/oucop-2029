@@ -4,9 +4,9 @@ import { getAccount } from "@/app/account";
 import { saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
 import { drillPool, findCourse, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
-import { calculationObjectives } from "@/lib/finals/custom-capabilities";
+import { calculationCapabilities, calculationObjectives } from "@/lib/finals/custom-capabilities";
 import { advanceGuestBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
-import type { BuildState } from "@/lib/finals/custom-store";
+import { summarizeBuildProgress, type BuildState } from "@/lib/finals/custom-store";
 import { providerAttemptLimit } from "@/lib/finals/custom-types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import { generationCorpusReady } from "@/lib/finals/corpus";
@@ -112,9 +112,11 @@ function payloadResponse(body: string, setCookie?: string) {
 function summary(title: string, state: BuildState) {
   const calculationsReady = state.questions.filter((question) => question.fields?.length).length;
   const failed = state.providerFailure;
+  const status = state.questions.length === state.settings.total ? "ready" : state.pause || state.issue ? "paused" : "building";
+  const progress = summarizeBuildProgress(status, state);
   return {
-    stage:state.questions.length===state.settings.total?"ready":state.pending?"verifying":"drafting",
-    title, status: state.questions.length === state.settings.total ? "ready" : state.pause || state.issue ? "paused" : "building",
+    ...progress,
+    title, status,
     settings: state.settings, readyCount: state.questions.length,
     calculationsReady, multipleChoiceReady: state.questions.length - calculationsReady,
     issue: state.issue, pause: state.pause,
@@ -137,9 +139,11 @@ export async function GET(request: Request, context: Context) {
       await generationCorpusReady({ course, data: catalog.data }).catch(() => false);
     const signingAvailable = Boolean(config.FINALS_GUEST_SIGNING_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim());
     const available = providerAvailable() && signingAvailable;
-    return json({ available, generationReady: available,
+    const session = signingAvailable ? await guestSession(request) : undefined;
+    return withCookie(json({ available, generationReady: available,
       corpusReady, generationMode: corpusReady ? "grounded" : "hybrid",
-      calculationObjectives: calculationObjectives(course) });
+      calculationObjectives: calculationObjectives(course),
+      calculationTemplates: calculationCapabilities(course) }), session?.setCookie);
   } catch (error) { return errorResponse(error); }
 }
 
@@ -161,8 +165,8 @@ export async function POST(request: Request, context: Context) {
     const action = parsed.data;
     const scope = {
       user: guestQuotaId(session), course, courseTitle: catalog.title, data: catalog.data,
-      customOnly: catalog.customOnly, anonymous: true as const,
-      clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+      customOnly: catalog.customOnly, anonymous: true as const, unseededGuest: !session.reused,
+      clientIp: request.headers.get("cf-connecting-ip")?.trim() || undefined,
     };
 
     if (action.action === "tutor") {
