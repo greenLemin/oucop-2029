@@ -1,5 +1,6 @@
-import {meter} from "./meter";
-import {admitProviderCall,releaseProviderCall} from "@/lib/finals/ai-admission";
+import { meter } from "./meter";
+import { waitUntil } from "@/lib/worker-context";
+import { admitProviderCall, releaseProviderCall } from "@/lib/finals/ai-admission";
 import { z } from "zod";
 import type { TutorScope } from "./tutor";
 import { deleteAttachment, listAttachments, readAttachment, saveExtractedPages, uploadAttachment } from "./files";
@@ -101,17 +102,72 @@ async function body<Shape extends z.ZodType>(
 }
 
 export async function chatAction(request: Request, path: string[], owner: string, tutor?: TutorScope) {
-  return meter.run(async (kind,call)=>{
-    const pool=tutor?(tutor.guest?"anonymous":"tutor"):"private-chat";
-    const id=await admitProviderCall({user:tutor?.user??owner,pool,clientIp:request.headers.get("cf-connecting-ip")??undefined});
-    const start=Date.now();
-    let success=false;
-    try{const result=await call();success=true;return result}
-    finally{
-      await releaseProviderCall(id).catch(()=>{});
-      console.info("chat_provider",{pool,kind,success,ms:Date.now()-start});
+  const pool = tutor ? (tutor.guest ? "anonymous" : "tutor") : "private-chat";
+  const admission = {
+    user: tutor?.user ?? owner,
+    pool,
+    clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+  };
+  let leaseId: string | undefined;
+  let acquiring: Promise<string> | undefined;
+  let released = false;
+  let retained = false;
+
+  const acquire = async () => {
+    if (leaseId) return leaseId;
+    if (!acquiring) {
+      acquiring = admitProviderCall(admission).then(
+        (id) => {
+          leaseId = id;
+          return id;
+        },
+        (error) => {
+          acquiring = undefined;
+          throw error;
+        },
+      );
     }
-  },()=>dispatchChat(request,path,owner,tutor));
+    return acquiring;
+  };
+
+  const release = async () => {
+    if (released) return;
+    released = true;
+    const id = leaseId ?? (acquiring ? await acquiring.catch(() => undefined) : undefined);
+    if (id) await releaseProviderCall(id).catch(() => {});
+  };
+
+  return meter.run(
+    {
+      async measure(kind, call) {
+        await acquire();
+        const start = Date.now();
+        let success = false;
+        try {
+          const result = await call();
+          success = true;
+          return result;
+        } finally {
+          console.info("chat_provider", { pool, kind, success, ms: Date.now() - start });
+        }
+      },
+      retainLease() {
+        retained = true;
+        return release;
+      },
+    },
+    async () => {
+      try {
+        return await dispatchChat(request, path, owner, tutor);
+      } finally {
+        if (!retained) {
+          const pending = release();
+          waitUntil(pending);
+          await pending;
+        }
+      }
+    },
+  );
 }
 async function dispatchChat(request: Request, path: string[], owner: string, tutor?: TutorScope) {
   const [resource, item, action, target, subaction] = path;

@@ -1,14 +1,28 @@
 import { env } from "cloudflare:workers";
 import { createClient } from "@supabase/supabase-js";
 
-export function database() {
-  return createClient(env.SUPABASE_URL, env.SUPABASE_SECRET_KEY, {
+function createDatabaseClient(url: string, secret: string) {
+  return createClient(url, secret, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
       detectSessionInUrl: false,
     },
   });
+}
+
+let cachedClient: ReturnType<typeof createDatabaseClient> | undefined;
+let cachedKey = "";
+
+export function database() {
+  const url = env.SUPABASE_URL;
+  const secret = env.SUPABASE_SECRET_KEY;
+  const key = `${url}\0${secret}`;
+  if (!cachedClient || cachedKey !== key) {
+    cachedClient = createDatabaseClient(url, secret);
+    cachedKey = key;
+  }
+  return cachedClient;
 }
 
 type Result<T> = { results: T[]; meta: { changes: number }; success: boolean };
