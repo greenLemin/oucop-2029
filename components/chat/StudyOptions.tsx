@@ -9,8 +9,10 @@ import rehypeKatex from "rehype-katex";
 import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import {modes, type Preferences} from "@/lib/chat/study";
 import { remarkCitationLinks } from "./citations";
+import type {CitationItem} from "./citations";
 import type {Message} from "./types";
 import type {useStudy} from "../finals/useStudy";
+import {shouldInterceptCitationClick} from "./InlineCitationChip";
 import styles from "./StudyOptions.module.css";
 
 export function ChatMarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
@@ -49,7 +51,7 @@ export const cardLines=(m:Message)=>m.text.split("\n").flatMap(line=>{
   const match=/^(?:[-*•]|\d+[.)])?\s*(.{2,500}?)\s*::\s*(.{1,1500})$/.exec(line);
   return match?[{title:match[1],body:match[2]}]:[];
 });
-export function SaveResponse({m,library,follow}:{m:Message;library?:Library;follow:(prompt:string)=>void}){
+export function SaveResponse({m,library,follow,onOpenCitation}:{m:Message;library?:Library;follow:(prompt:string)=>void;onOpenCitation?:(citation:CitationItem)=>void}){
   const announce = useAnnounce();
   const prevStatus = useRef(library?.status);
   useEffect(() => {
@@ -102,6 +104,6 @@ export function SaveResponse({m,library,follow}:{m:Message;library?:Library;foll
     {!m.quiz&&<><button onClick={()=>follow("Show me a worked example using the same concept.")}>Show example</button><button onClick={()=>follow("Check my understanding with one question. Wait for my answer.")}>Check understanding</button></>}
     </div>
     {library&&<small>{library.status}</small>}
-    {m.citations?.some(c=>c.excerpt)?<details><summary>Inspect cited passages</summary>{m.citations.map(c=><blockquote key={c.id}><a target="_blank" rel="noreferrer" href={c.href}>{c.id} · {c.label}</a><p>{c.excerpt}</p></blockquote>)}</details>:!m.quiz&&library?<small>No linked course passage. Verify factual claims in Materials.</small>:null}
+    {m.citations?.some(c=>c.excerpt)?<details><summary>Inspect cited passages</summary>{m.citations.map(c=><blockquote key={c.id}><a href={c.href} target={onOpenCitation?undefined:"_blank"} rel="noreferrer" onClick={(event)=>{if(onOpenCitation&&shouldInterceptCitationClick(event)){event.preventDefault();onOpenCitation(c);}}}>{c.id} · {c.label}</a><p>{c.excerpt}</p></blockquote>)}</details>:!m.quiz&&library?<small>No linked course passage. Verify factual claims in Materials.</small>:null}
   </section>
 }

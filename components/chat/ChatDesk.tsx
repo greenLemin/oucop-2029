@@ -14,6 +14,13 @@ import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { handoffFocus } from "@/hooks/focus-handoff";
 import { AppearanceControl } from "@/components/finals/Appearance";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
+import { PdfCitationViewer } from "./PdfCitationViewer";
+import type { CitationItem } from "./citations";
 import { runWithConcurrency, uploadExtraction, videoDuration } from "./extract";
 import { uploadFile, clearUpload } from "./upload";
 import { ChatSidebar } from "./ChatSidebar";
@@ -68,6 +75,15 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [desktopHistoryCollapsed, setDesktopHistoryCollapsed] = useState(false);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const isMobile = useIsMobile();
+  const [narrowSplit, setNarrowSplit] = useState(false);
+  const [activeCitation, setActiveCitation] = useState<CitationItem | null>(null);
+  useEffect(() => {
+    const mql = window.matchMedia("(max-width: 899px)");
+    const update = () => setNarrowSplit(mql.matches);
+    update();
+    mql.addEventListener("change", update);
+    return () => mql.removeEventListener("change", update);
+  }, []);
   const mobileHistoryButton = useRef<HTMLButtonElement>(null);
   const desktopShowSidebarButton = useRef<HTMLButtonElement>(null);
   const desktopHideSidebarButton = useRef<HTMLButtonElement>(null);
@@ -836,6 +852,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   const hasVerifiedModel = models.some((m) => m.status === "verified");
   const mobileOpen = isMobile && mobileHistoryOpen;
+  const useSheetViewer = isMobile || narrowSplit;
+  const showDockedViewer = Boolean(activeCitation) && !useSheetViewer;
   const selectedSources = sourceIds.map((id) => {
     const found = sources.find((s) => s.id === id);
     const tutorDocIndex =
@@ -962,27 +980,38 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           </div>
         </header>
 
-        {models.length > 0 && !hasVerifiedModel && (
-          <div className="chat-setup-notice" role="status">
-            <span>
-              No AI model is currently ready.{" "}
-              {owner
-                ? "Run a quick check in Model status to enable chat."
-                : "Ask the site owner to check model access."}
-            </span>
-            {owner && (
-              <button
-                type="button"
-                className="chat-btn-secondary"
-                onClick={() => setModelStatusOpen(true)}
-              >
-                Model status
-              </button>
-            )}
-          </div>
-        )}
+        <ResizablePanelGroup
+          orientation="horizontal"
+          className="chat-workspace-split"
+        >
+          <ResizablePanel
+            id="chat-pane"
+            defaultSize={showDockedViewer ? "52%" : "100%"}
+            minSize="34%"
+            className="chat-pane-panel"
+          >
+            <div className="chat-pane-inner">
+              {models.length > 0 && !hasVerifiedModel && (
+                <div className="chat-setup-notice" role="status">
+                  <span>
+                    No AI model is currently ready.{" "}
+                    {owner
+                      ? "Run a quick check in Model status to enable chat."
+                      : "Ask the site owner to check model access."}
+                  </span>
+                  {owner && (
+                    <button
+                      type="button"
+                      className="chat-btn-secondary"
+                      onClick={() => setModelStatusOpen(true)}
+                    >
+                      Model status
+                    </button>
+                  )}
+                </div>
+              )}
 
-        <ChatMessageList
+              <ChatMessageList
           library={library}
           onFollow={handleFollow}
           tutor={tutor}
@@ -1006,6 +1035,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           onQuizFrom={handleQuizFrom}
           onSwitchBranch={handleSwitchBranch}
           onOpenCheckpoint={handleOpenCheckpoint}
+          activeCitationHref={activeCitation?.href}
+          onOpenCitation={(citation) => setActiveCitation(citation)}
         />
 
         {loadingContext && <div className="chat-study-context" role="status">Loading study session…</div>}
@@ -1087,6 +1118,35 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           hasCompacted={checkpoints.length > 0}
           focusSignal={focusSignal}
         />
+            </div>
+          </ResizablePanel>
+
+          {showDockedViewer && activeCitation && (
+            <>
+              <ResizableHandle withHandle className="chat-resize-handle" />
+              <ResizablePanel
+                id="citation-pane"
+                defaultSize="48%"
+                minSize="28%"
+                className="chat-viewer-panel"
+              >
+                <PdfCitationViewer
+                  citation={activeCitation}
+                  mode="pane"
+                  onClose={() => setActiveCitation(null)}
+                />
+              </ResizablePanel>
+            </>
+          )}
+        </ResizablePanelGroup>
+
+        {useSheetViewer && activeCitation && (
+          <PdfCitationViewer
+            citation={activeCitation}
+            mode="sheet"
+            onClose={() => setActiveCitation(null)}
+          />
+        )}
       </section>
 
       <RenameThreadDialog
