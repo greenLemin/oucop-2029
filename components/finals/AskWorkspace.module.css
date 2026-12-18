@@ -52,7 +52,7 @@
 
 .newChat {
   width: 100%;
-  min-height: 2.55rem;
+  min-height: var(--target-min, 2.75rem);
   display: flex;
   align-items: center;
   gap: .55rem;
@@ -72,8 +72,10 @@
 }
 
 .iconButton {
-  width: 2.25rem;
-  height: 2.25rem;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  width: var(--target-min, 2.75rem);
+  height: var(--target-min, 2.75rem);
   display: inline-grid;
   place-items: center;
   flex: none;
@@ -108,7 +110,7 @@
 }
 .search input {
   width: 100%;
-  min-height: 2.3rem;
+  min-height: var(--target-min, 2.75rem);
   padding: .38rem .7rem .38rem 2.1rem;
   border: 1px solid var(--control-line);
   border-radius: var(--radius-sm);
@@ -148,7 +150,7 @@
   flex-direction: column;
   gap: .08rem;
   width: 100%;
-  min-height: 2.45rem;
+  min-height: var(--target-min, 2.75rem);
   padding: .45rem .6rem;
   border: 0;
   border-radius: 8px;
@@ -346,7 +348,7 @@
   margin-top: 1.35rem;
 }
 .starters button {
-  min-height: 2.35rem;
+  min-height: var(--target-min, 2.75rem);
   padding: .45rem .85rem;
   display: inline-flex;
   gap: .42rem;
@@ -427,8 +429,10 @@
   bottom: .75rem;
   align-self: center;
   margin-top: .75rem;
-  width: 2.35rem;
-  height: 2.35rem;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  width: var(--target-min, 2.75rem);
+  height: var(--target-min, 2.75rem);
   border: 1px solid var(--control-line);
   border-radius: var(--radius-pill);
   background: var(--surface);
@@ -462,8 +466,9 @@
 .activePills {
   display: flex;
   flex-wrap: wrap;
-  gap: .35rem;
+  gap: 1rem .75rem;
   padding: .1rem .2rem 0;
+  margin-bottom: .6rem;
 }
 .activePill {
   display: inline-flex;
@@ -484,16 +489,29 @@
   color: var(--info);
 }
 .activePill button {
+  position: relative;
   display: inline-grid;
   place-items: center;
-  width: 1.15rem;
-  height: 1.15rem;
+  min-width: var(--target-wcag, 1.5rem);
+  min-height: var(--target-wcag, 1.5rem);
+  width: var(--target-wcag, 1.5rem);
+  height: var(--target-wcag, 1.5rem);
   padding: 0;
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
   color: inherit;
   opacity: .75;
+}
+.activePill button::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  width: max(100%, var(--target-min, 2.75rem));
+  height: max(100%, var(--target-min, 2.75rem));
 }
 .activePill button:hover {
   opacity: 1;
@@ -502,7 +520,7 @@
 .composer textarea {
   display: block;
   width: 100%;
-  min-height: 2.15rem;
+  min-height: var(--target-min, 2.75rem);
   max-height: 180px;
   field-sizing: content;
   padding: .25rem .35rem;
@@ -532,7 +550,8 @@
   min-width: 0;
 }
 .optionsTrigger {
-  min-height: 2.15rem;
+  min-height: var(--target-min, 2.75rem);
+  min-width: var(--target-min, 2.75rem);
   display: inline-flex;
   align-items: center;
   gap: .38rem;
@@ -562,8 +581,10 @@
   gap: .75rem;
 }
 .sendCircle {
-  width: 2.25rem;
-  height: 2.25rem;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  width: var(--target-min, 2.75rem);
+  height: var(--target-min, 2.75rem);
   display: inline-grid;
   place-items: center;
   flex: none;
