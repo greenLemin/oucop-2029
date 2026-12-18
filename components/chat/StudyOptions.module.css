@@ -23,7 +23,7 @@
   padding: 6px 12px;
   font: inherit;
   font-size: 0.84rem;
-  font-weight: 550;
+  font-weight: 500;
   cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
@@ -142,7 +142,7 @@
 
 .passages summary {
   cursor: pointer;
-  font-weight: 550;
+  font-weight: 500;
   color: var(--muted);
   font-size: 0.85rem;
   padding: 4px 0;

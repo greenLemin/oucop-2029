@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
 import {
   skillSlug,
@@ -29,6 +29,7 @@ function ModalDialog({
   locked?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
 
   useEffect(() => {
     const el = ref.current;
@@ -41,7 +42,7 @@ function ModalDialog({
     <dialog
       ref={ref}
       className={"chat-dialog" + (wide ? " is-wide" : "")}
-      aria-label={title}
+      aria-labelledby={titleId}
       closedby="any"
       onClose={onClose}
       onCancel={(event) => { if (locked) event.preventDefault(); }}
@@ -50,7 +51,7 @@ function ModalDialog({
       }}
     >
       <div className="chat-dialog-head">
-        <h3>{title}</h3>
+        <h2 id={titleId}>{title}</h2>
         <button
           type="button"
           className="chat-icon-btn"
@@ -501,7 +502,7 @@ export function SourcesDialog({
         <div className="chat-source-groups">
           {grouped.map(([course, items]) => (
             <div className="chat-source-group" key={course}>
-              <h4>{course}</h4>
+              <h3>{course}</h3>
               {items.map((item) => (
                 <label className="chat-source-item" key={item.id}>
                   <input
@@ -648,7 +649,7 @@ export function SummaryDialog({
           {labels.map(([key, heading]) =>
             Array.isArray(parsed[key]) && parsed[key].length > 0 ? (
               <section key={key}>
-                <h4>{heading}</h4>
+                <h3>{heading}</h3>
                 <ul>
                   {parsed[key].map((item, i) => (
                     <li key={i}>{item}</li>
