@@ -5,6 +5,7 @@ import type { CalculationImportItem } from "./calculation-templates";
 import type { GuestDrillExportRecord } from "./guest-drill-contract";
 import { guestBankDigest, type GuestBank } from "./guest-practice";
 import { versionTitle } from "./premade";
+import { scheduleQuestionReview } from "./study-plan";
 
 const dbName = "p2-finals-guest-v1";
 const storeName = "attempts";
@@ -35,7 +36,19 @@ export type GuestTutorChat = { id: string; course: string; title: string; create
 export type GuestTutorAttemptContext = { id: string; title: string; mode: "exam" | "study"; version: string | null; guestAIId?: string;
   submittedAt: number | null; questions: { id: string; stem: string; correct: boolean; answered: Answer | null }[];
   objectives: { id: string; correct: number; total: number }[] };
-export type GuestReviewItem = { dueAt?:number; question: Question; review: QuestionReview; attemptId: string; flagged: boolean; missed: boolean; updatedAt: number };
+export type GuestReviewItem = {
+  dueAt?: number;
+  streak?: number;
+  ease?: number;
+  intervalMinutes?: number;
+  lapses?: number;
+  question: Question;
+  review: QuestionReview;
+  attemptId: string;
+  flagged: boolean;
+  missed: boolean;
+  updatedAt: number;
+};
 export type GuestAttemptSummary = AttemptSummary & { needsRefresh?: boolean };
 
 function openDb(): Promise<IDBDatabase> {
@@ -289,7 +302,7 @@ export async function startGuestDrill(course: string, title: string, questions: 
 }
 // Rebuild a study set from the original submissions, including AI and written questions.
 export async function startGuestReview(course: string, sources: { attemptId: string; qid?: string }[],
-  banks: GuestBanks) {
+  banks: GuestBanks, title?: string) {
   const records = new Map<string, GuestRecord>();
   const questions: Question[] = [];
   const reviewSources: string[] = [];
@@ -309,7 +322,7 @@ export async function startGuestReview(course: string, sources: { attemptId: str
     }
   }
   if (!questions.length) throw new Error("There are no missed questions to retry.");
-  const item = newGuestRecord(course, null, "drill", sources[0].qid ? "Review drill" : "Retry missed questions", questions, "study");
+  const item = newGuestRecord(course, null, "drill", title ?? (sources[0].qid ? "Review drill" : "Retry missed questions"), questions, "study");
   item.reviewSources = reviewSources;
   await transact("readwrite", store => store.add(item));
   return summary(item);
@@ -438,24 +451,96 @@ function queueGlobalFlagSync(store: IDBObjectStore, course: string, sourceId: st
   };
 }
 
-function reviewItems(rows: GuestRecord[], globalFlags: Set<string>): GuestReviewItem[] {
-  const latest = new Map<string, { question: Question; item: GuestRecord }>();
+export function reviewItems(rows: GuestRecord[], globalFlags: Set<string>, examDate?: string, now = Date.now()): GuestReviewItem[] {
   const submitted = rows.filter(({ submittedAt }) => submittedAt !== null)
-    .sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0) || b.updatedAt - a.updatedAt);
+    .sort((a, b) => (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.updatedAt - b.updatedAt);
+  const latestQuestion = new Map<string, Question>();
   for (const item of submitted) {
-    for (const question of item.questions) if (!latest.has(question.id)) latest.set(question.id, { question, item });
+    const seen = new Set<string>();
+    for (const question of item.questions) {
+      if (seen.has(question.id)) continue;
+      seen.add(question.id);
+      latestQuestion.set(question.id, question);
+    }
   }
-  const items = [...latest.entries()].flatMap(([qid, { question, item }]) => {
-    const result = review(question, item.answers[qid]);
+  const tracked = new Map<string, {
+    question: Question;
+    item: GuestRecord;
+    review: QuestionReview;
+    missed: boolean;
+    streak: number;
+    ease?: number;
+    intervalMinutes?: number;
+    lapses: number;
+    dueAt?: number;
+    hadSchedule: boolean;
+  }>();
+
+  for (const item of submitted) {
+    const submittedAt = item.submittedAt ?? item.updatedAt;
+    const isDueDrill = item.kind === "drill" && (item.title === "Due review drill" || Boolean(item.reviewSources?.length));
+    const seen = new Set<string>();
+    for (const question of item.questions) {
+      if (seen.has(question.id)) continue;
+      seen.add(question.id);
+      const snapshot = latestQuestion.get(question.id) ?? question;
+      const result = review(snapshot, item.answers[question.id]);
+      const prev = tracked.get(question.id);
+      const missed = !result.correct;
+      const flagged = globalFlags.has(question.id);
+      if (missed) {
+        const next = scheduleQuestionReview(
+          prev ? { streak: prev.streak, ease: prev.ease, intervalMinutes: prev.intervalMinutes, lapses: prev.lapses } : {},
+          false,
+          { now: submittedAt, isDueDrill, examDate },
+        );
+        tracked.set(question.id, {
+          question: snapshot, item, review: result, missed: true,
+          streak: next.streak, ease: next.ease, intervalMinutes: next.intervalMinutes, lapses: next.lapses,
+          dueAt: next.dueAt, hadSchedule: true,
+        });
+      } else if (prev?.hadSchedule || isDueDrill) {
+        const next = scheduleQuestionReview(
+          prev ? { streak: prev.streak, ease: prev.ease, intervalMinutes: prev.intervalMinutes, lapses: prev.lapses } : {},
+          true,
+          { now: submittedAt, isDueDrill: true, examDate },
+        );
+        tracked.set(question.id, {
+          question: snapshot, item, review: result, missed: false,
+          streak: next.streak, ease: next.ease, intervalMinutes: next.intervalMinutes, lapses: next.lapses,
+          dueAt: next.dueAt, hadSchedule: true,
+        });
+      } else {
+        tracked.set(question.id, {
+          question: snapshot, item, review: result, missed: false,
+          streak: prev?.streak ?? 0, ease: prev?.ease, intervalMinutes: prev?.intervalMinutes, lapses: prev?.lapses ?? 0,
+          dueAt: flagged ? submittedAt : prev?.dueAt, hadSchedule: flagged,
+        });
+      }
+    }
+  }
+
+  return [...tracked.entries()].flatMap(([qid, state]) => {
     const flagged = globalFlags.has(qid);
-    const missed = !result.correct;
-    const history=submitted.filter(row=>row.questions.some(q=>q.id===qid));
-    const streak=history.findIndex(row=>!review(question,row.answers[qid]).correct);
-    const interval=missed?0:streak===1?3:streak>1?7:0;
-    const dueAt=(item.submittedAt??item.updatedAt)+interval*86400000;
-    return missed || flagged || (interval>0 && dueAt<=Date.now()) ? [{ question, dueAt, review: result, attemptId: item.id, flagged, missed, updatedAt: item.submittedAt ?? item.updatedAt }] : [];
+    const updatedAt = state.item.submittedAt ?? state.item.updatedAt;
+    const dueAt = state.dueAt ?? (flagged ? updatedAt : undefined);
+    const isDue = dueAt !== undefined && dueAt <= now;
+    return state.missed || flagged || isDue
+      ? [{
+        question: state.question,
+        dueAt,
+        streak: state.streak,
+        ease: state.ease,
+        intervalMinutes: state.intervalMinutes,
+        lapses: state.lapses,
+        review: state.review,
+        attemptId: state.item.id,
+        flagged,
+        missed: state.missed,
+        updatedAt,
+      }]
+      : [];
   }).sort((a, b) => Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt);
-  return items;
 }
 export async function acknowledgeGuestAttempts(ids: string[]): Promise<void> {
   if (!ids.length) return;

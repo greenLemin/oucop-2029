@@ -3,7 +3,8 @@
 import {useStudy} from "../finals/useStudy";
 import {initialPreferences} from "@/lib/chat/study";
 import {StudyOptions} from "./StudyOptions";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import type { StudyItem } from "@/lib/finals/study-items";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
 import { accountSignInPath } from "@/lib/account-links";
 import { courseApi, courseLink } from "@/lib/finals/links";
@@ -11,8 +12,9 @@ import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
 import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { handoffFocus } from "@/hooks/focus-handoff";
 import { AppearanceControl } from "@/components/finals/Appearance";
-import { uploadExtraction, videoDuration } from "./extract";
+import { runWithConcurrency, uploadExtraction, videoDuration } from "./extract";
 import { uploadFile, clearUpload } from "./upload";
 import { ChatSidebar } from "./ChatSidebar";
 import { ChatMessageList } from "./ChatMessageList";
@@ -42,9 +44,17 @@ import "./chat.css";
 import "katex/dist/katex.min.css";
 import "highlight.js/styles/github.css";
 
+const jsonReq = (body: unknown): RequestInit => ({
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(body),
+});
+
 export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse }) {
   const apiBase = tutor ? courseApi(tutor.id) + "/tutor-chat" : "/api/chat";
+  const isGuest = Boolean(tutor && !tutor.signedIn);
   const courseHref = tutor ? courseLink(tutor.id) : undefined;
+  const signInHref = tutor ? accountSignInPath(courseHref + "?view=tutor") : undefined;
   const reviewHref = tutor?.attempt ? courseHref + "?attempt=" + encodeURIComponent(tutor.attempt) +
     (tutor.question ? "&question=" + encodeURIComponent(tutor.question) : "") : undefined;
   const [studyContext, setStudyContext] = useState<Message["studyContext"]>();
@@ -60,6 +70,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const isMobile = useIsMobile();
   const mobileHistoryButton = useRef<HTMLButtonElement>(null);
+  const desktopShowSidebarButton = useRef<HTMLButtonElement>(null);
+  const desktopHideSidebarButton = useRef<HTMLButtonElement>(null);
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   const [text, setText] = useState("");
@@ -121,12 +133,6 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     if (!r.ok) throw Error(d.error || "Request failed");
     return d;
   };
-
-  const jsonReq = (body: unknown): RequestInit => ({
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
 
   useEffect(() => {
     if (!tutor) return;
@@ -313,19 +319,29 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       setLiveSummary("");
       setLiveUsage(null);
       thinkingStartRef.current = null;
-      if (files.length) setStatus("Uploading files…");
-      const uploaded: string[] = [];
-      for (const f of files) {
+      if (!isGuest && files.length) setStatus("Uploading files…");
+      const activeThread = thread;
+      const pendingFiles = isGuest ? [] : files;
+      const uploaded: string[] = new Array(pendingFiles.length);
+      await runWithConcurrency(pendingFiles, 2, async (f, index) => {
         const duration = await videoDuration(f);
-        const attachmentId = await uploadFile(thread.id, f, duration, apiBase);
-        uploaded.push(attachmentId);
+        const attachmentId = await uploadFile(
+          activeThread.id,
+          f,
+          duration,
+          apiBase,
+        );
+        uploaded[index] = attachmentId;
         setStatus("Reading " + f.name + "…");
-        await uploadExtraction(thread.id, attachmentId, f, apiBase,{ocr,progress:setStatus});
+        await uploadExtraction(activeThread.id, attachmentId, f, apiBase, {
+          ocr,
+          progress: setStatus,
+        });
         void (async () => {
           try {
             for (let n = 0; n < 20; n++) {
               const result = await api(
-                "/threads/" + thread!.id + "/index",
+                "/threads/" + activeThread.id + "/index",
                 jsonReq({ id: attachmentId }),
               );
               if (!result.more) break;
@@ -334,7 +350,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             /* lexical retrieval remains available */
           }
         })();
-      }
+      });
       setFiles([]);
       setStatus("Preparing response…");
       const controller = new AbortController();
@@ -505,6 +521,143 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     Boolean(model) &&
     models.find((m) => m.key === model)?.status === "verified";
 
+  const latestRef = useRef({
+    current,
+    answers,
+    messages,
+    api,
+    open,
+    send,
+    applyThinkingSeconds,
+    deskSave: desk.save,
+    deskRemove: desk.remove,
+  });
+  useEffect(() => {
+    latestRef.current = {
+      current,
+      answers,
+      messages,
+      api,
+      open,
+      send,
+      applyThinkingSeconds,
+      deskSave: desk.save,
+      deskRemove: desk.remove,
+    };
+  });
+
+  const saveStudyItem = useCallback((item: StudyItem) => {
+    latestRef.current.deskSave(item);
+  }, []);
+  const removeStudyItem = useCallback((id: string) => {
+    latestRef.current.deskRemove(id);
+  }, []);
+  const currentId = current?.id;
+  const library = useMemo(
+    () =>
+      tutor && currentId && courseHref
+        ? {
+            items: desk.items,
+            status: desk.status,
+            save: saveStudyItem,
+            remove: removeStudyItem,
+            href: courseHref + "?view=tutor&thread=" + encodeURIComponent(currentId),
+            review: courseHref + "?view=review",
+          }
+        : undefined,
+    [tutor, currentId, courseHref, desk.items, desk.status, saveStudyItem, removeStudyItem],
+  );
+
+  const handleFollow = useCallback((prompt: string) => {
+    setPreferences(initialPreferences());
+    setText(prompt);
+  }, []);
+
+  const handleAnswerChange = useCallback((questionId: string, choice: number) => {
+    setAnswers((prev) => {
+      const next = { ...prev, [questionId]: choice };
+      try {
+        const threadId = latestRef.current.current?.id;
+        if (threadId) localStorage.setItem("p2.quiz." + threadId, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const handleGradeQuiz = useCallback(async (quizId: string, questionIds: string[]) => {
+    const { current: cur, answers: ans, api: callApi, open: openThread } = latestRef.current;
+    if (!cur) return;
+    await callApi(
+      "/threads/" + cur.id + "/quizzes/" + quizId + "/attempts",
+      jsonReq({
+        answers: Object.fromEntries(
+          questionIds
+            .filter((id) => ans[id] !== undefined)
+            .map((id) => [id, ans[id]]),
+        ),
+      }),
+    );
+    await openThread(cur.id);
+  }, []);
+
+  const handleDrillQuiz = useCallback((quizId: string) => {
+    void latestRef.current.send({ drillQuizId: quizId });
+  }, []);
+
+  const handleLoadOlder = useCallback(async () => {
+    const {
+      current: cur,
+      messages: msgs,
+      api: callApi,
+      applyThinkingSeconds: withThinking,
+    } = latestRef.current;
+    if (!cur || !msgs.length) return;
+    try {
+      const d = await callApi(
+        "/threads/" + cur.id + "?before=" + encodeURIComponent(msgs[0].id),
+      );
+      setMessages((existing) => [...withThinking(d.messages), ...existing]);
+      setOlder(Boolean(d.older));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, []);
+
+  const handleStarterClick = useCallback((prompt: string) => {
+    setText(prompt);
+    setFocusSignal((n) => n + 1);
+  }, []);
+
+  const handleEdit = useCallback((m: Message) => {
+    setStudyContext(m.studyContext);
+    setText(m.text);
+    setEditing(m.id);
+    setFocusSignal((n) => n + 1);
+  }, []);
+
+  const handleRegenerate = useCallback((messageId: string) => {
+    void latestRef.current.send({ regenerateId: messageId });
+  }, []);
+
+  const handleQuizFrom = useCallback((messageId: string) => {
+    void latestRef.current.send({ quizFromId: messageId });
+  }, []);
+
+  const handleSwitchBranch = useCallback(async (headId: string) => {
+    const { current: cur, api: callApi, open: openThread } = latestRef.current;
+    if (!cur) return;
+    await callApi("/threads/" + cur.id, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ headId }),
+    });
+    await openThread(cur.id);
+  }, []);
+
+  const handleOpenCheckpoint = useCallback((cp: Checkpoint) => {
+    setSummaryCheckpoint(cp);
+  }, []);
+
   const hasVerifiedModel = models.some((m) => m.status === "verified");
   const mobileOpen = isMobile && mobileHistoryOpen;
 
@@ -520,13 +673,18 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       <ChatSidebar
         busy={busy}
         backHref={courseHref}
+        isMobile={isMobile}
+        desktopCloseRef={desktopHideSidebarButton}
         open={!desktopHistoryCollapsed || mobileOpen}
         mobileOpen={mobileOpen}
         onClose={() => {
           if (mobileOpen) {
             setMobileHistoryOpen(false);
-            requestAnimationFrame(() => mobileHistoryButton.current?.focus());
-          } else setDesktopHistoryCollapsed(true);
+            handoffFocus(mobileHistoryButton);
+          } else {
+            setDesktopHistoryCollapsed(true);
+            handoffFocus(desktopShowSidebarButton);
+          }
         }}
         threads={threads}
         currentId={current?.id}
@@ -547,7 +705,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         {tutor && <>
           {reviewHref && <a className="chat-status-btn" href={reviewHref}>Return to practice session</a>}
           <TutorArchive course={tutor.id} signedIn={tutor.signedIn} onContinue={create} />
-          {!tutor.signedIn && <a className="chat-status-btn" href={accountSignInPath(courseHref + "?view=tutor")} target="_top">Sign in to sync chats</a>}
+          {!tutor.signedIn && signInHref && <a className="chat-status-btn" href={signInHref} target="_top">Sign in to sync chats</a>}
         </>}
       </ChatSidebar>
 
@@ -567,13 +725,17 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             </button>
             {desktopHistoryCollapsed && (
               <button
+                ref={desktopShowSidebarButton}
                 type="button"
                 className="chat-icon-btn chat-open-sidebar-desktop"
                 aria-label="Show sidebar"
                 title="Show sidebar"
                 aria-expanded={!desktopHistoryCollapsed}
                 aria-controls="chat-history"
-                onClick={() => setDesktopHistoryCollapsed(false)}
+                onClick={() => {
+                  setDesktopHistoryCollapsed(false);
+                  handoffFocus(desktopHideSidebarButton);
+                }}
               >
                 <PanelLeftOpen size={18} aria-hidden="true" />
               </button>
@@ -594,7 +756,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           </div>
 
           <div className="chat-topbar-right">
-            <AppearanceControl />
+            {(isMobile || desktopHistoryCollapsed) && <AppearanceControl />}
             {(isMobile || desktopHistoryCollapsed || current) && (
               <button
                 type="button"
@@ -631,8 +793,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         )}
 
         <ChatMessageList
-          library={tutor&&current?{...desk,href:courseHref+"?view=tutor&thread="+encodeURIComponent(current.id),review:courseHref+"?view=review"}:undefined}
-          onFollow={prompt=>{setPreferences(initialPreferences());setText(prompt);}}
+          library={library}
+          onFollow={handleFollow}
           tutor={tutor}
           contextLabel={studyContext?.label}
           messages={messages}
@@ -643,68 +805,16 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           liveReasoning={liveReasoning}
           liveSummary={liveSummary}
           answers={answers}
-          onAnswerChange={(questionId, choice) =>
-            setAnswers(prev=>{
-              const next={...prev,[questionId]:choice};
-              try {if(current)localStorage.setItem("p2.quiz."+current.id,JSON.stringify(next))}catch{}
-              return next;
-            })
-          }
-          onGradeQuiz={async (quizId, questionIds) => {
-            if (!current) return;
-            await api(
-              "/threads/" + current.id + "/quizzes/" + quizId + "/attempts",
-              jsonReq({
-                answers: Object.fromEntries(
-                  questionIds
-                    .filter((id) => answers[id] !== undefined)
-                    .map((id) => [id, answers[id]]),
-                ),
-              }),
-            );
-            await open(current.id);
-          }}
-          onDrillQuiz={(quizId) => void send({ drillQuizId: quizId })}
-          onLoadOlder={async () => {
-            if (!current || !messages.length) return;
-            try {
-              const d = await api(
-                "/threads/" +
-                  current.id +
-                  "?before=" +
-                  encodeURIComponent(messages[0].id),
-              );
-              setMessages((existing) => [
-                ...applyThinkingSeconds(d.messages),
-                ...existing,
-              ]);
-              setOlder(Boolean(d.older));
-            } catch (e) {
-              setError((e as Error).message);
-            }
-          }}
-          onStarterClick={(prompt) => {
-            setText(prompt);
-            setFocusSignal((n) => n + 1);
-          }}
-          onEdit={(m) => {
-            setStudyContext(m.studyContext);
-            setText(m.text);
-            setEditing(m.id);
-            setFocusSignal((n) => n + 1);
-          }}
-          onRegenerate={(messageId) => void send({ regenerateId: messageId })}
-          onQuizFrom={(messageId) => void send({ quizFromId: messageId })}
-          onSwitchBranch={async (headId) => {
-            if (!current) return;
-            await api("/threads/" + current.id, {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ headId }),
-            });
-            await open(current.id);
-          }}
-          onOpenCheckpoint={(cp) => setSummaryCheckpoint(cp)}
+          onAnswerChange={handleAnswerChange}
+          onGradeQuiz={handleGradeQuiz}
+          onDrillQuiz={handleDrillQuiz}
+          onLoadOlder={handleLoadOlder}
+          onStarterClick={handleStarterClick}
+          onEdit={handleEdit}
+          onRegenerate={handleRegenerate}
+          onQuizFrom={handleQuizFrom}
+          onSwitchBranch={handleSwitchBranch}
+          onOpenCheckpoint={handleOpenCheckpoint}
         />
 
         {loadingContext && <div className="chat-study-context" role="status">Loading study session…</div>}
@@ -718,9 +828,11 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
               onClick={() => setStudyContext(undefined)}><X size={16} /></button>
           </div>
         )}
-        <StudyOptions value={preferences} set={setPreferences} busy={busy} ocr={ocr} setOcr={setOcr}/>
+        <StudyOptions value={preferences} set={setPreferences} busy={busy} ocr={ocr} setOcr={setOcr} allowOcr={!isGuest}/>
         <ChatComposer
           courseTitle={tutor?.title}
+          uploadsAllowed={!isGuest}
+          signInHref={signInHref}
           text={text}
           onTextChange={setText}
           onSend={() => void send(editing ? { editId: editing } : {})}
@@ -763,7 +875,9 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             setEvidenceOnly(false);
           }}
           files={files}
-          onAddFiles={(incoming) => setFiles((prev) => [...prev, ...incoming])}
+          onAddFiles={(incoming) => {
+            if (!isGuest) setFiles((prev) => [...prev, ...incoming]);
+          }}
           onRemoveFile={(index) =>
             setFiles((prev) => prev.filter((_, j) => j !== index))
           }
@@ -850,6 +964,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       <SkillsDialog
         open={skillsOpen}
         onClose={() => setSkillsOpen(false)}
+        readOnly={isGuest}
+        signInHref={signInHref}
         skills={skills}
         skillIds={skillIds}
         threadSkillIds={threadSkillIds}

@@ -2,7 +2,12 @@ import { z } from "zod";
 import { FinalsError } from "@/lib/finals/db";
 import { auxiliaryEffort, type ChatModel } from "./models";
 import { collectCompletion, type ProviderMessage } from "./provider";
-import { checkpoints, saveCheckpoint, type Turn } from "./store";
+import {
+  checkpoints,
+  saveCheckpoint,
+  type Checkpoint,
+  type Turn,
+} from "./store";
 
 const summaryShape = z.object({
   facts: z.array(z.string()).max(30),
@@ -40,6 +45,7 @@ export async function fitContext(options: {
   mediaBytes: number;
   signal: AbortSignal;
   onStatus: (text: string) => void;
+  prefetchedCheckpoints?: Checkpoint[];
 }) {
   const { history, owner, thread, model, signal } = options;
   const estimates = history.map(turnTokens);
@@ -47,7 +53,9 @@ export async function fitContext(options: {
   const overhead = estimateTokens(options.system) + mediaTokens + 12;
   const threshold = Math.min(800_000, model.context - 24_576);
   const positions = new Map(history.map(({ id }, i) => [id, i]));
-  const prior = (await checkpoints(owner, thread))
+  const prior = (
+    options.prefetchedCheckpoints ?? (await checkpoints(owner, thread))
+  )
     .filter(({ messageId }) => positions.has(messageId))
     .sort(
       (a, b) => positions.get(b.messageId)! - positions.get(a.messageId)!,

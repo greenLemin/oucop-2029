@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
-import { useAnchoredPopover } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 import type { AttachmentItem, Model, Skill } from "./types";
 
 type Props = {
   courseTitle?: string;
+  uploadsAllowed?: boolean;
+  signInHref?: string;
   text: string;
   onTextChange: (value: string) => void;
   onSend: () => void;
@@ -58,15 +60,19 @@ function fileIcon(name: string) {
 }
 
 export function ChatComposer(props: Props) {
+  const uploadsAllowed = props.uploadsAllowed ?? true;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const listboxId = useId();
   const [dragging, setDragging] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState(false);
   const [skillIndex, setSkillIndex] = useState(0);
+  const [dismissedForText, setDismissedForText] = useState<string | null>(null);
   const {
     id: ringPopoverId,
     triggerRef: ringTriggerRef,
     popoverRef: ringPopoverRef,
-  } = useAnchoredPopover("end");
+  } = useAnchoredMenu("top", "end");
 
   const triggerMatch = /(?:^|\s)[@/]([a-z0-9-]*)$/i.exec(props.text);
   const matchingSkills = triggerMatch
@@ -77,6 +83,14 @@ export function ChatComposer(props: Props) {
   const activeSkillIndex = matchingSkills.length
     ? skillIndex % matchingSkills.length
     : 0;
+  const isAutocompleteOpen =
+    matchingSkills.length > 0 && dismissedForText !== props.text;
+  const activeSkill = isAutocompleteOpen
+    ? (matchingSkills[activeSkillIndex] ?? matchingSkills[0])
+    : undefined;
+  const activeOptionId = activeSkill
+    ? `${listboxId}-option-${activeSkill.id}`
+    : undefined;
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -99,6 +113,7 @@ export function ChatComposer(props: Props) {
       props.text.replace(/[@/][a-z0-9-]*$/i, "@" + skill.slug + " "),
     );
     props.onActivateSkill(skill.id);
+    setDismissedForText(null);
     setSkillIndex(0);
     requestAnimationFrame(() => textareaRef.current?.focus());
   };
@@ -142,22 +157,49 @@ export function ChatComposer(props: Props) {
         </div>
       )}
 
+      {uploadNotice && !uploadsAllowed && (
+        <div role="status" className="chat-upload-signin-banner">
+          <span>Sign in to upload files or media to Tutor chats.</span>
+          <div className="chat-upload-signin-actions">
+            {props.signInHref && (
+              <a className="chat-btn-primary" href={props.signInHref} target="_top">
+                Sign in
+              </a>
+            )}
+            <button
+              type="button"
+              className="chat-icon-btn"
+              aria-label="Dismiss upload notice"
+              onClick={() => setUploadNotice(false)}
+            >
+              <X size={15} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <div
         className={"chat-composer" + (dragging ? " is-dragging" : "")}
         onDragOver={(e) => {
           e.preventDefault();
-          setDragging(true);
+          if (uploadsAllowed) setDragging(true);
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={(e) => {
           e.preventDefault();
           setDragging(false);
           const dropped = Array.from(e.dataTransfer.files);
-          if (dropped.length) props.onAddFiles(dropped);
+          if (!dropped.length) return;
+          if (!uploadsAllowed) {
+            setUploadNotice(true);
+            return;
+          }
+          props.onAddFiles(dropped);
         }}
       >
-        {matchingSkills.length > 0 && (
+        {isAutocompleteOpen && (
           <div
+            id={listboxId}
             className="chat-skill-autocomplete"
             role="listbox"
             aria-label="Skill suggestions"
@@ -165,10 +207,13 @@ export function ChatComposer(props: Props) {
             {matchingSkills.map((s, idx) => (
               <button
                 key={s.id}
+                id={`${listboxId}-option-${s.id}`}
                 type="button"
                 role="option"
+                tabIndex={-1}
                 aria-selected={idx === activeSkillIndex}
                 className={idx === activeSkillIndex ? "is-highlighted" : ""}
+                onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => setSkillIndex(idx)}
                 onClick={() => applySkill(s)}
               >
@@ -285,11 +330,19 @@ export function ChatComposer(props: Props) {
           rows={1}
           value={props.text}
           onChange={(e) => {
+            setDismissedForText(null);
             setSkillIndex(0);
             props.onTextChange(e.target.value);
           }}
           onKeyDown={(e) => {
-            if (matchingSkills.length > 0) {
+            if (isAutocompleteOpen) {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                setDismissedForText(props.text);
+                setSkillIndex(0);
+                return;
+              }
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setSkillIndex((i) => (i + 1) % matchingSkills.length);
@@ -302,11 +355,12 @@ export function ChatComposer(props: Props) {
                 );
                 return;
               }
-              if (e.key === "Enter" || e.key === "Tab") {
+              if (
+                (e.key === "Enter" || e.key === "Tab") &&
+                !e.nativeEvent.isComposing
+              ) {
                 e.preventDefault();
-                applySkill(
-                  matchingSkills[activeSkillIndex] ?? matchingSkills[0],
-                );
+                if (activeSkill) applySkill(activeSkill);
                 return;
               }
             }
@@ -317,29 +371,43 @@ export function ChatComposer(props: Props) {
           }}
           onPaste={(e) => {
             if (e.clipboardData.files.length) {
+              if (!uploadsAllowed) {
+                e.preventDefault();
+                setUploadNotice(true);
+                return;
+              }
               props.onAddFiles(Array.from(e.clipboardData.files));
             }
           }}
           placeholder={props.courseTitle ? "Ask about " + props.courseTitle + "…" : "Ask anything about your courses…"}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={isAutocompleteOpen}
+          aria-controls={isAutocompleteOpen ? listboxId : undefined}
+          aria-activedescendant={activeOptionId}
           aria-label="Message"
         />
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          hidden
-          onChange={(e) => {
-            const picked = Array.from(e.target.files || []);
-            if (picked.length) props.onAddFiles(picked);
-            e.target.value = "";
-          }}
-        />
+        {uploadsAllowed && (
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              const picked = Array.from(e.target.files || []);
+              if (picked.length) props.onAddFiles(picked);
+              e.target.value = "";
+            }}
+          />
+        )}
 
         <div className="chat-composer-bar">
           <div className="chat-composer-left">
             <ComposerPlusMenu
               courseTitle={props.courseTitle}
+              uploadsAllowed={uploadsAllowed}
+              signInHref={props.signInHref}
               study={props.study}
               onToggleStudy={props.onToggleStudy}
               quiz={props.quiz}
