@@ -3,6 +3,90 @@ import { choices } from "./types";
 import type { Answer, Question, WrittenField } from "./types";
 
 const numberPattern = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+const leadingNumberPattern = /^([+-]?(?:\d{1,3}(?:,\d{3})+(?:\.\d*)?|\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(?:\s*(.*))?$/;
+
+const superscriptMap: Record<string, string> = {
+  "⁰": "0", "¹": "1", "²": "2", "³": "3", "⁴": "4",
+  "⁵": "5", "⁶": "6", "⁷": "7", "⁸": "8", "⁹": "9",
+  "⁻": "-", "⁺": "+",
+};
+
+const algebraicUnitTokens = new Set([
+  "1",
+  "mg", "g", "gm", "gms", "gram", "grams", "kg", "mcg", "ug", "ng", "pg",
+  "l", "ml", "dl", "ul",
+  "h", "hr", "hrs", "hour", "hours",
+  "min", "mins", "minute", "minutes",
+  "s", "sec", "secs",
+  "d", "day", "days",
+  "m", "cm", "mm",
+  "meq", "mmol", "mol", "mosm", "osm", "kcal", "cal", "iu", "u",
+]);
+
+const unitAliasMap: Record<string, string> = {
+  hr: "h",
+  hrs: "h",
+  hour: "h",
+  hours: "h",
+  gm: "g",
+  gms: "g",
+  gram: "g",
+  grams: "g",
+  day: "d",
+  days: "d",
+  min: "min",
+  mins: "min",
+  minute: "min",
+  minutes: "min",
+};
+
+function replaceSuperscripts(value: string): string {
+  return value.replace(/[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+/g, (match) => {
+    const mapped = Array.from(match, (ch) => superscriptMap[ch] ?? ch).join("");
+    return "^" + mapped;
+  });
+}
+
+export function canonicalizeUnit(raw: string): string {
+  let unit = replaceSuperscripts(raw)
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[−–—]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!unit) return "";
+
+  unit = unit
+    .replace(/\*\*/g, "^")
+    .replace(/\s*\^\s*/g, "^")
+    .replace(/\s*\/\s*/g, "/")
+    .replace(/\s*[·⋅•×*]\s*/g, "*");
+
+  if (unit.includes(" ")) {
+    const parts = unit.split(" ");
+    const allAlgebraic = parts.every((part) =>
+      part.split(/[/*]/).filter(Boolean).every((segment) => {
+        const base = segment.replace(/\^[+-]?\d+$/, "");
+        return algebraicUnitTokens.has(base);
+      }),
+    );
+    if (allAlgebraic) {
+      unit = parts.join("*");
+    }
+  }
+
+  unit = unit.replace(/(?<![a-z0-9])([a-z]+)(?![a-z0-9])/g, (token) => unitAliasMap[token] ?? token);
+
+  if (unit.startsWith("/")) {
+    unit = "1" + unit;
+  }
+
+  unit = unit.replace(/^([a-z]+)\^-1$/, "1/$1");
+  unit = unit.replace(/\*([a-z]+)\^-1(?=$|\*|\/)/g, "/$1");
+
+  return unit;
+}
 
 export function writtenValues(values: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(values).flatMap(([id, value]) => value.trim() ? [[id, value.trim()]] : []));
@@ -34,9 +118,17 @@ function normalized(value: string) {
 }
 
 function normalizeNumeric(value: string, unit: string) {
-  let text = normalized(value);
-  const suffix = normalized(unit);
-  if (suffix && text.endsWith(suffix)) text = text.slice(0, -suffix.length).trim();
+  let text = normalized(replaceSuperscripts(value));
+  const match = text.match(leadingNumberPattern);
+  if (match) {
+    const [, numericPart, trailing = ""] = match;
+    const expectedUnit = canonicalizeUnit(unit);
+    if (!trailing) {
+      text = numericPart;
+    } else if (expectedUnit && canonicalizeUnit(trailing) === expectedUnit) {
+      text = numericPart;
+    }
+  }
   return /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/.test(text) ? text.replaceAll(",", "") : text;
 }
 
@@ -44,8 +136,9 @@ function roundEqual(a: string, b: string, decimals: number) {
   if (!numberPattern.test(a) || !numberPattern.test(b)) return false;
   const left = new Decimal(a);
   const right = new Decimal(b);
-  return left.isFinite() && left.toDecimalPlaces(decimals, Decimal.ROUND_HALF_UP)
-    .equals(right.toDecimalPlaces(decimals, Decimal.ROUND_HALF_UP));
+  if (!left.isFinite() || !right.isFinite()) return false;
+  const halfStep = new Decimal(10).pow(-decimals).div(2);
+  return left.minus(right).abs().lte(halfStep);
 }
 
 export function fieldCorrect(field: WrittenField, response: string): boolean {
