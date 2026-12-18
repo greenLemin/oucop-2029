@@ -248,15 +248,103 @@ try {
   assert.equal(figureResponse.headers.get("location"), pdaFigure.image);
   const doc = examData[0].documents[0];
   const pdfPath = "/api/finals/" + courses[0] + "/file/" + doc.id;
-  await getJson(pdfPath, null, 404);
+  const expectedEtag = `"${doc.sha256}"`;
+  const expectedCache = "private, max-age=86400, immutable";
+  const missingJson = await worker.dispatchFetch(origin + pdfPath);
+  assert.equal(missingJson.status, 404);
+  assert.match(missingJson.headers.get("Content-Type") ?? "", /application\/json/);
+  assert.equal(missingJson.headers.get("Cache-Control"), "private, no-store");
+  assert.equal((await missingJson.json()).error, "This PDF isn’t available yet.");
+  const missingConditional = await worker.dispatchFetch(origin + pdfPath, {
+    headers: { "If-None-Match": expectedEtag },
+  });
+  assert.equal(missingConditional.status, 404);
+  const missingHead = await worker.dispatchFetch(origin + pdfPath, { method: "HEAD" });
+  assert.equal(missingHead.status, 404);
+  assert.equal(await missingHead.text(), "");
+  const missingHtml = await worker.dispatchFetch(origin + pdfPath, {
+    headers: { Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8" },
+  });
+  assert.equal(missingHtml.status, 404);
+  assert.equal(missingHtml.headers.get("Content-Type"), "text/html; charset=utf-8");
+  assert.equal(missingHtml.headers.get("Cache-Control"), "private, no-store");
+  assert.match(missingHtml.headers.get("Vary") ?? "", /\bAccept\b/i);
+  const missingHtmlBody = await missingHtml.text();
+  assert.ok(missingHtmlBody.includes(`/courses/${courses[0]}?view=materials`));
+  const unknownCourseHtml = await worker.dispatchFetch(origin + "/api/finals/unknown-course/file/missing-doc", {
+    headers: { Accept: "text/html" },
+  });
+  assert.equal(unknownCourseHtml.status, 404);
+  assert.equal(unknownCourseHtml.headers.get("Content-Type"), "text/html; charset=utf-8");
+  assert.ok((await unknownCourseHtml.text()).includes('href="/"'));
+
   const bytes = new TextEncoder().encode("%PDF-1.7\nfixture only");
   const bucket = await worker.getR2Bucket("BUCKET");
   await bucket.put("finals/" + courses[0] + "/" + doc.id + "/" + doc.sha256 + ".pdf", bytes);
   const pdf = await request(pdfPath);
   assert.equal(pdf.status, 200);
   assert.equal(pdf.headers.get("Content-Type"), "application/pdf");
-  assert.equal(pdf.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(pdf.headers.get("Cache-Control"), expectedCache);
+  assert.equal(pdf.headers.get("ETag"), expectedEtag);
+  assert.equal(pdf.headers.get("Accept-Ranges"), "bytes");
+  if (pdf.headers.get("Content-Length") !== null) {
+    assert.equal(pdf.headers.get("Content-Length"), String(bytes.byteLength));
+  }
+  assert.equal(pdf.headers.get("X-Content-Type-Options"), "nosniff");
   assert.deepEqual(new Uint8Array(await pdf.arrayBuffer()), bytes);
+
+  const notModified = await worker.dispatchFetch(origin + pdfPath, {
+    headers: { "If-None-Match": expectedEtag },
+  });
+  assert.equal(notModified.status, 304);
+  assert.equal(notModified.headers.get("ETag"), expectedEtag);
+  assert.equal(notModified.headers.get("Cache-Control"), expectedCache);
+  assert.equal(await notModified.text(), "");
+
+  const weakNotModified = await worker.dispatchFetch(origin + pdfPath, {
+    headers: { "If-None-Match": `"other", W/${expectedEtag}` },
+  });
+  assert.equal(weakNotModified.status, 304);
+
+  const headPdfResponse = await worker.dispatchFetch(origin + pdfPath, { method: "HEAD" });
+  assert.equal(headPdfResponse.status, 200);
+  assert.equal(headPdfResponse.headers.get("Content-Type"), "application/pdf");
+  assert.equal(headPdfResponse.headers.get("Accept-Ranges"), "bytes");
+  assert.equal(headPdfResponse.headers.get("Content-Length"), String(bytes.byteLength));
+  assert.equal(headPdfResponse.headers.get("ETag"), expectedEtag);
+  assert.equal(headPdfResponse.headers.get("Cache-Control"), expectedCache);
+  assert.match(headPdfResponse.headers.get("Content-Disposition") ?? "", /^inline; filename\*=UTF-8''/);
+  assert.equal(headPdfResponse.headers.get("X-Content-Type-Options"), "nosniff");
+  assert.equal(await headPdfResponse.text(), "");
+
+  const headNotModified = await worker.dispatchFetch(origin + pdfPath, {
+    method: "HEAD",
+    headers: { "If-None-Match": expectedEtag },
+  });
+  assert.equal(headNotModified.status, 304);
+  assert.equal(headNotModified.headers.get("ETag"), expectedEtag);
+  assert.equal(headNotModified.headers.get("Cache-Control"), expectedCache);
+  assert.equal(await headNotModified.text(), "");
+
+  const partialPdf = await worker.dispatchFetch(origin + pdfPath, {
+    headers: { Range: "bytes=0-7" },
+  });
+  assert.equal(partialPdf.status, 206);
+  assert.equal(partialPdf.headers.get("Content-Range"), `bytes 0-7/${bytes.byteLength}`);
+  if (partialPdf.headers.get("Content-Length") !== null) {
+    assert.equal(partialPdf.headers.get("Content-Length"), "8");
+  }
+  assert.equal(partialPdf.headers.get("Cache-Control"), expectedCache);
+  assert.equal(partialPdf.headers.get("ETag"), expectedEtag);
+  assert.deepEqual(new Uint8Array(await partialPdf.arrayBuffer()), bytes.slice(0, 8));
+
+  for (const invalidRange of ["bytes=-", "bytes=-0"]) {
+    const invalidRangeResponse = await worker.dispatchFetch(origin + pdfPath, {
+      headers: { Range: invalidRange },
+    });
+    assert.equal(invalidRangeResponse.status, 416, invalidRange);
+    assert.equal(invalidRangeResponse.headers.get("Content-Range"), `bytes */${bytes.byteLength}`);
+  }
   const audit = "/api/finals-admin?view=verify-files&course=" + courses[0] + "&file=" + doc.id;
   await getJson(audit, null, 401);
   await getJson(audit, "student-0", 403);
