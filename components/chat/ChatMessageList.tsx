@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import {SaveResponse,cardLines,type Library} from "./StudyOptions";
+import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import { cleanSourceLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
 import {
@@ -88,25 +89,56 @@ function QuizText({ text }: { text: string }) {
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    if (!navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      return;
+    }
+    if (!mountedRef.current) return;
+    setCopied(true);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setCopied(false);
+    }, 1600);
+  };
+
   return (
-    <button
-      type="button"
-      className="chat-action-btn"
-      title={copied ? "Copied" : "Copy"}
-      onClick={() => {
-        void navigator.clipboard.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1600);
-      }}
-    >
-      {copied ? (
-        <Check size={14} aria-hidden="true" />
-      ) : (
-        <Copy size={14} aria-hidden="true" />
-      )}
-      <span>{copied ? "Copied" : "Copy"}</span>
-      <span className="sr-only"> message</span>
-    </button>
+    <>
+      <button
+        type="button"
+        className="chat-action-btn"
+        title={copied ? "Copied" : "Copy"}
+        onClick={() => {
+          void handleCopy();
+        }}
+      >
+        {copied ? (
+          <Check size={14} aria-hidden="true" />
+        ) : (
+          <Copy size={14} aria-hidden="true" />
+        )}
+        <span>{copied ? "Copied" : "Copy"}</span>
+        <span className="sr-only"> message</span>
+      </button>
+      <StatusAnnouncer srOnly message={copied ? "Message copied" : ""} />
+    </>
   );
 }
 
@@ -186,6 +218,7 @@ export function ChatMessageList(props: Props) {
       const el = event.currentTarget;
       following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
     }}>
+      <StatusAnnouncer srOnly message={props.library?.status} />
       <div className="chat-column">
         {props.older && props.messages.length > 0 && (
           <div className="chat-older-wrap">
@@ -397,11 +430,14 @@ export function ChatMessageList(props: Props) {
                   <div className="chat-quiz-card">
                     <div className="chat-quiz-head">
                       <h2>{m.quiz.title}</h2>
-                      {m.quiz.attempt && (
-                        <span className="chat-quiz-score">
-                          Score: {m.quiz.attempt.score} / {m.quiz.attempt.total}
-                        </span>
-                      )}
+                      <StatusAnnouncer
+                        className="chat-quiz-score"
+                        message={
+                          m.quiz.attempt
+                            ? `Score: ${m.quiz.attempt.score} / ${m.quiz.attempt.total}`
+                            : ""
+                        }
+                      />
                     </div>
                     {m.quiz.questions.map((q, qi) => {
                       const result = m.quiz?.attempt?.results.find(
