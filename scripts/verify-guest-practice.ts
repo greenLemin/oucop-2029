@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { findCourse, reviewQuestion } from "../lib/finals/catalog";
-import { calculationDrill } from "../lib/finals/calculation-templates";
+import { calculationDrill, eligibleTemplates } from "../lib/finals/calculation-templates";
+import { calculationObjectives } from "../lib/finals/custom-capabilities";
 import { selectGuestDrillQuestions } from "../lib/finals/guest-practice";
 import { reconcileGuestPreset } from "../lib/finals/guest-store";
 import type { GuestReviewItem } from "../lib/finals/guest-store";
@@ -27,6 +28,11 @@ const calculations = calculationDrill(course.id, { documents: course.data.docume
 assert.equal(calculations.length, 3, "calculation drill has three generated questions");
 assert.ok(calculations.every((question) => question.fields?.length === 1 && question.fields[0].expected), "calculation questions have graded written answers");
 assert.equal(new Set(calculations.map(({ id }) => id)).size, calculations.length, "generated calculation IDs are unique");
+
+const advertisedObjectives = calculationObjectives(course.id);
+assert.ok(!advertisedObjectives.includes("L2-LO3"), "disabled calculation objective L2-LO3 is excluded from capabilities");
+const eligibleObjectiveIds = [...new Set(eligibleTemplates(course.id, course.data.objectives).flatMap(({ objectiveIds }) => objectiveIds))];
+assert.deepEqual([...advertisedObjectives].sort(), [...eligibleObjectiveIds].sort(), "advertised calculation objectives match eligible templates");
 
 const archived = (course.data.drills ?? []).filter(({ archived: value }) => value);
 assert.equal(archived.length, 33, "PK archived question snapshots exist");

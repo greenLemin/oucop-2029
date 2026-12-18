@@ -60,10 +60,22 @@ const labels: Record<string, string> = {
   ftu: "Fingertip units per application", applicationsPerDay: "Applications per day", days: "Days of treatment",
 };
 
+export const DISABLED_CALCULATION_TEMPLATE_IDS: ReadonlySet<string> = new Set([
+  "warfarin-weekly-dose-percentage",
+]);
+
+export function isCalculationTemplateEnabled(template: { id: string }): boolean {
+  return !DISABLED_CALCULATION_TEMPLATE_IDS.has(template.id);
+}
+
+export function enabledCalculationTemplates(course: string) {
+  return templates.filter((template) => template.courseId === course && isCalculationTemplateEnabled(template));
+}
+
 export function eligibleTemplates(course: string, objectives: Objective[]) {
   const allowed = new Set(objectives.map(({ id }) => id));
-  return templates.filter(({ id, courseId, objectiveIds }) => courseId === course &&
-    id !== "warfarin-weekly-dose-percentage" && objectiveIds.some((objective) => allowed.has(objective)));
+  return enabledCalculationTemplates(course).filter(({ objectiveIds }) =>
+    objectiveIds.some((objective) => allowed.has(objective)));
 }
 
 export function evaluateCalculation(id: string, inputs: Record<string, number>, decimals: number) {

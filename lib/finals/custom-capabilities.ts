@@ -1,5 +1,5 @@
-import templates from "../../data/calculation-templates.json";
+import { enabledCalculationTemplates } from "./calculation-templates";
 
 export function calculationObjectives(course: string) {
-  return [...new Set(templates.filter(({ courseId }) => courseId === course).flatMap(({ objectiveIds }) => objectiveIds))];
+  return [...new Set(enabledCalculationTemplates(course).flatMap(({ objectiveIds }) => objectiveIds))];
 }
