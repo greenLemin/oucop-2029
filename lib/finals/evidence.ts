@@ -1,27 +1,9 @@
 import { findDocument } from "./catalog";
+import { askTerms, searchTerm, tokens, wordPattern } from "./lexical-index";
 import { normalizedQuote } from "./source-quote";
 import type { CourseData, CoursePage, Document, Source } from "./types";
 
-const ignored = new Set("about again also and are ask been can could course describe explain for from have how identify into like more of on please some than that the their them then there these they this those use very was what when where which who why will with would you your".split(" "));
-const shortTerms = new Set("cl er h1 h2 im ir iv ka ke km pk pd po sc vd xr".split(" "));
-const wordPattern = /[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*/gu;
-
-function searchTerm(raw: string) {
-  const word = raw.normalize("NFKC").toLowerCase();
-  if (shortTerms.has(word)) return word;
-  return word.length >= 3 && !ignored.has(word) ? word.replace(/(?:ing|ed|s)$/, "").replace(/ionic$/, "ion") : "";
-}
-
-export function tokens(text: string) {
-  return [...new Set((text.match(wordPattern) ?? []).map(searchTerm).filter(Boolean))];
-}
-
-export function askTerms(question: string) {
-  const terms = new Set(tokens(question.replace(/^\s*(?:state|list|compare)\s+/i, "")));
-  if (/\b(?:structural|molecular) (?:template|motif|pattern)\b/i.test(question)) terms.add("pharmacophore");
-  if (/\bbiosimilar\w*\b/i.test(question) && /\b(?:approved|existing|original) biologic\b/i.test(question)) terms.add("reference");
-  return [...terms];
-}
+export { askTerms, tokens };
 
 export function excerpt(text: string, words: string[], limit = 670) {
   const compact = normalizedQuote(text.replace(/\r/g, ""));

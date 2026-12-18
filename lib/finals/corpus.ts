@@ -2,9 +2,28 @@ import {admitProviderCall,releaseProviderCall,type AdmissionInput} from "./ai-ad
 import { database } from "@/db";
 
 import { z } from "zod";
-import { config, FinalsError } from "./db";
+import { bucket, config, FinalsError } from "./db";
 import { askTerms, tokens, excerpt, overlappingPassages } from "./evidence";
 import { fileAvailable } from "./files";
+import {
+  buildCompactIndexArtifact,
+  CompactIndexCache,
+  CORPUS_PURPOSES,
+  decodeCompactIndex,
+  forEachHeadPosting,
+  forEachPosting,
+  isCompactIndexArtifact,
+  lexicalIndexKey,
+  pageDocumentId,
+  pageHasTerm,
+  pageHasText,
+  pageNumber,
+  pagePurpose,
+  serializeCompactIndex,
+  termFrequency,
+  type CompactIndex,
+  type CompactIndexCacheStats,
+} from "./lexical-index";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
 import { normalizedQuote, quoteMatchesSource } from "./source-quote";
@@ -28,19 +47,78 @@ const embeddingEndpoint = config.FINALS_EMBEDDING_ENDPOINT?.trim() || config.OU_
 const requestedDimensions = Math.max(128, Math.min(1_024,
   Number.parseInt(config.FINALS_EMBEDDING_DIMENSIONS ?? "512", 10) || 512));
 const maxCorpusBytes = 9_000_000;
-const purposes = ["teaching", "reference", "formula", "practice", "key", "noncontent"] as const;
+const maxCacheBytes = 12 * 1024 * 1024;
 const pageSchema = z.object({
-  documentId: z.string(), page: z.number().int().positive(), text: z.string().max(80_000), purpose: z.enum(purposes),
+  documentId: z.string(), page: z.number().int().positive(), text: z.string().max(80_000), purpose: z.enum(CORPUS_PURPOSES),
 });
 const schema = z.object({
   course: z.string(), documents: z.array(z.object({ id: z.string(), sha256: z.string(), pages: z.number().int() })),
   pages: z.array(pageSchema),
 });
 type Corpus = z.infer<typeof schema>;
-type SearchPage = Corpus["pages"][number] & { terms: Set<string>; lower: string };
-type Index = { revision: string; manifest?: string; documents: number; pages: SearchPage[]; frequencies: Map<string, number> };
-const cache = new Map<string, { index: Index; until: number }>();
+type FetchedPage = { documentId: string; page: number; purpose: string; text: string };
+const cache = new CompactIndexCache(maxCacheBytes);
 let queryEmbeddingCooldownUntil = 0;
+
+export function indexCacheStats(): CompactIndexCacheStats {
+  return cache.stats();
+}
+
+export function clearIndexCache() {
+  cache.clear();
+}
+
+function quoteFilterValue(value: string) {
+  return '"' + value.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
+}
+
+async function fetchPageBodies(
+  course: string,
+  targets: ReadonlyArray<{ documentId: string; page: number }>,
+): Promise<Map<string, FetchedPage>> {
+  const unique = new Map<string, { documentId: string; page: number }>();
+  for (const target of targets) {
+    const key = target.documentId + ":" + target.page;
+    if (!unique.has(key)) unique.set(key, target);
+  }
+  const items = [...unique.values()];
+  const result = new Map<string, FetchedPage>();
+  if (!items.length) return result;
+  const client = database();
+  if (items.length === 1) {
+    const [{ documentId, page }] = items;
+    const { data, error } = await client
+      .from("pages")
+      .select("documentId:document_id,page,purpose,text:body")
+      .eq("course", course)
+      .eq("document_id", documentId)
+      .eq("page", page)
+      .maybeSingle();
+    if (error) throw new FinalsError("Course pages unavailable.", 503);
+    if (data) result.set(data.documentId + ":" + data.page, data as FetchedPage);
+    return result;
+  }
+  const batchSize = 40;
+  const batches = await Promise.all(
+    Array.from({ length: Math.ceil(items.length / batchSize) }, async (_, i) => {
+      const slice = items.slice(i * batchSize, (i + 1) * batchSize);
+      const filter = slice
+        .map(({ documentId, page }) => `and(document_id.eq.${quoteFilterValue(documentId)},page.eq.${page})`)
+        .join(",");
+      const { data, error } = await client
+        .from("pages")
+        .select("documentId:document_id,page,purpose,text:body")
+        .eq("course", course)
+        .or(filter);
+      if (error || !data) throw new FinalsError("Course pages unavailable.", 503);
+      return data as FetchedPage[];
+    }),
+  );
+  for (const rows of batches) {
+    for (const row of rows) result.set(row.documentId + ":" + row.page, row);
+  }
+  return result;
+}
 async function hashBytes(bytes: Uint8Array<ArrayBuffer>) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -52,33 +130,32 @@ function manifestDigest(data: CourseData) {
   return hashBytes(new TextEncoder().encode(JSON.stringify(identity)));
 }
 
-async function readCorpus(course: string, head = false) {
-  const client=database();
-  const {data,error}=await client.from("courses").select("manifest,revision").eq("id",course).maybeSingle();
-  if(error)throw new FinalsError("Course index unavailable.",503);
-  if(!data)return null;
-  const metadata={manifest:String(data.manifest),revision:String(data.revision)};
-  return {size:0,customMetadata:metadata,async json():Promise<Corpus>{
-    if(head)throw Error("Metadata only");
-    const {data:documents,error}=await client.from("documents").select("id,sha256,pages").eq("course",course);
-    if(error||!documents)throw Error("Missing documents");
-    const total=documents.reduce((sum,d)=>sum+d.pages,0);
-    const groups=await Promise.all(Array.from({length:Math.ceil(total/500)},async(_,i)=>{
-      const {data,error}=await client.from("pages").select("documentId:document_id,page,purpose,text:body").eq("course",course)
-        .order("document_id").order("page").range(i*500,i*500+499);
-      if(error||!data)throw Error("Missing pages");
-      return data;
-    }));
-    const pages=groups.flat();
-    if(pages.length!==total)throw Error("Incomplete index");
-    return {course,documents,pages};
-  }};
+async function readCorpusMeta(course: string): Promise<{ manifest: string; revision: string } | null> {
+  const { data, error } = await database().from("courses").select("manifest,revision").eq("id", course).maybeSingle();
+  if (error) throw new FinalsError("Course index unavailable.", 503);
+  if (!data) return null;
+  return { manifest: String(data.manifest), revision: String(data.revision) };
+}
+
+async function readCorpusFromDb(course: string): Promise<Corpus> {
+  const client = database();
+  const { data: documents, error } = await client.from("documents").select("id,sha256,pages").eq("course", course);
+  if (error || !documents) throw Error("Missing documents");
+  const total = documents.reduce((sum, d) => sum + d.pages, 0);
+  const groups = await Promise.all(Array.from({ length: Math.ceil(total / 500) }, async (_, i) => {
+    const { data, error } = await client.from("pages").select("documentId:document_id,page,purpose,text:body").eq("course", course)
+      .order("document_id").order("page").range(i * 500, i * 500 + 499);
+    if (error || !data) throw Error("Missing pages");
+    return data;
+  }));
+  const pages = groups.flat();
+  if (pages.length !== total) throw Error("Incomplete index");
+  return { course, documents, pages };
 }
 
 async function currentCorpusRevision(course: string, manifest: string) {
-  const object = await readCorpus(course, true);
-  if (object && object.size <= maxCorpusBytes && object.customMetadata?.manifest === manifest)
-    return object.customMetadata.revision || undefined;
+  const meta = await readCorpusMeta(course);
+  if (meta && meta.manifest === manifest) return meta.revision || undefined;
 }
 
 export async function generationCorpusReady(scope: CorpusScope) {
@@ -97,10 +174,21 @@ export async function verifyTeachingQuote(scope: CorpusScope, source: Source, qu
     const manifest = await manifestDigest(scope.data);
     const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal);
     if (!revision) return false;
-    const index = await waitForRead(getIndex(scope.course, manifest, revision), signal);
+    const { data: page, error } = await waitForRead(
+      Promise.resolve(
+        database()
+          .from("pages")
+          .select("purpose,text:body")
+          .eq("course", scope.course)
+          .eq("document_id", source.documentId)
+          .eq("page", source.page)
+          .maybeSingle(),
+      ),
+      signal,
+    );
     signal?.throwIfAborted();
-    const page = index?.pages.find((entry) => entry.documentId === source.documentId && entry.page === source.page);
-    return Boolean(page && !["noncontent", "practice", "key"].includes(page.purpose) && quoteMatchesSource(page.text, quote));
+    if (error || !page) return false;
+    return Boolean(!["noncontent", "practice", "key"].includes(page.purpose) && quoteMatchesSource(page.text, quote));
   } catch {
     signal?.throwIfAborted();
     return false;
@@ -108,17 +196,24 @@ export async function verifyTeachingQuote(scope: CorpusScope, source: Source, qu
 }
 
 export async function questionTeachingPages(scope: CorpusScope, sources: Source[], query: string, signal?: AbortSignal): Promise<Evidence[]> {
-  const manifest = await manifestDigest(scope.data);
-  const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal).catch(() => undefined);
-  const index = revision ? await waitForRead(getIndex(scope.course, manifest, revision), signal).catch(() => null) : null;
-  const words = tokens(query);
-  return sources.slice(0, 12).flatMap((source) => {
+  const candidates = sources.slice(0, 12).flatMap((source) => {
     const doc = scope.data.documents.find(({ id }) => id === source.documentId);
     if (!source.page || !doc || ["exam", "exam-key", "assignment-key", "scope-guide"].includes(doc.kind) ||
         !finalTeachingPage(scope.data, source.documentId, source.page)) return [];
-    const page = index?.pages.find(({ documentId, page }) => documentId === source.documentId && page === source.page);
-    const bundled = scope.customOnly ? undefined : scope.data.pages.find(({ documentId, page }) =>
-      documentId === source.documentId && page === source.page);
+    return [{ source, documentId: source.documentId, page: source.page }];
+  });
+  const manifest = await manifestDigest(scope.data);
+  const revision = candidates.length
+    ? await waitForRead(currentCorpusRevision(scope.course, manifest), signal).catch(() => undefined)
+    : undefined;
+  const fetched = revision
+    ? await waitForRead(fetchPageBodies(scope.course, candidates), signal).catch(() => new Map<string, FetchedPage>())
+    : new Map<string, FetchedPage>();
+  const words = tokens(query);
+  return candidates.flatMap(({ source, documentId, page: pageNum }) => {
+    const page = fetched.get(documentId + ":" + pageNum);
+    const bundled = scope.customOnly ? undefined : scope.data.pages.find(({ documentId: id, page }) =>
+      id === documentId && page === pageNum);
     const text = page && !["noncontent", "practice", "key"].includes(page.purpose) ? page.text : bundled?.text;
     return text ? [{ id: "", source, text: excerpt(text, words, 1450) }] : [];
   }).slice(0, 4);
@@ -177,31 +272,72 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   const bytes = new TextEncoder().encode(JSON.stringify(corpus));
   const revision = await hashBytes(bytes);
   const manifest = await manifestDigest(scope.data);
+  const artifact = buildCompactIndexArtifact({
+    course: scope.course,
+    revision,
+    manifest,
+    documents: corpus.documents.length,
+    pages: corpus.pages,
+  });
+  await bucket().put(lexicalIndexKey(scope.course, revision), serializeCompactIndex(artifact), {
+    httpMetadata: { contentType: "application/json" },
+    customMetadata: { course: scope.course, revision, manifest },
+  });
   const {error}=await database().rpc("replace_corpus",{course_id:scope.course,expected_manifest:manifest,new_revision:revision,items:corpus.pages});
   if(error)throw new FinalsError("Course update failed.",503);
   cache.delete(scope.course);
   return { documents: originals.size, pages: pageKeys.size, revision };
 }
 
-async function getIndex(course: string, manifest?: string, currentRevision?: string): Promise<Index | null> {
-  const prior = cache.get(course);
-  if (prior && prior.until > Date.now() && (!manifest || prior.index.manifest === manifest) &&
-    (!currentRevision || prior.index.revision === currentRevision)) return prior.index;
-  const object = await readCorpus(course);
-  const revision = object?.customMetadata?.revision;
-  if (!object || !revision || object.size > maxCorpusBytes || (manifest && object.customMetadata?.manifest !== manifest) ||
-    (currentRevision && revision !== currentRevision)) return null;
-  const corpus = await object.json();
+async function getIndex(course: string, manifest?: string, currentRevision?: string): Promise<CompactIndex | null> {
+  const prior = cache.get(course, manifest, currentRevision);
+  if (prior) return prior;
+
+  const meta = manifest && currentRevision
+    ? { manifest, revision: currentRevision }
+    : await readCorpusMeta(course);
+  if (!meta || !meta.revision || (manifest && meta.manifest !== manifest) ||
+      (currentRevision && meta.revision !== currentRevision)) return null;
+
+  // If the cache entry's TTL elapsed without a revision change, reuse it directly.
+  const unchanged = cache.peek(course, meta.manifest, meta.revision);
+  if (unchanged) return unchanged;
+
+  const r2Key = lexicalIndexKey(course, meta.revision);
+  try {
+    const r2Object = await bucket().get(r2Key);
+    if (r2Object && r2Object.size <= maxCorpusBytes) {
+      const parsed: unknown = await r2Object.json();
+      if (isCompactIndexArtifact(parsed) && parsed.course === course &&
+          parsed.revision === meta.revision && parsed.manifest === meta.manifest) {
+        const index = decodeCompactIndex(parsed);
+        cache.set(course, index);
+        return index;
+      }
+    }
+  } catch {
+    // Fall back to PostgreSQL if the R2 lexical artifact is missing or unreadable.
+  }
+
+  // Explicit fallback to PostgreSQL: build the compact index and discard page bodies immediately.
+  const corpus = await readCorpusFromDb(course);
   if (corpus.course !== course) return null;
-  const frequencies = new Map<string, number>();
-  const pages = corpus.pages.map((page) => {
-    const terms = new Set(tokens(page.text));
-    for (const term of terms) frequencies.set(term, (frequencies.get(term) ?? 0) + 1);
-    return { ...page, terms, lower: page.text.toLowerCase() };
+  const artifact = buildCompactIndexArtifact({
+    course,
+    revision: meta.revision,
+    manifest: meta.manifest,
+    documents: corpus.documents.length,
+    pages: corpus.pages,
   });
-  const index = { revision, manifest: object.customMetadata?.manifest, documents: corpus.documents.length, pages, frequencies };
-  for(const [key,entry] of cache)if(entry.until<=Date.now()||cache.size>=2)cache.delete(key);
-  cache.set(course, { index, until: Date.now() + 30_000 });
+  const index = decodeCompactIndex(artifact);
+  cache.set(course, index);
+  const store = bucket();
+  if (store && typeof store.put === "function") {
+    void Promise.resolve(store.put(r2Key, serializeCompactIndex(artifact), {
+      httpMetadata: { contentType: "application/json" },
+      customMetadata: { course, revision: meta.revision, manifest: meta.manifest },
+    })).catch(() => {});
+  }
   return index;
 }
 
@@ -447,14 +583,27 @@ export async function embeddingProbe() {
 }
 
 export async function corpusStatus(course: string) {
-  const index=await getIndex(course);
-  if(!index)return null;
-  const client=database();
-  const [total,pending]=await Promise.all([client.from("chunks").select("id",{count:"exact",head:true}).eq("course",course),
-    client.from("chunks").select("id",{count:"exact",head:true}).eq("course",course).is("embedding",null)]);
-  if(total.count===null||pending.count===null)throw new FinalsError("Index unavailable.",503);
-  return {documents:index.documents,pages:index.pages.length,searchable:index.pages.filter(p=>p.text.trim()&&p.purpose!=="noncontent").length,
-    chunks:total.count,embedded:total.count-pending.count,vectorReady:total.count>0&&!pending.count};
+  const meta = await readCorpusMeta(course);
+  if (!meta?.revision) return null;
+  const client = database();
+  const [documents, pages, searchable, total, pending] = await Promise.all([
+    client.from("documents").select("id", { count: "exact", head: true }).eq("course", course),
+    client.from("pages").select("page", { count: "exact", head: true }).eq("course", course),
+    client.from("pages").select("page", { count: "exact", head: true }).eq("course", course)
+      .neq("purpose", "noncontent").filter("body", "match", "\\S"),
+    client.from("chunks").select("id", { count: "exact", head: true }).eq("course", course),
+    client.from("chunks").select("id", { count: "exact", head: true }).eq("course", course).is("embedding", null),
+  ]);
+  if (documents.count === null || pages.count === null || searchable.count === null ||
+      total.count === null || pending.count === null) throw new FinalsError("Index unavailable.", 503);
+  return {
+    documents: documents.count,
+    pages: pages.count,
+    searchable: searchable.count,
+    chunks: total.count,
+    embedded: total.count - pending.count,
+    vectorReady: total.count > 0 && !pending.count,
+  };
 }
 
 export async function indexEmbeddingBatch(course: string) {
@@ -469,16 +618,16 @@ export async function indexEmbeddingBatch(course: string) {
   return corpusStatus(course);
 }
 
-async function hybridRanks(course:string,index:Index,query:string,vector?:number[],docs?:string[]) {
+async function hybridRanks(course:string,index:CompactIndex,query:string,vector?:number[],docs?:string[]) {
   const {data,error}=await database().rpc("hybrid_search",{course_id:course,keywords:askTerms(query).slice(0,16).join(" OR "),
     query_vector:vector??null,doc_ids:docs??null,limit_count:60});
   if(error||!data?.length)return null;
   const scores=new Map<string,number>();
   for(const hit of data)scores.set(hit.document_id+":"+hit.page,Number(hit.score)*140);
-  return (i:number)=>scores.get(index.pages[i].documentId+":"+index.pages[i].page)??0;
+  return (i:number)=>scores.get(pageDocumentId(index,i)+":"+pageNumber(index,i))??0;
 }
 
-async function semanticQuery(course:string,index:Index,query:string,signal?:AbortSignal,identity?:AdmissionInput) {
+async function semanticQuery(course:string,index:CompactIndex,query:string,signal?:AbortSignal,identity?:AdmissionInput) {
   const result=await embeddings([query.slice(0,1100)],signal,6000,identity).catch(()=>null);
   signal?.throwIfAborted();
   return hybridRanks(course,index,query,result?Array.from(result.vectors[0]):undefined);
@@ -516,13 +665,22 @@ export async function verifiedPracticeKeySource(
   const proof = (text: string) => normalizedQuote(text.replace(/-\s*\n\s*/gu, "")).toLowerCase().replace(/\s+/gu, "");
   const expected = proof(rationale);
   if (!expected) return;
-  const index = await waitForRead(getIndex(scope.course), signal).catch(() => null);
+  const { data: pages, error } = await waitForRead(
+    Promise.resolve(
+      database()
+        .from("pages")
+        .select("page,text:body")
+        .eq("course", scope.course)
+        .eq("document_id", document.id)
+        .eq("purpose", "key")
+        .order("page"),
+    ),
+    signal,
+  ).catch(() => ({ data: null, error: true }));
   signal?.throwIfAborted();
-  if (!index) return;
+  if (error || !pages?.length) return;
   const heading = questionLabel(Number(normalized.question));
   const next = questionLabel(Number(normalized.question) + 1);
-  const pages = index.pages.filter(({ documentId, purpose }) => documentId === document.id && purpose === "key")
-    .sort((a, b) => a.page - b.page);
   let inQuestion = false;
   for (const page of pages) {
     const start = inQuestion ? 0 : page.text.search(heading);
@@ -537,10 +695,10 @@ export async function verifiedPracticeKeySource(
   }
 }
 
-function practiceQuestion(
-  index: Pick<Corpus, "pages">, scope: CorpusScope, version: string, question: string,
-  { includeKey, wantsKey, maxExcerptChars, physicalOnly }: {
-    includeKey: boolean; wantsKey: boolean; maxExcerptChars?: number; physicalOnly: boolean;
+async function practiceQuestion(
+  scope: CorpusScope, version: string, question: string,
+  { includeKey, wantsKey, maxExcerptChars, physicalOnly, signal }: {
+    includeKey: boolean; wantsKey: boolean; maxExcerptChars?: number; physicalOnly: boolean; signal?: AbortSignal;
   },
 ) {
   const number = Number(question);
@@ -548,7 +706,7 @@ function practiceQuestion(
   const next = questionLabel(number + 1);
   const keyHeading = /^[ \t]*(?:correct answer|answer and rationale)\b[ \t:]*/im;
   const evidence: Evidence[] = [];
-  const add = (page: Corpus["pages"][number], title: string, text: string) => {
+  const add = (page: FetchedPage, title: string, text: string) => {
     if (text.trim()) evidence.push({
       id: "S" + (evidence.length + 1), text: excerpt(text, [], maxExcerptChars ?? text.length),
       source: { documentId: page.documentId, page: page.page, label: title + " · p. " + page.page },
@@ -557,11 +715,37 @@ function practiceQuestion(
   const book = examDocumentId(version);
   const key = examDocumentId(version, true);
   const item = scope.data.exams[version]?.find((entry) => entry.number === number);
-  const documentIds = includeKey ? wantsKey ? [key, book] : [book, key] : [book];
+  const documentIds = (includeKey ? wantsKey ? [key, book] : [book, key] : [book])
+    .filter((id) => scope.data.documents.some((doc) => doc.id === id));
+  if (!documentIds.length) return evidence;
+  const { data: fetchedPages, error } = await waitForRead(
+    Promise.resolve(
+      database()
+        .from("pages")
+        .select("documentId:document_id,page,purpose,text:body")
+        .eq("course", scope.course)
+        .in("document_id", documentIds)
+        .in("purpose", ["key", "practice"])
+        .order("document_id")
+        .order("page"),
+    ),
+    signal,
+  );
+  signal?.throwIfAborted();
+  if (error || !fetchedPages?.length) return evidence;
+  const byDoc = new Map<string, FetchedPage[]>();
+  for (const row of fetchedPages as FetchedPage[]) {
+    let list = byDoc.get(row.documentId);
+    if (!list) {
+      list = [];
+      byDoc.set(row.documentId, list);
+    }
+    list.push(row);
+  }
   for (const id of documentIds) {
-    const document = scope.data.documents.find((item) => item.id === id);
+    const document = scope.data.documents.find((entry) => entry.id === id);
     if (!document) continue;
-    const pages = index.pages.filter(({ documentId, purpose }) => documentId === id && (purpose === "key" || purpose === "practice"));
+    const pages = byDoc.get(id) ?? [];
     const expectedPage = item?.sources.find(({ documentId }) => documentId === id)?.page;
     const first = pages.find((page) => page.page === expectedPage && header.test(page.text)) ??
       pages.find((page) => header.test(page.text));
@@ -680,67 +864,156 @@ export async function retrieveEvidence(
         }]);
       }
     }
-    const exact = practiceQuestion(index, scope, variant, question, { includeKey: allowKey, wantsKey, maxExcerptChars, physicalOnly: ownerAsk });
+    const exact = await practiceQuestion(scope, variant, question, { includeKey: allowKey, wantsKey, maxExcerptChars, physicalOnly: ownerAsk, signal });
     if (exact.length || !inferReference) return result("exact", exact);
   }
   const semantic = purpose === "materials" || variant || !words.length
     ? null
     : await semanticQuery(scope.course, index, query, signal,scope.user?{user:scope.user,clientIp:scope.clientIp,pool:scope.anonymous?"anonymous":"learner"}:undefined).catch(() => null);
   signal?.throwIfAborted();
-  const weight = (term: string) => Math.log(1 + index.pages.length / (2 + (index.frequencies.get(term) ?? 0)));
+  const pageCount = index.pageCount;
+  const weight = (term: string) => Math.log(1 + pageCount / (2 + termFrequency(index, term)));
   const wantsMatzkeResult = isOrdinaryAsk && scope.course === "pharmacokinetics" && /\bmatzke\b/i.test(query) &&
     /\b(?:worked|example|schedule)\b/i.test(query) && /\b(?:dose|daily|amount|schedule|deliver|result)\b/i.test(query);
   const numberedQuestion = question ? questionLabel(Number(question)) : null;
   const versionTitle = variant && !isMockVersion(variant) ? new RegExp("\\b(?:version\\s*|v)" + variant.slice(1) + "\\b", "i") : null;
-  const relevant = index.pages.flatMap((page, i) => {
-    const doc = docs.get(page.documentId);
-    if (!doc || !page.text.trim() || page.purpose === "noncontent") return [];
-    if(opts.documentIds?.length && !opts.documentIds.includes(doc.id))return [];
-    if (purpose === "materials" && opts.materialsGroup && doc.group !== opts.materialsGroup) return [];
-    if (lectureDocs && (!lectureDocs.has(doc.id) || (Number.isFinite(requestedPage) && page.page !== requestedPage))) return [];
-    if (activeTeaching && !finalTeachingPage(scope.data, doc.id, page.page)) return [];
-    if ((purpose === "generation" || courseAsk) && doc.kind === "scope-guide") return [];
-    if (courseAsk && doc.kind === "exam") return [];
-    if (doc.kind === "assignment-key" && !includeAssignmentKeys) return [];
-    if (doc.kind === "exam-key" && !allowKey) return [];
-    const key = page.purpose === "key" || doc.kind === "exam-key" && page.purpose !== "formula";
-    const practice = key || page.purpose === "practice" || doc.kind === "exam" && page.purpose !== "formula";
+
+  // Stage 1: Score page ordinals against the compact in-memory inverted index.
+  const wordScore = new Float64Array(pageCount);
+  const wordHits = new Uint16Array(pageCount);
+  for (const term of words) {
+    const w = weight(term);
+    forEachPosting(index, term, (ordinal) => {
+      wordScore[ordinal] += w;
+      wordHits[ordinal] += 1;
+    });
+  }
+  const objScore = objectiveTerms ? new Float64Array(pageCount) : null;
+  const objHits = objectiveTerms ? new Uint16Array(pageCount) : null;
+  if (objectiveTerms && objScore && objHits) {
+    for (const term of objectiveTerms) {
+      const w = weight(term);
+      if (w > 1.55) {
+        forEachPosting(index, term, (ordinal) => {
+          objScore[ordinal] += w;
+          objHits[ordinal] += 1;
+        });
+      }
+    }
+  }
+  const matzkePages = wantsMatzkeResult ? new Uint8Array(pageCount) : null;
+  if (matzkePages) {
+    forEachPosting(index, "matzke", (ordinal) => { matzkePages[ordinal] = 1; });
+  }
+
+  type ScoredCandidate = {
+    ordinal: number;
+    documentId: string;
+    page: number;
+    purpose: string;
+    doc: CourseData["documents"][number];
+    score: number;
+    questionAt: number;
+    versionMatch: boolean;
+    maybeMatzke: boolean;
+  };
+  const relevant: ScoredCandidate[] = [];
+  for (let i = 0; i < pageCount; i++) {
+    const documentId = pageDocumentId(index, i);
+    const pageNum = pageNumber(index, i);
+    const pageKind = pagePurpose(index, i);
+    const doc = docs.get(documentId);
+    if (!doc || !pageHasText(index, i) || pageKind === "noncontent") continue;
+    if (opts.documentIds?.length && !opts.documentIds.includes(doc.id)) continue;
+    if (purpose === "materials" && opts.materialsGroup && doc.group !== opts.materialsGroup) continue;
+    if (lectureDocs && (!lectureDocs.has(doc.id) || (Number.isFinite(requestedPage) && pageNum !== requestedPage))) continue;
+    if (activeTeaching && !finalTeachingPage(scope.data, doc.id, pageNum)) continue;
+    if ((purpose === "generation" || courseAsk) && doc.kind === "scope-guide") continue;
+    if (courseAsk && doc.kind === "exam") continue;
+    if (doc.kind === "assignment-key" && !includeAssignmentKeys) continue;
+    if (doc.kind === "exam-key" && !allowKey) continue;
+    const key = pageKind === "key" || doc.kind === "exam-key" && pageKind !== "formula";
+    const practice = key || pageKind === "practice" || doc.kind === "exam" && pageKind !== "formula";
     const versionMatch = Boolean(variant && practice && (doc.id === examDocumentId(variant, key) ||
       (!doc.id.startsWith("mock-") && versionTitle?.test(doc.title))));
-    const verified = verifiedPages.has(page.documentId + ":" + page.page);
-    if (group && doc.group !== group && !versionMatch && !lectureDocs && !verified) return [];
-    if (key && !allowKey || practice && !versionMatch && !(inferReference && !variant && wantsKey)) return [];
-    if (teachingOnly && page.purpose === "formula" && (doc.kind === "exam" || doc.kind === "exam-key")) return [];
-    const hits = words.filter((term) => page.terms.has(term));
-    const objectiveMatches = objectiveTerms ? [...objectiveTerms].filter((term) => page.terms.has(term) && weight(term) > 1.55) : [];
+    const verified = verifiedPages.has(documentId + ":" + pageNum);
+    if (group && doc.group !== group && !versionMatch && !lectureDocs && !verified) continue;
+    if (key && !allowKey || practice && !versionMatch && !(inferReference && !variant && wantsKey)) continue;
+    if (teachingOnly && pageKind === "formula" && (doc.kind === "exam" || doc.kind === "exam-key")) continue;
     const meaning = semantic?.(i) ?? 0;
-    const anchor = anchorPages.has(page.documentId + ":" + page.page);
-    if (purpose === "generation" && objectiveTerms && !objectiveMatches.length && !verified && meaning < 2) return [];
-    if (!hits.length && !opts.survey && !versionMatch && !verified && !anchor && !lectureDocs && meaning < 2) return [];
-    const questionAt = numberedQuestion && versionMatch ? page.text.search(numberedQuestion) : -1;
-    // The Matzke worked example spans several nearly identical slides; prefer
-    // its completed calculation when the student asks for the worked result.
-    const workedText = wantsMatzkeResult && /\bmatzke\b/i.test(page.text) ? page.text.normalize("NFKC") : "";
-    const workedMatzke = /\bcalculated\s*(?:\|\s*)?daily\s+dose\b/i.test(workedText) && /\bdeliver\s+as\b/i.test(workedText);
-    const score = hits.reduce((sum, term) => sum + weight(term), 0) + objectiveMatches.reduce((sum, term) => sum + weight(term), 0) +
-      meaning + (page.purpose === "teaching" ? 1 : 0) + (versionMatch ? 24 : 0) + (versionMatch && wantsKey && key ? 14 : 0) +
-      (questionAt >= 0 ? 30 : 0) + (verified ? 50 : 0) + (workedMatzke ? 25 : 0) + (anchor ? 85 : 0);
-    return [{ page, doc, score, questionAt }];
-  }).sort((a, b) => b.score - a.score || a.page.page - b.page.page);
-  const selected: typeof relevant = [];
+    const anchor = anchorPages.has(documentId + ":" + pageNum);
+    if (purpose === "generation" && objectiveTerms && !(objHits?.[i] ?? 0) && !verified && meaning < 2) continue;
+    if (!wordHits[i] && !opts.survey && !versionMatch && !verified && !anchor && !lectureDocs && meaning < 2) continue;
+    const score = wordScore[i] + (objScore?.[i] ?? 0) +
+      meaning + (pageKind === "teaching" ? 1 : 0) + (versionMatch ? 24 : 0) + (versionMatch && wantsKey && key ? 14 : 0) +
+      (verified ? 50 : 0) + (anchor ? 85 : 0);
+    relevant.push({
+      ordinal: i,
+      documentId,
+      page: pageNum,
+      purpose: pageKind,
+      doc,
+      score,
+      questionAt: -1,
+      versionMatch,
+      maybeMatzke: Boolean(matzkePages?.[i]),
+    });
+  }
+  relevant.sort((a, b) => b.score - a.score || a.page - b.page);
+
+  // Stage 2: Fetch bodies from PostgreSQL only for shortlisted candidates.
+  const fetchedBodies = new Map<string, FetchedPage>();
+  const ensureBodies = async (targets: ReadonlyArray<{ documentId: string; page: number }>) => {
+    const missingTargets = targets.filter(({ documentId, page }) => !fetchedBodies.has(documentId + ":" + page));
+    if (!missingTargets.length) return;
+    const loaded = await waitForRead(fetchPageBodies(scope.course, missingTargets), signal);
+    signal?.throwIfAborted();
+    for (const [k, v] of loaded) fetchedBodies.set(k, v);
+  };
+
+  if (wantsMatzkeResult || (numberedQuestion && relevant.some((c) => c.versionMatch))) {
+    const refineTargets = relevant.filter((c) => c.maybeMatzke || (numberedQuestion && c.versionMatch));
+    if (refineTargets.length) {
+      await ensureBodies(refineTargets);
+      for (const candidate of refineTargets) {
+        const text = fetchedBodies.get(candidate.documentId + ":" + candidate.page)?.text ?? "";
+        if (numberedQuestion && candidate.versionMatch) {
+          candidate.questionAt = text.search(numberedQuestion);
+          if (candidate.questionAt >= 0) candidate.score += 30;
+        }
+        // The Matzke worked example spans several nearly identical slides; prefer
+        // its completed calculation when the student asks for the worked result.
+        if (wantsMatzkeResult && candidate.maybeMatzke && /\bmatzke\b/i.test(text)) {
+          const workedText = text.normalize("NFKC");
+          if (/\bcalculated\s*(?:\|\s*)?daily\s+dose\b/i.test(workedText) && /\bdeliver\s+as\b/i.test(workedText)) {
+            candidate.score += 25;
+          }
+        }
+      }
+      relevant.sort((a, b) => b.score - a.score || a.page - b.page);
+    }
+  }
+
+  const selected: ScoredCandidate[] = [];
   const perDocument = opts.survey && !group ? 2 : lectureDocs?.size === 1 ? 6 : 3;
-  const practiceFormula = ({ doc, page }: (typeof relevant)[number]) => doc.kind === "exam" && page.purpose === "formula";
+  const practiceFormula = ({ doc, purpose: pageKind }: ScoredCandidate) => doc.kind === "exam" && pageKind === "formula";
   for (const candidate of relevant) {
     if (isOrdinaryAsk && practiceFormula(candidate) && selected.some(practiceFormula)) continue;
     if (selected.filter(({ doc }) => opts.survey && !group ? doc.group === candidate.doc.group : doc.id === candidate.doc.id).length >= perDocument) continue;
     selected.push(candidate);
     if (selected.length === 6) break;
   }
+
+  await ensureBodies(selected);
   const limit = maxExcerptChars ?? 850;
-  const evidence = selected.map(({ page, doc, questionAt }) => ({
-    text: questionAt >= 0 ? excerpt(page.text.slice(questionAt), [], limit) : excerpt(page.text, words, limit),
-    source: { documentId: doc.id, page: page.page, label: doc.title + " · p. " + page.page },
-  }));
+  const evidence = selected.flatMap(({ documentId, page, doc, questionAt }) => {
+    const text = fetchedBodies.get(documentId + ":" + page)?.text;
+    if (!text) return [];
+    return [{
+      text: questionAt >= 0 ? excerpt(text.slice(questionAt), [], limit) : excerpt(text, words, limit),
+      source: { documentId: doc.id, page, label: doc.title + " · p. " + page },
+    }];
+  });
   if (isOrdinaryAsk && evidence.length) {
     // Keep the strongest page matches, then use the last slot for missing terms
     // that would otherwise fall outside their local excerpts.
@@ -750,13 +1023,18 @@ export async function retrieveEvidence(
     let supplemental: (typeof evidence)[number] | undefined;
     let bestScore = 0;
     if (missing.length) {
-      for (const candidate of relevant.slice(0, 32)) {
-        if (practiceFormula(candidate)) continue;
-        const { page, doc, score } = candidate;
-        if (!missing.some((term) => page.terms.has(term))) continue;
-        const sameDoc = anchors.filter(({ source }) => source.documentId === doc.id);
-        if (sameDoc.length >= 3 && !sameDoc.some(({ source }) => source.page === page.page)) continue;
-        for (const text of overlappingPassages(page.text, Math.min(limit, 560))) {
+      const supplementalCandidates = relevant.slice(0, 32).filter((candidate) => {
+        if (practiceFormula(candidate)) return false;
+        if (!missing.some((term) => pageHasTerm(index, term, candidate.ordinal))) return false;
+        const sameDoc = anchors.filter(({ source }) => source.documentId === candidate.doc.id);
+        return !(sameDoc.length >= 3 && !sameDoc.some(({ source }) => source.page === candidate.page));
+      });
+      await ensureBodies(supplementalCandidates);
+      for (const candidate of supplementalCandidates) {
+        const { documentId, page, doc, score } = candidate;
+        const body = fetchedBodies.get(documentId + ":" + page)?.text;
+        if (!body) continue;
+        for (const text of overlappingPassages(body, Math.min(limit, 560))) {
           const terms = new Set(tokens(text));
           const novel = missing.filter((term) => terms.has(term));
           if (!novel.length) continue;
@@ -764,7 +1042,7 @@ export async function retrieveEvidence(
             words.filter((term) => terms.has(term)).reduce((sum, term) => sum + weight(term), 0) + score * 0.3;
           if (passageScore <= bestScore) continue;
           bestScore = passageScore;
-          supplemental = { text, source: { documentId: doc.id, page: page.page, label: doc.title + " · p. " + page.page } };
+          supplemental = { text, source: { documentId: doc.id, page, label: doc.title + " · p. " + page } };
         }
       }
     }
@@ -773,8 +1051,8 @@ export async function retrieveEvidence(
   return result(semantic ? "hybrid" : "lexical", evidence.map((entry, i) => ({ id: "S" + (i + 1), ...entry })));
 }
 
-// The site-wide workspace searches one existing index at a time without
-// populating the course tutor's decoded-index cache.
+// The site-wide workspace scores compact in-memory inverted indexes and fetches
+// only the winning page bodies from PostgreSQL.
 export async function retrieveWorkspaceCourseEvidence(
   scope: CorpusScope, query: string, selected: ReadonlySet<string> | undefined,
   embedding: { alias: string; values: number[] } | undefined, signal: AbortSignal,
@@ -782,56 +1060,91 @@ export async function retrieveWorkspaceCourseEvidence(
 ) {
   signal.throwIfAborted();
   const required = await manifestDigest(scope.data);
-  const requestedPage=Number(/\b(?:page|slide|p\.)\s*#?\s*(\d{1,4})\b/i.exec(query)?.[1]);
-  const revision=await waitForRead(currentCorpusRevision(scope.course,required),signal);
-  const corpus=revision?await waitForRead(getIndex(scope.course,required,revision),signal):null;
-  if(!corpus)throw new FinalsError("Course index unavailable.",503);
+  const requestedPage = Number(/\b(?:page|slide|p\.)\s*#?\s*(\d{1,4})\b/i.exec(query)?.[1]);
+  const revision = await waitForRead(currentCorpusRevision(scope.course, required), signal);
+  const corpus = revision ? await waitForRead(getIndex(scope.course, required, revision), signal) : null;
+  if (!corpus) throw new FinalsError("Course index unavailable.", 503);
   // A named practice item is different from a general search of the
   // teaching slides. Use the exact booklet and key from this same corpus.
   const reference = tutorPrompt && !selected ? inferredPracticeReference(tutorPrompt) : undefined;
-  const exact = reference?.question ? practiceQuestion(corpus, scope, reference.version, reference.question, {
+  const exact = reference?.question ? await practiceQuestion(scope, reference.version, reference.question, {
     includeKey: reference.wantsKey && !/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt!),
-    wantsKey: reference.wantsKey, physicalOnly: true,
+    wantsKey: reference.wantsKey, physicalOnly: true, signal,
   }) : [];
   const terms = askTerms([query, ...exact.map(({ text }) => text)].join(" ")).slice(0, 24);
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
-  const ranks=await hybridRanks(scope.course,corpus,query,embedding?.alias===model&&embedding.values.length>=requestedDimensions
-    ?Array.from(embedding.values.slice(0,requestedDimensions)):undefined,selected?[...selected]:undefined).catch(()=>null);
-
-  const hint=/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt??query);
-  const weights=new Map(terms.map(term=>[term,Math.min(5,Math.log(1+corpus.pages.length/(1+(corpus.frequencies.get(term)??0))))]));
-  const titles=new Map(scope.data.documents.map(d=>[d.id,new Set(tokens(d.title))]));
-  const teaching = corpus.pages.flatMap((page, i) => {
-    const document = documents.get(page.documentId);
-    if (!document || page.purpose === "noncontent" || !page.text.trim() ||
-        (hint&&(page.purpose==="key"||document.kind.endsWith("-key")))||
-        (selected ? !selected.has(page.documentId) :
-          !finalTeachingPage(scope.data, page.documentId, page.page)||["exam","exam-key","assignment-key","scope-guide"].includes(document.kind))) return [];
-    if(selected?.size===1&&requestedPage&&page.page!==requestedPage)return [];
-    const title=titles.get(document.id)!;
-    let score=0,hits=0;
-    for(const term of terms){
-      const weight=weights.get(term)!;
-      if(page.terms.has(term)){score+=weight;hits++;}
-      if(title.has(term))score+=0.3*weight;
-      if(terms.length<=3&&page.lower.slice(0,48).includes(term)&&term.length>4)score+=weight;
+  const ranks = await hybridRanks(scope.course, corpus, query, embedding?.alias === model && embedding.values.length >= requestedDimensions
+    ? Array.from(embedding.values.slice(0, requestedDimensions)) : undefined, selected ? [...selected] : undefined).catch(() => null);
+  const hint = /\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt ?? query);
+  const pageCount = corpus.pageCount;
+  const weights = new Map(terms.map((term) => [term, Math.min(5, Math.log(1 + pageCount / (1 + termFrequency(corpus, term))))]));
+  const titleScores = new Map(scope.data.documents.map((d) => {
+    const titleTerms = new Set(tokens(d.title));
+    let total = 0;
+    for (const term of terms) {
+      if (titleTerms.has(term)) total += 0.3 * weights.get(term)!;
     }
-    score+=hits*hits/Math.max(terms.length,1);
-    if(requestedPage===page.page&&(selected||score>0))score+=12;
-    score+=ranks?.(i)??0;
-    if (!score && !selected) return [];
-    return [{ page, document, score }];
-  }).sort((a, b) => b.score - a.score);
-  const counts=new Map<string,number>();
-  const passages=teaching.filter(({document})=>{
-    const count=counts.get(document.id)??0;
-    counts.set(document.id,count+1);
-    return count<(selected?8:4);
-  }).sort((a,b)=>b.score-a.score).slice(0,selected?16:10).map(({ page, document, score }) => ({
-    score,
-    text: excerpt(page.text, terms, 1250),
-    source: { documentId: document.id, page: page.page, label: document.title + " · p. " + page.page },
+    return [d.id, total];
   }));
+
+  // Stage 1: Score page ordinals against the compact inverted index.
+  const termScore = new Float64Array(pageCount);
+  const termHits = new Uint16Array(pageCount);
+  const headScore = terms.length <= 3 ? new Float64Array(pageCount) : null;
+  for (const term of terms) {
+    const w = weights.get(term)!;
+    forEachPosting(corpus, term, (ordinal) => {
+      termScore[ordinal] += w;
+      termHits[ordinal] += 1;
+    });
+    if (headScore && term.length > 4) {
+      forEachHeadPosting(corpus, term, (ordinal) => {
+        headScore[ordinal] += w;
+      });
+    }
+  }
+
+  const termDivisor = Math.max(terms.length, 1);
+  const teaching: Array<{ documentId: string; page: number; document: CourseData["documents"][number]; score: number }> = [];
+  for (let i = 0; i < pageCount; i++) {
+    const documentId = pageDocumentId(corpus, i);
+    const pageNum = pageNumber(corpus, i);
+    const pageKind = pagePurpose(corpus, i);
+    const document = documents.get(documentId);
+    if (!document || pageKind === "noncontent" || !pageHasText(corpus, i) ||
+        (hint && (pageKind === "key" || document.kind.endsWith("-key"))) ||
+        (selected ? !selected.has(documentId) :
+          !finalTeachingPage(scope.data, documentId, pageNum) || ["exam", "exam-key", "assignment-key", "scope-guide"].includes(document.kind))) continue;
+    if (selected?.size === 1 && requestedPage && pageNum !== requestedPage) continue;
+    const hits = termHits[i];
+    let score = termScore[i] + (titleScores.get(document.id) ?? 0) + (headScore?.[i] ?? 0);
+    score += hits * hits / termDivisor;
+    if (requestedPage === pageNum && (selected || score > 0)) score += 12;
+    score += ranks?.(i) ?? 0;
+    if (!score && !selected) continue;
+    teaching.push({ documentId, page: pageNum, document, score });
+  }
+  teaching.sort((a, b) => b.score - a.score);
+
+  const counts = new Map<string, number>();
+  const winners = teaching.filter(({ document }) => {
+    const count = counts.get(document.id) ?? 0;
+    counts.set(document.id, count + 1);
+    return count < (selected ? 8 : 4);
+  }).sort((a, b) => b.score - a.score).slice(0, selected ? 16 : 10);
+
+  // Stage 2: Fetch body text from PostgreSQL only for the top winning pages.
+  const bodies = await waitForRead(fetchPageBodies(scope.course, winners), signal);
+  signal.throwIfAborted();
+  const passages = winners.flatMap(({ documentId, page, document, score }) => {
+    const text = bodies.get(documentId + ":" + page)?.text;
+    if (!text) return [];
+    return [{
+      score,
+      text: excerpt(text, terms, 1250),
+      source: { documentId: document.id, page, label: document.title + " · p. " + page },
+    }];
+  });
   return [...exact.map(({ source, text }) => ({ source, text, score: 100 })), ...passages];
 }
 
@@ -846,16 +1159,42 @@ export async function lecturePages(scope: CorpusScope, objectives: CourseData["o
     (ids?.length ? ids.includes(d.id) : topics.has(d.group) || linked.has(d.id))
   ).map(d => [d.id, d]));
   const manifest = await manifestDigest(data);
-  const index = await waitForRead(getIndex(scope.course, manifest), signal).catch(() => null);
-  signal.throwIfAborted();
+  const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal).catch(() => undefined);
+  signal?.throwIfAborted();
+  if (!revision) throw new FinalsError("Full lecture text is temporarily unavailable. Resume when the index is ready.", 503);
   const pages: Evidence[] = [];
-  if (!index) throw new FinalsError("Full lecture text is temporarily unavailable. Resume when the index is ready.",503);
-  for (const p of index.pages) {
-    const doc = docs.get(p.documentId);
-    if (!doc || !p.text.trim() || !finalTeachingPage(data, doc.id, p.page) ||
-        ("purpose" in p && ["practice", "key", "noncontent"].includes(String(p.purpose)))) continue;
-    pages.push({ id: "S" + (pages.length + 1), text: p.text,
-      source: { documentId: doc.id, page: p.page, label: doc.title + " · p. " + p.page } });
+  const docIds = [...docs.keys()];
+  if (!docIds.length) return { pages, revision };
+  const client = database();
+  const batchSize = 500;
+  for (let offset = 0; ; offset += batchSize) {
+    const { data: rows, error } = await waitForRead(
+      Promise.resolve(
+        client
+          .from("pages")
+          .select("documentId:document_id,page,purpose,text:body")
+          .eq("course", scope.course)
+          .in("document_id", docIds)
+          .not("purpose", "in", '("practice","key","noncontent")')
+          .order("document_id")
+          .order("page")
+          .range(offset, offset + batchSize - 1),
+      ),
+      signal,
+    );
+    signal?.throwIfAborted();
+    if (error || !rows) throw new FinalsError("Full lecture text is temporarily unavailable. Resume when the index is ready.", 503);
+    for (const p of rows as FetchedPage[]) {
+      const doc = docs.get(p.documentId);
+      if (!doc || !p.text.trim() || !finalTeachingPage(data, doc.id, p.page) ||
+          ["practice", "key", "noncontent"].includes(String(p.purpose))) continue;
+      pages.push({
+        id: "S" + (pages.length + 1),
+        text: p.text,
+        source: { documentId: doc.id, page: p.page, label: doc.title + " · p. " + p.page },
+      });
+    }
+    if (rows.length < batchSize) break;
   }
-  return { pages, revision: index?.revision ?? manifest };
+  return { pages, revision };
 }

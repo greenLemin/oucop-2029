@@ -1,6 +1,12 @@
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
+import {
+  buildCompactIndexArtifact,
+  lexicalIndexKey,
+  serializeCompactIndex,
+} from "../../lib/finals/lexical-index.ts";
 const db = createClient(
   process.env.SUPABASE_URL,
   process.env.SUPABASE_SECRET_KEY,
@@ -52,20 +58,38 @@ for (const [i, p] of rows.entries()) {
     if (j + 1800 >= chars.length) break;
   }
 }
+const indexArtifacts = [];
 for (const course of new Set(docs.map((d) => d.course))) {
   const data = read("data/" + course + ".json");
+  const coursePages = rows.filter((p) => p.course === course);
+  const courseDocs = docs.filter((d) => d.course === course);
   const manifest = hash(
     [...data.documents]
       .sort((a, b) => a.id.localeCompare(b.id))
       .map((d) => [d.id, d.sha256, d.pages]),
   );
+  const revision = hash(coursePages);
   tables.courses.push({
     id: course,
     manifest,
-    revision: hash(rows.filter((p) => p.course === course)),
+    revision,
     final_scope: data.finalScope ?? null,
   });
-  for (const d of docs.filter((d) => d.course === course)) {
+  const artifact = buildCompactIndexArtifact({
+    course,
+    revision,
+    manifest,
+    documents: courseDocs.length,
+    pages: coursePages,
+  });
+  const filePath = root + "index-" + course + "-" + revision + ".json";
+  fs.writeFileSync(filePath, serializeCompactIndex(artifact));
+  indexArtifacts.push({
+    course,
+    key: "course-pdfs/" + lexicalIndexKey(course, revision),
+    filePath,
+  });
+  for (const d of courseDocs) {
     const { source, r2_key, ...metadata } = d;
     if (!fs.existsSync(source) && !fs.existsSync(root + d.sha256))
       throw Error(d.file);
@@ -91,6 +115,27 @@ for (const course of new Set(docs.map((d) => d.course))) {
     items.forEach((payload, ordinal) =>
       tables.practice_questions.push({ course, version, ordinal, payload }),
     );
+  }
+}
+if (process.env.SKIP_R2_UPLOAD !== "1") {
+  for (const { course, key, filePath } of indexArtifacts) {
+    execFileSync(
+      process.execPath,
+      [
+        "node_modules/wrangler/bin/wrangler.js",
+        "r2",
+        "object",
+        "put",
+        key,
+        "--file",
+        filePath,
+        "--remote",
+        "--content-type",
+        "application/json",
+      ],
+      { stdio: "inherit" },
+    );
+    console.log("r2_index", course, key);
   }
 }
 for (const [table, items] of Object.entries(tables)) {
