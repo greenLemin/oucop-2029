@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import { ChevronDown, Download, FileText, Search, X, Sparkles } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
 import type { DocumentSummary, Source } from "@/lib/finals/types";
 import { useCitationDrawer } from "./citation-drawer-context";
 import { getData, messageFrom } from "./client";
+import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import { Empty, Notice, SourceLinks, sanitizeDisplaySnippet } from "./Shared";
 import styles from "./Materials.module.css";
 
@@ -36,6 +38,102 @@ function HighlightText({ text, query }: { text: string; query: string }) {
       {text.slice(0, idx)}
       <mark>{text.slice(idx, idx + query.length)}</mark>
       {text.slice(idx + query.length)}
+    </>
+  );
+}
+
+function StudyMenu({
+  course,
+  doc,
+  documents,
+}: {
+  course: string;
+  doc: DocumentSummary;
+  documents: DocumentSummary[];
+}) {
+  const router = useRouter();
+  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({ placement: "bottom", align: "end" });
+  const [page, setPage] = useState("");
+  const [compare, setCompare] = useState("");
+  const tutorHref = (mode: string) =>
+    `/courses/${encodeURIComponent(course)}?view=tutor&document=${encodeURIComponent(doc.id)}&mode=${mode}`;
+  const compareOptions = documents.filter(
+    (other) => other.id !== doc.id && !["exam", "exam-key", "assignment-key"].includes(other.kind),
+  );
+
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const params = new URLSearchParams();
+    params.set("view", "tutor");
+    params.append("document", doc.id);
+    const trimmedPage = page.trim();
+    if (trimmedPage) params.set("page", trimmedPage);
+    if (compare) params.append("document", compare);
+    close();
+    router.push(`/courses/${encodeURIComponent(course)}?${params.toString()}`);
+  }
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={styles.studyTrigger}
+        popoverTarget={id}
+        aria-label={`Study ${doc.title}`}
+        aria-expanded={open}
+      >
+        <Sparkles size={14} aria-hidden="true" /> Study
+      </button>
+      <div
+        ref={popoverRef}
+        id={id}
+        popover="auto"
+        className={`app-popover ${styles.studyPopover}`}
+        data-placement="bottom"
+        data-align="end"
+        aria-label={`Study menu for ${doc.title}`}
+        role="group"
+      >
+        <nav aria-label={`Study actions for ${doc.title}`} className={styles.studyNav}>
+          <div className={styles.studyModes}>
+            <a className="app-popover-item" href={tutorHref("ask")} onClick={close}>Ask</a>
+            <a className="app-popover-item" href={tutorHref("guide")} onClick={close}>Study guide</a>
+            <a className="app-popover-item" href={tutorHref("quiz")} onClick={close}>Quiz me</a>
+            <a className="app-popover-item" href={tutorHref("cards")} onClick={close}>Flashcards</a>
+            <a className="app-popover-item" href={tutorHref("teach")} onClick={close}>Teach-back</a>
+          </div>
+          <hr className="app-popover-sep" />
+          <form className={styles.studyForm} onSubmit={onSubmit}>
+            <label>
+              <span>Specific page</span>
+              <input
+                type="number"
+                min={1}
+                max={doc.pages}
+                name="page"
+                placeholder={`1–${doc.pages}`}
+                value={page}
+                onChange={(event) => setPage(event.target.value)}
+              />
+            </label>
+            <label>
+              <span>Compare with</span>
+              <select
+                name="compare"
+                value={compare}
+                onChange={(event) => setCompare(event.target.value)}
+              >
+                <option value="">None</option>
+                {compareOptions.map((other) => (
+                  <option value={other.id} key={other.id}>{other.title}</option>
+                ))}
+              </select>
+            </label>
+            <button type="submit" className="button secondary small">Open Tutor</button>
+          </form>
+        </nav>
+      </div>
     </>
   );
 }
@@ -277,7 +375,6 @@ export function Materials({ course, documents }: { course: string; documents: Do
                   {unpaired.map((doc) => {
                     const source = { documentId: doc.id, page: null, label: doc.title };
                     const studyable = !["exam", "exam-key", "assignment-key"].includes(doc.kind);
-                    const tutorHref = (mode: string) => `/courses/${encodeURIComponent(course)}?view=tutor&document=${encodeURIComponent(doc.id)}&mode=${mode}`;
                     const isDocActive = activeCitation?.course === course && activeCitation?.documentId === doc.id;
                     return (
                       <li className={`content-row material-row${isDocActive ? ` ${styles.activeRow}` : ""}`} key={doc.id}>
@@ -310,22 +407,7 @@ export function Materials({ course, documents }: { course: string; documents: Do
                           >
                             Open
                           </button>
-                          {studyable && <details className={styles.studyMenu}>
-                            <summary aria-label={`Study ${doc.title}`}><Sparkles size={14} aria-hidden="true" /> Study</summary>
-                            <nav aria-label={`Study actions for ${doc.title}`}>
-                              <a href={tutorHref("ask")}>Ask</a><a href={tutorHref("guide")}>Study guide</a>
-                              <a href={tutorHref("quiz")}>Quiz me</a><a href={tutorHref("cards")}>Flashcards</a>
-                              <a href={tutorHref("teach")}>Teach-back</a>
-                              <form action={"/courses/"+encodeURIComponent(course)} method="get">
-                                <input type="hidden" name="view" value="tutor"/><input type="hidden" name="document" value={doc.id}/>
-                                <label>Specific page<input type="number" min={1} max={doc.pages} name="page" placeholder={"1–"+doc.pages}/></label>
-                                <label>Compare with<select name="document" defaultValue=""><option value="">None</option>
-                                  {documents.filter(o=>o.id!==doc.id&&!["exam","exam-key","assignment-key"].includes(o.kind)).map(o=><option value={o.id} key={o.id}>{o.title}</option>)}
-                                </select></label>
-                                <button className="button secondary small">Open Tutor</button>
-                              </form>
-                            </nav>
-                          </details>}
+                          {studyable && <StudyMenu course={course} doc={doc} documents={documents} />}
                           <a
                             download className="icon-button material-download-btn"
                             href={sourceLink(course, source, true)}

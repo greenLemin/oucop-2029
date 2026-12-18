@@ -22,6 +22,11 @@ export type CourseSummary = {
   customOnly?: boolean;
 };
 
+export type CourseReadiness = {
+  due: number;
+  latestPercent: number | null;
+};
+
 export type PracticeFormat = {
   versions: Record<string, { total: number; written: number }>;
   suggestedMinutes?: number;
