@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { findCourse } from "@/lib/finals/catalog";
+import { findCourse, findDocument } from "@/lib/finals/catalog";
 import { getAttempt, listAttempts, reviewQueue, saveAttempt, setPersistentReviewFlag, startAttempt, submitAttempt } from "@/lib/finals/attempts";
 import { errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { generationCorpusReady, retrieveEvidence } from "@/lib/finals/corpus";
@@ -64,6 +64,36 @@ export async function GET(request: Request, context: Context) {
       const group = catalog.data.documents.some((doc) => doc.group === requestedGroup) ? requestedGroup : undefined;
       return json({ matches: query.length >= 2 ? await retrieveEvidence({ course, data: catalog.data }, query, undefined,
         { purpose: "materials", signal: request.signal, materialsGroup: group }) : [] });
+    }
+    if (view === "page") {
+      const { course } = await context.params;
+      const catalog = findCourse(course);
+      if (!catalog) throw new FinalsError("This course is unavailable.", 404);
+      const documentId = (search.get("document") ?? "").trim();
+      const doc = documentId ? findDocument(catalog.data, documentId) : undefined;
+      if (!doc) throw new FinalsError("This course file is unavailable.", 404);
+      const rawPage = search.get("page");
+      const pageNum = rawPage === null || rawPage === "" ? 1 : Number(rawPage);
+      if (!Number.isInteger(pageNum) || pageNum < 1 || pageNum > doc.pages) {
+        return json({ error: "That page is unavailable.", totalPages: doc.pages }, 404);
+      }
+      const entry = catalog.data.pages.find((item) => item.documentId === doc.id && item.page === pageNum);
+      return new Response(
+        JSON.stringify({
+          documentId: doc.id,
+          title: doc.title,
+          page: pageNum,
+          totalPages: doc.pages,
+          text: entry?.text ?? "",
+        }),
+        {
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+          },
+        },
+      );
     }
     const scope = await scopeFor(request, context);
     switch (view) {

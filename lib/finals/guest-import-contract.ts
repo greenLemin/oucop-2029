@@ -32,9 +32,24 @@ function canonicalState(state: AttemptState) {
   });
 }
 
+export async function guestAttemptId(userId: string, sourceId: string): Promise<string> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${userId}\0guest-attempt-v1\0${sourceId}`)),
+  );
+  digest[6] = (digest[6] & 0x0f) | 0x50;
+  digest[8] = (digest[8] & 0x3f) | 0x80;
+  const hex = [...digest.subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 /** A source record is acknowledged only when the persisted attempt is the same import. */
-export function isSameGuestAttempt(row: StoredGuestAttempt, record: GuestAttemptIdentity, state: AttemptState) {
-  return row.id === record.id && row.course === record.course && row.version === record.version && row.mode === record.mode &&
+export function isSameGuestAttempt(
+  row: StoredGuestAttempt,
+  record: GuestAttemptIdentity,
+  state: AttemptState,
+  targetId = record.id,
+) {
+  return row.id === targetId && row.course === record.course && row.version === record.version && row.mode === record.mode &&
     row.created_at === record.createdAt && row.updated_at === record.updatedAt && row.deadline === record.deadline &&
     row.submitted_at === record.submittedAt && canonicalState(JSON.parse(row.state) as AttemptState) === canonicalState(state);
 }

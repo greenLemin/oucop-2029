@@ -4,17 +4,19 @@ import { useState } from "react";
 import { Check, ChevronDown, Copy, FileText } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
 import type { Source, TutorMessage } from "@/lib/finals/types";
-import { cleanSourceLabel, sanitizeDisplaySnippet } from "./Shared";
+import { useCitationDrawer } from "./citation-drawer-context";
+import { cleanSourceLabel, formatCitationLabel, sanitizeDisplaySnippet } from "./Shared";
 import styles from "./AskResponse.module.css";
 
 function displaySourceLabel(source: Source): string {
-  return cleanSourceLabel(source.label) || (source.page && source.page > 0 ? `p. ${source.page}` : "Source");
+  return formatCitationLabel(source.label, source.page);
 }
 
 const generalAnswer = "General knowledge — this answer isn’t supported by the course materials.";
 const generalSection = "General knowledge — this section isn’t supported by the course materials.";
 
 export function AskResponse({ course, message }: { course: string; message: TutorMessage }) {
+  const { openCitation } = useCitationDrawer();
   const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
   const canCopy = message.text && message.status !== "unavailable" && !message.items?.length;
   const citations = message.citations ?? [];
@@ -88,15 +90,24 @@ export function AskResponse({ course, message }: { course: string; message: Tuto
               return (
                 <span key={number}>
                   {" "}
-                  <a
+                  <button
+                    type="button"
                     className={styles.citation}
-                    href={sourceLink(course, source)}
-                    target="_blank"
-                    rel="noreferrer"
                     aria-label={`Source ${number}: ${label}`}
+                    onClick={(event) =>
+                      openCitation(
+                        {
+                          course,
+                          documentId: source.documentId,
+                          page: source.page,
+                          label: cleanSourceLabel(source.label) || label,
+                        },
+                        event.currentTarget,
+                      )
+                    }
                   >
                     {label}
-                  </a>
+                  </button>
                 </span>
               );
             })}
@@ -120,9 +131,23 @@ export function AskResponse({ course, message }: { course: string; message: Tuto
               <ol>
                 {[...used.values()].map(({ source, number, excerpts }) => (
                   <li key={number}>
-                    <a href={sourceLink(course, source)} target="_blank" rel="noreferrer">
+                    <button
+                      type="button"
+                      className={styles.sourceLinkBtn}
+                      onClick={(event) =>
+                        openCitation(
+                          {
+                            course,
+                            documentId: source.documentId,
+                            page: source.page,
+                            label: cleanSourceLabel(source.label) || displaySourceLabel(source),
+                          },
+                          event.currentTarget,
+                        )
+                      }
+                    >
                       {displaySourceLabel(source)}
-                    </a>
+                    </button>
                     {[...excerpts].map((excerpt) => (
                       <blockquote key={excerpt}>{sanitizeDisplaySnippet(excerpt)}</blockquote>
                     ))}

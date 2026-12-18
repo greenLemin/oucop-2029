@@ -74,9 +74,9 @@ async function reconcileScore(
   if (row.submitted_at === null) return row;
   const state = parse(row);
   const { questions, revisions } = grading ?? await questionsFor(scope, row, state);
-  if (Object.entries(revisions).every(([id, revision]) => state.gradingRevisions?.[id] === revision)) return row;
+  if (row.score !== null && Object.entries(revisions).every(([id, revision]) => state.gradingRevisions?.[id] === revision)) return row;
   const score = questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
-  state.gradingRevisions = revisions;
+  if (Object.keys(revisions).length) state.gradingRevisions = revisions;
   const updated = await db().prepare(`UPDATE finals_attempts SET score=?,state=?,revision=revision+1
     WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NOT NULL RETURNING *`)
     .bind(score, JSON.stringify(state), row.id, scope.user, scope.course, row.revision).first<AttemptRow>();
@@ -159,7 +159,7 @@ export async function listAttempts(scope: Scope, offset = 0) {
     const state = parse(row);
     const affected = state.questionIds.some((id) => corrections.has(id) ||
       (scope.course === publicHealthRepair.course && id === publicHealthRepair.questionId));
-    if (!affected) return row;
+    if (!affected && row.score !== null) return row;
     const grading = await applyQuestionCorrections(scope, await originalQuestions(scope, row, state), corrections);
     return reconcileScore(scope, row, grading);
   }));
