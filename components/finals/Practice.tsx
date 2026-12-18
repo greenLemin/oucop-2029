@@ -11,6 +11,7 @@ import { CustomExams } from "./CustomExams";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 import { ExamSettings, PremadePicker } from "./PremadePicker";
+import { AsyncLoadingState, RecoverableErrorBanner } from "@/components/ui/async-state";
 
 function useStart(course: string) {
   const request = useRef<{ key: string; id: string } | undefined>(undefined);
@@ -161,6 +162,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   const [onlyUnpracticed, setOnlyUnpracticed] = useState(false);
   const [reviewError, setReviewError] = useState("");
   const [historyError, setHistoryError] = useState("");
+  const [pagingError, setPagingError] = useState("");
   const [reviewRetry, setReviewRetry] = useState(0);
   const [reviewLoading, setReviewLoading] = useState(true);
   const [flaggingId, setFlaggingId] = useState<string>();
@@ -226,10 +228,11 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   async function moreHistory() {
     if (paging) return;
     setPaging(true);
+    setPagingError("");
     try {
       const next = await getData<AttemptsData>(course, { view: "attempts", offset: String(history?.attempts.length ?? 0) });
       setHistory((current) => ({ ...next, attempts: [...(current?.attempts ?? []), ...next.attempts] }));
-    } catch (cause) { setHistoryError(messageFrom(cause)); }
+    } catch (cause) { setPagingError(messageFrom(cause)); }
     finally { setPaging(false); }
   }
 
@@ -242,7 +245,13 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
 
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
-    <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
+    <ReviewNavigation
+      section={section}
+      navigate={navigate}
+      queue={review ? review.items.length : "…"}
+      historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"}
+      objectives={review ? coverage.length : "…"}
+    />
     {section==="queue" && review && <StudyDesk course={course} coverage={coverage} misses={review.items} dueCount={review.dueCount} onDue={()=>{if(!start.busy)void start.start({mode:"study",focus:"due"})}}/>}
     {section === "queue" && <section className="panel" aria-labelledby="review-title">
       <div className="panel-split">
@@ -275,7 +284,16 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
         )}
       </div>
 
-      {reviewError ? <><Notice error>{reviewError}</Notice><button className="button secondary small" style={{ marginTop: ".65rem" }} type="button" onClick={refreshReview}>Retry review queue</button></> : !review ? <Notice>Loading your review queue…</Notice> : <>
+      {reviewError ? (
+        <RecoverableErrorBanner
+          message={reviewError}
+          retryLabel="Retry review queue"
+          retrying={reviewLoading}
+          onRetry={refreshReview}
+        />
+      ) : !review ? (
+        <AsyncLoadingState label="Loading your review queue…" />
+      ) : <>
         {flagError && <Notice error>{flagError}</Notice>}
         {review.importingHistory && <div className="panel-split" style={{ marginTop: ".65rem" }}>
           <p className="muted">Earlier practice is still being added to this queue.</p>
@@ -334,7 +352,21 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
 
     }
     <div>
-      {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}
+      {section === "objectives" && !review && (
+        <section className="panel" aria-labelledby="objectives-title">
+          <h2 id="objectives-title">Objective coverage</h2>
+          {reviewError ? (
+            <RecoverableErrorBanner
+              message={reviewError}
+              retryLabel="Retry objectives"
+              retrying={reviewLoading}
+              onRetry={refreshReview}
+            />
+          ) : (
+            <AsyncLoadingState label="Loading objectives…" />
+          )}
+        </section>
+      )}
       {section === "objectives" && review && <section className="panel" aria-labelledby="objectives-title">
         <div className="panel-split">
           <div>
@@ -382,7 +414,32 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
         </div>
       </section>}
 
-      {section === "history" && (historyError ? <section className="panel"><Notice error>{historyError}</Notice><button className="button secondary small" type="button" onClick={() => { setHistoryError(""); setHistoryRetry((n) => n + 1); }}>Retry history</button></section> : !history ? <Notice>Loading attempt history…</Notice> : <ReviewHistory attempts={history.attempts} more={history.more} paging={paging} loadMore={() => void moreHistory()} action={(entry) => <a className="button secondary small" href={attemptLink(course, entry.id) + "&section=history&filter=" + filter}>{entry.submittedAt ? "Results" : "Resume"}</a>} />)}
+      {section === "history" && (historyError && !history ? (
+        <section className="panel" aria-labelledby="review-history-title">
+          <h2 id="review-history-title">Attempt history</h2>
+          <RecoverableErrorBanner
+            message={historyError}
+            retryLabel="Retry history"
+            onRetry={() => {
+              setHistoryError("");
+              setPagingError("");
+              setHistoryRetry((n) => n + 1);
+            }}
+          />
+        </section>
+      ) : !history ? (
+        <ReviewHistory loading attempts={[]} action={() => null} />
+      ) : (
+        <ReviewHistory
+          attempts={history.attempts}
+          more={history.more}
+          paging={paging}
+          pagingError={pagingError}
+          loadMore={() => void moreHistory()}
+          startPracticeHref={courseLink(course) + "?view=practice"}
+          action={(entry) => <a className="button secondary small" href={attemptLink(course, entry.id) + "&section=history&filter=" + filter}>{entry.submittedAt ? "Results" : "Resume"}</a>}
+        />
+      ))}
     </div>
   </div>;
 }

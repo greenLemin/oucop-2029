@@ -21,6 +21,7 @@ import { ExamSettings, PremadePicker } from "./PremadePicker";
 import { Notice, PracticeChoices, type PracticeTool } from "./Shared";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
+import { ActionEmptyState, AsyncLoadingState } from "@/components/ui/async-state";
 
 type Section = PracticeTool | "review";
 
@@ -333,7 +334,13 @@ export function GuestPractice({
     </>}
 
     {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} historyCount={history.length} objectives={objectiveCoverage.length} />
+      <ReviewNavigation
+        section={reviewSection}
+        navigate={navigate}
+        queue={loadingHistory ? "…" : reviewItems.length}
+        historyCount={loadingHistory ? "…" : history.length}
+        objectives={loadingHistory ? "…" : objectiveCoverage.length}
+      />
       {reviewSection === "queue" && <>
       {!loadingHistory && <StudyDesk course={course} coverage={objectiveCoverage} dueCount={due.length}
         onDue={async()=>{if(busy)return;setBusy(true);try{openAttempt((await startGuestReview(course,due.map(i=>({attemptId:i.attemptId,qid:i.question.id})),currentBanks)).id)}catch(e){setError(messageFrom(e))}finally{setBusy(false)}}}
@@ -346,7 +353,7 @@ export function GuestPractice({
             <h2 id="guest-review-title">Review queue</h2>
             <p>Missed and flagged questions from your completed attempts stay in this browser.</p>
           </div>
-          {filteredReview.length > 0 && (
+          {!loadingHistory && filteredReview.length > 0 && (
             <button className="button primary" type="button" disabled={busy}
               onClick={async () => {
                 if (busy) return;
@@ -361,40 +368,57 @@ export function GuestPractice({
             </button>
           )}
         </div>
-        {staleReviewCount > 0 && <div style={{ marginTop: ".75rem" }}><Notice>{staleReviewCount} saved attempt{staleReviewCount === 1 ? " is" : "s are"} awaiting answer key verification. Refresh to retry.</Notice></div>}
-        <div className="filter-chips" role="group" aria-label="Filter guest review questions">
-          {([["all", "All"], ["missed", "Missed"], ["flagged", "Flagged"]] as const).map(([value, label]) =>
-            <button type="button" className="filter-chip" key={value} aria-pressed={filter === value} onClick={() => { navigate("queue", value); setVisibleReviewCount(10); }}>
-              {label} · {value === "all" ? reviewItems.length : reviewItems.filter((item) => value === "missed" ? item.missed : item.flagged).length}
-            </button>)}
-        </div>
-        {visibleReview.length ? <>
-          <ul className="content-list">{visibleReview.map((item, index) => <li className="review-row" key={item.question.id} data-review-index={index} tabIndex={-1}>
-            <div className="review-row-main">
-              <div className="review-meta">
-                {item.missed
-                  ? <span className="status-tag missed"><AlertCircle size={12} aria-hidden="true" />Missed</span>
-                  : <span className="status-tag correct"><CheckCircle2 size={12} aria-hidden="true" />Correct</span>}
-                {item.flagged && <span className="status-tag flagged"><Bookmark size={12} aria-hidden="true" />Flagged</span>}
-                <span>Question {item.question.number}</span>
+        {loadingHistory ? (
+          <AsyncLoadingState
+            label="Loading your review queue…"
+            detail="Checking saved browser attempts."
+          />
+        ) : <>
+          {staleReviewCount > 0 && <div style={{ marginTop: ".75rem" }}><Notice>{staleReviewCount} saved attempt{staleReviewCount === 1 ? " is" : "s are"} awaiting answer key verification. Refresh to retry.</Notice></div>}
+          <div className="filter-chips" role="group" aria-label="Filter guest review questions">
+            {([["all", "All"], ["missed", "Missed"], ["flagged", "Flagged"]] as const).map(([value, label]) =>
+              <button type="button" className="filter-chip" key={value} aria-pressed={filter === value} onClick={() => { navigate("queue", value); setVisibleReviewCount(10); }}>
+                {label} · {value === "all" ? reviewItems.length : reviewItems.filter((item) => value === "missed" ? item.missed : item.flagged).length}
+              </button>)}
+          </div>
+          {visibleReview.length ? <>
+            <ul className="content-list">{visibleReview.map((item, index) => <li className="review-row" key={item.question.id} data-review-index={index} tabIndex={-1}>
+              <div className="review-row-main">
+                <div className="review-meta">
+                  {item.missed
+                    ? <span className="status-tag missed"><AlertCircle size={12} aria-hidden="true" />Missed</span>
+                    : <span className="status-tag correct"><CheckCircle2 size={12} aria-hidden="true" />Correct</span>}
+                  {item.flagged && <span className="status-tag flagged"><Bookmark size={12} aria-hidden="true" />Flagged</span>}
+                  <span>Question {item.question.number}</span>
+                </div>
+                <strong className="review-stem">{item.question.stem}</strong>
               </div>
-              <strong className="review-stem">{item.question.stem}</strong>
-            </div>
-            <div className="review-row-actions">
-              <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id) + "&section=queue&filter=" + filter)}>Review answer</button>
-              {item.missed && <a className="icon-button" title="Explain this miss"
-                aria-label={"Explain this miss: " + item.question.stem.slice(0, 100)}
-                href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id)}>
-                <MessageCircle size={16} aria-hidden="true" />
-              </a>}
-            </div>
-          </li>)}</ul>
-          {filteredReview.length > visibleReviewCount && <button className="button secondary small" style={{ marginTop: ".75rem" }} type="button" onClick={() => {
-            const next = visibleReviewCount;
-            setVisibleReviewCount((count) => Math.min(filteredReview.length, count + 10));
-            requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-review-index="' + next + '"]')?.focus());
-          }}>Show {Math.min(10, filteredReview.length - visibleReviewCount)} more questions</button>}
-        </> : <div className="empty"><h3>{reviewItems.length ? "No questions match this filter" : "Nothing waiting for review"}</h3><p>{reviewItems.length ? "Choose another filter to see your queue." : "Complete an exam or flag a question to build your review queue."}</p>{reviewItems.length ? <button type="button" className="button secondary small" onClick={() => navigate("queue", "all")}>Show all questions</button> : <a className="text-link" href={courseLink(course) + "?view=practice"}>Start practice</a>}</div>}
+              <div className="review-row-actions">
+                <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id) + "&section=queue&filter=" + filter)}>Review answer</button>
+                {item.missed && <a className="icon-button" title="Explain this miss"
+                  aria-label={"Explain this miss: " + item.question.stem.slice(0, 100)}
+                  href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id)}>
+                  <MessageCircle size={16} aria-hidden="true" />
+                </a>}
+              </div>
+            </li>)}</ul>
+            {filteredReview.length > visibleReviewCount && <button className="button secondary small" style={{ marginTop: ".75rem" }} type="button" onClick={() => {
+              const next = visibleReviewCount;
+              setVisibleReviewCount((count) => Math.min(filteredReview.length, count + 10));
+              requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-review-index="' + next + '"]')?.focus());
+            }}>Show {Math.min(10, filteredReview.length - visibleReviewCount)} more questions</button>}
+          </> : (
+            <ActionEmptyState
+              title={reviewItems.length ? "No questions match this filter" : "Nothing waiting for review"}
+              description={reviewItems.length ? "Choose another filter to see your queue." : "Complete an exam or flag a question to build your review queue."}
+              action={
+                reviewItems.length
+                  ? { label: "Show all questions", onClick: () => navigate("queue", "all"), variant: "secondary" }
+                  : { label: "Start practice", href: courseLink(course) + "?view=practice", variant: "primary" }
+              }
+            />
+          )}
+        </>}
       </section>
 
       </>}
@@ -403,50 +427,63 @@ export function GuestPractice({
           <div className="panel-split">
             <div>
               <h2 id="guest-objectives-title">Objective coverage</h2>
-              <p>{practicedObjectives} of {objectiveCoverage.length} objectives practiced</p>
+              <p>{loadingHistory ? "Checking saved browser attempts." : `${practicedObjectives} of ${objectiveCoverage.length} objectives practiced`}</p>
             </div>
           </div>
-          <div className="filter-chips" role="group" aria-label="Filter objectives">
-            <button type="button" className="filter-chip" aria-pressed={!onlyUnpracticed} onClick={() => setOnlyUnpracticed(false)}>All</button>
-            <button type="button" className="filter-chip" aria-pressed={onlyUnpracticed} onClick={() => setOnlyUnpracticed(true)}>Unpracticed</button>
-          </div>
-          {!objectiveTopics.length && <div className="empty"><h3>{objectiveCoverage.length ? "All objectives practiced" : "No objectives available"}</h3><p>{objectiveCoverage.length ? "Choose All to see your progress." : "Current course objectives will appear here when available."}</p>{objectiveCoverage.length > 0 && <button type="button" className="button secondary small" onClick={() => setOnlyUnpracticed(false)}>Show all objectives</button>}</div>}
-          <div>
-            {objectiveTopics.map((topic, index) => {
-              const groupItems = objectivesShown.filter((item) => item.topic === topic);
-              const groupPracticed = groupItems.filter((item) => item.answered > 0).length;
-              const groupPct = groupItems.length ? Math.round((groupPracticed / groupItems.length) * 100) : 0;
-              return (
-                <details className="topic-accordion" key={topic} open={index === 0}>
-                  <summary className="accordion-summary">
-                    <div className="accordion-summary-main">
-                      <div className="accordion-summary-top">
-                        <strong>{topic}</strong>
-                        <span className="count">{groupPracticed}/{groupItems.length} practiced</span>
+          {loadingHistory ? (
+            <AsyncLoadingState
+              label="Loading objective coverage…"
+              detail="Checking saved browser attempts."
+            />
+          ) : <>
+            <div className="filter-chips" role="group" aria-label="Filter objectives">
+              <button type="button" className="filter-chip" aria-pressed={!onlyUnpracticed} onClick={() => setOnlyUnpracticed(false)}>All</button>
+              <button type="button" className="filter-chip" aria-pressed={onlyUnpracticed} onClick={() => setOnlyUnpracticed(true)}>Unpracticed</button>
+            </div>
+            {!objectiveTopics.length && (
+              <ActionEmptyState
+                title={objectiveCoverage.length ? "All objectives practiced" : "No objectives available"}
+                description={objectiveCoverage.length ? "Choose All to see your progress." : "Current course objectives will appear here when available."}
+                action={objectiveCoverage.length > 0 ? { label: "Show all objectives", onClick: () => setOnlyUnpracticed(false), variant: "secondary" } : undefined}
+              />
+            )}
+            <div>
+              {objectiveTopics.map((topic, index) => {
+                const groupItems = objectivesShown.filter((item) => item.topic === topic);
+                const groupPracticed = groupItems.filter((item) => item.answered > 0).length;
+                const groupPct = groupItems.length ? Math.round((groupPracticed / groupItems.length) * 100) : 0;
+                return (
+                  <details className="topic-accordion" key={topic} open={index === 0}>
+                    <summary className="accordion-summary">
+                      <div className="accordion-summary-main">
+                        <div className="accordion-summary-top">
+                          <strong>{topic}</strong>
+                          <span className="count">{groupPracticed}/{groupItems.length} practiced</span>
+                        </div>
+                        <div className="progress-track" aria-hidden="true">
+                          <div className="progress-fill good" style={{ width: `${groupPct}%` }} />
+                        </div>
                       </div>
-                      <div className="progress-track" aria-hidden="true">
-                        <div className="progress-fill good" style={{ width: `${groupPct}%` }} />
-                      </div>
-                    </div>
-                    <ChevronDown size={17} className="accordion-chevron" aria-hidden="true" />
-                  </summary>
-                  <ul className="content-list" style={{ marginTop: 0, paddingBottom: ".5rem" }}>
-                    {groupItems.map((item) => <li className="content-row" key={item.id}>
-                      <div>
-                        <strong>{item.title}</strong>
-                        <p>{item.id} · {item.answered ? `${item.correct}/${item.answered} correct` : "Not practiced yet"}</p>
-                      </div>
-                      {item.drillAvailable && <button className="button secondary small" type="button" disabled={busy}
-                        onClick={() => startQuickDrill(item.id)}>Practice</button>}
-                    </li>)}
-                  </ul>
-                </details>
-              );
-            })}
-          </div>
+                      <ChevronDown size={17} className="accordion-chevron" aria-hidden="true" />
+                    </summary>
+                    <ul className="content-list" style={{ marginTop: 0, paddingBottom: ".5rem" }}>
+                      {groupItems.map((item) => <li className="content-row" key={item.id}>
+                        <div>
+                          <strong>{item.title}</strong>
+                          <p>{item.id} · {item.answered ? `${item.correct}/${item.answered} correct` : "Not practiced yet"}</p>
+                        </div>
+                        {item.drillAvailable && <button className="button secondary small" type="button" disabled={busy}
+                          onClick={() => startQuickDrill(item.id)}>Practice</button>}
+                      </li>)}
+                    </ul>
+                  </details>
+                );
+              })}
+            </div>
+          </>}
         </section>}
 
-        {reviewSection === "history" && <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
+        {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} startPracticeHref={courseLink(course) + "?view=practice"} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
       </div>
     </>}
   </div>;

@@ -26,8 +26,8 @@ export function useReviewNavigation() {
   return { section, filter, navigate };
 }
 export function ReviewNavigation({ section, navigate, queue, historyCount, objectives }: {
-  section: ReviewSection; navigate: (section: ReviewSection) => void; queue: number; historyCount: number | string; objectives: number;
+  section: ReviewSection; navigate: (section: ReviewSection) => void; queue?: number | string; historyCount?: number | string; objectives?: number | string;
 }) {
   return <nav className={styles.nav} aria-label="Review sections">{([ ["queue", "Queue", queue], ["history", "History", historyCount], ["objectives", "Objectives", objectives] ] as const).map(([value, label, count]) =>
-    <button key={value} type="button" className={styles.item} aria-current={section === value ? "page" : undefined} onClick={() => navigate(value)}>{label}<span>{count}</span></button>)}</nav>;
+    <button key={value} type="button" className={styles.item} aria-current={section === value ? "page" : undefined} onClick={() => navigate(value)}>{label}<span>{count ?? "…"}</span></button>)}</nav>;
 }

@@ -552,6 +552,18 @@ export function FilesDialog({
   onRetryExtraction: (attachment: AttachmentItem) => Promise<void>;
   onDeleteAttachment: (attachment: AttachmentItem) => void;
 }) {
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+
+  const retry = async (attachment: AttachmentItem) => {
+    if (retryingId) return;
+    setRetryingId(attachment.id);
+    try {
+      await onRetryExtraction(attachment);
+    } finally {
+      setRetryingId((current) => (current === attachment.id ? null : current));
+    }
+  };
+
   return (
     <ModalDialog open={open} title="Chat files" onClose={onClose} wide>
       <div className="chat-dialog-stack">
@@ -563,43 +575,60 @@ export function FilesDialog({
           <p className="chat-dialog-empty">No files uploaded to this chat yet.</p>
         ) : (
           <div className="chat-file-rows">
-            {attachments.map((a) => (
-              <div className="chat-file-row" key={a.id}>
-                <label className="chat-file-check">
-                  <input
-                    type="checkbox"
-                    checked={selectedAttachments.includes(a.id)}
-                    onChange={() => onToggleAttachment(a.id)}
-                  />
-                  <span>
-                    <strong>{a.name}</strong>
-                    <small>
-                      {a.status === "ready" ? "Ready" : "Processing…"}
-                    </small>
-                  </span>
-                </label>
-                <div className="chat-file-actions">
-                  {a.status !== "ready" && (
+            {attachments.map((a) => {
+              const isReady = a.status === "ready";
+              const isProcessing =
+                retryingId === a.id ||
+                a.status === "processing" ||
+                a.status === "uploading";
+              const isFailed = !isReady && !isProcessing;
+              const statusLabel = isReady
+                ? "Ready"
+                : isProcessing
+                  ? "Processing…"
+                  : a.status === "failed" || a.status === "error"
+                    ? "Extraction failed"
+                    : "Extraction incomplete";
+
+              return (
+                <div className="chat-file-row" key={a.id}>
+                  <label className="chat-file-check">
+                    <input
+                      type="checkbox"
+                      checked={selectedAttachments.includes(a.id)}
+                      onChange={() => onToggleAttachment(a.id)}
+                    />
+                    <span>
+                      <strong>{a.name}</strong>
+                      <small className={isFailed ? "chat-file-status-error" : undefined}>
+                        {statusLabel}
+                      </small>
+                    </span>
+                  </label>
+                  <div className="chat-file-actions">
+                    {isFailed && (
+                      <button
+                        type="button"
+                        className="chat-btn-secondary"
+                        disabled={Boolean(retryingId)}
+                        onClick={() => void retry(a)}
+                      >
+                        <RefreshCw size={14} aria-hidden="true" />
+                        <span>Retry</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="chat-btn-secondary"
-                      onClick={() => void onRetryExtraction(a)}
+                      className="chat-icon-btn is-danger"
+                      aria-label={"Delete " + a.name}
+                      onClick={() => onDeleteAttachment(a)}
                     >
-                      <RefreshCw size={14} aria-hidden="true" />
-                      <span>Retry</span>
+                      <Trash2 size={15} aria-hidden="true" />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className="chat-icon-btn is-danger"
-                    aria-label={"Delete " + a.name}
-                    onClick={() => onDeleteAttachment(a)}
-                  >
-                    <Trash2 size={15} aria-hidden="true" />
-                  </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
         <div className="chat-dialog-actions">

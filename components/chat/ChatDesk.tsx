@@ -51,10 +51,12 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [loadingContext, setLoadingContext] = useState(Boolean(tutor?.question || tutor?.focus));
   const handoff = useRef(true);
   const [threads, setThreads] = useState<Thread[]>([]);
+  const [loadingThreads, setLoadingThreads] = useState(true);
   const [current, setCurrent] = useState<Thread | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [branches, setBranches] = useState<BranchRef[]>([]);
   const [models, setModels] = useState<Model[]>([]);
+  const [loadingModels, setLoadingModels] = useState(true);
   const [embeddingInfo, setEmbeddingInfo] = useState<EmbeddingInfo>();
   const [desktopHistoryCollapsed, setDesktopHistoryCollapsed] = useState(false);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
@@ -65,6 +67,15 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [text, setText] = useState("");
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
+  const [retryRequest, setRetryRequest] = useState<
+    | { kind: "refresh" }
+    | { kind: "models" }
+    | { kind: "open"; id: string; switching: boolean }
+    | { kind: "send"; extra: Record<string, unknown> }
+    | { kind: "pin"; thread: Thread }
+    | { kind: "older" }
+    | null
+  >(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [study, setStudy] = useState(false);
@@ -145,6 +156,25 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     return () => { active = false; };
   }, [tutor]);
 
+  const showError = (
+    message: string,
+    retry?:
+      | { kind: "refresh" }
+      | { kind: "models" }
+      | { kind: "open"; id: string; switching: boolean }
+      | { kind: "send"; extra: Record<string, unknown> }
+      | { kind: "pin"; thread: Thread }
+      | { kind: "older" },
+  ) => {
+    setError(message);
+    setRetryRequest(retry ?? null);
+  };
+
+  const clearError = () => {
+    setError("");
+    setRetryRequest(null);
+  };
+
   function resetDraft() {
     handoff.current = false;
     setStudyContext(undefined);
@@ -156,17 +186,20 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     setEvidenceOnly(false);
     setPreferences(initialPreferences());
     setAnswers({});
-    setError("");
+    clearError();
     setLiveUsage(null);
   }
 
   const refresh = async () => {
+    setLoadingThreads(true);
     try {
       setThreads(
         (await api("/threads?q=" + encodeURIComponent(search))).threads,
       );
     } catch (e) {
-      setError((e as Error).message);
+      showError((e as Error).message, { kind: "refresh" });
+    } finally {
+      setLoadingThreads(false);
     }
   };
 
@@ -194,30 +227,48 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       try { setAnswers(JSON.parse(localStorage.getItem("p2.quiz."+id)??"{}")??{}); } catch {setAnswers({});}
       return d.messages as Message[];
     } catch (e) {
-      setError((e as Error).message);
+      showError((e as Error).message, { kind: "open", id, switching });
     }
   };
 
   const loadModels = async (preferKey?: string) => {
-    const d = await api("/models");
-    const next = (d.models as Model[]).map(m=>m.label==="DeepSeek V4.1 Flash 1017"?{...m,label:"DeepSeek V4.1 Flash 1214"}:m);
-    setModels(next);
-    setEmbeddingInfo(d.embedding);
-    const currentValid = next.find(
-      (x) => x.key === (preferKey ?? model) && x.status === "verified",
-    );
-    const fallback = next.find((x) => x.status === "verified");
-    const chosen = currentValid ?? fallback;
-    if (chosen) {
-      setModel(chosen.key);
-      setEffort((prev) =>
-        chosen.efforts.includes(prev) ? prev : chosen.defaultEffort,
+    setLoadingModels(true);
+    try {
+      const d = await api("/models");
+      const next = (d.models as Model[]).map(m=>m.label==="DeepSeek V4.1 Flash 1017"?{...m,label:"DeepSeek V4.1 Flash 1214"}:m);
+      setModels(next);
+      setEmbeddingInfo(d.embedding);
+      const currentValid = next.find(
+        (x) => x.key === (preferKey ?? model) && x.status === "verified",
       );
+      const fallback = next.find((x) => x.status === "verified");
+      const chosen = currentValid ?? fallback;
+      if (chosen) {
+        setModel(chosen.key);
+        setEffort((prev) =>
+          chosen.efforts.includes(prev) ? prev : chosen.defaultEffort,
+        );
+      }
+      clearError();
+    } finally {
+      setLoadingModels(false);
     }
+  };
+
+  const retryLoadModels = () => {
+    void loadModels().catch((e) => {
+      showError((e as Error).message, { kind: "models" });
+    });
   };
 
   const readInitial=useEffectEvent((path:string)=>api(path));
   const openSaved=useEffectEvent((id:string)=>open(id));
+  const reportInitialThreadsError = useEffectEvent((message: string) => {
+    showError(message, { kind: "refresh" });
+  });
+  const reportInitialModelsError = useEffectEvent((message: string) => {
+    showError(message, { kind: "models" });
+  });
   useEffect(() => {
     let active = true;
     void readInitial("/threads?q=" + encodeURIComponent(search))
@@ -225,7 +276,10 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         if (active) setThreads(d.threads);
       })
       .catch((e) => {
-        if (active) setError((e as Error).message);
+        if (active) reportInitialThreadsError((e as Error).message);
+      })
+      .finally(() => {
+        if (active) setLoadingThreads(false);
       });
     return () => {
       active = false;
@@ -251,7 +305,10 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         }
       })
       .catch((e) => {
-        if (active) setError((e as Error).message);
+        if (active) reportInitialModelsError((e as Error).message);
+      })
+      .finally(() => {
+        if (active) setLoadingModels(false);
       });
     void readInitial("/sources")
       .then((d) => {
@@ -308,7 +365,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         setCurrent(thread);
       }
       if (!thread) return;
-      setError("");
+      clearError();
       setLiveReasoning("");
       setLiveSummary("");
       setLiveUsage(null);
@@ -439,7 +496,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           }
           if (event === "usage") setLiveUsage(d);
           if (event === "error" || event === "done") ended = true;
-          if (event === "error") setError(d.error);
+          if (event === "error") showError(d.error, { kind: "send", extra: activeAssistantId ? { regenerateId: activeAssistantId } : extra });
           if (event === "done") {
             const secs = thinkingSecondsMap.current.get(d.message.id);
             setMessages((m) =>
@@ -457,10 +514,10 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       const saved = await open(thread.id);
       if (!ended && saved && !saved.some((message) =>
         message.id === activeAssistantId && message.status === "complete"
-      )) setError("The stream ended early. Regenerate to try again.");
+      )) showError("The stream ended early. Regenerate to try again.", { kind: "send", extra: activeAssistantId ? { regenerateId: activeAssistantId } : extra });
       await refresh();
     } catch (e) {
-      if ((e as Error).name !== "AbortError") setError((e as Error).message);
+      if ((e as Error).name !== "AbortError") showError((e as Error).message, { kind: "send", extra });
     } finally {
       setBusy(false);
       setStatus("");
@@ -529,14 +586,18 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           } else setDesktopHistoryCollapsed(true);
         }}
         threads={threads}
+        loadingThreads={loadingThreads}
         currentId={current?.id}
         search={search}
-        onSearchChange={setSearch}
+        onSearchChange={(value) => {
+          setSearch(value);
+          setLoadingThreads(true);
+        }}
         onNewChat={() => void create()}
         onOpenThread={(id) => void open(id, true)}
         onPin={async t=>{
           try{await api("/threads/"+t.id,{...jsonReq({pinned:!t.pinned}),method:"PATCH"});await refresh()}
-          catch(e){setError((e as Error).message)}
+          catch(e){showError((e as Error).message, { kind: "pin", thread: t })}
         }}
         onRequestRename={(t) => setRenameTarget(t)}
         onRequestDelete={(t) => setConfirmDelete({ kind: "thread", thread: t })}
@@ -610,7 +671,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           </div>
         </header>
 
-        {models.length > 0 && !hasVerifiedModel && (
+        {!loadingModels && models.length > 0 && !hasVerifiedModel && (
           <div className="chat-setup-notice" role="status">
             <span>
               No AI model is currently ready.{" "}
@@ -679,8 +740,9 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
                 ...existing,
               ]);
               setOlder(Boolean(d.older));
+              clearError();
             } catch (e) {
-              setError((e as Error).message);
+              showError((e as Error).message, { kind: "older" });
             }
           }}
           onStarterClick={(prompt) => {
@@ -728,6 +790,27 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           busy={busy}
           status={status}
           error={error}
+          onDismissError={clearError}
+          onRetryError={retryRequest ? () => {
+            const pending = retryRequest;
+            clearError();
+            if (pending.kind === "refresh") void refresh();
+            else if (pending.kind === "models") retryLoadModels();
+            else if (pending.kind === "open") void open(pending.id, pending.switching);
+            else if (pending.kind === "send") void send(pending.extra);
+            else if (pending.kind === "pin") {
+              void api("/threads/" + pending.thread.id, { ...jsonReq({ pinned: !pending.thread.pinned }), method: "PATCH" })
+                .then(() => refresh())
+                .catch((e) => showError((e as Error).message, pending));
+            } else if (pending.kind === "older" && current && messages.length) {
+              void api("/threads/" + current.id + "?before=" + encodeURIComponent(messages[0].id))
+                .then((d) => {
+                  setMessages((existing) => [...applyThinkingSeconds(d.messages), ...existing]);
+                  setOlder(Boolean(d.older));
+                })
+                .catch((e) => showError((e as Error).message, pending));
+            }
+          } : undefined}
           canSend={canSend}
           editing={Boolean(editing)}
           onCancelEdit={() => {
@@ -736,6 +819,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             setText("");
           }}
           models={models}
+          loadingModels={loadingModels}
           model={model}
           effort={effort}
           onSelectModel={(nextModel, nextEffort) => {
@@ -936,12 +1020,12 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           probingKey={probingKey}
           onProbe={async (key) => {
             setProbingKey(key);
-            setError("");
+            clearError();
             try {
               await api("/models/probe", jsonReq({ key }));
               await loadModels(key === "embeddings" ? undefined : key);
             } catch (e) {
-              setError((e as Error).message);
+              showError((e as Error).message);
             } finally {
               setProbingKey(null);
             }

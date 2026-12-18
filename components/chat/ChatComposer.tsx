@@ -5,6 +5,7 @@ import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
 import { useAnchoredPopover } from "./popover";
+import { RecoverableErrorBanner } from "@/components/ui/async-state";
 import type { AttachmentItem, Model, Skill } from "./types";
 
 type Props = {
@@ -16,10 +17,13 @@ type Props = {
   busy: boolean;
   status: string;
   error: string;
+  onDismissError?: () => void;
+  onRetryError?: () => void;
   canSend: boolean;
   editing: boolean;
   onCancelEdit: () => void;
   models: Model[];
+  loadingModels?: boolean;
   model: string;
   effort: string;
   onSelectModel: (modelKey: string, effort: string) => void;
@@ -130,9 +134,14 @@ export function ChatComposer(props: Props) {
   return (
     <div className="chat-compose-shell">
       {props.error && (
-        <div role="alert" className="chat-error-banner">
-          {props.error}
-        </div>
+        <RecoverableErrorBanner
+          compact
+          className="chat-error-banner-wrap"
+          message={props.error}
+          onRetry={props.onRetryError}
+          onDismiss={props.onDismissError}
+          retrying={props.busy}
+        />
       )}
 
       {props.status && (
@@ -414,6 +423,7 @@ export function ChatComposer(props: Props) {
               effort={props.effort}
               onSelect={props.onSelectModel}
               disabled={props.busy}
+              loading={props.loadingModels}
             />
 
             {props.busy ? (
