@@ -67,7 +67,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   }
   const returnTo = path + (returnParams.size ? "?" + returnParams : "");
 
-  const canChat = chatAllowed(user);
+  const canChat = chatAllowed();
 
   const activity =
     user && current === "practice" && !get("attempt")
