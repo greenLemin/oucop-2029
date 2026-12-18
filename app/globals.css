@@ -1411,6 +1411,16 @@
     overflow: hidden;
   }
 
+  .progress-track.segmented {
+    display: flex;
+    gap: 2px;
+  }
+
+  .progress-track.segmented .progress-fill {
+    border-radius: 0;
+    min-width: 2px;
+  }
+
   .progress-fill {
     height: 100%;
     border-radius: var(--radius-pill);
@@ -1419,6 +1429,14 @@
 
   .progress-fill.good {
     background: var(--good);
+  }
+
+  .progress-fill.caution {
+    background: var(--caution);
+  }
+
+  .progress-fill.danger {
+    background: var(--danger);
   }
 
   .progress-fill.info {
@@ -2847,6 +2865,65 @@
   .status-tag.correct {
     background: var(--good-bg);
     color: var(--good);
+  }
+
+  .status-tag.priority {
+    background: var(--info-tint);
+    color: var(--info);
+  }
+
+  .objectives-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .2rem .4rem;
+    margin-top: .25rem;
+    color: var(--muted);
+    font-size: .9rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .objectives-sep {
+    color: var(--line-strong);
+  }
+
+  .objectives-needs-review {
+    color: var(--caution);
+    font-weight: 600;
+  }
+
+  .objectives-lecture-count {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .objective-row-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .3rem .5rem;
+    margin-top: .2rem;
+    color: var(--muted);
+    font-size: .86rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .content-row > .objective-row-actions {
+    flex: 0 0 auto;
+    min-width: auto;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: .55rem;
+  }
+
+  .objective-accuracy {
+    min-width: 2.6rem;
+    text-align: right;
+    color: var(--ink);
+    font-size: .84rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
 
   .review-row-actions {
@@ -4351,9 +4428,15 @@
       grid-template-columns: 1fr;
     }
 
-    .guest-ai-row-actions {
+    .guest-ai-row-actions,
+    .content-row > .objective-row-actions {
       min-width: 100%;
       justify-content: flex-start;
+    }
+
+    .objective-accuracy {
+      min-width: auto;
+      text-align: left;
     }
 
     .focus-masthead {

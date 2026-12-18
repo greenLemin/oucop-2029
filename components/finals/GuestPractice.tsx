@@ -3,7 +3,7 @@ import {sourceLink as reviewSourceLink} from "@/lib/finals/links";
 import StudyDesk from "./StudyDesk";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, Bookmark, CheckCircle2, ChevronDown, MessageCircle } from "lucide-react";
+import { AlertCircle, Bookmark, CheckCircle2, MessageCircle } from "lucide-react";
 import type { Attempt, Choice, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemptContext } from "@/lib/finals/guest-store";
@@ -24,6 +24,7 @@ import { Notice } from "./Shared";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 import { ActionEmptyState, AsyncLoadingState } from "@/components/ui/async-state";
+import { ObjectivesList } from "./ObjectivesList";
 
 type Section = PracticeTool | "review";
 
@@ -72,7 +73,6 @@ export function GuestPractice({
   const currentBanks = useMemo(() => courseBanks(course, revisions), [course, revisions]);
   const { section: reviewSection, filter, navigate } = useReviewNavigation();
   const [visibleReviewCount, setVisibleReviewCount] = useState(10);
-  const [onlyUnpracticed, setOnlyUnpracticed] = useState(false);
   const [section, setSection] = useState<Section>(() =>
     initialSection === "review" ? "review" : resolvePracticeTool(initialSection, hasPremade, resolvedCalculationTopics),
   );
@@ -304,13 +304,10 @@ export function GuestPractice({
   }, []);
   useEffect(() => { const refresh = () => setReviewClock(Date.now()); const timer = window.setInterval(refresh, 60000); const initial = window.setTimeout(refresh, 0); return () => { window.clearTimeout(initial); window.clearInterval(timer); }; }, []);
   const due = reviewItems
-    .map(i => (i.dueAt !== undefined && examDate ? { ...i, dueAt: clampDueToExamDate(i.dueAt, examDate, i.updatedAt) } : i))
-    .filter(i => i.dueAt !== undefined && i.dueAt <= reviewClock)
+    .map((i) => (i.dueAt !== undefined && examDate ? { ...i, dueAt: clampDueToExamDate(i.dueAt, examDate, i.updatedAt) } : i))
+    .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0))
     .slice(0, dailyReviewCap);
-  const objectivesShown = objectiveCoverage.filter((item) => !onlyUnpracticed || item.answered === 0);
-  const practicedObjectives = objectiveCoverage.filter((item) => item.answered > 0).length;
-  const objectiveTopics = [...new Set(objectivesShown.map((item) => item.topic))];
 
   const transport = useMemo<GuestExamTransport | undefined>(() => {
     if (!selectedId) return;
@@ -517,52 +514,15 @@ export function GuestPractice({
         </>}
       </section>}
       <div>
-        {reviewSection === "objectives" && <section className="panel" aria-labelledby="guest-objectives-title">
-          <div className="panel-split">
-            <div>
-              <h2 id="guest-objectives-title">Objective coverage</h2>
-              <p>{practicedObjectives} of {objectiveCoverage.length} objectives practiced</p>
-            </div>
-          </div>
-          <div className="filter-chips" role="group" aria-label="Filter objectives">
-            <button type="button" className="filter-chip" aria-pressed={!onlyUnpracticed} onClick={() => setOnlyUnpracticed(false)}>All</button>
-            <button type="button" className="filter-chip" aria-pressed={onlyUnpracticed} onClick={() => setOnlyUnpracticed(true)}>Unpracticed</button>
-          </div>
-          {!objectiveTopics.length && <div className="empty"><h3>{objectiveCoverage.length ? "All objectives practiced" : "No objectives available"}</h3><p>{objectiveCoverage.length ? "Choose All to see your progress." : "Current course objectives will appear here when available."}</p>{objectiveCoverage.length > 0 && <button type="button" className="button secondary small" onClick={() => setOnlyUnpracticed(false)}>Show all objectives</button>}</div>}
-          <div>
-            {objectiveTopics.map((topic, index) => {
-              const groupItems = objectivesShown.filter((item) => item.topic === topic);
-              const groupPracticed = groupItems.filter((item) => item.answered > 0).length;
-              const groupPct = groupItems.length ? Math.round((groupPracticed / groupItems.length) * 100) : 0;
-              return (
-                <details className="topic-accordion" key={topic} open={index === 0}>
-                  <summary className="accordion-summary">
-                    <div className="accordion-summary-main">
-                      <div className="accordion-summary-top">
-                        <strong>{topic}</strong>
-                        <span className="count">{groupPracticed}/{groupItems.length} practiced</span>
-                      </div>
-                      <div className="progress-track" aria-hidden="true">
-                        <div className="progress-fill good" style={{ width: `${groupPct}%` }} />
-                      </div>
-                    </div>
-                    <ChevronDown size={17} className="accordion-chevron" aria-hidden="true" />
-                  </summary>
-                  <ul className="content-list" style={{ marginTop: 0, paddingBottom: ".5rem" }}>
-                    {groupItems.map((item) => <li className="content-row" key={item.id}>
-                      <div>
-                        <strong>{item.title}</strong>
-                        <p>{item.id} · {item.answered ? `${item.correct}/${item.answered} correct` : "Not practiced yet"}</p>
-                      </div>
-                      {item.drillAvailable && <button className="button secondary small" type="button" disabled={busy}
-                        onClick={() => startQuickDrill(item.id)}>Practice</button>}
-                    </li>)}
-                  </ul>
-                </details>
-              );
-            })}
-          </div>
-        </section>}
+        {reviewSection === "objectives" && (
+          <ObjectivesList
+            coverage={objectiveCoverage}
+            titleId="guest-objectives-title"
+            canPractice
+            practiceBusy={busy}
+            onPractice={startQuickDrill}
+          />
+        )}
 
         {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} startPracticeHref={courseLink(course) + "?view=practice"} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
 

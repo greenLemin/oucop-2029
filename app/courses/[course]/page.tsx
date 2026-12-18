@@ -150,7 +150,12 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
     ? [...new Set(guestDrillPool(catalog.data, versions).flatMap(q => q.objectiveIds))] : [];
   // Evidence page lists are used server-side. The picker and local grader
   // need only the objective labels, including those on historical attempts.
-  const guestObjectives = catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic }));
+  const guestObjectives = catalog.data.objectives.map(({ id, title, topic, coveragePriority }) => ({
+    id,
+    title,
+    topic,
+    ...(coveragePriority ? { coveragePriority } : {}),
+  }));
   const activeIds = new Set(objectives.map(o => o.id));
 
   const courseList = activeCourses.map(({ id, title, code }) => ({ id, title, code }));
