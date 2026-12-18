@@ -811,13 +811,76 @@ export async function acknowledgeGuestAIImports(records: GuestAIImportAttempt[])
   });
 }
 
+const studyDbName = "finals-study-v1";
+const studyStoreName = "items";
+const studyGuestOwner = "guest";
+
+export type GuestStudyEntry = {
+  key: string;
+  owner: string;
+  course: string;
+  item: import("./study-items").StudyItem;
+  pending: boolean;
+};
+
+function openStudyDb(): Promise<IDBDatabase> {
+  if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB is unavailable in this browser."));
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(studyDbName, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(studyStoreName)) {
+        db.createObjectStore(studyStoreName, { keyPath: "key" }).createIndex("scope", ["owner", "course"]);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error("Could not open local study storage."));
+  });
+}
+
+export async function listGuestStudyEntries(): Promise<GuestStudyEntry[]> {
+  const database = await openStudyDb();
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction(studyStoreName, "readonly");
+    const request = tx.objectStore(studyStoreName).getAll();
+    tx.oncomplete = () => {
+      database.close();
+      const rows = (request.result as GuestStudyEntry[] | undefined) ?? [];
+      resolve(rows.filter((entry) => entry.owner === studyGuestOwner));
+    };
+    tx.onerror = () => { database.close(); reject(tx.error ?? new Error("Could not read guest study data.")); };
+    tx.onabort = () => { database.close(); reject(tx.error ?? new Error("Could not read guest study data.")); };
+  });
+}
+
+async function clearGuestStudyEntries(): Promise<void> {
+  const database = await openStudyDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = database.transaction(studyStoreName, "readwrite");
+    const store = tx.objectStore(studyStoreName);
+    const request = store.getAll();
+    request.onsuccess = () => {
+      const rows = (request.result as GuestStudyEntry[] | undefined) ?? [];
+      for (const entry of rows) {
+        if (entry.owner === studyGuestOwner) {
+          store.delete(entry.key);
+        }
+      }
+    };
+    tx.oncomplete = () => { database.close(); resolve(); };
+    tx.onerror = () => { database.close(); reject(tx.error ?? new Error("Could not clear guest study data.")); };
+    tx.onabort = () => { database.close(); reject(tx.error ?? new Error("Guest study cleanup was interrupted.")); };
+  });
+}
+
 export async function exportGuestBrowserData() {
-  const [attempts, ai, tutor] = await Promise.all([
+  const [attempts, ai, tutor, study] = await Promise.all([
     transact("readonly", (store) => store.getAll()),
     listAllGuestAI(),
     aiTransact("readonly", (store) => store.getAll(), tutorStoreName),
+    listGuestStudyEntries(),
   ]);
-  return { version: 1 as const, exportedAt: Date.now(), attempts, ai, tutor };
+  return { version: 1 as const, exportedAt: Date.now(), attempts, ai, tutor, study };
 }
 
 export async function clearGuestBrowserData(): Promise<void> {
@@ -831,4 +894,5 @@ export async function clearGuestBrowserData(): Promise<void> {
     tx.onerror = () => { database.close(); reject(tx.error ?? new Error("Could not clear guest browser data.")); };
     tx.onabort = () => { database.close(); reject(tx.error ?? new Error("Guest browser cleanup was interrupted.")); };
   });
+  await clearGuestStudyEntries();
 }

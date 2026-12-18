@@ -1,16 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { syncGuestTutor } from "@/components/chat/tutorSync";
+import { clearGuestTutorMarker, hasGuestTutorMarker, syncGuestTutor } from "@/components/chat/tutorSync";
 import { useRouter } from "next/navigation";
 import type { GuestExportRecord } from "@/lib/finals/guest-store";
 import { acknowledgeGuestAIArtifact, acknowledgeGuestAIImports, acknowledgeUnchangedGuestAIDrafts, acknowledgeUnchangedGuestAttempts,
   clearGuestBrowserData, countUnimportableGuestAIRecords, acknowledgeUnchangedGuestDrills, countUnimportableGuestAttempts, exportGuestAIDrafts,
-  exportGuestAIImports, exportGuestAttempts, exportGuestBrowserData, exportGuestDrillAttempts } from "@/lib/finals/guest-store";
+  exportGuestAIImports, exportGuestAttempts, exportGuestBrowserData, exportGuestDrillAttempts, listGuestStudyEntries } from "@/lib/finals/guest-store";
 import { acknowledgeGuestTutorChats, exportGuestTutorChats } from "@/lib/finals/guest-store";
 import type { GuestDrillExportRecord } from "@/lib/finals/guest-drill-contract";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
+import { importStudy } from "./useStudy";
 
 type ExportRecord = GuestExportRecord;
 const maxRecords = 20;
@@ -31,7 +32,6 @@ function clearBlockedFingerprint() {
 }
 
 export function GuestMerge() {
-  useEffect(()=>{void import("./useStudy").then(m=>m.importStudy()).catch(()=>{/* Keep local entries for the next sync. */});},[]);
   const router = useRouter();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -44,14 +44,15 @@ export function GuestMerge() {
     setError(""); setStatus("");
     let currentFingerprint = "";
     try {
-      void syncGuestTutor().catch((cause: Error) => setError(cause.message));
       const all = (await exportGuestAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const drills = (await exportGuestDrillAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const aiBatches = await exportGuestAIImports();
       const aiDrafts = (await exportGuestAIDrafts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const tutorChats = (await exportGuestTutorChats()).sort((a, b) => b.updatedAt - a.updatedAt);
+      const studyEntries = (await listGuestStudyEntries()).sort((a, b) => b.item.updatedAt - a.item.updatedAt);
+      const hasTutorMarker = hasGuestTutorMarker();
       const aiAttemptCount = aiBatches.reduce((total, batch) => total + batch.attempts.length, 0);
-      const pendingCount = all.length + drills.length + aiAttemptCount + aiBatches.length + aiDrafts.length + tutorChats.length;
+      const pendingCount = all.length + drills.length + aiAttemptCount + aiBatches.length + aiDrafts.length + tutorChats.length + studyEntries.length;
       setPending(pendingCount);
       const fingerprint = blockedFingerprint({
         attempts: all.map(({ id, updatedAt }) => [id, updatedAt]),
@@ -59,13 +60,58 @@ export function GuestMerge() {
         ai: aiAttemptCount + aiBatches.length,
         drafts: aiDrafts.map(({ id, updatedAt }) => [id, updatedAt]),
         chats: tutorChats.map(({ id, updatedAt }) => [id, updatedAt]),
+        study: studyEntries.map(({ key, item }) => [key, item.updatedAt]),
+        tutorSync: hasTutorMarker,
       });
       currentFingerprint = fingerprint;
       const blocked = readBlockedFingerprint();
-      if (!force && blocked === fingerprint && pendingCount) {
-        setError("Some guest records could not be imported. The local copy remains available to export or remove.");
+      if (!force && blocked === fingerprint && (pendingCount || hasTutorMarker)) {
+        setError(pendingCount
+          ? "Some guest records could not be imported. The local copy remains available to export or remove."
+          : "Your guest Tutor session expired or its cookie is missing, so guest Tutor chats could not be synced. Retry import or remove browser guest data.");
         return;
       }
+
+      const errors: string[] = [];
+      const addError = (message: string) => {
+        if (message && !errors.includes(message)) errors.push(message);
+      };
+
+      let tutorThreadsImported = 0;
+      let tutorSkillsImported = 0;
+      let tutorAnyImported = false;
+      try {
+        const tutorResult = await syncGuestTutor({ force });
+        tutorThreadsImported = tutorResult.threads;
+        tutorSkillsImported = tutorResult.skills;
+        tutorAnyImported = tutorResult.status === "imported";
+        if (tutorResult.expiredSession) {
+          addError("Your guest Tutor session expired or its cookie is missing, so guest Tutor chats could not be synced.");
+        }
+      } catch (cause) {
+        addError(cause instanceof Error ? cause.message : "Guest Tutor chats could not be synced.");
+      }
+
+      let studyImported = 0;
+      let studyRejected = 0;
+      if (studyEntries.length > 0) {
+        try {
+          const studyResult = await importStudy((removed) => {
+            setPending((count) => Math.max(0, count - removed));
+          });
+          studyImported = studyResult.imported;
+          studyRejected = studyResult.rejected;
+          if (studyRejected > 0) {
+            addError(
+              `${studyRejected} guest study ${studyRejected === 1 ? "item" : "items"} could not be imported. ${studyRejected === 1 ? "Its local copy remains" : "Their local copies remain"} in this browser.`,
+            );
+          }
+          for (const studyError of studyResult.errors) addError(studyError);
+        } catch (cause) {
+          addError(cause instanceof Error ? cause.message : "Guest study items could not be imported.");
+        }
+      }
+
       let rejected = false;
       async function importBatch<T extends ExportRecord | GuestDrillExportRecord>(
         route: string, batch: T[], acknowledge: (records: T[]) => Promise<string[]>,
@@ -127,7 +173,7 @@ export function GuestMerge() {
           deleted.forEach((id) => acknowledgedForGroup.add(id));
           artifactAcknowledged ||= acknowledgedArtifactIds.includes(group.id);
           setPending((count) => Math.max(0, count - deleted.length));
-          if (deleted.length < batch.length) setError("Some generated attempts changed while syncing. Their local copies remain in this browser.");
+          if (deleted.length < batch.length) addError("Some generated attempts changed while syncing. Their local copies remain in this browser.");
         }
         const noAttempts = group.attempts.length === 0;
         const attemptsRemoved = group.attempts.every(({ id }) => acknowledgedForGroup.has(id));
@@ -135,9 +181,9 @@ export function GuestMerge() {
           if (await acknowledgeGuestAIArtifact(group.id, group.artifact)) {
             aiArtifactsImported++;
             setPending((count) => Math.max(0, count - 1));
-          } else setError("A generated exam attempt was added while syncing. Retry import to sync it.");
-        } else if (!artifactAcknowledged) setError("Some saved AI exams could not be synced yet. They remain in this browser.");
-        else if (!attemptsRemoved) setError("A generated attempt changed while syncing. Its local copy remains in this browser for retry.");
+          } else addError("A generated exam attempt was added while syncing. Retry import to sync it.");
+        } else if (!artifactAcknowledged) addError("Some saved AI exams could not be synced yet. They remain in this browser.");
+        else if (!attemptsRemoved) addError("A generated attempt changed while syncing. Its local copy remains in this browser for retry.");
       }
       let aiDraftsImported = 0;
       for (const draft of aiDrafts) {
@@ -152,13 +198,13 @@ export function GuestMerge() {
         const acknowledgedIds = result && typeof result === "object" && "acknowledgedIds" in result && Array.isArray(result.acknowledgedIds)
           ? result.acknowledgedIds.filter((id): id is string => typeof id === "string") : [];
         if (!acknowledgedIds.includes(draft.id)) {
-          setError("A guest AI draft could not be synced yet. Its local copy remains in this browser.");
+          addError("A guest AI draft could not be synced yet. Its local copy remains in this browser.");
           continue;
         }
         const deleted = await acknowledgeUnchangedGuestAIDrafts([draft]);
         aiDraftsImported += deleted.length;
         setPending((count) => Math.max(0, count - deleted.length));
-        if (!deleted.length) setError("A guest AI draft changed during import. Its local copy remains in this browser.");
+        if (!deleted.length) addError("A guest AI draft changed during import. Its local copy remains in this browser.");
       }
       let chatsImported = 0;
       for (let offset = 0; offset < tutorChats.length;) {
@@ -185,7 +231,7 @@ export function GuestMerge() {
         const deleted = await acknowledgeGuestTutorChats(acknowledgedRows);
         chatsImported += deleted.length;
         setPending((count) => Math.max(0, count - deleted.length));
-        if (deleted.length < batch.length) setError("Some tutor conversations changed while syncing. Their local copies remain in this browser.");
+        if (deleted.length < batch.length) addError("Some tutor conversations changed while syncing. Their local copies remain in this browser.");
       }
       // A retry may reference a previous retry or AI attempt. Resolve dependencies before children.
       const retries = new Map(drills.filter(record => record.kind === "review").map(row => [row.id, row]));
@@ -195,31 +241,45 @@ export function GuestMerge() {
         retries.delete(next.id);
         drillsImported += await importBatch("/api/guest/import-drill", [next], acknowledgeUnchangedGuestDrills);
       }
-      if (rejected) setError("Some records could not be verified. Their local copies are safe. Retry sync or export a backup.");
+      if (rejected) addError("Some records could not be verified. Their local copies are safe. Retry sync or export a backup.");
       const totalImported = imported + drillsImported + aiImported;
+      const anyImported = Boolean(
+        totalImported || chatsImported || aiArtifactsImported || aiDraftsImported || studyImported || tutorAnyImported,
+      );
       const unsupportedCount = await countUnimportableGuestAttempts();
       const unsupportedAIRecords = await countUnimportableGuestAIRecords();
-      if (totalImported || chatsImported || aiArtifactsImported || aiDraftsImported) {
+      if (anyImported) {
         const importedParts = [
           ...(totalImported ? [`${totalImported} guest ${totalImported === 1 ? "attempt was" : "attempts were"}`] : []),
+          ...(studyImported ? [`${studyImported} study ${studyImported === 1 ? "item was" : "items were"}`] : []),
           ...(aiDraftsImported ? [`${aiDraftsImported} AI ${aiDraftsImported === 1 ? "draft was" : "drafts were"}`] : []),
           ...(chatsImported ? [`${chatsImported} tutor ${chatsImported === 1 ? "conversation was" : "conversations were"}`] : []),
+          ...(tutorThreadsImported ? [`${tutorThreadsImported} guest Tutor ${tutorThreadsImported === 1 ? "thread was" : "threads were"}`] : []),
+          ...(!tutorThreadsImported && tutorSkillsImported ? [`${tutorSkillsImported} guest Tutor ${tutorSkillsImported === 1 ? "skill was" : "skills were"}`] : []),
+          ...(!tutorThreadsImported && !tutorSkillsImported && tutorAnyImported ? ["guest Tutor data was"] : []),
           ...(!totalImported && !aiDraftsImported && aiArtifactsImported ? [`${aiArtifactsImported} generated exam ${aiArtifactsImported === 1 ? "was" : "were"}`] : []),
         ];
         setStatus(importedParts.join(" and ") + " imported into your account." +
         (unsupportedCount ? ` ${unsupportedCount} local-only guest ${unsupportedCount === 1 ? "attempt remains" : "attempts remain"} in this browser and is not imported.` : ""));
       }
       if (unsupportedAIRecords) setStatus((current) => current + (current ? " " : "") + `${unsupportedAIRecords} unfinished AI ${unsupportedAIRecords === 1 ? "build remains" : "builds remain"} in this browser because its session expired.`);
-      else if (!totalImported && !chatsImported && !aiArtifactsImported && !aiDraftsImported && unsupportedCount) setStatus(`${unsupportedCount} local-only guest ${unsupportedCount === 1 ? "attempt remains" : "attempts remain"} in this browser and is not imported.`);
-      if (rejected) writeBlockedFingerprint(currentFingerprint);
-      else clearBlockedFingerprint();
-      if (totalImported || chatsImported || aiArtifactsImported || aiDraftsImported) router.refresh();
+      else if (!anyImported && unsupportedCount) setStatus(`${unsupportedCount} local-only guest ${unsupportedCount === 1 ? "attempt remains" : "attempts remain"} in this browser and is not imported.`);
+      if (errors.length > 0) {
+        setError(errors.join(" "));
+        writeBlockedFingerprint(currentFingerprint);
+      } else {
+        clearBlockedFingerprint();
+      }
+      if (anyImported) router.refresh();
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Guest attempts could not be imported. They remain in this browser.";
       const unfinished = await countUnimportableGuestAIRecords().catch(() => 0);
       setError(message + (unfinished ? ` ${unfinished} unfinished AI ${unfinished === 1 ? "build remains" : "builds remain"} locally. Retry the import while its session is still active.` : ""));
       writeBlockedFingerprint(currentFingerprint || blockedFingerprint({ message }));
-    } finally { running.current = false; }
+    } finally {
+      setPending(0);
+      running.current = false;
+    }
   }, [router]);
   useEffect(() => { const timer = window.setTimeout(() => void run(), 0); return () => window.clearTimeout(timer); }, [run]);
 
@@ -236,6 +296,7 @@ export function GuestMerge() {
 
   async function clear() {
     await clearGuestBrowserData();
+    clearGuestTutorMarker();
     clearBlockedFingerprint();
     setPending(0);
     setError("");
@@ -247,6 +308,7 @@ export function GuestMerge() {
     <section className="import-status" aria-live="polite">
       {error ? <details>
         <summary>Some progress is still on this device. <strong>Manage sync</strong></summary>
+        {status && <p role="status">{status}</p>}
         <Notice error>{error}</Notice>
         <div className="button-row" style={{ marginTop: ".75rem" }}>
           <button className="button secondary small" type="button" onClick={() => void run(true)}>Retry import</button>
