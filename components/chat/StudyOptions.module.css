@@ -2,13 +2,14 @@
 .tools{width:min(100%,calc(46rem + 2rem));margin:0 auto;padding:6px 1rem;font-size:13px}
 .modeGroup{display:inline-flex;align-items:center;gap:6px}
 .modeLabel{color:var(--muted);font-size:12px;font-weight:600;white-space:nowrap}
-.tools select,.saved button{background:var(--surface);border:1px solid var(--control-line);color:inherit;border-radius:10px;min-height:40px;padding:4px 10px;font:inherit;cursor:pointer}
+.tools select,.saved button{background:var(--surface);border:1px solid var(--control-line);color:inherit;border-radius:10px;min-height:var(--target-min,2.75rem);min-width:var(--target-min,2.75rem);padding:4px 10px;font:inherit;cursor:pointer}
 .tools option{color:CanvasText;background:Canvas}
-.ocrLabel{display:inline-flex;align-items:center;gap:6px;margin-left:auto;min-height:40px;font-size:12px;color:var(--muted);cursor:pointer}
+.ocrLabel{display:inline-flex;align-items:center;gap:6px;margin-left:auto;min-height:var(--target-min,2.75rem);font-size:12px;color:var(--muted);cursor:pointer}
+.tools input[type="checkbox"]{width:var(--target-wcag,1.5rem);height:var(--target-wcag,1.5rem);flex:none;cursor:pointer}
 .saved{font-size:14px;margin-block:12px;overflow-wrap:anywhere}
 .saved small{display:block;margin:5px 0;opacity:.8}
 .saved details{border-bottom:1px solid var(--line);padding:8px 2px}
-.saved summary{cursor:pointer;font-weight:500}
+.saved summary{display:list-item;min-height:var(--target-min,2.75rem);padding:.5rem 0;line-height:1.5;cursor:pointer;font-weight:500}
 .saved button:hover,.tools select:hover{background:var(--surface-subtle)}
 .saved button:disabled{opacity:.6;cursor:default}
 .saved blockquote{margin:10px 0;padding-left:12px;border-left:3px solid var(--control-line)}
