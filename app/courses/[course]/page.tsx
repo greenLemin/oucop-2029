@@ -123,6 +123,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
             key={course}
             owner={false}
             embedded
+            returnTo={returnTo}
             tutor={{
               id: course,
               title: catalog.title,

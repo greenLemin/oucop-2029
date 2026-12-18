@@ -22,6 +22,7 @@ import {
   beginRun,
   branchHistory,
   getMessage,
+  getRunReplay,
   getThread,
   listSkills,
   missedQuestions,
@@ -31,6 +32,7 @@ import {
   snapshotRunSkills,
   type Citation,
   type RunInput,
+  type RunReplay,
   type Usage,
 } from "./store";
 
@@ -175,6 +177,101 @@ async function quizEligibility(
   }
 }
 
+function replayDelay(ms: number, signal: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+  });
+}
+
+async function replayRun(request: Request, run: RunReplay) {
+  const encoder = new TextEncoder();
+  const flow = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = flow.writable.getWriter();
+  const signal = AbortSignal.any([
+    request.signal,
+    AbortSignal.timeout(120_000),
+  ]);
+  const emit = async (event: string, data: unknown) => {
+    signal.throwIfAborted();
+    await writer.write(
+      encoder.encode("event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n"),
+    );
+  };
+  void writer.closed.catch(() => {});
+  const task = (async () => {
+    try {
+      await emit("start", {
+        runId: run.runId,
+        userId: run.userId,
+        assistantId: run.assistantId,
+      });
+      let lastText = "";
+      for (;;) {
+        signal.throwIfAborted();
+        const message = await getMessage(run.threadId, run.assistantId);
+        if (
+          message.text.length > lastText.length &&
+          message.text.startsWith(lastText)
+        ) {
+          await emit("delta", { text: message.text.slice(lastText.length) });
+          lastText = message.text;
+        } else {
+          lastText = message.text;
+        }
+        if (message.status === "complete") {
+          await emit("done", { message });
+          break;
+        }
+        if (
+          message.status === "interrupted" ||
+          message.status === "cancelled" ||
+          message.status === "error"
+        ) {
+          throw new FinalsError(
+            message.status === "cancelled"
+              ? "The response was stopped. Regenerate to try again."
+              : "The response was interrupted. Regenerate to try again.",
+            message.status === "cancelled" ? 409 : 502,
+          );
+        }
+        await replayDelay(250, signal);
+      }
+    } catch (error) {
+      if (!signal.aborted) {
+        await writer
+          .write(
+            encoder.encode(
+              "event: error\ndata: " +
+                JSON.stringify({ error: shownError(error) }) +
+                "\n\n",
+            ),
+          )
+          .catch(() => {});
+      }
+    } finally {
+      await writer.close().catch(() => {});
+    }
+  })();
+  waitUntil(task);
+  return new Response(flow.readable, {
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "private, no-store, no-transform",
+      "X-Accel-Buffering": "no",
+    },
+  });
+}
+
 export async function startRun(
   request: Request,
   owner: string,
@@ -182,6 +279,8 @@ export async function startRun(
   options: RunInput,
   tutor?: TutorScope,
 ) {
+  const existing = await getRunReplay(owner, threadId, options.id);
+  if (existing) return replayRun(request, existing);
   const registry = await chatConfiguration();
   const model = registry.models.find(({ key }) => key === options.model);
   if (
@@ -220,7 +319,7 @@ export async function startRun(
     ? GUEST_MAX_REASONING_CHARS
     : defaultReasoningLimit;
   const run = await beginRun(owner, threadId, options, thread, guest);
-
+  if (run.replay) return replayRun(request, run);
 
   const flow = new TransformStream<Uint8Array, Uint8Array>();
   const writer = flow.writable.getWriter();
