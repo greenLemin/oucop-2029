@@ -11,6 +11,7 @@ import { CustomExams } from "./CustomExams";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 import { ExamSettings, PremadePicker } from "./PremadePicker";
+import { SrOnly } from "@/components/ui/sr-only";
 
 function useStart(course: string) {
   const request = useRef<{ key: string; id: string } | undefined>(undefined);
@@ -309,7 +310,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                 <strong className="review-stem">{item.stem}</strong>
               </div>
               <div className="review-row-actions">
-                <a className="button secondary small" aria-label={"Review " + item.stem.slice(0, 100)} href={attemptLink(course, item.attemptId) + "&section=queue&filter=" + filter + "&question=" + encodeURIComponent(item.id)}>Review answer</a>
+                <a className="button secondary small" href={attemptLink(course, item.attemptId) + "&section=queue&filter=" + filter + "&question=" + encodeURIComponent(item.id)}>Review answer<SrOnly>{" for " + item.stem.slice(0, 100)}</SrOnly></a>
                 <button className="icon-button" type="button" aria-pressed={item.flagged} title={item.flagged ? "Remove review flag" : "Flag for review"}
                   aria-label={(item.flagged ? "Remove flag from " : "Flag for review: ") + item.stem.slice(0, 100)}
                   disabled={reviewLoading || Boolean(flaggingId)} onClick={() => void toggleFlag(item)}>

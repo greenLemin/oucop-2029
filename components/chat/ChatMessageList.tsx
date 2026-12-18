@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import {SaveResponse,cardLines,type Library} from "./StudyOptions";
 import { cleanSourceLabel } from "../finals/Shared";
+import { SrOnly } from "@/components/ui/sr-only";
 import { remarkCitationLinks } from "./citations";
 import {
   buildSiblingMap,
@@ -91,7 +92,6 @@ function CopyButton({ text }: { text: string }) {
     <button
       type="button"
       className="chat-action-btn"
-      aria-label="Copy message"
       title="Copy"
       onClick={() => {
         void navigator.clipboard.writeText(text);
@@ -105,6 +105,7 @@ function CopyButton({ text }: { text: string }) {
         <Copy size={14} aria-hidden="true" />
       )}
       <span>{copied ? "Copied" : "Copy"}</span>
+      <SrOnly>{" message"}</SrOnly>
     </button>
   );
 }

@@ -7,6 +7,7 @@ import { latestGuestPractice, latestGuestResult } from "@/lib/finals/guest-store
 import type { AttemptSummary } from "@/lib/finals/types";
 import { useAnchoredMenu } from "./popover";
 import { TimeRemaining } from "./TimeRemaining";
+import { SrOnly } from "@/components/ui/sr-only";
 
 type Book = {
   id: string;
@@ -34,8 +35,9 @@ function StudyTools({ book, list }: { book: Book; list: boolean }) {
   const label = "Study tools for " + book.title;
   return <>
     <button type="button" className="book-tools" ref={triggerRef} popoverTarget={id}
-      aria-label={label} title={label} aria-expanded={open}>
+      title={label} aria-expanded={open}>
       <span>{list ? "Study tools" : `${book.exams} exams · ${book.documents} PDFs`}</span>
+      <SrOnly>{list ? ` for ${book.title}` : `, Study tools for ${book.title}`}</SrOnly>
       <Ellipsis size={20} aria-hidden />
     </button>
     <div ref={popoverRef} id={id} popover="auto" className="app-popover app-popover-menu book-menu"
