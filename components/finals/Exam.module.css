@@ -134,7 +134,7 @@
 .filters { display: flex; flex-wrap: wrap; gap: .4rem; }
 .filters button {
   min-height: 2.75rem;
-  border: 1px solid var(--line-strong);
+  border: 1px solid var(--control-line);
   border-radius: 2rem;
   padding: .45rem .9rem;
   background: var(--surface);
@@ -335,12 +335,11 @@
   .reviewGrid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
 @media (max-width: 54rem) {
-  :global(.focus-page):has(.exam) { padding-top: .45rem; }
+  :global(.focus-page):has(.exam) { padding-top: 0; }
   .exam { gap: .65rem; }
   .exam :global(.exam-grid) { gap: .65rem; }
-  .exam :global(.exam-status-row) { gap: .4rem; }
-  .exam :global(.exam-status-left), .exam :global(.exam-status-right) { justify-content: space-between; width: 100%; gap: .35rem; font-size: .875rem; }
-  .exam :global(.exam-status-right .citation-pill) { min-height: 2.75rem; }
+  .exam :global(.exam-status-row) { flex-wrap: nowrap; gap: .5rem; }
+  .exam :global(.exam-status-left), .exam :global(.exam-status-right) { width: auto; flex-wrap: nowrap; gap: .45rem; font-size: .84rem; }
   .exam :global(.question-numbers-scroll) { max-height: clamp(6rem, 30dvh, 15rem); }
   .navFilters .filterPill { min-height: 2.4rem; padding: .3rem .75rem; font-size: .82rem; }
 }
