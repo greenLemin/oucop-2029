@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { BookOpen, List, History, Ellipsis, ClipboardList, MessageCircle, Sparkles, Zap, Files, Monitor } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
-import { latestGuestPractice, latestGuestResult } from "@/lib/finals/guest-store";
-import type { AttemptSummary } from "@/lib/finals/types";
+import { guestCourseReadiness, latestGuestPractice, latestGuestResult } from "@/lib/finals/guest-store";
+import type { AttemptSummary, CourseReadiness } from "@/lib/finals/types";
 import { useAnchoredMenu } from "./popover";
 import { TimeRemaining } from "./TimeRemaining";
 
@@ -29,6 +29,24 @@ const shortcuts = [
   ["Materials", "?view=materials", Files],
 ] as const;
 
+function ReadinessLine({ entry, inline = false }: { entry?: CourseReadiness; inline?: boolean }) {
+  if (!entry || (entry.due === 0 && entry.latestPercent === null)) return null;
+  const content = (
+    <>
+      {entry.due > 0 && <span className="book-readiness-due">{entry.due} due</span>}
+      {entry.due > 0 && entry.latestPercent !== null && (
+        <span className="book-readiness-sep" aria-hidden="true"> · </span>
+      )}
+      {entry.latestPercent !== null && (
+        <span className="book-readiness-score">{entry.latestPercent}% latest</span>
+      )}
+    </>
+  );
+  return inline
+    ? <span className="book-readiness book-readiness-inline">{content}</span>
+    : <p className="book-readiness">{content}</p>;
+}
+
 function StudyTools({ book, list }: { book: Book; list: boolean }) {
   const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu();
   const label = "Study tools for " + book.title;
@@ -50,16 +68,27 @@ function StudyTools({ book, list }: { book: Book; list: boolean }) {
   </>;
 }
 
-export function Bookshelf({ courses, signedIn, resume, recent }: {
+export function Bookshelf({ courses, signedIn, resume, recent, readiness = {} }: {
   courses: Book[];
   signedIn: boolean;
   resume: Resume | null;
   recent: { course: string; id: string; title: string } | null;
+  readiness?: Record<string, CourseReadiness>;
 }) {
   const [result, setResult] = useState(recent);
   const [list, setList] = useState(false);
-  const [coverError, setCoverError] = useState(false);
+  const [failedCovers, setFailedCovers] = useState<Set<string>>(() => new Set());
   const [local, setLocal] = useState<Resume | null>(null);
+  const [guestReadiness, setGuestReadiness] = useState<Record<string, CourseReadiness>>({});
+
+  const markCoverFailed = useCallback((id: string) => {
+    setFailedCovers((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => { try { setList(localStorage.getItem(viewKey) === "list"); } catch {} }, 0);
@@ -69,13 +98,17 @@ export function Bookshelf({ courses, signedIn, resume, recent }: {
   useEffect(() => {
     if (signedIn) return;
     let active = true;
+    const ids = courses.map(({ id }) => id);
     const refresh = () => {
-      latestGuestResult(courses.map(({ id }) => id)).then((record) => {
+      latestGuestResult(ids).then((record) => {
         if (active) setResult(record);
       }).catch(() => { if (active) setResult(null); });
-      latestGuestPractice(courses.map(({ id }) => id)).then((record) => {
+      latestGuestPractice(ids).then((record) => {
         if (active) setLocal(record);
       }).catch(() => { if (active) setLocal(null); });
+      guestCourseReadiness(ids).then((records) => {
+        if (active) setGuestReadiness(records);
+      }).catch(() => { if (active) setGuestReadiness({}); });
     };
     refresh();
     window.addEventListener("pageshow", refresh);
@@ -97,6 +130,7 @@ export function Bookshelf({ courses, signedIn, resume, recent }: {
   const current = signedIn ? resume : local;
   const course = courses.find(({ id }) => id === current?.course);
   const attempt = current?.attempt;
+  const activeReadiness = signedIn ? readiness : guestReadiness;
   const ViewIcon = list ? BookOpen : List;
   const action = list ? "Show book covers" : "Show course list and counts";
 
@@ -127,25 +161,45 @@ export function Bookshelf({ courses, signedIn, resume, recent }: {
     <div className="shelf-heading">
       <h1 id="courses-title">Courses</h1>
       <a className="text-link notebook-link" href="/notebooks"><BookOpen size={17} aria-hidden /> Gemini Notebooks</a>
-      {!coverError && <button type="button" className="theme-trigger shelf-toggle" title={action} aria-label={action} onClick={switchView}>
+      <button type="button" className="theme-trigger shelf-toggle" title={action} aria-label={action} onClick={switchView}>
         <ViewIcon size={18} aria-hidden="true" /><span>{list ? "Covers" : "List"}</span>
-      </button>}
+      </button>
     </div>
-    <nav aria-labelledby="courses-title" className={list || coverError ? "book-list" : "book-shelf"}>
+    <nav aria-labelledby="courses-title" className={list ? "book-list" : "book-shelf"}>
       {courses.map((book) => {
         const stats = [book.code, book.objectives + " objectives", book.exams + " exams", book.documents + " PDFs"].filter(Boolean).join(" · ");
+        const coverFailed = failedCovers.has(book.id);
+        const entry = activeReadiness[book.id];
         return (
           <div key={book.id} className="shelf-entry">
             <a href={courseLink(book.id)} className="book-link" title={book.title + " · " + stats}>
               {/* The typography is printed into each jacket. Keep the accessible title in real text. */}
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              {!coverError && <img onError={() => setCoverError(true)} src={"/finals/books/" + book.id + ".webp"} width="255" height="396" alt="" />}
-              <span className={list || coverError ? "book-description" : "sr-only"}>
+              {coverFailed ? (
+                <span className="book-cover-fallback" data-course={book.id} aria-hidden="true">
+                  <span className="book-cover-fallback-title">{book.title}</span>
+                  {book.code && <span className="book-cover-fallback-code">{book.code}</span>}
+                </span>
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  ref={(el) => {
+                    if (el && el.complete && el.naturalWidth === 0) markCoverFailed(book.id);
+                  }}
+                  onError={() => markCoverFailed(book.id)}
+                  src={"/finals/books/" + book.id + ".webp"}
+                  width="255"
+                  height="396"
+                  alt=""
+                />
+              )}
+              <span className={list ? "book-description" : "sr-only"}>
                 <strong>{book.title}</strong>{" "}
                 <span>{stats}</span>
+                {list && <ReadinessLine entry={entry} inline />}
               </span>
             </a>
-            <StudyTools book={book} list={list || coverError} />
+            {!list && <ReadinessLine entry={entry} />}
+            <StudyTools book={book} list={list} />
           </div>
         );
       })}

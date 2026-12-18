@@ -53,17 +53,6 @@ export function useAnchoredMenu(
     return () => panel.removeEventListener("toggle", onToggle);
   }, [placeFallback]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onViewportChange = () => placeFallback();
-    window.addEventListener("resize", onViewportChange, { passive: true });
-    window.addEventListener("scroll", onViewportChange, { passive: true, capture: true });
-    return () => {
-      window.removeEventListener("resize", onViewportChange);
-      window.removeEventListener("scroll", onViewportChange, { capture: true });
-    };
-  }, [open, placeFallback]);
-
   const close = useCallback(() => {
     const panel = popoverRef.current as (HTMLDivElement & { hidePopover?: () => void }) | null;
     const hadFocus = Boolean(panel && document.activeElement && panel.contains(document.activeElement));
@@ -74,6 +63,25 @@ export function useAnchoredMenu(
       triggerRef.current?.focus();
     }
   }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onViewportChange = () => placeFallback();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      close();
+      triggerRef.current?.focus();
+    };
+    window.addEventListener("resize", onViewportChange, { passive: true });
+    window.addEventListener("scroll", onViewportChange, { passive: true, capture: true });
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, { capture: true });
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open, placeFallback, close]);
 
   return { id, triggerRef, popoverRef, open, close };
 }

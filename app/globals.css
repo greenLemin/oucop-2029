@@ -501,6 +501,10 @@
     white-space: nowrap;
   }
 
+  .course-switcher-trigger svg {
+    flex: none;
+  }
+
   .masthead-actions {
     min-width: 0;
     display: flex;
@@ -1678,6 +1682,120 @@
     box-shadow: 0 2px 5px rgb(0 0 0 / 14%);
   }
 
+  .book-cover-fallback {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    width: 100%;
+    aspect-ratio: 255 / 396;
+    padding: 1.05rem .95rem 1rem 1.25rem;
+    border-radius: 2% 4% 4% 2%;
+    color: #f6f2eb;
+    background: linear-gradient(145deg, #3c5452, #233836 62%, #172725);
+    box-shadow: 0 2px 3px #0002, 0 9px 18px -8px #0004, inset 0 1px 0 rgb(255 255 255 / 16%);
+    overflow: hidden;
+  }
+
+  .book-cover-fallback::before {
+    content: "";
+    position: absolute;
+    inset: 0 auto 0 8px;
+    width: 2px;
+    background: linear-gradient(to right, rgb(0 0 0 / 32%), rgb(255 255 255 / 14%));
+    pointer-events: none;
+  }
+
+  .book-cover-fallback[data-course="pharmacy-practice-iii"] {
+    background: linear-gradient(145deg, #7a2d24, #5e2018 62%, #44150f);
+  }
+
+  .book-cover-fallback[data-course="pharmacokinetics"] {
+    background: linear-gradient(145deg, #344a61, #27394d 62%, #1b2836);
+  }
+
+  .book-cover-fallback[data-course="pharmaceutical-biotechnology"] {
+    background: linear-gradient(145deg, #5b475f, #463549 62%, #322435);
+  }
+
+  .book-cover-fallback[data-course="pharmaceutical-care-i-health-module"] {
+    background: linear-gradient(145deg, #7a6030, #5e4921 62%, #453416);
+  }
+
+  .book-cover-fallback[data-course="principles-of-drug-action-ii"] {
+    background: linear-gradient(145deg, #545759, #404345 62%, #2e3133);
+  }
+
+  .book-cover-fallback-title {
+    font-family: var(--font-title), Georgia, serif;
+    font-size: clamp(.95rem, 1.35vw, 1.15rem);
+    font-weight: 500;
+    line-height: 1.22;
+    letter-spacing: -.015em;
+    color: #f8f4ee;
+    overflow-wrap: anywhere;
+  }
+
+  .book-cover-fallback-code {
+    font-family: var(--font-mono), ui-monospace, monospace;
+    font-size: .72rem;
+    font-weight: 500;
+    letter-spacing: .04em;
+    color: rgb(248 244 238 / 82%);
+  }
+
+  .book-list .book-cover-fallback {
+    width: 3rem;
+    flex: none;
+    padding: .35rem .25rem .35rem .42rem;
+  }
+
+  .book-list .book-cover-fallback::before {
+    left: 3px;
+  }
+
+  .book-list .book-cover-fallback-title {
+    font-size: .46rem;
+    line-height: 1.15;
+    display: -webkit-box;
+    -webkit-line-clamp: 4;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .book-list .book-cover-fallback-code {
+    display: none;
+  }
+
+  .book-readiness {
+    margin: .5rem 0 0;
+    padding-inline: .25rem;
+    font-size: .78rem;
+    line-height: 1.3;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+  }
+
+  .book-readiness-due {
+    color: var(--caution);
+    font-weight: 600;
+  }
+
+  .book-readiness-sep {
+    color: var(--line-strong);
+  }
+
+  .book-readiness-score {
+    color: var(--muted);
+    font-weight: 500;
+  }
+
+  .book-readiness-inline {
+    display: block;
+    margin-top: .25rem;
+    padding-inline: 0;
+  }
+
   .book-link:focus-visible { outline-offset: 4px; }
 
   @media (hover: hover) and (prefers-reduced-motion: no-preference) {
@@ -1767,9 +1885,12 @@
 
   .course-header-band {
     display: flex;
-    flex-direction: column;
-    gap: .4rem;
-    padding-bottom: .75rem;
+    flex-direction: row;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: .5rem 1.25rem;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0;
   }
 
   .back-link {
@@ -1788,10 +1909,12 @@
   }
 
   .course-heading {
+    min-width: 0;
+    flex: 1 1 auto;
     display: flex;
     align-items: center;
-    gap: .85rem;
-    padding-block: .15rem .15rem;
+    gap: .65rem;
+    padding-block: .1rem .55rem;
   }
 
   .course-heading-copy {
@@ -1799,22 +1922,24 @@
     display: flex;
     align-items: baseline;
     flex-wrap: wrap;
-    gap: .35rem .7rem;
+    gap: .2rem .6rem;
   }
 
   .course-heading h1 {
-    font-size: clamp(1.5rem, 2.8vw, 1.875rem);
+    font-size: clamp(1.25rem, 2.1vw, 1.55rem);
     font-weight: 500;
-    line-height: 1.15;
+    line-height: 1.18;
     letter-spacing: -0.02em;
   }
 
   .course-nav {
+    flex: none;
     display: flex;
     align-items: stretch;
-    gap: .65rem;
+    gap: .4rem;
     overflow-x: auto;
-    border-bottom: 1px solid var(--line);
+    border-bottom: 0;
+    margin-bottom: -1px;
     scrollbar-width: none;
   }
 
@@ -3582,12 +3707,12 @@
   .import-status summary strong { text-decoration: underline; }
   .import-status details[open] .notice { margin-block: .6rem; }
   .theme-trigger, .header-quiet-link, .course-switcher-trigger, .course-nav a, .filter-chip, .button.small, .segmented-control button { min-height: 2.75rem; }
-  .course-page:not(.focus-page, .ask-course-page) { padding-top: clamp(1rem, 2vw, 1.6rem); }
-  .course-nav a { font-size: .95rem; font-weight: 550; }
+  .course-page:not(.focus-page, .ask-course-page) { padding-top: clamp(.75rem, 1.6vw, 1.15rem); }
+  .course-nav a { font-size: .925rem; font-weight: 550; }
   .external-icon { display: none; }
   .external-hint { font-size: .8125rem; text-transform: none; }
-  .course-header-band { padding-bottom: .6rem; }
-  .workspace { gap: 1rem; margin-top: 1.15rem; grid-template-columns: minmax(0, 1fr); }
+  .course-header-band { padding-bottom: 0; }
+  .workspace { gap: 1rem; margin-top: .95rem; grid-template-columns: minmax(0, 1fr); }
   .workspace > *, .practice-primary .form-stack > * { min-width: 0; }
   .workspace > .segmented-control { padding: .22rem; border-radius: .8rem; }
   .segmented-control button { font-size: .9rem; font-weight: 550; }
@@ -3629,6 +3754,9 @@
   .ai-workspace .panel p { margin: .4rem 0 1rem; }
   .course-page :is(button, a, input, summary, select, textarea, [tabindex]) { scroll-margin-block: 5rem 6rem; }
   @media(max-width: 52rem) {
+    .course-header-band { flex-direction: column; align-items: stretch; gap: .15rem; }
+    .course-heading { padding-block: .1rem .2rem; }
+    .course-nav { width: 100%; }
     .practice-primary .form-stack { grid-template-columns: minmax(0,1fr); gap: .85rem; margin-top: .75rem; }
     .practice-primary .version-groups { gap: .75rem; }
     .practice-primary .version-grid { margin-top: .3rem; }
@@ -3649,8 +3777,10 @@
     .course-nav a { font-size: .875rem; padding: .4rem .25rem; gap: .15rem; }
     .external-hint { font-size: 0; }
     .external-icon { display: inline; }
-    .course-header-band { padding-bottom: .25rem; }
-    .workspace { margin-top: .9rem; gap: .9rem; }
+    .course-header-band { padding-bottom: 0; gap: .1rem; }
+    .course-heading { padding-block: 0 .15rem; gap: .55rem; }
+    .course-heading h1 { font-size: clamp(1.2rem, 5vw, 1.45rem); }
+    .workspace { margin-top: .75rem; gap: .85rem; }
     .workspace > .segmented-control button { font-size: .84rem; padding-inline: .15rem; }
     .resume { font-size: .9rem; }
     .resume .button { font-size: .875rem; padding-inline: .625rem; max-width: 42%; white-space: normal; }
@@ -3679,10 +3809,11 @@
   .shelf-entry { min-width: 0; }
   .book-tools {
     display: flex; align-items: center; justify-content: space-between; gap: .25rem;
-    min-height: 2.75rem; min-width: 2.75rem; width: 100%; margin-top: .35rem;
+    min-height: 2.75rem; min-width: 2.75rem; width: 100%; margin-top: .2rem;
     background: transparent; border: 0; border-radius: var(--radius-sm);
-    font-size: .875rem; color: var(--muted); font-weight: 500; padding: .35rem .25rem;
+    font-size: .875rem; font-variant-numeric: tabular-nums; color: var(--muted); font-weight: 500; padding: .35rem .25rem;
   }
+  .book-readiness + .book-tools { margin-top: .05rem; }
   .book-tools svg { flex: none; color: var(--ink); }
   .book-tools:is(:hover, [aria-expanded="true"]) { color: var(--accent-ink); background: var(--surface-subtle); }
   .book-menu { max-height: min(24rem, 75dvh); }

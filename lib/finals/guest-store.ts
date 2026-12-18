@@ -1,5 +1,5 @@
 import { answerComplete, fieldCorrect, gradeAnswer, sanitizeAnswer, writtenValues } from "@/lib/finals/answers";
-import type { Answer, Attempt, AttemptSummary, Objective, Question, QuestionReview, QuestionView } from "@/lib/finals/types";
+import type { Answer, Attempt, AttemptSummary, CourseReadiness, Objective, Question, QuestionReview, QuestionView } from "@/lib/finals/types";
 import type { CalculationImportItem } from "./calculation-templates";
 import type { GuestDrillExportRecord } from "./guest-drill-contract";
 import { guestBankDigest, type GuestBank } from "./guest-practice";
@@ -184,6 +184,35 @@ export async function latestGuestPractice(courses: string[]) {
   } finally {
     db.close();
   }
+}
+
+export async function guestCourseReadiness(courses: string[]): Promise<Record<string, CourseReadiness>> {
+  if (!courses.length) return {};
+  const allowed = new Set(courses);
+  const rows = (await transact("readonly", (store) => store.getAll())) as GuestRecord[];
+  const byCourse = new Map<string, GuestRecord[]>();
+  for (const row of rows) {
+    if (!allowed.has(row.course)) continue;
+    const list = byCourse.get(row.course);
+    if (list) list.push(row);
+    else byCourse.set(row.course, [row]);
+  }
+  const readiness: Record<string, CourseReadiness> = {};
+  for (const [course, courseRows] of byCourse) {
+    const due = reviewItems(courseRows, new Set(courseRows.flatMap(({ flags }) => flags))).length;
+    const latest = courseRows
+      .filter(({ submittedAt }) => submittedAt !== null)
+      .sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0) || b.updatedAt - a.updatedAt)[0];
+    let latestPercent: number | null = null;
+    if (latest && latest.questions.length > 0) {
+      const score = summary(latest).score;
+      if (score !== null) latestPercent = Math.round((score / latest.questions.length) * 100);
+    }
+    if (due > 0 || latestPercent !== null) {
+      readiness[course] = { due, latestPercent };
+    }
+  }
+  return readiness;
 }
 
 export type GuestBanks = {

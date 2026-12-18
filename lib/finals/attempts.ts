@@ -9,7 +9,7 @@ import { dueDrillTitle, listDueReview, listReviewState, reviewSubmissionStatemen
   syncReviewHistory } from "./review-state";
 import type { ReviewStateRow } from "./review-state";
 import { practiceKeySource } from "./tutor-study";
-import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, Question, ReviewItem, VersionActivity } from "./types";
+import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, CourseReadiness, Question, ReviewItem, VersionActivity } from "./types";
 
 type Scope = { user: string; course: string; data: CourseData; customOnly?: boolean };
 type AttemptRow = {
@@ -211,6 +211,44 @@ export async function latestLauncherPractice(user: string) {
   if (!row) return null;
   const course = findCourse(row.course);
   return course ? { course: course.id, courseTitle: course.title, attempt: summary(row, course.data), serverTime: Date.now() } : null;
+}
+
+export async function launcherReadiness(user: string): Promise<Record<string, CourseReadiness>> {
+  const ids = activeCourses.map(({ id }) => id);
+  if (!ids.length) return {};
+  const placeholders = ids.map(() => "?").join(", ");
+  const now = Date.now();
+  const [dueRows, latestRows] = await Promise.all([
+    db().prepare(`SELECT course, COUNT(*) AS due FROM finals_review_state
+      WHERE user_id=? AND course IN (${placeholders}) AND due_at IS NOT NULL AND due_at<=?
+      GROUP BY course`)
+      .bind(user, ...ids, now).all<{ course: string; due: number | string }>(),
+    db().prepare(`SELECT course, score, state FROM (
+      SELECT course, score, state, ROW_NUMBER() OVER (
+        PARTITION BY course ORDER BY submitted_at DESC, id DESC
+      ) AS rank FROM finals_attempts
+      WHERE user_id=? AND submitted_at IS NOT NULL AND score IS NOT NULL AND course IN (${placeholders})
+    ) AS latest WHERE rank=1`)
+      .bind(user, ...ids).all<{ course: string; score: number | string; state: string }>(),
+  ]);
+  const readiness: Record<string, CourseReadiness> = {};
+  for (const row of dueRows.results) {
+    const due = Number(row.due) || 0;
+    if (due > 0) readiness[row.course] = { due, latestPercent: null };
+  }
+  for (const row of latestRows.results) {
+    let total = 0;
+    try {
+      const state = JSON.parse(row.state) as Partial<AttemptState>;
+      total = Array.isArray(state.questionIds) ? state.questionIds.length : 0;
+    } catch {
+      total = 0;
+    }
+    if (total <= 0) continue;
+    const latestPercent = Math.round((Number(row.score) / total) * 100);
+    readiness[row.course] = { due: readiness[row.course]?.due ?? 0, latestPercent };
+  }
+  return readiness;
 }
 
 async function finalizeExpired(scope: Scope) {
