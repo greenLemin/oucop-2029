@@ -13,14 +13,17 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  FileText,
   HelpCircle,
   Pencil,
   RotateCcw,
   X,
 } from "lucide-react";
+import { parseCoursePdfHref } from "@/lib/finals/links";
 import {SaveResponse,cardLines,type Library} from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
-import { cleanSourceLabel } from "../finals/Shared";
+import { useCitationDrawer } from "../finals/citation-drawer-context";
+import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
 import {
   buildSiblingMap,
@@ -196,6 +199,7 @@ const STARTERS = [
 ];
 
 export function ChatMessageList(props: Props) {
+  const { openCitation } = useCitationDrawer();
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const lastId = props.messages.at(-1)?.id;
@@ -383,6 +387,31 @@ export function ChatMessageList(props: Props) {
                           <CopyableCodeBlock>{children}</CopyableCodeBlock>
                         ),
                         a: ({ href, children }) => {
+                          const parsedPdf = parseCoursePdfHref(href);
+                          if (parsedPdf) {
+                            return (
+                              <button
+                                type="button"
+                                className="chat-inline-cite"
+                                onClick={(event) =>
+                                  openCitation(
+                                    {
+                                      course: parsedPdf.course,
+                                      documentId: parsedPdf.documentId,
+                                      page: parsedPdf.page,
+                                      label:
+                                        typeof children === "string"
+                                          ? cleanSourceLabel(children)
+                                          : undefined,
+                                    },
+                                    event.currentTarget,
+                                  )
+                                }
+                              >
+                                {children}
+                              </button>
+                            );
+                          }
                           const isCitation =
                             href &&
                             /^\/(?:api\/(?:finals|chat)\/|chat\/source\/)/.test(
@@ -411,18 +440,45 @@ export function ChatMessageList(props: Props) {
                 {m.status==="complete"&&m.text&&(!m.quiz||m.quiz.attempt)&&<SaveResponse library={props.library} m={m} follow={props.onFollow}/>}
                 {m.citations?.length ? (
                   <div className="chat-citations" role="group" aria-label="Sources">
-                    {m.citations.map((c) => (
-                      <a
-                        href={c.href}
-                        key={c.id}
-                        className="chat-citation-pill"
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        <span>{cleanSourceLabel(c.label) || "Source"}</span>
-                        <ArrowUpRight size={13} aria-hidden="true" />
-                      </a>
-                    ))}
+                    {m.citations.map((c) => {
+                      const parsedPdf = parseCoursePdfHref(c.href);
+                      const label = formatCitationLabel(cleanSourceLabel(c.label) || "Source", parsedPdf?.page);
+                      if (parsedPdf) {
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            className="chat-citation-pill"
+                            onClick={(event) =>
+                              openCitation(
+                                {
+                                  course: parsedPdf.course,
+                                  documentId: parsedPdf.documentId,
+                                  page: parsedPdf.page,
+                                  label: cleanSourceLabel(c.label) || label,
+                                },
+                                event.currentTarget,
+                              )
+                            }
+                          >
+                            <FileText size={13} aria-hidden="true" />
+                            <span>{label}</span>
+                          </button>
+                        );
+                      }
+                      return (
+                        <a
+                          href={c.href}
+                          key={c.id}
+                          className="chat-citation-pill"
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          <span>{label}</span>
+                          <ArrowUpRight size={13} aria-hidden="true" />
+                        </a>
+                      );
+                    })}
                   </div>
                 ) : null}
 
@@ -513,7 +569,38 @@ export function ChatMessageList(props: Props) {
                                   : `Answer: ${q.choices[result.answer]}.`}
                               </strong>{" "}
                               {result.rationale}
-                              {result.source&&<details><summary>Check the evidence</summary><a href={result.source.href} target="_blank" rel="noreferrer">{result.source.label}</a><p>{result.source.excerpt}</p></details>}
+                              {result.source && (() => {
+                                const parsedPdf = parseCoursePdfHref(result.source.href);
+                                const label = formatCitationLabel(cleanSourceLabel(result.source.label) || "Source", parsedPdf?.page);
+                                return (
+                                  <details>
+                                    <summary>Check the evidence</summary>
+                                    {parsedPdf ? (
+                                      <button
+                                        type="button"
+                                        className="chat-citation-pill"
+                                        onClick={(event) =>
+                                          openCitation(
+                                            {
+                                              course: parsedPdf.course,
+                                              documentId: parsedPdf.documentId,
+                                              page: parsedPdf.page,
+                                              label: cleanSourceLabel(result.source!.label) || label,
+                                            },
+                                            event.currentTarget,
+                                          )
+                                        }
+                                      >
+                                        <FileText size={13} aria-hidden="true" />
+                                        <span>{label}</span>
+                                      </button>
+                                    ) : (
+                                      <a href={result.source.href} target="_blank" rel="noreferrer">{label}</a>
+                                    )}
+                                    <p>{result.source.excerpt}</p>
+                                  </details>
+                                );
+                              })()}
                             </p>
                           )}
                         </fieldset>
