@@ -78,6 +78,21 @@
     --course-php: light-dark(#1B7A56, #AEBBD5);
     --course-pda2: light-dark(#69783F, #DAC394);
 
+    /* Syntax highlighting tokens */
+    --code-fg: light-dark(#1C302F, #F1F2F5);
+    --code-comment: light-dark(#596664, #B2B6C0);
+    --code-keyword: light-dark(#6B3FA0, #B5A0FF);
+    --code-title: light-dark(#0B6B76, #B5CBEE);
+    --code-constant: light-dark(#235B56, #8CA9E2);
+    --code-string: light-dark(#166E4A, #6EE0A8);
+    --code-builtin: light-dark(#8A5300, #F5C469);
+    --code-tag: light-dark(#166E4A, #6EE0A8);
+    --code-bullet: light-dark(#8A5300, #F5C469);
+    --code-add-fg: light-dark(#166E4A, #6EE0A8);
+    --code-add-bg: light-dark(#EAF7F0, #132E22);
+    --code-del-fg: light-dark(#B31D28, #FF8FA0);
+    --code-del-bg: light-dark(#FDECEF, #3A1B22);
+
     /* Shadows kept outside light-dark() */
     --shadow-card: 0 2px 5px rgb(23 49 40 / 3%);
     --shadow-float: 0 12px 32px -8px rgba(17, 19, 24, 0.14);
@@ -155,6 +170,19 @@
       --course-care1: #A46143;
       --course-php: #1B7A56;
       --course-pda2: #69783F;
+      --code-fg: #1C302F;
+      --code-comment: #596664;
+      --code-keyword: #6B3FA0;
+      --code-title: #0B6B76;
+      --code-constant: #235B56;
+      --code-string: #166E4A;
+      --code-builtin: #8A5300;
+      --code-tag: #166E4A;
+      --code-bullet: #8A5300;
+      --code-add-fg: #166E4A;
+      --code-add-bg: #EAF7F0;
+      --code-del-fg: #B31D28;
+      --code-del-bg: #FDECEF;
     }
 
     @media (prefers-color-scheme: dark) {
@@ -195,6 +223,19 @@
         --course-care1: #E2A68C;
         --course-php: #AEBBD5;
         --course-pda2: #DAC394;
+        --code-fg: #F1F2F5;
+        --code-comment: #B2B6C0;
+        --code-keyword: #B5A0FF;
+        --code-title: #B5CBEE;
+        --code-constant: #8CA9E2;
+        --code-string: #6EE0A8;
+        --code-builtin: #F5C469;
+        --code-tag: #6EE0A8;
+        --code-bullet: #F5C469;
+        --code-add-fg: #6EE0A8;
+        --code-add-bg: #132E22;
+        --code-del-fg: #FF8FA0;
+        --code-del-bg: #3A1B22;
       }
     }
 
@@ -235,6 +276,19 @@
       --course-care1: #E2A68C;
       --course-php: #AEBBD5;
       --course-pda2: #DAC394;
+      --code-fg: #F1F2F5;
+      --code-comment: #B2B6C0;
+      --code-keyword: #B5A0FF;
+      --code-title: #B5CBEE;
+      --code-constant: #8CA9E2;
+      --code-string: #6EE0A8;
+      --code-builtin: #F5C469;
+      --code-tag: #6EE0A8;
+      --code-bullet: #F5C469;
+      --code-add-fg: #6EE0A8;
+      --code-add-bg: #132E22;
+      --code-del-fg: #FF8FA0;
+      --code-del-bg: #3A1B22;
     }
   }
 

@@ -40,7 +40,6 @@ import type {
 } from "./types";
 import "./chat.css";
 import "katex/dist/katex.min.css";
-import "highlight.js/styles/github.css";
 
 export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse }) {
   const apiBase = tutor ? courseApi(tutor.id) + "/tutor-chat" : "/api/chat";
