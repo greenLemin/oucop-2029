@@ -1,9 +1,10 @@
 "use client";
 import StudyDesk from "./StudyDesk";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Bookmark, ChevronDown, MessageCircle, RotateCcw } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
+import { DEFAULT_DAILY_REVIEW_CAP } from "@/lib/finals/study-plan";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { Empty, Notice, PracticeChoices, type PracticeTool } from "./Shared";
@@ -168,6 +169,10 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   const flagLock = useRef(false);
   const [historyRetry, setHistoryRetry] = useState(0);
   const [paging, setPaging] = useState(false);
+  const [dailyReviewCap, setDailyReviewCap] = useState(DEFAULT_DAILY_REVIEW_CAP);
+  const handlePlanChange = useCallback(({ dailyReviewCap: cap }: { dailyReviewCap: number }) => {
+    setDailyReviewCap(cap);
+  }, []);
   const start = useStart(course);
   useEffect(() => {
     const controller = new AbortController();
@@ -243,7 +248,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
     <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
-    {section==="queue" && review && <StudyDesk course={course} coverage={coverage} misses={review.items} dueCount={review.dueCount} onDue={()=>{if(!start.busy)void start.start({mode:"study",focus:"due"})}}/>}
+    {section==="queue" && review && <StudyDesk course={course} coverage={coverage} misses={review.items} dueCount={Math.min(dailyReviewCap, review.dueCount)} onPlanChange={handlePlanChange} onDue={()=>{if(!start.busy)void start.start({mode:"study",focus:"due",dailyReviewCap})}}/>}
     {section === "queue" && <section className="panel" aria-labelledby="review-title">
       <div className="panel-split">
         <div>
@@ -261,8 +266,8 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                   </button>
                 )}
                 <button className="button primary" type="button" disabled={start.busy}
-                  onClick={() => void start.start({ mode: "study", focus: "due" })}>
-                  Spaced review ({Math.min(5, review.dueCount)})
+                  onClick={() => void start.start({ mode: "study", focus: "due", dailyReviewCap })}>
+                  Spaced review ({Math.min(dailyReviewCap, review.dueCount)})
                 </button>
               </>
             ) : (

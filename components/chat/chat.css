@@ -306,7 +306,7 @@
   gap: 0.75rem;
   padding: 0 1rem;
   background: color-mix(in srgb, var(--paper) 92%, transparent);
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(14px);
 }
 
 .chat-topbar-left,
@@ -327,6 +327,8 @@
   font-weight: 650;
   color: var(--ink);
   margin: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .chat-title-btn {
@@ -420,9 +422,9 @@
 }
 
 .chat-welcome h2 {
-  font-family: var(--font-display), var(--font-sans), sans-serif;
+  font-family: var(--font-title), serif;
   font-size: clamp(1.75rem, 3.6vw, 2.35rem);
-  font-weight: 700;
+  font-weight: 500;
   line-height: 1.15;
   letter-spacing: -0.02em;
   color: var(--ink);
@@ -1979,6 +1981,30 @@
     display: flex;
   }
 
+  dialog.chat-sidebar-dialog {
+    position: fixed;
+    inset: 0 auto 0 0;
+    margin: 0;
+    padding: 0.85rem 0.75rem;
+    border: 0;
+    border-right: 1px solid var(--line);
+    width: min(82vw, 19rem);
+    max-width: min(82vw, 19rem);
+    height: 100dvh;
+    max-height: 100dvh;
+    background: var(--surface);
+    color: var(--ink);
+    box-shadow: var(--shadow-float);
+  }
+
+  dialog.chat-sidebar-dialog[open] {
+    display: flex;
+  }
+
+  dialog.chat-sidebar-dialog::backdrop {
+    background: var(--backdrop);
+  }
+
   .chat-thread-actions {
     opacity: 1;
   }
@@ -2029,6 +2055,7 @@
 }
 
 .chat-course-link {
+  flex: 0 1 auto;
   min-width: 0;
   max-width: min(46vw, 32rem);
   overflow: hidden;
@@ -2067,3 +2094,23 @@
 .chat-saved-context { margin-top: .4rem; font-size: .88rem; color: var(--muted); }
 .chat-archive-turn { margin: 1.25rem 0; }
 .chat-status-btn { text-decoration: none; }
+a.chat-menu-item, a.chat-btn-primary { text-decoration: none; }
+.chat-upload-signin-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.55rem 0.75rem;
+  margin-bottom: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.875rem;
+}
+.chat-upload-signin-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex: none;
+}
