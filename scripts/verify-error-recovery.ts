@@ -142,11 +142,15 @@ function verifyRecoveryUiContracts() {
   const read = (rel: string) => readFileSync(resolve(root, rel), "utf8");
 
   const routeError = read("app/error.tsx");
+  const routeErrorSurface = read("components/finals/RouteErrorSurface.tsx");
   assert.match(routeError, /"use client"/);
-  assert.match(routeError, /Try again/);
-  assert.match(routeError, /reset\(\)/);
+  assert.match(routeError, /RouteErrorSurface/);
+  assert.match(routeError, /reset=\{reset\}/);
   assert.match(routeError, /All courses/);
-  assert.match(routeError, /href="\/"/);
+  assert.match(routeError, /exitHref="\/"/);
+  assert.match(routeErrorSurface, /"use client"/);
+  assert.match(routeErrorSurface, /Try again/);
+  assert.match(routeErrorSurface, /reset\(\)/);
 
   const globalError = read("app/global-error.tsx");
   assert.match(globalError, /"use client"/);
@@ -158,12 +162,9 @@ function verifyRecoveryUiContracts() {
   const guestMerge = read("components/finals/GuestMerge.tsx");
   assert.match(guestMerge, /setStudyError\(/, "GuestMerge must record importStudy() rejections in state");
   assert.match(guestMerge, /if \(force\) await runStudyImport\(\)/, "GuestMerge must re-run importStudy() in run(true)");
-  const noticeIndex = guestMerge.indexOf("<Notice error>");
-  const retryIndex = guestMerge.indexOf("Retry import");
-  const detailsIndex = guestMerge.indexOf("<details");
-  assert.ok(noticeIndex > 0 && retryIndex > 0 && detailsIndex > 0, "GuestMerge error controls must exist");
-  assert.ok(noticeIndex < detailsIndex, "GuestMerge <Notice error> must render outside <details>");
-  assert.ok(retryIndex < detailsIndex, "GuestMerge Retry import button must render outside <details>");
+  assert.match(guestMerge, /import-banner is-error/, "GuestMerge must render a visible error banner");
+  assert.match(guestMerge, /Retry sync/, "GuestMerge must render a visible Retry sync button");
+  assert.doesNotMatch(guestMerge, /<details\b/, "GuestMerge must not hide sync error recovery inside <details>");
 
   const exam = read("components/finals/Exam.tsx");
   assert.match(exam, /addEventListener\("online"/, "Exam must listen for window online events");
