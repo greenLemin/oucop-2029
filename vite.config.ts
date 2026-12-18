@@ -1,11 +1,32 @@
-import "./scripts/prepare-study-ocr.mjs";
+import { prepareStudyOcr } from "./scripts/prepare-study-ocr.mjs";
 import { courseData } from "./scripts/vite/course-data";
 import vinext from "vinext";
 import { defineConfig } from "vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
 
+let ocrReady: Promise<unknown> | undefined;
+
+function ensureStudyOcr() {
+  if (!ocrReady) {
+    ocrReady = prepareStudyOcr().catch((error) => {
+      ocrReady = undefined;
+      throw error;
+    });
+  }
+  return ocrReady;
+}
+
 export default defineConfig({
   plugins: [
+    {
+      name: "prepare-study-ocr",
+      async buildStart() {
+        await ensureStudyOcr();
+      },
+      async configureServer() {
+        await ensureStudyOcr();
+      },
+    },
     courseData(),
     vinext(),
     cloudflare({
