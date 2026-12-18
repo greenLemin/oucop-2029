@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
+import type { RefObject } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -11,7 +12,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { useModalFocusTrap } from "@/hooks/use-modal-focus-trap";
 import type { Model, Thread } from "./types";
+
+const MOBILE_DRAWER_INERT_SELECTORS = [".skip-link"] as const;
 
 type Props = {
   children?: React.ReactNode;
@@ -21,6 +25,7 @@ type Props = {
   loadingThreads?: boolean;
   open: boolean;
   mobileOpen: boolean;
+  returnFocusRef?: RefObject<HTMLElement | null>;
   onClose: () => void;
   threads: Thread[];
   currentId?: string;
@@ -40,6 +45,7 @@ export function ChatSidebar({
   children, embedded = false, backHref, busy, loadingThreads = false,
   open,
   mobileOpen,
+  returnFocusRef,
   onClose,
   threads,
   currentId,
@@ -53,10 +59,16 @@ export function ChatSidebar({
   models,
   onOpenModelStatus,
 }: Props) {
+  const sidebarRef = useRef<HTMLElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (mobileOpen) closeButton.current?.focus();
-  }, [mobileOpen]);
+  useModalFocusTrap({
+    active: mobileOpen,
+    containerRef: sidebarRef,
+    initialFocusRef: closeButton,
+    returnFocusRef,
+    onEscape: onClose,
+    inertSelectors: MOBILE_DRAWER_INERT_SELECTORS,
+  });
 
   const verifiedCount = models.filter((m) => m.status === "verified").length;
 
@@ -70,6 +82,7 @@ export function ChatSidebar({
         />
       )}
       <aside
+        ref={sidebarRef}
         id="chat-history"
         className={
           "chat-sidebar" +
@@ -79,13 +92,6 @@ export function ChatSidebar({
         role={mobileOpen ? "dialog" : undefined}
         aria-modal={mobileOpen || undefined}
         aria-label="Chats"
-        onKeyDown={(event) => {
-          if (mobileOpen && event.key === "Escape" && !event.defaultPrevented &&
-            !event.currentTarget.querySelector(":popover-open")) {
-            event.preventDefault();
-            onClose();
-          }
-        }}
       >
         <div className="chat-sidebar-top">
           {embedded ? (
@@ -165,7 +171,7 @@ export function ChatSidebar({
                   }}
                 >
                   <span className="chat-thread-title">
-                    {t.pinned?<Pin size={13} aria-label="Pinned"/>:null} {t.title || "New chat"}
+                    {t.pinned?<Pin size={13} role="img" aria-label="Pinned"/>:null} {t.title || "New chat"}
                   </span>
                 </button>
                 <div className="chat-thread-actions">

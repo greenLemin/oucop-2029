@@ -7,7 +7,7 @@ import styles from "./StudyOptions.module.css";
 export function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:(value:Preferences)=>void;ocr:boolean;setOcr:(v:boolean)=>void;busy:boolean}) {
   const modeId = useId();
   const practice=value.mode==="quiz"||value.mode==="cards";
-  return <div className={styles.tools} aria-label="Study settings">
+  return <div className={styles.tools} role="group" aria-label="Study settings">
     <div className={styles.modeGroup}>
       <label className={styles.modeLabel} htmlFor={modeId}>Study mode</label>
       <select id={modeId} disabled={busy} value={value.mode} onChange={e=>set({...value,mode:e.target.value as Preferences["mode"]})}>

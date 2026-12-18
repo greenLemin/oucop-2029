@@ -812,10 +812,10 @@ export function ChatDesk({
         backHref={courseHref}
         open={!desktopHistoryCollapsed || mobileOpen}
         mobileOpen={mobileOpen}
+        returnFocusRef={mobileHistoryButton}
         onClose={() => {
           if (mobileOpen) {
             setMobileHistoryOpen(false);
-            requestAnimationFrame(() => mobileHistoryButton.current?.focus());
           } else setDesktopHistoryCollapsed(true);
         }}
         threads={threads}
