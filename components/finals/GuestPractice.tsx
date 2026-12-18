@@ -325,6 +325,8 @@ export function GuestPractice({
           ...(typeof body.cursor === "number" ? { cursor: body.cursor } : {}),
           ...(body.check === true ? { check: true } : {}),
           ...(body.action === "submit" ? { submit: true } : {}),
+          ...(body.action === "pause" ? { pause: true } : {}),
+          ...(body.action === "resume" ? { resume: true } : {}),
           ...(body.finalSync === true ? { finalSync: true } : {}),
         }, historicalObjectives, gradingState.deferred);
         if (!attempt) throw new Error("This saved guest attempt is unavailable in this browser.");
