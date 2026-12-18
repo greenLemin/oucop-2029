@@ -6,7 +6,7 @@ const db = createClient(env.SUPABASE_URL, env.SUPABASE_SECRET_KEY);
 async function batch() {
   const { data: rows, error } = await db
     .from("chunks")
-    .select("id,body")
+    .select("id,course,body")
     .gte("id", Number(process.env.START_ID || 1))
     .lte("id", Number(process.env.END_ID || 1000000))
     .is("embedding", null)
@@ -39,7 +39,7 @@ async function batch() {
         norm = Math.hypot(...v);
       if (index !== i || v.length !== 512 || !norm || !v.every(Number.isFinite))
         throw Error("Invalid embedding");
-      return { id: rows[i].id, embedding: v.map((x) => x / norm) };
+      return { course: rows[i].course, id: rows[i].id, embedding: v.map((x) => x / norm) };
     });
   const saved = await db.rpc("save_embeddings", { items: vectors });
   if (saved.error) throw Error(saved.error.message);

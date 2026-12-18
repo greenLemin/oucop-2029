@@ -463,25 +463,72 @@ export async function indexEmbeddingBatch(course: string) {
   if(error||!data)throw new FinalsError("Index unavailable.",503);
   if(data.length){
     const {vectors}=await embeddings(data.map(row=>row.body));
-    const saved=await client.rpc("save_embeddings",{items:data.map((row,i)=>({id:row.id,embedding:Array.from(vectors[i])}))});
+    const saved=await client.rpc("save_embeddings",{items:data.map((row,i)=>({course,id:row.id,embedding:Array.from(vectors[i])}))});
     if(saved.error)throw new FinalsError("Embedding save failed.",503);
   }
   return corpusStatus(course);
 }
 
-async function hybridRanks(course:string,index:Index,query:string,vector?:number[],docs?:string[]) {
-  const {data,error}=await database().rpc("hybrid_search",{course_id:course,keywords:askTerms(query).slice(0,16).join(" OR "),
-    query_vector:vector??null,doc_ids:docs??null,limit_count:60});
-  if(error||!data?.length)return null;
-  const scores=new Map<string,number>();
-  for(const hit of data)scores.set(hit.document_id+":"+hit.page,Number(hit.score)*140);
-  return (i:number)=>scores.get(index.pages[i].documentId+":"+index.pages[i].page)??0;
+export type SemanticHit = { rank: number; distance: number };
+export const RRF_K = 60;
+export const RRF_SCALE = 240;
+export const SEMANTIC_MAX_RANK = 60;
+export const SEMANTIC_MAX_DISTANCE = 0.72;
+
+export function isSemanticRelevant(hit: SemanticHit | undefined): boolean {
+  return Boolean(
+    hit &&
+      Number.isFinite(hit.rank) &&
+      hit.rank >= 1 &&
+      hit.rank <= SEMANTIC_MAX_RANK &&
+      Number.isFinite(hit.distance) &&
+      hit.distance <= SEMANTIC_MAX_DISTANCE,
+  );
 }
 
-async function semanticQuery(course:string,index:Index,query:string,signal?:AbortSignal,identity?:AdmissionInput) {
-  const result=await embeddings([query.slice(0,1100)],signal,6000,identity).catch(()=>null);
+export function rrfScore(lexicalRank: number | undefined, semanticRank: number | undefined): number {
+  return (lexicalRank ? 1 / (RRF_K + lexicalRank) : 0) + (semanticRank ? 1 / (RRF_K + semanticRank) : 0);
+}
+
+export function rankByScore<T>(items: readonly T[], scoreOf: (item: T) => number): Map<T, number> {
+  const ranked = items
+    .filter((item) => scoreOf(item) > 0)
+    .sort((a, b) => scoreOf(b) - scoreOf(a));
+  const ranks = new Map<T, number>();
+  for (let i = 0; i < ranked.length; i++) ranks.set(ranked[i], i + 1);
+  return ranks;
+}
+
+async function vectorRanks(course: string, vector?: number[], docs?: string[], limitCount = SEMANTIC_MAX_RANK) {
+  if (!vector?.length) return null;
+  const { data, error } = await database().rpc("vector_search", {
+    course_id: course,
+    query_vector: vector,
+    doc_ids: docs?.length ? docs : null,
+    limit_count: limitCount,
+  });
+  if (error || !data?.length) return null;
+  const hits = new Map<string, SemanticHit>();
+  for (const hit of data as { document_id: string; page: number; semantic_rank: number; distance: number }[]) {
+    hits.set(hit.document_id + ":" + hit.page, {
+      rank: Number(hit.semantic_rank),
+      distance: Number(hit.distance),
+    });
+  }
+  return hits;
+}
+
+async function semanticQuery(
+  course: string,
+  query: string,
+  signal?: AbortSignal,
+  identity?: AdmissionInput,
+  docs?: string[],
+) {
+  const result = await embeddings([query.slice(0, 1100)], signal, 6000, identity).catch(() => null);
   signal?.throwIfAborted();
-  return hybridRanks(course,index,query,result?Array.from(result.vectors[0]):undefined);
+  if (!result) return null;
+  return vectorRanks(course, Array.from(result.vectors[0]), docs);
 }
 
 function questionLabel(n: number) {
@@ -683,16 +730,29 @@ export async function retrieveEvidence(
     const exact = practiceQuestion(index, scope, variant, question, { includeKey: allowKey, wantsKey, maxExcerptChars, physicalOnly: ownerAsk });
     if (exact.length || !inferReference) return result("exact", exact);
   }
-  const semantic = purpose === "materials" || variant || !words.length
+  const semanticDocs = opts.documentIds?.length && lectureDocs?.size
+    ? opts.documentIds.filter((id) => lectureDocs.has(id))
+    : opts.documentIds?.length
+      ? opts.documentIds
+      : lectureDocs?.size
+        ? [...lectureDocs]
+        : undefined;
+  const semantic = purpose === "materials" || variant || !words.length || (semanticDocs && !semanticDocs.length)
     ? null
-    : await semanticQuery(scope.course, index, query, signal,scope.user?{user:scope.user,clientIp:scope.clientIp,pool:scope.anonymous?"anonymous":"learner"}:undefined).catch(() => null);
+    : await semanticQuery(
+        scope.course,
+        query,
+        signal,
+        scope.user ? { user: scope.user, clientIp: scope.clientIp, pool: scope.anonymous ? "anonymous" : "learner" } : undefined,
+        semanticDocs,
+      ).catch(() => null);
   signal?.throwIfAborted();
   const weight = (term: string) => Math.log(1 + index.pages.length / (2 + (index.frequencies.get(term) ?? 0)));
   const wantsMatzkeResult = isOrdinaryAsk && scope.course === "pharmacokinetics" && /\bmatzke\b/i.test(query) &&
     /\b(?:worked|example|schedule)\b/i.test(query) && /\b(?:dose|daily|amount|schedule|deliver|result)\b/i.test(query);
   const numberedQuestion = question ? questionLabel(Number(question)) : null;
   const versionTitle = variant && !isMockVersion(variant) ? new RegExp("\\b(?:version\\s*|v)" + variant.slice(1) + "\\b", "i") : null;
-  const relevant = index.pages.flatMap((page, i) => {
+  const candidates = index.pages.flatMap((page) => {
     const doc = docs.get(page.documentId);
     if (!doc || !page.text.trim() || page.purpose === "noncontent") return [];
     if(opts.documentIds?.length && !opts.documentIds.includes(doc.id))return [];
@@ -713,19 +773,28 @@ export async function retrieveEvidence(
     if (teachingOnly && page.purpose === "formula" && (doc.kind === "exam" || doc.kind === "exam-key")) return [];
     const hits = words.filter((term) => page.terms.has(term));
     const objectiveMatches = objectiveTerms ? [...objectiveTerms].filter((term) => page.terms.has(term) && weight(term) > 1.55) : [];
-    const meaning = semantic?.(i) ?? 0;
+    const semanticHit = semantic?.get(page.documentId + ":" + page.page);
+    const semanticRelevant = isSemanticRelevant(semanticHit);
     const anchor = anchorPages.has(page.documentId + ":" + page.page);
-    if (purpose === "generation" && objectiveTerms && !objectiveMatches.length && !verified && meaning < 2) return [];
-    if (!hits.length && !opts.survey && !versionMatch && !verified && !anchor && !lectureDocs && meaning < 2) return [];
+    if (purpose === "generation" && objectiveTerms && !objectiveMatches.length && !verified && !semanticRelevant) return [];
+    if (!hits.length && !opts.survey && !versionMatch && !verified && !anchor && !lectureDocs && !semanticRelevant) return [];
     const questionAt = numberedQuestion && versionMatch ? page.text.search(numberedQuestion) : -1;
     // The Matzke worked example spans several nearly identical slides; prefer
     // its completed calculation when the student asks for the worked result.
     const workedText = wantsMatzkeResult && /\bmatzke\b/i.test(page.text) ? page.text.normalize("NFKC") : "";
     const workedMatzke = /\bcalculated\s*(?:\|\s*)?daily\s+dose\b/i.test(workedText) && /\bdeliver\s+as\b/i.test(workedText);
-    const score = hits.reduce((sum, term) => sum + weight(term), 0) + objectiveMatches.reduce((sum, term) => sum + weight(term), 0) +
-      meaning + (page.purpose === "teaching" ? 1 : 0) + (versionMatch ? 24 : 0) + (versionMatch && wantsKey && key ? 14 : 0) +
+    const lexicalScore = hits.reduce((sum, term) => sum + weight(term), 0) +
+      objectiveMatches.reduce((sum, term) => sum + weight(term), 0);
+    const bonus = (page.purpose === "teaching" ? 1 : 0) + (versionMatch ? 24 : 0) + (versionMatch && wantsKey && key ? 14 : 0) +
       (questionAt >= 0 ? 30 : 0) + (verified ? 50 : 0) + (workedMatzke ? 25 : 0) + (anchor ? 85 : 0);
-    return [{ page, doc, score, questionAt }];
+    return [{ page, doc, questionAt, lexicalScore, semanticRank: semanticRelevant ? semanticHit?.rank : undefined, bonus }];
+  });
+  const lexicalRanks = semantic ? rankByScore(candidates, (item) => item.lexicalScore) : null;
+  const relevant = candidates.map((candidate) => {
+    const fused = semantic
+      ? rrfScore(lexicalRanks?.get(candidate), candidate.semanticRank) * RRF_SCALE
+      : candidate.lexicalScore;
+    return { page: candidate.page, doc: candidate.doc, score: fused + candidate.bonus, questionAt: candidate.questionAt };
   }).sort((a, b) => b.score - a.score || a.page.page - b.page.page);
   const selected: typeof relevant = [];
   const perDocument = opts.survey && !group ? 2 : lectureDocs?.size === 1 ? 6 : 3;
@@ -795,13 +864,18 @@ export async function retrieveWorkspaceCourseEvidence(
   }) : [];
   const terms = askTerms([query, ...exact.map(({ text }) => text)].join(" ")).slice(0, 24);
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
-  const ranks=await hybridRanks(scope.course,corpus,query,embedding?.alias===model&&embedding.values.length>=requestedDimensions
-    ?Array.from(embedding.values.slice(0,requestedDimensions)):undefined,selected?[...selected]:undefined).catch(()=>null);
+  const semantic = await vectorRanks(
+    scope.course,
+    embedding?.alias === model && embedding.values.length >= requestedDimensions
+      ? Array.from(embedding.values.slice(0, requestedDimensions))
+      : undefined,
+    selected ? [...selected] : undefined,
+  ).catch(() => null);
 
   const hint=/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt??query);
   const weights=new Map(terms.map(term=>[term,Math.min(5,Math.log(1+corpus.pages.length/(1+(corpus.frequencies.get(term)??0))))]));
   const titles=new Map(scope.data.documents.map(d=>[d.id,new Set(tokens(d.title))]));
-  const teaching = corpus.pages.flatMap((page, i) => {
+  const candidates = corpus.pages.flatMap((page) => {
     const document = documents.get(page.documentId);
     if (!document || page.purpose === "noncontent" || !page.text.trim() ||
         (hint&&(page.purpose==="key"||document.kind.endsWith("-key")))||
@@ -809,18 +883,27 @@ export async function retrieveWorkspaceCourseEvidence(
           !finalTeachingPage(scope.data, page.documentId, page.page)||["exam","exam-key","assignment-key","scope-guide"].includes(document.kind))) return [];
     if(selected?.size===1&&requestedPage&&page.page!==requestedPage)return [];
     const title=titles.get(document.id)!;
-    let score=0,hits=0;
+    let lexicalScore=0,hits=0;
     for(const term of terms){
       const weight=weights.get(term)!;
-      if(page.terms.has(term)){score+=weight;hits++;}
-      if(title.has(term))score+=0.3*weight;
-      if(terms.length<=3&&page.lower.slice(0,48).includes(term)&&term.length>4)score+=weight;
+      if(page.terms.has(term)){lexicalScore+=weight;hits++;}
+      if(title.has(term))lexicalScore+=0.3*weight;
+      if(terms.length<=3&&page.lower.slice(0,48).includes(term)&&term.length>4)lexicalScore+=weight;
     }
-    score+=hits*hits/Math.max(terms.length,1);
-    if(requestedPage===page.page&&(selected||score>0))score+=12;
-    score+=ranks?.(i)??0;
+    lexicalScore+=hits*hits/Math.max(terms.length,1);
+    const semanticHit = semantic?.get(page.documentId + ":" + page.page);
+    const semanticRank = isSemanticRelevant(semanticHit) ? semanticHit?.rank : undefined;
+    if (!lexicalScore && !semanticRank && !selected) return [];
+    return [{ page, document, lexicalScore, semanticRank }];
+  });
+  const lexicalRanks = semantic ? rankByScore(candidates, (item) => item.lexicalScore) : null;
+  const teaching = candidates.flatMap((candidate) => {
+    const base = semantic
+      ? rrfScore(lexicalRanks?.get(candidate), candidate.semanticRank) * RRF_SCALE
+      : candidate.lexicalScore;
+    const score = base + (requestedPage === candidate.page.page && (selected || base > 0) ? 12 : 0);
     if (!score && !selected) return [];
-    return [{ page, document, score }];
+    return [{ page: candidate.page, document: candidate.document, score }];
   }).sort((a, b) => b.score - a.score);
   const counts=new Map<string,number>();
   const passages=teaching.filter(({document})=>{

@@ -64,10 +64,10 @@ The database measured 94,975,667 bytes at verification. Operational rows include
 
 ### Public RPCs and search
 
-- `hybrid_search` combines halfvec cosine HNSW and full-page GIN text search through reciprocal rank fusion. Results carry the source document ID and physical page.
-- `save_embeddings` writes missing vectors in batches.
+- `vector_search` scans course-partitioned halfvec cosine HNSW indexes and returns top-K semantic page ranks and cosine distances, fused with in-memory TF-IDF rankings via reciprocal rank fusion in the Worker.
+- `save_embeddings` writes missing vectors in batches against partitioned `public.chunks`.
 - `replace_corpus` verifies the manifest and atomically replaces the course pages and chunks.
-- `study_batch` runs study operations atomically. The private `study.chat_search` view unifies message and attachment text.
+- `study_batch` runs study operations atomically. Private chat prefix search uses GIN-indexed `tsvector` columns on `study.chat_messages` and `study.chat_attachment_chunks`.
 
 ### Table counts at verification
 
