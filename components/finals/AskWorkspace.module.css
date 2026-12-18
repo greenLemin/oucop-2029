@@ -122,7 +122,6 @@
 }
 .search input::placeholder { color: var(--muted); }
 .search input:focus {
-  outline: none;
   border-color: var(--accent-line);
   background: var(--surface);
 }
@@ -453,7 +452,7 @@
   field-sizing: content;
   padding: .25rem .35rem;
   border: 0;
-  outline: none;
+  border-radius: var(--radius-sm);
   resize: none;
   background: transparent;
   color: var(--ink);
