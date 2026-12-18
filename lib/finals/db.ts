@@ -1,6 +1,7 @@
 import { study } from "@/db";
 import { env } from "cloudflare:workers";
 import { getAccount } from "@/app/account";
+import { meteredBucket } from "@/lib/subrequest-budget";
 
 export const config = env as typeof env & {
   OU_LITELLM_API_KEY?: string;
@@ -18,6 +19,16 @@ export const config = env as typeof env & {
   FINALS_AI_USER_CONCURRENT?: string;
   FINALS_AI_IP_CONCURRENT?: string;
   FINALS_AI_GLOBAL_CONCURRENT?: string;
+  FINALS_GUEST_CHAT_WRITES_USER_PER_MINUTE?: string;
+  FINALS_GUEST_CHAT_WRITES_IP_PER_MINUTE?: string;
+  FINALS_GUEST_CHAT_WRITES_GLOBAL_PER_MINUTE?: string;
+  FINALS_GUEST_CHAT_MAX_GLOBAL_THREADS?: string;
+  FINALS_GUEST_CHAT_MAX_GLOBAL_SKILLS?: string;
+  FINALS_GUEST_CHAT_MAX_GLOBAL_BYTES?: string;
+  FINALS_GUEST_CHAT_MAX_GLOBAL_CHUNKS?: string;
+  FINALS_GUEST_CHAT_MAX_GLOBAL_CHUNK_CHARS?: string;
+  FINALS_GUEST_CHAT_MAX_GLOBAL_MESSAGES?: string;
+  FINALS_GUEST_CHAT_MAX_GLOBAL_MESSAGE_CHARS?: string;
   FINALS_EMBEDDING_ENDPOINT?: string;
   FINALS_EMBEDDING_MODEL?: string;
   FINALS_EMBEDDING_DIMENSIONS?: string;
@@ -39,7 +50,10 @@ export const config = env as typeof env & {
 };
 
 export function db() { return study; }
-export function bucket() { return env.COURSE_PDFS; }
+export function bucket() {
+  const value = env.COURSE_PDFS;
+  return value ? meteredBucket(value) : value;
+}
 
 export function assertSameOrigin(request: Request) {
   const method = request.method.toUpperCase();

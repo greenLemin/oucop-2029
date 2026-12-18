@@ -1,0 +1,1456 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { Miniflare } from "miniflare";
+
+const schemaSql = `
+CREATE TABLE finals_ai_active (
+  call_id TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY(call_id, scope_key)
+);
+CREATE TABLE finals_ai_admissions (
+  call_id TEXT NOT NULL,
+  scope_key TEXT NOT NULL,
+  window_start INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY(call_id, scope_key)
+);
+CREATE TABLE chat_threads (
+  id TEXT PRIMARY KEY NOT NULL,
+  owner_id TEXT NOT NULL,
+  title TEXT DEFAULT 'New chat' NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  head_id TEXT,
+  revision INTEGER DEFAULT 0 NOT NULL,
+  thread_skill_ids TEXT DEFAULT '[]' NOT NULL,
+  active_run_id TEXT,
+  pinned INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE chat_messages (
+  id TEXT PRIMARY KEY NOT NULL,
+  thread_id TEXT NOT NULL,
+  parent_id TEXT,
+  role TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  text TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'complete',
+  citations TEXT,
+  quiz_eligible INTEGER,
+  usage TEXT,
+  payload TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE chat_runs (
+  id TEXT PRIMARY KEY NOT NULL,
+  thread_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  assistant_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  model TEXT,
+  effort TEXT,
+  payload TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE chat_message_reasoning (
+  message_id TEXT PRIMARY KEY NOT NULL,
+  content TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  replay TEXT
+);
+CREATE TABLE chat_attachments (
+  id TEXT PRIMARY KEY NOT NULL,
+  thread_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  object_key TEXT NOT NULL,
+  status TEXT NOT NULL,
+  extracted_text TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE chat_attachment_chunks (
+  id TEXT PRIMARY KEY NOT NULL,
+  attachment_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  locator TEXT,
+  UNIQUE (attachment_id, ordinal)
+);
+CREATE TABLE chat_skills (
+  id TEXT PRIMARY KEY NOT NULL,
+  owner_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL,
+  description TEXT NOT NULL,
+  instructions TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (owner_id, slug)
+);
+CREATE TABLE chat_quizzes (
+  id TEXT PRIMARY KEY NOT NULL,
+  owner_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  message_id TEXT NOT NULL UNIQUE,
+  payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE chat_quiz_attempts (
+  id TEXT PRIMARY KEY NOT NULL,
+  quiz_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (quiz_id, owner_id)
+);
+CREATE TABLE chat_checkpoints (
+  id TEXT PRIMARY KEY NOT NULL,
+  thread_id TEXT NOT NULL,
+  owner_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE (thread_id, message_id)
+);
+CREATE TABLE chat_vector_shards (
+  attachment_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  object_key TEXT NOT NULL,
+  PRIMARY KEY (attachment_id, model, ordinal)
+);
+CREATE TABLE chat_history_vectors (
+  message_id TEXT PRIMARY KEY NOT NULL,
+  thread_id TEXT NOT NULL,
+  model TEXT NOT NULL,
+  "values" TEXT NOT NULL
+);
+CREATE TABLE chat_upload_sessions (
+  attachment_id TEXT PRIMARY KEY,
+  upload_id TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'open',
+  created_at INTEGER NOT NULL,
+  lease_token TEXT,
+  lease_at INTEGER
+);
+CREATE TABLE chat_upload_parts (
+  attachment_id TEXT NOT NULL,
+  part_number INTEGER NOT NULL,
+  etag TEXT NOT NULL,
+  PRIMARY KEY (attachment_id, part_number)
+);
+CREATE TABLE chat_capabilities (
+  key TEXT PRIMARY KEY NOT NULL,
+  fingerprint TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+`;
+
+const studyBatchLog = [];
+
+const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(schemaSql);
+
+function assertBooleanWhere(sql) {
+  if (
+    /\bWHERE\s+-?\d+(?=\s*(?:$|\)|AND\b|OR\b|ON\b|ORDER\b|LIMIT\b|GROUP\b|UNION\b))/i.test(
+      sql,
+    )
+  )
+    throw new Error("Invalid non-boolean WHERE predicate: " + sql);
+}
+
+function translateQuery(pgQuery, args) {
+  const trimmed = pgQuery.trim();
+  if (
+    !/^(select|insert into|update|delete from|with)\s/i.test(trimmed) ||
+    /(;|--|\/\*)/.test(trimmed) ||
+    !/\b(finals_[a-z_]+|chat_[a-z_]+)\b/i.test(trimmed)
+  ) {
+    throw new Error("Invalid study operation: " + trimmed);
+  }
+  const bound = [];
+  const sql = trimmed.replace(/\(\$1->>?(\d+)\)(?:::bigint)?/g, (_, idx) => {
+    bound.push(args[Number(idx)]);
+    return "?";
+  });
+  assertBooleanWhere(sql);
+  return { sql, bound };
+}
+assert.throws(
+  () =>
+    translateQuery(
+      "INSERT INTO finals_ai_admissions(call_id) SELECT ($1->>'0') WHERE 0",
+      ["lock"],
+    ),
+  /non-boolean WHERE/,
+  "mock must reject integer WHERE predicates like PostgreSQL",
+);
+
+function runStudyBatch(statements) {
+  studyBatchLog.push(statements.map((item) => item.query));
+  const out = [];
+  sqlite.exec("BEGIN");
+  try {
+    for (const item of statements) {
+      if (
+        /\b(chat_search|to_tsvector|websearch_to_tsquery|#>>)\b/i.test(
+          item.query,
+        ) ||
+        /\bWITH RECURSIVE\b/i.test(item.query)
+      ) {
+        out.push({ results: [], meta: { changes: 0 }, success: true });
+        continue;
+      }
+      const { sql, bound } = translateQuery(item.query, item.args ?? []);
+      const stmt = sqlite.prepare(sql);
+      if (/^(select|with recursive)\s|\breturning\b/i.test(sql)) {
+        const rows = stmt.all(...bound);
+        out.push({ results: rows, meta: { changes: rows.length }, success: true });
+      } else {
+        const info = stmt.run(...bound);
+        out.push({ results: [], meta: { changes: Number(info.changes ?? 0) }, success: true });
+      }
+    }
+    sqlite.exec("COMMIT");
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    throw error;
+  }
+  return out;
+}
+
+function admitAiCall(params) {
+  const now = Number(params.p_now);
+  const windowStart = Number(params.p_window_start);
+  const callId = String(params.p_call_id);
+  const admissionExpires = Number(params.p_admission_expires_at);
+  const activeExpires = Number(params.p_active_expires_at);
+  let hash = 0;
+  for (const ch of callId) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
+  const stripe = hash & 15;
+  const checks = [];
+  const addExact = (scopeKey, perMinute, concurrent, deniedScope) => {
+    if (scopeKey == null) return;
+    const key = String(scopeKey);
+    checks.push({
+      scopeKey: key,
+      legacy: key,
+      exact: true,
+      perMinute: Number(perMinute),
+      concurrent: Number(concurrent),
+      deniedScope,
+    });
+  };
+  addExact(params.p_user_scope, params.p_user_per_minute, params.p_user_concurrent, "user");
+  addExact(params.p_anon_ip_scope, params.p_anon_ip_per_minute, params.p_anon_ip_concurrent, "anon-ip");
+  addExact(params.p_ip_scope, params.p_ip_per_minute, params.p_ip_concurrent, "ip");
+  if (params.p_anon_global_per_minute != null) {
+    checks.push({
+      scopeKey: `anon-global:${stripe}`,
+      legacy: "anon-global",
+      exact: false,
+      perMinute: Number(params.p_anon_global_per_minute),
+      concurrent: Number(params.p_anon_global_concurrent),
+      deniedScope: "anon-global",
+    });
+  }
+  checks.push({
+    scopeKey: `global:${stripe}`,
+    legacy: "global",
+    exact: false,
+    perMinute: Number(params.p_global_per_minute),
+    concurrent: Number(params.p_global_concurrent),
+    deniedScope: "global",
+  });
+
+  sqlite.prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").run(now);
+  sqlite.prepare("DELETE FROM finals_ai_active WHERE expires_at<=?").run(now);
+  const rateCount = (check) =>
+    check.exact
+      ? sqlite.prepare(
+          "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?",
+        ).get(check.scopeKey, windowStart, now).c
+      : sqlite.prepare(
+          "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE (scope_key=? OR scope_key LIKE ?) AND window_start=? AND expires_at>?",
+        ).get(check.legacy, check.legacy + ":%", windowStart, now).c;
+  const concurrentCount = (check) =>
+    check.exact
+      ? sqlite.prepare(
+          "SELECT COUNT(*) AS c FROM finals_ai_active WHERE scope_key=? AND expires_at>?",
+        ).get(check.scopeKey, now).c
+      : sqlite.prepare(
+          "SELECT COUNT(*) AS c FROM finals_ai_active WHERE (scope_key=? OR scope_key LIKE ?) AND expires_at>?",
+        ).get(check.legacy, check.legacy + ":%", now).c;
+
+  for (const check of checks) {
+    if (Number(rateCount(check)) >= check.perMinute) {
+      return { admitted: false, scope: check.deniedScope, kind: "rate" };
+    }
+    if (Number(concurrentCount(check)) >= check.concurrent) {
+      return { admitted: false, scope: check.deniedScope, kind: "concurrency" };
+    }
+  }
+  for (const check of checks) {
+    sqlite.prepare(
+      "INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) VALUES (?,?,?,?)",
+    ).run(callId, check.scopeKey, windowStart, admissionExpires);
+    sqlite.prepare(
+      "INSERT INTO finals_ai_active(call_id,scope_key,expires_at) VALUES (?,?,?)",
+    ).run(callId, check.scopeKey, activeExpires);
+  }
+  return { admitted: true };
+}
+
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url, "http://127.0.0.1");
+  if (url.pathname === "/auth/v1/user") {
+    const auth = req.headers.authorization || "";
+    if (auth === "Bearer student-token") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        id: "student-1",
+        email: "student@ou.edu",
+        email_confirmed_at: "2026-01-01T00:00:00Z",
+        app_metadata: {},
+      }));
+      return;
+    }
+    if (auth === "Bearer admin-token") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        id: "admin-1",
+        email: "admin@ou.edu",
+        email_confirmed_at: "2026-01-01T00:00:00Z",
+        app_metadata: { oucop_admin: true },
+      }));
+      return;
+    }
+    res.writeHead(401, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ error: "unauthorized" }));
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/study_batch" && req.method === "POST") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    try {
+      const data = runStudyBatch(body.statements ?? []);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(data));
+    } catch (error) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: error.message, code: "P0001" }));
+    }
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/admit_ai_call" && req.method === "POST") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(admitAiCall(body)));
+    return;
+  }
+  if (url.pathname === "/chat/completions" && req.method === "POST") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const bodyText = Buffer.concat(chunks).toString("utf8");
+    const eligibilityCall = bodyText.includes("Classify the supplied answer");
+    const content = eligibilityCall ? '{"eligible":false}' : "A".repeat(5_000);
+    const payload =
+      `data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: null }] })}\n\n` +
+      `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n` +
+      "data: [DONE]\n\n";
+    res.writeHead(200, { "Content-Type": "text/event-stream" });
+    res.end(payload);
+    return;
+  }
+  res.writeHead(404, { "Content-Type": "application/json" });
+  res.end(JSON.stringify({ error: "not found" }));
+});
+
+function loadServerModules(dir) {
+  const modules = [];
+  function walk(current, rel = "") {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const full = join(current, entry.name);
+      const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(full, nextRel);
+      else if (entry.name.endsWith(".js") || entry.name.endsWith(".mjs")) {
+        modules.push({
+          type: "ESModule",
+          path: nextRel,
+          contents: readFileSync(full, "utf8"),
+        });
+      }
+    }
+  }
+  walk(dir);
+  modules.sort((a, b) => (a.path === "index.js" ? -1 : b.path === "index.js" ? 1 : a.path.localeCompare(b.path)));
+  return modules;
+}
+
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const { port } = server.address();
+const supabaseUrl = `http://127.0.0.1:${port}`;
+
+const mf = new Miniflare({
+  compatibilityDate: "2026-05-15",
+  compatibilityFlags: ["nodejs_compat"],
+  modules: loadServerModules("dist/server"),
+  r2Buckets: ["COURSE_PDFS"],
+  bindings: {
+    SUPABASE_URL: supabaseUrl,
+    SUPABASE_PUBLISHABLE_KEY: "test-pub-key",
+    SUPABASE_SECRET_KEY: "test-secret-key",
+    OU_LITELLM_BASE_URL: supabaseUrl,
+    OU_LITELLM_API_KEY: "test-litellm-key",
+    FINALS_RATE_LIMIT_KEY: "test-rate-limit-key",
+    FINALS_GUEST_SIGNING_KEY: "test-guest-signing-key",
+    FINALS_PRIVATE_CHAT: "true",
+    FINALS_GUEST_CHAT_WRITES_IP_PER_MINUTE: "8",
+    FINALS_GUEST_CHAT_WRITES_USER_PER_MINUTE: "20",
+    FINALS_GUEST_CHAT_WRITES_GLOBAL_PER_MINUTE: "100",
+    FINALS_GUEST_CHAT_MAX_GLOBAL_BYTES: String(20 * 1024 * 1024),
+    FINALS_GUEST_CHAT_MAX_GLOBAL_CHUNK_CHARS: "2100000",
+  },
+});
+
+const base = "http://localhost/api/finals/pharmacokinetics/tutor-chat";
+const jsonHeaders = (ip, cookie = "") => ({
+  "Content-Type": "application/json",
+  Origin: "http://localhost",
+  "CF-Connecting-IP": ip,
+  ...(cookie ? { Cookie: cookie } : {}),
+});
+
+try {
+  // 1. Cookieless thread spam from one IP is rate-limited (429 + Retry-After)
+  for (let i = 0; i < 8; i++) {
+    const r = await mf.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.10"),
+      body: JSON.stringify({ title: `spam-${i}` }),
+    });
+    assert.equal(r.status, 201, `cookieless thread ${i} should succeed within IP burst`);
+  }
+  const beforeBlocked = sqlite.prepare("SELECT COUNT(*) AS c FROM chat_threads").get().c;
+  const blocked = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.10"),
+    body: JSON.stringify({ title: "spam-blocked" }),
+  });
+  assert.equal(blocked.status, 429, "9th cookieless POST from same IP must return 429");
+  assert.ok(Number(blocked.headers.get("retry-after")) >= 1, "429 must include Retry-After");
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS c FROM chat_threads").get().c, beforeBlocked);
+  console.log("PASS 1: cookieless IP rate limiting blocks thread spam with 429");
+
+  // 2. Per-guest thread cap (3) and skill cap (3), plus quota recovery on delete
+  let guestCookie = "";
+  const threadIds = [];
+  for (let i = 0; i < 3; i++) {
+    const r = await mf.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.11", guestCookie),
+      body: JSON.stringify({ title: `guest-thread-${i}` }),
+    });
+    assert.equal(r.status, 201);
+    if (!guestCookie) guestCookie = r.headers.get("set-cookie")?.split(";")[0] || "";
+    threadIds.push((await r.json()).thread.id);
+  }
+  const thread4 = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.11", guestCookie),
+    body: JSON.stringify({ title: "guest-thread-4" }),
+  });
+  assert.equal(thread4.status, 429, "4th thread for same guest must return 429");
+
+  // Delete 1 thread (DELETE is not blocked and frees quota)
+  const delThread = await mf.dispatchFetch(`${base}/threads/${threadIds[2]}`, {
+    method: "DELETE",
+    headers: { Origin: "http://localhost", Cookie: guestCookie, "CF-Connecting-IP": "198.51.100.11" },
+  });
+  assert.equal(delThread.status, 204);
+  const threadAfterDel = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.11", guestCookie),
+    body: JSON.stringify({ title: "guest-thread-reclaimed" }),
+  });
+  assert.equal(threadAfterDel.status, 201, "deleting a thread should free guest thread quota");
+
+  // Skills cap (3 per guest)
+  for (let i = 0; i < 3; i++) {
+    const r = await mf.dispatchFetch(`${base}/skills`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.12", guestCookie),
+      body: JSON.stringify({
+        name: `Skill ${i}`,
+        slug: `skill-${i}`,
+        description: "desc",
+        instructions: "do something helpful",
+      }),
+    });
+    assert.equal(r.status, 201);
+  }
+  const skill4 = await mf.dispatchFetch(`${base}/skills`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.12", guestCookie),
+    body: JSON.stringify({
+      name: "Skill 4",
+      slug: "skill-4",
+      description: "desc",
+      instructions: "should fail",
+    }),
+  });
+  assert.equal(skill4.status, 429, "4th skill for same guest must return 429");
+  console.log("PASS 2: per-guest thread cap (3) and skill cap (3) enforced");
+
+  // 3. Guest attachment size cap (5 MiB), count cap (5), guest-chat/ prefix, and extract caps
+  const tRes = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.13"),
+    body: JSON.stringify({ title: "files-thread" }),
+  });
+  assert.equal(tRes.status, 201);
+  const fileCookie = tRes.headers.get("set-cookie")?.split(";")[0] || "";
+  const fileThreadId = (await tRes.json()).thread.id;
+
+  // Oversized direct upload (> 5 MiB) -> 413
+  const oversized = await mf.dispatchFetch(`${base}/threads/${fileThreadId}/attachments?name=huge.pdf`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Length": String(6 * 1024 * 1024),
+      Origin: "http://localhost",
+      Cookie: fileCookie,
+      "CF-Connecting-IP": "198.51.100.13",
+    },
+    body: new Uint8Array(6 * 1024 * 1024),
+  });
+  assert.equal(oversized.status, 413, "guest upload > 5 MiB must return 413");
+
+  // Oversized multipart start (> 5 MiB) -> 413
+  const oversizedMp = await mf.dispatchFetch(`${base}/threads/${fileThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.13", fileCookie),
+    body: JSON.stringify({ name: "huge.pdf", mimeType: "application/pdf", size: 6 * 1024 * 1024 }),
+  });
+  assert.equal(oversizedMp.status, 413, "guest multipart > 5 MiB must return 413");
+
+  // Upload 1 PDF and 4 small text files (5 total)
+  const pdfUpload = await mf.dispatchFetch(`${base}/threads/${fileThreadId}/attachments?name=slides.pdf`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Length": "9",
+      Origin: "http://localhost",
+      Cookie: fileCookie,
+      "CF-Connecting-IP": "198.51.100.13",
+    },
+    body: "%PDF-1.4\n",
+  });
+  assert.equal(pdfUpload.status, 201);
+  const pdfId = (await pdfUpload.json()).attachment.id;
+  const pdfRow = sqlite.prepare("SELECT object_key FROM chat_attachments WHERE id = ?").get(pdfId);
+  assert.ok(pdfRow.object_key.startsWith("guest-chat/"), `guest attachment key must use guest-chat/ prefix, got ${pdfRow.object_key}`);
+
+  const textIds = [];
+  for (let i = 0; i < 4; i++) {
+    const r = await mf.dispatchFetch(`${base}/threads/${fileThreadId}/attachments?name=note-${i}.txt`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "text/plain",
+        "Content-Length": "5",
+        Origin: "http://localhost",
+        Cookie: fileCookie,
+        "CF-Connecting-IP": "198.51.100.14",
+      },
+      body: "hello",
+    });
+    assert.equal(r.status, 201);
+    textIds.push((await r.json()).attachment.id);
+  }
+
+  // 6th file must be rejected with 429 (both direct and multipart)
+  const file6 = await mf.dispatchFetch(`${base}/threads/${fileThreadId}/attachments?name=extra.txt`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "text/plain",
+      "Content-Length": "5",
+      Origin: "http://localhost",
+      Cookie: fileCookie,
+      "CF-Connecting-IP": "198.51.100.14",
+    },
+    body: "extra",
+  });
+  assert.equal(file6.status, 429, "6th guest file must return 429");
+
+  const mp6 = await mf.dispatchFetch(`${base}/threads/${fileThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.14", fileCookie),
+    body: JSON.stringify({ name: "extra.pdf", mimeType: "application/pdf", size: 100 }),
+  });
+  assert.equal(mp6.status, 429, "6th guest multipart file must return 429");
+  console.log("PASS 3: guest file size (5 MiB), count (5), and guest-chat/ R2 prefix enforced");
+
+  // 4. Guest /extract offset & total chunk caps
+  const highOffset = await mf.dispatchFetch(`${base}/threads/${fileThreadId}/attachments/${pdfId}/extract`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.15", fileCookie),
+    body: JSON.stringify({ pages: [{ content: "p", locator: { page: 1 } }], offset: 10000, done: true }),
+  });
+  assert.equal(highOffset.status, 403, "guest extract with offset 10000 must return 403");
+
+  const tooManyPages = await mf.dispatchFetch(`${base}/threads/${fileThreadId}/attachments/${pdfId}/extract`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.15", fileCookie),
+    body: JSON.stringify({
+      pages: Array.from({ length: 51 }, (_, i) => ({ content: `p${i}` })),
+      offset: 0,
+      done: false,
+    }),
+  });
+  assert.equal(tooManyPages.status, 403, "guest extract with > 50 pages per call must return 403");
+
+  const validExtract = await mf.dispatchFetch(`${base}/threads/${fileThreadId}/attachments/${pdfId}/extract`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.15", fileCookie),
+    body: JSON.stringify({ pages: [{ content: "valid page", locator: { page: 1 } }], offset: 0, done: false }),
+  });
+  assert.equal(validExtract.status, 200, "valid guest extract should succeed");
+
+  // Seed chunks up to 500 total for this guest owner, then verify 501st chunk is rejected with 429
+  const insertChunk = sqlite.prepare(
+    "INSERT INTO chat_attachment_chunks (id, attachment_id, ordinal, content, locator) VALUES (?, ?, ?, ?, '{}')",
+  );
+  // 4 text files already have 1 chunk each + 1 pdf chunk = 5 chunks; insert 495 more on pdfId (ordinals 1..495)
+  for (let o = 1; o <= 495; o++) {
+    insertChunk.run(crypto.randomUUID(), pdfId, o, `chunk-${o}`);
+  }
+  const overChunks = await mf.dispatchFetch(`${base}/threads/${fileThreadId}/attachments/${pdfId}/extract`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.15", fileCookie),
+    body: JSON.stringify({ pages: [{ content: "chunk-501" }], offset: 496, done: true }),
+  });
+  assert.equal(overChunks.status, 429, "guest extract exceeding 500 total chunks must return 429");
+  console.log("PASS 4: guest /extract offset and 500-chunk per-owner caps enforced");
+
+  // 5. Atomic per-guest (15 MiB) and global (20 MiB test cap) byte quotas via multipart
+  const q1Thread = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.16"),
+    body: JSON.stringify({ title: "quota-1" }),
+  });
+  const q1Cookie = q1Thread.headers.get("set-cookie")?.split(";")[0] || "";
+  const q1ThreadId = (await q1Thread.json()).thread.id;
+  const fiveMiB = 5 * 1024 * 1024;
+  const q1Attachments = [];
+  for (let i = 0; i < 3; i++) {
+    const r = await mf.dispatchFetch(`${base}/threads/${q1ThreadId}/attachments/multipart`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.16", q1Cookie),
+      body: JSON.stringify({ name: `part-${i}.pdf`, mimeType: "application/pdf", size: fiveMiB }),
+    });
+    assert.equal(r.status, 200, `5 MiB reservation ${i} should fit in 15 MiB per-guest quota`);
+    q1Attachments.push((await r.json()).attachment.id);
+  }
+  const q1Over = await mf.dispatchFetch(`${base}/threads/${q1ThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.16", q1Cookie),
+    body: JSON.stringify({ name: "over-owner.pdf", mimeType: "application/pdf", size: 1 }),
+  });
+  assert.equal(q1Over.status, 429, "exceeding 15 MiB per-guest byte quota must return 429");
+
+  // Second guest pushes global guest bytes to ~20 MiB, then third guest is blocked by global byte cap
+  const q2Thread = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.17"),
+    body: JSON.stringify({ title: "quota-2" }),
+  });
+  const q2Cookie = q2Thread.headers.get("set-cookie")?.split(";")[0] || "";
+  const q2ThreadId = (await q2Thread.json()).thread.id;
+  const q2Res = await mf.dispatchFetch(`${base}/threads/${q2ThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.17", q2Cookie),
+    body: JSON.stringify({ name: "global-fill.pdf", mimeType: "application/pdf", size: 4 * 1024 * 1024 }),
+  });
+  assert.equal(q2Res.status, 200);
+  const q2OverGlobal = await mf.dispatchFetch(`${base}/threads/${q2ThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.17", q2Cookie),
+    body: JSON.stringify({ name: "global-over.pdf", mimeType: "application/pdf", size: 2 * 1024 * 1024 }),
+  });
+  assert.equal(q2OverGlobal.status, 429, "exceeding global guest byte quota must return 429");
+
+  // Deleting an open multipart attachment frees quota
+  const delMp = await mf.dispatchFetch(`${base}/threads/${q1ThreadId}/attachments/${q1Attachments[0]}`, {
+    method: "DELETE",
+    headers: { Origin: "http://localhost", Cookie: q1Cookie, "CF-Connecting-IP": "198.51.100.16" },
+  });
+  assert.equal(delMp.status, 204);
+  const q2AfterDel = await mf.dispatchFetch(`${base}/threads/${q2ThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.17", q2Cookie),
+    body: JSON.stringify({ name: "global-after-delete.pdf", mimeType: "application/pdf", size: 2 * 1024 * 1024 }),
+  });
+  assert.equal(q2AfterDel.status, 200, "deleting a guest attachment must reclaim global byte quota");
+  console.log("PASS 5: atomic per-guest (15 MiB) and global guest byte quotas enforced and reclaimed on delete");
+
+  // 6. Expired guest thread cleanup (> 7 days old)
+  const expiredTs = Date.now() - 8 * 24 * 60 * 60 * 1000;
+  sqlite.prepare("UPDATE chat_threads SET updated_at = ? WHERE id = ?").run(expiredTs, fileThreadId);
+  const triggerCleanup = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.18"),
+    body: JSON.stringify({ title: "trigger-cleanup" }),
+  });
+  assert.equal(triggerCleanup.status, 201);
+  const expiredRow = sqlite.prepare("SELECT id FROM chat_threads WHERE id = ?").get(fileThreadId);
+  assert.equal(expiredRow, undefined, "expired guest thread (>7d) must be purged");
+  const expiredAtt = sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE thread_id = ?").get(fileThreadId).c;
+  assert.equal(expiredAtt, 0, "expired guest thread attachments must be purged");
+  console.log("PASS 6: expired guest threads and attachments purged cleanly");
+
+  // 7. Signed-in student tutor chat and admin private chat keep existing limits & private-chat/ prefix
+  let studentThreadId = "";
+  for (let i = 0; i < 4; i++) {
+    const r = await mf.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.10", "oucop_access=student-token"),
+      body: JSON.stringify({ title: `student-thread-${i}` }),
+    });
+    assert.equal(r.status, 201, `signed-in student thread ${i} must not hit guest cap or guest IP rate limit`);
+    studentThreadId = (await r.json()).thread.id;
+  }
+  const studentFile = await mf.dispatchFetch(`${base}/threads/${studentThreadId}/attachments?name=lecture.pdf`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Length": "9",
+      Origin: "http://localhost",
+      Cookie: "oucop_access=student-token",
+      "CF-Connecting-IP": "198.51.100.10",
+    },
+    body: "%PDF-1.4\n",
+  });
+  assert.equal(studentFile.status, 201);
+  const studentFileId = (await studentFile.json()).attachment.id;
+  const studentKey = sqlite.prepare("SELECT object_key FROM chat_attachments WHERE id = ?").get(studentFileId).object_key;
+  assert.ok(studentKey.startsWith("private-chat/"), `signed-in attachment must keep private-chat/ prefix, got ${studentKey}`);
+
+  const studentExtract = await mf.dispatchFetch(`${base}/threads/${studentThreadId}/attachments/${studentFileId}/extract`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.10", "oucop_access=student-token"),
+    body: JSON.stringify({ pages: [{ content: "page 601", locator: { page: 601 } }], offset: 600, done: true }),
+  });
+  assert.equal(studentExtract.status, 200, "signed-in student extract at offset 600 must still succeed");
+
+  for (let i = 0; i < 4; i++) {
+    const r = await mf.dispatchFetch("http://localhost/api/chat/threads", {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.10", "oucop_access=admin-token"),
+      body: JSON.stringify({ title: `admin-thread-${i}` }),
+    });
+    assert.equal(r.status, 201, `admin private chat thread ${i} must succeed`);
+  }
+  console.log("PASS 7: signed-in student tutor chat and admin private chat preserve existing limits");
+
+  // 8. Guest thread + attachment transfer cleanly on sign-in via importTutorThreads
+  const syncThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.19"),
+    body: JSON.stringify({ title: "guest-sync-thread" }),
+  });
+  assert.equal(syncThreadRes.status, 201);
+  const syncGuestCookie = syncThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
+  const syncThreadId = (await syncThreadRes.json()).thread.id;
+  const syncFileRes = await mf.dispatchFetch(`${base}/threads/${syncThreadId}/attachments?name=sync.txt`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "text/plain",
+      "Content-Length": "4",
+      Origin: "http://localhost",
+      Cookie: syncGuestCookie,
+      "CF-Connecting-IP": "198.51.100.19",
+    },
+    body: "sync",
+  });
+  assert.equal(syncFileRes.status, 201);
+  const importRes = await mf.dispatchFetch("http://localhost/api/finals/tutor-import", {
+    method: "POST",
+    headers: {
+      Origin: "http://localhost",
+      Cookie: `${syncGuestCookie}; oucop_access=student-token`,
+      "CF-Connecting-IP": "198.51.100.19",
+    },
+  });
+  assert.equal(importRes.status, 200, "tutor-import should transfer guest threads cleanly");
+  assert.equal((await importRes.json()).status, "imported", "tutor-import should report imported threads");
+  const transferred = await mf.dispatchFetch(`${base}/threads/${syncThreadId}`, {
+    method: "GET",
+    headers: {
+      Origin: "http://localhost",
+      Cookie: "oucop_access=student-token",
+    },
+  });
+  assert.equal(transferred.status, 200, "signed-in student should access transferred guest thread");
+  const transferredData = await transferred.json();
+  assert.equal(transferredData.attachments.length, 1, "transferred thread should preserve guest attachment");
+  console.log("PASS 8: importTutorThreads transfers guest threads and attachments cleanly on sign-in");
+
+  // 9. Invalid requests do not spend guest write rate-limit budget
+  const quotaLogStart = studyBatchLog.length;
+  const invalidIp = "198.51.100.20";
+  const writeAdmissions = () =>
+    sqlite.prepare("SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key LIKE 'chat-write:%'").get().c;
+  const beforeInvalid = writeAdmissions();
+  for (let i = 0; i < 10; i++) {
+    const r = await mf.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders(invalidIp),
+      body: "{not-json",
+    });
+    assert.equal(r.status, 400, `invalid JSON request ${i} must return 400, not spend write limit`);
+  }
+  assert.equal(writeAdmissions(), beforeInvalid, "invalid requests must not insert chat-write admissions");
+  const afterInvalid = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(invalidIp),
+    body: JSON.stringify({ title: "after-invalid-requests" }),
+  });
+  assert.equal(afterInvalid.status, 201, "valid request after invalid burst must still be allowed");
+  console.log("PASS 9: invalid guest requests do not consume write rate-limit budget");
+
+  // 10. Concurrent guest quota writes are serialized with advisory lock marker
+  const raceIp = "198.51.100.21";
+  const raceSeed = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(raceIp),
+    body: JSON.stringify({ title: "race-seed" }),
+  });
+  assert.equal(raceSeed.status, 201);
+  const raceCookie = raceSeed.headers.get("set-cookie")?.split(";")[0] || "";
+  const raceSeedId = (await raceSeed.json()).thread.id;
+  const raceDelete = await mf.dispatchFetch(`${base}/threads/${raceSeedId}`, {
+    method: "DELETE",
+    headers: { Origin: "http://localhost", Cookie: raceCookie, "CF-Connecting-IP": raceIp },
+  });
+  assert.equal(raceDelete.status, 204);
+  const raceStamp = Date.now();
+  const concurrentThreads = await Promise.all(
+    Array.from({ length: 5 }, (_, i) =>
+      mf.dispatchFetch(`${base}/threads`, {
+        method: "POST",
+        headers: jsonHeaders(raceIp, raceCookie),
+        body: JSON.stringify({ title: `race-thread-${raceStamp}-${i}` }),
+      }),
+    ),
+  );
+  const threadStatuses = concurrentThreads.map((r) => r.status).sort();
+  assert.deepEqual(threadStatuses, [201, 201, 201, 429, 429], "concurrent guest thread cap must hold at 3");
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_threads WHERE title LIKE ?").get(`race-thread-${raceStamp}-%`).c,
+    3,
+    "exactly 3 concurrent guest threads may be stored",
+  );
+  const quotaBatches = studyBatchLog
+    .slice(quotaLogStart)
+    .filter((queries) => queries.some((query) => /INSERT INTO chat_(threads|skills|attachments|attachment_chunks)\b/i.test(query)));
+  assert.ok(quotaBatches.length > 0, "expected guest quota batches in log");
+  for (const queries of quotaBatches) {
+    assert.match(
+      queries[0] || "",
+      /INSERT INTO finals_ai_admissions/i,
+      "every guest quota write batch must include the study_batch advisory-lock marker",
+    );
+    assert.match(
+      queries[0] || "",
+      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
+      "guest quota advisory-lock marker must use a valid boolean WHERE predicate",
+    );
+  }
+  console.log("PASS 10: concurrent guest thread writes serialize with advisory-lock marker and honor cap");
+
+  // 11. Stale upload reservations are reclaimed/ignored instead of locking out global quota
+  const staleAt = Date.now() - 2 * 60 * 60 * 1000;
+  sqlite.prepare("UPDATE chat_attachments SET created_at=? WHERE status='uploading'").run(staleAt);
+  sqlite.prepare("UPDATE chat_upload_sessions SET created_at=? WHERE state='open'").run(staleAt);
+  const staleTemplate = sqlite.prepare("SELECT thread_id,user_id FROM chat_attachments WHERE status='uploading' LIMIT 1").get();
+  assert.ok(staleTemplate, "expected earlier multipart reservations to test stale reclaim");
+  const insertStale = sqlite.prepare(
+    "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,extracted_text,created_at) VALUES (?,?,?,?,?,?,?,'uploading',NULL,?)",
+  );
+  insertStale.run(crypto.randomUUID(), staleTemplate.thread_id, staleTemplate.user_id, "stale-old.txt", "text/plain", 1024, "guest-chat/stale/old", staleAt);
+  insertStale.run(crypto.randomUUID(), staleTemplate.thread_id, staleTemplate.user_id, "stale-huge.txt", "text/plain", 20 * 1024 * 1024, "guest-chat/stale/huge", staleAt + 2000);
+  const staleIp = "198.51.100.23";
+  const staleThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(staleIp),
+    body: JSON.stringify({ title: "stale-reclaim-thread" }),
+  });
+  assert.equal(staleThreadRes.status, 201);
+  const staleCookie = staleThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
+  const staleThreadId = (await staleThreadRes.json()).thread.id;
+  const staleUpload = await mf.dispatchFetch(`${base}/threads/${staleThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders(staleIp, staleCookie),
+    body: JSON.stringify({ name: "fresh.pdf", mimeType: "application/pdf", size: 5 * 1024 * 1024 }),
+  });
+  assert.equal(staleUpload.status, 200, "stale reservations must not lock out global guest byte quota");
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE name='stale-old.txt'").get().c,
+    0,
+    "expired direct/old upload reservation should be purged",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE name='stale-huge.txt'").get().c,
+    1,
+    "cleanup is bounded to 5 rows; quota must still ignore the remaining expired reservation",
+  );
+  const concurrentUploads = await Promise.all(
+    Array.from({ length: 4 }, (_, i) =>
+      mf.dispatchFetch(`${base}/threads/${staleThreadId}/attachments/multipart`, {
+        method: "POST",
+        headers: jsonHeaders(staleIp, staleCookie),
+        body: JSON.stringify({ name: `race-file-${i}.pdf`, mimeType: "application/pdf", size: 5 * 1024 * 1024 }),
+      }),
+    ),
+  );
+  const uploadStatuses = concurrentUploads.map((r) => r.status).sort();
+  assert.deepEqual(uploadStatuses, [200, 200, 429, 429], "concurrent guest file byte quota must hold at 15 MiB");
+  const activeGuestFiles = sqlite
+    .prepare("SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS bytes FROM chat_attachments WHERE user_id LIKE 'tutor:%:guest:%' AND status='uploading'")
+    .get();
+  assert.equal(Number(activeGuestFiles.c), 3);
+  assert.equal(Number(activeGuestFiles.bytes), 3 * 5 * 1024 * 1024);
+  console.log("PASS 11: stale upload reservations are reclaimed/ignored and concurrent byte quota stays atomic");
+
+  // 12. Expired guest skill purge skips skills referenced by active threads
+  const skillIp = "198.51.100.24";
+  const skillThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(skillIp),
+    body: JSON.stringify({ title: "skill-ref-thread" }),
+  });
+  assert.equal(skillThreadRes.status, 201);
+  const skillCookie = skillThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
+  const skillThreadId = (await skillThreadRes.json()).thread.id;
+  const createSkill = async (slug) => {
+    const r = await mf.dispatchFetch(`${base}/skills`, {
+      method: "POST",
+      headers: jsonHeaders(skillIp, skillCookie),
+      body: JSON.stringify({ name: slug, slug, description: "d", instructions: "do helpful things" }),
+    });
+    assert.equal(r.status, 201);
+    return (await r.json()).skill.id;
+  };
+  const referencedSkill = await createSkill("referenced-skill");
+  const unreferencedSkill = await createSkill("unreferenced-skill");
+  sqlite.prepare("UPDATE chat_threads SET thread_skill_ids=? WHERE id=?").run(JSON.stringify([referencedSkill]), skillThreadId);
+  const skillExpired = Date.now() - 8 * 24 * 60 * 60 * 1000;
+  sqlite.prepare("UPDATE chat_skills SET updated_at=? WHERE owner_id=(SELECT owner_id FROM chat_threads WHERE id=?)").run(skillExpired, skillThreadId);
+  sqlite.prepare("UPDATE chat_threads SET updated_at=? WHERE id=?").run(Date.now(), skillThreadId);
+  const purgeTrigger = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.25"),
+    body: JSON.stringify({ title: "skill-purge-trigger" }),
+  });
+  assert.equal(purgeTrigger.status, 201);
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_skills WHERE id=?").get(referencedSkill).c,
+    1,
+    "expired skill referenced by an active thread must not be purged",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_skills WHERE id=?").get(unreferencedSkill).c,
+    0,
+    "unreferenced expired guest skill should be purged",
+  );
+  console.log("PASS 12: expired guest skill purge preserves active thread references");
+
+  // 13. Per-owner and global extracted chunk text caps
+  const chunkLogStart = studyBatchLog.length;
+  const chunkIp = "198.51.100.26";
+  const chunkThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(chunkIp),
+    body: JSON.stringify({ title: "chunk-text-cap" }),
+  });
+  assert.equal(chunkThreadRes.status, 201);
+  const chunkCookie = chunkThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
+  const chunkThreadId = (await chunkThreadRes.json()).thread.id;
+  const chunkPdf = await mf.dispatchFetch(`${base}/threads/${chunkThreadId}/attachments?name=chunk.pdf`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Length": "9",
+      Origin: "http://localhost",
+      Cookie: chunkCookie,
+      "CF-Connecting-IP": chunkIp,
+    },
+    body: "%PDF-1.4\n",
+  });
+  assert.equal(chunkPdf.status, 201);
+  const chunkPdfId = (await chunkPdf.json()).attachment.id;
+  sqlite.prepare(
+    "INSERT INTO chat_attachment_chunks (id,attachment_id,ordinal,content,locator) VALUES (?,?,?,?, '{}')",
+  ).run(crypto.randomUUID(), chunkPdfId, 0, "x".repeat(2_000_000));
+  const overOwnerChunkChars = await mf.dispatchFetch(`${base}/threads/${chunkThreadId}/attachments/${chunkPdfId}/extract`, {
+    method: "POST",
+    headers: jsonHeaders(chunkIp, chunkCookie),
+    body: JSON.stringify({ pages: [{ content: "overflow" }], offset: 1, done: true }),
+  });
+  assert.equal(overOwnerChunkChars.status, 429, "guest owner chunk character cap must be enforced");
+  const replaceChunk = await mf.dispatchFetch(`${base}/threads/${chunkThreadId}/attachments/${chunkPdfId}/extract`, {
+    method: "POST",
+    headers: jsonHeaders(chunkIp, chunkCookie),
+    body: JSON.stringify({ pages: [{ content: "small" }], offset: 0, done: true }),
+  });
+  assert.equal(replaceChunk.status, 200, "replacing a chunk must account for excluded ordinal range");
+  assert.equal(
+    sqlite.prepare("SELECT content FROM chat_attachment_chunks WHERE attachment_id=? AND ordinal=0").get(chunkPdfId).content,
+    "small",
+  );
+  const globalChunkIp = "198.51.100.27";
+  const globalChunkThread = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(globalChunkIp),
+    body: JSON.stringify({ title: "global-chunk-fill" }),
+  });
+  const globalChunkCookie = globalChunkThread.headers.get("set-cookie")?.split(";")[0] || "";
+  const globalChunkThreadId = (await globalChunkThread.json()).thread.id;
+  const globalChunkPdf = await mf.dispatchFetch(`${base}/threads/${globalChunkThreadId}/attachments?name=fill.pdf`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Length": "9",
+      Origin: "http://localhost",
+      Cookie: globalChunkCookie,
+      "CF-Connecting-IP": globalChunkIp,
+    },
+    body: "%PDF-1.4\n",
+  });
+  assert.equal(globalChunkPdf.status, 201);
+  const globalChunkPdfId = (await globalChunkPdf.json()).attachment.id;
+  sqlite.prepare(
+    "INSERT INTO chat_attachment_chunks (id,attachment_id,ordinal,content,locator) VALUES (?,?,?,?, '{}')",
+  ).run(crypto.randomUUID(), globalChunkPdfId, 0, "a".repeat(1_500_000));
+  const globalChunkIpB = "198.51.100.28";
+  const globalChunkThreadB = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(globalChunkIpB),
+    body: JSON.stringify({ title: "global-chunk-over" }),
+  });
+  const globalChunkCookieB = globalChunkThreadB.headers.get("set-cookie")?.split(";")[0] || "";
+  const globalChunkThreadIdB = (await globalChunkThreadB.json()).thread.id;
+  const globalChunkPdfB = await mf.dispatchFetch(`${base}/threads/${globalChunkThreadIdB}/attachments?name=over.pdf`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Length": "9",
+      Origin: "http://localhost",
+      Cookie: globalChunkCookieB,
+      "CF-Connecting-IP": globalChunkIpB,
+    },
+    body: "%PDF-1.4\n",
+  });
+  assert.equal(globalChunkPdfB.status, 201);
+  const globalChunkPdfIdB = (await globalChunkPdfB.json()).attachment.id;
+  const overGlobalChunks = await mf.dispatchFetch(`${base}/threads/${globalChunkThreadIdB}/attachments/${globalChunkPdfIdB}/extract`, {
+    method: "POST",
+    headers: jsonHeaders(globalChunkIpB, globalChunkCookieB),
+    body: JSON.stringify({
+      pages: Array.from({ length: 50 }, () => ({ content: "b".repeat(14_000) })),
+      offset: 0,
+      done: true,
+    }),
+  });
+  assert.equal(overGlobalChunks.status, 429, "global guest chunk character cap must be enforced");
+  const underGlobalChunks = await mf.dispatchFetch(`${base}/threads/${globalChunkThreadIdB}/attachments/${globalChunkPdfIdB}/extract`, {
+    method: "POST",
+    headers: jsonHeaders(globalChunkIpB, globalChunkCookieB),
+    body: JSON.stringify({ pages: [{ content: "ok" }], offset: 0, done: true }),
+  });
+  assert.equal(underGlobalChunks.status, 200, "small guest extract under global chunk cap must succeed");
+  const chunkBatches = studyBatchLog
+    .slice(chunkLogStart)
+    .filter((queries) => queries.some((query) => /INSERT INTO chat_attachment_chunks\(id,attachment_id,ordinal,content,locator\)/i.test(query)));
+  assert.ok(chunkBatches.length >= 2, "expected guest chunk insert batches");
+  for (const queries of chunkBatches) {
+    assert.match(queries[0] || "", /INSERT INTO finals_ai_admissions/i);
+    assert.match(
+      queries[0] || "",
+      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
+    );
+  }
+  console.log("PASS 13: per-owner and global extracted chunk text caps enforced atomically");
+
+  // 14. Guest message/run count and transcript text caps
+  const runLogStart = studyBatchLog.length;
+  const alias = "DeepSeek V4 Flash 1017";
+  const capabilityFingerprint = createHash("sha256")
+    .update(JSON.stringify(["test-litellm-key", alias]))
+    .digest("hex");
+  sqlite.prepare(
+    "INSERT OR REPLACE INTO chat_capabilities (key,fingerprint,payload,updated_at) VALUES (?,?,?,?)",
+  ).run("deepseek", capabilityFingerprint, JSON.stringify({ efforts: ["off"], media: [], usage: false }), Date.now());
+  const messageCapIp = "198.51.100.29";
+  const messageCapThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(messageCapIp),
+    body: JSON.stringify({ title: "message-cap-thread" }),
+  });
+  assert.equal(messageCapThreadRes.status, 201);
+  const messageCapCookie = messageCapThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
+  const messageCapThreadId = (await messageCapThreadRes.json()).thread.id;
+  const insertMessage = sqlite.prepare(
+    "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,'x','complete','{}')",
+  );
+  for (let i = 0; i < 300; i++) insertMessage.run(crypto.randomUUID(), messageCapThreadId, Date.now() + i);
+  const overMessages = await mf.dispatchFetch(`${base}/threads/${messageCapThreadId}/runs`, {
+    method: "POST",
+    headers: jsonHeaders(messageCapIp, messageCapCookie),
+    body: JSON.stringify({ id: crypto.randomUUID(), text: "hello", model: "deepseek", effort: "off" }),
+  });
+  assert.equal(overMessages.status, 429, "guest message count cap must reject beginRun");
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_runs WHERE thread_id=?").get(messageCapThreadId).c,
+    0,
+    "rejected beginRun must not create a run",
+  );
+  const transcriptIp = "198.51.100.30";
+  const transcriptThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(transcriptIp),
+    body: JSON.stringify({ title: "transcript-cap-thread" }),
+  });
+  assert.equal(transcriptThreadRes.status, 201);
+  const transcriptCookie = transcriptThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
+  const transcriptThreadId = (await transcriptThreadRes.json()).thread.id;
+  sqlite.prepare(
+    "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,?,'complete','{}')",
+  ).run(crypto.randomUUID(), transcriptThreadId, Date.now(), "t".repeat(2_000_000));
+  const overTranscript = await mf.dispatchFetch(`${base}/threads/${transcriptThreadId}/runs`, {
+    method: "POST",
+    headers: jsonHeaders(transcriptIp, transcriptCookie),
+    body: JSON.stringify({ id: crypto.randomUUID(), text: "hello", model: "deepseek", effort: "off" }),
+  });
+  assert.equal(overTranscript.status, 429, "guest transcript character cap must reject beginRun");
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_messages WHERE thread_id=?").get(transcriptThreadId).c,
+    1,
+  );
+  const longInputIp = "198.51.100.31";
+  const longInputThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(longInputIp),
+    body: JSON.stringify({ title: "long-guest-input" }),
+  });
+  assert.equal(longInputThreadRes.status, 201);
+  const longInputCookie = longInputThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
+  const longInputThreadId = (await longInputThreadRes.json()).thread.id;
+  const longInput = await mf.dispatchFetch(`${base}/threads/${longInputThreadId}/runs`, {
+    method: "POST",
+    headers: jsonHeaders(longInputIp, longInputCookie),
+    body: JSON.stringify({ id: crypto.randomUUID(), text: "z".repeat(12_001), model: "deepseek", effort: "off" }),
+  });
+  assert.equal(longInput.status, 413, "guest run text over per-message cap must be rejected");
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_runs WHERE thread_id=?").get(longInputThreadId).c,
+    0,
+  );
+  const runBatches = studyBatchLog
+    .slice(runLogStart)
+    .filter((queries) => queries.some((query) => /UPDATE chat_threads SET title=/i.test(query)));
+  assert.ok(runBatches.length >= 2, "expected guest beginRun quota batches");
+  for (const queries of runBatches) {
+    assert.match(queries[0] || "", /INSERT INTO finals_ai_admissions/i);
+    assert.match(
+      queries[0] || "",
+      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
+    );
+  }
+  console.log("PASS 14: guest message/run count and transcript text caps enforced");
+
+  // 15. Final saveRun quota rejection leaves message/run/thread coherent and
+  // guards snapshotRunSkills payload growth
+  const consistencyIp = "198.51.100.32";
+  const seedThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(consistencyIp),
+    body: JSON.stringify({ title: "quota-seed-thread" }),
+  });
+  assert.equal(seedThreadRes.status, 201);
+  const consistencyCookie =
+    seedThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
+  const seedThreadId = (await seedThreadRes.json()).thread.id;
+  const runThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(consistencyIp, consistencyCookie),
+    body: JSON.stringify({ title: "quota-run-thread" }),
+  });
+  assert.equal(runThreadRes.status, 201);
+  const runThreadId = (await runThreadRes.json()).thread.id;
+  const capSkillIds = [];
+  for (let i = 0; i < 3; i++) {
+    const skillRes = await mf.dispatchFetch(`${base}/skills`, {
+      method: "POST",
+      headers: jsonHeaders(consistencyIp, consistencyCookie),
+      body: JSON.stringify({
+        name: `Cap skill ${i}`,
+        slug: `cap-skill-${i}`,
+        description: "d",
+        instructions: `INSTRUCTIONS-${i}-` + "s".repeat(4400),
+      }),
+    });
+    assert.equal(skillRes.status, 201);
+    capSkillIds.push((await skillRes.json()).skill.id);
+  }
+  sqlite
+    .prepare(
+      "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,?,'complete','{}')",
+    )
+    .run(
+      crypto.randomUUID(),
+      seedThreadId,
+      Date.now(),
+      "q".repeat(1_998_000),
+    );
+  const consistencyRunId = crypto.randomUUID();
+  const consistencyRunRes = await mf.dispatchFetch(
+    `${base}/threads/${runThreadId}/runs`,
+    {
+      method: "POST",
+      headers: jsonHeaders(consistencyIp, consistencyCookie),
+      body: JSON.stringify({
+        id: consistencyRunId,
+        text: "hi",
+        model: "deepseek",
+        effort: "off",
+        threadSkillIds: capSkillIds,
+      }),
+    },
+  );
+  assert.equal(consistencyRunRes.status, 200);
+  const consistencyBody = await consistencyRunRes.text();
+  assert.ok(
+    consistencyBody.includes("event: error"),
+    "quota-rejected final save must emit an error event",
+  );
+  assert.ok(
+    consistencyBody.includes("Guest chat storage limit reached"),
+    "quota-rejected final save must propagate the quota error",
+  );
+  assert.ok(
+    !consistencyBody.includes("event: done"),
+    "quota-rejected final save must not emit done",
+  );
+  for (let i = 0; i < 50; i++) {
+    const thread = sqlite
+      .prepare("SELECT active_run_id FROM chat_threads WHERE id=?")
+      .get(runThreadId);
+    const run = sqlite
+      .prepare("SELECT status FROM chat_runs WHERE id=?")
+      .get(consistencyRunId);
+    if (thread?.active_run_id === null && run && run.status !== "running")
+      break;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  const runRow = sqlite
+    .prepare("SELECT status,assistant_id,payload FROM chat_runs WHERE id=?")
+    .get(consistencyRunId);
+  assert.ok(runRow, "run row must exist");
+  assert.equal(runRow.status, "interrupted");
+  assert.equal(
+    sqlite
+      .prepare("SELECT active_run_id FROM chat_threads WHERE id=?")
+      .get(runThreadId).active_run_id,
+    null,
+    "thread active_run_id must be released after quota failure",
+  );
+  const assistantRow = sqlite
+    .prepare("SELECT status,text FROM chat_messages WHERE id=?")
+    .get(runRow.assistant_id);
+  assert.equal(
+    assistantRow.status,
+    "interrupted",
+    "assistant message must not remain pending after quota failure",
+  );
+  assert.equal(assistantRow.text, "", "over-cap assistant answer must not be stored");
+  assert.ok(
+    !runRow.payload.includes("INSTRUCTIONS-0"),
+    "snapshotRunSkills must not bypass guest transcript quota",
+  );
+  const storedTotal = sqlite
+    .prepare(
+      `SELECT
+        (SELECT COALESCE(SUM(length(m.text)+length(m.payload)+length(COALESCE(m.citations,''))+length(COALESCE(m.usage,''))),0)
+           FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id
+          WHERE t.owner_id=(SELECT owner_id FROM chat_threads WHERE id=?))
+        + (SELECT COALESCE(SUM(length(r.content)+length(r.summary)),0)
+             FROM chat_message_reasoning r JOIN chat_messages m ON m.id=r.message_id
+             JOIN chat_threads t ON t.id=m.thread_id
+            WHERE t.owner_id=(SELECT owner_id FROM chat_threads WHERE id=?))
+        + (SELECT COALESCE(SUM(length(cr.payload)),0)
+             FROM chat_runs cr JOIN chat_threads t ON t.id=cr.thread_id
+            WHERE t.owner_id=(SELECT owner_id FROM chat_threads WHERE id=?))
+        + (SELECT COALESCE(SUM(length(q.payload)),0)
+             FROM chat_quizzes q JOIN chat_threads t ON t.id=q.thread_id
+            WHERE t.owner_id=(SELECT owner_id FROM chat_threads WHERE id=?)) AS total`,
+    )
+    .get(runThreadId, runThreadId, runThreadId, runThreadId).total;
+  assert.ok(
+    Number(storedTotal) <= 2_000_000,
+    `guest transcript storage must stay capped, got ${storedTotal}`,
+  );
+  const snapshotBatches = studyBatchLog
+    .slice(runLogStart)
+    .filter((queries) => queries.some((query) => /UPDATE chat_runs SET payload=/i.test(query)));
+  assert.ok(snapshotBatches.length > 0, "expected guarded guest skill snapshot batch");
+  for (const queries of snapshotBatches) {
+    assert.match(queries[0] || "", /INSERT INTO finals_ai_admissions/i);
+    assert.match(
+      queries[0] || "",
+      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
+    );
+  }
+  console.log(
+    "PASS 15: quota-rejected saveRun keeps message/run/thread consistent and guards skill snapshots",
+  );
+
+  // 16. Missing CF-Connecting-IP uses the fallback write-limit scope
+  const missingIpHeaders = {
+    "Content-Type": "application/json",
+    Origin: "http://localhost",
+    // Miniflare injects 127.0.0.1 unless the header is explicitly blank.
+    "CF-Connecting-IP": "",
+  };
+  for (let i = 0; i < 8; i++) {
+    const r = await mf.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: missingIpHeaders,
+      body: JSON.stringify({ title: `missing-ip-${i}` }),
+    });
+    assert.equal(r.status, 201, `missing-IP guest request ${i} should fit fallback limit`);
+  }
+  const missingIpBlocked = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: missingIpHeaders,
+    body: JSON.stringify({ title: "missing-ip-blocked" }),
+  });
+  assert.equal(
+    missingIpBlocked.status,
+    429,
+    "9th missing-IP guest write must hit chat-write:ip:missing fallback scope",
+  );
+  assert.ok(Number(missingIpBlocked.headers.get("retry-after")) >= 1);
+  const missingIpRows = sqlite
+    .prepare(
+      "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key='chat-write:ip:missing'",
+    )
+    .get().c;
+  const ipScopeRows = sqlite
+    .prepare(
+      "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key LIKE 'chat-write:ip:%'",
+    )
+    .get().c;
+  assert.ok(
+    missingIpRows === 8 || (missingIpRows === 0 && ipScopeRows >= 8),
+    "blank CF-Connecting-IP requests must consume an IP-scoped write admission",
+  );
+  const builtSource = readdirSync("dist/server", { recursive: true })
+    .filter((file) => /\.[cm]?js$/.test(file))
+    .map((file) => readFileSync(join("dist/server", file), "utf8"))
+    .join("\n");
+  assert.ok(
+    builtSource.includes("chat-write:ip:missing"),
+    "built worker must include the missing-IP write-limit fallback scope",
+  );
+  assert.ok(
+    builtSource.includes("WHERE FALSE"),
+    "built worker must use boolean WHERE FALSE for the guest quota lock marker",
+  );
+  console.log("PASS 16: missing CF-Connecting-IP write limiter fallback scope enforced");
+
+  // 17. Invalid limit config values fall back to finite positive floors
+  const limitsWorker = new Miniflare({
+    compatibilityDate: "2026-05-15",
+    compatibilityFlags: ["nodejs_compat"],
+    modules: loadServerModules("dist/server"),
+    r2Buckets: ["COURSE_PDFS"],
+    bindings: {
+      SUPABASE_URL: supabaseUrl,
+      SUPABASE_PUBLISHABLE_KEY: "test-pub-key",
+      SUPABASE_SECRET_KEY: "test-secret-key",
+      OU_LITELLM_BASE_URL: supabaseUrl,
+      OU_LITELLM_API_KEY: "test-litellm-key",
+      FINALS_RATE_LIMIT_KEY: "test-rate-limit-key",
+      FINALS_GUEST_SIGNING_KEY: "test-guest-signing-key",
+      FINALS_PRIVATE_CHAT: "true",
+      FINALS_GUEST_CHAT_WRITES_USER_PER_MINUTE: "2.9",
+      FINALS_GUEST_CHAT_WRITES_IP_PER_MINUTE: "-5",
+      FINALS_GUEST_CHAT_WRITES_GLOBAL_PER_MINUTE: "-1",
+    },
+  });
+  try {
+    const limitIp = "198.51.100.60";
+    const firstLimit = await limitsWorker.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders(limitIp),
+      body: JSON.stringify({ title: "limit-floor-1" }),
+    });
+    assert.equal(firstLimit.status, 201, "negative/zero limit env values must fall back");
+    const limitCookie = firstLimit.headers.get("set-cookie")?.split(";")[0] || "";
+    const secondLimit = await limitsWorker.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders(limitIp, limitCookie),
+      body: JSON.stringify({ title: "limit-floor-2" }),
+    });
+    assert.equal(secondLimit.status, 201, "floor(2.9) allows second guest write");
+    const thirdLimit = await limitsWorker.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders(limitIp, limitCookie),
+      body: JSON.stringify({ title: "limit-floor-3" }),
+    });
+    assert.equal(thirdLimit.status, 429, "floor(2.9) blocks third guest write");
+  } finally {
+    await limitsWorker.dispose();
+  }
+  console.log("PASS 17: invalid/negative write-limit env values are parsed with finite floor fallback");
+
+  // 18. The 0007 study_batch rewrite preserves the 0004 advisory lock marker
+  // used by guestQuotaLock() and guest report admission batches.
+  const migrationSource = readFileSync(
+    "supabase/migrations/202612180007_ai_admission_and_study_batch.sql",
+    "utf8",
+  );
+  const batchStart = migrationSource.indexOf(
+    "create or replace function public.study_batch",
+  );
+  const batchSql = migrationSource.slice(batchStart);
+  assert.match(
+    batchSql,
+    /if statements::text like '%INSERT INTO finals_ai_admissions%' then\s+perform pg_advisory_xact_lock\(290010\);/,
+    "0007 study_batch must keep the 0004 admission marker lock",
+  );
+  assert.ok(
+    batchSql.indexOf("pg_advisory_xact_lock(290010)") <
+      batchSql.indexOf("for item in select * from jsonb_array_elements(statements)"),
+    "admission marker lock must be acquired before statement execution",
+  );
+  assert.match(batchSql, /revoke all on function public\.study_batch\(jsonb\) from public, anon, authenticated;/);
+  assert.match(batchSql, /grant execute on function public\.study_batch\(jsonb\) to service_role;/);
+  console.log("PASS 18: 0007 study_batch retains guest admission advisory-lock marker and grants");
+  console.log("ALL GUEST CHAT QUOTA & RATE LIMIT CHECKS PASSED");
+} finally {
+  await mf.dispose();
+  server.close();
+}

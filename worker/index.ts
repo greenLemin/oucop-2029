@@ -5,6 +5,7 @@ import { safeRelativeReturnPath } from "../lib/account-links";
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
 import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
 import { runWithExecutionContext } from "../lib/worker-context";
+import { runWithSubrequestBudget, trackedFetch } from "../lib/subrequest-budget";
 
 const MAX_SIGNIN_BODY_BYTES = 8_192;
 
@@ -38,7 +39,7 @@ function loginForm(message = "", status = 200) {
 
 const worker = {
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
-    return runWithExecutionContext(ctx, async () => {
+    return runWithExecutionContext(ctx, () => runWithSubrequestBudget(async () => {
     const url = new URL(request.url);
     const cookie = request.headers.get("cookie") || "";
     const refresh = cookie.match(/(?:^|;\s*)oucop_refresh=([^;]+)/)?.[1];
@@ -48,6 +49,9 @@ const worker = {
           persistSession: false,
           autoRefreshToken: false,
           detectSessionInUrl: false,
+        },
+        global: {
+          fetch: trackedFetch,
         },
       }).auth;
     if (url.pathname === "/signin" || url.pathname === "/signout") {
@@ -134,7 +138,7 @@ const worker = {
     const updated = new Response(response.body, response);
     sessionCookies(updated.headers, session);
     return updated;
-    });
+    }));
   },
   async scheduled(
     controller: ScheduledController,
@@ -155,7 +159,7 @@ const worker = {
               .in("course", courseIds),
             client
               .from("courses")
-              .select("id,manifest")
+              .select("id,manifest,revision")
               .in("id", courseIds),
           ]);
           if (documentsResult.error) throw new Error(documentsResult.error.message);
@@ -172,6 +176,12 @@ const worker = {
               (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
                 typeof row.id === "string" ? row.id : "",
                 typeof row.manifest === "string" ? row.manifest : "",
+              ]),
+            ),
+            revisions: Object.fromEntries(
+              (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
+                typeof row.id === "string" ? row.id : "",
+                typeof row.revision === "string" ? row.revision : "",
               ]),
             ),
           };

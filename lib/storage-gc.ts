@@ -95,9 +95,16 @@ export type CatalogDocumentManifestRecord = {
   manifest?: unknown;
 };
 
+export type CatalogDocumentRevisionRecord = {
+  id?: unknown;
+  course?: unknown;
+  revision?: unknown;
+};
+
 export type CatalogDocumentSnapshot = {
   documents: CatalogDocumentRecord[];
   manifests: Record<string, string> | CatalogDocumentManifestRecord[];
+  revisions?: Record<string, string> | CatalogDocumentRevisionRecord[];
 };
 
 export type CatalogDocumentLoader = (
@@ -117,6 +124,7 @@ export interface StorageGcOptions {
   now?: number;
   limits?: Partial<StorageGcLimits>;
   finalsAllowlist?: ReadonlySet<string>;
+  finalsSnapshots?: ReadonlySet<string>;
   logger?: StorageGcLogger;
 }
 
@@ -204,7 +212,7 @@ export function resolveGcMode(cron?: string, explicitMode?: StorageGcMode): Stor
 }
 
 type CatalogDocumentShape = { id?: unknown; sha256?: unknown };
-type CatalogEntryShape = { data?: { documents?: unknown } };
+type CatalogEntryShape = { data?: { documents?: unknown; revision?: unknown } };
 
 export interface ActiveFinalsCatalogSource {
   courses: ReadonlyArray<{ id: string }>;
@@ -213,17 +221,28 @@ export interface ActiveFinalsCatalogSource {
 
 export interface FinalsPdfAllowlistResult {
   allowlist: Set<string>;
+  snapshots: Set<string>;
   emptyCourses: Set<string>;
   incompleteCourses: Set<string>;
   protectedPrefixes: Set<string>;
 }
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
+const SNAPSHOT_KEY_PATTERN = /^finals\/[^/]+\/corpus-[^/]+\.json$/;
+
+export function activeFinalsSnapshotKey(course: string, revision: string): string {
+  return `finals/${course}/corpus-${revision.toLowerCase()}.json`;
+}
+
+export function isCorpusSnapshotKey(key: string): boolean {
+  return SNAPSHOT_KEY_PATTERN.test(key);
+}
 
 export function buildActiveFinalsPdfAllowlist(
   catalog: ActiveFinalsCatalogSource = { courses, findCourse },
 ): FinalsPdfAllowlistResult {
   const allowlist = new Set<string>();
+  const snapshots = new Set<string>();
   const emptyCourses = new Set<string>();
   const incompleteCourses = new Set<string>();
   const protectedPrefixes = new Set<string>();
@@ -251,15 +270,30 @@ export function buildActiveFinalsPdfAllowlist(
       keys.push(`finals/${course.id}/${id}/${sha256}.pdf`);
     }
 
+    let snapshot: string | undefined;
+    if (Object.prototype.hasOwnProperty.call(entry?.data ?? {}, "revision")) {
+      const rawRevision = entry?.data?.revision;
+      const revision = typeof rawRevision === "string" ? rawRevision.trim().toLowerCase() : "";
+      if (!SHA256_PATTERN.test(revision)) {
+        complete = false;
+      } else {
+        snapshot = activeFinalsSnapshotKey(course.id, revision);
+      }
+    }
+
     if (!complete) {
       incompleteCourses.add(course.id);
       protectedPrefixes.add(prefix);
       continue;
     }
     for (const key of keys) allowlist.add(key);
+    if (snapshot) {
+      snapshots.add(snapshot);
+      allowlist.add(snapshot);
+    }
   }
 
-  return { allowlist, emptyCourses, incompleteCourses, protectedPrefixes };
+  return { allowlist, snapshots, emptyCourses, incompleteCourses, protectedPrefixes };
 }
 
 async function sha256HexText(value: string): Promise<string> {
@@ -271,24 +305,25 @@ async function resolveLoadedCatalogKeys(
   snapshot: unknown,
   courseIds: readonly string[],
   logger: StorageGcLogger,
-): Promise<Map<string, string[]>> {
-  const resolved = new Map<string, string[]>();
+): Promise<{ keys: Map<string, string[]>; snapshots: Map<string, string> }> {
+  const keys = new Map<string, string[]>();
+  const snapshots = new Map<string, string>();
   const requested = new Set(courseIds);
   if (!snapshot || typeof snapshot !== "object" || Array.isArray(snapshot)) {
     logger.warn("storage_gc_catalog_keys_unverified", {
       reason: "unstructured_result",
       courses: [...requested],
     });
-    return resolved;
+    return { keys, snapshots };
   }
 
-  const raw = snapshot as { documents?: unknown; manifests?: unknown };
+  const raw = snapshot as { documents?: unknown; manifests?: unknown; revisions?: unknown };
   if (!Array.isArray(raw.documents) || !raw.manifests || typeof raw.manifests !== "object") {
     logger.warn("storage_gc_catalog_keys_unverified", {
       reason: "missing_documents_or_manifests",
       courses: [...requested],
     });
-    return resolved;
+    return { keys, snapshots };
   }
 
   const manifests = new Map<string, string>();
@@ -308,6 +343,29 @@ async function resolveLoadedCatalogKeys(
   } else {
     for (const [course, value] of Object.entries(raw.manifests as Record<string, unknown>)) {
       if (typeof value === "string" && value.trim()) manifests.set(course, value.trim().toLowerCase());
+    }
+  }
+
+  const revisions = new Map<string, string>();
+  const parseRevisionRecord = (record: Record<string, unknown>) => {
+    const course =
+      typeof record.id === "string"
+        ? record.id
+        : typeof record.course === "string"
+          ? record.course
+          : "";
+    const revision = typeof record.revision === "string" ? record.revision.trim().toLowerCase() : "";
+    if (course && SHA256_PATTERN.test(revision)) revisions.set(course, revision);
+  };
+  if (Array.isArray(raw.revisions)) {
+    for (const item of raw.revisions) {
+      if (item && typeof item === "object") parseRevisionRecord(item as Record<string, unknown>);
+    }
+  } else if (raw.revisions && typeof raw.revisions === "object") {
+    for (const [course, value] of Object.entries(raw.revisions as Record<string, unknown>)) {
+      if (typeof value === "string" && SHA256_PATTERN.test(value.trim())) {
+        revisions.set(course, value.trim().toLowerCase());
+      }
     }
   }
 
@@ -349,22 +407,25 @@ async function resolveLoadedCatalogKeys(
     if (ids.size !== rows.length) continue;
     const manifest = manifests.get(course);
     if (!manifest) continue;
+    const revision = revisions.get(course);
+    if (!revision) continue;
     const identity = [...rows]
       .sort((left, right) => left.id.localeCompare(right.id))
       .map((row) => [row.id, row.sha256, row.pages]);
     const computed = await sha256HexText(JSON.stringify(identity));
     if (computed !== manifest) continue;
-    resolved.set(course, rows.map((row) => row.r2_key));
+    keys.set(course, rows.map((row) => row.r2_key));
+    snapshots.set(course, activeFinalsSnapshotKey(course, revision));
   }
 
-  const unresolved = [...requested].filter((course) => !resolved.has(course));
+  const unresolved = [...requested].filter((course) => !keys.has(course));
   if (unresolved.length) {
     logger.warn("storage_gc_catalog_keys_unverified", {
       reason: "partial_or_mismatched_result",
       courses: unresolved,
     });
   }
-  return resolved;
+  return { keys, snapshots };
 }
 
 async function deleteR2KeysInChunks(
@@ -1080,6 +1141,7 @@ export async function sweepResolvedReportArtifacts<S extends StudyPreparedStatem
 
 export interface ReconcileFinalsOptions {
   finalsAllowlist?: ReadonlySet<string>;
+  finalsSnapshots?: ReadonlySet<string>;
   loadCatalogDocumentKeys?: CatalogDocumentLoader;
   catalog?: ActiveFinalsCatalogSource;
 }
@@ -1093,13 +1155,16 @@ export async function reconcileFinalsR2(
   budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
 ): Promise<{ deleted: number; skippedReason?: string; errors?: number }> {
   let allowlist: Set<string>;
+  const snapshots = new Set<string>(options?.finalsSnapshots ?? []);
   const protectedPrefixes = new Set<string>();
 
   if (options?.finalsAllowlist) {
     allowlist = new Set(options.finalsAllowlist);
+    for (const key of snapshots) allowlist.add(key);
   } else {
     const built = buildActiveFinalsPdfAllowlist(options?.catalog);
     allowlist = built.allowlist;
+    for (const snapshot of built.snapshots) snapshots.add(snapshot);
     for (const prefix of built.protectedPrefixes) protectedPrefixes.add(prefix);
     const unresolved = new Set(built.emptyCourses);
 
@@ -1108,8 +1173,13 @@ export async function reconcileFinalsR2(
         try {
           const snapshot = await options.loadCatalogDocumentKeys([...unresolved]);
           const resolved = await resolveLoadedCatalogKeys(snapshot, [...unresolved], logger);
-          for (const [course, keys] of resolved) {
+          for (const [course, keys] of resolved.keys) {
             for (const key of keys) allowlist.add(key);
+            const snapshotKey = resolved.snapshots.get(course);
+            if (snapshotKey) {
+              snapshots.add(snapshotKey);
+              allowlist.add(snapshotKey);
+            }
             unresolved.delete(course);
             protectedPrefixes.delete(`finals/${course}/`);
           }
@@ -1150,7 +1220,11 @@ export async function reconcileFinalsR2(
     for (const object of listed.objects) {
       if (deleted + staleKeys.length >= limits.maxR2Deletes) break;
       if (!object.key.startsWith("finals/")) continue;
-      if (allowlist.has(object.key)) continue;
+      // Corpus snapshots are content-addressed and may be written just before
+      // replace_corpus commits the new courses.revision. Never delete any
+      // corpus-*.json without a provably stale/retired artifact rule.
+      if (isCorpusSnapshotKey(object.key)) continue;
+      if (snapshots.has(object.key) || allowlist.has(object.key)) continue;
       let protectedCourse = false;
       for (const prefix of protectedPrefixes) {
         if (object.key.startsWith(prefix)) {
@@ -1408,6 +1482,7 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
         logger,
         {
           finalsAllowlist: options.finalsAllowlist,
+          finalsSnapshots: options.finalsSnapshots,
           loadCatalogDocumentKeys: deps.loadCatalogDocumentKeys,
         },
         rootBudget.fork(STEP_SUBREQUEST_CAPS.finalsR2),

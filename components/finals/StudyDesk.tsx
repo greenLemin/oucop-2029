@@ -2,7 +2,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
+import { parseCoursePdfHref } from '@/lib/finals/links';
 import { nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
+import { useCitationDrawer } from './citation-drawer-context';
+import { cleanSourceLabel, formatCitationLabel } from './Shared';
 import type { useStudy } from './useStudy';
 import { StatusAnnouncer } from '@/components/ui/status-announcer';
 import styles from './StudyDesk.module.css';
@@ -249,6 +252,7 @@ type Props = {
 };
 
 export default function StudyDesk({ course, coverage, misses, study }: Props) {
+  const { openCitation } = useCitationDrawer();
   const planStepIdPrefix = useId();
   const { items, save, remove } = study;
   const [clock, setClock] = useState(0);
@@ -296,10 +300,35 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
       setPrintId(null);
     }, 50);
   };
+  const renderSourceLink = (href: string, rawLabel: string, key?: number) => {
+    const parsed = parseCoursePdfHref(href);
+    const label = formatCitationLabel(rawLabel, parsed?.page);
+    if (parsed) {
+      return (
+        <button
+          key={key}
+          type="button"
+          className="citation-pill"
+          onClick={(event) =>
+            openCitation(
+              {
+                course: parsed.course,
+                documentId: parsed.documentId,
+                page: parsed.page,
+                label: cleanSourceLabel(rawLabel) || label,
+              },
+              event.currentTarget,
+            )
+          }
+        >
+          {label}
+        </button>
+      );
+    }
+    return <a key={key} href={href} target="_blank" rel="noreferrer">{label}</a>;
+  };
   const sources = (item: StudyItem) =>
-    item.sources?.map((source, index) => (
-      <a key={index} href={source.href} target="_blank" rel="noreferrer">{source.label}</a>
-    ));
+    item.sources?.map((source, index) => renderSourceLink(source.href, source.label, index));
 
   return (
     <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
