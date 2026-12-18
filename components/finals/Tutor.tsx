@@ -34,7 +34,8 @@ import type {
 } from "@/lib/finals/types";
 import { attemptLink, dateLabel, getData, messageFrom, postData, readData } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
+import { handoffFocus } from "@/hooks/focus-handoff";
 import { Notice, SourceLinks, sanitizeDisplaySnippet } from "./Shared";
 import { CourseGlyph } from "./Shell";
 import { AskResponse } from "./AskResponse";
@@ -555,6 +556,7 @@ export function Tutor({
                   className={"app-popover " + askStyles.optionsPopover}
                   data-placement="top"
                   data-align="start"
+                  role="dialog"
                   aria-label="Study options"
                 >
                   {!askOnly && (
@@ -916,6 +918,8 @@ export function TutorCard({
   const graded = item.selected !== undefined;
   const isCorrect = graded && item.selected === item.answer;
   const wasGraded = useRef(graded);
+  const resultRef = useRef<HTMLParagraphElement>(null);
+  const pendingResultFocus = useRef(false);
 
   useEffect(() => {
     if (!wasGraded.current && graded) {
@@ -924,6 +928,13 @@ export function TutorCard({
     }
     wasGraded.current = graded;
   }, [graded, isCorrect, item.explanation, announce]);
+
+  useEffect(() => {
+    if (graded && pendingResultFocus.current) {
+      pendingResultFocus.current = false;
+      return handoffFocus(resultRef);
+    }
+  }, [graded]);
 
   if (item.reveal)
     return (
@@ -943,7 +954,10 @@ export function TutorCard({
       className="tutor-card"
       onSubmit={(event) => {
         event.preventDefault();
-        if (selected !== undefined) void grade(message.id, index, selected);
+        if (selected !== undefined) {
+          pendingResultFocus.current = true;
+          void grade(message.id, index, selected);
+        }
       }}
     >
       <fieldset className="answers">
@@ -992,7 +1006,7 @@ export function TutorCard({
           Check answer
         </button>
       ) : (
-        <p className={"checked-result" + (isCorrect ? "" : " is-wrong")}>
+        <p ref={resultRef} tabIndex={-1} className={"checked-result" + (isCorrect ? "" : " is-wrong")}>
           {isCorrect ? <Check size={16} aria-hidden="true" /> : <X size={16} aria-hidden="true" />}
           <span>
             {isCorrect ? "Correct." : "Incorrect."} {item.explanation}

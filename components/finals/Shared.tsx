@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { ClipboardList, FileText, Sparkles, Zap } from "lucide-react";
 import { useAnnounce, type AnnouncePoliteness } from "@/components/a11y/LiveAnnouncer";
 import { sourceLink } from "@/lib/finals/links";
@@ -98,21 +98,31 @@ export function PracticeChoices({
   );
 }
 
+function assignRef<T>(ref: Ref<T> | undefined, value: T | null) {
+  if (!ref) return;
+  if (typeof ref === "function") ref(value);
+  else ref.current = value;
+}
+
 export function Notice({
   children,
   error = false,
   id,
+  tabIndex,
+  ref,
 }: {
   children: ReactNode;
   error?: boolean;
   id?: string;
+  tabIndex?: number;
+  ref?: Ref<HTMLParagraphElement>;
 }) {
   const announce = useAnnounce();
-  const ref = useRef<HTMLParagraphElement>(null);
+  const nodeRef = useRef<HTMLParagraphElement>(null);
   const lastAnnounced = useRef<{ text: string; politeness: AnnouncePoliteness } | null>(null);
 
   useEffect(() => {
-    const text = ref.current?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+    const text = nodeRef.current?.textContent?.replace(/\s+/g, " ").trim() ?? "";
     const politeness: AnnouncePoliteness = error ? "assertive" : "polite";
     if (!text) return;
     if (lastAnnounced.current?.text === text && lastAnnounced.current?.politeness === politeness) return;
@@ -121,7 +131,15 @@ export function Notice({
   }, [children, error, announce]);
 
   return (
-    <p id={id} ref={ref} className={"notice" + (error ? " error" : "")}>
+    <p
+      id={id}
+      ref={(node) => {
+        nodeRef.current = node;
+        assignRef(ref, node);
+      }}
+      tabIndex={tabIndex}
+      className={"notice" + (error ? " error" : "")}
+    >
       {children}
     </p>
   );
