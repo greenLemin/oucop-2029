@@ -2029,7 +2029,10 @@
 }
 
 .chat-course-link {
-  min-width: 0;
+  display: inline-block;
+  min-width: 24px;
+  min-height: 24px;
+  line-height: 24px;
   max-width: min(46vw, 32rem);
   overflow: hidden;
   white-space: nowrap;

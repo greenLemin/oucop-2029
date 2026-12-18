@@ -5,6 +5,7 @@ import { ChevronDown, Download, ExternalLink, FileText, Search, X, Sparkles } fr
 import { sourceLink } from "@/lib/finals/links";
 import type { DocumentSummary, Source } from "@/lib/finals/types";
 import { getData, messageFrom } from "./client";
+import { useAnchoredMenu } from "./popover";
 import { Empty, Notice, SourceLinks, sanitizeDisplaySnippet } from "./Shared";
 import styles from "./Materials.module.css";
 
@@ -35,6 +36,74 @@ function HighlightText({ text, query }: { text: string; query: string }) {
       {text.slice(0, idx)}
       <mark>{text.slice(idx, idx + query.length)}</mark>
       {text.slice(idx + query.length)}
+    </>
+  );
+}
+
+function MaterialStudyMenu({
+  course,
+  doc,
+  comparableDocs,
+}: {
+  course: string;
+  doc: DocumentSummary;
+  comparableDocs: DocumentSummary[];
+}) {
+  const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu("bottom", "end");
+  const tutorHref = (mode: string) =>
+    `/courses/${encodeURIComponent(course)}?view=tutor&document=${encodeURIComponent(doc.id)}&mode=${mode}`;
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={styles.studyTrigger}
+        popoverTarget={id}
+        aria-label={`Study ${doc.title}`}
+        aria-expanded={open}
+        aria-controls={id}
+      >
+        <Sparkles size={14} aria-hidden="true" />
+        Study
+      </button>
+      <div
+        ref={popoverRef}
+        id={id}
+        popover="auto"
+        className={`app-popover app-popover-menu ${styles.studyPopover}`}
+        data-placement="bottom"
+        data-align="end"
+        role="group"
+        aria-label={`Study actions for ${doc.title}`}
+      >
+        <nav className={styles.studyLinks} aria-label={`Study actions for ${doc.title}`}>
+          <a className="app-popover-item" href={tutorHref("ask")} onClick={close}>Ask</a>
+          <a className="app-popover-item" href={tutorHref("guide")} onClick={close}>Study guide</a>
+          <a className="app-popover-item" href={tutorHref("quiz")} onClick={close}>Quiz me</a>
+          <a className="app-popover-item" href={tutorHref("cards")} onClick={close}>Flashcards</a>
+          <a className="app-popover-item" href={tutorHref("teach")} onClick={close}>Teach-back</a>
+        </nav>
+        <hr className="app-popover-sep" />
+        <form className={styles.studyForm} action={"/courses/" + encodeURIComponent(course)} method="get">
+          <input type="hidden" name="view" value="tutor" />
+          <input type="hidden" name="document" value={doc.id} />
+          <label className="field">
+            Specific page
+            <input type="number" min={1} max={doc.pages} name="page" placeholder={"1–" + doc.pages} />
+          </label>
+          <label className="field">
+            Compare with
+            <select name="document" defaultValue="">
+              <option value="">None</option>
+              {comparableDocs.map((o) => (
+                <option value={o.id} key={o.id}>{o.title}</option>
+              ))}
+            </select>
+          </label>
+          <button type="submit" className="button secondary small">Open Tutor</button>
+        </form>
+      </div>
     </>
   );
 }
@@ -254,7 +323,11 @@ export function Materials({ course, documents }: { course: string; documents: Do
                   {unpaired.map((doc) => {
                     const source = { documentId: doc.id, page: null, label: doc.title };
                     const studyable = !["exam", "exam-key", "assignment-key"].includes(doc.kind);
-                    const tutorHref = (mode: string) => `/courses/${encodeURIComponent(course)}?view=tutor&document=${encodeURIComponent(doc.id)}&mode=${mode}`;
+                    const comparableDocs = studyable
+                      ? documents.filter(
+                          (o) => o.id !== doc.id && !["exam", "exam-key", "assignment-key"].includes(o.kind),
+                        )
+                      : [];
                     return (
                       <li className="content-row material-row" key={doc.id}>
                         <FileText className="file-icon" size={19} aria-hidden="true" />
@@ -276,22 +349,9 @@ export function Materials({ course, documents }: { course: string; documents: Do
                             Open
                             <ExternalLink size={13} aria-hidden="true" />
                           </a>
-                          {studyable && <details className={styles.studyMenu}>
-                            <summary aria-label={`Study ${doc.title}`}><Sparkles size={14} aria-hidden="true" /> Study</summary>
-                            <nav aria-label={`Study actions for ${doc.title}`}>
-                              <a href={tutorHref("ask")}>Ask</a><a href={tutorHref("guide")}>Study guide</a>
-                              <a href={tutorHref("quiz")}>Quiz me</a><a href={tutorHref("cards")}>Flashcards</a>
-                              <a href={tutorHref("teach")}>Teach-back</a>
-                              <form action={"/courses/"+encodeURIComponent(course)} method="get">
-                                <input type="hidden" name="view" value="tutor"/><input type="hidden" name="document" value={doc.id}/>
-                                <label>Specific page<input type="number" min={1} max={doc.pages} name="page" placeholder={"1–"+doc.pages}/></label>
-                                <label>Compare with<select name="document" defaultValue=""><option value="">None</option>
-                                  {documents.filter(o=>o.id!==doc.id&&!["exam","exam-key","assignment-key"].includes(o.kind)).map(o=><option value={o.id} key={o.id}>{o.title}</option>)}
-                                </select></label>
-                                <button className="button secondary small">Open Tutor</button>
-                              </form>
-                            </nav>
-                          </details>}
+                          {studyable && (
+                            <MaterialStudyMenu course={course} doc={doc} comparableDocs={comparableDocs} />
+                          )}
                           <a
                             download className="icon-button material-download-btn"
                             href={sourceLink(course, source, true)}

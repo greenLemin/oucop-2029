@@ -414,9 +414,9 @@
 .activePill {
   display: inline-flex;
   align-items: center;
-  gap: .3rem;
-  min-height: 1.65rem;
-  padding: .12rem .42rem .12rem .6rem;
+  gap: .2rem;
+  min-height: 1.75rem;
+  padding: .1rem .25rem .1rem .6rem;
   border-radius: var(--radius-pill);
   border: 1px solid var(--accent-line);
   background: var(--accent-tint);
@@ -432,8 +432,10 @@
 .activePill button {
   display: inline-grid;
   place-items: center;
-  width: 1.15rem;
-  height: 1.15rem;
+  min-width: 24px;
+  min-height: 24px;
+  width: 1.5rem;
+  height: 1.5rem;
   padding: 0;
   border: 0;
   border-radius: var(--radius-pill);

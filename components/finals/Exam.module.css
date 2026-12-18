@@ -1,4 +1,5 @@
 .exam { padding-bottom: calc(4rem + env(safe-area-inset-bottom)); }
+.exam :is(button, a, input, summary, select, textarea, [tabindex]) { scroll-margin-block-start: 9.5rem; scroll-margin-block-end: 6rem; }
 .exam :global(.exam-grid) { align-items: start; }
 .exam :global(.question-panel .question-stem) { max-width: 72ch; font-size: 1.1rem; line-height: 1.6; }
 .exam :global(.answer) { min-height: 3.5rem; font-size: 1rem; line-height: 1.5; }
@@ -26,8 +27,12 @@
 .filters button[aria-pressed="true"] { background: var(--accent-fill); color: var(--on-accent); border-color: transparent; }
 .filters button:disabled { opacity: 1; color: var(--muted); background: transparent; border-color: var(--line); }
 @media (max-width: 54rem) {
+  .exam :is(button, a, input, summary, select, textarea, [tabindex]) { scroll-margin-block-start: 11rem; scroll-margin-block-end: 7rem; }
   .exam :global(.question-controls) { position: sticky; bottom: 0; z-index: 5; padding-bottom: calc(.75rem + env(safe-area-inset-bottom)); background: var(--surface); }
   .exam :global(.navigator > .button.full) { display: none; }
+}
+@media (max-width: 42rem) {
+  .exam :is(button, a, input, summary, select, textarea, [tabindex]) { scroll-margin-block-start: 13.5rem; scroll-margin-block-end: 7rem; }
 }
 @media (max-width: 40rem) {
   .filters { display: grid; grid-template-columns: 1fr 1fr; }

@@ -244,6 +244,10 @@
     scrollbar-gutter: stable;
   }
 
+  html:has(.exam-status-bar) {
+    scroll-padding-top: 9.5rem;
+  }
+
   body {
     min-height: 100vh;
     background: var(--paper);
@@ -943,6 +947,20 @@
     color: var(--accent-ink);
     font-weight: 600;
     text-underline-offset: .2em;
+  }
+
+  a.text-link {
+    display: inline-flex;
+    align-items: center;
+    gap: .25rem;
+    min-height: 24px;
+    min-width: 24px;
+  }
+
+  p a.text-link {
+    display: inline;
+    min-height: 0;
+    min-width: 0;
   }
 
   button.text-link {
@@ -2041,7 +2059,11 @@
 
   .custom-options input {
     flex: none;
-    margin-top: .22rem;
+    margin-top: .1rem;
+    width: 24px;
+    height: 24px;
+    min-width: 24px;
+    min-height: 24px;
   }
 
   .custom-options fieldset + fieldset {
@@ -2057,6 +2079,15 @@
     align-items: center;
     flex-wrap: wrap;
     gap: .55rem;
+  }
+
+  .replace-question-actions {
+    align-items: flex-end;
+    margin-top: .4rem;
+  }
+
+  .replace-question-actions .field {
+    min-width: 9rem;
   }
 
   .calculation-drill {
@@ -3316,6 +3347,11 @@
   }
 
   @media (max-width: 54rem) {
+    html:has(.exam-status-bar) {
+      scroll-padding-top: 11rem;
+      scroll-padding-bottom: 6.5rem;
+    }
+
     .exam-grid {
       grid-template-columns: minmax(0, 1fr);
     }
@@ -3376,6 +3412,11 @@
   }
 
   @media (max-width: 42rem) {
+    html:has(.exam-status-bar) {
+      scroll-padding-top: 13.5rem;
+      scroll-padding-bottom: 6.5rem;
+    }
+
     :root {
       --gutter: 1rem;
     }
@@ -3628,6 +3669,13 @@
   .launch-bar .button { width: 100%; min-height: 3rem; font-size: 1rem; white-space: normal; }
   .ai-workspace .panel p { margin: .4rem 0 1rem; }
   .course-page :is(button, a, input, summary, select, textarea, [tabindex]) { scroll-margin-block: 5rem 6rem; }
+  .focus-page :is(button, a, input, summary, select, textarea, [tabindex]) { scroll-margin-block: 9.5rem 6rem; }
+  @media(max-width: 54rem) {
+    .focus-page :is(button, a, input, summary, select, textarea, [tabindex]) { scroll-margin-block: 11rem 7rem; }
+  }
+  @media(max-width: 42rem) {
+    .focus-page :is(button, a, input, summary, select, textarea, [tabindex]) { scroll-margin-block: 13.5rem 7rem; }
+  }
   @media(max-width: 52rem) {
     .practice-primary .form-stack { grid-template-columns: minmax(0,1fr); gap: .85rem; margin-top: .75rem; }
     .practice-primary .version-groups { gap: .75rem; }
