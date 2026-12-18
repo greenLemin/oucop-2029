@@ -1,6 +1,6 @@
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
-import { activeCourses, drillPool, drillQuestions, findCourse, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, versionTitle } from "./catalog";
+import { activeCourses, drillPool, drillQuestions, findCourse, objectiveScores, publicQuestion, questionBankMap, resolveQuestions, reviewQuestion, versionTitle } from "./catalog";
 import { calculationDrill } from "./calculation-templates";
 import { db, FinalsError } from "./db";
 import { readySet, readySets } from "./custom-store";
@@ -238,9 +238,12 @@ async function reviewRecords(scope: Scope) {
   const answeredByQuestion = new Map(byQuestion);
   const ids = [...new Set(rows.results.flatMap(({ custom_exam_id }) => custom_exam_id ? [custom_exam_id] : []))];
   const [saved, corrections] = await Promise.all([readySets(scope, ids), loadQuestionCorrections(scope)]);
+  let bank: ReadonlyMap<string, Question> | undefined;
   for (const row of rows.results) {
     const state = parse(row);
-    const original = state.snapshot ?? (row.custom_exam_id ? saved.get(row.custom_exam_id) ?? [] : resolveQuestions(scope.data, state.questionIds));
+    const original = state.snapshot ?? (row.custom_exam_id
+      ? saved.get(row.custom_exam_id) ?? []
+      : resolveQuestions(scope.data, state.questionIds, bank ??= questionBankMap(scope.data)));
     const { questions } = await applyQuestionCorrections(scope, original, corrections);
     for (const question of questions) {
       const record = { question, state, attemptId: row.id };
@@ -270,6 +273,7 @@ async function reviewDetails(scope: Scope, entries: ReviewStateRow[]) {
   const attempts = new Map<string, { questions: Question[]; state: AttemptState }>();
   if (!ids.length) return [];
   const corrections = await loadQuestionCorrections(scope);
+  let bank: ReadonlyMap<string, Question> | undefined;
   for (let offset = 0; offset < ids.length; offset += 50) {
     const chunk = ids.slice(offset, offset + 50);
     const rows = await db().prepare(`SELECT * FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
@@ -278,7 +282,9 @@ async function reviewDetails(scope: Scope, entries: ReviewStateRow[]) {
     const saved = await readySets(scope, customIds);
     for (const row of rows.results) {
       const state = parse(row);
-      const original = state.snapshot ?? (row.custom_exam_id ? saved.get(row.custom_exam_id) ?? [] : resolveQuestions(scope.data, state.questionIds));
+      const original = state.snapshot ?? (row.custom_exam_id
+        ? saved.get(row.custom_exam_id) ?? []
+        : resolveQuestions(scope.data, state.questionIds, bank ??= questionBankMap(scope.data)));
       const { questions } = await applyQuestionCorrections(scope, original, corrections);
       attempts.set(row.id, { questions, state });
     }
