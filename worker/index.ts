@@ -1,4 +1,5 @@
 import handler from "vinext/server/fetch-handler";
+import { guestSession } from "../lib/finals/guest-ai";
 import { createClient, type Session } from "@supabase/supabase-js";
 import { safeRelativeReturnPath } from "../lib/account-links";
 
@@ -107,10 +108,19 @@ const worker = {
         request = new Request(request, { headers });
       }
     }
+    let guestCookie: string | undefined;
+    if ((url.pathname === "/chat" || url.pathname.startsWith("/chat/") || url.pathname.startsWith("/api/chat/")) && !request.headers.get("cookie")?.includes("oucop_chat_guest=")) {
+      const guest = await guestSession(new Request(request.url));
+      guestCookie = guest.setCookie?.replace("p2_finals_guest=", "oucop_chat_guest=").replace("Path=/api/finals/", "Path=/");
+      const headers = new Headers(request.headers);
+      headers.set("cookie", (headers.get("cookie") || "") + "; " + guestCookie!.split(";")[0]);
+      request = new Request(request, {headers});
+    }
     const response = await handler.fetch(request, env, ctx);
-    if (!session) return response;
+    if (!session && !guestCookie) return response;
     const updated = new Response(response.body, response);
-    sessionCookies(updated.headers, session);
+    if (session) sessionCookies(updated.headers, session);
+    if (guestCookie) updated.headers.append("Set-Cookie", guestCookie);
     return updated;
   },
 };
