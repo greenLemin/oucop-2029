@@ -779,19 +779,6 @@ export function computeGuestCourseReadiness(records: GuestReadinessProjection[],
 function reviewItems(rows: GuestRecord[], globalFlags: Set<string>): GuestReviewItem[] {
   return computeGuestReviewItems(rows, globalFlags);
 }
-export async function acknowledgeGuestAttempts(ids: string[]): Promise<void> {
-  if (!ids.length) return;
-  const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction([storeName, readinessStoreName], "readwrite");
-    const store = tx.objectStore(storeName);
-    const readinessStore = tx.objectStore(readinessStoreName);
-    ids.forEach((id) => { store.delete(id); readinessStore.delete(id); });
-    tx.oncomplete = () => { db.close(); resolve(); };
-    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest attempts.")); };
-    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest attempts.")); };
-  });
-}
 export async function acknowledgeUnchangedGuestAttempts(records: GuestExportRecord[]): Promise<string[]> {
   if (!records.length) return [];
   const db = await openDb();
