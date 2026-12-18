@@ -1,6 +1,9 @@
 import { gradeAnswer } from "./answers";
 import { db } from "./db";
+import { dueDrillTitle } from "./review-constants";
 import type { AttemptState, Question } from "./types";
+
+export { dueDrillTitle } from "./review-constants";
 
 type Scope = { user: string; course: string };
 type Submission = {
@@ -32,7 +35,6 @@ type PendingAttempt = {
 const day = 86_400_000;
 const historyPageSize = 16;
 const historyBatchSize = 4;
-export const dueDrillTitle = "Due review drill";
 const advanceCondition = `(
           finals_review_state.missed=1
           OR (finals_review_state.due_from_flag=0 AND finals_review_state.due_at IS NOT NULL AND finals_review_state.due_at<=excluded.last_submission_at)

@@ -418,6 +418,7 @@ export async function startAttempt(scope: Scope, input: Start) {
     await finalizeExpired(scope);
     await importReviewHistory(scope);
     await refreshCorrectedReviewEntries(scope);
+    await reconcileStaleReviewState(scope);
     const entries = isDue ? await listDueReview(scope) : await listReviewState(scope);
     const filter = input.reviewFilter ?? "all";
     const selected = entries.filter(({ flagged, missed }) =>

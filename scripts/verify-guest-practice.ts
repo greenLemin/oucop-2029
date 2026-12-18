@@ -6,6 +6,7 @@ import { finalObjectives } from "../lib/finals/final-scope";
 import { guestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
 import { computeGuestReviewItems, reconcileGuestPreset } from "../lib/finals/guest-store";
 import type { GuestRecord, GuestReviewItem } from "../lib/finals/guest-store";
+import { dueDrillTitle } from "../lib/finals/review-constants";
 
 const course = findCourse("pharmacokinetics");
 assert.ok(course, "PK course exists");
@@ -88,8 +89,8 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   const q = all.find((item) => Boolean(item.answer))!;
   const wrong = q.answer === "A" ? "B" : "A";
   const t0 = 1_700_000_000_000;
-  const makeRecord = (id: string, submittedAt: number, correct: boolean, flags: string[] = [], title = "Quick drill"): GuestRecord => ({
-    id, course: course.id, version: null, kind: "drill", title, mode: "study",
+  const makeRecord = (id: string, submittedAt: number, correct: boolean, flags: string[] = [], title = "Quick drill", dueDrill = false): GuestRecord => ({
+    id, course: course.id, version: null, kind: "drill", title, ...(dueDrill ? { dueDrill: true } : {}), mode: "study",
     createdAt: submittedAt - 1000, updatedAt: submittedAt, deadline: null, submittedAt,
     answers: { [q.id]: correct ? q.answer! : wrong }, flags, checked: [q.id], cursor: 0, questions: [q],
   });
@@ -136,6 +137,58 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   assert.equal(flaggedItems[0].dueAt, t0, "flag-only correct retry preserves flag-only dueAt without advancing");
   assert.deepEqual(computeGuestReviewItems([flaggedCorrect1, flaggedCorrect2], new Set(), t0 + 2 * 3600_000), [],
     "unflagging flag-only question clears its due time");
+
+  // Guest/server parity: due-drill answers use correct +1d wrong / +3d correct transitions.
+  // Both the persisted marker and the legacy title identify due drills.
+  const dueWrong = makeRecord("g-due-wrong", t0, false, [], dueDrillTitle, true);
+  const dueWrongItem = computeGuestReviewItems([dueWrong], new Set(), t0 + 1000);
+  assert.equal(dueWrongItem.length, 1);
+  assert.equal(dueWrongItem[0].missed, true);
+  assert.equal(dueWrongItem[0].dueAt, t0 + day, "due drill wrong answer schedules +1d instead of staying immediately due");
+  assert.equal(computeGuestReviewItems([makeRecord("g-due-legacy", t0, false, [], dueDrillTitle)], new Set(), t0 + 1000)[0].dueAt,
+    t0 + day, "legacy 'Due review drill' title schedules wrong answer +1d");
+  assert.equal(computeGuestReviewItems([makeRecord("g-due-marker", t0, false, [], "Review drill", true)], new Set(), t0 + 1000)[0].dueAt,
+    t0 + day, "explicit dueDrill marker schedules wrong answer +1d without title");
+
+  // First correct answer in a due drill schedules +3d; correct retry of a miss clears it and schedules +3d.
+  const freshDueCorrect = makeRecord("g-due-fresh", t0, true, [], dueDrillTitle, true);
+  assert.deepEqual(computeGuestReviewItems([freshDueCorrect], new Set(), t0 + 1000), [],
+    "first due-drill correct is not immediately due");
+  assert.equal(computeGuestReviewItems([freshDueCorrect], new Set(), t0 + 3 * day)[0].dueAt, t0 + 3 * day,
+    "first due-drill correct schedules +3d");
+
+  const dueMiss = makeRecord("g-due-miss", t0, false);
+  const dueRetry = makeRecord("g-due-retry", t0 + 3600_000, true, [], dueDrillTitle, true);
+  assert.deepEqual(computeGuestReviewItems([dueMiss, dueRetry], new Set(), dueRetry.submittedAt! + 1000), [],
+    "due-drill correct retry clears missed and is not immediately due");
+  const dueRetry3d = computeGuestReviewItems([dueMiss, dueRetry], new Set(), dueRetry.submittedAt! + 3 * day);
+  assert.equal(dueRetry3d.length, 1);
+  assert.equal(dueRetry3d[0].missed, false);
+  assert.equal(dueRetry3d[0].dueAt, dueRetry.submittedAt! + 3 * day,
+    "due-drill correct retry schedules +3d");
+
+  // Same-day repeat correct in a due drill before the 3-day due date preserves the schedule.
+  const dueSameDay = makeRecord("g-due-same-day", dueRetry.submittedAt! + 3600_000, true, [], dueDrillTitle, true);
+  const dueSameDayItems = computeGuestReviewItems([dueMiss, dueRetry, dueSameDay], new Set(), dueRetry.submittedAt! + 3 * day);
+  assert.equal(dueSameDayItems.length, 1);
+  assert.equal(dueSameDayItems[0].dueAt, dueRetry.submittedAt! + 3 * day,
+    "same-day repeat due-drill correct does not skip the 3-day interval");
+
+  // Correct flag-only due item advances +3d; unflagging after the advance still keeps the schedule.
+  const flagSeed = makeRecord("g-flag-seed", t0, true, [q.id]);
+  const dueFlagCorrect = makeRecord("g-due-flag-correct", t0 + 3600_000, true, [], dueDrillTitle, true);
+  const afterFlagDue = computeGuestReviewItems([flagSeed, dueFlagCorrect], new Set([q.id]), dueFlagCorrect.submittedAt! + 1000);
+  assert.equal(afterFlagDue.length, 1);
+  assert.equal(afterFlagDue[0].flagged, true);
+  assert.equal(afterFlagDue[0].missed, false);
+  assert.equal(afterFlagDue[0].dueAt, dueFlagCorrect.submittedAt! + 3 * day,
+    "correct flag-only due item advances +3d");
+  assert.deepEqual(computeGuestReviewItems([flagSeed, dueFlagCorrect], new Set(), dueFlagCorrect.submittedAt! + 1000), [],
+    "unflagging an advanced flag-only item clears it until its scheduled due time");
+  const afterFlagDue3d = computeGuestReviewItems([flagSeed, dueFlagCorrect], new Set(), dueFlagCorrect.submittedAt! + 3 * day);
+  assert.equal(afterFlagDue3d.length, 1);
+  assert.equal(afterFlagDue3d[0].dueAt, dueFlagCorrect.submittedAt! + 3 * day,
+    "unflagging does not change the advanced due time");
 }
 
 console.log("Guest quick-drill and calculation checks passed.");

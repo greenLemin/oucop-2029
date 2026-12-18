@@ -5,6 +5,7 @@ import type { GuestDrillExportRecord } from "./guest-drill-contract";
 import { guestBankDigest, type GuestBank } from "./guest-practice";
 import { isGuestDraftContinuationExpired } from "./guest-merge";
 import { versionTitle } from "./premade";
+import { dueDrillTitle } from "./review-constants";
 
 const dbName = "p2-finals-guest-v1";
 const storeName = "attempts";
@@ -12,7 +13,7 @@ const aiStoreName = "guest-ai";
 const tutorStoreName = "guest-tutor";
 const writtenSyncGraceMs = 2_000;
 export type GuestRecord = {
-  id: string; course: string; version: string | null; kind?: "premade" | "drill" | "ai"; drillType?: "catalog" | "calculation"; title?: string; guestAIId?: string;
+  id: string; course: string; version: string | null; kind?: "premade" | "drill" | "ai"; drillType?: "catalog" | "calculation"; title?: string; dueDrill?: boolean; guestAIId?: string;
   mode: "exam" | "study"; createdAt: number; updatedAt: number;
   deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
   questions: Question[];
@@ -289,7 +290,7 @@ export async function startGuestDrill(course: string, title: string, questions: 
 }
 // Rebuild a study set from the original submissions, including AI and written questions.
 export async function startGuestReview(course: string, sources: { attemptId: string; qid?: string }[],
-  banks: GuestBanks) {
+  banks: GuestBanks, options: { dueDrill?: boolean } = {}) {
   const records = new Map<string, GuestRecord>();
   const questions: Question[] = [];
   const reviewSources: string[] = [];
@@ -309,7 +310,9 @@ export async function startGuestReview(course: string, sources: { attemptId: str
     }
   }
   if (!questions.length) throw new Error("There are no missed questions to retry.");
-  const item = newGuestRecord(course, null, "drill", sources[0].qid ? "Review drill" : "Retry missed questions", questions, "study");
+  const item = newGuestRecord(course, null, "drill",
+    options.dueDrill ? dueDrillTitle : sources[0].qid ? "Review drill" : "Retry missed questions", questions, "study");
+  if (options.dueDrill) item.dueDrill = true;
   item.reviewSources = reviewSources;
   await transact("readwrite", store => store.add(item));
   return summary(item);
@@ -421,7 +424,7 @@ export function computeGuestReviewItems(rows: GuestRecord[], globalFlags: Set<st
   const states = new Map<string, { missed: boolean; streak: number; dueAt: number | undefined; dueFromFlag: boolean }>();
   for (const item of submitted) {
     const submittedAt = item.submittedAt ?? item.updatedAt;
-    const isDueDrill = item.title === "Due review drill" && !item.version && item.kind !== "ai";
+    const isDueDrill = (item.dueDrill === true || item.title === dueDrillTitle) && !item.version && item.kind !== "ai";
     for (const entry of item.questions) {
       const qid = entry.id;
       const question = latest.get(qid)!.question;
@@ -520,7 +523,7 @@ export async function exportGuestAttempts(course?: string): Promise<GuestExportR
 }
 function toGuestDrillExport(row: GuestRecord): GuestDrillExportRecord | undefined {
   if (row.kind !== "drill" || !row.questions.length) return;
-  const common = { id: row.id, course: row.course, title: (row.title ?? "Quick drill").slice(0, 100), mode: row.mode,
+  const common = { id: row.id, course: row.course, title: (row.title ?? "Quick drill").slice(0, 100), ...(row.dueDrill ? { dueDrill: true } : {}), mode: row.mode,
     createdAt: row.createdAt, updatedAt: row.updatedAt, deadline: row.deadline, submittedAt: row.submittedAt,
     answers: row.answers, flags: row.flags, checked: row.checked, cursor: row.cursor };
   if (row.reviewSources) return { ...common, kind: "review", questionIds: row.questions.map(q => q.id), reviewSources: row.reviewSources };
