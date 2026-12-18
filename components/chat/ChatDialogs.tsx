@@ -206,6 +206,8 @@ export function ConfirmDialog({
 export function SkillsDialog({
   open,
   onClose,
+  readOnly = false,
+  signInHref,
   skills,
   skillIds,
   threadSkillIds,
@@ -216,6 +218,8 @@ export function SkillsDialog({
 }: {
   open: boolean;
   onClose: () => void;
+  readOnly?: boolean;
+  signInHref?: string;
   skills: Skill[];
   skillIds: string[];
   threadSkillIds: string[];
@@ -354,14 +358,22 @@ export function SkillsDialog({
               whole chat. You can also type <code>@</code> or <code>/</code> in
               the message box.
             </p>
-            <button
-              type="button"
-              className="chat-btn-primary"
-              onClick={() => openEditor("new")}
-            >
-              <Plus size={15} aria-hidden="true" />
-              <span>New skill</span>
-            </button>
+            {readOnly ? (
+              signInHref ? (
+                <a className="chat-btn-primary" href={signInHref} target="_top">
+                  Sign in to create skills
+                </a>
+              ) : null
+            ) : (
+              <button
+                type="button"
+                className="chat-btn-primary"
+                onClick={() => openEditor("new")}
+              >
+                <Plus size={15} aria-hidden="true" />
+                <span>New skill</span>
+              </button>
+            )}
           </div>
 
           {skills.length === 0 ? (
