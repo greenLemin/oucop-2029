@@ -3,15 +3,18 @@ import { AsyncLocalStorage } from "node:async_hooks";
 export const SUBREQUEST_TARGET = 48;
 export const SUBREQUEST_LIMIT = 50;
 export const HEARTBEAT_MIN_MS = 4_500;
-export const HEARTBEAT_MAX_MS = 15_000;
+export const CANCELLATION_RESERVE = 12;
+export const CANCELLATION_MAX_LATENCY_MS = 10_000;
 export const TURN_TIMEOUT_MS = 120_000;
 
 /**
- * Responsive 4.5s pending-save/cancellation cadence until the request-scoped
- * subrequest budget cannot sustain it through the turn timeout. The first four
- * heartbeats stay at 4.5s when budget exists; later beats stretch up to 15s
- * (or stop) so attachment-heavy and long turns remain below the 50-subrequest
- * Worker cap while reserving subrequests for final save/index cleanup.
+ * Schedules a combined pending-save/cancellation poll using every subrequest
+ * still available above the post-stream cleanup reserve. Available polls are
+ * spread across the remaining turn timeout, so the loop keeps polling near budget
+ * instead of permanently stopping; the first beats stay at 4.5s only when the
+ * remaining polls can still honor CANCELLATION_MAX_LATENCY_MS. With the reserved
+ * budget this caps normal 6-course turns at <=5s and attachment-heavy turns at
+ * <=10s while staying under the 50-subrequest Worker limit.
  */
 export function heartbeatDelayMs(input: {
   elapsedMs: number;
@@ -20,14 +23,15 @@ export function heartbeatDelayMs(input: {
 }): number | undefined {
   if (!Number.isFinite(input.available)) return HEARTBEAT_MIN_MS;
   if (input.available <= 0) return undefined;
-  if (input.ticks < 4) return HEARTBEAT_MIN_MS;
   const timeLeft = Math.max(1, TURN_TIMEOUT_MS - input.elapsedMs);
-  const neededAtMin = Math.ceil(timeLeft / HEARTBEAT_MIN_MS);
-  if (input.available >= neededAtMin) return HEARTBEAT_MIN_MS;
-  return Math.min(
-    HEARTBEAT_MAX_MS,
-    Math.max(HEARTBEAT_MIN_MS, Math.ceil(timeLeft / input.available)),
-  );
+  const spread = Math.max(HEARTBEAT_MIN_MS, Math.ceil(timeLeft / input.available));
+  if (input.ticks < 4 && input.available > 1) {
+    const remainingPolls = input.available - 1;
+    const afterTime = Math.max(1, timeLeft - HEARTBEAT_MIN_MS);
+    if (Math.ceil(afterTime / remainingPolls) <= CANCELLATION_MAX_LATENCY_MS)
+      return HEARTBEAT_MIN_MS;
+  }
+  return spread;
 }
 
 type Budget = { count: number };
@@ -67,6 +71,7 @@ export function trackedFetch(input: RequestInfo | URL, init?: RequestInit) {
 }
 
 const bucketProxyCache = new WeakMap<object, object>();
+const multipartProxyCache = new WeakMap<object, object>();
 const meteredBucketMethods = new Set([
   "get",
   "head",
@@ -76,6 +81,30 @@ const meteredBucketMethods = new Set([
   "createMultipartUpload",
   "resumeMultipartUpload",
 ]);
+const meteredMultipartMethods = new Set(["uploadPart", "complete", "abort"]);
+
+function meteredMultipart<T extends object>(upload: T): T {
+  const existing = multipartProxyCache.get(upload);
+  if (existing) return existing as T;
+  const proxy = new Proxy(upload, {
+    get(target, property) {
+      const member = Reflect.get(target, property, target);
+      if (
+        typeof property === "string" &&
+        meteredMultipartMethods.has(property) &&
+        typeof member === "function"
+      ) {
+        return (...args: unknown[]) => {
+          trackSubrequest();
+          return Reflect.apply(member as (...values: unknown[]) => unknown, target, args);
+        };
+      }
+      return typeof member === "function" ? member.bind(target) : member;
+    },
+  });
+  multipartProxyCache.set(upload, proxy);
+  return proxy;
+}
 
 export function meteredBucket<T extends object>(value: T): T {
   const existing = bucketProxyCache.get(value);
@@ -85,15 +114,27 @@ export function meteredBucket<T extends object>(value: T): T {
       const member = Reflect.get(target, property, target);
       if (
         typeof property === "string" &&
-        meteredBucketMethods.has(property) &&
         typeof member === "function"
       ) {
-        return (...args: unknown[]) => {
-          trackSubrequest();
-          return Reflect.apply(member as (...values: unknown[]) => unknown, target, args);
-        };
+        if (meteredBucketMethods.has(property)) {
+          return (...args: unknown[]) => {
+            trackSubrequest();
+            const result = Reflect.apply(
+              member as (...values: unknown[]) => unknown,
+              target,
+              args,
+            );
+            if (property === "createMultipartUpload" || property === "resumeMultipartUpload") {
+              if (result && typeof (result as PromiseLike<unknown>).then === "function")
+                return (result as Promise<object>).then((upload) => meteredMultipart(upload));
+              if (result && typeof result === "object") return meteredMultipart(result);
+            }
+            return result;
+          };
+        }
+        return member.bind(target);
       }
-      return typeof member === "function" ? member.bind(target) : member;
+      return member;
     },
   });
   bucketProxyCache.set(value, proxy);

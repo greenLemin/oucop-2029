@@ -48,8 +48,14 @@ type Candidate = {
 export type ContextSource = Citation & { text: string };
 const nativeBudget = 10 * 1024 * 1024;
 const vectorWidth = 256;
-const maxVectorShardReads = 8;
+// Deterministic fair cap: SQL ranks shards per attachment and orders by
+// (shard_rank, ordinal, attachment_id, object_key); selectDeterministicVectorShards
+// repeats those tie-breakers in memory. Up to 10 shards cover typical multi-
+// attachment turns; semantic hits outside the 240-row preload are fetched
+// exactly by hit ID in chunked IN statements inside one folded batch.
+const maxVectorShardReads = 10;
 const chunkLookupLimit = 240;
+const hitChunkFetchBatchSize = 50;
 
 export function courseSources(course?: string) {
   return courses.filter(({ id }) => !course || id === course).flatMap(({ id, title }) =>
@@ -91,14 +97,14 @@ function chunksAtStatement(
       JOIN chat_attachment_chunks c ON s.item_id=c.id
       JOIN chat_attachments a ON a.id=c.attachment_id
       WHERE (to_tsvector('english',translate(replace(s.content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',translate(replace(s.content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('simple',?)) AND s.kind='chunk' AND s.thread_id=? AND a.user_id=? AND a.id IN (${param})
-      ORDER BY item_id LIMIT 36`,
+      ORDER BY item_id, c.id LIMIT 36`,
         )
         .bind(match, match, thread, owner, ...ids)
     : db()
         .prepare(
           `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c
       JOIN chat_attachments a ON a.id=c.attachment_id WHERE a.thread_id=? AND a.user_id=? AND a.id IN (${param})
-      ORDER BY c.ordinal LIMIT 36`,
+      ORDER BY c.ordinal, c.attachment_id, c.id LIMIT 36`,
         )
         .bind(thread, owner, ...ids);
 }
@@ -287,10 +293,78 @@ export async function indexAttachment(
   return { more: chunks.length > 8, indexed: batch.length || 1 };
 }
 
+export type VectorShardRow = {
+  object_key?: string;
+  objectKey?: string;
+  attachment_id?: string;
+  attachmentId?: string;
+  ordinal?: number | string;
+  shard_rank?: number | string;
+  shardRank?: number | string;
+};
+
+export function selectDeterministicVectorShards<T extends VectorShardRow>(
+  shards: readonly T[],
+  limit = maxVectorShardReads,
+): T[] {
+  const normalized = shards
+    .map((shard, index) => ({
+      shard,
+      key: String(shard.object_key ?? shard.objectKey ?? ""),
+      attachment: String(shard.attachment_id ?? shard.attachmentId ?? ""),
+      ordinal: Number(shard.ordinal ?? 0) || 0,
+      rank: Number(shard.shard_rank ?? shard.shardRank ?? 0) || 0,
+      index,
+    }))
+    .filter(({ key }) => key.length > 0);
+  normalized.sort((left, right) =>
+    left.rank - right.rank ||
+    left.ordinal - right.ordinal ||
+    left.attachment.localeCompare(right.attachment) ||
+    left.key.localeCompare(right.key) ||
+    left.index - right.index,
+  );
+  const seen = new Set<string>();
+  const selected: T[] = [];
+  for (const entry of normalized) {
+    if (seen.has(entry.key)) continue;
+    seen.add(entry.key);
+    selected.push(entry.shard);
+    if (selected.length >= limit) break;
+  }
+  return selected;
+}
+
+function shardKey(shard: VectorShardRow) {
+  return String(shard.object_key ?? shard.objectKey ?? "");
+}
+
+function chunkLookupStatements(
+  thread: string,
+  owner: string,
+  ids: string[],
+) {
+  const unique = [...new Set(ids)].filter(Boolean);
+  const statements = [];
+  for (let i = 0; i < unique.length; i += hitChunkFetchBatchSize) {
+    const slice = unique.slice(i, i + hitChunkFetchBatchSize);
+    statements.push(
+      db()
+        .prepare(
+          `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c
+      JOIN chat_attachments a ON a.id=c.attachment_id WHERE a.thread_id=? AND a.user_id=? AND c.id IN (${slice.map(() => "?").join(",")})
+      ORDER BY c.id`,
+        )
+        .bind(thread, owner, ...slice),
+    );
+  }
+  return statements;
+}
+
 async function privateSearch(
   files: Attachment[],
   initialChunks: Chunk[],
-  shards: { object_key: string }[],
+  shards: VectorShardRow[],
   extraChunks: Chunk[],
   semantic: { alias: string; values: number[] } | undefined,
   signal: AbortSignal,
@@ -298,14 +372,19 @@ async function privateSearch(
   const results = [...initialChunks];
   const hits = new Map<string, number>();
   if (!semantic || !files.length)
-    return { chunks: results, hits, matchedMedia: [] as string[] };
+    return {
+      chunks: results,
+      hits,
+      matchedMedia: [] as string[],
+      missingHitIds: [] as string[],
+    };
   const query = vector(semantic.values);
-  const cappedShards = shards.slice(0, maxVectorShardReads);
+  const cappedShards = selectDeterministicVectorShards(shards, maxVectorShardReads);
   for (let i = 0; i < cappedShards.length; i += 4) {
     signal.throwIfAborted();
     const records = await Promise.all(
-      cappedShards.slice(i, i + 4).map(async ({ object_key }) => {
-        const stored = await bucket().get(object_key);
+      cappedShards.slice(i, i + 4).map(async (shard) => {
+        const stored = await bucket().get(shardKey(shard));
         return stored && stored.size < 100_000
           ? stored.json<{ id: string; values: number[] }[]>()
           : [];
@@ -316,30 +395,33 @@ async function privateSearch(
         (sum, value, index) => sum + value * (query[index] ?? 0),
         0,
       );
-      if (similarity > 0.3) hits.set(id, similarity * 7);
+      if (similarity > 0.3)
+        hits.set(id, Math.max(hits.get(id) ?? 0, similarity * 7));
     }
   }
   const matchedMedia = files
     .filter(({ id }) => hits.has(id))
-    .sort((a, b) => hits.get(b.id)! - hits.get(a.id)!)
+    .sort((a, b) => hits.get(b.id)! - hits.get(a.id)! || a.id.localeCompare(b.id))
     .slice(0, 2)
     .map(({ id }) => id);
   const returned = new Set(results.map(({ id }) => id));
   const missing = [...hits.keys()]
     .filter((id) => !returned.has(id) && !matchedMedia.includes(id))
-    .sort((a, b) => hits.get(b)! - hits.get(a)!)
-    .slice(0, 20);
-  if (missing.length) {
-    const byId = new Map(extraChunks.map((chunk) => [chunk.id, chunk]));
-    for (const id of missing) {
-      const chunk = byId.get(id);
-      if (chunk && !returned.has(chunk.id)) {
+    .sort((a, b) => hits.get(b)! - hits.get(a)! || a.localeCompare(b));
+  const byId = new Map(extraChunks.map((chunk) => [chunk.id, chunk]));
+  const missingHitIds: string[] = [];
+  for (const id of missing) {
+    const chunk = byId.get(id);
+    if (chunk) {
+      if (!returned.has(chunk.id)) {
         results.push(chunk);
         returned.add(chunk.id);
       }
+    } else {
+      missingHitIds.push(id);
     }
   }
-  return { chunks: results, hits, matchedMedia };
+  return { chunks: results, hits, matchedMedia, missingHitIds };
 }
 
 function searchHistoryFromRows(
@@ -492,8 +574,14 @@ export async function retrieveContext(input: {
       ? sqlStatements.push(
           db()
             .prepare(
-              `SELECT object_key FROM chat_vector_shards
-            WHERE model=? AND attachment_id IN (${fileIds.map(() => "?").join(",")}) ORDER BY ordinal LIMIT ${maxVectorShardReads}`,
+              `SELECT attachment_id AS attachmentId,ordinal,object_key,shard_rank AS shardRank FROM (
+            SELECT attachment_id,ordinal,object_key,
+              ROW_NUMBER() OVER (PARTITION BY attachment_id ORDER BY ordinal, object_key) AS shard_rank
+            FROM chat_vector_shards
+            WHERE model=? AND attachment_id IN (${fileIds.map(() => "?").join(",")})
+          ) ranked
+          ORDER BY shard_rank, ordinal, attachment_id, object_key
+          LIMIT ${maxVectorShardReads}`,
             )
             .bind(semantic.alias, ...fileIds),
         ) - 1
@@ -505,7 +593,7 @@ export async function retrieveContext(input: {
             .prepare(
               `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c
             JOIN chat_attachments a ON a.id=c.attachment_id WHERE a.thread_id=? AND a.user_id=? AND a.id IN (${fileIds.map(() => "?").join(",")})
-            ORDER BY c.ordinal LIMIT ${chunkLookupLimit}`,
+            ORDER BY c.ordinal, c.attachment_id, c.id LIMIT ${chunkLookupLimit}`,
             )
             .bind(thread, owner, ...fileIds),
         ) - 1
@@ -585,7 +673,7 @@ export async function retrieveContext(input: {
         : [];
     const shards =
       shardsIdx >= 0
-        ? (sqlResults[shardsIdx]?.results as { object_key: string }[])
+        ? (sqlResults[shardsIdx]?.results as VectorShardRow[])
         : [];
     const extraChunks =
       chunkLookupIdx >= 0
@@ -614,6 +702,26 @@ export async function retrieveContext(input: {
       semantic,
       signal,
     );
+    if (privateResult.missingHitIds.length) {
+      const statements = chunkLookupStatements(
+        thread,
+        owner,
+        privateResult.missingHitIds,
+      );
+      if (statements.length) {
+        const fetched = await db().batch(statements);
+        const returned = new Set(
+          privateResult.chunks.map((chunk) => chunk.id),
+        );
+        for (const result of fetched) {
+          for (const chunk of (result.results ?? []) as Chunk[]) {
+            if (returned.has(chunk.id)) continue;
+            returned.add(chunk.id);
+            privateResult.chunks.push(chunk);
+          }
+        }
+      }
+    }
     return { privateResult, forcedResults, historyLexical, historyVectors };
   })();
 

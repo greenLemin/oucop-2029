@@ -65,21 +65,21 @@ for (const course of new Set(docs.map((d) => d.course))) {
   );
   const courseDocs = docs.filter((d) => d.course === course);
   const courseRows = rows.filter((p) => p.course === course);
-  const revision = hash(courseRows);
-  snapshots.push({
+  const corpus = {
     course,
-    revision,
-    corpus: {
-      course,
-      documents: courseDocs.map(({ id, sha256, pages }) => ({ id, sha256, pages })),
-      pages: courseRows.map(({ documentId, page, text, purpose }) => ({
-        documentId,
-        page,
-        text,
-        purpose,
-      })),
-    },
-  });
+    manifest,
+    documents: courseDocs.map(({ id, sha256, pages }) => ({ id, sha256, pages })),
+    pages: courseRows.map(({ documentId, page, text, purpose }) => ({
+      documentId,
+      page,
+      text,
+      purpose,
+    })),
+  };
+  // Revision is the SHA-256 of the exact canonical snapshot uploaded to R2 so
+  // readCorpus can verify content integrity against courses.revision.
+  const revision = hash(corpus);
+  snapshots.push({ course, revision, corpus });
   tables.courses.push({
     id: course,
     manifest,

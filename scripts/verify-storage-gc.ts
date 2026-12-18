@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { courses, findCourse } from "../lib/finals/catalog";
 import {
+  activeFinalsSnapshotKey,
   buildActiveFinalsPdfAllowlist,
   CHAT_UPLOAD_LEASE_MS,
+  isCorpusSnapshotKey,
   DAILY_CRON,
   DEFAULT_STORAGE_GC_LIMITS,
   HOURLY_CRON,
@@ -684,9 +686,13 @@ function populateTestState(now: number) {
   const supersededKey1 = `finals/public-health-policy/${phpDoc.id}/0000000000000000000000000000000000000000000000000000000000000000.pdf`;
   const supersededKey2 = "finals/pharmacokinetics/old-doc/deadbeef.pdf";
   const legacyKey = "finals/legacy-unreferenced.pdf";
+  const activeSnapshotKey = activeFinalsSnapshotKey("public-health-policy", "d".repeat(64));
+  const staleSnapshotKey = activeFinalsSnapshotKey("public-health-policy", "e".repeat(64));
   bucket.put(supersededKey1);
   bucket.put(supersededKey2);
   bucket.put(legacyKey);
+  bucket.put(activeSnapshotKey);
+  bucket.put(staleSnapshotKey);
 
   // 6. Orphaned vs active/unexpired guest-ai-steps/ R2 objects
   const orphanExpiredR2 = "guest-ai-steps/orphan/build9/step1.json";
@@ -714,6 +720,8 @@ function populateTestState(now: number) {
       supersededKey1,
       supersededKey2,
       legacyKey,
+      activeSnapshotKey,
+      staleSnapshotKey,
       orphanExpiredR2,
       activeReferencedExpiredMetaR2,
       unexpiredR2,
@@ -747,6 +755,8 @@ async function main() {
   const workerSource = readFileSync(new URL("../worker/index.ts", import.meta.url), "utf8");
   assert.match(workerSource, /async\s+scheduled\s*\(/, "worker/index.ts exports scheduled() handler");
   assert.match(workerSource, /runStorageGc/, "worker/index.ts invokes runStorageGc");
+  assert.match(workerSource, /select\("id,manifest,revision"\)/, "worker GC catalog loader reads courses.revision");
+  assert.match(workerSource, /revisions:\s*Object\.fromEntries/, "worker GC catalog loader returns snapshot revisions");
 
   // 2b. Verify global guest-step expiry sweep migration is idempotent and indexed.
   const migrationSource = readFileSync(
@@ -903,6 +913,8 @@ async function main() {
     assert.ok(!bucket.objects.has(keys.supersededKey1), "superseded SHA-256 PDF deleted");
     assert.ok(!bucket.objects.has(keys.supersededKey2), "superseded course PDF deleted");
     assert.ok(!bucket.objects.has(keys.legacyKey), "unreferenced legacy finals/ PDF deleted");
+    assert.ok(bucket.objects.has(keys.activeSnapshotKey), "active corpus snapshot preserved");
+    assert.ok(bucket.objects.has(keys.staleSnapshotKey), "stale corpus snapshot preserved safely (never deleted without proof)");
 
     // Verify guest-ai-steps R2 reconciliation
     assert.ok(!bucket.objects.has(keys.orphanExpiredR2), "expired orphaned guest step R2 object deleted");
@@ -1206,7 +1218,7 @@ async function main() {
     assert.ok(bucket.abortedUploads.length === 0, "NoSuchUpload abort is treated as already aborted");
   }
 
-  // 11. Catalog allowlist fail-closed protections
+  // 11. Catalog allowlist fail-closed protections + corpus snapshot preservation
   {
     const docA = { id: "doc-a", sha256: "a".repeat(64), pages: 10 };
     const docB = { id: "doc-b", sha256: "b".repeat(64), pages: 20 };
@@ -1230,26 +1242,33 @@ async function main() {
     assert.ok(![...missingMeta.allowlist].some((key) => key.startsWith("finals/missing-id/")));
     assert.ok(![...missingMeta.allowlist].some((key) => key.startsWith("finals/missing-sha/")));
 
+    const bundledRevision = "c".repeat(64);
+    const strippedRevision = "d".repeat(64);
     const catalog: {
       courses: Array<{ id: string }>;
-      findCourse: (id: string) => { data: { documents: Array<{ id?: unknown; sha256?: unknown; pages?: number }> } } | undefined;
+      findCourse: (id: string) => { data: { documents: Array<{ id?: unknown; sha256?: unknown; pages?: number }>; revision?: unknown } } | undefined;
     } = {
       courses: [{ id: "bundled" }, { id: "stripped" }],
       findCourse: (id) =>
         id === "bundled"
-          ? { data: { documents: [{ id: docA.id, sha256: docA.sha256, pages: docA.pages }] } }
+          ? { data: { documents: [{ id: docA.id, sha256: docA.sha256, pages: docA.pages }], revision: bundledRevision } }
           : { data: { documents: [] } },
     };
     const bundledActive = `finals/bundled/${docA.id}/${docA.sha256}.pdf`;
     const bundledStale = `finals/bundled/old-doc/${docB.sha256}.pdf`;
+    const bundledSnapshot = activeFinalsSnapshotKey("bundled", bundledRevision);
+    const bundledStaleSnapshot = activeFinalsSnapshotKey("bundled", "f".repeat(64));
     const strippedA = `finals/stripped/${docA.id}/${docA.sha256}.pdf`;
     const strippedB = `finals/stripped/${docB.id}/${docB.sha256}.pdf`;
     const strippedStale = `finals/stripped/old-doc/${docA.sha256}.pdf`;
+    const strippedSnapshot = activeFinalsSnapshotKey("stripped", strippedRevision);
+    const strippedStaleSnapshot = activeFinalsSnapshotKey("stripped", "1".repeat(64));
     const strippedRows = [
       { course: "stripped", id: docA.id, sha256: docA.sha256, pages: docA.pages, r2_key: strippedA },
       { course: "stripped", id: docB.id, sha256: docB.sha256, pages: docB.pages, r2_key: strippedB },
     ];
     const fullManifest = await catalogManifest(strippedRows);
+    const snapshotKeys = [bundledSnapshot, bundledStaleSnapshot, strippedSnapshot, strippedStaleSnapshot];
 
     const blockedVariants: Array<{ name: string; loader: CatalogDocumentLoader }> = [
       {
@@ -1257,6 +1276,7 @@ async function main() {
         loader: async () => ({
           documents: [strippedRows[0]],
           manifests: { stripped: fullManifest },
+          revisions: { stripped: strippedRevision },
         }),
       },
       {
@@ -1264,6 +1284,22 @@ async function main() {
         loader: async () => ({
           documents: strippedRows,
           manifests: {},
+          revisions: { stripped: strippedRevision },
+        }),
+      },
+      {
+        name: "missing revision",
+        loader: async () => ({
+          documents: strippedRows,
+          manifests: { stripped: fullManifest },
+        }),
+      },
+      {
+        name: "invalid revision",
+        loader: async () => ({
+          documents: strippedRows,
+          manifests: { stripped: fullManifest },
+          revisions: { stripped: "not-a-sha" },
         }),
       },
       {
@@ -1281,7 +1317,7 @@ async function main() {
     for (const variant of blockedVariants) {
       const events: string[] = [];
       const bucket = new FakeR2Bucket(events);
-      for (const key of [bundledActive, bundledStale, strippedA, strippedB, strippedStale]) {
+      for (const key of [bundledActive, bundledStale, strippedA, strippedB, strippedStale, ...snapshotKeys]) {
         bucket.put(key);
       }
       const { logger, warnings } = makeSilentLogger();
@@ -1306,14 +1342,18 @@ async function main() {
       assert.ok(bucket.objects.has(strippedA), `${variant.name}: stripped active A preserved`);
       assert.ok(bucket.objects.has(strippedB), `${variant.name}: stripped active B preserved`);
       assert.ok(bucket.objects.has(strippedStale), `${variant.name}: stripped stale protected with prefix`);
+      assert.ok(bucket.objects.has(bundledSnapshot), `${variant.name}: active bundled snapshot preserved`);
+      assert.ok(bucket.objects.has(strippedSnapshot), `${variant.name}: active stripped snapshot preserved`);
+      assert.ok(bucket.objects.has(strippedStaleSnapshot), `${variant.name}: stale snapshot preserved safely`);
       assert.ok(warnings.length > 0, `${variant.name}: warns about unverified catalog keys`);
     }
 
-    // Complete verified loader result unblocks the stripped course prefix.
+    // Complete verified loader result unblocks the stripped course prefix while
+    // preserving active/stale corpus snapshots and the bundled active snapshot.
     {
       const events: string[] = [];
       const bucket = new FakeR2Bucket(events);
-      for (const key of [bundledActive, bundledStale, strippedA, strippedB, strippedStale]) {
+      for (const key of [bundledActive, bundledStale, strippedA, strippedB, strippedStale, ...snapshotKeys]) {
         bucket.put(key);
       }
       const { logger } = makeSilentLogger();
@@ -1327,20 +1367,47 @@ async function main() {
           loadCatalogDocumentKeys: async () => ({
             documents: strippedRows,
             manifests: { stripped: fullManifest },
+            revisions: { stripped: strippedRevision },
           }),
         },
       );
-      assert.equal(result.deleted, 2, "verified loader allows bundled + stripped stale deletion");
+      assert.equal(result.deleted, 2, "verified loader allows bundled + stripped stale PDF deletion");
       assert.ok(bucket.objects.has(strippedA));
       assert.ok(bucket.objects.has(strippedB));
       assert.ok(!bucket.objects.has(strippedStale));
+      assert.ok(bucket.objects.has(bundledActive));
+      assert.ok(bucket.objects.has(bundledSnapshot), "active bundled snapshot preserved");
+      assert.ok(bucket.objects.has(strippedSnapshot), "active stripped snapshot preserved");
+      assert.ok(bucket.objects.has(strippedStaleSnapshot), "stale snapshot preserved safely");
+    }
+
+    // Active snapshot allowlist includes courses.revision -> corpus-revision key;
+    // missing/invalid revisions fail closed for snapshot-aware catalogs.
+    {
+      const snapshotCatalog = buildActiveFinalsPdfAllowlist({
+        courses: [{ id: "ok" }, { id: "no-rev" }, { id: "bad-rev" }],
+        findCourse: (id) => {
+          if (id === "ok") return { data: { documents: [docA], revision: docA.sha256 } };
+          if (id === "no-rev") return { data: { documents: [docB] } };
+          return { data: { documents: [docB], revision: "not-a-sha" } };
+        },
+      });
+      const expectedSnapshot = activeFinalsSnapshotKey("ok", docA.sha256);
+      assert.ok(snapshotCatalog.snapshots.has(expectedSnapshot), "active snapshot allowlisted from catalog revision");
+      assert.ok(snapshotCatalog.allowlist.has(expectedSnapshot), "active snapshot included in finals allowlist");
+      assert.ok(isCorpusSnapshotKey(expectedSnapshot));
+      assert.ok(!isCorpusSnapshotKey("finals/ok/doc-a/" + docA.sha256 + ".pdf"));
+      assert.ok(snapshotCatalog.incompleteCourses.has("bad-rev"), "invalid revision fails closed");
+      assert.ok(snapshotCatalog.protectedPrefixes.has("finals/bad-rev/"));
+      assert.ok(!snapshotCatalog.incompleteCourses.has("no-rev"), "catalog without revision keeps PDF allowlist");
+      assert.ok(!snapshotCatalog.protectedPrefixes.has("finals/no-rev/"));
     }
 
     // Empty/unknown allowlist (only stripped course and unverified loader) refuses all deletion.
     {
       const events: string[] = [];
       const bucket = new FakeR2Bucket(events);
-      for (const key of [strippedA, strippedB, strippedStale]) bucket.put(key);
+      for (const key of [strippedA, strippedB, strippedStale, ...snapshotKeys]) bucket.put(key);
       const { logger } = makeSilentLogger();
       const result = await reconcileFinalsR2(
         bucket,
@@ -1352,12 +1419,13 @@ async function main() {
           loadCatalogDocumentKeys: async () => ({
             documents: [strippedRows[0]],
             manifests: { stripped: fullManifest },
+            revisions: { stripped: strippedRevision },
           }),
         },
       );
       assert.equal(result.deleted, 0);
       assert.equal(result.skippedReason, "empty_allowlist");
-      for (const key of [strippedA, strippedB, strippedStale]) {
+      for (const key of [strippedA, strippedB, strippedStale, ...snapshotKeys]) {
         assert.ok(bucket.objects.has(key), `unknown allowlist preserves ${key}`);
       }
     }
@@ -1501,7 +1569,9 @@ async function main() {
     const db = new FakeStudyDb();
     const bucket = new FakeR2Bucket(db.events);
     const activeKey = `finals/active/doc/${"c".repeat(64)}.pdf`;
+    const activeSnapshot = activeFinalsSnapshotKey("active", "d".repeat(64));
     bucket.put(activeKey);
+    bucket.put(activeSnapshot);
     for (let i = 0; i < 600; i += 1) {
       bucket.put(`finals/stale/old-${String(i).padStart(4, "0")}.pdf`);
     }
@@ -1551,7 +1621,8 @@ async function main() {
     assert.equal(finalsDeleted, 600, "all stale finals PDFs deleted across runs");
     assert.equal(guestDeleted, 620, "all expired orphaned guest-step objects deleted across runs");
     assert.ok(bucket.objects.has(activeKey), "active catalog PDF preserved across daily runs");
-    assert.equal(bucket.objects.size, 1, "only active catalog PDF remains");
+    assert.ok(bucket.objects.has(activeSnapshot), "active corpus snapshot preserved across daily runs");
+    assert.equal(bucket.objects.size, 2, "only active catalog PDF and corpus snapshot remain");
   }
 
   console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");

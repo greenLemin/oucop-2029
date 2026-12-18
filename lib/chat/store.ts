@@ -1289,6 +1289,13 @@ export async function saveRun(
         ...(guestQuota?.args ?? []),
       ),
   ) - 1;
+  const statusIdx = statements.push(
+    db()
+      .prepare(
+        "SELECT status FROM chat_runs WHERE id=? AND thread_id=? AND owner_id=?",
+      )
+      .bind(runId, threadId, owner),
+  ) - 1;
   let threadIdx = -1;
   let quizIdx = -1;
   if (!pending) {
@@ -1348,8 +1355,12 @@ export async function saveRun(
       ]);
     }
   }
-  const runStatus =
+  const updatedRunStatus =
     (result[runIdx]?.results[0] as { status?: string } | undefined)?.status ??
+    null;
+  const terminalStatus =
+    updatedRunStatus ??
+    (result[statusIdx]?.results[0] as { status?: string } | undefined)?.status ??
     null;
   const savedRow = !pending
     ? (result[messageIdx]?.results[0] as MessageRow | undefined)
@@ -1369,8 +1380,10 @@ export async function saveRun(
   return {
     saved: updated,
     rejected,
-    status: runStatus,
-    cancelled: runStatus !== "running",
+    status: terminalStatus,
+    completed: terminalStatus === "complete",
+    cancelled:
+      terminalStatus === "cancelling" || terminalStatus === "cancelled",
     message: savedRow ? messageView(savedRow, savedReasoning, quizRow) : undefined,
     threadUpdated: threadIdx >= 0 ? result[threadIdx]?.meta.changes === 1 : false,
   };

@@ -19,6 +19,7 @@ import {
 } from "./provider";
 import { indexHistory, retrieveContext } from "./retrieval";
 import {
+  CANCELLATION_RESERVE,
   heartbeatDelayMs,
   remainingSubrequests,
   withOrCreateSubrequestBudget,
@@ -26,6 +27,7 @@ import {
 import {
   beginRun,
   getMessage,
+  runCancelled,
   saveQuiz,
   saveRun,
   snapshotRunSkills,
@@ -351,15 +353,24 @@ async function startRunWithinBudget(
   let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeatStopped = false;
   let heartbeatTicks = 0;
-  let saving = false;
+  let heartbeatEpoch = 0;
+  let finalizing = false;
+  let heartbeatTask: Promise<void> | null = null;
   let heartbeatFailure: FinalsError | undefined;
   const postStreamReserve = guest ? 6 : 4;
-  const stopHeartbeat = () => {
-    heartbeatStopped = true;
+  const clearHeartbeatTimer = () => {
     if (heartbeatTimer !== undefined) {
       clearTimeout(heartbeatTimer);
       heartbeatTimer = undefined;
     }
+  };
+  const pauseHeartbeat = () => {
+    heartbeatStopped = true;
+    clearHeartbeatTimer();
+  };
+  const stopHeartbeat = () => {
+    heartbeatEpoch++;
+    pauseHeartbeat();
   };
   const heartbeatDelay = (): number | undefined =>
     heartbeatDelayMs({
@@ -368,44 +379,72 @@ async function startRunWithinBudget(
       ticks: heartbeatTicks,
     });
   const scheduleHeartbeat = () => {
-    if (heartbeatStopped || signal.aborted) return;
+    if (heartbeatStopped || finalizing || finalized || signal.aborted) return;
     const delay = heartbeatDelay();
     if (delay === undefined) return;
     heartbeatTimer = setTimeout(runHeartbeat, delay);
   };
   const runHeartbeat = () => {
     heartbeatTimer = undefined;
-    if (heartbeatStopped || signal.aborted) return;
-    if (saving) {
+    if (heartbeatStopped || finalizing || finalized || signal.aborted) return;
+    if (heartbeatTask) {
       scheduleHeartbeat();
       return;
     }
     if (heartbeatDelay() === undefined) return;
-    saving = true;
+    const epoch = heartbeatEpoch;
+    const pollOnly =
+      remainingSubrequests(postStreamReserve + CANCELLATION_RESERVE) <= 0;
     heartbeatTicks++;
-    void save("pending")
-      .then((result) => {
-        if (!result.saved && guest) {
+    let task: Promise<void> | undefined;
+    const guarded = (work: () => Promise<void>) =>
+      Promise.resolve()
+        .then(work)
+        .catch(() => {})
+        .finally(() => {
+          if (heartbeatTask === task) heartbeatTask = null;
+          if (!heartbeatStopped && !finalizing && !finalized && !signal.aborted)
+            scheduleHeartbeat();
+        });
+    if (pollOnly) {
+      task = guarded(async () => {
+        const stopped = await runCancelled(owner, threadId, options.id);
+        if (finalizing || finalized || epoch !== heartbeatEpoch) return;
+        if (stopped) {
+          cancelled = true;
+          stopper.abort();
+          stopHeartbeat();
+        }
+      });
+    } else {
+      task = guarded(async () => {
+        const result = await save("pending");
+        if (finalizing || finalized || epoch !== heartbeatEpoch) return;
+        if (result.completed) return;
+        if (result.rejected) {
           heartbeatFailure = new FinalsError(
             "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
             429,
           );
-          if (result.rejected) finalized = true;
+          finalized = true;
           stopper.abort();
           stopHeartbeat();
           return;
         }
+        if (!result.saved) return;
         if (result.cancelled) {
           cancelled = true;
           stopper.abort();
           stopHeartbeat();
         }
-      })
-      .catch(() => {})
-      .finally(() => {
-        saving = false;
-        scheduleHeartbeat();
       });
+    }
+    heartbeatTask = task;
+  };
+  const drainHeartbeat = async () => {
+    pauseHeartbeat();
+    const task = heartbeatTask;
+    if (task) await task.catch(() => {});
   };
   const isStopped = () =>
     cancelled || request.signal.aborted || stopper.signal.aborted;
@@ -701,11 +740,19 @@ async function startRunWithinBudget(
         ? await quizEligibility(model, registry.key, text, signal)
         : false;
       const quizEligible = !createdQuiz && eligible;
+      if (heartbeatFailure) throw heartbeatFailure;
       signal.throwIfAborted();
+      await drainHeartbeat();
+      if (heartbeatFailure) throw heartbeatFailure;
+      signal.throwIfAborted();
+      finalizing = true;
+      heartbeatEpoch++;
+      clearHeartbeatTimer();
       const completed = await save("complete", quizEligible);
-      finalized = completed.saved || completed.rejected || !guest;
+      finalized =
+        completed.saved || completed.completed || completed.rejected || !guest;
       stopHeartbeat();
-      if (!completed.saved && guest) {
+      if (!completed.saved && !completed.completed && guest) {
         throw new FinalsError(
           "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
           429,
@@ -728,6 +775,8 @@ async function startRunWithinBudget(
       }
     } catch (error) {
       stopHeartbeat();
+      const pendingHeartbeat = heartbeatTask as Promise<void> | null;
+      if (pendingHeartbeat) await pendingHeartbeat.catch(() => {});
       const failure = heartbeatFailure ?? error;
       const stopped = isStopped() && !heartbeatFailure;
       if (!finalized && !cleanupAttempted) {
@@ -754,6 +803,8 @@ async function startRunWithinBudget(
       }
     } finally {
       stopHeartbeat();
+      const pendingHeartbeat = heartbeatTask as Promise<void> | null;
+      if (pendingHeartbeat) await pendingHeartbeat.catch(() => {});
       const stopped = isStopped() && !heartbeatFailure;
       if (!finalized && !cleanupAttempted) {
         cleanupAttempted = true;

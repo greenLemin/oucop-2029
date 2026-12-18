@@ -36,9 +36,12 @@ const purposes = ["teaching", "reference", "formula", "practice", "key", "noncon
 const pageSchema = z.object({
   documentId: z.string(), page: z.number().int().positive(), text: z.string().max(80_000), purpose: z.enum(purposes),
 });
+const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
 const schema = z.object({
-  course: z.string(), documents: z.array(z.object({ id: z.string(), sha256: z.string(), pages: z.number().int() })),
+  course: z.string(),
+  documents: z.array(z.object({ id: z.string(), sha256: z.string(), pages: z.number().int() })),
   pages: z.array(pageSchema),
+  manifest: z.string().regex(SHA256_PATTERN).optional(),
 });
 type Corpus = z.infer<typeof schema>;
 type SearchPage = Corpus["pages"][number] & { terms: Uint32Array; headLower: string };
@@ -60,6 +63,16 @@ let queryEmbeddingCooldownUntil = 0;
 
 function snapshotKey(course: string, revision: string) {
   return `finals/${course}/corpus-${revision}.json`;
+}
+
+function snapshotPayload(corpus: Corpus): string {
+  const ordered = {
+    course: corpus.course,
+    ...(corpus.manifest !== undefined ? { manifest: corpus.manifest } : {}),
+    documents: corpus.documents,
+    pages: corpus.pages,
+  };
+  return JSON.stringify(ordered);
 }
 
 function pageHasTermId(terms: Uint32Array, target: number) {
@@ -185,14 +198,28 @@ async function readCorpus(course: string, head = false, known?: { manifest?: str
           try {
             if (typeof snapshot.size === "number" && snapshot.size > maxCorpusBytes)
               throw new Error("snapshot_too_large");
-            const snapshotRevision = snapshot.customMetadata?.revision;
+            const snapshotMeta = snapshot.customMetadata;
+            const snapshotCourse = snapshotMeta?.course;
+            if (snapshotCourse !== undefined && snapshotCourse !== course)
+              throw new Error("snapshot_course_mismatch");
+            const snapshotRevision = snapshotMeta?.revision;
             if (snapshotRevision !== undefined && snapshotRevision !== revision)
               throw new Error("snapshot_revision_mismatch");
-            const snapshotManifest = snapshot.customMetadata?.manifest;
+            const snapshotManifest = snapshotMeta?.manifest;
             if (snapshotManifest !== undefined && metadata.manifest !== undefined && snapshotManifest !== metadata.manifest)
               throw new Error("snapshot_manifest_mismatch");
             const corpus = validateSnapshot(await snapshot.json(), course);
             if (!corpus) throw new Error("snapshot_invalid_structure");
+            if (metadata.manifest !== undefined) {
+              const computedManifest = await manifestDigest({ documents: corpus.documents } as CourseData);
+              if (computedManifest !== metadata.manifest)
+                throw new Error("snapshot_manifest_mismatch");
+              if (corpus.manifest !== undefined && corpus.manifest !== computedManifest)
+                throw new Error("snapshot_manifest_mismatch");
+            }
+            const contentRevision = await hashBytes(new TextEncoder().encode(snapshotPayload(corpus)));
+            if (contentRevision !== revision)
+              throw new Error("snapshot_content_hash_mismatch");
             return corpus;
           } catch (error) {
             console.warn("corpus_snapshot_invalid", {
@@ -329,9 +356,17 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
     if (!corpus.pages.some(({ text, purpose }) => purpose !== "noncontent" && text.trim()))
       throw new FinalsError("The course index must contain searchable teaching material.");
   }
-  const bytes = new TextEncoder().encode(JSON.stringify(corpus));
-  const revision = await hashBytes(bytes);
   const manifest = await manifestDigest(scope.data);
+  if (corpus.manifest !== undefined && corpus.manifest !== manifest)
+    throw new FinalsError("The index manifest does not match this course.");
+  const snapshotCorpus: Corpus = {
+    course: scope.course,
+    manifest,
+    documents: corpus.documents,
+    pages: corpus.pages,
+  };
+  const bytes = new TextEncoder().encode(snapshotPayload(snapshotCorpus));
+  const revision = await hashBytes(bytes);
   const key = snapshotKey(scope.course, revision);
   const r2 = bucket();
   let createdSnapshot = false;
@@ -344,7 +379,7 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
     }
     await r2.put(key, bytes, {
       httpMetadata: { contentType: "application/json" },
-      customMetadata: { manifest, revision },
+      customMetadata: { course: scope.course, manifest, revision },
     });
     createdSnapshot = !existed;
   }
