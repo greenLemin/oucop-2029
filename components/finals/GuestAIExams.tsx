@@ -3,17 +3,23 @@
 const currentTimestamp = () => Date.now();
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, Clock, Eye, LoaderCircle, Pause, Play, Sparkles, Trash2 } from "lucide-react";
+import { CheckCircle2, Clock, Eye, LoaderCircle, Pause, Play, Sparkles, Trash2 } from "lucide-react";
 import { handoffFocus } from "@/hooks/focus-handoff";
 import type { DocumentSummary, Objective, Question } from "@/lib/finals/types";
-import type { CustomFocus, CustomSettings, ProviderProgress } from "@/lib/finals/custom-types";
-import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
+import type { CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
+import type { CustomSettings, ProviderProgress } from "@/lib/finals/custom-types";
+import { isProviderRetryPause, providerRetryDeadline } from "@/lib/finals/custom-types";
 import { courseApi } from "@/lib/finals/links";
 import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, type GuestAIRecord } from "@/lib/finals/guest-store";
 import { isTransientRequestError, requestError } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
-import { ExamBlueprint } from "./ExamBlueprint";
+import {
+  AIExamBuilderForm,
+  builderStateFromSettings,
+  initialAIExamBuilderState,
+  type AIExamBuilderState,
+} from "./AIExamBuilderForm";
 import { QuestionPreviewDialog, type PreviewQuestion } from "./QuestionPreviewDialog";
 
 type Build = {
@@ -27,10 +33,10 @@ type ApiResult = { id?: string; continuation?: string; build: Build; artifact?: 
 type Availability = {
   available: boolean; generationReady: boolean; corpusReady: boolean;
   generationMode: "grounded" | "hybrid"; calculationObjectives?: string[];
+  calculationTemplates?: CalculationTemplateCapability[];
 };
 
 const endpoint = (course: string) => courseApi(course) + "/guest-ai";
-const defaultCounts = [5, 10, 15, 20, 25, 30, 40, 50, 60, 72, 80, 90, 100];
 
 async function post(course: string, payload: Record<string, unknown>, signal?: AbortSignal): Promise<ApiResult> {
   const response = await fetch(endpoint(course), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal, cache: "no-store" });
@@ -90,18 +96,8 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const [rows, setRows] = useState<GuestAIRecord[]>([]);
   const [availability, setAvailability] = useState<Availability>();
   const [availabilityReload, setAvailabilityReload] = useState(0);
-  const [title, setTitle] = useState("");
-  const [extras, setExtras] = useState<Pick<CustomSettings, "difficulty" | "documentIds" | "preset">>({});
-  const [total, setTotal] = useState(5);
-  const [calculations, setCalculations] = useState(0);
-  const [scope, setScope] = useState<CustomFocus["kind"]>("all");
-  const [focusIds, setFocusIds] = useState<string[]>([]);
-  useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(item => item.id === id)) { setScope("objectives"); setFocusIds([id]); } }, 0); return () => window.clearTimeout(timer); }, [objectives]);
-  const [mode, setMode] = useState<CustomSettings["mode"]>("exam");
-  const [minutes, setMinutes] = useState("");
-  const builderHeadingRef = useRef<HTMLHeadingElement>(null);
-  const settingsDetailsRef = useRef<HTMLDetailsElement>(null);
-  const titleInputRef = useRef<HTMLInputElement>(null);
+  const [builder, setBuilder] = useState<AIExamBuilderState>(initialAIExamBuilderState);
+  useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(item => item.id === id)) setBuilder((current) => ({ ...current, scope: "objectives", ids: [id], preset: "custom" })); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [activeId, setActiveId] = useState("");
@@ -111,6 +107,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const [deleteTarget, setDeleteTarget] = useState<GuestAIRecord | null>(null);
   const [preview, setPreview] = useState<{ row: GuestAIRecord; questions: PreviewQuestion[]; error: string } | null>(null);
   const [clock, setClock] = useState(Date.now);
+  const builderHeadingRef = useRef<HTMLHeadingElement>(null);
   const controller = useRef<AbortController | undefined>(undefined);
   const pauseRequested = useRef(false);
   const autoStarted = useRef(new Set<string>());
@@ -119,15 +116,6 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const recent = current ?? rows.find((row) => row.id === recentId);
   const recentBuild = recent?.build as Build | undefined;
   const recentRetryAt = providerRetryDeadline(recentBuild?.pause);
-  const focus = useMemo<CustomFocus>(() => scope === "all" ? { kind: "all" } : { kind: scope, ids: focusIds }, [scope, focusIds]);
-  const selected = useMemo(() => selectedObjectives(objectives, focus), [objectives, focus]);
-  const { questionLimit } = buildLimits(selected, customOnly);
-  const selectionValid = selected.length > 0 && (scope === "all" || focusIds.length > 0);
-  const calculationObjectives = availability?.calculationObjectives ?? [];
-  const canCalculate = !customOnly && selected.some(({ id }) => calculationObjectives.includes(id));
-  const countChoices = [...new Set([total, 1, ...defaultCounts.filter((count) => count <= questionLimit), questionLimit])].sort((a, b) => a - b);
-  const boundedTotal = Math.min(total, questionLimit);
-  const effectiveCalculations = canCalculate ? Math.min(calculations, boundedTotal) : 0;
   const currentRef = useRef<GuestAIRecord | undefined>(undefined);
   useEffect(() => { currentRef.current = current; }, [current]);
 
@@ -172,18 +160,14 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     return saved;
   }, []);
 
-  const create = async () => {
-    if (busy || activeId || availability?.available !== true || !selectionValid) return;
+  const create = async ({ title, settings }: { title: string; settings: CustomSettings }) => {
+    if (busy || activeId || availability?.available !== true) return;
     pauseRequested.current = false;
     setBusy("create"); setError("");
     let draft: GuestAIRecord | undefined;
     try {
       await refresh();
-      const settings: CustomSettings = {
-        ...extras, total: boundedTotal, multipleChoice: boundedTotal - effectiveCalculations,
-        calculations: effectiveCalculations, focus, mode, ...(minutes ? { minutes: Number(minutes) } : {}),
-      };
-      const cleanTitle = title.trim() || "AI practice exam · " + new Date().toLocaleDateString();
+      const cleanTitle = title || "AI practice exam · " + new Date().toLocaleDateString();
       const id = crypto.randomUUID();
       setRecentId(id);
       const now = Date.now();
@@ -193,7 +177,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       setRows((previous) => [placeholder, ...previous]);
       const result = await post(course, { action: "create", id, title: cleanTitle, settings });
       const row = await saveResponse(placeholder, result);
-      setTitle("");
+      setBuilder((current) => ({ ...current, title: "" }));
       if (row.status === "building") { autoStarted.current.add(row.id); setActiveId(row.id); }
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Could not start AI exam generation.";
@@ -377,13 +361,9 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   };
   const prepareCopy = (row: GuestAIRecord) => {
     const settings = row.settings as CustomSettings | undefined; if (!settings) return;
-    setTitle(row.title.slice(0, 70) + " · new"); setTotal(settings.total); setCalculations(settings.calculations);
-    setScope(settings.focus.kind); setFocusIds(settings.focus.kind === "all" ? [] : settings.focus.ids);
-    setMode(settings.mode); setMinutes(settings.minutes ? String(settings.minutes) : "");
-    setExtras({ preset: settings.preset, difficulty: settings.difficulty, documentIds: settings.documentIds });
-    if (settingsDetailsRef.current) settingsDetailsRef.current.open = true;
+    setBuilder(builderStateFromSettings(row.title.slice(0, 70) + " · new", settings, customOnly));
     document.getElementById("guest-ai-title")?.scrollIntoView({ behavior: "smooth" });
-    handoffFocus(() => titleInputRef.current ?? builderHeadingRef.current);
+    handoffFocus(() => builderHeadingRef.current);
   };
 
   const launch = async (row: GuestAIRecord) => {
@@ -440,33 +420,22 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       {availability?.available && availability.generationMode === "hybrid" && <Notice>
         Some course materials are unavailable. New exams use verified course sources only and may pause if evidence is missing. You can continue saved work.
       </Notice>}
-      {availability?.available && <div className="form-stack ai-form">
-        <ExamBlueprint course={course} documents={documents} coverage={coverage} objectives={objectives} settings={{ ...extras, total: boundedTotal, multipleChoice: boundedTotal - effectiveCalculations, calculations: effectiveCalculations, focus, mode, ...(minutes ? { minutes: Number(minutes) } : {}) }} onChange={(next) => { setExtras({ preset: next.preset, difficulty: next.difficulty, documentIds: next.documentIds }); setTotal(next.total); setCalculations(next.calculations); setScope(next.focus.kind); setFocusIds(next.focus.kind === "all" ? [] : next.focus.ids); setMode(next.mode); setMinutes(next.minutes ? String(next.minutes) : ""); }} />
-        <div className="form-pair">
-          <label className="field">Question count<select value={boundedTotal} onChange={(event) => { const value = Number(event.target.value); setExtras((current) => ({ ...current, preset: "custom" })); setTotal(value); setCalculations((before) => Math.min(before, value)); }}>{countChoices.map((count) => <option key={count} value={count}>{count} {count === 1 ? "question" : "questions"}</option>)}</select></label>
-          {canCalculate && <label className="field">Calculation questions<select value={effectiveCalculations} onChange={(event) => { setExtras((current) => ({ ...current, preset: "custom" })); setCalculations(Number(event.target.value)); }}>{Array.from({ length: boundedTotal + 1 }, (_, value) => value).map((count) => <option key={count} value={count}>{count}</option>)}</select></label>}
-        </div>
-        <details ref={settingsDetailsRef} className="builder-options">
-          <summary>
-            <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
-            Exam settings
-          </summary>
-          <div className="form-stack">
-            <label className="field">Exam title (optional)<input ref={titleInputRef} maxLength={80} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="AI practice exam" /></label>
-            <div className="form-pair">
-              <label className="field">Feedback<select value={mode} onChange={(event) => { setExtras((current) => ({ ...current, preset: "custom" })); setMode(event.target.value === "study" ? "study" : "exam"); }}>
-                <option value="exam">After submission</option><option value="study">After each question</option>
-              </select></label>
-              <label className="field">Timer<select value={minutes} onChange={(event) => { setExtras((current) => ({ ...current, preset: "custom" })); setMinutes(event.target.value); }}>
-                <option value="">Untimed</option>{[15, 30, 45, 60, 75, 90, 100, 120, 180, 240].map((value) => <option key={value} value={value}>{value} minutes</option>)}
-              </select></label>
-            </div>
-          </div>
-        </details>
-        <div className="custom-actions">
-          <button className="button primary" type="button" disabled={Boolean(busy) || Boolean(activeId) || !selectionValid} onClick={() => void create()}>{busy === "create" ? "Starting…" : "Generate exam"}</button>
-        </div>
-      </div>}
+      {availability?.available && (
+        <AIExamBuilderForm
+          course={course}
+          objectives={objectives}
+          documents={documents}
+          coverage={coverage}
+          customOnly={customOnly}
+          calculationTemplates={availability.calculationTemplates ?? []}
+          state={builder}
+          onChange={setBuilder}
+          onSubmit={create}
+          disabled={Boolean(busy) || Boolean(activeId)}
+          submitting={busy === "create"}
+          titlePlaceholder="AI practice exam"
+        />
+      )}
       <div role="status" aria-live="polite" aria-atomic="true">
         {recent && recentBuild && <p className="ai-progress">
           {recentBuild.status === "building" && <LoaderCircle size={15} aria-hidden="true" />}

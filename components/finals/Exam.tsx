@@ -1,7 +1,7 @@
 "use client";
 import {useStudy} from "./useStudy";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -33,16 +33,82 @@ function hasResponse(answer: Answer | undefined) {
   return typeof answer === "string" ? Boolean(answer.trim()) : Boolean(answer && Object.values(answer).some(v => v.trim()));
 }
 
-function resultGroups(attempt: Attempt) {
+type ServerClock = { time: number; received: number };
+
+function remainingMs(deadline: number, serverClock: ServerClock, now: number) {
+  const serverNow = serverClock.time + Math.max(0, now - serverClock.received);
+  return Math.max(0, deadline - serverNow);
+}
+
+export function ExamTimer({ deadline, serverClock }: { deadline: number; serverClock: ServerClock }) {
+  const [now, setNow] = useState(serverClock.received);
+
+  useEffect(() => {
+    let timer: number | undefined;
+    const sync = () => {
+      const current = performance.now();
+      setNow(current);
+      return remainingMs(deadline, serverClock, current);
+    };
+    const stop = () => {
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    const start = () => {
+      if (timer !== undefined || document.visibilityState === "hidden") return;
+      if (remainingMs(deadline, serverClock, performance.now()) <= 0) return;
+      timer = window.setInterval(() => {
+        if (sync() <= 0) stop();
+      }, 1000);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        stop();
+      } else if (sync() > 0) {
+        start();
+      }
+    };
+    start();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [deadline, serverClock]);
+
+  const effectiveNow = Math.max(now, serverClock.received);
+  const seconds = Math.ceil(remainingMs(deadline, serverClock, effectiveNow) / 1000);
+
+  return (
+    <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
+      <Clock3 size={14} aria-hidden="true" />
+      {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+    </span>
+  );
+}
+
+export function resultGroups(attempt: Attempt, flagSet: ReadonlySet<string> = new Set(attempt.flags)) {
   const all = attempt.questions;
-  const missed = all.filter(q => attempt.feedback[q.id]?.correct === false);
-  return {
-    all, missed,
-    flagged: all.filter(q => attempt.flags.includes(q.id)),
-    correct: all.filter(q => attempt.feedback[q.id]?.correct),
-    incorrect: missed.filter(q => hasResponse(attempt.answers[q.id])),
-    unanswered: all.filter(q => !hasResponse(attempt.answers[q.id])),
-  };
+  const missed: Attempt["questions"] = [];
+  const flagged: Attempt["questions"] = [];
+  const correct: Attempt["questions"] = [];
+  const incorrect: Attempt["questions"] = [];
+  const unanswered: Attempt["questions"] = [];
+  for (const question of all) {
+    const feedback = attempt.feedback[question.id];
+    const responded = hasResponse(attempt.answers[question.id]);
+    if (flagSet.has(question.id)) flagged.push(question);
+    if (feedback?.correct) {
+      correct.push(question);
+    } else if (feedback?.correct === false) {
+      missed.push(question);
+      if (responded) incorrect.push(question);
+    }
+    if (!responded) unanswered.push(question);
+  }
+  return { all, missed, flagged, correct, incorrect, unanswered };
 }
 
 type Draft = { qid: string; values: Record<string, string> };
@@ -59,7 +125,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 }) {
   const [attempt, setAttempt] = useState<Attempt>();
   const [index, setIndex] = useState(0);
-  const [now, setNow] = useState(0);
+  const [deadlineReached, setDeadlineReached] = useState(false);
   const [pending, setPending] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
@@ -74,9 +140,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const [retryError, setRetryError] = useState("");
   const [flagBusy, setFlagBusy] = useState(false);
   const [flagError, setFlagError] = useState("");
-  const [serverClock, setServerClock] = useState({ time: 0, received: 0 });
+  const [serverClock, setServerClock] = useState<ServerClock>({ time: 0, received: 0 });
   const finalSyncDraft = useRef<Draft | undefined>(undefined);
-  const syncClock = (data: Attempt) => { const received = performance.now(); setServerClock({ time: data.serverTime, received }); setNow(received); };
+  const syncClock = useCallback((data: Attempt) => {
+    const received = performance.now();
+    setServerClock({ time: data.serverTime, received });
+    setDeadlineReached(Boolean(data.deadline && !data.submittedAt && data.deadline <= data.serverTime));
+  }, []);
   const heading = useRef<HTMLHeadingElement>(null);
   const focusQuestion = useCallback(() => requestAnimationFrame(() => {
     heading.current?.focus({ preventScroll: true });
@@ -93,9 +163,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const deadline = attempt?.deadline;
   const submittedAt = attempt?.submittedAt;
   const gradingDeferred = Boolean(attempt?.gradingDeferred);
-  const serverNow = serverClock.time + Math.max(0, now - serverClock.received);
-  const seconds = deadline ? Math.max(0, Math.ceil((deadline - serverNow) / 1000)) : undefined;
-  const expired = seconds === 0 && !submittedAt;
+  const expired = Boolean(deadline && !submittedAt && (deadlineReached || deadline <= serverClock.time));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -114,16 +182,42 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       if (data.submittedAt && initial >= 0) focusQuestion();
     }).catch((cause) => { if (!controller.signal.aborted) setError(messageFrom(cause)); });
     return () => controller.abort();
-  }, [course, id, initialQuestion, reload, guestTransport, focusQuestion]);
+  }, [course, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock]);
 
   const mutate = useCallback((body: Record<string, unknown>, signal?: AbortSignal) => guestTransport
     ? guestTransport.mutate(body) : postData<Attempt>(course, body, signal), [course, guestTransport]);
 
   useEffect(() => {
-    if (!attempt?.deadline || attempt.submittedAt) return;
-    const timer = window.setInterval(() => setNow(performance.now()), 250);
-    return () => window.clearInterval(timer);
-  }, [attempt?.deadline, attempt?.submittedAt]);
+    if (!deadline || submittedAt || deadline <= serverClock.time) return;
+    let timer: number | undefined;
+    const scheduleTimeout = (delay: number) => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const left = remainingMs(deadline, serverClock, performance.now());
+        if (left <= 0) setDeadlineReached(true);
+        else scheduleTimeout(left);
+      }, Math.min(Math.max(0, delay), 2_147_483_647));
+    };
+    scheduleTimeout(remainingMs(deadline, serverClock, performance.now()));
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") return;
+      const left = remainingMs(deadline, serverClock, performance.now());
+      if (left <= 0) {
+        if (timer !== undefined) {
+          window.clearTimeout(timer);
+          timer = undefined;
+        }
+        setDeadlineReached(true);
+      } else {
+        scheduleTimeout(left);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [deadline, submittedAt, serverClock]);
 
   useEffect(() => {
     const compact = window.matchMedia("(max-width: 54rem)");
@@ -175,7 +269,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       lock.current = false;
       setPending(false);
     }
-  }, [attempt, id, mutate, focusQuestion]);
+  }, [attempt, id, mutate, focusQuestion, syncClock]);
 
   useEffect(() => {
     if (!draft || pending || submittedAt || expired || triedDraft.current === draft) return;
@@ -217,7 +311,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       requestAnimationFrame(() => summaryHeading.current?.focus());
     } catch (cause) { setError(messageFrom(cause)); }
     finally { lock.current = false; setPending(false); setSubmitting(false); }
-  }, [attempt, id, draft, mutate, gradingDeferred]);
+  }, [attempt, id, draft, mutate, gradingDeferred, syncClock]);
 
   useEffect(() => {
     if (!expired || pending || gradingDeferred && (!draft || finalSyncDraft.current === draft)) return;
@@ -301,6 +395,43 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     });
   }, [destination, pending, dirty, draft, expired, deadline, save]);
 
+  const attemptQuestions = attempt?.questions;
+  const attemptFlags = attempt?.flags;
+
+  const questionIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    attemptQuestions?.forEach((question, idx) => {
+      map.set(question.id, idx);
+    });
+    return map;
+  }, [attemptQuestions]);
+
+  const flagSet: ReadonlySet<string> = useMemo(() => new Set(attemptFlags), [attemptFlags]);
+
+  const groups = useMemo(
+    () => (attempt ? resultGroups(attempt, flagSet) : { all: [], missed: [], flagged: [], correct: [], incorrect: [], unanswered: [] }),
+    [attempt, flagSet],
+  );
+
+  const draftAnswer = useMemo(() => (draft ? writtenValues(draft.values) : undefined), [draft]);
+
+  const { unanswered, partiallyAnswered } = useMemo(() => {
+    if (!attempt) return { unanswered: [] as Attempt["questions"], partiallyAnswered: [] as Attempt["questions"] };
+    const isSubmitted = attempt.submittedAt !== null;
+    const missing: Attempt["questions"] = [];
+    const partial: Attempt["questions"] = [];
+    for (const question of attempt.questions) {
+      const answer = draft?.qid === question.id ? draftAnswer : attempt.answers[question.id];
+      const responded = hasResponse(answer);
+      if (!isSubmitted && !responded) missing.push(question);
+      if (responded && !answerComplete(question, answer)) partial.push(question);
+    }
+    return {
+      unanswered: isSubmitted ? groups.unanswered : missing,
+      partiallyAnswered: partial,
+    };
+  }, [attempt, draft, draftAnswer, groups.unanswered]);
+
   async function updateReviewFlag(questionId: string, flagged: boolean) {
     if (flagBusy) return;
     setFlagBusy(true);
@@ -316,7 +447,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         }));
       }
       if (resultFilter === "flagged" && !flagged) {
-        const next = attempt?.questions.findIndex(q => q.id !== questionId && attempt.flags.includes(q.id)) ?? -1;
+        const next = attempt?.questions.findIndex(q => q.id !== questionId && flagSet.has(q.id)) ?? -1;
         if (next >= 0) jump(next);
         else selectFilter("all");
       }
@@ -362,17 +493,14 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     Number(answerComplete(current, draftChanges.answer)) - Number(answerComplete(current, saved)));
   const isExam = attempt.kind ? attempt.kind !== "drill" : Boolean(attempt.version || attempt.customExamId);
   const formulaPage = attempt.version ? formulaPages[attempt.version] : undefined;
-  const groups = resultGroups(attempt);
   const { missed, flagged } = groups;
-  const effectiveAnswer = (qid: string) => draft?.qid === qid ? writtenValues(draft.values) : attempt.answers[qid];
-  const unanswered = submitted ? groups.unanswered : attempt.questions.filter(q => !hasResponse(effectiveAnswer(q.id)));
-  const partiallyAnswered = attempt.questions.filter(q => hasResponse(effectiveAnswer(q.id)) && !answerComplete(q, effectiveAnswer(q.id)));
+  const effectiveAnswer = (qid: string) => draft?.qid === qid ? draftAnswer : attempt.answers[qid];
   const shown = submitted ? groups[resultFilter] : attempt.questions;
   const selectFilter = (filter: ResultFilter) => {
     setResultFilter(filter);
     const list = groups[filter];
     if (list.length) {
-      const at = filter === "all" ? index : attempt.questions.findIndex(q => q.id === list[0].id);
+      const at = filter === "all" ? index : (questionIndexById.get(list[0].id) ?? -1);
       jump(at, filter);
     }
   };
@@ -388,8 +516,10 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       focusQuestion();
     }
   };
-  const nextIndex = (questions: Attempt["questions"]) =>
-    attempt.questions.indexOf(questions.find(q => attempt.questions.indexOf(q) > index) ?? questions[0]);
+  const nextIndex = (questions: Attempt["questions"]) => {
+    const nextQuestion = questions.find((q) => (questionIndexById.get(q.id) ?? -1) > index) ?? questions[0];
+    return nextQuestion ? (questionIndexById.get(nextQuestion.id) ?? -1) : -1;
+  };
   const checkBeforeSubmit = (questions: Attempt["questions"]) => {
     if (dialog.current?.open) dialog.current.close();
     jump(nextIndex(questions));
@@ -397,7 +527,10 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const activeIndex = shown.findIndex((q) => q.id === current.id);
   const jumpTo = (offset: number) => {
     const question = shown[activeIndex + offset];
-    if (question) jump(attempt.questions.findIndex(({ id: key }) => key === question.id));
+    if (question) {
+      const at = questionIndexById.get(question.id);
+      if (at !== undefined) jump(at);
+    }
   };
   const guest = Boolean(guestTransport);
   const tutorView = customOnly ? "ask" : "tutor";
@@ -406,7 +539,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const section = params.get("section") === "history" ? "history" : "queue";
   const returnFilter = ["all", "missed", "flagged"].includes(params.get("filter") || "") ? params.get("filter") : "all";
   const reviewReturn = courseLink(course) + "?view=review&section=" + section + "&filter=" + returnFilter;
-  const isFlagged = attempt.flags.includes(current.id);
+  const isFlagged = flagSet.has(current.id);
 
   const failedSave = saveStatus === "Not saved" || Boolean(dirty && error);
   const saveLabel = failedSave ? "Not saved" : expired ? (gradingDeferred ? "Time ended" : "Finishing…")
@@ -428,12 +561,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     </div>}
     <div className="question-numbers-scroll">
       <div className="question-numbers">{shown.map((question) => {
-        const at = attempt.questions.findIndex(({ id: key }) => key === question.id);
+        const at = questionIndexById.get(question.id) ?? -1;
         const result = attempt.feedback[question.id];
         const answer = effectiveAnswer(question.id);
         const state = submitted ? result?.correct ? "correct" : hasResponse(answer) ? "missed" : "unanswered"
           : answerComplete(question, answer) ? "answered" : hasResponse(answer) ? "partly answered" : "unanswered";
-        const flagged = attempt.flags.includes(question.id);
+        const flagged = flagSet.has(question.id);
         return <button key={question.id} type="button" data-state={state} data-flagged={flagged} aria-current={at === index ? "step" : undefined}
           aria-label={"Question " + (at + 1) + ", " + state + (flagged ? ", flagged" : "")} disabled={pending || expired} onClick={() => jump(at)}>
           {at + 1}
@@ -460,12 +593,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                 <span className={"save-dot" + (pending || dirty ? " is-saving" : "")} aria-hidden="true" />}
               {saveLabel}
             </span>
-            {seconds !== undefined && (
-              <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
-                <Clock3 size={14} aria-hidden="true" />
-                {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
-              </span>
-            )}
+            {deadline && <ExamTimer deadline={deadline} serverClock={serverClock} />}
             {formulaPage && attempt.version && (
               <a className="citation-pill" target="_blank" rel="noreferrer"
                 href={sourceLink(course, { documentId: examDocumentId(attempt.version), page: formulaPage, label: "" })}>
