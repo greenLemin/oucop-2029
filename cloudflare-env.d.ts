@@ -16,10 +16,14 @@ declare namespace Cloudflare {
 
     // Optional AI rate-limit and concurrency overrides
     FINALS_AI_ANON_PER_MINUTE?: string;
+    FINALS_AI_ANON_IP_PER_MINUTE?: string;
+    FINALS_AI_ANON_GLOBAL_PER_MINUTE?: string;
     FINALS_AI_USER_PER_MINUTE?: string;
     FINALS_AI_IP_PER_MINUTE?: string;
     FINALS_AI_GLOBAL_PER_MINUTE?: string;
     FINALS_AI_ANON_CONCURRENT?: string;
+    FINALS_AI_ANON_IP_CONCURRENT?: string;
+    FINALS_AI_ANON_GLOBAL_CONCURRENT?: string;
     FINALS_AI_USER_CONCURRENT?: string;
     FINALS_AI_IP_CONCURRENT?: string;
     FINALS_AI_GLOBAL_CONCURRENT?: string;

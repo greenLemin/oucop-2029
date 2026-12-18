@@ -52,12 +52,19 @@ const worker = {
         ),
         "Cache-Control": "no-store",
       });
-      if (
-        request.headers.get("sec-fetch-site") === "cross-site" &&
-        url.pathname === "/signout"
-      )
-        return new Response(null, { status: 403 });
       if (url.pathname === "/signout") {
+        const method = request.method.toUpperCase();
+        const origin = request.headers.get("origin");
+        const fetchSite = request.headers.get("sec-fetch-site");
+        if (
+          (method !== "GET" && method !== "POST") ||
+          (origin !== null && origin !== url.origin) ||
+          (fetchSite !== null &&
+            fetchSite !== "same-origin" &&
+            fetchSite !== "none") ||
+          (method === "POST" && origin === null && fetchSite === null)
+        )
+          return new Response(null, { status: 403 });
         const access = cookie.match(/(?:^|;\s*)oucop_access=([^;]+)/)?.[1];
         if (access) await auth().admin.signOut(access, "local");
         sessionCookies(headers);
