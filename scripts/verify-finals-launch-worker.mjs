@@ -248,15 +248,103 @@ try {
   assert.equal(figureResponse.headers.get("location"), pdaFigure.image);
   const doc = examData[0].documents[0];
   const pdfPath = "/api/finals/" + courses[0] + "/file/" + doc.id;
-  await getJson(pdfPath, null, 404);
+  const expectedEtag = `"${doc.sha256}"`;
+  const expectedCache = "private, max-age=86400, immutable";
+  const missingJson = await worker.dispatchFetch(origin + pdfPath);
+  assert.equal(missingJson.status, 404);
+  assert.match(missingJson.headers.get("Content-Type") ?? "", /application\/json/);
+  assert.equal(missingJson.headers.get("Cache-Control"), "private, no-store");
+  assert.equal((await missingJson.json()).error, "This PDF isn’t available yet.");
+  const missingConditional = await worker.dispatchFetch(origin + pdfPath, {
+    headers: { "If-None-Match": expectedEtag },
+  });
+  assert.equal(missingConditional.status, 404);
+  const missingHead = await worker.dispatchFetch(origin + pdfPath, { method: "HEAD" });
+  assert.equal(missingHead.status, 404);
+  assert.equal(await missingHead.text(), "");
+  const missingHtml = await worker.dispatchFetch(origin + pdfPath, {
+    headers: { Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8" },
+  });
+  assert.equal(missingHtml.status, 404);
+  assert.equal(missingHtml.headers.get("Content-Type"), "text/html; charset=utf-8");
+  assert.equal(missingHtml.headers.get("Cache-Control"), "private, no-store");
+  assert.match(missingHtml.headers.get("Vary") ?? "", /\bAccept\b/i);
+  const missingHtmlBody = await missingHtml.text();
+  assert.ok(missingHtmlBody.includes(`/courses/${courses[0]}?view=materials`));
+  const unknownCourseHtml = await worker.dispatchFetch(origin + "/api/finals/unknown-course/file/missing-doc", {
+    headers: { Accept: "text/html" },
+  });
+  assert.equal(unknownCourseHtml.status, 404);
+  assert.equal(unknownCourseHtml.headers.get("Content-Type"), "text/html; charset=utf-8");
+  assert.ok((await unknownCourseHtml.text()).includes('href="/"'));
+
   const bytes = new TextEncoder().encode("%PDF-1.7\nfixture only");
   const bucket = await worker.getR2Bucket("BUCKET");
   await bucket.put("finals/" + courses[0] + "/" + doc.id + "/" + doc.sha256 + ".pdf", bytes);
   const pdf = await request(pdfPath);
   assert.equal(pdf.status, 200);
   assert.equal(pdf.headers.get("Content-Type"), "application/pdf");
-  assert.equal(pdf.headers.get("Cache-Control"), "private, no-store");
+  assert.equal(pdf.headers.get("Cache-Control"), expectedCache);
+  assert.equal(pdf.headers.get("ETag"), expectedEtag);
+  assert.equal(pdf.headers.get("Accept-Ranges"), "bytes");
+  if (pdf.headers.get("Content-Length") !== null) {
+    assert.equal(pdf.headers.get("Content-Length"), String(bytes.byteLength));
+  }
+  assert.equal(pdf.headers.get("X-Content-Type-Options"), "nosniff");
   assert.deepEqual(new Uint8Array(await pdf.arrayBuffer()), bytes);
+
+  const notModified = await worker.dispatchFetch(origin + pdfPath, {
+    headers: { "If-None-Match": expectedEtag },
+  });
+  assert.equal(notModified.status, 304);
+  assert.equal(notModified.headers.get("ETag"), expectedEtag);
+  assert.equal(notModified.headers.get("Cache-Control"), expectedCache);
+  assert.equal(await notModified.text(), "");
+
+  const weakNotModified = await worker.dispatchFetch(origin + pdfPath, {
+    headers: { "If-None-Match": `"other", W/${expectedEtag}` },
+  });
+  assert.equal(weakNotModified.status, 304);
+
+  const headPdfResponse = await worker.dispatchFetch(origin + pdfPath, { method: "HEAD" });
+  assert.equal(headPdfResponse.status, 200);
+  assert.equal(headPdfResponse.headers.get("Content-Type"), "application/pdf");
+  assert.equal(headPdfResponse.headers.get("Accept-Ranges"), "bytes");
+  assert.equal(headPdfResponse.headers.get("Content-Length"), String(bytes.byteLength));
+  assert.equal(headPdfResponse.headers.get("ETag"), expectedEtag);
+  assert.equal(headPdfResponse.headers.get("Cache-Control"), expectedCache);
+  assert.match(headPdfResponse.headers.get("Content-Disposition") ?? "", /^inline; filename\*=UTF-8''/);
+  assert.equal(headPdfResponse.headers.get("X-Content-Type-Options"), "nosniff");
+  assert.equal(await headPdfResponse.text(), "");
+
+  const headNotModified = await worker.dispatchFetch(origin + pdfPath, {
+    method: "HEAD",
+    headers: { "If-None-Match": expectedEtag },
+  });
+  assert.equal(headNotModified.status, 304);
+  assert.equal(headNotModified.headers.get("ETag"), expectedEtag);
+  assert.equal(headNotModified.headers.get("Cache-Control"), expectedCache);
+  assert.equal(await headNotModified.text(), "");
+
+  const partialPdf = await worker.dispatchFetch(origin + pdfPath, {
+    headers: { Range: "bytes=0-7" },
+  });
+  assert.equal(partialPdf.status, 206);
+  assert.equal(partialPdf.headers.get("Content-Range"), `bytes 0-7/${bytes.byteLength}`);
+  if (partialPdf.headers.get("Content-Length") !== null) {
+    assert.equal(partialPdf.headers.get("Content-Length"), "8");
+  }
+  assert.equal(partialPdf.headers.get("Cache-Control"), expectedCache);
+  assert.equal(partialPdf.headers.get("ETag"), expectedEtag);
+  assert.deepEqual(new Uint8Array(await partialPdf.arrayBuffer()), bytes.slice(0, 8));
+
+  for (const invalidRange of ["bytes=-", "bytes=-0"]) {
+    const invalidRangeResponse = await worker.dispatchFetch(origin + pdfPath, {
+      headers: { Range: invalidRange },
+    });
+    assert.equal(invalidRangeResponse.status, 416, invalidRange);
+    assert.equal(invalidRangeResponse.headers.get("Content-Range"), `bytes */${bytes.byteLength}`);
+  }
   const audit = "/api/finals-admin?view=verify-files&course=" + courses[0] + "&file=" + doc.id;
   await getJson(audit, null, 401);
   await getJson(audit, "student-0", 403);
@@ -270,7 +358,12 @@ try {
   // document and the focus view, including revisions after a correction.
   const health = "pharmaceutical-care-i-health-module";
   await getJson("/api/finals/" + health + "/guest-bank?version=V1", null, 503);
-  for (const file of examData[courses.indexOf(health)].documents.filter(d => ["exam", "exam-key"].includes(d.kind))) {
+  const healthData = examData[courses.indexOf(health)];
+  const healthExamIds = new Set(Object.values(healthData.exams).flat().map(q => q.id));
+  const healthDrillOnly = await getJson("/api/finals/" + health + "/guest-bank", null, 200, { focus: "mixed" });
+  assert.ok(healthDrillOnly.questions.length > 0 && healthDrillOnly.questions.length <= 10);
+  assert.ok(healthDrillOnly.questions.every(q => !healthExamIds.has(q.id)));
+  for (const file of healthData.documents.filter(d => ["exam", "exam-key"].includes(d.kind))) {
     await bucket.put("finals/" + health + "/" + file.id + "/" + file.sha256 + ".pdf", bytes);
   }
   for (const [index, course] of courses.entries()) {
@@ -292,18 +385,47 @@ try {
       assert.deepEqual(bank.questions.map(q => q.id), questions.map(q => q.id));
       assert.ok(bank.questions.every(q => q.rationale && !q.figures?.some(f => f.image)));
     }
+    const allowedIds = new Set([
+      ...Object.values(exams).slice(exams.V6 ? 5 : 0).flat(),
+      ...(drills ?? []).filter(q => !q.archived),
+    ].map(q => q.id));
     const pool = await getJson(url + "?pool=drills");
-    const selected = Object.values(exams).slice(exams.V6 ? 5 : 0).flat();
-    assert.deepEqual(pool.questions.map(q => q.id), [...selected, ...(drills ?? []).filter(q => !q.archived)].map(q => q.id));
+    assert.ok(pool.questions.length > 0 && pool.questions.length <= 10, course + " GET pool cap");
+    assert.ok(pool.questions.every(q => allowedIds.has(q.id) && q.rationale && !q.figures?.some(f => f.image)));
+    const postResponse = await request(url, null, { focus: "mixed", missedIds: [], reviewedIds: [] });
+    assert.equal(postResponse.status, 200);
+    assert.equal(postResponse.headers.get("Cache-Control"), "private, no-store");
+    const postPool = await postResponse.json();
+    assert.ok(postPool.questions.length > 0 && postPool.questions.length <= 10, course + " POST drill cap");
+    assert.ok(postPool.questions.every(q => allowedIds.has(q.id) && q.rationale && !q.figures?.some(f => f.image)));
+    assert.equal(new Set(postPool.questions.map(q => q.stem.toLowerCase().replace(/\s+/g, " ").trim())).size, postPool.questions.length);
   }
   const pk = "/api/finals/pharmacokinetics/guest-bank";
   for (const query of ["", "?version=invalid", "?version=constructor", "?version=V1&pool=drills"])
     await getJson(pk + query, null, 404);
+  const pkData = examData[courses.indexOf("pharmacokinetics")];
+  const pkFeatured = Object.values(pkData.exams).slice(pkData.exams.V6 ? 5 : 0).flat();
+  const pkTarget = pkFeatured[0];
+  const pkObjectiveId = pkTarget.objectiveIds[0];
+  const pkTopic = pkData.objectives.find(o => o.id === pkObjectiveId).topic;
+  const pkByObj = await getJson(pk, null, 200, { focus: pkObjectiveId, missedIds: [pkTarget.id], reviewedIds: [] });
+  assert.ok(pkByObj.questions.length > 0 && pkByObj.questions.length <= 10);
+  assert.equal(pkByObj.questions[0].id, pkTarget.id, "missed question is prioritized first");
+  assert.ok(pkByObj.questions.every(q => q.objectiveIds.includes(pkObjectiveId)));
+  const pkTopicObjIds = new Set(pkData.objectives.filter(o => o.topic === pkTopic).map(o => o.id));
+  const pkByTopic = await getJson(pk, null, 200, { focus: pkTopic });
+  assert.ok(pkByTopic.questions.length > 0 && pkByTopic.questions.length <= 10);
+  assert.ok(pkByTopic.questions.every(q => q.objectiveIds.some(id => pkTopicObjIds.has(id))));
+  await getJson(pk, null, 400, { focus: "not-a-real-topic" });
+  await getJson(pk, null, 400, { focus: "mixed", extra: true });
+  await getJson(pk, null, 413, { focus: "mixed", missedIds: Array.from({ length: 1000 }, (_, i) => "q-".padEnd(70, String(i))) });
+  const nonJson = await worker.dispatchFetch(origin + pk, { method: "POST", headers: { "Content-Type": "text/plain" }, body: "{}" });
+  assert.equal(nonJson.status, 415);
   const original = await getJson(pk + "?version=V1");
-  const correct = async (subject, rationale) => db.prepare(`INSERT INTO finals_question_corrections
+  const correct = async (subject, rationale, questionId = original.questions[0].id) => db.prepare(`INSERT INTO finals_question_corrections
     (id, course, subject, question_id, previous_revision, prior, revision, proofs, created_at)
     VALUES (?, 'pharmacokinetics', ?, ?, 'original', '{}', ?, '[]', 1)`)
-    .bind(crypto.randomUUID(), subject, original.questions[0].id, JSON.stringify({ answer: "A", rationale, sources: [] })).run();
+    .bind(crypto.randomUUID(), subject, questionId, JSON.stringify({ answer: "A", rationale, sources: [] })).run();
   await correct("student-0", "Personal correction");
   assert.equal((await getJson(pk + "?version=V1", "student-0")).revision, original.revision);
   await correct("", "Public correction");
@@ -311,6 +433,13 @@ try {
   assert.notEqual(updated.revision, original.revision);
   assert.equal(updated.questions[0].rationale, "Public correction");
   assert.ok((await (await request("/courses/pharmacokinetics")).text()).includes(updated.revision));
+  await correct("student-0", "Personal drill correction", pkTarget.id);
+  const personalDrill = await getJson(pk, "student-0", 200, { focus: pkObjectiveId, missedIds: [pkTarget.id] });
+  assert.notEqual(personalDrill.questions[0].rationale, "Personal drill correction");
+  await correct("", "Public drill correction", pkTarget.id);
+  const publicDrill = await getJson(pk, null, 200, { focus: pkObjectiveId, missedIds: [pkTarget.id] });
+  assert.equal(publicDrill.questions[0].id, pkTarget.id);
+  assert.equal(publicDrill.questions[0].rationale, "Public drill correction");
   console.log("Verified guest payload budgets, version fingerprints, drill pools and public corrections.");
   console.log("Launch fallback verified across six courses and 100 identities with 25 concurrent students.");
 } finally {
