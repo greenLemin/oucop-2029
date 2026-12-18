@@ -1,7 +1,8 @@
 "use client";
 
 import { Check, ChevronDown, Sparkles } from "lucide-react";
-import { useAnchoredPopover } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
+import { useRovingRadioGroup } from "@/hooks/use-roving-radio-group";
 import {
   compactModelName,
   effortLabel,
@@ -24,13 +25,36 @@ export function ModelThinkingPicker({
   onSelect,
   disabled,
 }: Props) {
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover("end");
+  const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu("top", "end");
   const verified = models.filter((m) => m.status === "verified");
   const active =
     verified.find((m) => m.key === modelKey) ?? verified[0];
   const activeEffort = active?.efforts.includes(effort)
     ? effort
     : (active?.defaultEffort ?? effort);
+
+  const selectModel = (nextModelKey: string) => {
+    const target = verified.find((m) => m.key === nextModelKey);
+    if (!target) return;
+    const nextEffort = target.efforts.includes(activeEffort)
+      ? activeEffort
+      : target.defaultEffort;
+    onSelect(target.key, nextEffort);
+  };
+
+  const modelRadio = useRovingRadioGroup({
+    values: verified.map((m) => m.key),
+    selectedValue: active?.key,
+    onSelect: selectModel,
+  });
+
+  const effortRadio = useRovingRadioGroup({
+    values: active?.efforts ?? [],
+    selectedValue: activeEffort,
+    onSelect: (level) => {
+      if (active) onSelect(active.key, level);
+    },
+  });
 
   return (
     <div className="chat-picker-wrap">
@@ -69,6 +93,7 @@ export function ModelThinkingPicker({
         popover="auto"
         className="chat-popover chat-model-popover"
         data-align="end"
+        role="dialog"
         aria-label="Model and thinking level"
       >
         <div className="chat-popover-section">
@@ -85,17 +110,11 @@ export function ModelThinkingPicker({
                   <button
                     key={m.key}
                     type="button"
-                    role="radio"
-                    aria-checked={selected}
+                    {...modelRadio.getItemProps(m.key)}
                     className={
                       "chat-model-option" + (selected ? " is-selected" : "")
                     }
-                    onClick={() => {
-                      const nextEffort = m.efforts.includes(activeEffort)
-                        ? activeEffort
-                        : m.defaultEffort;
-                      onSelect(m.key, nextEffort);
-                    }}
+                    onClick={() => selectModel(m.key)}
                   >
                     <span className="chat-model-option-main">
                       <span className="chat-model-option-name">{m.label}</span>
@@ -130,8 +149,7 @@ export function ModelThinkingPicker({
                   <button
                     key={level}
                     type="button"
-                    role="radio"
-                    aria-checked={selected}
+                    {...effortRadio.getItemProps(level)}
                     className={
                       "chat-effort-chip" + (selected ? " is-selected" : "")
                     }

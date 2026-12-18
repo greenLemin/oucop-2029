@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { syncGuestTutor } from "@/components/chat/tutorSync";
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
+import { AlertCircle, AlertTriangle, CheckCircle2, X } from "lucide-react";
+import { clearPendingGuestTutorSync, hasPendingGuestTutorSync, syncGuestTutor } from "@/components/chat/tutorSync";
 import { useRouter } from "next/navigation";
 import type { GuestExportRecord } from "@/lib/finals/guest-store";
 import { acknowledgeGuestAIArtifact, acknowledgeGuestAIImports, acknowledgeUnchangedGuestAIDrafts, acknowledgeUnchangedGuestAttempts,
@@ -9,8 +11,8 @@ import { acknowledgeGuestAIArtifact, acknowledgeGuestAIImports, acknowledgeUncha
   exportGuestAIImports, exportGuestAttempts, exportGuestBrowserData, exportGuestDrillAttempts } from "@/lib/finals/guest-store";
 import { acknowledgeGuestTutorChats, exportGuestTutorChats } from "@/lib/finals/guest-store";
 import type { GuestDrillExportRecord } from "@/lib/finals/guest-drill-contract";
+import { classifyHttpStatus, classifySyncError, formatImportedSummary, formatUnimportableWarning, GuestSyncError, shouldPersistSyncBlock } from "@/lib/finals/guest-sync";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Notice } from "./Shared";
 
 type ExportRecord = GuestExportRecord;
 const maxRecords = 20;
@@ -30,28 +32,49 @@ function clearBlockedFingerprint() {
   try { window.localStorage.removeItem(blockedKey); } catch {}
 }
 
+function httpErrorMessage(status: number, subject: string): GuestSyncError {
+  const kind = classifyHttpStatus(status);
+  const message = kind === "transient"
+    ? `Sync was interrupted while moving your ${subject}. Your work is still saved on this device — retry sync in a moment.`
+    : `Some saved ${subject} on this device could not be moved to your account. Your local copy is still here — retry sync, export a backup, or remove device data.`;
+  return new GuestSyncError(kind, message, status);
+}
+
 export function GuestMerge() {
   useEffect(()=>{void import("./useStudy").then(m=>m.importStudy()).catch(()=>{/* Keep local entries for the next sync. */});},[]);
+  const announce = useAnnounce();
   const router = useRouter();
   const [status, setStatus] = useState("");
+  const [warning, setWarning] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(0);
+  const [syncing, setSyncing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const running = useRef(false);
+
+  useEffect(() => {
+    if (status) announce(status, "polite");
+  }, [status, announce]);
+  useEffect(() => {
+    if (error) announce(error, "assertive");
+  }, [error, announce]);
+  useEffect(() => {
+    if (warning) announce(warning, "polite");
+  }, [warning, announce]);
   const run = useCallback(async (force = false) => {
     if (running.current) return;
     running.current = true;
-    setError(""); setStatus("");
+    setError(""); setStatus(""); setWarning("");
     let currentFingerprint = "";
     try {
-      void syncGuestTutor().catch((cause: Error) => setError(cause.message));
+      const tutorPending = hasPendingGuestTutorSync();
       const all = (await exportGuestAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const drills = (await exportGuestDrillAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const aiBatches = await exportGuestAIImports();
       const aiDrafts = (await exportGuestAIDrafts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const tutorChats = (await exportGuestTutorChats()).sort((a, b) => b.updatedAt - a.updatedAt);
       const aiAttemptCount = aiBatches.reduce((total, batch) => total + batch.attempts.length, 0);
-      const pendingCount = all.length + drills.length + aiAttemptCount + aiBatches.length + aiDrafts.length + tutorChats.length;
+      const pendingCount = all.length + drills.length + aiAttemptCount + aiBatches.length + aiDrafts.length + tutorChats.length + (tutorPending ? 1 : 0);
       setPending(pendingCount);
       const fingerprint = blockedFingerprint({
         attempts: all.map(({ id, updatedAt }) => [id, updatedAt]),
@@ -59,14 +82,30 @@ export function GuestMerge() {
         ai: aiAttemptCount + aiBatches.length,
         drafts: aiDrafts.map(({ id, updatedAt }) => [id, updatedAt]),
         chats: tutorChats.map(({ id, updatedAt }) => [id, updatedAt]),
+        tutor: tutorPending,
       });
       currentFingerprint = fingerprint;
       const blocked = readBlockedFingerprint();
       if (!force && blocked === fingerprint && pendingCount) {
-        setError("Some guest records could not be imported. The local copy remains available to export or remove.");
+        const [unsupportedCount, unsupportedAIRecords] = await Promise.all([
+          countUnimportableGuestAttempts().catch(() => 0),
+          countUnimportableGuestAIRecords().catch(() => 0),
+        ]);
+        setWarning(formatUnimportableWarning(unsupportedCount, unsupportedAIRecords));
+        setError("Some study progress on this device could not be moved to your account. Your local copy is still here — retry sync, export a backup, or remove device data.");
         return;
       }
+      if (pendingCount > 0) {
+        setSyncing(true);
+        announce(`Syncing ${pendingCount} guest ${pendingCount === 1 ? "record" : "records"} to your account…`, "polite");
+      }
       let rejected = false;
+      let transientNote = "";
+      let tutorSynced = false;
+      if (tutorPending) {
+        tutorSynced = await syncGuestTutor();
+        setPending((count) => Math.max(0, count - 1));
+      }
       async function importBatch<T extends ExportRecord | GuestDrillExportRecord>(
         route: string, batch: T[], acknowledge: (records: T[]) => Promise<string[]>,
       ): Promise<number> {
@@ -81,9 +120,13 @@ export function GuestMerge() {
         const response = await fetch(route, { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ version: 1, records: batch }) });
         if ([400, 404, 409, 413, 422].includes(response.status)) return split();
-        if (!response.ok) throw new Error("Sync interrupted. Remaining progress is safe in this browser.");
-        const result = await response.json() as { acknowledgedIds?: unknown };
-        if (!Array.isArray(result?.acknowledgedIds)) throw new Error("Sync could not be confirmed. Your local copy was kept.");
+        if (!response.ok) throw httpErrorMessage(response.status, "practice attempts");
+        let result: { acknowledgedIds?: unknown };
+        try { result = await response.json() as { acknowledgedIds?: unknown }; }
+        catch { throw new GuestSyncError("transient", "Could not confirm that your practice attempts finished syncing. Your work is still saved on this device — retry sync in a moment."); }
+        if (!Array.isArray(result?.acknowledgedIds)) {
+          throw new GuestSyncError("transient", "Could not confirm that your practice attempts finished syncing. Your work is still saved on this device — retry sync in a moment.");
+        }
         const ids = new Set(result.acknowledgedIds);
         const deleted = await acknowledge(batch.filter(record => ids.has(record.id)));
         setPending(count => Math.max(0, count - deleted.length));
@@ -110,12 +153,10 @@ export function GuestMerge() {
         for (const batch of batches) {
           const response = await fetch("/api/guest/import-exam", { method: "POST", headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ artifact: group.artifact, attempts: batch }) });
+          if (!response.ok) throw httpErrorMessage(response.status, "AI exams");
           let result: unknown;
-          try { result = await response.json(); } catch { throw new Error("The generated exam import service returned an unreadable response. Those attempts remain in this browser."); }
-          if (!response.ok) {
-            const detail = result && typeof result === "object" && "error" in result && typeof result.error === "string" ? result.error : "Generated exam attempts could not be imported.";
-            throw new Error(detail + " Unimported attempts remain in this browser.");
-          }
+          try { result = await response.json(); }
+          catch { throw new GuestSyncError("transient", "Could not confirm that your AI exams finished syncing. Your work is still saved on this device — retry sync in a moment."); }
           const acknowledgedIds = result && typeof result === "object" && "acknowledgedIds" in result && Array.isArray(result.acknowledgedIds)
             ? result.acknowledgedIds.filter((id): id is string => typeof id === "string") : [];
           const acknowledgedArtifactIds = result && typeof result === "object" && "acknowledgedArtifactIds" in result && Array.isArray(result.acknowledgedArtifactIds)
@@ -127,7 +168,9 @@ export function GuestMerge() {
           deleted.forEach((id) => acknowledgedForGroup.add(id));
           artifactAcknowledged ||= acknowledgedArtifactIds.includes(group.id);
           setPending((count) => Math.max(0, count - deleted.length));
-          if (deleted.length < batch.length) setError("Some generated attempts changed while syncing. Their local copies remain in this browser.");
+          if (deleted.length < batch.length) {
+            transientNote = "Some AI exam attempts changed while syncing. Your updated local copy is still here — retry sync to finish moving them.";
+          }
         }
         const noAttempts = group.attempts.length === 0;
         const attemptsRemoved = group.attempts.every(({ id }) => acknowledgedForGroup.has(id));
@@ -135,30 +178,35 @@ export function GuestMerge() {
           if (await acknowledgeGuestAIArtifact(group.id, group.artifact)) {
             aiArtifactsImported++;
             setPending((count) => Math.max(0, count - 1));
-          } else setError("A generated exam attempt was added while syncing. Retry import to sync it.");
-        } else if (!artifactAcknowledged) setError("Some saved AI exams could not be synced yet. They remain in this browser.");
-        else if (!attemptsRemoved) setError("A generated attempt changed while syncing. Its local copy remains in this browser for retry.");
+          } else {
+            transientNote = "An AI exam attempt was updated while syncing. Retry sync to finish moving it.";
+          }
+        } else if (!artifactAcknowledged) {
+          transientNote = "Some saved AI exams could not finish syncing yet. Your local copy is still here — retry sync in a moment.";
+        } else if (!attemptsRemoved) {
+          transientNote = "An AI exam attempt changed while syncing. Your updated local copy is still here — retry sync to finish moving it.";
+        }
       }
       let aiDraftsImported = 0;
       for (const draft of aiDrafts) {
         const response = await fetch("/api/guest/import-draft", { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ course: draft.course, continuation: draft.continuation }) });
+        if (!response.ok) throw httpErrorMessage(response.status, "AI exam drafts");
         let result: unknown;
-        try { result = await response.json(); } catch { throw new Error("The guest draft import service returned an unreadable response. The draft remains in this browser."); }
-        if (!response.ok) {
-          const detail = result && typeof result === "object" && "error" in result && typeof result.error === "string" ? result.error : "Guest AI drafts could not be imported.";
-          throw new Error(detail + " The local draft remains in this browser.");
-        }
+        try { result = await response.json(); }
+        catch { throw new GuestSyncError("transient", "Could not confirm that your AI exam draft finished syncing. Your local copy is still here — retry sync in a moment."); }
         const acknowledgedIds = result && typeof result === "object" && "acknowledgedIds" in result && Array.isArray(result.acknowledgedIds)
           ? result.acknowledgedIds.filter((id): id is string => typeof id === "string") : [];
         if (!acknowledgedIds.includes(draft.id)) {
-          setError("A guest AI draft could not be synced yet. Its local copy remains in this browser.");
+          transientNote = "An AI exam draft could not finish syncing yet. Your local copy is still here — retry sync in a moment.";
           continue;
         }
         const deleted = await acknowledgeUnchangedGuestAIDrafts([draft]);
         aiDraftsImported += deleted.length;
         setPending((count) => Math.max(0, count - deleted.length));
-        if (!deleted.length) setError("A guest AI draft changed during import. Its local copy remains in this browser.");
+        if (!deleted.length) {
+          transientNote = "An AI exam draft changed while syncing. Your updated local copy is still here — retry sync to finish moving it.";
+        }
       }
       let chatsImported = 0;
       for (let offset = 0; offset < tutorChats.length;) {
@@ -166,26 +214,28 @@ export function GuestMerge() {
         while (offset < tutorChats.length && batch.length < maxRecords) {
           const candidate = [...batch, tutorChats[offset]];
           if (sizeOf(candidate) > maxBytes) {
-            if (!batch.length) throw new Error("One saved tutor conversation is too large to import. It remains stored in this browser.");
+            if (!batch.length) {
+              throw new GuestSyncError("permanent", "One saved Tutor conversation on this device is too large to move to your account. Export a backup to keep it, or remove device data to clear this notice.");
+            }
             break;
           }
           batch.push(tutorChats[offset++]);
         }
         const response = await fetch("/api/guest/import", { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ version: 1, chats: batch }) });
+        if (!response.ok) throw httpErrorMessage(response.status, "Tutor conversations");
         let result: unknown;
-        try { result = await response.json(); } catch { throw new Error("The tutor conversation import service returned an unreadable response. Conversations remain in this browser."); }
-        if (!response.ok) {
-          const detail = result && typeof result === "object" && "error" in result && typeof result.error === "string" ? result.error : "Tutor conversations could not be imported.";
-          throw new Error(detail + " Unimported conversations remain in this browser.");
-        }
+        try { result = await response.json(); }
+        catch { throw new GuestSyncError("transient", "Could not confirm that your Tutor conversations finished syncing. Your local copy is still here — retry sync in a moment."); }
         const acknowledgedIds = result && typeof result === "object" && "acknowledgedChatIds" in result && Array.isArray(result.acknowledgedChatIds)
           ? result.acknowledgedChatIds.filter((id): id is string => typeof id === "string") : [];
         const acknowledgedRows = batch.filter(({ id }) => acknowledgedIds.includes(id));
         const deleted = await acknowledgeGuestTutorChats(acknowledgedRows);
         chatsImported += deleted.length;
         setPending((count) => Math.max(0, count - deleted.length));
-        if (deleted.length < batch.length) setError("Some tutor conversations changed while syncing. Their local copies remain in this browser.");
+        if (deleted.length < batch.length) {
+          transientNote = "Some Tutor conversations changed while syncing. Your updated local copy is still here — retry sync to finish moving them.";
+        }
       }
       // A retry may reference a previous retry or AI attempt. Resolve dependencies before children.
       const retries = new Map(drills.filter(record => record.kind === "review").map(row => [row.id, row]));
@@ -195,32 +245,45 @@ export function GuestMerge() {
         retries.delete(next.id);
         drillsImported += await importBatch("/api/guest/import-drill", [next], acknowledgeUnchangedGuestDrills);
       }
-      if (rejected) setError("Some records could not be verified. Their local copies are safe. Retry sync or export a backup.");
+      if (rejected) {
+        setError("Some study progress on this device could not be verified and was not moved. Your local copy is still here — retry sync, export a backup, or remove device data.");
+      } else if (transientNote) {
+        setError(transientNote);
+      }
       const totalImported = imported + drillsImported + aiImported;
       const unsupportedCount = await countUnimportableGuestAttempts();
       const unsupportedAIRecords = await countUnimportableGuestAIRecords();
-      if (totalImported || chatsImported || aiArtifactsImported || aiDraftsImported) {
-        const importedParts = [
-          ...(totalImported ? [`${totalImported} guest ${totalImported === 1 ? "attempt was" : "attempts were"}`] : []),
-          ...(aiDraftsImported ? [`${aiDraftsImported} AI ${aiDraftsImported === 1 ? "draft was" : "drafts were"}`] : []),
-          ...(chatsImported ? [`${chatsImported} tutor ${chatsImported === 1 ? "conversation was" : "conversations were"}`] : []),
-          ...(!totalImported && !aiDraftsImported && aiArtifactsImported ? [`${aiArtifactsImported} generated exam ${aiArtifactsImported === 1 ? "was" : "were"}`] : []),
-        ];
-        setStatus(importedParts.join(" and ") + " imported into your account." +
-        (unsupportedCount ? ` ${unsupportedCount} local-only guest ${unsupportedCount === 1 ? "attempt remains" : "attempts remain"} in this browser and is not imported.` : ""));
-      }
-      if (unsupportedAIRecords) setStatus((current) => current + (current ? " " : "") + `${unsupportedAIRecords} unfinished AI ${unsupportedAIRecords === 1 ? "build remains" : "builds remain"} in this browser because its session expired.`);
-      else if (!totalImported && !chatsImported && !aiArtifactsImported && !aiDraftsImported && unsupportedCount) setStatus(`${unsupportedCount} local-only guest ${unsupportedCount === 1 ? "attempt remains" : "attempts remain"} in this browser and is not imported.`);
+      const importedSummary = formatImportedSummary({
+        attempts: totalImported,
+        aiDrafts: aiDraftsImported,
+        chats: chatsImported,
+        aiArtifacts: aiArtifactsImported,
+        tutorSynced,
+      });
+      if (importedSummary) setStatus(importedSummary);
+      setWarning(formatUnimportableWarning(unsupportedCount, unsupportedAIRecords));
       if (rejected) writeBlockedFingerprint(currentFingerprint);
       else clearBlockedFingerprint();
-      if (totalImported || chatsImported || aiArtifactsImported || aiDraftsImported) router.refresh();
+      if (importedSummary) router.refresh();
     } catch (cause) {
-      const message = cause instanceof Error ? cause.message : "Guest attempts could not be imported. They remain in this browser.";
-      const unfinished = await countUnimportableGuestAIRecords().catch(() => 0);
-      setError(message + (unfinished ? ` ${unfinished} unfinished AI ${unfinished === 1 ? "build remains" : "builds remain"} locally. Retry the import while its session is still active.` : ""));
-      writeBlockedFingerprint(currentFingerprint || blockedFingerprint({ message }));
-    } finally { running.current = false; }
-  }, [router]);
+      const kind = classifySyncError(cause);
+      const message = cause instanceof GuestSyncError
+        ? cause.message
+        : "Could not reach the server to sync your study progress. Your work is still saved on this device — retry sync when your connection returns.";
+      const [unsupportedCount, unsupportedAIRecords] = await Promise.all([
+        countUnimportableGuestAttempts().catch(() => 0),
+        countUnimportableGuestAIRecords().catch(() => 0),
+      ]);
+      setWarning(formatUnimportableWarning(unsupportedCount, unsupportedAIRecords));
+      setError(message);
+      if (shouldPersistSyncBlock(kind)) {
+        writeBlockedFingerprint(currentFingerprint || blockedFingerprint({ message }));
+      }
+    } finally {
+      setSyncing(false);
+      running.current = false;
+    }
+  }, [router, announce]);
   useEffect(() => { const timer = window.setTimeout(() => void run(), 0); return () => window.clearTimeout(timer); }, [run]);
 
   async function download() {
@@ -229,38 +292,86 @@ export function GuestMerge() {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = "p2-finals-guest-backup-" + new Date().toISOString().slice(0, 10) + ".json";
+    anchor.download = "p2-finals-study-backup-" + new Date().toISOString().slice(0, 10) + ".json";
     anchor.click();
     URL.revokeObjectURL(url);
   }
 
   async function clear() {
     await clearGuestBrowserData();
+    clearPendingGuestTutorSync();
     clearBlockedFingerprint();
     setPending(0);
     setError("");
-    setStatus("Guest study data was removed from this browser.");
+    setWarning("");
+    setStatus("Unsynced study data was removed from this device.");
   }
 
-  if (!pending && !status && !error) return null;
+  if (!syncing && !status && !warning && !error) return null;
+
+  const recoveryActions = (
+    <div className="import-banner-actions">
+      <button className="button secondary small" type="button" onClick={() => void run(true)}>Retry sync</button>
+      <button className="button secondary small" type="button" onClick={() => void download()}>Export backup</button>
+      <button className="text-link" type="button" onClick={() => setConfirmClear(true)}>Remove device data</button>
+    </div>
+  );
+
   return <>
-    <section className="import-status" aria-live="polite">
-      {error ? <details>
-        <summary>Some progress is still on this device. <strong>Manage sync</strong></summary>
-        <Notice error>{error}</Notice>
-        <div className="button-row" style={{ marginTop: ".75rem" }}>
-          <button className="button secondary small" type="button" onClick={() => void run(true)}>Retry import</button>
-          <button className="button secondary small" type="button" onClick={() => void download()}>Export backup</button>
-          <button className="text-link" type="button" onClick={() => setConfirmClear(true)}>Remove browser guest data</button>
+    <section className="import-status" aria-label="Study progress sync">
+      {syncing && pending > 0 && (
+        <div className="import-banner is-syncing">
+          <p>Syncing {pending} saved study {pending === 1 ? "item" : "items"} to your account…</p>
         </div>
-      </details>
-        : status ? <p role="status">{status}</p> : <p role="status">Syncing {pending} guest {pending === 1 ? "record" : "records"} to your account…</p>}
+      )}
+      {!syncing && status && (
+        <div className="import-banner is-success">
+          <div className="import-banner-head">
+            <span className="import-banner-icon" aria-hidden="true"><CheckCircle2 size={18} /></span>
+            <p className="import-banner-copy">{status}</p>
+            <button
+              className="button ghost small import-dismiss"
+              type="button"
+              onClick={() => setStatus("")}
+              aria-label="Dismiss sync confirmation"
+            >
+              <X size={16} aria-hidden="true" />
+              <span>Dismiss</span>
+            </button>
+          </div>
+        </div>
+      )}
+      {!syncing && error && (
+        <div className="import-banner is-error">
+          <div className="import-banner-head">
+            <span className="import-banner-icon" aria-hidden="true"><AlertCircle size={18} /></span>
+            <div className="import-banner-body">
+              <p className="import-banner-title">Sync needs attention</p>
+              <p className="import-banner-copy">{error}</p>
+              {warning && <p className="import-banner-copy">{warning}</p>}
+            </div>
+          </div>
+          {recoveryActions}
+        </div>
+      )}
+      {!syncing && !error && warning && (
+        <div className="import-banner is-warning">
+          <div className="import-banner-head">
+            <span className="import-banner-icon" aria-hidden="true"><AlertTriangle size={18} /></span>
+            <div className="import-banner-body">
+              <p className="import-banner-title">Some device data could not be moved</p>
+              <p className="import-banner-copy">{warning}</p>
+            </div>
+          </div>
+          {recoveryActions}
+        </div>
+      )}
     </section>
     <ConfirmDialog
       open={confirmClear}
-      title="Remove browser guest data?"
-      message="Remove all guest study data stored in this browser? Your signed-in account data is not affected."
-      confirmLabel="Remove guest data"
+      title="Remove device data?"
+      message="Remove all unsynced study progress stored on this device? Your signed-in account progress will not be affected."
+      confirmLabel="Remove device data"
       onClose={() => setConfirmClear(false)}
       onConfirm={clear}
     />

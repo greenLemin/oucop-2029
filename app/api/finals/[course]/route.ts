@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { findCourse } from "@/lib/finals/catalog";
-import { getAttempt, listAttempts, reviewQueue, saveAttempt, setPersistentReviewFlag, startAttempt, submitAttempt } from "@/lib/finals/attempts";
+import { getAttempt, listAttempts, pauseAttempt, resumeAttempt, reviewQueue, saveAttempt, setPersistentReviewFlag, startAttempt, submitAttempt } from "@/lib/finals/attempts";
 import { errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { generationCorpusReady, retrieveEvidence } from "@/lib/finals/corpus";
 import { dropChat, getChat, gradeTutorQuestion, listChats, sendTurn, stopChat } from "@/lib/finals/tutor";
@@ -19,10 +19,13 @@ const revision = z.number().int().nonnegative();
 const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("start"), id: uuid, mode: z.enum(["exam", "study"]), version: version.optional(),
     focus: topic.optional(), customExamId: uuid.optional(), sourceAttemptId: uuid.optional(),
-    reviewFilter: z.enum(["all", "missed", "flagged"]).optional(), calculationFocus: topic.optional(), minutes: z.number().int().min(1).max(240).optional() }),
+    reviewFilter: z.enum(["all", "missed", "flagged"]).optional(), calculationFocus: topic.optional(),
+    minutes: z.number().int().min(1).max(240).optional(), dailyReviewCap: z.number().int().min(1).max(100).optional() }),
   z.object({ action: z.literal("save"), id: uuid, revision, finalSync: z.boolean().optional(), qid: qid.optional(), answer: z.union([z.enum(choices), z.record(z.string().min(1).max(40), z.string().max(140))]).optional(),
-    flagged: z.boolean().optional(), check: z.boolean().optional(), cursor: z.number().int().min(0).max(999).optional() }),
+    flagged: z.boolean().optional(), eliminated: z.array(z.enum(choices)).max(choices.length).optional(), check: z.boolean().optional(), cursor: z.number().int().min(0).max(999).optional() }),
   z.object({ action: z.literal("submit"), id: uuid, revision }),
+  z.object({ action: z.literal("pause"), id: uuid, revision }),
+  z.object({ action: z.literal("resume"), id: uuid, revision }),
   z.object({ action: z.literal("review-flag"), attemptId: uuid, qid, flagged: z.boolean() }),
   z.object({ action: z.literal("report-question"), attemptId: uuid, qid, category: z.enum(reportCategories), comment: z.string().trim().max(600).optional() }),
   z.object({ action: z.literal("send"), chatId: uuid, turnId: uuid, runId: uuid,
@@ -39,7 +42,7 @@ async function scopeFor(request: Request, context: Context) {
   const catalog = findCourse(course);
   if (!catalog) throw new FinalsError("This course is unavailable.", 404);
   return {
-    user: person.userId, course, courseTitle: catalog.title, data: catalog.data, customOnly: catalog.customOnly,
+    user: person.userId, admin: person.admin, course, courseTitle: catalog.title, data: catalog.data, customOnly: catalog.customOnly,
     clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
   };
 }
@@ -168,6 +171,8 @@ export async function POST(request: Request, context: Context) {
       case "start": return json(await startAttempt(scope, action));
       case "save": return json(await saveAttempt(scope, action));
       case "submit": return json(await submitAttempt(scope, action.id, action.revision));
+      case "pause": return json(await pauseAttempt(scope, action.id, action.revision));
+      case "resume": return json(await resumeAttempt(scope, action.id, action.revision));
       case "review-flag": return json(await setPersistentReviewFlag(scope, action));
       case "report-question": return json(await reportQuestion(scope, action));
       case "send": return tutorStream(scope, action, request.signal);
