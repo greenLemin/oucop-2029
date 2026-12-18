@@ -1,4 +1,5 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
+import { LEASE_MS } from "@/lib/chat/multipart";
 
 export type Citation = { id: string; label: string; href: string; excerpt?:string };
 export type Usage = {
@@ -203,15 +204,16 @@ export async function deleteThread(owner: string, id: string) {
       "Stop the active response before deleting this chat.",
       409,
     );
+  const leaseCutoff = Date.now() - LEASE_MS;
   const reserved = await db()
     .prepare(
       `UPDATE chat_threads SET active_run_id='deleting' WHERE id=? AND owner_id=?
      AND active_run_id IS NULL
      AND NOT EXISTS (SELECT 1 FROM chat_attachments a LEFT JOIN chat_upload_sessions s ON s.attachment_id=a.id
-       WHERE a.thread_id=chat_threads.id AND a.status='uploading' AND (s.state IS NULL OR s.state NOT IN ('open','complete')))
+       WHERE a.thread_id=chat_threads.id AND a.status='uploading' AND (s.state IS NULL OR (s.state NOT IN ('open','complete') AND (s.lease_at IS NULL OR s.lease_at >= ?))))
      RETURNING id`,
     )
-    .bind(id, owner)
+    .bind(id, owner, leaseCutoff)
     .first();
   if (!reserved && thread.activeRunId !== "deleting")
     throw new FinalsError("The chat is busy.", 409);
@@ -227,12 +229,13 @@ export async function deleteThread(owner: string, id: string) {
     const uploads = await db()
       .prepare(
         `SELECT a.object_key,s.upload_id FROM chat_upload_sessions s
-      JOIN chat_attachments a ON a.id=s.attachment_id WHERE a.thread_id=? AND a.user_id=? AND s.state='open'`,
+      JOIN chat_attachments a ON a.id=s.attachment_id WHERE a.thread_id=? AND a.user_id=? AND s.state!='complete'`,
       )
       .bind(id, owner)
       .all<{ object_key: string; upload_id: string }>();
     for (const { object_key, upload_id } of uploads.results) {
-      await bucket().resumeMultipartUpload(object_key, upload_id).abort();
+      if (!(await bucket().head(object_key)))
+        await bucket().resumeMultipartUpload(object_key, upload_id).abort();
     }
     for (let i = 0; i < results.length; i += 1000)
       await bucket().delete(
