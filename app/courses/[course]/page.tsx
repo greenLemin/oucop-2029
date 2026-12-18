@@ -49,7 +49,12 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
       page:Number.isInteger(page)&&page>0&&page<=picked[0]?.pages?page:undefined,
       thread:get("thread"),objective:get("objective"),
       attempt: get("attempt"), question: get("question"), focus: get("focus"),
-      objectives: catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic })),
+      objectives: catalog.data.objectives.map(({ id, title, topic, coveragePriority }) => ({
+        id,
+        title,
+        topic,
+        ...(coveragePriority ? { coveragePriority } : {}),
+      })),
     }} />;
   }
   const tabs = catalog.customOnly

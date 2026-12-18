@@ -2,10 +2,7 @@
 
 import {
   BookOpen,
-  Check,
-  ClipboardCheck,
   FolderOpen,
-  GraduationCap,
   Paperclip,
   Plus,
   Sparkles,
@@ -14,10 +11,6 @@ import { useAnchoredPopover } from "./popover";
 
 type Props = {
   courseTitle?: string;
-  study: boolean;
-  onToggleStudy: () => void;
-  quiz: boolean;
-  onToggleQuiz: () => void;
   activeSkillCount: number;
   focusedSourceCount: number;
   evidenceOnly: boolean;
@@ -31,10 +24,6 @@ type Props = {
 
 export function ComposerPlusMenu({
   courseTitle,
-  study,
-  onToggleStudy,
-  quiz,
-  onToggleQuiz,
   activeSkillCount,
   focusedSourceCount,
   evidenceOnly,
@@ -55,7 +44,7 @@ export function ComposerPlusMenu({
         type="button"
         className="chat-plus-btn"
         popoverTarget={id}
-        aria-label="Add files, study modes, or skills"
+        aria-label="Add files, sources, or skills"
         aria-expanded={open}
         disabled={disabled}
       >
@@ -83,40 +72,6 @@ export function ComposerPlusMenu({
             <strong>Attach files or media</strong>
             <small>PDFs, slides, docs, images, or video</small>
           </span>
-        </button>
-
-        <button
-          type="button"
-          className={"chat-menu-item" + (study ? " is-active" : "")}
-          aria-pressed={study}
-          onClick={() => {
-            onToggleStudy();
-            close();
-          }}
-        >
-          <GraduationCap size={16} aria-hidden="true" />
-          <span className="chat-menu-text">
-            <strong>Study mode</strong>
-            <small>Guides you step by step with hints</small>
-          </span>
-          {study && <Check size={15} className="chat-menu-check" aria-hidden="true" />}
-        </button>
-
-        <button
-          type="button"
-          className={"chat-menu-item" + (quiz ? " is-active" : "")}
-          aria-pressed={quiz}
-          onClick={() => {
-            onToggleQuiz();
-            close();
-          }}
-        >
-          <ClipboardCheck size={16} aria-hidden="true" />
-          <span className="chat-menu-text">
-            <strong>Quiz mode</strong>
-            <small>Builds an interactive practice quiz</small>
-          </span>
-          {quiz && <Check size={15} className="chat-menu-check" aria-hidden="true" />}
         </button>
 
         <button

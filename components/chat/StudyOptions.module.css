@@ -10,5 +10,6 @@
 .saved button:hover,.tools select:hover{background:#839ba121}
 .saved button:disabled{opacity:.6;cursor:default}
 .saved blockquote{margin:10px 0;padding-left:12px;border-left:3px solid #728b97}
-.saved a{color:inherit;text-decoration:underline}
+.saved a:not(:global(.chat-inline-cite)){color:inherit;text-decoration:underline}
+.saved :global(.chat-markdown){font-size:inherit;margin-top:6px}
 @media(max-width:520px){.tools{padding:3px 8px;gap:4px;font-size:12px}.tools select{padding-inline:3px}.tools label{margin:0}}

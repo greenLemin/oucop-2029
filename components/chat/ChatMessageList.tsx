@@ -17,9 +17,10 @@ import {
   Pencil,
   RotateCcw,
 } from "lucide-react";
-import {SaveResponse,cardLines,type Library} from "./StudyOptions";
+import {ChatMarkdownLink,SaveResponse,cardLines,type Library} from "./StudyOptions";
 import { cleanSourceLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
+import type { TutorCourse } from "./tutorContext";
 import {
   buildSiblingMap,
   findBranchLeaf,
@@ -30,7 +31,7 @@ import {
 
 type Props = {
   library?:Library;onFollow:(p:string)=>void;
-  tutor?: { title: string; signedIn: boolean };
+  tutor?: { title: string; signedIn: boolean; objectives?: TutorCourse["objectives"] };
   contextLabel?: string;
   messages: Message[];
   branches: BranchRef[];
@@ -162,6 +163,45 @@ const STARTERS = [
   "Quiz me on a topic",
 ];
 
+const STARTER_TEMPLATES = [
+  (topic: string) => `Explain ${topic}`,
+  (topic: string) => `Walk me through ${topic}`,
+  (topic: string) => `Quiz me on ${topic}`,
+];
+
+function objectiveStarters(objectives?: TutorCourse["objectives"]): string[] {
+  if (!objectives?.length) return STARTERS;
+  const ordered = [
+    ...objectives.filter((o) => o.coveragePriority),
+    ...objectives.filter((o) => !o.coveragePriority),
+  ];
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  for (const o of ordered) {
+    const topic = o.topic?.trim();
+    if (!topic) continue;
+    const key = topic.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    labels.push(topic);
+    if (labels.length === 3) break;
+  }
+  if (labels.length < 3) {
+    for (const o of ordered) {
+      const title = o.title?.trim().replace(/\.$/, "");
+      if (!title) continue;
+      const short = title.length > 72 ? title.slice(0, 71).trimEnd() + "…" : title;
+      const key = short.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      labels.push(short);
+      if (labels.length === 3) break;
+    }
+  }
+  if (!labels.length) return STARTERS;
+  return labels.map((label, i) => STARTER_TEMPLATES[i](label));
+}
+
 export function ChatMessageList(props: Props) {
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -174,6 +214,10 @@ export function ChatMessageList(props: Props) {
   const siblingMap = useMemo(
     () => buildSiblingMap(props.branches),
     [props.branches],
+  );
+  const starters = useMemo(
+    () => objectiveStarters(props.tutor?.objectives),
+    [props.tutor?.objectives],
   );
   const lastAssistantId = props.messages.at(-1)?.id;
   const hiddenCheckpoints = props.checkpoints
@@ -207,7 +251,7 @@ export function ChatMessageList(props: Props) {
                 ? "Ask a question, attach notes, or start a quiz. Tutor searches " + props.tutor.title + " materials."
                 : "Ask a question, attach notes or slides, or start a practice quiz from your courses."}</p>
             <div className="chat-prompts">
-              {(props.contextLabel ? ["Walk me through it step by step", "Give me a hint", "Quiz me on this"] : STARTERS).map((prompt) => (
+              {(props.contextLabel ? ["Walk me through it step by step", "Give me a hint", "Quiz me on this"] : starters).map((prompt) => (
                 <button
                   key={prompt}
                   type="button"
@@ -348,25 +392,7 @@ export function ChatMessageList(props: Props) {
                         pre: ({ children }) => (
                           <CopyableCodeBlock>{children}</CopyableCodeBlock>
                         ),
-                        a: ({ href, children }) => {
-                          const isCitation =
-                            href &&
-                            /^\/(?:api\/(?:finals|chat)\/|chat\/source\/)/.test(
-                              href,
-                            );
-                          return (
-                            <a
-                              href={href}
-                              className={
-                                isCitation ? "chat-inline-cite" : undefined
-                              }
-                              target={isCitation || /\.pdf(?:[?#]|$)/i.test(href ?? "") ? "_blank" : undefined}
-                              rel="noreferrer"
-                            >
-                              {children}
-                            </a>
-                          );
-                        },
+                        a: ChatMarkdownLink,
                       }}
                     >
                       {m.text}

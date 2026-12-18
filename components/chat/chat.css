@@ -1171,6 +1171,21 @@
   background: transparent;
   color: inherit;
   font-weight: inherit;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.chat-pill.is-more {
+  padding-inline: 0.6rem;
+  cursor: pointer;
+}
+
+.chat-pill.is-more:hover {
+  border-color: var(--line-strong);
+  background: var(--paper-raised);
 }
 
 .chat-pill button:last-child {

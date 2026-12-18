@@ -23,17 +23,14 @@ type Props = {
   model: string;
   effort: string;
   onSelectModel: (modelKey: string, effort: string) => void;
-  study: boolean;
-  onToggleStudy: () => void;
-  quiz: boolean;
-  onToggleQuiz: () => void;
   skills: Skill[];
   skillIds: string[];
   threadSkillIds: string[];
   onRemoveSkill: (id: string) => void;
   onActivateSkill: (id: string) => void;
-  sourceIds: string[];
+  selectedSources: { id: string; label: string }[];
   evidenceOnly: boolean;
+  onRemoveSource: (id: string) => void;
   onClearSources: () => void;
   files: File[];
   onAddFiles: (incoming: File[]) => void;
@@ -112,10 +109,8 @@ export function ChatComposer(props: Props) {
   );
   const hasPills =
     props.editing ||
-    props.study ||
-    props.quiz ||
     activeSkills.length > 0 ||
-    props.sourceIds.length > 0 ||
+    props.selectedSources.length > 0 ||
     props.evidenceOnly ||
     props.files.length > 0 ||
     selectedSavedFiles.length > 0;
@@ -195,30 +190,6 @@ export function ChatComposer(props: Props) {
                 </button>
               </span>
             )}
-            {props.study && (
-              <span className="chat-pill is-mode">
-                <span>Study mode</span>
-                <button
-                  type="button"
-                  aria-label="Turn off Study mode"
-                  onClick={props.onToggleStudy}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              </span>
-            )}
-            {props.quiz && (
-              <span className="chat-pill is-mode">
-                <span>Quiz mode</span>
-                <button
-                  type="button"
-                  aria-label="Turn off Quiz mode"
-                  onClick={props.onToggleQuiz}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              </span>
-            )}
             {activeSkills.map((s) => (
               <span className="chat-pill is-skill" key={s.id}>
                 <span>@{s.slug}</span>
@@ -231,25 +202,57 @@ export function ChatComposer(props: Props) {
                 </button>
               </span>
             ))}
-            {(props.sourceIds.length > 0 || props.evidenceOnly) && (
-              <span className="chat-pill is-source">
-                <button
-                  type="button"
-                  className="chat-pill-label-btn"
-                  onClick={props.onOpenSources}
-                >
-                  {props.sourceIds.length > 0
-                    ? `${props.sourceIds.length} source${props.sourceIds.length === 1 ? "" : "s"}`
-                    : "Sources only"}
-                </button>
-                <button
-                  type="button"
-                  aria-label="Reset source focus"
-                  onClick={props.onClearSources}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              </span>
+            {props.selectedSources.length > 0 ? (
+              <>
+                {props.selectedSources.slice(0, 2).map((s) => (
+                  <span className="chat-pill is-source" key={s.id}>
+                    <FileText size={13} aria-hidden="true" />
+                    <button
+                      type="button"
+                      className="chat-pill-label-btn"
+                      onClick={props.onOpenSources}
+                      title={s.label}
+                    >
+                      {s.label}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={"Remove " + s.label}
+                      onClick={() => props.onRemoveSource(s.id)}
+                    >
+                      <X size={13} aria-hidden="true" />
+                    </button>
+                  </span>
+                ))}
+                {props.selectedSources.length > 2 && (
+                  <button
+                    type="button"
+                    className="chat-pill is-source is-more"
+                    onClick={props.onOpenSources}
+                  >
+                    +{props.selectedSources.length - 2} more
+                  </button>
+                )}
+              </>
+            ) : (
+              props.evidenceOnly && (
+                <span className="chat-pill is-source">
+                  <button
+                    type="button"
+                    className="chat-pill-label-btn"
+                    onClick={props.onOpenSources}
+                  >
+                    Sources only
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Reset source focus"
+                    onClick={props.onClearSources}
+                  >
+                    <X size={13} aria-hidden="true" />
+                  </button>
+                </span>
+              )
             )}
             {selectedSavedFiles.map((a) => (
               <span className="chat-pill is-file" key={a.id}>
@@ -340,12 +343,8 @@ export function ChatComposer(props: Props) {
           <div className="chat-composer-left">
             <ComposerPlusMenu
               courseTitle={props.courseTitle}
-              study={props.study}
-              onToggleStudy={props.onToggleStudy}
-              quiz={props.quiz}
-              onToggleQuiz={props.onToggleQuiz}
               activeSkillCount={activeSkills.length}
-              focusedSourceCount={props.sourceIds.length}
+              focusedSourceCount={props.selectedSources.length}
               evidenceOnly={props.evidenceOnly}
               threadFileCount={props.attachments.length}
               onAttachClick={() => fileInputRef.current?.click()}
