@@ -14,6 +14,8 @@ import { ReviewHistory } from "./ReviewHistory";
 import { ObjectivesMatrix } from "./ObjectivesMatrix";
 import { ExamSettings, PremadePicker } from "./PremadePicker";
 
+const currentTime = () => Date.now();
+
 function useStart(course: string) {
   const request = useRef<{ key: string; id: string } | undefined>(undefined);
   const lock = useRef(false);
@@ -220,7 +222,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
       const result = await postData<{ flagged: boolean; dueAt?: number | null }>(course, {
         action: "review-flag", attemptId: item.attemptId, qid: item.id, flagged,
       });
-      const now = Date.now();
+      const now = currentTime();
       setReview((current) => {
         if (!current) return current;
         const existing = current.items.find((row) => row.id === item.id);
