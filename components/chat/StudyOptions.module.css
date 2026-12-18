@@ -6,7 +6,7 @@
 .saved{font-size:14px;margin-block:12px;overflow-wrap:anywhere}
 .saved small{display:block;margin:5px 0;opacity:.8}
 .saved details{border-bottom:1px solid var(--line);padding:8px 2px}
-.saved summary{cursor:pointer;font-weight:550}
+.saved summary{cursor:pointer;font-weight:500}
 .saved button:hover,.tools select:hover{background:var(--surface-subtle)}
 .saved button:disabled{opacity:.6;cursor:default}
 .saved blockquote{margin:10px 0;padding-left:12px;border-left:3px solid var(--control-line)}

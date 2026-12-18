@@ -104,8 +104,7 @@ function CopyButton({ text }: { text: string }) {
       <button
         type="button"
         className="chat-action-btn"
-        aria-label="Copy message"
-        title="Copy"
+        title={copied ? "Copied" : "Copy"}
         onClick={() => {
           void navigator.clipboard?.writeText(text).catch(() => {});
           setCopied(true);
@@ -124,6 +123,7 @@ function CopyButton({ text }: { text: string }) {
           <Copy size={14} aria-hidden="true" />
         )}
         <span>{copied ? "Copied" : "Copy"}</span>
+        <span className="sr-only"> message</span>
       </button>
       <StatusAnnouncer srOnly message={copied ? "Message copied" : ""} />
     </>
