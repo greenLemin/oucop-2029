@@ -38,5 +38,7 @@ export async function importTutorThreads(guestId: string, account: string) {
     statements.push(database.prepare(`UPDATE ${table} SET ${column}=CASE ${column} ${mapping} END
       WHERE ${column} IN (${slots})`).bind(...transfers.flatMap(({ from, to }) => [from, to]), ...owners));
   }
-  await database.batch(statements);
+  const results = await database.batch(statements);
+  const transferred = results.some((result) => Number(result.meta?.changes ?? 0) > 0);
+  return { transferred };
 }

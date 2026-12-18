@@ -43,8 +43,14 @@ export function GuestMerge() {
     running.current = true;
     setError(""); setStatus("");
     let currentFingerprint = "";
+    let tutorTransferred = false;
+    let tutorError = "";
     try {
-      void syncGuestTutor().catch((cause: Error) => setError(cause.message));
+      tutorTransferred = await syncGuestTutor(force);
+    } catch (cause) {
+      tutorError = cause instanceof Error ? cause.message : "Guest Tutor chats couldn’t sync. Reload to try again.";
+    }
+    try {
       const all = (await exportGuestAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const drills = (await exportGuestDrillAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const aiBatches = await exportGuestAIImports();
@@ -63,7 +69,9 @@ export function GuestMerge() {
       currentFingerprint = fingerprint;
       const blocked = readBlockedFingerprint();
       if (!force && blocked === fingerprint && pendingCount) {
-        setError("Some guest records could not be imported. The local copy remains available to export or remove.");
+        const blockedMessage = "Some guest records could not be imported. The local copy remains available to export or remove.";
+        setError(tutorError ? `${tutorError} ${blockedMessage}` : blockedMessage);
+        if (tutorTransferred) router.refresh();
         return;
       }
       let rejected = false;
@@ -213,12 +221,15 @@ export function GuestMerge() {
       else if (!totalImported && !chatsImported && !aiArtifactsImported && !aiDraftsImported && unsupportedCount) setStatus(`${unsupportedCount} local-only guest ${unsupportedCount === 1 ? "attempt remains" : "attempts remain"} in this browser and is not imported.`);
       if (rejected) writeBlockedFingerprint(currentFingerprint);
       else clearBlockedFingerprint();
-      if (totalImported || chatsImported || aiArtifactsImported || aiDraftsImported) router.refresh();
+      if (tutorError) setError((current) => current ? `${tutorError} ${current}` : tutorError);
+      if (totalImported || chatsImported || aiArtifactsImported || aiDraftsImported || tutorTransferred) router.refresh();
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Guest attempts could not be imported. They remain in this browser.";
       const unfinished = await countUnimportableGuestAIRecords().catch(() => 0);
-      setError(message + (unfinished ? ` ${unfinished} unfinished AI ${unfinished === 1 ? "build remains" : "builds remain"} locally. Retry the import while its session is still active.` : ""));
+      const idbError = message + (unfinished ? ` ${unfinished} unfinished AI ${unfinished === 1 ? "build remains" : "builds remain"} locally. Retry the import while its session is still active.` : "");
+      setError(tutorError ? `${tutorError} ${idbError}` : idbError);
       writeBlockedFingerprint(currentFingerprint || blockedFingerprint({ message }));
+      if (tutorTransferred) router.refresh();
     } finally { running.current = false; }
   }, [router]);
   useEffect(() => { const timer = window.setTimeout(() => void run(), 0); return () => window.clearTimeout(timer); }, [run]);
