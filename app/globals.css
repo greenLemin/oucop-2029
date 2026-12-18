@@ -55,6 +55,7 @@
 
     --info: light-dark(#0D6E7A, #B5CBEE);
     --info-tint: light-dark(#ECFAFC, #242F41);
+    --code-keyword: light-dark(#5B3FA8, #B5A0FF);
 
     --good: light-dark(#166E4A, #6EE0A8);
     --good-bg: light-dark(#EAF7F0, #132E22);
@@ -145,6 +146,7 @@
       --focus: #235B56;
       --info: #0D6E7A;
       --info-tint: #ECFAFC;
+      --code-keyword: #5B3FA8;
       --good: #166E4A;
       --good-bg: #EAF7F0;
       --good-fill: #166E4A;
@@ -185,6 +187,7 @@
         --focus: #8CA9E2;
         --info: #B5CBEE;
         --info-tint: #242F41;
+        --code-keyword: #B5A0FF;
         --good: #6EE0A8;
         --good-bg: #132E22;
         --good-fill: #1A7A50;
@@ -225,6 +228,7 @@
       --focus: #8CA9E2;
       --info: #B5CBEE;
       --info-tint: #242F41;
+      --code-keyword: #B5A0FF;
       --good: #6EE0A8;
       --good-bg: #132E22;
       --good-fill: #1A7A50;
@@ -499,7 +503,7 @@
 
   .course-switcher-trigger:hover {
     background: var(--paper-raised);
-    border-color: var(--line-strong);
+    border-color: var(--control-line);
   }
 
   .course-switcher-label {
@@ -518,7 +522,7 @@
   }
 
   .header-chat-pill {
-    box-shadow: inset 0 0 0 1px var(--line-strong);
+    box-shadow: inset 0 0 0 1px var(--control-line);
     min-height: 2.15rem;
     display: inline-flex;
     align-items: center;
@@ -850,7 +854,7 @@
   .button.secondary {
     color: var(--ink);
     background: var(--surface);
-    border-color: var(--line-strong);
+    border-color: var(--control-line);
   }
 
   .button.secondary:hover:not(:disabled),
@@ -910,7 +914,7 @@
 
   .icon-button:hover:not(:disabled) {
     background: var(--paper-raised);
-    border-color: var(--line-strong);
+    border-color: var(--control-line);
     color: var(--ink);
   }
 
@@ -1367,7 +1371,7 @@
   .preset-pill {
     min-height: 2.25rem;
     padding: .32rem .75rem;
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--control-line);
     border-radius: var(--radius-sm);
     background: var(--surface);
     color: var(--ink);
@@ -1376,7 +1380,7 @@
   }
 
   .preset-pill:hover {
-    border-color: var(--line-strong);
+    border-color: var(--control-line);
     background: var(--surface-subtle);
   }
 
@@ -1933,7 +1937,7 @@
     min-height: 2.75rem;
     font-size: .875rem;
     font-weight: 500;
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--control-line);
     border-radius: var(--radius-sm);
     cursor: pointer;
   }
@@ -2259,7 +2263,7 @@
   }
 
   .filter-chip:hover {
-    border-color: var(--line-strong);
+    border-color: var(--control-line);
     color: var(--ink);
   }
 
@@ -2829,7 +2833,7 @@
     gap: .85rem;
     padding: .85rem 1rem;
     overflow-wrap: anywhere;
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--control-line);
     border-radius: var(--radius-sm);
     background: var(--surface);
     cursor: pointer;
@@ -2845,7 +2849,7 @@
   }
 
   .answer:hover:not(:has(:disabled)) {
-    border-color: var(--line-strong);
+    border-color: var(--control-line);
     background: var(--surface-subtle);
   }
 
@@ -2868,7 +2872,7 @@
     place-items: center;
     flex: none;
     margin-top: .02rem;
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--control-line);
     border-radius: var(--radius-xs);
     background: var(--surface-subtle);
     color: var(--muted);
@@ -3072,7 +3076,7 @@
   }
 
   .question-numbers button:hover:not(:disabled) {
-    border-color: var(--line-strong);
+    border-color: var(--control-line);
   }
 
   .question-numbers button[data-state="answered"] {
@@ -3618,6 +3622,10 @@
   .last-result:hover strong { text-decoration: underline; }
   .continue-study + .last-result { margin-top: -1.15rem; }
   .import-status { color: var(--muted); font-size: .925rem; margin: .65rem 0; }
+  .import-error-banner { display: grid; gap: .55rem; }
+  .import-error-header { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+  .import-error-header .notice { margin: 0; flex: 1 1 18rem; }
+  .import-partial-status { margin: 0; }
   .import-status summary { padding: .65rem .85rem; color: var(--caution); background: var(--caution-bg); border-radius: var(--radius-sm); cursor: pointer; }
   .import-status summary strong { text-decoration: underline; }
   .import-status details[open] .notice { margin-block: .6rem; }
