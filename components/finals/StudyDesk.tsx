@@ -4,6 +4,7 @@ import { ChevronRight } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
 import { nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
 import type { useStudy } from './useStudy';
+import { StatusAnnouncer } from '@/components/ui/status-announcer';
 import styles from './StudyDesk.module.css';
 
 const timestamp = () => Date.now();
@@ -59,7 +60,7 @@ export function NextFocusRibbon({
           <span>Answer questions to see personalized recommendations.</span>
         )}
       </div>
-      <span className={styles.ribbonStatus} role="status">{study.status}</span>
+      <StatusAnnouncer className={styles.ribbonStatus} message={study.status} />
     </section>
   );
 }
