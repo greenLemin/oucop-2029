@@ -58,7 +58,7 @@ def alnum_count(text):
 
 def clean_text(raw, *, keep_columns=True):
     rows = []
-    for line in raw.translate(BULLETS).splitlines():
+    for line in raw.replace("\x00", " ").translate(BULLETS).splitlines():
         # Keep internal column boundaries. The generation/search layer can
         # normalize whitespace separately without flattening the source.
         line = line.strip()

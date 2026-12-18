@@ -14,6 +14,8 @@ import { useAnchoredPopover } from "./popover";
 
 type Props = {
   courseTitle?: string;
+  uploadsAllowed?: boolean;
+  signInHref?: string;
   study: boolean;
   onToggleStudy: () => void;
   quiz: boolean;
@@ -31,6 +33,8 @@ type Props = {
 
 export function ComposerPlusMenu({
   courseTitle,
+  uploadsAllowed = true,
+  signInHref,
   study,
   onToggleStudy,
   quiz,
@@ -70,20 +74,35 @@ export function ComposerPlusMenu({
         data-align="start"
         aria-label="Composer options"
       >
-        <button
-          type="button"
-          className="chat-menu-item"
-          onClick={() => {
-            close();
-            onAttachClick();
-          }}
-        >
-          <Paperclip size={16} aria-hidden="true" />
-          <span className="chat-menu-text">
-            <strong>Attach files or media</strong>
-            <small>PDFs, slides, docs, images, or video</small>
-          </span>
-        </button>
+        {uploadsAllowed ? (
+          <button
+            type="button"
+            className="chat-menu-item"
+            onClick={() => {
+              close();
+              onAttachClick();
+            }}
+          >
+            <Paperclip size={16} aria-hidden="true" />
+            <span className="chat-menu-text">
+              <strong>Attach files or media</strong>
+              <small>PDFs, slides, docs, images, or video</small>
+            </span>
+          </button>
+        ) : signInHref ? (
+          <a
+            className="chat-menu-item"
+            href={signInHref}
+            target="_top"
+            onClick={close}
+          >
+            <Paperclip size={16} aria-hidden="true" />
+            <span className="chat-menu-text">
+              <strong>Sign in to attach files</strong>
+              <small>Upload PDFs, slides, docs, images, or video</small>
+            </span>
+          </a>
+        ) : null}
 
         <button
           type="button"
