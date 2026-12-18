@@ -1,6 +1,6 @@
 import { config, db, FinalsError } from "./db";
 
-export type AdmissionInput = { user: string; pool: string; clientIp?: string };
+export type AdmissionInput = { user: string; pool: string; clientIp?: string; unseededGuest?: boolean };
 type Scope = { key: string; callsPerMinute: number; concurrent: number };
 
 const windowMs = 60_000;
@@ -32,6 +32,9 @@ async function scopesFor(input: AdmissionInput) {
   return {
     userKey: await digest("user", input.user),
     ipKey: input.clientIp ? await digest("ip", input.clientIp) : undefined,
+    unseededIpKey: input.pool === "anonymous" && input.unseededGuest && input.clientIp
+      ? await digest("anon-unseeded-ip", input.clientIp)
+      : undefined,
     userLimit,
   };
 }
@@ -41,9 +44,18 @@ export async function admitProviderCall(input: AdmissionInput) {
   const callId = crypto.randomUUID();
   const windowStart = Math.floor(now / windowMs) * windowMs;
   const expiresAt = windowStart + windowMs * 2;
-  const { userKey, ipKey, userLimit } = await scopesFor(input);
+  const { userKey, ipKey, unseededIpKey, userLimit } = await scopesFor(input);
+  const unseededLimit = input.pool === "anonymous" && input.unseededGuest ? {
+    callsPerMinute: Math.min(userLimit.callsPerMinute, Number(config.FINALS_AI_ANON_UNSEEDED_PER_MINUTE) || 12),
+    concurrent: Math.min(userLimit.concurrent, Number(config.FINALS_AI_ANON_UNSEEDED_CONCURRENT) || 1),
+  } : undefined;
   const scopes: Scope[] = [
     { key: "user:" + userKey, callsPerMinute: userLimit.callsPerMinute, concurrent: userLimit.concurrent },
+    ...(unseededLimit ? [{
+      key: unseededIpKey ? "anon-unseeded-ip:" + unseededIpKey : "anon-unseeded-global",
+      callsPerMinute: unseededLimit.callsPerMinute,
+      concurrent: unseededLimit.concurrent,
+    }] : []),
     ...(ipKey ? [{
       key: "ip:" + ipKey,
       callsPerMinute: Number(config.FINALS_AI_IP_PER_MINUTE) || 600,
