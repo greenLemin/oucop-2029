@@ -1277,7 +1277,7 @@
   height: 2.25rem;
   display: inline-grid;
   place-items: center;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line);
   border-radius: 999px;
   background: var(--surface-subtle);
   color: var(--ink);
@@ -1286,7 +1286,7 @@
 
 .chat-plus-btn:hover:not(:disabled) {
   background: var(--paper-raised);
-  border-color: var(--line-strong);
+  border-color: var(--control-line);
 }
 
 /* Subtle Context Ring */
@@ -1298,8 +1298,8 @@
   border: 0;
   border-radius: 999px;
   background: transparent;
-  color: var(--muted);
-  opacity: 0.45;
+  color: var(--control-line);
+  opacity: 1;
   transition: opacity 120ms ease, background-color 120ms ease;
 }
 
