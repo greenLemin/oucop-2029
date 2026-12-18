@@ -340,7 +340,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Could not restart this AI exam draft.";
       setError(message);
-      const failed = { ...row, status: "error", lastError: message, updatedAt: Date.now() };
+      const failed = { ...row, status: "error", lastError: message, updatedAt: currentTimestamp() };
       try { await putGuestAI(failed); setRows((previous) => previous.map((item) => item.id === row.id ? failed : item)); } catch {}
     } finally { setBusy(""); }
   };
@@ -503,13 +503,11 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
           menuItems.push({
             key: "fresh",
             label: "Fresh version",
-            onSelect: () => prepareCopy(row),
           });
           menuItems.push({
             key: "replace",
             label: "Replace a question",
             disabled: Boolean(busy || activeId),
-            onSelect: () => setReplaceTarget(row),
           });
         } else {
           if (build?.status === "paused" && pause?.kind === "evidence" && count > 0 && row.continuation) {
@@ -517,14 +515,12 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               key: "shorten",
               label: `Keep ${count} generated ${count === 1 ? "question" : "questions"}`,
               disabled: Boolean(busy || activeId),
-              onSelect: () => void copyAction(row, "shorten"),
             });
           }
           if (rowSettings) {
             menuItems.push({
               key: "copy",
               label: "Copy settings",
-              onSelect: () => prepareCopy(row),
             });
           }
         }
@@ -534,7 +530,6 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
           tone: "danger",
           separatorBefore: menuItems.length > 0,
           disabled: Boolean(busy) || Boolean(launchingId),
-          onSelect: () => setDeleteTarget(row),
         });
 
         return <li className="saved-exam" key={row.id}>
@@ -603,7 +598,16 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
                   {busy === row.id ? "Starting…" : "Retry start"}
                 </button>
               ) : null}
-              <SavedExamMenu examTitle={row.title} items={menuItems} />
+              <SavedExamMenu
+                examTitle={row.title}
+                items={menuItems}
+                onSelect={(key) => {
+                  if (key === "fresh" || key === "copy") prepareCopy(row);
+                  else if (key === "replace") setReplaceTarget(row);
+                  else if (key === "shorten") void copyAction(row, "shorten");
+                  else if (key === "delete") setDeleteTarget(row);
+                }}
+              />
             </div>
           </div>
         </li>;

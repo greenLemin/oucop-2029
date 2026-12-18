@@ -5,22 +5,14 @@ import { Ellipsis } from "lucide-react";
 import { ModalDialog } from "./ConfirmDialog";
 import { useAnchoredMenu } from "./popover";
 
-export type SavedExamMenuItem =
-  | {
-      key: string;
-      label: string;
-      href: string;
-      tone?: "default" | "danger";
-      separatorBefore?: boolean;
-    }
-  | {
-      key: string;
-      label: string;
-      onSelect: () => void;
-      disabled?: boolean;
-      tone?: "default" | "danger";
-      separatorBefore?: boolean;
-    };
+export type SavedExamMenuItem = {
+  key: string;
+  label: string;
+  href?: string;
+  disabled?: boolean;
+  tone?: "default" | "danger";
+  separatorBefore?: boolean;
+};
 
 function focusMenuItem(panel: HTMLDivElement | null, direction: "first" | "last" | "next" | "prev") {
   if (!panel) return;
@@ -47,9 +39,11 @@ function focusMenuItem(panel: HTMLDivElement | null, direction: "first" | "last"
 export function SavedExamMenu({
   examTitle,
   items,
+  onSelect,
 }: {
   examTitle: string;
   items: SavedExamMenuItem[];
+  onSelect: (key: string) => void;
 }) {
   const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu("bottom", "end");
   const label = `More actions for ${examTitle}`;
@@ -115,7 +109,7 @@ export function SavedExamMenu({
         {items.map((item) => (
           <div key={item.key}>
             {item.separatorBefore && <hr className="app-popover-sep" />}
-            {"href" in item ? (
+            {item.href ? (
               <a
                 className={"app-popover-item" + (item.tone === "danger" ? " is-danger" : "")}
                 href={item.href}
@@ -132,7 +126,7 @@ export function SavedExamMenu({
                 disabled={item.disabled}
                 onClick={() => {
                   close();
-                  item.onSelect();
+                  onSelect(item.key);
                 }}
               >
                 {item.label}

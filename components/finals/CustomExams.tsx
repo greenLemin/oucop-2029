@@ -395,7 +395,6 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             key: "retake",
             label: row.hasAttempts ? "Retake" : "Start fresh",
             disabled: Boolean(busy),
-            onSelect: () => void manage(row, "start"),
           });
         }
         if (row.latestSubmittedAttemptId) {
@@ -410,14 +409,12 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             key: "shorten",
             label: `Keep ${row.readyCount} generated ${row.readyCount === 1 ? "question" : "questions"}`,
             disabled: Boolean(busy || active),
-            onSelect: () => void copyAction(row, "shorten"),
           });
         }
         if (library.generationReady) {
           menuItems.push({
             key: "copy",
             label: row.status === "ready" ? "Fresh version" : "Copy settings",
-            onSelect: () => prepareCopy(row),
           });
         }
         if (row.status === "ready" && library.generationReady) {
@@ -425,13 +422,11 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             key: "replace",
             label: "Replace a question",
             disabled: Boolean(busy || active),
-            onSelect: () => setReplacing(row),
           });
         }
         menuItems.push({
           key: "rename",
           label: "Rename",
-          onSelect: () => setRename({ id: row.id, title: row.title }),
         });
         menuItems.push({
           key: "delete",
@@ -439,7 +434,6 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           tone: "danger",
           separatorBefore: true,
           disabled: Boolean(busy) || active?.id === row.id,
-          onSelect: () => setDeleting(row),
         });
 
         return <li className="saved-exam" key={row.id}>
@@ -496,7 +490,18 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
                   Resume build
                 </button>
               )}
-              <SavedExamMenu examTitle={row.title} items={menuItems} />
+              <SavedExamMenu
+                examTitle={row.title}
+                items={menuItems}
+                onSelect={(key) => {
+                  if (key === "retake") void manage(row, "start");
+                  else if (key === "shorten") void copyAction(row, "shorten");
+                  else if (key === "copy") prepareCopy(row);
+                  else if (key === "replace") setReplacing(row);
+                  else if (key === "rename") setRename({ id: row.id, title: row.title });
+                  else if (key === "delete") setDeleting(row);
+                }}
+              />
             </div>
           </div>
         </li>;
