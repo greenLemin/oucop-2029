@@ -16,12 +16,16 @@ function useStart(course: string) {
   const request = useRef<{ key: string; id: string } | undefined>(undefined);
   const lock = useRef(false);
   const [busy, setBusy] = useState(false);
+  const [activeSource, setActiveSource] = useState<string>();
   const [error, setError] = useState("");
-  async function start(options: Record<string, unknown>) {
+  const [errorSource, setErrorSource] = useState<string>();
+  async function start(options: Record<string, unknown>, source?: string) {
     if (lock.current) return;
     lock.current = true;
     setBusy(true);
+    setActiveSource(source);
     setError("");
+    setErrorSource(undefined);
     try {
       const key = JSON.stringify(options);
       if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() };
@@ -29,11 +33,13 @@ function useStart(course: string) {
       location.assign(attemptLink(course, attempt.id));
     } catch (cause) {
       setError(messageFrom(cause));
+      setErrorSource(source);
       setBusy(false);
+      setActiveSource(undefined);
       lock.current = false;
     }
   }
-  return { start, busy, error };
+  return { start, busy, activeSource, error, errorSource };
 }
 
 export function Practice({ customOnly, documents, course, versions, objectives, versionActivity, open, expired, activityUnavailable, calculationTopics, format, initialTool }: {
@@ -51,7 +57,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   const [focus, setFocus] = useState("mixed");
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
-  const { start, busy, error } = useStart(course);
+  const { start, busy, activeSource, error, errorSource } = useStart(course);
 
   useEffect(() => {
     const restore = () => {
@@ -81,13 +87,13 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
       <div><strong>{open.title} in progress</strong><p>{open.answered} of {open.total} answered</p></div>
       <a className="button secondary" href={attemptLink(course, open.id)}>Resume {open.version || open.customExamId ? "exam" : "practice"}</a>
     </div>}
-    {error && <Notice error>{error}</Notice>}
+    {error && errorSource !== "drill" && errorSource !== "calculation" && <Notice error>{error}</Notice>}
     {tool === "premade" && hasPreset &&
       <section className="panel practice-panel practice-primary" aria-labelledby="exam-launch-title">
         <h2 id="exam-launch-title">Choose an exam</h2>
         <form className="form-stack" onSubmit={(event) => {
           event.preventDefault();
-          void start({ version, mode, ...(minutes ? { minutes: Number(minutes) } : {}) });
+          void start({ version, mode, ...(minutes ? { minutes: Number(minutes) } : {}) }, "premade");
         }}>
           <PremadePicker activity={versionActivity} course={course} versions={versions} details={format.versions} minutes={format.suggestedMinutes} points={format.pointsPerQuestion}
             value={version} onSelect={setVersion} documents={documents} name="version" />
@@ -103,7 +109,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
         <p>Practice up to 10 questions with immediate feedback.</p>
         <form className="form-stack" onSubmit={(event) => {
           event.preventDefault();
-          void start({ mode: "study", focus });
+          void start({ mode: "study", focus }, "drill");
         }}>
           <label className="field">What to practice
             <select value={focus} onChange={(event) => setFocus(event.target.value)}>
@@ -114,7 +120,10 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
               </optgroup>)}
             </select>
           </label>
-          <button type="submit" className="button primary" disabled={busy}>Start drill</button>
+          {error && errorSource === "drill" && <Notice error>{error}</Notice>}
+          <button type="submit" className="button primary" disabled={busy}>
+            {busy && activeSource === "drill" ? "Starting…" : "Start drill"}
+          </button>
         </form>
       </section>}
 
@@ -123,7 +132,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
       <p>Three written problems with fresh values and immediate feedback.</p>
       <form className="form-stack" onSubmit={(event) => {
         event.preventDefault();
-        void start({ mode: "study", calculationFocus });
+        void start({ mode: "study", calculationFocus }, "calculation");
       }}>
         <label className="field narrow">Calculation topic
           <select value={calculationFocus} onChange={(event) => setCalculationFocus(event.target.value)}>
@@ -131,7 +140,10 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
             {calculationTopics.map((topic) => <option key={topic} value={topic}>{topic}</option>)}
           </select>
         </label>
-        <button type="submit" className="button secondary" disabled={busy}>Start calculation drill</button>
+        {error && errorSource === "calculation" && <Notice error>{error}</Notice>}
+        <button type="submit" className="button secondary" disabled={busy}>
+          {busy && activeSource === "calculation" ? "Starting…" : "Start calculation drill"}
+        </button>
       </form>
     </section>}
 

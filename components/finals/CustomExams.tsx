@@ -51,9 +51,26 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const [form, setForm] = useState<Form>(blank);
   const [extras, setExtras] = useState<Pick<CustomSettings, "difficulty" | "documentIds" | "preset">>({});
   const [coverage, setCoverage] = useState<{ id: string; answered: number; correct: number }[]>([]);
+  const [coverageError, setCoverageError] = useState("");
+  const [coverageRetry, setCoverageRetry] = useState(0);
   const [focusSearch, setFocusSearch] = useState("");
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some((item) => item.id === id)) setForm((current) => ({ ...current, scope: "objectives", ids: [id] })); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
-  useEffect(() => { void getData<{ coverage: { id: string; answered: number; correct: number }[] }>(course, { view: "review" }).then((result) => setCoverage(result.coverage)).catch(() => {}); }, [course]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void getData<{ coverage: { id: string; answered: number; correct: number }[] }>(course, { view: "review" }, controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setCoverage(result.coverage);
+          setCoverageError("");
+        }
+      })
+      .catch((cause) => {
+        if (!controller.signal.aborted) {
+          setCoverageError(messageFrom(cause));
+        }
+      });
+    return () => controller.abort();
+  }, [course, coverageRetry]);
   const [active, setActive] = useState<{ id: string; revision: number }>();
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState<string>();
@@ -280,6 +297,19 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
 
       {library?.generationReady === false && <Notice>{library.generationIssue} Saved exams remain ready below.{" "}
         {onPremade && <button type="button" className="inline-action" onClick={onPremade}>Open premade exams</button>}
+      </Notice>}
+      {coverageError && <Notice error>
+        Couldn’t load objective coverage counts ({coverageError}). You can still build an exam.{" "}
+        <button
+          type="button"
+          className="inline-action"
+          onClick={() => {
+            setCoverageError("");
+            setCoverageRetry((count) => count + 1);
+          }}
+        >
+          Retry
+        </button>
       </Notice>}
       {library?.generationReady !== false && <form className="form-stack ai-form" onSubmit={(event) => { event.preventDefault(); void create(); }}>
         <ExamBlueprint course={course} documents={documents} coverage={coverage} objectives={objectives} total={total} calculations={calculations} settings={{ ...extras, total, multipleChoice, calculations, focus, mode: form.mode, ...(form.minutes ? { minutes: Number(form.minutes) } : {}) }} onChange={(next) => { setExtras({ preset: next.preset, difficulty: next.difficulty, documentIds: next.documentIds }); setForm((current) => ({ ...current, total: String(next.total), multipleChoice: String(next.multipleChoice), calculations: String(next.calculations), scope: next.focus.kind, ids: next.focus.kind === "all" ? [] : next.focus.ids, mode: next.mode, minutes: next.minutes ? String(next.minutes) : "" })); formId.current = undefined; }} />
