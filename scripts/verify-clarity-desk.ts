@@ -123,6 +123,35 @@ const legacyHexRx = /#(?:7d2138|f7e9ed|f2a7ba|f4f6f4|eef2f0|1d2424|141918|93a49e
 const globalTransitionResetRx =
   /\*\s*\{[^}]*transition-duration\s*:\s*(?:\.?0?1ms|0ms)\s*!important/i;
 const dialogOpenTagRx = /<dialog\b[\s\S]*?>/g;
+const moduleHexColorRx = /#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})(?![-\w])/i;
+const moduleRgbRx = /(?<![-\w])rgba?\s*\(/i;
+const moduleCanvasKeywordRx = /(?<![-\w])Canvas(?:Text)?(?![-\w])/i;
+const moduleWhiteKeywordRx = /(?<![-\w])white(?![-\w])/i;
+
+function extractColorMixCalls(css: string): string[] {
+  const calls: string[] = [];
+  const rx = /(?<![-\w])color-mix\s*\(/gi;
+  for (const match of css.matchAll(rx)) {
+    const start = match.index ?? 0;
+    const openParen = css.indexOf("(", start);
+    if (openParen < 0) continue;
+    let depth = 0;
+    let end = openParen;
+    for (let i = openParen; i < css.length; i++) {
+      const ch = css[i];
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        depth--;
+        if (depth === 0) {
+          end = i + 1;
+          break;
+        }
+      }
+    }
+    calls.push(css.slice(start, end));
+  }
+  return calls;
+}
 
 for (const filePath of codeFiles) {
   const rel = path.relative(root, filePath);
@@ -134,6 +163,31 @@ for (const filePath of codeFiles) {
     false,
     `Global * transition-duration reset found in ${rel}`,
   );
+  if (rel.endsWith(".module.css")) {
+    const cssWithoutComments = content.replace(/\/\*[\s\S]*?\*\//g, "");
+    assert.equal(
+      moduleHexColorRx.test(cssWithoutComments),
+      false,
+      `Raw hex color literal found in ${rel}; use semantic CSS tokens from app/globals.css`,
+    );
+    assert.equal(
+      moduleRgbRx.test(cssWithoutComments),
+      false,
+      `Raw rgb()/rgba() literal found in ${rel}; use semantic CSS tokens from app/globals.css`,
+    );
+    assert.equal(
+      moduleCanvasKeywordRx.test(cssWithoutComments),
+      false,
+      `OS system color keyword (Canvas/CanvasText) found in ${rel}; use var(--surface) and var(--ink)`,
+    );
+    for (const mixCall of extractColorMixCalls(cssWithoutComments)) {
+      assert.equal(
+        moduleWhiteKeywordRx.test(mixCall),
+        false,
+        `Hardcoded white inside color-mix() found in ${rel}: ${mixCall}; use var(--surface) or var(--surface-subtle)`,
+      );
+    }
+  }
   if (rel.endsWith(".tsx")) {
     for (const tag of content.match(dialogOpenTagRx) ?? []) {
       assert.match(tag, /\bclosedby="any"/, `<dialog> missing closedby="any" in ${rel}`);
@@ -174,12 +228,13 @@ for (const [idx, block] of supportsBlocks.entries()) {
   }
 }
 
-// CoursePage preserves focus-page and ask-course-page independently
+// CoursePage preserves focus-page and handles ask/tutor chat view independently
 const coursePage = readRepoFile("app/courses/[course]/page.tsx");
 assert.ok(
   coursePage.includes('(attemptId ? " focus-page" : "")') &&
-    coursePage.includes('(isChatTab ? " ask-course-page" : "")'),
-  "CoursePage must apply focus-page and ask-course-page independently",
+    (coursePage.includes('(isChatTab ? " ask-course-page" : "")') ||
+      coursePage.includes("<ChatDesk")),
+  "CoursePage must apply focus-page independently and render ask/tutor via ChatDesk or ask-course-page",
 );
 
 // Owner Ask gating invariants
