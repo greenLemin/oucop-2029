@@ -1,4 +1,4 @@
-import { bucket, db, FinalsError } from "@/lib/finals/db";
+import { bucket, config, db, FinalsError } from "@/lib/finals/db";
 import { LEASE_MS } from "@/lib/chat/multipart";
 
 export type Citation = { id: string; label: string; href: string; excerpt?:string };
@@ -109,9 +109,33 @@ export async function getThread(owner: string, id: string) {
   return threadView(row);
 }
 
-export async function createThread(owner: string, title = "New chat") {
+export async function createThread(
+  owner: string,
+  title = "New chat",
+  options?: { guest?: boolean },
+) {
   const id = crypto.randomUUID();
   const now = Date.now();
+  const isGuest = options?.guest ?? /^tutor:[^:]+:guest:/.test(owner);
+  if (isGuest) {
+    const maxPerOwner = Number(config.FINALS_GUEST_MAX_THREADS_PER_OWNER) || 10;
+    const maxGlobal = Number(config.FINALS_GUEST_MAX_THREADS_GLOBAL) || 5000;
+    const result = await db()
+      .prepare(
+        `INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at)
+         SELECT ?,?,?,?,?
+         WHERE (SELECT COUNT(*) FROM chat_threads WHERE owner_id=?)<?
+           AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE 'tutor:%:guest:%')<?`,
+      )
+      .bind(id, owner, title, now, now, owner, maxPerOwner, maxGlobal)
+      .run();
+    if (Number(result.meta.changes ?? 0) !== 1)
+      throw new FinalsError(
+        "Guest chat limit reached. Delete an older chat or sign in to continue.",
+        429,
+      );
+    return getThread(owner, id);
+  }
   await db()
     .prepare(
       "INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at) VALUES(?,?,?,?,?)",
