@@ -1,7 +1,7 @@
 import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
 import { getAccount } from "@/app/account";
-import { admitGuestQuestionReport, saveGuestReportItem } from "@/lib/finals/question-reports";
+import { admitGuestQuestionReport, refundGuestQuestionReport, saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
 import { drillPool, findCourse, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
 import { calculationObjectives } from "@/lib/finals/custom-capabilities";
@@ -10,7 +10,7 @@ import type { BuildState } from "@/lib/finals/custom-store";
 import { providerAttemptLimit } from "@/lib/finals/custom-types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import { generationCorpusReady } from "@/lib/finals/corpus";
-import { config, db, errorResponse, FinalsError, json } from "@/lib/finals/db";
+import { config, db, errorResponse, FinalsError, isFinalsError, json } from "@/lib/finals/db";
 import {
   guestExamArtifact, guestQuotaId, guestSession, requireGuestSameOrigin, signGuestBuild,
   signGuestExamArtifact, verifyGuestBuild, verifyGuestExamArtifact,
@@ -185,26 +185,49 @@ export async function POST(request: Request, context: Context) {
         question = verifiedArtifact.questions.find(({ id }) => id === action.source.qid);
       }
       if (!question) throw new FinalsError("This question is not available in the current course.", 404);
+      const effective=await applyQuestionCorrections(scope,[question]);
+      const item=effective.questions[0];
+      const revision=effective.revisions[item.id]??originalRevision(course,item.id);
+      const findSaved = () => db().prepare(`SELECT id,status,detail FROM finals_question_reports
+        WHERE course=? AND subject=? AND question_id=? AND based_on=?`)
+        .bind(course, identity, question.id, revision).first<{ id: string; status: string; detail: string | null }>();
+      const existing = await findSaved();
+      if (existing) return withCookie(json(existing), session.setCookie);
       const reporterId = guestQuotaId(session);
       const recent = await db().prepare(`SELECT COUNT(*) AS total FROM finals_question_reports
         WHERE reporter_id=? AND created_at>?`).bind(reporterId, Date.now() - 24 * 60 * 60 * 1000).first<{ total: number }>();
       if ((recent?.total ?? 0) >= 20) throw new FinalsError("Too many question reports were submitted from this browser. Try again tomorrow.", 429);
-      await admitGuestQuestionReport({ clientIp: scope.clientIp });
-      const effective=await applyQuestionCorrections(scope,[question]);
-      const item=effective.questions[0];
-      const revision=effective.revisions[item.id]??originalRevision(course,item.id);
+      let admissionId: string;
+      try {
+        admissionId = await admitGuestQuestionReport({ clientIp: scope.clientIp });
+      } catch (error) {
+        if (isFinalsError(error) && error.status === 429) {
+          const raced = await findSaved();
+          if (raced) return withCookie(json(raced), session.setCookie);
+        }
+        throw error;
+      }
       const id = crypto.randomUUID();
       const now = Date.now();
-      await db().prepare(`INSERT INTO finals_question_reports
-        (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
-        .bind(id, course, identity, question.id, reporterId, action.attemptId, revision, action.category,
-          "needs_owner", null, 0, "Guest report · " + question.stem.slice(0, 500), now, now).run();
-      const saved = await db().prepare(`SELECT id,status,detail FROM finals_question_reports
-        WHERE course=? AND subject=? AND question_id=? AND based_on=?`)
-        .bind(course, identity, question.id, revision).first<{ id: string; status: string; detail: string | null }>();
-      if(saved?.id===id) await saveGuestReportItem(id,{question:publicQuestion(item),feedback:reviewQuestion(item,{questionIds:[item.id],answers:{},checked:[],flags:[],cursor:0})});
-      return withCookie(json(saved ?? { id, status: "needs_owner", detail: "Report submitted for owner review." }), session.setCookie);
+      let inserted: { id: string; status: string; detail: string | null } | null;
+      try {
+        inserted = await db().prepare(`INSERT INTO finals_question_reports
+          (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id,status,detail`)
+          .bind(id, course, identity, question.id, reporterId, action.attemptId, revision, action.category,
+            "needs_owner", null, 0, "Guest report · " + question.stem.slice(0, 500), now, now)
+          .first<{ id: string; status: string; detail: string | null }>();
+      } catch (error) {
+        await refundGuestQuestionReport(admissionId);
+        throw error;
+      }
+      if (!inserted) {
+        await refundGuestQuestionReport(admissionId);
+        const saved = await findSaved();
+        return withCookie(json(saved ?? { id, status: "needs_owner", detail: "Report submitted for owner review." }), session.setCookie);
+      }
+      await saveGuestReportItem(id,{question:publicQuestion(item),feedback:reviewQuestion(item,{questionIds:[item.id],answers:{},checked:[],flags:[],cursor:0})});
+      return withCookie(json(inserted), session.setCookie);
     }
 
     if(action.action==="shorten"||action.action==="replace"){
