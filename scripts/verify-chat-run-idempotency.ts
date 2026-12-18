@@ -103,9 +103,21 @@ sqlite.exec(`
     id TEXT PRIMARY KEY NOT NULL,
     thread_id TEXT NOT NULL
   );
+  CREATE TABLE chat_skills (
+    id TEXT PRIMARY KEY NOT NULL,
+    owner_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    instructions TEXT NOT NULL DEFAULT ''
+  );
   CREATE TABLE chat_checkpoints (
     id TEXT PRIMARY KEY NOT NULL,
-    thread_id TEXT NOT NULL
+    thread_id TEXT NOT NULL,
+    owner_id TEXT NOT NULL DEFAULT '',
+    message_id TEXT NOT NULL DEFAULT '',
+    payload TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL DEFAULT 0
   );
 `);
 
@@ -129,7 +141,11 @@ class SqliteStatement {
   private execute<T = Record<string, unknown>>() {
     if (this.sql.includes("FROM chat_messages WHERE thread_id=? AND id=?"))
       messageLookupCount++;
-    const stmt = sqlite.prepare(this.sql);
+    const sqliteSql = this.sql.replace(
+      /m\.payload::jsonb #>> '\{studyContext,context\}'/g,
+      "json_extract(m.payload, '$.studyContext.context')",
+    );
+    const stmt = sqlite.prepare(sqliteSql);
     const trimmed = this.sql.trim().toUpperCase();
     const returnsRows =
       trimmed.startsWith("SELECT") ||

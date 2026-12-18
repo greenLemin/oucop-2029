@@ -91,6 +91,15 @@ type MessageRow = Turn & {
   quiz_eligible: number | null;
   payload: string;
 };
+export type AttachmentRow = {
+  id: string;
+  name: string;
+  mime_type: string;
+  object_key: string;
+  size: number;
+  status: string;
+  text?: string | null;
+};
 export type Checkpoint = {
   id: string;
   messageId: string;
@@ -247,9 +256,8 @@ async function getTurn(thread: string, id: string) {
     .first<MessageRow>();
 }
 
-async function reconcileRun(owner: string, thread: string) {
-  const now = Date.now();
-  const result = await db().batch([
+function reconcileRunStatements(owner: string, thread: string, now = Date.now()) {
+  return [
     db()
       .prepare(
         `UPDATE chat_messages SET status='interrupted' WHERE thread_id=? AND status='pending' AND id IN (
@@ -267,7 +275,11 @@ async function reconcileRun(owner: string, thread: string) {
       SELECT id FROM chat_runs WHERE thread_id=? AND status NOT IN ('running','cancelling'))`,
       )
       .bind(thread, owner, thread),
-  ]);
+  ];
+}
+
+async function reconcileRun(owner: string, thread: string) {
+  const result = await db().batch(reconcileRunStatements(owner, thread));
   return result[2]?.meta.changes === 1;
 }
 
@@ -432,6 +444,43 @@ export async function branchHistory(
   return messages.reverse();
 }
 
+function branchHistoryStatement(thread: string, cursor: string) {
+  return db()
+    .prepare(
+      `WITH RECURSIVE branch(id,parent_id,depth) AS (
+      SELECT id,parent_id,0 FROM chat_messages WHERE thread_id=? AND id=?
+      UNION ALL SELECT m.id,m.parent_id,branch.depth+1 FROM chat_messages m
+        JOIN branch ON m.id=branch.parent_id WHERE m.thread_id=? AND branch.depth<63)
+      SELECT m.id,m.parent_id AS parentId,m.role,m.text,m.status,
+        m.payload::jsonb #>> '{studyContext,context}' AS studyText FROM branch
+      JOIN chat_messages m ON m.id=branch.id ORDER BY branch.depth`,
+    )
+    .bind(thread, cursor, thread);
+}
+
+function appendBranchPage(
+  page: (Turn & { studyText?: string })[],
+  messages: Turn[],
+  state: { bytes: number },
+  limit: number,
+  maxBytes: number,
+) {
+  for (const { studyText, ...turn } of page) {
+    if (turn.role === "user" && studyText) {
+      turn.text =
+        "Here is the specific material I am asking about:\n" +
+        studyText +
+        "\n\nMy request about this exact material:\n" +
+        turn.text;
+    }
+    state.bytes += turn.text.length * 2;
+    if (state.bytes > maxBytes && messages.length) return true;
+    messages.push(turn);
+    if (messages.length === limit) return true;
+  }
+  return false;
+}
+
 export type RunReplay = {
   replay: true;
   runId: string;
@@ -442,6 +491,25 @@ export type RunReplay = {
   text: string;
   threadSkillIds: string[];
 };
+
+type RunReplayRow = {
+  id: string;
+  threadId: string;
+  ownerId: string;
+  assistantId: string;
+  model: string;
+  effort: string;
+  payload: string;
+  userId: string | null;
+  userText: string | null;
+};
+
+const runReplaySelectSql = `SELECT r.id,r.thread_id AS threadId,r.owner_id AS ownerId,r.assistant_id AS assistantId,
+  r.model,r.effort,r.payload,m.parent_id AS userId,u.text AS userText
+ FROM chat_runs r
+ JOIN chat_messages m ON m.id=r.assistant_id AND m.thread_id=r.thread_id
+ LEFT JOIN chat_messages u ON u.id=m.parent_id AND u.thread_id=r.thread_id
+ WHERE r.id=?`;
 
 function sameStudyContextValue(
   a?: RunInput["studyContext"],
@@ -576,33 +644,13 @@ function runReplayMatches(
   return true;
 }
 
-export async function getRunReplay(
+function buildRunReplay(
   owner: string,
   threadId: string,
   input: RunInput,
-): Promise<RunReplay | undefined> {
-  const row = await db()
-    .prepare(
-      `SELECT r.id,r.thread_id AS threadId,r.owner_id AS ownerId,r.assistant_id AS assistantId,
-        r.model,r.effort,r.payload,m.parent_id AS userId,u.text AS userText
-       FROM chat_runs r
-       JOIN chat_messages m ON m.id=r.assistant_id AND m.thread_id=r.thread_id
-       LEFT JOIN chat_messages u ON u.id=m.parent_id AND u.thread_id=r.thread_id
-       WHERE r.id=?`,
-    )
-    .bind(input.id)
-    .first<{
-      id: string;
-      threadId: string;
-      ownerId: string;
-      assistantId: string;
-      model: string;
-      effort: string;
-      payload: string;
-      userId: string | null;
-      userText: string | null;
-    }>();
-  if (!row) return undefined;
+  row: RunReplayRow,
+  thread: ThreadView,
+): RunReplay {
   if (row.threadId !== threadId || row.ownerId !== owner)
     throw new FinalsError(
       "This run id is unavailable in this chat.",
@@ -614,7 +662,6 @@ export async function getRunReplay(
       "This run id was already used with different request details.",
       409,
     );
-  const thread = await getThread(owner, threadId);
   return {
     replay: true,
     runId: row.id,
@@ -633,123 +680,273 @@ export async function getRunReplay(
   };
 }
 
+export async function getRunReplay(
+  owner: string,
+  threadId: string,
+  input: RunInput,
+): Promise<RunReplay | undefined> {
+  const row = await db()
+    .prepare(runReplaySelectSql)
+    .bind(input.id)
+    .first<RunReplayRow>();
+  if (!row) return undefined;
+  if (row.threadId !== threadId || row.ownerId !== owner)
+    throw new FinalsError(
+      "This run id is unavailable in this chat.",
+      409,
+    );
+  const payload = parse<Partial<RunInput>>(row.payload, {});
+  if (!runReplayMatches(row, payload, input))
+    throw new FinalsError(
+      "This run id was already used with different request details.",
+      409,
+    );
+  const thread = await getThread(owner, threadId);
+  return buildRunReplay(owner, threadId, input, row, thread);
+}
+
 export async function beginRun(
   owner: string,
   threadId: string,
   input: RunInput,
   existingThread?: ThreadView,
   guest = false,
+  beforeWrite?: () => Promise<void>,
+  validateQuizRefs = false,
 ) {
+  void existingThread;
   if (input.editId && input.regenerateId)
     throw new FinalsError(
       "Choose either a message to edit or a response to regenerate.",
     );
-  const replay = await getRunReplay(owner, threadId, input);
-  if (replay) return replay;
-  let thread: ThreadView;
-  if (existingThread) {
-    if (existingThread.activeRunId) {
-      const cleared = await reconcileRun(owner, threadId);
-      if (!cleared)
-        throw new FinalsError("A response is already running in this chat.", 409);
-      thread = { ...existingThread, activeRunId: null };
-    } else {
-      thread = existingThread;
-    }
-  } else {
-    await reconcileRun(owner, threadId);
-    thread = await getThread(owner, threadId);
-    if (thread.activeRunId)
-      throw new FinalsError("A response is already running in this chat.", 409);
+  const now = Date.now();
+  const readStatements = [];
+  const threadIdx = readStatements.push(
+    db()
+      .prepare(
+        `SELECT ${threadColumns} FROM chat_threads WHERE id=? AND owner_id=?`,
+      )
+      .bind(threadId, owner),
+  ) - 1;
+  const replayIdx = readStatements.push(
+    db().prepare(runReplaySelectSql).bind(input.id),
+  ) - 1;
+  const skillsIdx = readStatements.push(
+    db()
+      .prepare(
+        "SELECT id,name,slug,description,instructions FROM chat_skills WHERE owner_id=? ORDER BY name",
+      )
+      .bind(owner),
+  ) - 1;
+  const attachmentsIdx = readStatements.push(
+    db()
+      .prepare(
+        `SELECT id,name,mime_type,object_key,size,status FROM chat_attachments
+      WHERE thread_id=? AND user_id=? AND status<>'uploading' ORDER BY created_at DESC LIMIT 50`,
+      )
+      .bind(threadId, owner),
+  ) - 1;
+  const checkpointsIdx = readStatements.push(
+    db()
+      .prepare(
+        `SELECT id,message_id AS messageId,payload,created_at AS createdAt FROM chat_checkpoints
+      WHERE thread_id=? AND owner_id=? ORDER BY created_at DESC LIMIT 200`,
+      )
+      .bind(threadId, owner),
+  ) - 1;
+  const historyRowsIdx = !input.regenerateId
+    ? readStatements.push(
+        db()
+          .prepare(
+            "SELECT id FROM chat_messages WHERE thread_id=? AND role='user' LIMIT 1",
+          )
+          .bind(threadId),
+      ) - 1
+    : -1;
+  const parentCheckIdx = input.parentId
+    ? readStatements.push(
+        db()
+          .prepare("SELECT id FROM chat_messages WHERE thread_id=? AND id=?")
+          .bind(threadId, input.parentId),
+      ) - 1
+    : !input.editId && !input.regenerateId
+      ? readStatements.push(
+          db()
+            .prepare(
+              `SELECT m.id FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id AND t.head_id=m.id
+            WHERE t.id=? AND t.owner_id=?`,
+            )
+            .bind(threadId, owner),
+        ) - 1
+      : -1;
+  const editTurnIdx = input.editId
+    ? readStatements.push(
+        db()
+          .prepare(
+            `SELECT ${messageColumns} FROM chat_messages WHERE thread_id=? AND id=?`,
+          )
+          .bind(threadId, input.editId),
+      ) - 1
+    : -1;
+  const regenAnswerIdx = input.regenerateId
+    ? readStatements.push(
+        db()
+          .prepare(
+            `SELECT ${messageColumns} FROM chat_messages WHERE thread_id=? AND id=?`,
+          )
+          .bind(threadId, input.regenerateId),
+      ) - 1
+    : -1;
+  const precursorIdx = input.quizFromId
+    ? readStatements.push(
+        db()
+          .prepare(
+            `SELECT ${messageColumns} FROM chat_messages WHERE thread_id=? AND id=?`,
+          )
+          .bind(threadId, input.quizFromId),
+      ) - 1
+    : -1;
+  const missedIdx = input.drillQuizId
+    ? readStatements.push(
+        db()
+          .prepare(
+            `SELECT q.payload AS quiz,a.payload AS attempt FROM chat_quizzes q
+          JOIN chat_quiz_attempts a ON a.quiz_id=q.id AND a.owner_id=q.owner_id WHERE q.id=? AND q.owner_id=? AND q.thread_id=?`,
+          )
+          .bind(input.drillQuizId, owner, threadId),
+      ) - 1
+    : -1;
+
+  const readResults = await db().batch(readStatements);
+  const threadRow = readResults[threadIdx]?.results[0] as ThreadRow | undefined;
+  const replayRow = readResults[replayIdx]?.results[0] as RunReplayRow | undefined;
+  if (replayRow) {
+    if (replayRow.threadId !== threadId || replayRow.ownerId !== owner)
+      throw new FinalsError("This run id is unavailable in this chat.", 409);
+    const replayPayload = parse<Partial<RunInput>>(replayRow.payload, {});
+    if (!runReplayMatches(replayRow, replayPayload, input))
+      throw new FinalsError(
+        "This run id was already used with different request details.",
+        409,
+      );
+    if (!threadRow) throw new FinalsError("Chat not found.", 404);
+    if (beforeWrite) await beforeWrite();
+    return buildRunReplay(
+      owner,
+      threadId,
+      input,
+      replayRow,
+      threadView(threadRow),
+    );
   }
+  if (!threadRow) throw new FinalsError("Chat not found.", 404);
+  const thread = threadView(threadRow);
+  let requiresReconcile = false;
+  if (thread.activeRunId) {
+    const activeRun = await db()
+      .prepare(
+        `SELECT status,updated_at AS updatedAt FROM chat_runs
+         WHERE id=? AND owner_id=? AND thread_id=?`,
+      )
+      .bind(thread.activeRunId, owner, threadId)
+      .first<{ status: string; updatedAt: number }>();
+    const live =
+      activeRun &&
+      (activeRun.status === "running" || activeRun.status === "cancelling") &&
+      Number(activeRun.updatedAt) >= now - leaseMs;
+    if (!activeRun || live)
+      throw new FinalsError("A response is already running in this chat.", 409);
+    requiresReconcile = true;
+  }
+
+  let precursor: ReturnType<typeof messageView> | undefined;
+  if (precursorIdx >= 0) {
+    const precursorRow = readResults[precursorIdx]?.results[0] as
+      | MessageRow
+      | undefined;
+    if (!precursorRow) {
+      if (validateQuizRefs) throw new FinalsError("Message not found.", 404);
+    } else {
+      precursor = messageView(precursorRow);
+      if (!precursor.quizEligible)
+        throw new FinalsError(
+          "This response is not available for a quiz.",
+          400,
+        );
+    }
+  }
+  let missed: { prompt: string; rationale: string }[] | undefined;
+  if (missedIdx >= 0) {
+    const missedRow = readResults[missedIdx]?.results[0] as
+      | { quiz: string; attempt: string }
+      | undefined;
+    if (!missedRow) {
+      if (validateQuizRefs)
+        throw new FinalsError("Complete this quiz before asking for a drill.");
+    } else {
+      const quiz = JSON.parse(missedRow.quiz) as Quiz;
+      const attempts = JSON.parse(missedRow.attempt) as {
+        results: { id: string; correct: boolean }[];
+      };
+      missed = quiz.questions
+        .filter(({ id }) =>
+          attempts.results.some((result) => result.id === id && !result.correct),
+        )
+        .map(({ prompt, rationale }) => ({ prompt, rationale }));
+    }
+  }
+
+  const skills = (readResults[skillsIdx]?.results ?? []) as Skill[];
+  const attachments = (readResults[attachmentsIdx]?.results ?? []) as AttachmentRow[];
+  const checkpointRows = (readResults[checkpointsIdx]?.results ?? []) as {
+    id: string;
+    messageId: string;
+    payload: string;
+    createdAt: number;
+  }[];
+  const threadCheckpoints: Checkpoint[] = checkpointRows.map(
+    ({ payload, ...row }) => ({
+      ...row,
+      ...parse(payload, { summary: "", inputTokens: 0 }),
+    }),
+  );
 
   let parentId = input.parentId ?? thread.headId;
   let userId = crypto.randomUUID();
   let text = input.text?.trim() ?? "";
-  let hasHistory = thread.title !== "New chat" || Boolean(input.regenerateId);
   let parentVerified = false;
-
-  if (!input.editId && !input.regenerateId) {
-    const checkParent = Boolean(parentId);
-    const checkHistory = !hasHistory;
-    const checks = [
-      ...(checkParent
-        ? [
-            db()
-              .prepare(
-                `SELECT ${messageColumns} FROM chat_messages WHERE thread_id=? AND id=?`,
-              )
-              .bind(threadId, parentId),
-          ]
-        : []),
-      ...(checkHistory
-        ? [
-            db()
-              .prepare(
-                "SELECT id FROM chat_messages WHERE thread_id=? AND role='user' LIMIT 1",
-              )
-              .bind(threadId),
-          ]
-        : []),
-    ];
-    const results = checks.length ? await db().batch(checks) : [];
-    let idx = 0;
-    if (checkParent) {
-      if (!results[idx++].results.length)
-        throw new FinalsError("Branch not found.", 404);
-      parentVerified = true;
-    }
-    if (checkHistory) {
-      hasHistory = results[idx++].results.length > 0;
-    }
-  } else {
-    const checkHistory = !hasHistory;
-    const targetId = input.editId ?? input.regenerateId!;
-    const checks = [
-      db()
-        .prepare(
-          `SELECT ${messageColumns} FROM chat_messages WHERE thread_id=? AND id=?`,
-        )
-        .bind(threadId, targetId),
-      ...(checkHistory
-        ? [
-            db()
-              .prepare(
-                "SELECT id FROM chat_messages WHERE thread_id=? AND role='user' LIMIT 1",
-              )
-              .bind(threadId),
-          ]
-        : []),
-    ];
-    const results = await db().batch(checks);
-    const target = results[0].results[0] as MessageRow | undefined;
-    if (checkHistory) hasHistory = results[1].results.length > 0;
-    if (input.editId) {
-      if (target?.role !== "user")
-        throw new FinalsError("The message to edit is unavailable.", 404);
-      parentId = target.parentId;
-    }
-    if (input.regenerateId) {
-      const prompt =
-        target?.role === "assistant" && target.parentId
-          ? await getTurn(threadId, target.parentId)
-          : null;
-      if (prompt?.role !== "user")
-        throw new FinalsError("The response to regenerate is unavailable.", 404);
-      const previous = parse<Partial<RunInput>>(prompt.payload, {});
-      input = {
-        ...previous,
-        ...Object.fromEntries(
-          Object.entries(input).filter(([, value]) => value !== undefined),
-        ),
-        id: input.id,
-        model: input.model,
-        effort: input.effort,
-      };
-      parentId = prompt.parentId;
-      userId = prompt.id;
-      text = prompt.text;
-    }
+  if (input.editId) {
+    const original = readResults[editTurnIdx]?.results[0] as
+      | MessageRow
+      | undefined;
+    if (original?.role !== "user")
+      throw new FinalsError("The message to edit is unavailable.", 404);
+    parentId = original.parentId;
+  } else if (input.regenerateId) {
+    const answer = readResults[regenAnswerIdx]?.results[0] as
+      | MessageRow
+      | undefined;
+    const prompt =
+      answer?.role === "assistant" && answer.parentId
+        ? await getTurn(threadId, answer.parentId)
+        : null;
+    if (prompt?.role !== "user")
+      throw new FinalsError("The response to regenerate is unavailable.", 404);
+    const previous = parse<Partial<RunInput>>(prompt.payload, {});
+    input = {
+      ...previous,
+      ...Object.fromEntries(
+        Object.entries(input).filter(([, value]) => value !== undefined),
+      ),
+      id: input.id,
+      model: input.model,
+      effort: input.effort,
+    };
+    parentId = prompt.parentId;
+    userId = prompt.id;
+    text = prompt.text;
+  } else if (parentId) {
+    parentVerified = Boolean(readResults[parentCheckIdx]?.results[0]);
   }
   if (!text && input.quizFromId) text = "Quiz me on this answer.";
   if (!text && input.drillQuizId)
@@ -770,31 +967,50 @@ export async function beginRun(
       413,
     );
 
+  const selectedSkillIds = [
+    ...new Set([
+      ...(input.threadSkillIds ?? thread.threadSkillIds),
+      ...(input.skillIds ?? []),
+    ]),
+  ];
+  const skillSnapshot = selectedSkillIds.flatMap((id) =>
+    skills.filter((skill) => skill.id === id),
+  );
+
+  if (beforeWrite) await beforeWrite();
+
   const assistantId = crypto.randomUUID();
-  const now = Date.now();
+  const writeNow = Date.now();
   const owned =
     "EXISTS (SELECT id FROM chat_threads WHERE id=? AND owner_id=? AND active_run_id=?) AND NOT EXISTS (SELECT id FROM chat_runs WHERE id=?)";
   const { id: runId } = input;
   const threadSkillIds = input.threadSkillIds ?? thread.threadSkillIds;
   const settings = JSON.stringify(threadSkillIds);
-  const payload = JSON.stringify({ ...input, text: undefined });
+  const basePayload = JSON.stringify({ ...input, text: undefined });
+  const runPayload = guest
+    ? basePayload
+    : JSON.stringify({ ...input, text: undefined, skills: skillSnapshot });
   const guestQuota = guest
     ? guestBeginRunQuotaSql(
         owner,
         input.regenerateId ? 1 : 2,
         (input.regenerateId ? 0 : text.length) +
-          payload.length * (input.regenerateId ? 1 : 2) +
+          basePayload.length * (input.regenerateId ? 1 : 2) +
           GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS,
       )
     : undefined;
+  const historyRows =
+    historyRowsIdx >= 0 ? (readResults[historyRowsIdx]?.results ?? []) : [];
+  const hasHistory = historyRows.length > 0;
   const title =
     thread.title === "New chat" && !hasHistory && !input.regenerateId
       ? text.slice(0, 75) || "Attachment chat"
       : thread.title;
-  let result;
-  try {
-    result = await db().batch([
-    ...(guest ? [guestQuotaLock()] : []),
+  const writeStatements = [];
+  if (guest) writeStatements.push(guestQuotaLock());
+  if (requiresReconcile)
+    writeStatements.push(...reconcileRunStatements(owner, threadId, writeNow));
+  const updateIdx = writeStatements.push(
     db()
       .prepare(
         `UPDATE chat_threads SET title=?,head_id=?,active_run_id=?,updated_at=?,revision=revision+1,thread_skill_ids=?
@@ -807,7 +1023,7 @@ export async function beginRun(
         title,
         assistantId,
         runId,
-        now,
+        writeNow,
         settings,
         threadId,
         owner,
@@ -815,32 +1031,44 @@ export async function beginRun(
         runId,
         ...(guestQuota?.args ?? []),
       ),
-    ...(input.regenerateId
-      ? []
-      : [
-          db()
-            .prepare(
-              `INSERT INTO chat_messages(id,thread_id,parent_id,role,created_at,text,payload)
+  ) - 1;
+  if (!input.regenerateId)
+    writeStatements.push(
+      db()
+        .prepare(
+          `INSERT INTO chat_messages(id,thread_id,parent_id,role,created_at,text,payload)
         SELECT ?,?,?,'user',?,?,? WHERE ${owned}`,
-            )
-            .bind(
-              userId,
-              threadId,
-              parentId,
-              now,
-              text,
-              payload,
-              threadId,
-              owner,
-              runId,
-              runId,
-            ),
-        ]),
+        )
+        .bind(
+          userId,
+          threadId,
+          parentId,
+          writeNow,
+          text,
+          basePayload,
+          threadId,
+          owner,
+          runId,
+          runId,
+        ),
+    );
+  writeStatements.push(
     db()
       .prepare(
         `INSERT INTO chat_messages(id,thread_id,parent_id,role,created_at,status) SELECT ?,?,?,'assistant',?,'pending' WHERE ${owned}`,
       )
-      .bind(assistantId, threadId, userId, now, threadId, owner, runId, runId),
+      .bind(
+        assistantId,
+        threadId,
+        userId,
+        writeNow,
+        threadId,
+        owner,
+        runId,
+        runId,
+      ),
+  );
+  writeStatements.push(
     db()
       .prepare(
         `INSERT INTO chat_runs(id,thread_id,owner_id,assistant_id,status,created_at,updated_at,model,effort,payload)
@@ -851,17 +1079,21 @@ export async function beginRun(
         threadId,
         owner,
         assistantId,
-        now,
-        now,
+        writeNow,
+        writeNow,
         input.model,
         input.effort,
-        payload,
+        runPayload,
         threadId,
         owner,
         runId,
         runId,
       ),
-  ]);
+  );
+  const branchIdx = writeStatements.push(branchHistoryStatement(threadId, userId)) - 1;
+  let result;
+  try {
+    result = await db().batch(writeStatements);
   } catch (error) {
     try {
       const raced = await getRunReplay(owner, threadId, input);
@@ -871,8 +1103,7 @@ export async function beginRun(
     }
     throw error;
   }
-  const update = result[guest ? 1 : 0];
-  if (update?.meta.changes !== 1) {
+  if (result[updateIdx]?.meta.changes !== 1) {
     try {
       const raced = await getRunReplay(owner, threadId, input);
       if (raced) return raced;
@@ -895,7 +1126,40 @@ export async function beginRun(
       409,
     );
   }
-  return { replay: false as const, assistantId, userId, input, text, threadSkillIds };
+  const firstPage = (result[branchIdx]?.results ?? []) as (Turn & {
+    studyText?: string;
+  })[];
+  const historyMessages: Turn[] = [];
+  const state = { bytes: 0 };
+  const done = appendBranchPage(firstPage, historyMessages, state, 3000, 11_000_000);
+  if (!done && firstPage.length === 64) {
+    let cursor = firstPage.at(-1)?.parentId ?? null;
+    while (cursor && historyMessages.length < 3000) {
+      const page = await branchHistoryStatement(threadId, cursor).all<
+        Turn & { studyText?: string }
+      >();
+      if (!page.results.length) break;
+      if (appendBranchPage(page.results, historyMessages, state, 3000, 11_000_000))
+        break;
+      cursor = page.results.at(-1)?.parentId ?? null;
+    }
+  }
+  historyMessages.reverse();
+  return {
+    replay: false as const,
+    assistantId,
+    userId,
+    input,
+    text,
+    thread,
+    threadSkillIds,
+    skillSnapshot,
+    attachments,
+    checkpoints: threadCheckpoints,
+    history: historyMessages,
+    precursor,
+    missed,
+  };
 }
 
 export async function cancelRun(
@@ -962,12 +1226,15 @@ export async function saveRun(
   const quotaClause = guestQuota ? ` AND ${guestQuota.sql}` : "";
   const condition =
     "EXISTS (SELECT id FROM chat_runs WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling'))";
-  const result = await db().batch([
-    ...(guest ? [guestQuotaLock()] : []),
+  const statements = [];
+  if (guest) statements.push(guestQuotaLock());
+  const messageIdx = statements.push(
     db()
       .prepare(
         `UPDATE chat_messages SET text=?,status=CASE WHEN ?='complete' AND (SELECT status FROM chat_runs WHERE id=?)='cancelling'
-      THEN 'cancelled' ELSE ? END,citations=?,usage=?,quiz_eligible=? WHERE id=? AND thread_id=? AND ${condition}${quotaClause}`,
+      THEN 'cancelled' ELSE ? END,citations=?,usage=?,quiz_eligible=? WHERE id=? AND thread_id=? AND ${condition}${quotaClause}${
+        pending ? "" : ` RETURNING ${messageColumns}`
+      }`,
       )
       .bind(
         state.text,
@@ -984,6 +1251,8 @@ export async function saveRun(
         threadId,
         ...(guestQuota?.args ?? []),
       ),
+  ) - 1;
+  statements.push(
     db()
       .prepare(
         `INSERT INTO chat_message_reasoning(message_id,content,summary)
@@ -1001,11 +1270,14 @@ export async function saveRun(
         reasoningSummary,
         ...(guestQuota?.args ?? []),
       ),
+  );
+  const runIdx = statements.push(
     db()
       .prepare(
         `UPDATE chat_runs SET status=CASE WHEN ?='pending' THEN status
       WHEN status='cancelling' THEN 'cancelled' ELSE ? END,updated_at=?
-      WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling')${quotaClause}`,
+      WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling')${quotaClause}
+      RETURNING status`,
       )
       .bind(
         state.status,
@@ -1016,32 +1288,52 @@ export async function saveRun(
         threadId,
         ...(guestQuota?.args ?? []),
       ),
-    ...(pending
-      ? []
-      : [
-          db()
-            .prepare(
-              `UPDATE chat_threads SET active_run_id=NULL
+  ) - 1;
+  const statusIdx = statements.push(
+    db()
+      .prepare(
+        "SELECT status FROM chat_runs WHERE id=? AND thread_id=? AND owner_id=?",
+      )
+      .bind(runId, threadId, owner),
+  ) - 1;
+  let threadIdx = -1;
+  let quizIdx = -1;
+  if (!pending) {
+    threadIdx = statements.push(
+      db()
+        .prepare(
+          `UPDATE chat_threads SET active_run_id=NULL
                WHERE id=? AND owner_id=? AND active_run_id=?
                  AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.id=? AND m.thread_id=? AND m.status<>'pending')${quotaClause}`,
-            )
-            .bind(
-              threadId,
-              owner,
-              runId,
-              assistantId,
-              threadId,
-              ...(guestQuota?.args ?? []),
-            ),
-        ]),
-  ]);
-  const updated = result[guest ? 1 : 0]?.meta.changes === 1;
+        )
+        .bind(
+          threadId,
+          owner,
+          runId,
+          assistantId,
+          threadId,
+          ...(guestQuota?.args ?? []),
+        ),
+    ) - 1;
+    quizIdx = statements.push(
+      db()
+        .prepare(
+          `SELECT q.payload,a.payload AS attempt FROM chat_quizzes q LEFT JOIN chat_quiz_attempts a
+            ON a.quiz_id=q.id AND a.owner_id=q.owner_id WHERE q.message_id=? AND q.thread_id=?`,
+        )
+        .bind(assistantId, threadId),
+    ) - 1;
+  }
+  const result = await db().batch(statements);
+  const updated = result[messageIdx]?.meta.changes === 1;
+  let rejected = false;
   if (!updated && guestQuota) {
     const allowed = await db()
       .prepare(`SELECT 1 AS ok WHERE ${guestQuota.sql}`)
       .bind(...guestQuota.args)
       .first();
     if (!allowed) {
+      rejected = true;
       const finalStatus =
         state.status === "cancelled" ? "cancelled" : "interrupted";
       await db().batch([
@@ -1063,7 +1355,38 @@ export async function saveRun(
       ]);
     }
   }
-  return updated;
+  const updatedRunStatus =
+    (result[runIdx]?.results[0] as { status?: string } | undefined)?.status ??
+    null;
+  const terminalStatus =
+    updatedRunStatus ??
+    (result[statusIdx]?.results[0] as { status?: string } | undefined)?.status ??
+    null;
+  const savedRow = !pending
+    ? (result[messageIdx]?.results[0] as MessageRow | undefined)
+    : undefined;
+  const quizRow = !pending && quizIdx >= 0
+    ? (result[quizIdx]?.results[0] as
+        | { payload: string; attempt: string | null }
+        | undefined)
+    : undefined;
+  const savedReasoning =
+    state.reasoning || state.reasoningSummary
+      ? {
+          content: state.reasoning ?? "",
+          summary: state.reasoningSummary ?? "",
+        }
+      : undefined;
+  return {
+    saved: updated,
+    rejected,
+    status: terminalStatus,
+    completed: terminalStatus === "complete",
+    cancelled:
+      terminalStatus === "cancelling" || terminalStatus === "cancelled",
+    message: savedRow ? messageView(savedRow, savedReasoning, quizRow) : undefined,
+    threadUpdated: threadIdx >= 0 ? result[threadIdx]?.meta.changes === 1 : false,
+  };
 }
 
 export async function listSkills(owner: string) {
