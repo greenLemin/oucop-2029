@@ -1265,6 +1265,10 @@
   padding: 0 1rem 0.65rem;
 }
 
+.chat-error-banner-wrap {
+  margin-bottom: 0.55rem;
+}
+
 .chat-error-banner {
   display: flex;
   align-items: center;
@@ -1278,6 +1282,14 @@
   background: var(--danger-bg);
   color: var(--ink);
   font-size: 0.875rem;
+}
+
+.chat-file-status-error {
+  color: var(--danger);
+}
+
+.chat-error-banner-wrap {
+  margin-bottom: 0.5rem;
 }
 
 .chat-error-text {

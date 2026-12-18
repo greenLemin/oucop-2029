@@ -68,10 +68,12 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [loadingContext, setLoadingContext] = useState(Boolean(tutor?.question || tutor?.focus));
   const handoff = useRef(true);
   const [threads, setThreads] = useState<Thread[]>([]);
+  const [loadingThreads, setLoadingThreads] = useState(true);
   const [current, setCurrent] = useState<Thread | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [branches, setBranches] = useState<BranchRef[]>([]);
   const [models, setModels] = useState<Model[]>([]);
+  const [loadingModels, setLoadingModels] = useState(true);
   const [embeddingInfo, setEmbeddingInfo] = useState<EmbeddingInfo>();
   const [desktopHistoryCollapsed, setDesktopHistoryCollapsed] = useState(false);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
@@ -93,6 +95,14 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [text, setText] = useState("");
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
+  const [retryRequest, setRetryRequest] = useState<
+    | { kind: "refresh" }
+    | { kind: "models" }
+    | { kind: "open"; id: string; switching: boolean }
+    | { kind: "pin"; thread: Thread }
+    | { kind: "older" }
+    | null
+  >(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const desk=useStudy(tutor?.id??"");
@@ -280,6 +290,24 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     return () => { active = false; };
   }, [tutor]);
 
+  const showError = (
+    message: string,
+    retry?:
+      | { kind: "refresh" }
+      | { kind: "models" }
+      | { kind: "open"; id: string; switching: boolean }
+      | { kind: "pin"; thread: Thread }
+      | { kind: "older" },
+  ) => {
+    setError(message);
+    setRetryRequest(retry ?? null);
+  };
+
+  const clearError = () => {
+    setError("");
+    setRetryRequest(null);
+  };
+
   function resetDraft() {
     handoff.current = false;
     setStudyContext(undefined);
@@ -291,19 +319,23 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     setEvidenceOnly(false);
     setPreferences(initialPreferences());
     setAnswers({});
-    setError("");
+    clearError();
     setRetryPayload(null);
     applyRetryCooldown(0);
     setLiveUsage(null);
   }
 
   const refresh = async () => {
+    setLoadingThreads(true);
     try {
       setThreads(
         (await api("/threads?q=" + encodeURIComponent(search))).threads,
       );
+      clearError();
     } catch (e) {
-      setError((e as Error).message);
+      showError((e as Error).message, { kind: "refresh" });
+    } finally {
+      setLoadingThreads(false);
     }
   };
 
@@ -331,11 +363,13 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       try { setAnswers(JSON.parse(localStorage.getItem("p2.quiz."+id)??"{}")??{}); } catch {setAnswers({});}
       return d.messages as Message[];
     } catch (e) {
-      setError((e as Error).message);
+      showError((e as Error).message, { kind: "open", id, switching });
     }
   };
 
   const loadModels = async (preferKey?: string) => {
+    setLoadingModels(true);
+    try {
     const d = await api("/models");
     const next = (d.models as Model[]).map(m=>m.label==="DeepSeek V4.1 Flash 1017"?{...m,label:"DeepSeek V4.1 Flash 1214"}:m);
     setModels(next);
@@ -351,6 +385,12 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         chosen.efforts.includes(prev) ? prev : chosen.defaultEffort,
       );
     }
+    clearError();
+    } catch (e) {
+      showError((e as Error).message, { kind: "models" });
+    } finally {
+      setLoadingModels(false);
+    }
   };
 
   const readInitial=useEffectEvent((path:string)=>api(path));
@@ -362,7 +402,10 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         if (active) setThreads(d.threads);
       })
       .catch((e) => {
-        if (active) setError((e as Error).message);
+        if (active) showError((e as Error).message, { kind: "refresh" });
+      })
+      .finally(() => {
+        if (active) setLoadingThreads(false);
       });
     return () => {
       active = false;
@@ -417,7 +460,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     setAttachments([]);
     setSelectedAttachments([]);
     setOlder(false);
-    setError("");
+    clearError();
     setRetryPayload(null);
     applyRetryCooldown(0);
     setMobileHistoryOpen(false);
@@ -859,7 +902,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       setMessages((existing) => [...withThinking(d.messages), ...existing]);
       setOlder(Boolean(d.older));
     } catch (e) {
-      setError((e as Error).message);
+      showError((e as Error).message, { kind: "older" });
     }
   }, []);
 
@@ -928,6 +971,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     >
       <ChatSidebar
         busy={busy}
+        loadingThreads={loadingThreads}
         backHref={courseHref}
         isMobile={isMobile}
         desktopCloseRef={desktopHideSidebarButton}
@@ -950,7 +994,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         onOpenThread={(id) => void open(id, true)}
         onPin={async t=>{
           try{await api("/threads/"+t.id,{...jsonReq({pinned:!t.pinned}),method:"PATCH"});await refresh()}
-          catch(e){setError((e as Error).message)}
+          catch(e){showError((e as Error).message, { kind: "pin", thread: t })}
         }}
         onRequestRename={(t) => setRenameTarget(t)}
         onRequestDelete={(t) => setConfirmDelete({ kind: "thread", thread: t })}
@@ -1039,7 +1083,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             className="chat-pane-panel"
           >
             <div className="chat-pane-inner">
-              {models.length > 0 && !hasVerifiedModel && (
+              {!loadingModels && models.length > 0 && !hasVerifiedModel && (
                 <div className="chat-setup-notice" role="status">
                   <span>
                     No AI model is currently ready.{" "}
@@ -1110,8 +1154,28 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           busy={busy}
           status={status}
           error={error}
+          onDismissError={clearError}
           onRetry={retryPayload ? () => void send(retryPayload) : undefined}
           retryAfterSeconds={retryRemaining}
+          onRetryError={retryRequest ? () => {
+            const pending = retryRequest;
+            clearError();
+            if (pending.kind === "refresh") void refresh();
+            else if (pending.kind === "models") void loadModels();
+            else if (pending.kind === "open") void open(pending.id, pending.switching);
+            else if (pending.kind === "pin") {
+              void api("/threads/" + pending.thread.id, { ...jsonReq({ pinned: !pending.thread.pinned }), method: "PATCH" })
+                .then(() => refresh())
+                .catch((e) => showError((e as Error).message, pending));
+            } else if (pending.kind === "older" && current && messages.length) {
+              void api("/threads/" + current.id + "?before=" + encodeURIComponent(messages[0].id))
+                .then((d) => {
+                  setMessages((existing) => [...applyThinkingSeconds(d.messages), ...existing]);
+                  setOlder(Boolean(d.older));
+                })
+                .catch((e) => showError((e as Error).message, pending));
+            }
+          } : undefined}
           canSend={canSend}
           editing={Boolean(editing)}
           onCancelEdit={() => {
@@ -1120,6 +1184,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             setText("");
           }}
           models={models}
+          loadingModels={loadingModels}
           model={model}
           effort={effort}
           onSelectModel={(nextModel, nextEffort) => {

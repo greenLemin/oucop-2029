@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { AppearanceControl } from "@/components/finals/Appearance";
+import { ActionEmptyState, AsyncLoadingState } from "@/components/ui/async-state";
 import { handoffFocus } from "@/hooks/focus-handoff";
 import type { Model, Thread } from "./types";
 
@@ -38,6 +39,7 @@ type Props = {
   mobileOpen: boolean;
   onClose: () => void;
   threads: Thread[];
+  loadingThreads?: boolean;
   currentId?: string;
   search: string;
   onSearchChange: (value: string) => void;
@@ -59,6 +61,7 @@ export function ChatSidebar({
   mobileOpen,
   onClose,
   threads,
+  loadingThreads = false,
   currentId,
   search,
   onSearchChange,
@@ -134,10 +137,36 @@ export function ChatSidebar({
         </div>
 
         <nav className="chat-thread-list" aria-label="Chat history">
-          {threads.length === 0 ? (
-            <p className="chat-sidebar-empty">
-              {search.trim() ? "No matching chats." : "No saved chats yet."}
-            </p>
+          {loadingThreads && threads.length === 0 ? (
+            <AsyncLoadingState
+              label={search.trim() ? "Searching chats…" : "Loading chats…"}
+              compact
+              lines={3}
+            />
+          ) : threads.length === 0 ? (
+            <ActionEmptyState
+              compact
+              title={search.trim() ? "No matching chats" : "No saved chats yet"}
+              description={
+                search.trim()
+                  ? "Try another keyword or clear your search."
+                  : "Start a new chat to ask questions about your courses."
+              }
+              action={
+                search.trim()
+                  ? {
+                      label: "Clear search",
+                      onClick: () => onSearchChange(""),
+                      variant: "secondary",
+                    }
+                  : {
+                      label: "New chat",
+                      onClick: onNewChat,
+                      variant: "secondary",
+                      disabled: busy,
+                    }
+              }
+            />
           ) : (
             threads.map((t) => (
               <div

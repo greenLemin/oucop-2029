@@ -26,7 +26,7 @@ export function useReviewNavigation() {
   return { section, filter, navigate };
 }
 export function ReviewNavigation({ section, navigate, queue, historyCount, objectives }: {
-  section: ReviewSection; navigate: (section: ReviewSection) => void; queue: number; historyCount: number | string; objectives: number;
+  section: ReviewSection; navigate: (section: ReviewSection) => void; queue?: number | string; historyCount?: number | string; objectives?: number | string;
 }) {
   const sections: readonly [ReviewSection, string, number | string | undefined][] = [
     ["queue", "Queue", queue],

@@ -22,6 +22,7 @@ import { ExamSettings, PremadePicker } from "./PremadePicker";
 import { Notice, PracticeChoices, type PracticeTool } from "./Shared";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
+import { ActionEmptyState, AsyncLoadingState } from "@/components/ui/async-state";
 
 type Section = PracticeTool | "review";
 
@@ -412,7 +413,7 @@ export function GuestPractice({
     </>}
 
     {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} historyCount={history.length} objectives={objectiveCoverage.length} />
+      <ReviewNavigation section={reviewSection} navigate={navigate} queue={loadingHistory ? "…" : reviewItems.length} historyCount={loadingHistory ? "…" : history.length} objectives={loadingHistory ? "…" : objectiveCoverage.length} />
       {reviewSection === "queue" && <section className="panel" aria-labelledby="guest-review-title">
         <div className="panel-split">
           <div>
@@ -443,6 +444,12 @@ export function GuestPractice({
             </div>
           )}
         </div>
+        {loadingHistory ? (
+          <AsyncLoadingState
+            label="Loading your review queue…"
+            detail="Checking saved browser attempts."
+          />
+        ) : <>
         {flagError && <div style={{ marginTop: ".75rem" }}><Notice error>{flagError}</Notice></div>}
         {staleReviewCount > 0 && <div style={{ marginTop: ".75rem" }}><Notice>{staleReviewCount} saved attempt{staleReviewCount === 1 ? " is" : "s are"} awaiting answer key verification. Refresh to retry.</Notice></div>}
         <div className="filter-chips" role="group" aria-label="Filter guest review questions">
@@ -482,7 +489,14 @@ export function GuestPractice({
             setVisibleReviewCount((count) => Math.min(filteredReview.length, count + 10));
             requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-review-index="' + next + '"]')?.focus());
           }}>Show {Math.min(10, filteredReview.length - visibleReviewCount)} more questions</button>}
-        </> : <div className="empty"><h3>{reviewItems.length ? "No questions match this filter" : "Nothing waiting for review"}</h3><p>{reviewItems.length ? "Choose another filter to see your queue." : "Complete an exam or flag a question to build your review queue."}</p>{reviewItems.length ? <button type="button" className="button secondary small" onClick={() => navigate("queue", "all")}>Show all questions</button> : <a className="text-link" href={courseLink(course) + "?view=practice"}>Start practice</a>}</div>}
+        </> : (
+          <ActionEmptyState
+            title={reviewItems.length ? "No questions match this filter" : "Nothing waiting for review"}
+            description={reviewItems.length ? "Choose another filter to see your queue." : "Complete an exam or flag a question to build your review queue."}
+            action={reviewItems.length ? { label: "Show all questions", onClick: () => navigate("queue", "all"), variant: "secondary" } : { label: "Start practice", href: courseLink(course) + "?view=practice", variant: "primary" }}
+          />
+        )}
+        </>}
       </section>}
       <div>
         {reviewSection === "objectives" && <section className="panel" aria-labelledby="guest-objectives-title">
@@ -532,7 +546,7 @@ export function GuestPractice({
           </div>
         </section>}
 
-        {reviewSection === "history" && <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
+        {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} startPracticeHref={courseLink(course) + "?view=practice"} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
 
         {reviewSection === "tools" && (loadingHistory ? <Notice>Loading study tools…</Notice> : <StudyDesk
           course={course}

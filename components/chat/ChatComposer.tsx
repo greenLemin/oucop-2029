@@ -4,6 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
+import { RecoverableErrorBanner } from "@/components/ui/async-state";
 import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 import type { AttachmentItem, Model, Skill } from "./types";
 
@@ -18,12 +19,15 @@ type Props = {
   busy: boolean;
   status: string;
   error: string;
+  onDismissError?: () => void;
+  onRetryError?: () => void;
   onRetry?: () => void;
   retryAfterSeconds?: number;
   canSend: boolean;
   editing: boolean;
   onCancelEdit: () => void;
   models: Model[];
+  loadingModels?: boolean;
   model: string;
   effort: string;
   onSelectModel: (modelKey: string, effort: string) => void;
@@ -148,21 +152,27 @@ export function ChatComposer(props: Props) {
   return (
     <div className="chat-compose-shell">
       {props.error && (
-        <div role="alert" className="chat-error-banner">
-          <span className="chat-error-text">{props.error}</span>
-          {props.onRetry && (
-            <button
-              type="button"
-              className="chat-error-retry"
-              disabled={props.busy || (props.retryAfterSeconds ?? 0) > 0}
-              onClick={props.onRetry}
-            >
-              {(props.retryAfterSeconds ?? 0) > 0
-                ? `Retry in ${props.retryAfterSeconds}s`
-                : "Retry"}
-            </button>
-          )}
-        </div>
+        <RecoverableErrorBanner
+          compact
+          className="chat-error-banner-wrap"
+          message={props.error}
+          onDismiss={props.onDismissError}
+          onRetry={
+            props.onRetryError ??
+            (props.onRetry
+              ? () => {
+                  if ((props.retryAfterSeconds ?? 0) > 0) return;
+                  props.onRetry?.();
+                }
+              : undefined)
+          }
+          retryLabel={
+            (props.retryAfterSeconds ?? 0) > 0
+              ? `Retry in ${props.retryAfterSeconds}s`
+              : "Retry"
+          }
+          retrying={props.busy}
+        />
       )}
 
       {props.status && (
