@@ -1,3 +1,4 @@
+import { DEFAULT_EMBEDDING_MODEL } from "@/lib/finals/corpus";
 import { config, db, FinalsError } from "@/lib/finals/db";
 import { configuredProfiles, type MediaKind } from "./provider";
 import { probeEmbedding, probeModel } from "./probe";
@@ -16,13 +17,14 @@ export type VerifiedEmbedding = {
 type Scope = { key: string; fingerprint: string };
 const embeddingKey = "embeddings";
 
-function embeddingAliases() {
-  return [
-    ...new Set([
-      config.FINALS_CHAT_EMBEDDING_MODEL?.trim() || "Qwen3.8 VL Embedding 8B",
-      config.FINALS_CHAT_EMBEDDING_FALLBACK?.trim() || "Qwen3 VL Embedding 8B",
-    ]),
-  ];
+export function embeddingAliases() {
+  const primary =
+    config.FINALS_CHAT_EMBEDDING_MODEL?.trim() ||
+    config.FINALS_EMBEDDING_MODEL?.trim() ||
+    DEFAULT_EMBEDDING_MODEL;
+  const fallback =
+    config.FINALS_CHAT_EMBEDDING_FALLBACK?.trim() || DEFAULT_EMBEDDING_MODEL;
+  return [...new Set([primary, fallback].filter(Boolean))];
 }
 
 async function fingerprint(parts: string[]) {
