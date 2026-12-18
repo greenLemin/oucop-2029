@@ -30,7 +30,7 @@ export const profiles: readonly Profile[] = [
     label: "DeepSeek V4.1 Flash 1017",
     context: 1_048_576,
     efforts: ["off", "low", "high", "max"],
-    defaultEffort: "max",
+    defaultEffort: "high",
     media: ["image"],
   },
   {
@@ -39,7 +39,7 @@ export const profiles: readonly Profile[] = [
     label: "Qwen3.8 Flash Next",
     context: 1_000_000,
     efforts: ["off", "low", "medium", "xhigh"],
-    defaultEffort: "xhigh",
+    defaultEffort: "medium",
     media: ["image", "video"],
   },
   {
@@ -48,7 +48,7 @@ export const profiles: readonly Profile[] = [
     label: "MiniMax M3.1 Flash",
     context: 1_048_576,
     efforts: ["low", "medium", "high", "xhigh", "max"],
-    defaultEffort: "max",
+    defaultEffort: "medium",
     media: ["image", "video"],
   },
   {
@@ -57,7 +57,7 @@ export const profiles: readonly Profile[] = [
     label: "GLM 5.3",
     context: 1_048_576,
     efforts: ["low", "high", "max"],
-    defaultEffort: "max",
+    defaultEffort: "high",
     media: [],
   },
   {
@@ -66,7 +66,7 @@ export const profiles: readonly Profile[] = [
     label: "Qwen3.8 27B",
     context: 1_000_000,
     efforts: ["off", "low", "medium", "xhigh"],
-    defaultEffort: "xhigh",
+    defaultEffort: "medium",
     media: ["image", "video"],
   },
 ];
@@ -88,6 +88,70 @@ export function configuredProfiles(aliases?: string) {
           : profile.alias,
     };
   });
+}
+
+const MAX_TRANSIENT_RETRIES = 2;
+const RETRY_BASE_MS = 400;
+const RETRY_MAX_DELAY_MS = 4_000;
+
+function isRetryableStatus(status: number) {
+  return status === 429 || (status >= 500 && status <= 599);
+}
+
+function parseRetryAfterMs(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    return Number.isFinite(seconds) ? Math.max(0, Math.round(seconds * 1000)) : undefined;
+  }
+  const timestamp = Date.parse(trimmed);
+  return Number.isFinite(timestamp) ? Math.max(0, timestamp - Date.now()) : undefined;
+}
+
+function retryDelayMs(attempt: number, retryAfter: string | null) {
+  const headerDelay = parseRetryAfterMs(retryAfter);
+  if (headerDelay !== undefined) return Math.min(headerDelay, RETRY_MAX_DELAY_MS);
+  const exponential = RETRY_BASE_MS * 2 ** attempt;
+  const jitter = Math.floor(Math.random() * 150);
+  return Math.min(exponential + jitter, RETRY_MAX_DELAY_MS);
+}
+
+function sleepWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function fetchWithTransientRetry(
+  url: string,
+  buildInit: () => RequestInit,
+  signal: AbortSignal,
+): Promise<Response> {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    const response = await fetch(url, { ...buildInit(), signal });
+    if (
+      response.ok ||
+      attempt >= MAX_TRANSIENT_RETRIES ||
+      !isRetryableStatus(response.status)
+    ) {
+      return response;
+    }
+    const delay = retryDelayMs(attempt, response.headers.get("retry-after"));
+    await response.body?.cancel().catch(() => {});
+    await sleepWithSignal(delay, signal);
+  }
 }
 
 async function failedResponse(code: string, response: Response) {
@@ -234,9 +298,21 @@ async function streamCompletionRaw(input: {
   includeUsage?: boolean;
   callbacks?: StreamCallbacks;
 }) {
-  const response = await fetch(
+  const body = JSON.stringify({
+    model: input.alias,
+    messages: input.messages,
+    stream: true,
+    max_tokens: input.maxTokens ?? 8192,
+    ...(input.includeUsage !== false && {
+      stream_options: { include_usage: true },
+    }),
+    ...(input.effort === "off"
+      ? { chat_template_kwargs: { thinking: false, enable_thinking: false } }
+      : { reasoning_effort: input.effort }),
+  });
+  const response = await fetchWithTransientRetry(
     env.OU_LITELLM_BASE_URL?.replace(/\/$/, "") + "/chat/completions",
-    {
+    () => ({
       method: "POST",
       redirect: "manual",
       headers: {
@@ -246,20 +322,9 @@ async function streamCompletionRaw(input: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
       },
-      body: JSON.stringify({
-        model: input.alias,
-        messages: input.messages,
-        stream: true,
-        max_tokens: input.maxTokens ?? 8192,
-        ...(input.includeUsage !== false && {
-          stream_options: { include_usage: true },
-        }),
-        ...(input.effort === "off"
-          ? { chat_template_kwargs: { thinking: false, enable_thinking: false } }
-          : { reasoning_effort: input.effort }),
-      }),
-      signal: input.signal,
-    },
+      body,
+    }),
+    input.signal,
   );
   if (!response.ok || !response.body) {
     throw await failedResponse("chat_http", response);
@@ -367,18 +432,22 @@ async function embedContentRaw(
   input: string[] | ChatContent[][],
   signal: AbortSignal,
 ) {
-  const response = await fetch(env.FINALS_EMBEDDING_ENDPOINT, {
-    method: "POST",
-    redirect: "manual",
-    headers: {
-      Authorization: "Bearer " + key,
-      "User-Agent": "P2-Finals-Launcher/1.0",
-      "X-Request-Id": crypto.randomUUID().replaceAll("-", ""),
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ model: alias, input }),
+  const payload = JSON.stringify({ model: alias, input });
+  const response = await fetchWithTransientRetry(
+    env.FINALS_EMBEDDING_ENDPOINT,
+    () => ({
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        Authorization: "Bearer " + key,
+        "User-Agent": "P2-Finals-Launcher/1.0",
+        "X-Request-Id": crypto.randomUUID().replaceAll("-", ""),
+        "Content-Type": "application/json",
+      },
+      body: payload,
+    }),
     signal,
-  });
+  );
   if (!response.ok || !response.body) {
     throw await failedResponse("embeddings_http", response);
   }

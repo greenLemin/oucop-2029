@@ -49,7 +49,12 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
       page:Number.isInteger(page)&&page>0&&page<=picked[0]?.pages?page:undefined,
       thread:get("thread"),objective:get("objective"),
       attempt: get("attempt"), question: get("question"), focus: get("focus"),
-      objectives: catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic })),
+      objectives: catalog.data.objectives.map(({ id, title, topic, coveragePriority }) => ({
+        id,
+        title,
+        topic,
+        ...(coveragePriority ? { coveragePriority } : {}),
+      })),
     }} />;
   }
   const tabs = catalog.customOnly
@@ -159,14 +164,12 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
         id="main-content"
       >
         {!attemptId && (
-          <>
-            <div className="course-header-band" data-course={course}>
-              <div className="course-heading">
-                <CourseGlyph course={course} />
-                <div className="course-heading-copy">
-                  <h1>{catalog.title}</h1>
-                  {catalog.code && <span className="course-code">{catalog.code}</span>}
-                </div>
+          <div className="course-header-band" data-course={course}>
+            <div className="course-heading">
+              <CourseGlyph course={course} />
+              <div className="course-heading-copy">
+                <h1>{catalog.title}</h1>
+                {catalog.code && <span className="course-code">{catalog.code}</span>}
               </div>
             </div>
             <nav aria-label="Course navigation" className="course-nav">
@@ -176,7 +179,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                 </a>
               ))}
             </nav>
-          </>
+          </div>
         )}
 
         {user ? (

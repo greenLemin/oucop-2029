@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import {
   ArrowUp,
   BookOpen,
@@ -27,7 +28,7 @@ import { AskResponse } from "./AskResponse";
 import { AskWorkspace } from "./AskWorkspace";
 import askStyles from "./AskWorkspace.module.css";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 import { Notice, SourceLinks } from "./Shared";
 import { CourseGlyph } from "./Shell";
 import { TutorCard } from "./Tutor";
@@ -58,6 +59,7 @@ export function GuestTutor({
   initialQuestion?: string;
   focus?: string;
 }) {
+  const announce = useAnnounce();
   const [chats, setChats] = useState<GuestTutorChat[]>([]);
   const [chat, setChat] = useState<GuestTutorChat>();
   const [mode, setMode] = useState<TutorMode>(
@@ -157,6 +159,7 @@ export function GuestTutor({
     scrollToLatest(true);
     running.current = true;
     setError("");
+    announce("Thinking…", "polite");
     try {
       const current = chat ?? {
         id: crypto.randomUUID(),
@@ -243,6 +246,7 @@ export function GuestTutor({
       };
       await putGuestTutorChat(next);
       setChat(next);
+      announce("Reply available.", "polite");
       await Promise.all([refresh(), refreshAttempts()]);
       scrollToLatest();
     } catch (cause) {
@@ -386,6 +390,7 @@ export function GuestTutor({
               className={"app-popover " + askStyles.optionsPopover}
               data-placement="top"
               data-align="start"
+              role="dialog"
               aria-label="Study options"
             >
               <label className="field">
@@ -555,7 +560,7 @@ export function GuestTutor({
             )}
 
             {(Boolean(chat?.messages.length) || busy) && (
-              <ol className={askStyles.thread} aria-label="Conversation">
+              <ol className={askStyles.thread} role="log" aria-busy={busy && Boolean(pendingText)} aria-label="Conversation">
                 {chat?.messages.map((message) =>
                   message.role === "student" ? (
                     <li key={message.id} className={askStyles.userRow}>
@@ -596,7 +601,7 @@ export function GuestTutor({
                   </li>
                 )}
                 {busy && pendingText && (
-                  <li className={askStyles.working} role="status">
+                  <li className={askStyles.working}>
                     <LoaderCircle size={17} aria-hidden="true" />
                     <span>Thinking…</span>
                   </li>
