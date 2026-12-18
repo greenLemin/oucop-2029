@@ -12,6 +12,7 @@ import {
 } from "./types";
 
 type Props = {
+  owner?: boolean;
   models: Model[];
   loading?: boolean;
   modelKey: string;
@@ -21,6 +22,7 @@ type Props = {
 };
 
 export function ModelThinkingPicker({
+  owner = false,
   models,
   loading = false,
   modelKey,
@@ -125,7 +127,9 @@ export function ModelThinkingPicker({
           <div className="chat-popover-heading">Model</div>
           {verified.length === 0 ? (
             <p className="chat-popover-empty">
-              No models verified yet. Check Model status in the sidebar.
+              {owner
+                ? "No models verified yet. Check Model status in the sidebar."
+                : "AI chat is temporarily unavailable. Try again in a moment or use premade exams."}
             </p>
           ) : (
             <div className="chat-model-list" role="radiogroup" aria-label="Model">

@@ -1,10 +1,26 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { findCourseSummary } from "@/lib/finals/course-meta";
 import { messageFrom, readData } from "./client";
 import type { QuestionView, Source } from "@/lib/finals/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Notice, SourceLinks } from "./Shared";
+
+const reportStatusLabels: Record<string, string> = {
+  needs_owner: "Needs approval",
+  reviewing: "In review",
+  corrected: "Corrected",
+  pending: "Pending",
+  no_change: "No change",
+  rolled_back: "Restored",
+};
+
+function formatReportStatus(status: string) {
+  if (Object.hasOwn(reportStatusLabels, status)) return reportStatusLabels[status];
+  const plain = status.replaceAll("_", " ").trim();
+  return plain ? plain[0].toUpperCase() + plain.slice(1) : status;
+}
 
 type Report = { id: string; course: string; question_id: string; category: string; status: string; detail: string | null; shared: number; guest_ai?: number };
 type ReportDetail = { proposal?: { prior: { answer: string; rationale: string }; revision: { answer: string; rationale: string }; proofs: { source: Source; quote: string }[] }; question: QuestionView; rationale: string; answer?: string; sources: Source[]; proof?: {
@@ -40,7 +56,7 @@ export function QuestionReportAdmin() {
       if (id) params.set("id", id);
       const result = await readData<{ detail?: string }>(await fetch("/api/finals-admin?" + params, { method: "POST" }));
       setMessage(result.detail ?? (action === "question-report-probe"
-        ? "LiteLLM selected the expected answer and verified its citations."
+        ? "The AI service selected the expected answer and verified its citations."
         : "Report status refreshed."));
       setOpenReport(undefined);
       await load();
@@ -62,39 +78,7 @@ export function QuestionReportAdmin() {
     }
   }
 
-  async function regrade() {
-    setBusy(true);
-    setError("");
-    setMessage("");
-    let cursor: string | null = null;
-    let scanned = 0;
-    let updated = 0;
-    try {
-      do {
-        const params = new URLSearchParams({ action: "regrade-php-q11" });
-        if (cursor) params.set("cursor", cursor);
-        const response = await fetch("/api/finals-admin?" + params, { method: "POST" });
-        const batch = await readData<{ scanned: number; updated: number; next: string | null }>(response);
-        cursor = batch.next;
-        scanned += batch.scanned;
-        updated += batch.updated;
-        setMessage(`${scanned} attempts checked · ${updated} scores refreshed`);
-      } while (cursor);
-    } catch (cause) {
-      setError(messageFrom(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return <div className="workspace">
-    <section className="panel">
-    <h2>Public Health &amp; Policy grading repair</h2>
-    <p>Refresh submitted scores for starter question 11.</p>
-    <button type="button" className="button secondary" disabled={busy} onClick={() => void regrade()}>
-      {busy ? "Checking attempts…" : "Refresh affected scores"}
-    </button>
-    </section>
     <section className="panel">
       <div className="panel-split">
         <div><h2>Question reports</h2>
@@ -102,7 +86,7 @@ export function QuestionReportAdmin() {
         </div>
         <div className="button-row">
           <button type="button" className="button secondary small" disabled={busy} onClick={() => void load()}>Refresh reports</button>
-          <button type="button" className="button secondary" disabled={busy} onClick={() => void reportAction("question-report-probe")}>Run LiteLLM check</button>
+          <button type="button" className="button secondary" disabled={busy} onClick={() => void reportAction("question-report-probe")}>Run AI review check</button>
         </div>
       </div>
       {message && <Notice>{message}</Notice>}
@@ -110,10 +94,11 @@ export function QuestionReportAdmin() {
       {queue && !queue.reports.length && <p className="muted">No question reports yet.</p>}
       {queue && <ul className="content-list">{queue.reports.map((report) => {
         const detail = openReport?.id === report.id ? openReport.detail : undefined;
+        const courseTitle = findCourseSummary(report.course)?.title ?? report.course;
         return <li className="content-row" key={report.id}>
           <div>
-            <strong>{report.question_id}</strong>
-            <p>{report.course} · {report.shared ? "Shared bank" : report.guest_ai ? "Guest AI question" : "Private question"} · {report.status.replaceAll("_", " ")}</p>
+            <strong>{courseTitle}</strong>
+            <p>{report.shared ? "Shared bank" : report.guest_ai ? "Guest AI question" : "Private question"} · {formatReportStatus(report.status)}</p>
             {report.detail && <p>{report.detail}</p>}
             {detail && <div>
               <p><strong>{detail.question.stem}</strong></p>
