@@ -1202,6 +1202,14 @@
     margin-inline-start: .25rem;
   }
 
+  .notice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+    margin-top: .75rem;
+  }
+
   .empty {
     margin-top: .95rem;
     border: 1px dashed var(--line-strong);
@@ -1535,6 +1543,10 @@
 
     .progress-fill {
       transition: width 200ms cubic-bezier(0.2, 0, 0, 1);
+    }
+
+    .status-dot {
+      animation: status-dot-pulse 1.8s ease-in-out infinite;
     }
 
     .field :where(input, select, textarea) {
@@ -2023,6 +2035,96 @@
     font-size: .88rem;
     font-weight: 600;
     color: var(--accent-ink);
+  }
+
+  .ai-build-status {
+    display: grid;
+    gap: .5rem;
+    padding: 1rem 0 1.1rem;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .ai-build-status .progress-track {
+    height: 8px;
+  }
+
+  .ai-build-status-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: .75rem;
+    margin-top: .15rem;
+  }
+
+  .ai-build-count {
+    font-size: .92rem;
+    font-weight: 600;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+  }
+
+  .ai-build-timer {
+    font-family: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
+    font-size: .82rem;
+    font-weight: 500;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum";
+    flex: none;
+  }
+
+  .ai-build-stage {
+    font-size: .82rem;
+    color: var(--muted);
+  }
+
+  .ai-lease-notice {
+    display: flex;
+    align-items: center;
+    gap: .55rem;
+    margin-top: .25rem;
+    padding: .62rem .85rem;
+    border-radius: var(--radius-sm);
+    background: var(--info-tint);
+    border: 1px solid color-mix(in srgb, var(--info) 24%, var(--line));
+    color: var(--accent-ink);
+    font-size: .82rem;
+    line-height: 1.4;
+  }
+
+  .ai-lease-notice svg {
+    flex: none;
+    color: var(--info);
+  }
+
+  .ai-lease-notice.other {
+    background: var(--caution-bg);
+    border-color: color-mix(in srgb, var(--caution) 32%, var(--line));
+    color: var(--ink);
+  }
+
+  .ai-lease-notice.other svg {
+    color: var(--caution);
+  }
+
+  .status-tag.building {
+    background: var(--accent-tint);
+    color: var(--accent-ink);
+    border: 1px solid color-mix(in srgb, var(--accent-line) 35%, var(--line));
+  }
+
+  .status-dot {
+    width: .42rem;
+    height: .42rem;
+    border-radius: var(--radius-pill);
+    background: currentColor;
+    flex: none;
+  }
+
+  @keyframes status-dot-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: .35; }
   }
 
   .custom-options {
