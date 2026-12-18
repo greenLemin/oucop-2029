@@ -2,7 +2,7 @@
 import {sourceLink as reviewSourceLink} from "@/lib/finals/links";
 import StudyDesk from "./StudyDesk";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, Bookmark, CheckCircle2, ChevronDown, MessageCircle, RotateCcw } from "lucide-react";
 import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
@@ -60,7 +60,7 @@ export function GuestPractice({
   const currentBanks = useMemo(() => courseBanks(course, revisions), [course, revisions]);
   const [version, setVersion] = useState(versions[0] ?? "");
   const [mode, setMode] = useState<"exam" | "study">("exam");
-  const [minutes, setMinutes] = useState("");
+  const [minutes, setMinutes] = useState(() => (suggestedMinutes ? String(suggestedMinutes) : ""));
   const [focus, setFocus] = useState("mixed");
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
@@ -76,8 +76,19 @@ export function GuestPractice({
   const [reviewItems, setReviewItems] = useState<GuestReviewItem[]>([]);
   const [contexts, setContexts] = useState<GuestTutorAttemptContext[]>([]);
   const [staleReviewCount, setStaleReviewCount] = useState(0);
+  const [staleDismissed, setStaleDismissed] = useState(false);
+  const [dashboardRetry, setDashboardRetry] = useState(0);
+  const [flaggingId, setFlaggingId] = useState<string>();
+  const flagLock = useRef(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const refreshDashboard = useCallback(() => {
+    setError("");
+    setStaleDismissed(false);
+    setLoadingHistory(true);
+    setDashboardRetry((count) => count + 1);
+  }, []);
 
   const updateLocation = useCallback((nextSection: Section, attemptId?: string, questionId?: string) => {
     const url = new URL(window.location.href);
@@ -151,7 +162,7 @@ export function GuestPractice({
       window.clearTimeout(timer);
       window.removeEventListener("pageshow", restore);
     };
-  }, [course, currentBanks, objectives, selectedId]);
+  }, [course, currentBanks, dashboardRetry, objectives, selectedId]);
 
   const openExam = async () => {
     if (!version || busy || correctionsUnavailable) return;
@@ -224,6 +235,57 @@ export function GuestPractice({
   const practicedObjectives = objectiveCoverage.filter((item) => item.answered > 0).length;
   const objectiveTopics = [...new Set(objectivesShown.map((item) => item.topic))];
 
+  const startSpacedReview = async () => {
+    if (busy || !due.length) return;
+    setBusy(true);
+    setError("");
+    try {
+      const sources = due.map(i => ({ attemptId: i.attemptId, qid: i.question.id }));
+      openAttempt((await startGuestReview(course, sources, currentBanks)).id);
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startQueuedReview = async () => {
+    if (busy || !filteredReview.length) return;
+    setBusy(true);
+    setError("");
+    try {
+      const sources = filteredReview.slice(0, 15).map(item => ({ attemptId: item.attemptId, qid: item.question.id }));
+      openAttempt((await startGuestReview(course, sources, currentBanks)).id);
+    } catch {
+      setError("Unable to open these questions. Your original results are still saved.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleGuestFlag = async (item: GuestReviewItem) => {
+    if (flagLock.current || loadingHistory) return;
+    flagLock.current = true;
+    setError("");
+    setFlaggingId(item.question.id);
+    try {
+      const flagged = !item.flagged;
+      const updated = await updateGuestAttempt(course, item.attemptId, { qid: item.question.id, flagged }, historicalObjectives);
+      if (!updated) throw new Error("Could not update this review flag. Try again.");
+      setReviewItems((current) => current.flatMap((row) => row.question.id === item.question.id
+        ? flagged || row.missed || (row.dueAt !== undefined && row.dueAt <= reviewClock)
+          ? [{ ...row, flagged }]
+          : []
+        : [row]));
+      setDashboardRetry((count) => count + 1);
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      flagLock.current = false;
+      setFlaggingId(undefined);
+    }
+  };
+
   const transport = useMemo<GuestExamTransport | undefined>(() => {
     if (!selectedId) return;
     const gradingState = { deferred: false };
@@ -273,9 +335,25 @@ export function GuestPractice({
     .sort((a, b) => Number(Boolean(a.submittedAt)) - Number(Boolean(b.submittedAt)) ||
       (b.submittedAt ?? b.updatedAt) - (a.submittedAt ?? a.updatedAt));
 
+  const selectedActivity = versionActivity.find(item => item.version === version);
+
   return <div className="workspace">
     {section !== "review" && <PracticeChoices selected={section} onSelect={chooseSection} hasPremade={hasPremade} hasDrills />}
-    {error && <Notice error>{error}</Notice>}
+    {error && (
+      <Notice error>
+        <span className="notice-layout">
+          <span>{error}</span>
+          <span className="notice-actions">
+            <button className="inline-action" type="button" disabled={loadingHistory || busy} onClick={refreshDashboard}>
+              {loadingHistory ? "Retrying…" : "Retry"}
+            </button>
+            <button className="inline-action notice-dismiss" type="button" onClick={() => setError("")}>
+              Dismiss
+            </button>
+          </span>
+        </span>
+      </Notice>
+    )}
     {section !== "review" && unfinished && <div className="resume">
       <div><strong>{unfinished.title}</strong><p>{unfinished.answered} of {unfinished.total} answered</p></div>
       <button className="button secondary" type="button" onClick={() => openAttempt(unfinished.id)}>Resume</button>
@@ -290,8 +368,8 @@ export function GuestPractice({
           <PremadePicker activity={versionActivity} course={course} versions={versions} details={examDetails}
             minutes={suggestedMinutes} points={pointsPerQuestion}
             value={version} onSelect={setVersion} documents={calculationDocuments} name="guest-version" />
-          <ExamSettings version={version} mode={mode} minutes={minutes}
-            setMode={setMode} setMinutes={setMinutes} busy={busy} onStart={() => void openExam()} />
+          <ExamSettings course={course} version={version} previous={selectedActivity} mode={mode} minutes={minutes}
+            suggestedMinutes={suggestedMinutes} setMode={setMode} setMinutes={setMinutes} busy={busy} onStart={() => void openExam()} />
         </div>}
       </section>}
 
@@ -336,7 +414,7 @@ export function GuestPractice({
       <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} historyCount={history.length} objectives={objectiveCoverage.length} />
       {reviewSection === "queue" && <>
       {!loadingHistory && <StudyDesk course={course} coverage={objectiveCoverage} dueCount={due.length}
-        onDue={async()=>{if(busy)return;setBusy(true);try{openAttempt((await startGuestReview(course,due.map(i=>({attemptId:i.attemptId,qid:i.question.id})),currentBanks)).id)}catch(e){setError(messageFrom(e))}finally{setBusy(false)}}}
+        onDue={() => void startSpacedReview()}
         misses={reviewItems.map(({question:q,review:r,attemptId,flagged,missed,dueAt})=>({id:q.id,stem:q.stem,objectiveIds:q.objectiveIds,attemptId,flagged,missed,dueAt,
           response:typeof r.response==="string"?r.response:r.response?Object.values(r.response).join(", "):"Unanswered",
           rationale:r.rationale,sourceLabel:q.sources[0]?.label,sourceHref:q.sources[0]?reviewSourceLink(course,q.sources[0]):undefined}))}/>}
@@ -346,22 +424,49 @@ export function GuestPractice({
             <h2 id="guest-review-title">Review queue</h2>
             <p>Missed and flagged questions from your completed attempts stay in this browser.</p>
           </div>
-          {filteredReview.length > 0 && (
-            <button className="button primary" type="button" disabled={busy}
-              onClick={async () => {
-                if (busy) return;
-                setBusy(true);
-                try {
-                  const sources = filteredReview.slice(0, 15).map(item => ({ attemptId: item.attemptId, qid: item.question.id }));
-                  openAttempt((await startGuestReview(course, sources, currentBanks)).id);
-                } catch { setError("Unable to open these questions. Your original results are still saved."); }
-                finally { setBusy(false); }
-              }}>
-              {busy ? "Starting…" : `Practice ${Math.min(15, filteredReview.length)} queued`}
-            </button>
+          {(due.length > 0 || reviewItems.length > 0) && (
+            <div className="button-row">
+              {due.length > 0 ? (
+                <>
+                  {reviewItems.length > 0 && (
+                    <button className="button secondary" type="button" disabled={busy || filteredReview.length === 0}
+                      onClick={() => void startQueuedReview()}>
+                      {busy ? "Starting…" : `Practice queue (${Math.min(15, filteredReview.length)})`}
+                    </button>
+                  )}
+                  <button className="button primary" type="button" disabled={busy}
+                    onClick={() => void startSpacedReview()}>
+                    {busy ? "Starting…" : `Spaced review (${due.length})`}
+                  </button>
+                </>
+              ) : (
+                <button className="button primary" type="button" disabled={busy || filteredReview.length === 0}
+                  onClick={() => void startQueuedReview()}>
+                  {busy ? "Starting…" : `Practice queue (${Math.min(15, filteredReview.length)})`}
+                </button>
+              )}
+            </div>
           )}
         </div>
-        {staleReviewCount > 0 && <div style={{ marginTop: ".75rem" }}><Notice>{staleReviewCount} saved attempt{staleReviewCount === 1 ? " is" : "s are"} awaiting answer key verification. Refresh to retry.</Notice></div>}
+        {staleReviewCount > 0 && !staleDismissed && (
+          <div style={{ marginTop: ".75rem" }}>
+            <Notice>
+              <span className="notice-layout">
+                <span>
+                  {staleReviewCount} saved attempt{staleReviewCount === 1 ? " is" : "s are"} awaiting answer key verification.
+                </span>
+                <span className="notice-actions">
+                  <button className="inline-action" type="button" disabled={loadingHistory} onClick={refreshDashboard}>
+                    {loadingHistory ? "Retrying…" : "Retry"}
+                  </button>
+                  <button className="inline-action notice-dismiss" type="button" onClick={() => setStaleDismissed(true)}>
+                    Dismiss
+                  </button>
+                </span>
+              </span>
+            </Notice>
+          </div>
+        )}
         <div className="filter-chips" role="group" aria-label="Filter guest review questions">
           {([["all", "All"], ["missed", "Missed"], ["flagged", "Flagged"]] as const).map(([value, label]) =>
             <button type="button" className="filter-chip" key={value} aria-pressed={filter === value} onClick={() => { navigate("queue", value); setVisibleReviewCount(10); }}>
@@ -382,6 +487,11 @@ export function GuestPractice({
             </div>
             <div className="review-row-actions">
               <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id) + "&section=queue&filter=" + filter)}>Review answer</button>
+              <button className="icon-button" type="button" aria-pressed={item.flagged} title={item.flagged ? "Remove review flag" : "Flag for review"}
+                aria-label={(item.flagged ? "Remove flag from " : "Flag for review: ") + item.question.stem.slice(0, 100)}
+                disabled={loadingHistory || Boolean(flaggingId)} onClick={() => void toggleGuestFlag(item)}>
+                <Bookmark size={16} aria-hidden="true" fill={item.flagged ? "currentColor" : "none"} />
+              </button>
               {item.missed && <a className="icon-button" title="Explain this miss"
                 aria-label={"Explain this miss: " + item.question.stem.slice(0, 100)}
                 href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id)}>
