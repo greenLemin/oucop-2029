@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import type { GuestExportRecord } from "@/lib/finals/guest-store";
 import { acknowledgeGuestAIArtifact, acknowledgeGuestAIImports, acknowledgeUnchangedGuestAIDrafts, acknowledgeUnchangedGuestAttempts,
   clearGuestBrowserData, countUnimportableGuestAIRecords, acknowledgeUnchangedGuestDrills, countUnimportableGuestAttempts, exportGuestAIDrafts,
-  exportGuestAIImports, exportGuestAttempts, exportGuestBrowserData, exportGuestDrillAttempts } from "@/lib/finals/guest-store";
+  exportGuestAIImports, exportGuestAttempts, exportGuestBrowserData, exportGuestDrillAttempts, remapGuestReviewSources } from "@/lib/finals/guest-store";
 import { acknowledgeGuestTutorChats, exportGuestTutorChats } from "@/lib/finals/guest-store";
 import type { GuestDrillExportRecord } from "@/lib/finals/guest-drill-contract";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -99,6 +99,7 @@ export function GuestMerge() {
       for (let i = 0; i < originals.length; i += maxRecords) {
         drillsImported += await importBatch("/api/guest/import-drill", originals.slice(i, i + maxRecords), acknowledgeUnchangedGuestDrills);
       }
+      const attemptIdMap = new Map<string, string>();
       let aiImported = 0;
       let aiArtifactsImported = 0;
       for (const group of aiBatches) {
@@ -121,6 +122,16 @@ export function GuestMerge() {
           const acknowledgedArtifactIds = result && typeof result === "object" && "acknowledgedArtifactIds" in result && Array.isArray(result.acknowledgedArtifactIds)
             ? result.acknowledgedArtifactIds.filter((id): id is string => typeof id === "string") : [];
           const acknowledged = new Set(acknowledgedIds);
+          const batchIdMap: Record<string, string> = {};
+          if (result && typeof result === "object" && "attemptIdMap" in result && result.attemptIdMap && typeof result.attemptIdMap === "object" && !Array.isArray(result.attemptIdMap)) {
+            for (const [sourceId, targetId] of Object.entries(result.attemptIdMap as Record<string, unknown>)) {
+              if (acknowledged.has(sourceId) && typeof targetId === "string" && targetId) {
+                batchIdMap[sourceId] = targetId;
+                attemptIdMap.set(sourceId, targetId);
+              }
+            }
+          }
+          if (Object.keys(batchIdMap).length) await remapGuestReviewSources(batchIdMap);
           const acknowledgedRows = batch.filter(({ id }) => acknowledged.has(id));
           const deleted = await acknowledgeGuestAIImports(acknowledgedRows);
           aiImported += deleted.length;
@@ -188,7 +199,12 @@ export function GuestMerge() {
         if (deleted.length < batch.length) setError("Some tutor conversations changed while syncing. Their local copies remain in this browser.");
       }
       // A retry may reference a previous retry or AI attempt. Resolve dependencies before children.
-      const retries = new Map(drills.filter(record => record.kind === "review").map(row => [row.id, row]));
+      const retries = new Map(drills.filter(record => record.kind === "review").map(row => {
+        const remapped = row.reviewSources?.some(id => attemptIdMap.has(id))
+          ? { ...row, reviewSources: row.reviewSources.map(id => attemptIdMap.get(id) ?? id) }
+          : row;
+        return [remapped.id, remapped] as const;
+      }));
       while (retries.size) {
         const next = [...retries.values()].find(row => !row.reviewSources?.some(id => retries.has(id)));
         if (!next) { rejected = true; break; }
