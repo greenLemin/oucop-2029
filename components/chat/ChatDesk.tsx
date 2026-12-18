@@ -56,6 +56,53 @@ type ThreadDraft = {
 
 type StoredDraft = Omit<ThreadDraft, "files" | "editing">;
 
+type RetryTag =
+  | "initial"
+  | "refresh"
+  | "models"
+  | "open"
+  | "send"
+  | "regenerate"
+  | "thread";
+
+type RetryAction = {
+  id: number;
+  tag: RetryTag;
+  run: () => void | Promise<void>;
+};
+
+type ErrorState = {
+  message: string;
+  retry?: RetryAction;
+};
+
+type PendingUpload = {
+  file: File;
+  attachmentId?: string;
+  extracted: boolean;
+};
+
+type PendingSend = {
+  prompt: string;
+  direct: boolean;
+  startedNew: boolean;
+  extra: Record<string, unknown>;
+  studyContext?: Message["studyContext"];
+  model: string;
+  effort: string;
+  study: boolean;
+  quiz: boolean;
+  preferences: Preferences;
+  skillIds: string[];
+  threadSkillIds: string[];
+  sourceIds: string[];
+  evidenceOnly: boolean;
+  ocr: boolean;
+  selectedAttachmentIds: string[];
+  uploads: PendingUpload[];
+  threadId?: string;
+};
+
 function draftKey(id?: string | null) {
   return id || "new";
 }
@@ -120,7 +167,8 @@ export function ChatDesk({
   const [effort, setEffort] = useState("");
   const [text, setText] = useState("");
   const [search, setSearch] = useState("");
-  const [error, setError] = useState("");
+  const [errorState, setErrorState] = useState<ErrorState | null>(null);
+  const error = errorState?.message ?? "";
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const desk=useStudy(tutor?.id??"");
@@ -162,12 +210,50 @@ export function ChatDesk({
 
   const abortRef = useRef<AbortController | null>(null);
   const runRef = useRef<string | null>(null);
-  const retryActionRef = useRef<(() => void) | null>(null);
+  const pendingSendRef = useRef<PendingSend | null>(null);
   const draftsRef = useRef<Map<string, ThreadDraft>>(new Map());
+  const draftBaselineRef = useRef("new");
+  const skipDraftSyncRef = useRef(false);
   const [draftsReady, setDraftsReady] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
   const thinkingStartRef = useRef<number | null>(null);
   const thinkingSecondsMap = useRef<Map<string, number>>(new Map());
+  const retrySeqRef = useRef(0);
+  const busyRef = useRef(false);
+  const searchRef = useRef(search);
+  const modelRef = useRef(model);
+  const currentRef = useRef(current);
+  const sendRef = useRef<(extra?: Record<string, unknown>) => Promise<void>>(async () => {});
+  const executeSendRef = useRef<(pending: PendingSend) => Promise<void>>(async () => {});
+  const retryInitialRef = useRef<() => Promise<void>>(async () => {});
+  const applyModelsRef = useRef<(data: any, preferKey?: string) => void>(() => {});
+  const openRef = useRef<(id: string, switching?: boolean) => Promise<Message[] | undefined>>(async () => undefined);
+
+  useEffect(() => {
+    searchRef.current = search;
+    modelRef.current = model;
+    currentRef.current = current;
+  }, [search, model, current]);
+
+  const reportError = (message: string, retry?: Omit<RetryAction, "id">) => {
+    if (!retry || retry.tag !== "send") pendingSendRef.current = null;
+    setErrorState({
+      message,
+      retry: retry ? { ...retry, id: ++retrySeqRef.current } : undefined,
+    });
+  };
+
+  const clearError = (keepPending = false) => {
+    setErrorState(null);
+    if (!keepPending) pendingSendRef.current = null;
+  };
+
+  const clearErrorFor = (...tags: RetryTag[]) => {
+    setErrorState((prev) => {
+      if (!prev?.retry) return prev;
+      return tags.includes(prev.retry.tag) ? null : prev;
+    });
+  };
 
   const persistDrafts = () => {
     try {
@@ -222,7 +308,12 @@ export function ChatDesk({
     persistDrafts();
   };
 
-  const applyDraft = (draft?: ThreadDraft, validAttachmentIds?: Set<string>) => {
+  const applyDraft = (
+    draft?: ThreadDraft,
+    validAttachmentIds?: Set<string>,
+    forKey: string = draftKey(currentRef.current?.id),
+  ) => {
+    draftBaselineRef.current = forKey;
     if (draft) {
       setText(draft.text);
       setFiles(draft.files);
@@ -278,6 +369,16 @@ export function ChatDesk({
           }
           draftsRef.current = next;
           const savedNew = next.get("new");
+          if (
+            savedNew &&
+            (tutor?.thread ||
+              tutor?.question ||
+              tutor?.focus ||
+              tutor?.mode ||
+              tutor?.documents?.length)
+          ) {
+            skipDraftSyncRef.current = true;
+          }
           if (savedNew && !tutor?.thread && !tutor?.question && !tutor?.focus) {
             if (savedNew.text) setText((prev) => prev || savedNew.text);
             if (!tutor?.mode) setPreferences(savedNew.preferences);
@@ -301,7 +402,12 @@ export function ChatDesk({
 
   useEffect(() => {
     if (!draftsReady) return;
+    if (skipDraftSyncRef.current) {
+      skipDraftSyncRef.current = false;
+      return;
+    }
     const key = draftKey(current?.id);
+    if (draftBaselineRef.current !== key) return;
     const snapshot: ThreadDraft = {
       text,
       files,
@@ -336,7 +442,7 @@ export function ChatDesk({
 
   const api = async (path: string, options?: RequestInit) => {
     if (tutor?.signedIn && (path.startsWith("/threads?") || path === "/skills"))
-      await syncGuestTutor().catch((e) => setError((e as Error).message));
+      await syncGuestTutor().catch((e) => reportError((e as Error).message));
     const r = await fetch(apiBase + path, options);
     if (r.ok && tutor && !tutor.signedIn && options?.method === "POST" && (path === "/threads" || path === "/skills"))
       noteGuestTutorActivity();
@@ -363,29 +469,30 @@ export function ChatDesk({
         setText((draft) => draft || "Help me build a study plan for " + tutor.title + ".");
       }
     }).catch((cause) => {
-      if (active && handoff.current) setError((cause as Error).message);
+      if (active && handoff.current) reportError((cause as Error).message);
     }).finally(() => { if (active) setLoadingContext(false); });
     return () => { active = false; };
   }, [tutor]);
 
   function resetDraft() {
     handoff.current = false;
-    clearDraftFor(draftKey(current?.id));
-    applyDraft(undefined);
+    const key = draftKey(currentRef.current?.id);
+    clearDraftFor(key);
+    applyDraft(undefined, undefined, key);
     setAnswers({});
-    setError("");
-    retryActionRef.current = null;
     setLiveUsage(null);
+    setLiveReasoning("");
+    setLiveSummary("");
+    clearError();
   }
 
   const refresh = async () => {
     try {
-      setThreads(
-        (await api("/threads?q=" + encodeURIComponent(search))).threads,
-      );
+      const d = await api("/threads?q=" + encodeURIComponent(searchRef.current));
+      setThreads(d.threads);
+      clearErrorFor("refresh");
     } catch (e) {
-      retryActionRef.current = () => void refresh();
-      setError((e as Error).message);
+      reportError((e as Error).message, { tag: "refresh", run: () => void refresh() });
     } finally {
       setLoadingThreads(false);
     }
@@ -399,11 +506,13 @@ export function ChatDesk({
 
   const open = async (id: string, switching = false) => {
     if (switching) {
-      saveDraftFor(draftKey(current?.id));
+      saveDraftFor(draftKey(currentRef.current?.id));
     }
     try {
       const d = await api("/threads/" + id);
       const nextAttachments: AttachmentItem[] = d.attachments || [];
+      currentRef.current = d.thread;
+      draftBaselineRef.current = id;
       setCurrent(d.thread);
       setThreadSkillIds(d.thread.threadSkillIds || []);
       setMessages(applyThinkingSeconds(d.messages));
@@ -416,59 +525,108 @@ export function ChatDesk({
       setAttachments(nextAttachments);
       if (switching) {
         handoff.current = false;
-        setError("");
-        retryActionRef.current = null;
+        clearError();
         applyDraft(
           draftsRef.current.get(id),
           new Set(nextAttachments.map((a) => a.id)),
+          id,
         );
       } else {
         setSelectedAttachments([]);
+        clearErrorFor("open");
       }
       try { setAnswers(JSON.parse(localStorage.getItem("p2.quiz."+id)??"{}")??{}); } catch {setAnswers({});}
       return d.messages as Message[];
     } catch (e) {
-      retryActionRef.current = () => void open(id, switching);
-      setError((e as Error).message);
+      reportError((e as Error).message, {
+        tag: "open",
+        run: () => void openRef.current(id, switching),
+      });
     }
   };
+  useEffect(() => {
+    openRef.current = open;
+  });
+
+  const applyModels = (d: any, preferKey?: string) => {
+    const next = (d.models as Model[]).map((m) =>
+      m.label === "DeepSeek V4.1 Flash 1017"
+        ? { ...m, label: "DeepSeek V4.1 Flash 1214" }
+        : m,
+    );
+    setModels(next);
+    setEmbeddingInfo(d.embedding);
+    const currentValid = next.find(
+      (x) => x.key === (preferKey ?? modelRef.current) && x.status === "verified",
+    );
+    const fallback = next.find((x) => x.status === "verified");
+    const chosen = currentValid ?? fallback;
+    if (chosen) {
+      setModel(chosen.key);
+      modelRef.current = chosen.key;
+      setEffort((prev) => {
+        if (chosen.efforts.includes(prev)) return prev;
+        if (tutor && chosen.efforts.includes("off")) return "off";
+        return chosen.defaultEffort;
+      });
+    }
+  };
+  useEffect(() => {
+    applyModelsRef.current = applyModels;
+  });
 
   const loadModels = async (preferKey?: string) => {
     setLoadingModels(true);
     try {
       const d = await api("/models");
-      const next = (d.models as Model[]).map(m=>m.label==="DeepSeek V4.1 Flash 1017"?{...m,label:"DeepSeek V4.1 Flash 1214"}:m);
-      setModels(next);
-      setEmbeddingInfo(d.embedding);
-      const currentValid = next.find(
-        (x) => x.key === (preferKey ?? model) && x.status === "verified",
-      );
-      const fallback = next.find((x) => x.status === "verified");
-      const chosen = currentValid ?? fallback;
-      if (chosen) {
-        setModel(chosen.key);
-        setEffort((prev) =>
-          chosen.efforts.includes(prev) ? prev : chosen.defaultEffort,
-        );
-      }
+      applyModelsRef.current(d, preferKey);
+      clearErrorFor("models");
     } catch (e) {
-      retryActionRef.current = () => void loadModels(preferKey);
-      setError((e as Error).message);
+      reportError((e as Error).message, {
+        tag: "models",
+        run: () => void loadModels(preferKey),
+      });
     } finally {
       setLoadingModels(false);
     }
   };
 
   const retryInitial = async () => {
-    setError("");
-    retryActionRef.current = null;
+    clearError();
     setLoadingThreads(true);
-    await Promise.all([refresh(), loadModels()]);
+    setLoadingModels(true);
+    const [threadsResult, modelsResult] = await Promise.allSettled([
+      api("/threads?q=" + encodeURIComponent(searchRef.current)),
+      api("/models"),
+    ]);
+    let failure: unknown;
+    if (threadsResult.status === "fulfilled") {
+      setThreads(threadsResult.value.threads);
+    } else {
+      failure = threadsResult.reason;
+    }
+    if (modelsResult.status === "fulfilled") {
+      applyModelsRef.current(modelsResult.value);
+    } else {
+      failure ??= modelsResult.reason;
+    }
+    setLoadingThreads(false);
+    setLoadingModels(false);
+    if (failure) {
+      reportError((failure as Error).message || "Could not load chat", {
+        tag: "initial",
+        run: () => void retryInitialRef.current(),
+      });
+    } else {
+      clearError();
+    }
   };
+  useEffect(() => {
+    retryInitialRef.current = retryInitial;
+  });
 
   const readInitial=useEffectEvent((path:string)=>api(path));
   const openSaved=useEffectEvent((id:string)=>open(id, true));
-  const runRetryInitial = useEffectEvent(() => void retryInitial());
   useEffect(() => {
     let active = true;
     void readInitial("/threads?q=" + encodeURIComponent(search))
@@ -477,8 +635,10 @@ export function ChatDesk({
       })
       .catch((e) => {
         if (active) {
-          retryActionRef.current = () => runRetryInitial();
-          setError((e as Error).message);
+          reportError((e as Error).message, {
+            tag: "initial",
+            run: () => void retryInitialRef.current(),
+          });
         }
       })
       .finally(() => {
@@ -496,21 +656,14 @@ export function ChatDesk({
     void readInitial("/models")
       .then((d) => {
         if (!active) return;
-        const next = (d.models as Model[]).map(m=>m.label==="DeepSeek V4.1 Flash 1017"?{...m,label:"DeepSeek V4.1 Flash 1214"}:m);
-        setModels(next);
-        setEmbeddingInfo(d.embedding);
-        const chosen = next.find((x) => x.status === "verified");
-        if (chosen) {
-          setModel(chosen.key);
-          // Start Tutor with a fast response. Students can still select any
-          // verified reasoning level on the same model.
-          setEffort(tutor && chosen.efforts.includes("off") ? "off" : chosen.defaultEffort);
-        }
+        applyModelsRef.current(d);
       })
       .catch((e) => {
         if (active) {
-          retryActionRef.current = () => runRetryInitial();
-          setError((e as Error).message);
+          reportError((e as Error).message, {
+            tag: "initial",
+            run: () => void retryInitialRef.current(),
+          });
         }
       })
       .finally(() => {
@@ -537,72 +690,88 @@ export function ChatDesk({
       saveDraftFor(current.id);
       if (archived) {
         handoff.current = false;
-        applyDraft(undefined);
+        applyDraft(undefined, undefined, "new");
         setStudyContext({ label: "Earlier tutor chat", context: archived });
       } else {
         handoff.current = false;
-        applyDraft(draftsRef.current.get("new"));
+        applyDraft(draftsRef.current.get("new"), undefined, "new");
       }
     } else {
       resetDraft();
       if (archived) setStudyContext({ label: "Earlier tutor chat", context: archived });
     }
     setCurrent(null);
+    currentRef.current = null;
     setThreadSkillIds([]);
     setMessages([]);
     setBranches([]);
     setCheckpoints([]);
     setAttachments([]);
+    setAnswers({});
     setOlder(false);
-    setError("");
-    retryActionRef.current = null;
+    setLiveUsage(null);
+    setLiveReasoning("");
+    setLiveSummary("");
+    thinkingStartRef.current = null;
+    clearError();
     setMobileHistoryOpen(false);
     setFocusSignal((n) => n + 1);
   };
 
-  const send = async (extra: Record<string, unknown> = {}) => {
-    if (
-      busy || loadingContext ||
-      (!text.trim() &&
-        !files.length &&
-        !selectedAttachments.length &&
-        !quiz &&
-        !extra.regenerateId &&
-        !extra.quizFromId &&
-        !extra.drillQuizId)
-    )
-      return;
-    let thread = current;
-    const startedNew = !thread;
-    retryActionRef.current = () => void send(extra);
+  const executeSend = async (pending: PendingSend) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
-    const prompt = text;
-    const direct = !extra.regenerateId && !extra.quizFromId && !extra.drillQuizId;
+    setStatus("");
+    let activeAssistantId = "";
+    let ended = false;
     try {
-      if (!thread) {
-        const d = await api("/threads", jsonReq({ title: studyContext?.label.slice(0, 120) }));
-        thread = d.thread;
-        setCurrent(thread);
+      if (!pending.threadId) {
+        const d = await api(
+          "/threads",
+          jsonReq({ title: pending.studyContext?.label.slice(0, 120) }),
+        );
+        if (!d.thread?.id) throw Error("Could not create chat");
+        pending.threadId = d.thread.id;
+        currentRef.current = d.thread;
+        draftBaselineRef.current = d.thread.id;
+        setCurrent(d.thread);
       }
-      if (!thread) return;
-      setError("");
+      const threadId = pending.threadId;
+      if (!threadId) throw Error("Could not create chat");
+      clearError(true);
       setLiveReasoning("");
       setLiveSummary("");
       setLiveUsage(null);
       thinkingStartRef.current = null;
-      if (files.length) setStatus("Uploading files…");
-      const uploaded: string[] = [];
-      for (const f of files) {
-        const duration = await videoDuration(f);
-        const attachmentId = await uploadFile(thread.id, f, duration, apiBase);
-        uploaded.push(attachmentId);
-        setStatus("Reading " + f.name + "…");
-        await uploadExtraction(thread.id, attachmentId, f, apiBase,{ocr,progress:setStatus});
+
+      for (const upload of pending.uploads) {
+        if (upload.extracted) continue;
+        if (!upload.attachmentId) {
+          setStatus("Uploading files…");
+          const duration = await videoDuration(upload.file);
+          upload.attachmentId = await uploadFile(
+            threadId,
+            upload.file,
+            duration,
+            apiBase,
+          );
+        }
+        const attachmentId = upload.attachmentId;
+        setStatus("Reading " + upload.file.name + "…");
+        await uploadExtraction(
+          threadId,
+          attachmentId,
+          upload.file,
+          apiBase,
+          { ocr: pending.ocr, progress: setStatus },
+        );
+        upload.extracted = true;
         void (async () => {
           try {
             for (let n = 0; n < 20; n++) {
               const result = await api(
-                "/threads/" + thread!.id + "/index",
+                "/threads/" + threadId + "/index",
                 jsonReq({ id: attachmentId }),
               );
               if (!result.more) break;
@@ -612,48 +781,60 @@ export function ChatDesk({
           }
         })();
       }
-      if (uploaded.length) {
-        setFiles([]);
-        setSelectedAttachments((prev) => [...new Set([...prev, ...uploaded])]);
+
+      const uploadedIds = pending.uploads.flatMap((upload) =>
+        upload.extracted && upload.attachmentId ? [upload.attachmentId] : [],
+      );
+      if (uploadedIds.length) {
+        const uploadedFiles = new Set(pending.uploads.map((upload) => upload.file));
+        setFiles((prev) => prev.filter((file) => !uploadedFiles.has(file)));
+        setSelectedAttachments((prev) => [
+          ...new Set([...prev, ...uploadedIds]),
+        ]);
+        pending.selectedAttachmentIds = [
+          ...new Set([...pending.selectedAttachmentIds, ...uploadedIds]),
+        ];
       }
+
       setStatus("Preparing response…");
       const controller = new AbortController();
       abortRef.current = controller;
-      const r = await fetch(apiBase + "/threads/" + thread.id + "/runs", {
+      const r = await fetch(apiBase + "/threads/" + threadId + "/runs", {
         ...jsonReq({
           id: crypto.randomUUID(),
-          text: direct ? prompt || undefined : undefined,
-          studyContext: direct ? studyContext : undefined,
-          model,
-          effort,
-          study,
-          quiz,preferences,
-          skillIds,
-          threadSkillIds,
-          sourceIds,
-          attachmentIds: [...selectedAttachments, ...uploaded],
-          evidenceOnly,
-          ...extra,
+          text: pending.direct ? pending.prompt || undefined : undefined,
+          studyContext: pending.direct ? pending.studyContext : undefined,
+          model: pending.model,
+          effort: pending.effort,
+          study: pending.study,
+          quiz: pending.quiz,
+          preferences: pending.preferences,
+          skillIds: pending.skillIds,
+          threadSkillIds: pending.threadSkillIds,
+          sourceIds: pending.sourceIds,
+          attachmentIds: pending.selectedAttachmentIds,
+          evidenceOnly: pending.evidenceOnly,
+          ...pending.extra,
         }),
         signal: controller.signal,
       });
       if (!r.ok) {
-        const d = (await r.json()) as any;
+        const d = (await r.json().catch(() => ({}))) as any;
         throw Error(d.error || "Could not start response");
       }
       if (!r.body) throw Error("Streaming unavailable");
       const reader = r.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-      let activeAssistantId = "";
-      let ended = false;
       while (true) {
         const packet = await reader.read().catch((error) => {
           if (controller.signal.aborted || !activeAssistantId) throw error;
           return { value: undefined, done: true };
         });
         if (packet.done) break;
-        buffer = (buffer + decoder.decode(packet.value, { stream: true })).replace(/\r\n/g, "\n");
+        buffer = (
+          buffer + decoder.decode(packet.value, { stream: true })
+        ).replace(/\r\n/g, "\n");
         let i: number;
         while ((i = buffer.indexOf("\n\n")) >= 0) {
           const block = buffer.slice(0, i);
@@ -665,10 +846,10 @@ export function ChatDesk({
           if (event === "start") {
             runRef.current = d.runId;
             activeAssistantId = d.assistantId;
-            retryActionRef.current = () => void send({ regenerateId: d.assistantId });
-            if (direct) {
-              if (startedNew) clearDraftFor("new");
-              clearDraftFor(thread.id);
+            pendingSendRef.current = null;
+            if (pending.direct) {
+              if (pending.startedNew) clearDraftFor("new");
+              clearDraftFor(threadId);
               setText("");
               setEditing(null);
               setStudyContext(undefined);
@@ -676,7 +857,12 @@ export function ChatDesk({
               setSelectedAttachments([]);
               setMessages((m) => [
                 ...m,
-                { id: d.userId, role: "user", text: prompt, studyContext },
+                {
+                  id: d.userId,
+                  role: "user",
+                  text: pending.prompt,
+                  studyContext: pending.studyContext,
+                },
                 { id: d.assistantId, role: "assistant", text: "" },
               ]);
             } else {
@@ -724,7 +910,24 @@ export function ChatDesk({
           }
           if (event === "usage") setLiveUsage(d);
           if (event === "error" || event === "done") ended = true;
-          if (event === "error") setError(d.error);
+          if (event === "error") {
+            const message = String(d.error || "Response failed");
+            if (activeAssistantId) {
+              reportError(message, {
+                tag: "regenerate",
+                run: () =>
+                  void sendRef.current({ regenerateId: activeAssistantId }),
+              });
+            } else {
+              reportError(message, {
+                tag: "send",
+                run: () => {
+                  pendingSendRef.current = pending;
+                  void executeSendRef.current(pending);
+                },
+              });
+            }
+          }
           if (event === "done") {
             const secs = thinkingSecondsMap.current.get(d.message.id);
             setMessages((m) =>
@@ -739,28 +942,115 @@ export function ChatDesk({
       }
       // The host can close a stream after the final save but before delivering
       // the done event. Reconcile this exact reply before suggesting a retry.
-      const saved = await open(thread.id);
+      const saved = await open(threadId);
       if (!ended && saved && !saved.some((message) =>
         message.id === activeAssistantId && message.status === "complete"
-      )) setError("The stream ended early. Regenerate to try again.");
+      )) {
+        if (activeAssistantId) {
+          reportError("The stream ended early. Regenerate to try again.", {
+            tag: "regenerate",
+            run: () =>
+              void sendRef.current({ regenerateId: activeAssistantId }),
+          });
+        }
+      }
       await refresh();
     } catch (e) {
-      if ((e as Error).name !== "AbortError") setError((e as Error).message);
+      if ((e as Error).name !== "AbortError") {
+        const message = (e as Error).message || "Could not start response";
+        if (activeAssistantId) {
+          reportError(message, {
+            tag: "regenerate",
+            run: () =>
+              void sendRef.current({ regenerateId: activeAssistantId }),
+          });
+        } else {
+          pendingSendRef.current = pending;
+          reportError(message, {
+            tag: "send",
+            run: () => {
+              pendingSendRef.current = pending;
+              void executeSendRef.current(pending);
+            },
+          });
+        }
+      }
     } finally {
+      busyRef.current = false;
       setBusy(false);
       setStatus("");
       abortRef.current = null;
       runRef.current = null;
     }
   };
+  useEffect(() => {
+    executeSendRef.current = executeSend;
+  });
+
+  const send = async (extra: Record<string, unknown> = {}) => {
+    if (
+      busyRef.current ||
+      loadingContext ||
+      (!text.trim() &&
+        !files.length &&
+        !selectedAttachments.length &&
+        !quiz &&
+        !extra.regenerateId &&
+        !extra.quizFromId &&
+        !extra.drillQuizId)
+    )
+      return;
+    const pending: PendingSend = {
+      prompt: text,
+      direct: !extra.regenerateId && !extra.quizFromId && !extra.drillQuizId,
+      startedNew: !currentRef.current,
+      extra: { ...extra },
+      studyContext,
+      model,
+      effort,
+      study,
+      quiz,
+      preferences,
+      skillIds: [...skillIds],
+      threadSkillIds: [...threadSkillIds],
+      sourceIds: [...sourceIds],
+      evidenceOnly,
+      ocr,
+      selectedAttachmentIds: [...selectedAttachments],
+      uploads: files.map((file) => ({ file, extracted: false })),
+      threadId: currentRef.current?.id,
+    };
+    pendingSendRef.current = pending;
+    await executeSendRef.current(pending);
+  };
+  useEffect(() => {
+    sendRef.current = send;
+  });
 
   const stop = () => {
+    pendingSendRef.current = null;
     if (current && runRef.current)
       void fetch(apiBase + "/threads/" + current.id + "/runs/" + runRef.current, {
         method: "DELETE",
       });
     abortRef.current?.abort();
     if (current) void open(current.id);
+  };
+
+  const togglePin = async (thread: Thread) => {
+    try {
+      await api("/threads/" + thread.id, {
+        ...jsonReq({ pinned: !thread.pinned }),
+        method: "PATCH",
+      });
+      clearError();
+      await refresh();
+    } catch (e) {
+      reportError((e as Error).message, {
+        tag: "thread",
+        run: () => void togglePin(thread),
+      });
+    }
   };
 
   const toggle = (id: string, values: string[], set: (v: string[]) => void) =>
@@ -794,6 +1084,21 @@ export function ChatDesk({
   const mobileOpen = isMobile && mobileHistoryOpen;
   const showTopbar = !embedded || isMobile || desktopHistoryCollapsed || Boolean(current);
   const ShellTag = embedded ? "div" : "main";
+  let tutorSignInHref = courseHref ?? "/";
+  if (tutor && courseHref) {
+    const params = new URLSearchParams({ view: "tutor" });
+    if (tutor.mode) params.set("mode", tutor.mode);
+    for (const document of tutor.documents ?? []) {
+      params.append("document", document.id);
+    }
+    if (tutor.page) params.set("page", String(tutor.page));
+    if (tutor.thread) params.set("thread", tutor.thread);
+    if (tutor.objective) params.set("objective", tutor.objective);
+    if (tutor.attempt) params.set("attempt", tutor.attempt);
+    if (tutor.question) params.set("question", tutor.question);
+    if (tutor.focus) params.set("focus", tutor.focus);
+    tutorSignInHref = courseHref + "?" + params.toString();
+  }
 
   return (
     <ShellTag
@@ -824,10 +1129,7 @@ export function ChatDesk({
         onSearchChange={setSearch}
         onNewChat={() => void create()}
         onOpenThread={(id) => void open(id, true)}
-        onPin={async t=>{
-          try{await api("/threads/"+t.id,{...jsonReq({pinned:!t.pinned}),method:"PATCH"});await refresh()}
-          catch(e){setError((e as Error).message)}
-        }}
+        onPin={(thread) => void togglePin(thread)}
         onRequestRename={(t) => setRenameTarget(t)}
         onRequestDelete={(t) => setConfirmDelete({ kind: "thread", thread: t })}
         owner={owner}
@@ -837,7 +1139,7 @@ export function ChatDesk({
         {tutor && <>
           {reviewHref && <a className="chat-status-btn" href={reviewHref}>Return to practice session</a>}
           <TutorArchive course={tutor.id} signedIn={tutor.signedIn} onContinue={create} />
-          {!tutor.signedIn && <a className="chat-status-btn" href={accountSignInPath(courseHref + "?view=tutor")} target="_top">Sign in to sync chats</a>}
+          {!tutor.signedIn && <a className="chat-status-btn" href={accountSignInPath(tutorSignInHref)} target="_top">Sign in to sync chats</a>}
         </>}
       </ChatSidebar>
 
@@ -961,17 +1263,22 @@ export function ChatDesk({
           }
           onGradeQuiz={async (quizId, questionIds) => {
             if (!current) return;
-            await api(
-              "/threads/" + current.id + "/quizzes/" + quizId + "/attempts",
-              jsonReq({
-                answers: Object.fromEntries(
-                  questionIds
-                    .filter((id) => answers[id] !== undefined)
-                    .map((id) => [id, answers[id]]),
-                ),
-              }),
-            );
-            await open(current.id);
+            try {
+              await api(
+                "/threads/" + current.id + "/quizzes/" + quizId + "/attempts",
+                jsonReq({
+                  answers: Object.fromEntries(
+                    questionIds
+                      .filter((id) => answers[id] !== undefined)
+                      .map((id) => [id, answers[id]]),
+                  ),
+                }),
+              );
+              clearError();
+              await open(current.id);
+            } catch (e) {
+              reportError((e as Error).message);
+            }
           }}
           onDrillQuiz={(quizId) => void send({ drillQuizId: quizId })}
           onLoadOlder={async () => {
@@ -988,8 +1295,9 @@ export function ChatDesk({
                 ...existing,
               ]);
               setOlder(Boolean(d.older));
+              clearError();
             } catch (e) {
-              setError((e as Error).message);
+              reportError((e as Error).message);
             }
           }}
           onStarterClick={(prompt) => {
@@ -1006,12 +1314,17 @@ export function ChatDesk({
           onQuizFrom={(messageId) => void send({ quizFromId: messageId })}
           onSwitchBranch={async (headId) => {
             if (!current) return;
-            await api("/threads/" + current.id, {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ headId }),
-            });
-            await open(current.id);
+            try {
+              await api("/threads/" + current.id, {
+                method: "PATCH",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ headId }),
+              });
+              clearError();
+              await open(current.id);
+            } catch (e) {
+              reportError((e as Error).message);
+            }
           }}
           onOpenCheckpoint={(cp) => setSummaryCheckpoint(cp)}
         />
@@ -1037,16 +1350,13 @@ export function ChatDesk({
           busy={busy}
           status={status}
           error={error}
+          retryAvailable={Boolean(errorState?.retry)}
           onRetryError={() => {
-            setError("");
-            const action = retryActionRef.current;
-            if (action) action();
-            else void retryInitial();
+            const retry = errorState?.retry;
+            clearError();
+            if (retry) void retry.run();
           }}
-          onDismissError={() => {
-            setError("");
-            retryActionRef.current = null;
-          }}
+          onDismissError={() => clearError()}
           canSend={canSend}
           editing={Boolean(editing)}
           onCancelEdit={() => {
@@ -1102,13 +1412,19 @@ export function ChatDesk({
         thread={renameTarget}
         onClose={() => setRenameTarget(null)}
         onSave={async (id, title) => {
-          await api("/threads/" + id, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ title }),
-          });
-          if (current?.id === id) await open(id);
-          await refresh();
+          try {
+            await api("/threads/" + id, {
+              method: "PATCH",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ title }),
+            });
+            clearError();
+            if (current?.id === id) await open(id);
+            await refresh();
+          } catch (e) {
+            clearError();
+            throw e;
+          }
         }}
       />
 
@@ -1133,18 +1449,28 @@ export function ChatDesk({
         onClose={() => setConfirmDelete(null)}
         onConfirm={async () => {
           if (!confirmDelete) return;
+          try {
           if (confirmDelete.kind === "thread") {
             const id = confirmDelete.thread.id;
             await api("/threads/" + id, { method: "DELETE" });
+            clearError();
             clearDraftFor(id);
             if (current?.id === id) {
-              resetDraft();
+              currentRef.current = null;
+              draftBaselineRef.current = "new";
               setCurrent(null);
+              applyDraft(draftsRef.current.get("new"), undefined, "new");
+              setThreadSkillIds([]);
               setMessages([]);
               setBranches([]);
               setCheckpoints([]);
               setAttachments([]);
-              setSelectedAttachments([]);
+              setAnswers({});
+              setOlder(false);
+              setLiveUsage(null);
+              setLiveReasoning("");
+              setLiveSummary("");
+              thinkingStartRef.current = null;
             }
             await refresh();
           } else if (confirmDelete.kind === "skill") {
@@ -1153,6 +1479,7 @@ export function ChatDesk({
             setSkills((await api("/skills")).skills);
             setSkillIds((prev) => prev.filter((x) => x !== id));
             setThreadSkillIds((prev) => prev.filter((x) => x !== id));
+            clearError();
           } else if (confirmDelete.kind === "file" && current) {
             const id = confirmDelete.file.id;
             await api("/threads/" + current.id + "/attachments/" + id, {
@@ -1161,6 +1488,11 @@ export function ChatDesk({
             clearUpload(current.id, id);
             setAttachments((prev) => prev.filter((x) => x.id !== id));
             setSelectedAttachments((prev) => prev.filter((x) => x !== id));
+            clearError();
+          }
+          } catch (e) {
+            clearError();
+            throw e;
           }
         }}
       />
@@ -1186,6 +1518,7 @@ export function ChatDesk({
             await api("/skills", jsonReq(data));
           }
           setSkills((await api("/skills")).skills);
+          clearError();
         }}
         onDeleteSkill={(skill) => setConfirmDelete({ kind: "skill", skill })}
       />
@@ -1230,8 +1563,9 @@ export function ChatDesk({
               apiBase,{ocr,progress:setStatus},
             );
             await open(current.id);
+            clearError();
           } catch (e) {
-            setError((e as Error).message);
+            reportError((e as Error).message);
           } finally {
             setBusy(false);
             setStatus("");
@@ -1254,12 +1588,12 @@ export function ChatDesk({
           probingKey={probingKey}
           onProbe={async (key) => {
             setProbingKey(key);
-            setError("");
+            clearError();
             try {
               await api("/models/probe", jsonReq({ key }));
               await loadModels(key === "embeddings" ? undefined : key);
             } catch (e) {
-              setError((e as Error).message);
+              reportError((e as Error).message);
             } finally {
               setProbingKey(null);
             }

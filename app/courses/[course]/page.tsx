@@ -68,6 +68,15 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
     const value = get(name);
     if (value) returnParams.set(name, value);
   }
+  if (isTutor) {
+    for (const name of ["mode", "page", "thread", "objective", "compare"]) {
+      const value = get(name);
+      if (value) returnParams.set(name, value);
+    }
+    for (const documentId of [search.document].flat()) {
+      if (typeof documentId === "string" && documentId) returnParams.append("document", documentId);
+    }
+  }
   const returnTo = path + (returnParams.size ? "?" + returnParams : "");
 
   const canChat = chatAllowed(user);
