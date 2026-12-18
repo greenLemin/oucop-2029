@@ -3,6 +3,11 @@ import type { TutorScope } from "./tutor";
 import {directions} from "./study";
 import {verifyQuiz} from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
+import { admitGuestChatWrite } from "@/lib/finals/ai-admission";
+import {
+  GUEST_MAX_ANSWER_CHARS,
+  GUEST_MAX_REASONING_CHARS,
+} from "./guest-limits";
 import { fitContext, jsonOutput } from "./context";
 import { auxiliaryEffort, chatConfiguration, type ChatModel } from "./models";
 import {
@@ -28,8 +33,8 @@ import {
   type Usage,
 } from "./store";
 
-const answerLimit = 140_000;
-const reasoningLimit = 180_000;
+const defaultAnswerLimit = 140_000;
+const defaultReasoningLimit = 180_000;
 const quizIntent =
   /^\s*\/quiz\b|\b(?:quiz me|test (?:my knowledge|me)|(?:make|create|generate|start|give me) (?:an? |(?:another|short|practice) )?quiz)\b/i;
 const quizOutput = z.object({
@@ -198,10 +203,20 @@ export async function startRun(
   const missed = options.drillQuizId
     ? await missedQuestions(owner, threadId, options.drillQuizId)
     : undefined;
+  if (tutor?.guest)
+    await admitGuestChatWrite({
+      user: tutor.user,
+      clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+    });
   const timing = AbortSignal.timeout(120_000);
   const stopper = new AbortController();
   const signal = AbortSignal.any([request.signal, timing, stopper.signal]);
-  const run=await beginRun(owner,threadId,options);
+  const guest = Boolean(tutor?.guest);
+  const answerLimit = guest ? GUEST_MAX_ANSWER_CHARS : defaultAnswerLimit;
+  const reasoningLimit = guest
+    ? GUEST_MAX_REASONING_CHARS
+    : defaultReasoningLimit;
+  const run = await beginRun(owner, threadId, options, guest);
 
 
   const flow = new TransformStream<Uint8Array, Uint8Array>();
@@ -232,15 +247,22 @@ export async function startRun(
     if (statusEvents.at(-1) !== value) statusEvents.push(value);
   };
   const save = (status: string, quizEligible = false) =>
-    saveRun(owner, threadId, options.id, run.assistantId, {
-      status,
-      text,
-      reasoning,
-      reasoningSummary,
-      usage,
-      citations,
-      quizEligible,
-    });
+    saveRun(
+      owner,
+      threadId,
+      options.id,
+      run.assistantId,
+      {
+        status,
+        text,
+        reasoning,
+        reasoningSummary,
+        usage,
+        citations,
+        quizEligible,
+      },
+      guest,
+    );
   void writer.closed.catch(() => {
     cancelled = true;
     stopper.abort();
@@ -502,7 +524,12 @@ export async function startRun(
         eligible = await quizEligibility(model, registry.key, text, signal);
       }
       signal.throwIfAborted();
-      await save("complete", !quiz && eligible);
+      const completed = await save("complete", !quiz && eligible);
+      if (!completed && guest)
+        throw new FinalsError(
+          "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
+          429,
+        );
       const message = await getMessage(threadId, run.assistantId);
       await emit("done", { message });
       if (registry.embedding?.alias && context.semantic) {

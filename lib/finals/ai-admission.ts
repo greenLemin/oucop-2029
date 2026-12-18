@@ -126,8 +126,8 @@ export async function admitGuestChatWrite(input: { user: string; clientIp?: stri
   const callId = crypto.randomUUID();
   const windowStart = Math.floor(now / windowMs) * windowMs;
   const expiresAt = windowStart + windowMs * 2;
-  const userKey = await digest("chat-write-user", input.user);
-  const ipKey = input.clientIp ? await digest("chat-write-ip", input.clientIp) : undefined;
+  const userKey = await rateLimitDigest("chat-write-user", input.user);
+  const ipKey = input.clientIp ? await rateLimitDigest("chat-write-ip", input.clientIp) : undefined;
   const scopes = [
     {
       key: "chat-write:user:" + userKey,

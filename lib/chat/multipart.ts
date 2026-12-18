@@ -1,12 +1,15 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
-import { indexTextAttachment } from "@/lib/chat/files";
+import { indexTextAttachment, purgeExpiredGuestUploads } from "@/lib/chat/files";
 import {
   GUEST_MAX_CHUNKS,
   GUEST_MAX_FILE_BYTES,
   GUEST_MAX_FILES,
   GUEST_MAX_OWNER_BYTES,
   GUEST_OWNER_LIKE,
+  GUEST_UPLOAD_RESERVATION_TTL_MS,
+  activeGuestAttachmentSql,
   guestMaxGlobalBytes,
+  guestQuotaLock,
 } from "./guest-limits";
 const PART = 8 * 1024 * 1024;
 type Upload = {
@@ -137,9 +140,11 @@ export async function startMultipart(
     duration?: number;
   },
   guest = false,
+  beforeWrite?: () => Promise<void>,
 ) {
   if (input.attachmentId) {
     const r = await session(thread, user, input.attachmentId);
+    await beforeWrite?.();
     return { attachment: display(r), parts: await parts(r.id) };
   }
   const name = (typeof input.name === "string" ? input.name : "")
@@ -178,40 +183,57 @@ export async function startMultipart(
       input.duration > 600)
   )
     throw new FinalsError("Video duration must be between 0 and 600 seconds.");
+  await beforeWrite?.();
+  if (guest) await purgeExpiredGuestUploads().catch(() => {});
   const id = crypto.randomUUID(),
     key = `${guest ? "guest-chat" : "private-chat"}/${crypto.randomUUID()}/${id}`,
     now = Date.now();
+  const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
+  const active = activeGuestAttachmentSql("a");
   const result = guest
-    ? await db()
-        .prepare(
-          `INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at)
-           SELECT ?,?,?,?,?,?,?,'uploading',?
-           WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting')
-             AND (SELECT COUNT(*) FROM chat_attachments WHERE user_id=?)<?
-             AND (SELECT COALESCE(SUM(size),0) FROM chat_attachments WHERE user_id=?)+?<=?
-             AND (SELECT COALESCE(SUM(size),0) FROM chat_attachments WHERE user_id LIKE ?)+?<=?`,
-        )
-        .bind(
-          id,
-          thread,
-          user,
-          name,
-          mime,
-          size,
-          key,
-          now,
-          thread,
-          user,
-          user,
-          GUEST_MAX_FILES,
-          user,
-          size,
-          GUEST_MAX_OWNER_BYTES,
-          GUEST_OWNER_LIKE,
-          size,
-          guestMaxGlobalBytes(),
-        )
-        .run()
+    ? (
+        await db().batch([
+          guestQuotaLock(),
+          db()
+            .prepare(
+              `INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at)
+               SELECT ?,?,?,?,?,?,?,'uploading',?
+               WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting')
+                 AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id=? AND ${active})<?
+                 AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id=? AND ${active})+?<=?
+                 AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active})+?<=?`,
+            )
+            .bind(
+              id,
+              thread,
+              user,
+              name,
+              mime,
+              size,
+              key,
+              now,
+              thread,
+              user,
+              user,
+              cutoff,
+              cutoff,
+              cutoff,
+              GUEST_MAX_FILES,
+              user,
+              cutoff,
+              cutoff,
+              cutoff,
+              size,
+              GUEST_MAX_OWNER_BYTES,
+              GUEST_OWNER_LIKE,
+              cutoff,
+              cutoff,
+              cutoff,
+              size,
+              guestMaxGlobalBytes(),
+            ),
+        ])
+      )[1]
     : await db()
         .prepare(
           "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at) SELECT ?,?,?,?,?,?,?,'uploading',? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id=? AND user_id=?)<50",
@@ -231,7 +253,7 @@ export async function startMultipart(
           user,
         )
         .run();
-  if (!result.meta.changes)
+  if (!result?.meta.changes)
     throw new FinalsError(
       guest
         ? "Guest file storage limit reached. Delete an existing file or sign in for more space."
@@ -275,6 +297,7 @@ export async function uploadPart(
   user: string,
   id: string,
   number: number,
+  beforeWrite?: () => Promise<void>,
 ) {
   const r = await session(thread, user, id);
   const count = Math.ceil(r.size / PART),
@@ -287,6 +310,7 @@ export async function uploadPart(
     !request.body
   )
     throw new FinalsError("Invalid upload part.");
+  await beforeWrite?.();
   const token = await acquireUpload(id, "part");
   try {
     const fixed = new FixedLengthStream(expected);
@@ -311,9 +335,11 @@ export async function completeMultipart(
   user: string,
   id: string,
   guest = false,
+  beforeWrite?: () => Promise<void>,
 ) {
   const r = await session(thread, user, id);
   if (r.state === "complete") return display(r);
+  await beforeWrite?.();
   const token = await acquireUpload(id, "completing");
   try {
     const ps = await parts(id),

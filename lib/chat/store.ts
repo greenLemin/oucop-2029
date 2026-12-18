@@ -1,11 +1,16 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
   GUEST_CHAT_TTL_MS,
+  GUEST_MAX_MESSAGE_CHARS,
   GUEST_MAX_SKILLS,
+  GUEST_MAX_STUDY_CONTEXT_CHARS,
   GUEST_MAX_THREADS,
   GUEST_OWNER_LIKE,
+  guestBeginRunQuotaSql,
   guestMaxGlobalSkills,
   guestMaxGlobalThreads,
+  guestQuotaLock,
+  guestSaveRunQuotaSql,
 } from "./guest-limits";
 import {
   abortMultipartUploadIfExists,
@@ -129,26 +134,28 @@ export async function createThread(
   const now = Date.now();
   if (guest) {
     await purgeExpiredGuestChats().catch(() => {});
-    const result = await db()
-      .prepare(
-        `INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at)
-         SELECT ?,?,?,?,?
-         WHERE (SELECT COUNT(*) FROM chat_threads WHERE owner_id=?)<?
-           AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ?)<?`,
-      )
-      .bind(
-        id,
-        owner,
-        title,
-        now,
-        now,
-        owner,
-        GUEST_MAX_THREADS,
-        GUEST_OWNER_LIKE,
-        guestMaxGlobalThreads(),
-      )
-      .run();
-    if (!result.meta.changes)
+    const results = await db().batch([
+      guestQuotaLock(),
+      db()
+        .prepare(
+          `INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at)
+           SELECT ?,?,?,?,?
+           WHERE (SELECT COUNT(*) FROM chat_threads WHERE owner_id=?)<?
+             AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ?)<?`,
+        )
+        .bind(
+          id,
+          owner,
+          title,
+          now,
+          now,
+          owner,
+          GUEST_MAX_THREADS,
+          GUEST_OWNER_LIKE,
+          guestMaxGlobalThreads(),
+        ),
+    ]);
+    if (!results[1]?.meta.changes)
       throw new FinalsError(
         "Guest chat limit reached. Delete an existing chat or sign in for unlimited chats.",
         429,
@@ -179,7 +186,14 @@ export async function purgeExpiredGuestChats(
     await deleteThread(row.owner_id, row.id).catch(() => {});
   }
   await db()
-    .prepare("DELETE FROM chat_skills WHERE owner_id LIKE ? AND updated_at<?")
+    .prepare(
+      `DELETE FROM chat_skills WHERE owner_id LIKE ? AND updated_at<?
+       AND NOT EXISTS (
+         SELECT 1 FROM chat_threads t
+         WHERE t.owner_id=chat_skills.owner_id
+           AND t.thread_skill_ids LIKE '%' || chat_skills.id || '%'
+       )`,
+    )
     .bind(GUEST_OWNER_LIKE, cutoff)
     .run()
     .catch(() => {});
@@ -408,6 +422,7 @@ export async function beginRun(
   owner: string,
   threadId: string,
   input: RunInput,
+  guest = false,
 ) {
   await reconcileRun(owner, threadId);
   const thread = await getThread(owner, threadId);
@@ -464,6 +479,16 @@ export async function beginRun(
     throw new FinalsError("Enter a message or attach a file.");
   if (parentId && !(await getTurn(threadId, parentId)))
     throw new FinalsError("Branch not found.", 404);
+  if (
+    guest &&
+    (text.length > GUEST_MAX_MESSAGE_CHARS ||
+      (input.studyContext?.context.length ?? 0) >
+        GUEST_MAX_STUDY_CONTEXT_CHARS)
+  )
+    throw new FinalsError(
+      "Guest messages must be 12,000 characters or fewer, with study context under 8,000 characters. Sign in for larger inputs.",
+      413,
+    );
 
   const assistantId = crypto.randomUUID();
   const now = Date.now();
@@ -473,6 +498,15 @@ export async function beginRun(
   const settings = JSON.stringify(
     input.threadSkillIds ?? thread.threadSkillIds,
   );
+  const payload = JSON.stringify({ ...input, text: undefined });
+  const guestQuota = guest
+    ? guestBeginRunQuotaSql(
+        owner,
+        input.regenerateId ? 1 : 2,
+        (input.regenerateId ? 0 : text.length) +
+          payload.length * (input.regenerateId ? 1 : 2),
+      )
+    : undefined;
   const { results: historyRows } = input.regenerateId
     ? { results: [] }
     : await db()
@@ -486,10 +520,13 @@ export async function beginRun(
       ? text.slice(0, 75) || "Attachment chat"
       : thread.title;
   const result = await db().batch([
+    ...(guest ? [guestQuotaLock()] : []),
     db()
       .prepare(
         `UPDATE chat_threads SET title=?,head_id=?,active_run_id=?,updated_at=?,revision=revision+1,thread_skill_ids=?
-      WHERE id=? AND owner_id=? AND revision=? AND active_run_id IS NULL`,
+      WHERE id=? AND owner_id=? AND revision=? AND active_run_id IS NULL${
+        guestQuota ? ` AND ${guestQuota.sql}` : ""
+      }`,
       )
       .bind(
         title,
@@ -500,6 +537,7 @@ export async function beginRun(
         threadId,
         owner,
         thread.revision,
+        ...(guestQuota?.args ?? []),
       ),
     ...(input.regenerateId
       ? []
@@ -515,7 +553,7 @@ export async function beginRun(
               parentId,
               now,
               text,
-              JSON.stringify({ ...input, text: undefined }),
+              payload,
               threadId,
               owner,
               runId,
@@ -540,17 +578,30 @@ export async function beginRun(
         now,
         input.model,
         input.effort,
-        JSON.stringify({ ...input, text: undefined }),
+        payload,
         threadId,
         owner,
         runId,
       ),
   ]);
-  if (result[0].meta.changes !== 1)
+  const update = result[guest ? 1 : 0];
+  if (update?.meta.changes !== 1) {
+    if (guestQuota) {
+      const allowed = await db()
+        .prepare(`SELECT 1 AS ok WHERE ${guestQuota.sql}`)
+        .bind(...guestQuota.args)
+        .first();
+      if (!allowed)
+        throw new FinalsError(
+          "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
+          429,
+        );
+    }
     throw new FinalsError(
       "The chat changed in another tab. Reload and try again.",
       409,
     );
+  }
   return { assistantId, userId, input, text };
 }
 
@@ -595,23 +646,39 @@ export async function saveRun(
     quizEligible?: boolean;
     usage?: Usage;
   },
+  guest = false,
 ) {
   const pending = state.status === "pending";
   const now = Date.now();
+  const citationsJson = JSON.stringify(state.citations ?? []);
+  const reasoning = state.reasoning ?? "";
+  const reasoningSummary = state.reasoningSummary ?? "";
+  const guestQuota = guest
+    ? guestSaveRunQuotaSql(
+        owner,
+        state.text.length +
+          reasoning.length +
+          reasoningSummary.length +
+          citationsJson.length,
+        assistantId,
+      )
+    : undefined;
+  const quotaClause = guestQuota ? ` AND ${guestQuota.sql}` : "";
   const condition =
     "EXISTS (SELECT id FROM chat_runs WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling'))";
   const result = await db().batch([
+    ...(guest ? [guestQuotaLock()] : []),
     db()
       .prepare(
         `UPDATE chat_messages SET text=?,status=CASE WHEN ?='complete' AND (SELECT status FROM chat_runs WHERE id=?)='cancelling'
-      THEN 'cancelled' ELSE ? END,citations=?,usage=?,quiz_eligible=? WHERE id=? AND thread_id=? AND ${condition}`,
+      THEN 'cancelled' ELSE ? END,citations=?,usage=?,quiz_eligible=? WHERE id=? AND thread_id=? AND ${condition}${quotaClause}`,
       )
       .bind(
         state.text,
         state.status,
         runId,
         state.status,
-        JSON.stringify(state.citations ?? []),
+        citationsJson,
         state.usage ? JSON.stringify(state.usage) : null,
         state.quizEligible ? 1 : 0,
         assistantId,
@@ -619,30 +686,40 @@ export async function saveRun(
         runId,
         owner,
         threadId,
+        ...(guestQuota?.args ?? []),
       ),
     db()
       .prepare(
         `INSERT INTO chat_message_reasoning(message_id,content,summary)
-      SELECT ?,?,? WHERE ${condition} AND (?<>'' OR ?<>'')
+      SELECT ?,?,? WHERE ${condition} AND (?<>'' OR ?<>'')${quotaClause}
       ON CONFLICT(message_id) DO UPDATE SET content=excluded.content,summary=excluded.summary`,
       )
       .bind(
         assistantId,
-        state.reasoning ?? "",
-        state.reasoningSummary ?? "",
+        reasoning,
+        reasoningSummary,
         runId,
         owner,
         threadId,
-        state.reasoning ?? "",
-        state.reasoningSummary ?? "",
+        reasoning,
+        reasoningSummary,
+        ...(guestQuota?.args ?? []),
       ),
     db()
       .prepare(
         `UPDATE chat_runs SET status=CASE WHEN ?='pending' THEN status
       WHEN status='cancelling' THEN 'cancelled' ELSE ? END,updated_at=?
-      WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling')`,
+      WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling')${quotaClause}`,
       )
-      .bind(state.status, state.status, now, runId, owner, threadId),
+      .bind(
+        state.status,
+        state.status,
+        now,
+        runId,
+        owner,
+        threadId,
+        ...(guestQuota?.args ?? []),
+      ),
     ...(pending
       ? []
       : [
@@ -653,7 +730,7 @@ export async function saveRun(
             .bind(threadId, owner, runId),
         ]),
   ]);
-  return result[0].meta.changes === 1;
+  return result[guest ? 1 : 0].meta.changes === 1;
 }
 
 export async function listSkills(owner: string) {
@@ -698,28 +775,30 @@ export async function putSkill(
   } else {
     id = crypto.randomUUID();
     if (guest) {
-      const result = await db()
-        .prepare(
-          `INSERT INTO chat_skills(id,owner_id,name,slug,description,instructions,updated_at)
-           SELECT ?,?,?,?,?,?,?
-           WHERE (SELECT COUNT(*) FROM chat_skills WHERE owner_id=?)<?
-             AND (SELECT COUNT(*) FROM chat_skills WHERE owner_id LIKE ?)<?`,
-        )
-        .bind(
-          id,
-          owner,
-          input.name,
-          input.slug,
-          input.description,
-          input.instructions,
-          now,
-          owner,
-          GUEST_MAX_SKILLS,
-          GUEST_OWNER_LIKE,
-          guestMaxGlobalSkills(),
-        )
-        .run();
-      if (!result.meta.changes)
+      const results = await db().batch([
+        guestQuotaLock(),
+        db()
+          .prepare(
+            `INSERT INTO chat_skills(id,owner_id,name,slug,description,instructions,updated_at)
+             SELECT ?,?,?,?,?,?,?
+             WHERE (SELECT COUNT(*) FROM chat_skills WHERE owner_id=?)<?
+               AND (SELECT COUNT(*) FROM chat_skills WHERE owner_id LIKE ?)<?`,
+          )
+          .bind(
+            id,
+            owner,
+            input.name,
+            input.slug,
+            input.description,
+            input.instructions,
+            now,
+            owner,
+            GUEST_MAX_SKILLS,
+            GUEST_OWNER_LIKE,
+            guestMaxGlobalSkills(),
+          ),
+      ]);
+      if (!results[1]?.meta.changes)
         throw new FinalsError(
           "Guest skill limit reached. Delete an existing skill or sign in for more.",
           429,

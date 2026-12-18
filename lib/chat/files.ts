@@ -1,5 +1,6 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
+  GUEST_MAX_CHUNK_CHARS,
   GUEST_MAX_CHUNKS,
   GUEST_MAX_EXTRACT_OFFSET,
   GUEST_MAX_EXTRACT_PAGES,
@@ -7,7 +8,13 @@ import {
   GUEST_MAX_FILES,
   GUEST_MAX_OWNER_BYTES,
   GUEST_OWNER_LIKE,
+  GUEST_UPLOAD_RESERVATION_TTL_MS,
+  activeGuestAttachmentSql,
   guestMaxGlobalBytes,
+  guestMaxGlobalChunkChars,
+  guestMaxGlobalChunks,
+  guestQuotaLock,
+  type QuotaSql,
 } from "./guest-limits";
 import {
   abortMultipartUploadIfExists,
@@ -43,6 +50,132 @@ function present(row: Row) {
     createdAt: row.created_at,
   };
 }
+
+type StaleUpload = {
+  id: string;
+  thread_id: string;
+  user_id: string;
+  object_key: string;
+  upload_id: string | null;
+  state: string | null;
+};
+
+export async function purgeExpiredGuestUploads(
+  now = Date.now(),
+  limit = 5,
+) {
+  const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
+  const { results } = await db()
+    .prepare(
+      `SELECT a.id,a.thread_id,a.user_id,a.object_key,s.upload_id,s.state
+       FROM chat_attachments a
+       LEFT JOIN chat_upload_sessions s ON s.attachment_id=a.id
+       WHERE a.user_id LIKE ? AND a.status='uploading' AND (
+         (s.attachment_id IS NULL AND a.created_at < ?)
+         OR (s.state='open' AND s.created_at < ?)
+         OR (s.state IN ('part','completing','deleting') AND (s.lease_at IS NULL OR s.lease_at < ?))
+       )
+       ORDER BY a.created_at LIMIT ?`,
+    )
+    .bind(GUEST_OWNER_LIKE, cutoff, cutoff, cutoff, limit)
+    .all<StaleUpload>();
+  let removed = 0;
+  for (const row of results) {
+    let claimedToken: string | undefined;
+    try {
+      if (row.state === null) {
+        const claimed = await db()
+          .prepare(
+            `DELETE FROM chat_attachments
+             WHERE id=? AND user_id=? AND status='uploading' AND created_at<?
+               AND NOT EXISTS (SELECT 1 FROM chat_upload_sessions s WHERE s.attachment_id=chat_attachments.id)
+             RETURNING id`,
+          )
+          .bind(row.id, row.user_id, cutoff)
+          .first<{ id: string }>();
+        if (!claimed) continue;
+        const shards = await db()
+          .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
+          .bind(row.id)
+          .all<{ object_key: string }>();
+        for (const shard of shards.results)
+          await bucket().delete(shard.object_key).catch(() => {});
+        await bucket().delete(row.object_key).catch(() => {});
+        await db().batch([
+          db()
+            .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
+            .bind(row.id),
+          db()
+            .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?")
+            .bind(row.id),
+        ]);
+        removed++;
+        continue;
+      }
+      claimedToken = crypto.randomUUID();
+      const claim = await db()
+        .prepare(
+          `UPDATE chat_upload_sessions SET state='deleting', lease_token=?, lease_at=?
+           WHERE attachment_id=? AND (
+             (state='open' AND created_at < ?)
+             OR (state IN ('part','completing','deleting') AND (lease_at IS NULL OR lease_at < ?))
+           )`,
+        )
+        .bind(claimedToken, now, row.id, cutoff, cutoff)
+        .run();
+      if (!claim.meta.changes) {
+        claimedToken = undefined;
+        continue;
+      }
+      if (
+        row.state !== "complete" &&
+        row.upload_id &&
+        !(await bucket().head(row.object_key))
+      )
+        await abortMultipartUploadIfExists(row.object_key, row.upload_id);
+      const shards = await db()
+        .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
+        .bind(row.id)
+        .all<{ object_key: string }>();
+      for (const shard of shards.results)
+        await bucket().delete(shard.object_key).catch(() => {});
+      await bucket().delete(row.object_key).catch(() => {});
+      await db().batch([
+        db()
+          .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
+          .bind(row.id),
+        db()
+          .prepare("DELETE FROM chat_upload_parts WHERE attachment_id=?")
+          .bind(row.id),
+        db()
+          .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?")
+          .bind(row.id),
+        db()
+          .prepare(
+            `DELETE FROM chat_attachments WHERE id=? AND user_id=? AND status='uploading'
+             AND EXISTS (SELECT 1 FROM chat_upload_sessions s WHERE s.attachment_id=chat_attachments.id AND s.lease_token=?)`,
+          )
+          .bind(row.id, row.user_id, claimedToken),
+        db()
+          .prepare(
+            "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
+          )
+          .bind(row.id, claimedToken),
+      ]);
+      removed++;
+    } catch {
+      if (claimedToken)
+        await db()
+          .prepare(
+            "UPDATE chat_upload_sessions SET state='open',lease_token=NULL,lease_at=NULL WHERE attachment_id=? AND lease_token=?",
+          )
+          .bind(row.id, claimedToken)
+          .run()
+          .catch(() => {});
+    }
+  }
+  return removed;
+}
 export async function listAttachments(thread: string, user: string) {
   await owned(thread, user);
   const rows = await db()
@@ -58,6 +191,7 @@ export async function uploadAttachment(
   thread: string,
   user: string,
   guest = false,
+  beforeWrite?: () => Promise<void>,
 ) {
   await owned(thread, user);
   const url = new URL(request.url);
@@ -99,40 +233,57 @@ export async function uploadAttachment(
         : "Files must be between 1 byte and 25 MiB.",
       413,
     );
+  await beforeWrite?.();
+  if (guest) await purgeExpiredGuestUploads().catch(() => {});
   const id = crypto.randomUUID(),
     key = `${guest ? "guest-chat" : "private-chat"}/${crypto.randomUUID()}/${id}`;
   const created = Date.now();
+  const cutoff = created - GUEST_UPLOAD_RESERVATION_TTL_MS;
+  const active = activeGuestAttachmentSql("a");
   const reservation = guest
-    ? await db()
-        .prepare(
-          `INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at)
-           SELECT ?, ?, ?, ?, ?, ?, ?, 'uploading', NULL, ?
-           WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting')
-             AND (SELECT COUNT(*) FROM chat_attachments WHERE user_id = ?) < ?
-             AND (SELECT COALESCE(SUM(size), 0) FROM chat_attachments WHERE user_id = ?) + ? <= ?
-             AND (SELECT COALESCE(SUM(size), 0) FROM chat_attachments WHERE user_id LIKE ?) + ? <= ?`,
-        )
-        .bind(
-          id,
-          thread,
-          user,
-          name,
-          mime,
-          length,
-          key,
-          created,
-          thread,
-          user,
-          user,
-          GUEST_MAX_FILES,
-          user,
-          length,
-          GUEST_MAX_OWNER_BYTES,
-          GUEST_OWNER_LIKE,
-          length,
-          guestMaxGlobalBytes(),
-        )
-        .run()
+    ? (
+        await db().batch([
+          guestQuotaLock(),
+          db()
+            .prepare(
+              `INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at)
+               SELECT ?, ?, ?, ?, ?, ?, ?, 'uploading', NULL, ?
+               WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting')
+                 AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id = ? AND ${active}) < ?
+                 AND (SELECT COALESCE(SUM(a.size), 0) FROM chat_attachments a WHERE a.user_id = ? AND ${active}) + ? <= ?
+                 AND (SELECT COALESCE(SUM(a.size), 0) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active}) + ? <= ?`,
+            )
+            .bind(
+              id,
+              thread,
+              user,
+              name,
+              mime,
+              length,
+              key,
+              created,
+              thread,
+              user,
+              user,
+              cutoff,
+              cutoff,
+              cutoff,
+              GUEST_MAX_FILES,
+              user,
+              cutoff,
+              cutoff,
+              cutoff,
+              length,
+              GUEST_MAX_OWNER_BYTES,
+              GUEST_OWNER_LIKE,
+              cutoff,
+              cutoff,
+              cutoff,
+              length,
+              guestMaxGlobalBytes(),
+            ),
+        ])
+      )[1]
     : await db()
         .prepare(
           "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at) SELECT ?, ?, ?, ?, ?, ?, ?, 'uploading', NULL, ? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id = ? AND user_id = ?) < ?",
@@ -153,7 +304,7 @@ export async function uploadAttachment(
           MAX_FILES,
         )
         .run();
-  if (!reservation.meta.changes)
+  if (!reservation?.meta.changes)
     throw new FinalsError(
       guest
         ? "Guest file storage limit reached. Delete an existing file or sign in for more space."
@@ -413,6 +564,94 @@ export type ExtractPage = {
   content: string;
   locator?: { page?: number; slide?: number; section?: string };
 };
+
+function guestChunkQuotaSql(
+  owner: string,
+  excludeRange: { attachmentId: string; start?: number; end?: number },
+  incomingCount: number,
+  incomingChars: number,
+  maxChunks = GUEST_MAX_CHUNKS,
+): QuotaSql {
+  const args: unknown[] = [];
+  const exclusion = () => {
+    if (
+      excludeRange.start !== undefined &&
+      excludeRange.end !== undefined
+    ) {
+      args.push(
+        excludeRange.attachmentId,
+        excludeRange.start,
+        excludeRange.end,
+      );
+      return " AND NOT (c.attachment_id=? AND c.ordinal>=? AND c.ordinal<?)";
+    }
+    args.push(excludeRange.attachmentId);
+    return " AND c.attachment_id!=?";
+  };
+  const ownerClause = (metric: string) => {
+    let sql = `(SELECT ${metric} FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE a.user_id=?`;
+    args.push(owner);
+    sql += exclusion() + ")";
+    return sql;
+  };
+  const globalClause = (metric: string) => {
+    let sql = `(SELECT ${metric} FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id JOIN chat_threads t ON t.id=a.thread_id WHERE t.owner_id LIKE ?`;
+    args.push(GUEST_OWNER_LIKE);
+    sql += exclusion() + ")";
+    return sql;
+  };
+  const parts: string[] = [];
+  parts.push(`${ownerClause("COUNT(*)")}+?<=?`);
+  args.push(incomingCount, maxChunks);
+  parts.push(
+    `${ownerClause("COALESCE(SUM(length(c.content)),0)")}+?<=?`,
+  );
+  args.push(incomingChars, GUEST_MAX_CHUNK_CHARS);
+  parts.push(`${globalClause("COUNT(*)")}+?<=?`);
+  args.push(incomingCount, guestMaxGlobalChunks());
+  parts.push(
+    `${globalClause("COALESCE(SUM(length(c.content)),0)")}+?<=?`,
+  );
+  args.push(incomingChars, guestMaxGlobalChunkChars());
+  return { sql: parts.join(" AND "), args };
+}
+
+function guestChunksInsert(
+  attachmentId: string,
+  rows: {
+    id: string;
+    ordinal: number;
+    content: string;
+    locator: string;
+  }[],
+  quota: QuotaSql,
+) {
+  const rowSql = rows
+    .map(
+      () =>
+        "SELECT ? AS id, ? AS attachment_id, ? AS ordinal, ? AS content, ? AS locator",
+    )
+    .join(" UNION ALL ");
+  const rowArgs: unknown[] = [];
+  for (const row of rows)
+    rowArgs.push(
+      row.id,
+      attachmentId,
+      row.ordinal,
+      row.content,
+      row.locator,
+    );
+  const incoming = db()
+    .prepare(
+      `INSERT INTO chat_attachment_chunks(id,attachment_id,ordinal,content,locator)
+       SELECT id,attachment_id,ordinal,content,locator FROM (${rowSql}) AS incoming
+       WHERE ${quota.sql}
+       ON CONFLICT(attachment_id,ordinal) DO UPDATE SET content=excluded.content,locator=excluded.locator`,
+    )
+    .bind(...rowArgs, ...quota.args);
+  return db().batch([guestQuotaLock(), incoming]);
+}
+
 export async function saveExtractedPages(
   thread: string,
   user: string,
@@ -421,6 +660,7 @@ export async function saveExtractedPages(
   offset: number,
   done: boolean,
   guest = false,
+  beforeWrite?: () => Promise<void>,
 ) {
   await owned(thread, user);
   if (
@@ -462,44 +702,61 @@ export async function saveExtractedPages(
     .bind(id, thread, user)
     .first();
   if (!row) throw new FinalsError("File not found.", 404);
-  if (guest) {
-    const existing = await db()
-      .prepare(
-        `SELECT COUNT(*) AS count
-         FROM chat_attachment_chunks c
-         JOIN chat_attachments a ON a.id = c.attachment_id
-         WHERE a.user_id = ?
-           AND NOT (c.attachment_id = ? AND c.ordinal >= ? AND c.ordinal < ?)`,
-      )
-      .bind(user, id, offset, offset + pages.length)
-      .first<{ count: number }>();
-    if (Number(existing?.count ?? 0) + pages.length > GUEST_MAX_CHUNKS)
+  await beforeWrite?.();
+  if (guest && pages.length) {
+    const rows = pages.map((page, i) => ({
+      id: crypto.randomUUID(),
+      ordinal: offset + i,
+      content: page.content,
+      locator: JSON.stringify(page.locator ?? {}),
+    }));
+    const chars = pages.reduce((total, page) => total + page.content.length, 0);
+    const quota = guestChunkQuotaSql(
+      user,
+      {
+        attachmentId: id,
+        start: offset,
+        end: offset + pages.length,
+      },
+      pages.length,
+      chars,
+    );
+    const result = await guestChunksInsert(id, rows, quota);
+    if (Number(result[1]?.meta.changes ?? 0) !== pages.length)
       throw new FinalsError(
         "Guest document extraction limit reached. Delete an existing file or sign in for more space.",
         429,
       );
+  } else if (!guest) {
+    const statements = pages.map((page, i) =>
+      db()
+        .prepare(
+          "INSERT INTO chat_attachment_chunks (id, attachment_id, ordinal, content, locator) VALUES (?, ?, ?, ?, ?) ON CONFLICT (attachment_id, ordinal) DO UPDATE SET content = excluded.content, locator = excluded.locator",
+        )
+        .bind(
+          crypto.randomUUID(),
+          id,
+          offset + i,
+          page.content,
+          JSON.stringify(page.locator ?? {}),
+        ),
+    );
+    statements.push(
+      db()
+        .prepare(
+          "UPDATE chat_attachments SET status = ? WHERE id = ? AND thread_id = ? AND user_id = ?",
+        )
+        .bind(done ? "ready" : "processing", id, thread, user),
+    );
+    await db().batch(statements);
+    return;
   }
-  const statements = pages.map((page, i) =>
-    db()
-      .prepare(
-        "INSERT INTO chat_attachment_chunks (id, attachment_id, ordinal, content, locator) VALUES (?, ?, ?, ?, ?) ON CONFLICT (attachment_id, ordinal) DO UPDATE SET content = excluded.content, locator = excluded.locator",
-      )
-      .bind(
-        crypto.randomUUID(),
-        id,
-        offset + i,
-        page.content,
-        JSON.stringify(page.locator ?? {}),
-      ),
-  );
-  statements.push(
-    db()
-      .prepare(
-        "UPDATE chat_attachments SET status = ? WHERE id = ? AND thread_id = ? AND user_id = ?",
-      )
-      .bind(done ? "ready" : "processing", id, thread, user),
-  );
-  await db().batch(statements);
+  await db()
+    .prepare(
+      "UPDATE chat_attachments SET status = ? WHERE id = ? AND thread_id = ? AND user_id = ?",
+    )
+    .bind(done ? "ready" : "processing", id, thread, user)
+    .run();
 }
 
 export async function indexTextAttachment(
@@ -520,27 +777,35 @@ export async function indexTextAttachment(
   });
   if (!object) throw new FinalsError("File not found.", 404);
   const text = (await object.text()).slice(0, 1000000);
-  let chunks: string[] = text.match(/[\s\S]{1,4000}/g) ?? [];
+  const chunks: string[] = text.match(/[\s\S]{1,4000}/g) ?? [];
   if (guestQuota) {
-    const existing = await db()
-      .prepare(
-        `SELECT COUNT(*) AS count
-         FROM chat_attachment_chunks c
-         JOIN chat_attachments a ON a.id = c.attachment_id
-         WHERE a.user_id = ? AND c.attachment_id != ?`,
-      )
-      .bind(guestQuota.owner, id)
-      .first<{ count: number }>();
-    const remaining = Math.max(
-      0,
-      guestQuota.maxChunks - Number(existing?.count ?? 0),
-    );
-    if (chunks.length > remaining)
-      throw new FinalsError(
-        "Guest document extraction limit reached. Delete an existing file or sign in for more space.",
-        429,
+    if (chunks.length) {
+      const rows = chunks.map((content, ordinal) => ({
+        id: crypto.randomUUID(),
+        ordinal,
+        content,
+        locator: JSON.stringify({ section: `Section ${ordinal + 1}` }),
+      }));
+      const chars = chunks.reduce((total, content) => total + content.length, 0);
+      const quota = guestChunkQuotaSql(
+        guestQuota.owner,
+        { attachmentId: id },
+        chunks.length,
+        chars,
+        guestQuota.maxChunks,
       );
-    chunks = chunks.slice(0, remaining);
+      const result = await guestChunksInsert(id, rows, quota);
+      if (Number(result[1]?.meta.changes ?? 0) !== chunks.length)
+        throw new FinalsError(
+          "Guest document extraction limit reached. Delete an existing file or sign in for more space.",
+          429,
+        );
+    }
+    await db()
+      .prepare("UPDATE chat_attachments SET status='ready' WHERE id=?")
+      .bind(id)
+      .run();
+    return "ready";
   }
   const statements = chunks.map((content, ordinal) =>
     db()

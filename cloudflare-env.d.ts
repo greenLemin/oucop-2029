@@ -35,6 +35,10 @@ declare namespace Cloudflare {
     FINALS_GUEST_CHAT_MAX_GLOBAL_THREADS?: string;
     FINALS_GUEST_CHAT_MAX_GLOBAL_SKILLS?: string;
     FINALS_GUEST_CHAT_MAX_GLOBAL_BYTES?: string;
+    FINALS_GUEST_CHAT_MAX_GLOBAL_CHUNKS?: string;
+    FINALS_GUEST_CHAT_MAX_GLOBAL_CHUNK_CHARS?: string;
+    FINALS_GUEST_CHAT_MAX_GLOBAL_MESSAGES?: string;
+    FINALS_GUEST_CHAT_MAX_GLOBAL_MESSAGE_CHARS?: string;
 
     // Optional guided-learning model overrides
     GUIDED_LEARNING_TEXT_MODEL?: string;
