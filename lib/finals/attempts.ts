@@ -1,6 +1,6 @@
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
-import { activeCourses, drillPool, drillQuestions, findCourse, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, versionTitle } from "./catalog";
+import { activeCourses, drillPool, drillQuestions, findCourse, objectiveScores, publicQuestion, questionBankMap, resolveQuestions, reviewQuestion, versionTitle } from "./catalog";
 import { calculationDrill } from "./calculation-templates";
 import { db, FinalsError } from "./db";
 import { readySet, readySets } from "./custom-store";
@@ -196,13 +196,13 @@ export async function latestCoursePractice(scope: Scope) {
       ) AS rank FROM finals_attempts
       WHERE user_id=? AND course=? AND version IS NOT NULL AND custom_exam_id IS NULL
         AND (submitted_at IS NOT NULL OR deadline IS NULL OR deadline>?)
-    ) WHERE rank=1`).bind(scope.user, scope.course, Date.now()).all<VersionActivity>().catch(() => null),
+    ) AS ranked WHERE rank=1`).bind(scope.user, scope.course, Date.now()).all<VersionActivity>(),
   ]);
   const expired = latestSubmitted?.deadline != null && latestSubmitted.submitted_at != null &&
     latestSubmitted.submitted_at >= latestSubmitted.deadline
     ? summary(await reconcileScore(scope, latestSubmitted), scope.data)
     : null;
-  return { open, expired, versions: versions?.results ?? [] };
+  return { open, expired, versions: versions.results };
 }
 
 export async function latestLauncherResult(user: string) {
@@ -289,8 +289,11 @@ async function reviewRecords(scope: Scope, cache?: ReviewRequestCache) {
   const parsed = rows.results.map((row) => ({ row, state: parse(row) }));
   const ids = [...new Set(parsed.flatMap(({ row, state }) => !state.snapshot && row.custom_exam_id ? [row.custom_exam_id] : []))];
   const [saved, corrections] = await Promise.all([loadCustomExams(scope, ids, cache), cachedCorrections(scope, cache)]);
+  let bank: ReadonlyMap<string, Question> | undefined;
   for (const { row, state } of parsed) {
-    const original = state.snapshot ?? (row.custom_exam_id ? saved.get(row.custom_exam_id) ?? [] : resolveQuestions(scope.data, state.questionIds));
+    const original = state.snapshot ?? (row.custom_exam_id
+      ? saved.get(row.custom_exam_id) ?? []
+      : resolveQuestions(scope.data, state.questionIds, bank ??= questionBankMap(scope.data)));
     const { questions } = await applyQuestionCorrections(scope, original, corrections);
     for (const question of questions) {
       const record = { question, state, attemptId: row.id };
@@ -317,6 +320,7 @@ async function importReviewHistory(scope: Scope, cache?: ReviewRequestCache) {
     const customIds = [...new Set(parsed.flatMap(({ row, state }) => !state.snapshot && row.custom_exam_id ? [row.custom_exam_id] : []))];
     const [saved, corrections] = await Promise.all([loadCustomExams(scope, customIds, cache), cachedCorrections(scope, cache)]);
     const resolved = new Map<string, Question[]>();
+    let bank: ReadonlyMap<string, Question> | undefined;
     for (const { row, state } of parsed) {
       let original: Question[];
       if (state.snapshot) {
@@ -326,7 +330,7 @@ async function importReviewHistory(scope: Scope, cache?: ReviewRequestCache) {
         if (!questions) throw new FinalsError("Exam questions are unavailable.", 404);
         original = questions;
       } else {
-        original = resolveQuestions(scope.data, state.questionIds);
+        original = resolveQuestions(scope.data, state.questionIds, bank ??= questionBankMap(scope.data));
       }
       resolved.set(row.id, (await applyQuestionCorrections(scope, original, corrections)).questions);
     }
@@ -363,8 +367,11 @@ async function reviewDetails(scope: Scope, entries: ReviewStateRow[], cache?: Re
   const customIds = [...new Set(parsed.flatMap(({ row, state }) => !state.snapshot && row.custom_exam_id ? [row.custom_exam_id] : []))];
   const saved = await loadCustomExams(scope, customIds, cache);
   const attempts = new Map<string, { questionsById: Map<string, Question>; state: AttemptState }>();
+  let bank: ReadonlyMap<string, Question> | undefined;
   for (const { row, state } of parsed) {
-    const original = state.snapshot ?? (row.custom_exam_id ? saved.get(row.custom_exam_id) ?? [] : resolveQuestions(scope.data, state.questionIds));
+    const original = state.snapshot ?? (row.custom_exam_id
+      ? saved.get(row.custom_exam_id) ?? []
+      : resolveQuestions(scope.data, state.questionIds, bank ??= questionBankMap(scope.data)));
     const { questions } = await applyQuestionCorrections(scope, original, corrections);
     attempts.set(row.id, { questionsById: new Map(questions.map((q) => [q.id, q])), state });
   }
