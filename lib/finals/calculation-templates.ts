@@ -60,29 +60,10 @@ const labels: Record<string, string> = {
   ftu: "Fingertip units per application", applicationsPerDay: "Applications per day", days: "Days of treatment",
 };
 
-export type CalculationDrillCapabilities = {
-  supported: boolean;
-  topics: string[];
-  title: string;
-  legacyTitles: string[];
-};
-
 export function eligibleTemplates(course: string, objectives: Objective[]) {
   const allowed = new Set(objectives.map(({ id }) => id));
   return templates.filter(({ id, courseId, objectiveIds }) => courseId === course &&
     id !== "warfarin-weekly-dose-percentage" && objectiveIds.some((objective) => allowed.has(objective)));
-}
-
-export function calculationDrillCapabilities(course: string, objectives: Objective[]): CalculationDrillCapabilities {
-  const eligible = eligibleTemplates(course, objectives);
-  const eligibleObjectives = new Set(eligible.flatMap(({ objectiveIds }) => objectiveIds));
-  const topics = [...new Set(objectives.filter(({ id }) => eligibleObjectives.has(id)).map(({ topic }) => topic))];
-  return {
-    supported: eligible.length > 0,
-    topics,
-    title: "Calculation drill",
-    legacyTitles: course === "pharmacokinetics" ? ["PK calculation drill"] : [],
-  };
 }
 
 export function evaluateCalculation(id: string, inputs: Record<string, number>, decimals: number) {

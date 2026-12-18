@@ -45,6 +45,7 @@ function CourseSwitcher({
       <div
         ref={popoverRef}
         id={id}
+        role="dialog"
         popover="auto"
         className="app-popover app-popover-courses"
         data-placement="bottom"

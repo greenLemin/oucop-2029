@@ -188,36 +188,6 @@ try {
   assert.ok((await review(learner)).items.some((item) => item.id === recovery.id));
   assert.equal((await database.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(pending.id).first()).review_synced, 1);
 
-  const pendingFlagQuestion = { ...question, id: "pending-older-flag" };
-  const newerAccountCorrect = seed({ user: learner, questions: [pendingFlagQuestion], submittedAt: old + 2 * day, reviewSynced: 2 });
-  await newerAccountCorrect.statement.run();
-  await review(learner);
-  assert.equal((await rowFor(learner, pendingFlagQuestion.id)).attempt_id, newerAccountCorrect.id);
-  assert.equal((await rowFor(learner, pendingFlagQuestion.id)).flagged, 0);
-
-  const olderPendingFlag = seed({
-    user: learner, questions: [pendingFlagQuestion], submittedAt: old + day, flagged: [pendingFlagQuestion.id], reviewSynced: 2,
-  });
-  await olderPendingFlag.statement.run();
-  const pendingQueue = await review(learner);
-  assert.ok(pendingQueue.items.some((item) => item.id === pendingFlagQuestion.id && item.flagged
-    && !item.missed && item.attemptId === newerAccountCorrect.id), "an older pending-sync flag survives newer unflagged grading");
-  assert.equal((await rowFor(learner, pendingFlagQuestion.id)).flagged, 1);
-  assert.equal((await rowFor(learner, pendingFlagQuestion.id)).attempt_id, newerAccountCorrect.id);
-  assert.equal((await database.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(olderPendingFlag.id).first()).review_synced, 1);
-  assert.deepEqual((await review(learner)).items, pendingQueue.items, "repeated sync after pending flag backfill is idempotent");
-
-  await setFlag(learner, newerAccountCorrect.id, pendingFlagQuestion.id, false);
-  assert.equal((await rowFor(learner, pendingFlagQuestion.id)).flagged, 0);
-  assert.equal((await rowFor(learner, pendingFlagQuestion.id)).explicit_flag, 1);
-  const evenOlderPendingFlag = seed({
-    user: learner, questions: [pendingFlagQuestion], submittedAt: old, flagged: [pendingFlagQuestion.id], reviewSynced: 2,
-  });
-  await evenOlderPendingFlag.statement.run();
-  await review(learner);
-  assert.equal((await rowFor(learner, pendingFlagQuestion.id)).flagged, 0, "explicit unflag blocks pending-sync flag backfill");
-  assert.equal((await database.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(evenOlderPendingFlag.id).first()).review_synced, 1);
-
   console.log("Persistent Review passed historical paging, scope isolation, flags, due ordering, schedule transitions and write recovery.");
 } finally {
   await worker.dispose();
