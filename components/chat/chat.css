@@ -147,7 +147,6 @@
 }
 
 .chat-search-wrap input:focus {
-  outline: none;
   border-color: var(--accent-line);
   background: var(--surface);
 }
@@ -1284,7 +1283,7 @@
   max-height: 200px;
   padding: 0.25rem 0.35rem;
   border: 0;
-  outline: none;
+  border-radius: var(--radius-sm, 8px);
   resize: none;
   background: transparent;
   color: var(--ink);
