@@ -1,0 +1,154 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import type { RefObject } from "react";
+
+const FOCUSABLE_SELECTOR = [
+  "a[href]",
+  "area[href]",
+  "button:not([disabled])",
+  "input:not([disabled]):not([type='hidden'])",
+  "select:not([disabled])",
+  "textarea:not([disabled])",
+  "iframe",
+  "summary",
+  "[contenteditable]:not([contenteditable='false'])",
+  "[tabindex]:not([tabindex='-1'])",
+].join(",");
+
+export function getVisibleFocusableElements(
+  container: HTMLElement,
+): HTMLElement[] {
+  return Array.from(
+    container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+  ).filter((el) => {
+    if (el.hasAttribute("disabled") || el.closest("[inert], [hidden]")) {
+      return false;
+    }
+    const style = window.getComputedStyle(el);
+    if (
+      style.display === "none" ||
+      style.visibility === "hidden" ||
+      style.visibility === "collapse"
+    ) {
+      return false;
+    }
+    return el.getClientRects().length > 0;
+  });
+}
+
+export function resolveNextTrapFocusIndex(
+  currentIndex: number,
+  count: number,
+  shiftKey: boolean,
+): number | null {
+  if (count <= 0) return null;
+  if (shiftKey) {
+    return currentIndex <= 0 ? count - 1 : null;
+  }
+  return currentIndex < 0 || currentIndex >= count - 1 ? 0 : null;
+}
+
+function hasExternalOpenDialog(container: HTMLElement): boolean {
+  const dialogs = document.querySelectorAll<HTMLDialogElement>("dialog[open]");
+  for (const dialog of dialogs) {
+    if (!container.contains(dialog)) return true;
+  }
+  return false;
+}
+
+export function useModalFocusTrap({
+  active,
+  containerRef,
+  initialFocusRef,
+  returnFocusRef,
+  onEscape,
+  inertSelectors = [],
+}: {
+  active: boolean;
+  containerRef: RefObject<HTMLElement | null>;
+  initialFocusRef?: RefObject<HTMLElement | null>;
+  returnFocusRef?: RefObject<HTMLElement | null>;
+  onEscape?: () => void;
+  inertSelectors?: readonly string[];
+}) {
+  const wasActiveRef = useRef(false);
+  const inertKey = inertSelectors.join("\0");
+
+  useEffect(() => {
+    if (!active) {
+      if (wasActiveRef.current) {
+        wasActiveRef.current = false;
+        returnFocusRef?.current?.focus();
+      }
+      return;
+    }
+
+    wasActiveRef.current = true;
+    const container = containerRef.current;
+    if (!container) return;
+
+    const inertRecords: { el: HTMLElement; prev: boolean }[] = [];
+    const selectors = inertKey ? inertKey.split("\0") : [];
+    for (const selector of selectors) {
+      for (const el of document.querySelectorAll<HTMLElement>(selector)) {
+        if (container.contains(el)) continue;
+        inertRecords.push({ el, prev: el.inert });
+        el.inert = true;
+      }
+    }
+
+    const initialTarget =
+      initialFocusRef?.current ?? getVisibleFocusableElements(container)[0];
+    initialTarget?.focus();
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (hasExternalOpenDialog(container)) return;
+
+      if (event.key === "Escape") {
+        if (
+          event.defaultPrevented ||
+          container.querySelector(":popover-open")
+        ) {
+          return;
+        }
+        if (onEscape) {
+          event.preventDefault();
+          onEscape();
+        }
+        return;
+      }
+
+      if (event.key !== "Tab") return;
+      const focusables = getVisibleFocusableElements(container);
+      if (focusables.length === 0) {
+        event.preventDefault();
+        container.focus();
+        return;
+      }
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      const currentIndex =
+        activeEl && container.contains(activeEl)
+          ? focusables.indexOf(activeEl)
+          : -1;
+      const wrapIndex = resolveNextTrapFocusIndex(
+        currentIndex,
+        focusables.length,
+        event.shiftKey,
+      );
+      if (wrapIndex !== null) {
+        event.preventDefault();
+        focusables[wrapIndex]?.focus();
+      }
+    };
+
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      for (const { el, prev } of inertRecords) {
+        el.inert = prev;
+      }
+    };
+  }, [active, containerRef, initialFocusRef, returnFocusRef, onEscape, inertKey]);
+}

@@ -1,10 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
-import { useAnchoredPopover } from "./popover";
+import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import type { AttachmentItem, Model, Skill } from "./types";
 
 type Props = {
@@ -60,13 +60,18 @@ function fileIcon(name: string) {
 export function ChatComposer(props: Props) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const skillListboxId = useId();
   const [dragging, setDragging] = useState(false);
   const [skillIndex, setSkillIndex] = useState(0);
+  const [dismissedSkillText, setDismissedSkillText] = useState<string | null>(
+    null,
+  );
   const {
     id: ringPopoverId,
     triggerRef: ringTriggerRef,
     popoverRef: ringPopoverRef,
-  } = useAnchoredPopover("end");
+    open: ringPopoverOpen,
+  } = useAnchoredPopover({ placement: "top", align: "end" });
 
   const triggerMatch = /(?:^|\s)[@/]([a-z0-9-]*)$/i.exec(props.text);
   const matchingSkills = triggerMatch
@@ -74,9 +79,14 @@ export function ChatComposer(props: Props) {
         s.slug.startsWith(triggerMatch[1].toLowerCase()),
       )
     : [];
+  const showSkillSuggestions =
+    matchingSkills.length > 0 && dismissedSkillText !== props.text;
   const activeSkillIndex = matchingSkills.length
     ? skillIndex % matchingSkills.length
     : 0;
+  const activeSkill = showSkillSuggestions
+    ? (matchingSkills[activeSkillIndex] ?? matchingSkills[0])
+    : undefined;
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -100,6 +110,7 @@ export function ChatComposer(props: Props) {
     );
     props.onActivateSkill(skill.id);
     setSkillIndex(0);
+    setDismissedSkillText(null);
     requestAnimationFrame(() => textareaRef.current?.focus());
   };
 
@@ -156,8 +167,9 @@ export function ChatComposer(props: Props) {
           if (dropped.length) props.onAddFiles(dropped);
         }}
       >
-        {matchingSkills.length > 0 && (
+        {showSkillSuggestions && (
           <div
+            id={skillListboxId}
             className="chat-skill-autocomplete"
             role="listbox"
             aria-label="Skill suggestions"
@@ -165,8 +177,10 @@ export function ChatComposer(props: Props) {
             {matchingSkills.map((s, idx) => (
               <button
                 key={s.id}
+                id={`${skillListboxId}-${s.id}`}
                 type="button"
                 role="option"
+                tabIndex={-1}
                 aria-selected={idx === activeSkillIndex}
                 className={idx === activeSkillIndex ? "is-highlighted" : ""}
                 onMouseEnter={() => setSkillIndex(idx)}
@@ -284,12 +298,22 @@ export function ChatComposer(props: Props) {
           ref={textareaRef}
           rows={1}
           value={props.text}
+          aria-controls={showSkillSuggestions ? skillListboxId : undefined}
+          aria-activedescendant={
+            activeSkill ? `${skillListboxId}-${activeSkill.id}` : undefined
+          }
           onChange={(e) => {
             setSkillIndex(0);
+            setDismissedSkillText(null);
             props.onTextChange(e.target.value);
           }}
           onKeyDown={(e) => {
-            if (matchingSkills.length > 0) {
+            if (showSkillSuggestions) {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setDismissedSkillText(props.text);
+                return;
+              }
               if (e.key === "ArrowDown") {
                 e.preventDefault();
                 setSkillIndex((i) => (i + 1) % matchingSkills.length);
@@ -302,7 +326,7 @@ export function ChatComposer(props: Props) {
                 );
                 return;
               }
-              if (e.key === "Enter" || e.key === "Tab") {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 applySkill(
                   matchingSkills[activeSkillIndex] ?? matchingSkills[0],
@@ -363,6 +387,7 @@ export function ChatComposer(props: Props) {
                 type="button"
                 className={"chat-context-ring " + ringTone}
                 popoverTarget={ringPopoverId}
+                aria-expanded={ringPopoverOpen}
                 aria-label={`Memory used: ${Math.round(clampedPct)}%`}
                 title={`Memory: ${Math.round(clampedPct)}% used`}
               >

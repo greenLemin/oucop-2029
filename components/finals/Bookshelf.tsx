@@ -5,7 +5,7 @@ import { BookOpen, List, History, Ellipsis, ClipboardList, MessageCircle, Sparkl
 import { courseLink } from "@/lib/finals/links";
 import { latestGuestPractice, latestGuestResult } from "@/lib/finals/guest-store";
 import type { AttemptSummary } from "@/lib/finals/types";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import { TimeRemaining } from "./TimeRemaining";
 
 type Book = {
@@ -30,7 +30,9 @@ const shortcuts = [
 ] as const;
 
 function StudyTools({ book, list }: { book: Book; list: boolean }) {
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu();
+  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({
+    itemSelector: "a.app-popover-item",
+  });
   const label = "Study tools for " + book.title;
   return <>
     <button type="button" className="book-tools" ref={triggerRef} popoverTarget={id}
