@@ -44,8 +44,8 @@ export function ModalDialog({
       ref={ref}
       className={"app-dialog" + (wide ? " is-wide" : "")}
       aria-labelledby={titleId}
-      closedby={locked ? "none" : "any"}
-      onClose={() => { if (!locked) onClose(); }}
+      closedby="any"
+      onClose={onClose}
       onCancel={(event) => { if (locked) event.preventDefault(); }}
       onPointerDown={(event) => {
         const el = ref.current;
