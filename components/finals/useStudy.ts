@@ -2,6 +2,7 @@
 import {useCallback,useEffect,useRef,useState} from "react";
 import type {StudyItem} from "@/lib/finals/study-items";
 import {courseApi} from "@/lib/finals/links";
+import {isPermanentHttpStatus, PermanentMergeError, TransientMergeError} from "@/lib/finals/guest-merge";
 type Entry={key:string;owner:string;course:string;item:StudyItem;pending:boolean};
 const key=(owner:string,course:string,id:string)=>JSON.stringify([owner,course,id]);
 const guest="guest";
@@ -51,11 +52,20 @@ function deleteGuestEntryIfUnchanged(entry:Entry):Promise<boolean>{
 const list=(owner:string,course:string):Promise<Entry[]>=>store("readonly",s=>s.index("scope").getAll([owner,course]));
 const put=(owner:string,course:string,item:StudyItem,pending:boolean)=>store("readwrite",s=>s.put({key:key(owner,course,item.id),owner,course,item,pending}));
 const visible=(entries:Entry[])=>entries.map(e=>e.item).filter(i=>!i.deleted).sort((a,b)=>b.updatedAt-a.updatedAt);
+function canonicalStudyItem(item:StudyItem):string{
+  const rest:Record<string,unknown>={...item};
+  delete rest.updatedAt;
+  return JSON.stringify(rest,(_key,value)=>value&&typeof value==="object"&&!Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a],[b])=>a.localeCompare(b)))
+    : value);
+}
 
 export type StudyImportResult={
   imported:number;
   rejected:number;
+  conflicts:number;
   errors:string[];
+  transientErrors:string[];
 };
 
 type CourseSyncResult={
@@ -63,10 +73,12 @@ type CourseSyncResult={
   account:string|null;
   imported:number;
   rejected:number;
+  conflicts:number;
+  errors:string[];
   transientErrors:string[];
 };
 
-const rejectedStatuses=new Set([400,404,409,413,422]);
+const interruptedMessage="Guest study sync was interrupted. Remaining items are safe in this browser.";
 
 async function sync(
   course:string,
@@ -77,22 +89,38 @@ async function sync(
   let after="",owner="";
   const remote=new Map<string,StudyItem>();
   do {
-    const r=await fetch(path+"?after="+encodeURIComponent(after),{cache:"no-store"});
+    let r:Response;
+    try{
+      r=await fetch(path+"?after="+encodeURIComponent(after),{cache:"no-store"});
+    }catch{
+      throw new TransientMergeError(interruptedMessage);
+    }
     if(r.status===404){
       const guestEntries=await list(guest,course);
-      if(!ready)return {status:"Sync delayed",account:null,imported:0,rejected:guestEntries.length,transientErrors:[]};
-      throw Error("Sync unavailable");
+      if(!ready)return {status:"Sync delayed",account:null,imported:0,rejected:guestEntries.length,conflicts:0,errors:[],transientErrors:[]};
+      throw new PermanentMergeError("Study sync is unavailable for this course.",404);
     }
-    if(!r.ok)throw Error("Sync unavailable");
-    const page=await r.json() as {account:string|null;items:StudyItem[];next:string};
+    if(!r.ok){
+      if(isPermanentHttpStatus(r.status))throw new PermanentMergeError("Study sync could not be completed for this course.",r.status);
+      throw new TransientMergeError(interruptedMessage,r.status);
+    }
+    let page:{account?:unknown;items?:unknown;next?:unknown};
+    try{
+      page=await r.json() as typeof page;
+    }catch{
+      throw new TransientMergeError("Study sync could not be confirmed. Remaining items are safe in this browser.");
+    }
+    if(!page||typeof page!=="object"||(page.account!==null&&typeof page.account!=="string")||!Array.isArray(page.items)){
+      throw new TransientMergeError("Study sync could not be confirmed. Remaining items are safe in this browser.");
+    }
     if(!page.account){
       ready?.(guest,visible(await list(guest,course)));
-      return {status:"Saved on this device",account:null,imported:0,rejected:0,transientErrors:[]};
+      return {status:"Saved on this device",account:null,imported:0,rejected:0,conflicts:0,errors:[],transientErrors:[]};
     }
-    if(owner&&owner!==page.account)throw Error("Account changed");
+    if(owner&&owner!==page.account)throw new PermanentMergeError("Account changed.");
     owner=page.account;
-    for(const item of page.items)remote.set(item.id,item);
-    after=page.next;
+    for(const item of page.items as StudyItem[])remote.set(item.id,item);
+    after=typeof page.next==="string"?page.next:"";
   }while(after);
 
   const local=await list(owner,course),imports=await list(guest,course);
@@ -111,43 +139,77 @@ async function sync(
       pending.set(entry.item.id,{item:entry.item,fromGuest:false});
     }
   }
+  let imported=0,rejected=0,conflicts=0,hasFailure=false;
+  const errors:string[]=[],transientErrors:string[]=[];
+  const conflictMessage=(fromGuest:boolean,guestEntry:Entry|undefined)=>fromGuest||guestEntry
+    ? "A guest study item conflicted with a newer saved copy. Its local copy remains in this browser."
+    : "A study item conflicted with a newer saved copy. Its local copy remains on this device.";
   for(const entry of imports){
-    const remoteUpdatedAt=remote.get(entry.item.id)?.updatedAt??-1;
+    const remoteItem=remote.get(entry.item.id);
+    const remoteUpdatedAt=remoteItem?.updatedAt??-1;
     const localPendingUpdatedAt=pending.get(entry.item.id)?.item.updatedAt??-1;
     if(entry.item.updatedAt>Math.max(remoteUpdatedAt,localPendingUpdatedAt)){
       pending.set(entry.item.id,{item:entry.item,fromGuest:true});
-    }else if(remoteUpdatedAt>=entry.item.updatedAt){
-      if(await deleteGuestEntryIfUnchanged(entry))onGuestItemRemoved?.(1);
+    }else if(remoteItem&&remoteUpdatedAt>=entry.item.updatedAt){
+      if(canonicalStudyItem(remoteItem)===canonicalStudyItem(entry.item)){
+        if(await deleteGuestEntryIfUnchanged(entry))onGuestItemRemoved?.(1);
+      }else{
+        hasFailure=true;
+        rejected++;
+        conflicts++;
+        errors.push(conflictMessage(true,entry));
+      }
     }
   }
 
-  let imported=0,rejected=0,hasFailure=false;
-  const transientErrors:string[]=[];
-
   for(const [id,{item,fromGuest}] of pending){
     const guestEntry=guestById.get(id);
+    let r:Response;
     try{
-      const r=await fetch(path,{
+      r=await fetch(path,{
         method:"POST",
         headers:{"Content-Type":"application/json"},
         body:JSON.stringify({account:owner,items:[item]}),
       });
-      if(r.ok){
+    }catch{
+      hasFailure=true;
+      transientErrors.push(interruptedMessage);
+      continue;
+    }
+    if(r.ok){
+      let saved:unknown;
+      try{
+        const payload=await r.json() as {saved?:unknown};
+        saved=payload&&typeof payload==="object"&&Array.isArray(payload.saved)?payload.saved[0]:undefined;
+      }catch{
+        hasFailure=true;
+        transientErrors.push("Study sync could not be confirmed. Remaining items are safe in this browser.");
+        continue;
+      }
+      if(saved===1){
         await put(owner,course,item,false);
         if(guestEntry){
           if(await deleteGuestEntryIfUnchanged(guestEntry))onGuestItemRemoved?.(1);
         }
         if(fromGuest)imported++;
-      }else if(rejectedStatuses.has(r.status)){
+      }else if(saved===0){
         hasFailure=true;
-        if(guestEntry)rejected++;
+        if(fromGuest||guestEntry)rejected++;
+        conflicts++;
+        errors.push(conflictMessage(fromGuest,guestEntry));
       }else{
         hasFailure=true;
-        transientErrors.push("Guest study sync was interrupted. Remaining items are safe in this browser.");
+        transientErrors.push("Study sync returned an unexpected response. Remaining items are safe in this browser.");
       }
-    }catch{
+    }else if(isPermanentHttpStatus(r.status)){
       hasFailure=true;
-      transientErrors.push("Guest study sync was interrupted. Remaining items are safe in this browser.");
+      if(fromGuest||guestEntry)rejected++;
+      errors.push(fromGuest||guestEntry
+        ? "A guest study item could not be saved. Its local copy remains in this browser."
+        : "A study item could not be saved. Its local copy remains on this device.");
+    }else{
+      hasFailure=true;
+      transientErrors.push(interruptedMessage);
     }
   }
 
@@ -160,6 +222,8 @@ async function sync(
     account:owner,
     imported,
     rejected,
+    conflicts,
+    errors:[...new Set(errors)],
     transientErrors:[...new Set(transientErrors)],
   };
 }
@@ -171,8 +235,8 @@ function serialize<T>(course:string,fn:()=>Promise<T>){
 export async function importStudy(onGuestItemRemoved?:(count:number)=>void):Promise<StudyImportResult>{
   const rows=await store("readonly",s=>s.getAll()) as Entry[];
   const courses=new Set(rows.filter(e=>e.owner===guest).map(e=>e.course));
-  let imported=0,rejected=0;
-  const errors:string[]=[];
+  let imported=0,rejected=0,conflicts=0;
+  const errors:string[]=[],transientErrors:string[]=[];
   for(const course of courses){
     try{
       const result=await serialize(course,()=>sync(course,undefined,onGuestItemRemoved));
@@ -182,12 +246,22 @@ export async function importStudy(onGuestItemRemoved?:(count:number)=>void):Prom
       }
       imported+=result.imported;
       rejected+=result.rejected;
-      errors.push(...result.transientErrors);
+      conflicts+=result.conflicts;
+      errors.push(...result.errors);
+      transientErrors.push(...result.transientErrors);
     }catch(cause){
-      errors.push(cause instanceof Error?cause.message:"Guest study items could not be imported.");
+      const message=cause instanceof Error?cause.message:"Guest study items could not be imported.";
+      if(cause instanceof PermanentMergeError)errors.push(message);
+      else transientErrors.push(message);
     }
   }
-  return {imported,rejected,errors:[...new Set(errors)]};
+  return {
+    imported,
+    rejected,
+    conflicts,
+    errors:[...new Set(errors)],
+    transientErrors:[...new Set(transientErrors)],
+  };
 }
 export function useStudy(course:string){
   const [items,setItems]=useState<StudyItem[]>([]),[status,setStatus]=useState("Loading…");

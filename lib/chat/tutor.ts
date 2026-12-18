@@ -21,6 +21,10 @@ export async function importTutorThreads(guestId: string, account: string) {
   }));
   const owners = transfers.map(({ from }) => from);
   const slots = owners.map(() => "?").join(",");
+  const existing = await database.prepare(`SELECT 1 AS found FROM chat_threads WHERE owner_id IN (${slots})
+    UNION ALL SELECT 1 FROM chat_skills WHERE owner_id IN (${slots}) LIMIT 1`)
+    .bind(...owners, ...owners).first();
+  if (!existing) return { threads: 0, skills: 0, imported: 0 };
   const busy = await database.prepare(`SELECT id FROM chat_threads
     WHERE owner_id IN (${slots}) AND active_run_id IS NOT NULL AND updated_at>? LIMIT 1`)
     .bind(...owners, Date.now() - 125000).first();

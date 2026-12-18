@@ -1,3 +1,5 @@
+import { isPermanentHttpStatus, PermanentMergeError, TransientMergeError } from "@/lib/finals/guest-merge";
+
 // Synchronize guest Tutor threads/skills into the signed-in account.
 // Checks once per browser session even if localStorage lost the marker, and preserves
 // the marker with an expiredSession warning when the signed guest cookie is missing/expired.
@@ -48,14 +50,20 @@ export async function syncGuestTutor(options?: { force?: boolean }): Promise<Tut
     return { status: "skipped", threads: 0, skills: 0, imported: 0, expiredSession: false };
   }
   pending ??= fetch("/api/finals/tutor-import", { method: "POST" })
+    .catch(() => {
+      throw new TransientMergeError("Guest Tutor chats couldn’t sync. Check your connection and retry.");
+    })
     .then(async (response): Promise<TutorSyncResult> => {
       if (!response.ok) {
-        let message = "Guest Tutor chats couldn’t sync. Reload to try again.";
+        let message = "Guest Tutor chats couldn’t sync. Retry to try again.";
         try {
           const payload = await response.json() as { error?: unknown };
           if (typeof payload?.error === "string" && payload.error) message = payload.error;
         } catch { /* ignore non-JSON error bodies */ }
-        throw new Error(message);
+        if (isPermanentHttpStatus(response.status)) {
+          throw new PermanentMergeError(message, response.status);
+        }
+        throw new TransientMergeError(message, response.status);
       }
       if (response.status === 204) {
         try { localStorage.removeItem(marker); } catch { /* optional storage */ }
@@ -66,12 +74,15 @@ export async function syncGuestTutor(options?: { force?: boolean }): Promise<Tut
       try {
         payload = await response.json() as typeof payload;
       } catch {
-        throw new Error("Guest Tutor sync returned an unreadable response. Retry to try again.");
+        throw new TransientMergeError("Guest Tutor sync returned an unreadable response. Retry to try again.");
+      }
+      if (!payload || typeof payload !== "object") {
+        throw new TransientMergeError("Guest Tutor sync returned an unreadable response. Retry to try again.");
       }
       const status = payload.status;
-      const threads = typeof payload.threads === "number" ? payload.threads : 0;
-      const skills = typeof payload.skills === "number" ? payload.skills : 0;
-      const imported = typeof payload.imported === "number" ? payload.imported : threads + skills;
+      const threads = typeof payload.threads === "number" && Number.isFinite(payload.threads) && payload.threads >= 0 ? payload.threads : 0;
+      const skills = typeof payload.skills === "number" && Number.isFinite(payload.skills) && payload.skills >= 0 ? payload.skills : 0;
+      const imported = typeof payload.imported === "number" && Number.isFinite(payload.imported) && payload.imported >= 0 ? payload.imported : threads + skills;
       if (status === "missing_session") {
         if (hasGuestTutorMarker()) {
           return { status: "missing_session", threads: 0, skills: 0, imported: 0, expiredSession: true };
@@ -84,7 +95,7 @@ export async function syncGuestTutor(options?: { force?: boolean }): Promise<Tut
         markSessionChecked();
         return { status, threads, skills, imported, expiredSession: false };
       }
-      throw new Error("Guest Tutor sync returned an unexpected response. Retry to try again.");
+      throw new TransientMergeError("Guest Tutor sync returned an unexpected response. Retry to try again.");
     })
     .finally(() => { pending = undefined; });
   return pending;
