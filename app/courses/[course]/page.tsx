@@ -109,14 +109,14 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                     {catalog.code && <span className="course-code">{catalog.code}</span>}
                   </div>
                 </div>
+                <nav aria-label="Course navigation" className="course-nav">
+                  {tabs.map((tab) => (
+                    <a key={tab} href={tabLink(tab)} aria-current={current === tab ? "page" : undefined}>
+                      {tab === "ask" ? "Tutor" : tab}
+                    </a>
+                  ))}
+                </nav>
               </div>
-              <nav aria-label="Course navigation" className="course-nav">
-                {tabs.map((tab) => (
-                  <a key={tab} href={tabLink(tab)} aria-current={current === tab ? "page" : undefined}>
-                    {tab === "ask" ? "Tutor" : tab}
-                  </a>
-                ))}
-              </nav>
             </div>
           </div>
           <ChatDesk
@@ -223,14 +223,12 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
         id="main-content"
       >
         {!inExamFocus && (
-          <>
-            <div className="course-header-band" data-course={course}>
-              <div className="course-heading">
-                <CourseGlyph course={course} />
-                <div className="course-heading-copy">
-                  <h1>{catalog.title}</h1>
-                  {catalog.code && <span className="course-code">{catalog.code}</span>}
-                </div>
+          <div className="course-header-band" data-course={course}>
+            <div className="course-heading">
+              <CourseGlyph course={course} />
+              <div className="course-heading-copy">
+                <h1>{catalog.title}</h1>
+                {catalog.code && <span className="course-code">{catalog.code}</span>}
               </div>
             </div>
             <nav aria-label="Course navigation" className="course-nav">
@@ -240,7 +238,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                 </a>
               ))}
             </nav>
-          </>
+          </div>
         )}
 
         {user ? (

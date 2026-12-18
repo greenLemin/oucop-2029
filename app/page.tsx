@@ -4,7 +4,7 @@ import { SiteHeader } from "@/components/finals/Shell";
 import { Bookshelf } from "@/components/finals/Bookshelf";
 import { activeCourses, findCourse } from "@/lib/finals/catalog";
 import { finalObjectives } from "@/lib/finals/final-scope";
-import { latestLauncherPractice, latestLauncherResult } from "@/lib/finals/attempts";
+import { latestLauncherPractice, latestLauncherResult, launcherReadiness } from "@/lib/finals/attempts";
 import { config, isOwner } from "@/lib/finals/db";
 import { GuestMerge } from "@/components/finals/GuestMerge";
 
@@ -24,10 +24,11 @@ export default async function Launcher() {
   const user = await getAccount();
   const canChat = chatAllowed(user);
   const owner = Boolean(user && isOwner(user));
-  const [resume, recent] = user ? await Promise.all([
+  const [resume, recent, readiness] = user ? await Promise.all([
     latestLauncherPractice(user.userId).catch(() => null),
     latestLauncherResult(user.userId).catch(() => null),
-  ]) : [null, null];
+    launcherReadiness(user.userId).catch(() => ({})),
+  ]) : [null, null, {}];
 
   return (
     <>
@@ -39,7 +40,7 @@ export default async function Launcher() {
       />
       <main className="frame launcher" id="main-content">
         {user && <GuestMerge />}
-        <Bookshelf courses={courses} signedIn={Boolean(user)} resume={resume} recent={recent} />
+        <Bookshelf courses={courses} signedIn={Boolean(user)} resume={resume} recent={recent} readiness={readiness} />
         {owner && (
           <div className="owner-tools">
             <a className="text-link" href={"/settings/question-reports"} rel="noreferrer">Question maintenance</a>
