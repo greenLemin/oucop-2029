@@ -17,8 +17,10 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
-import { ExternalLink } from "lucide-react";
-import { cleanSourceLabel } from "../finals/Shared";
+import { ExternalLink, FileText } from "lucide-react";
+import { parseCoursePdfHref, type ParsedCoursePdfHref } from "@/lib/finals/links";
+import { useCitationDrawer } from "../finals/citation-drawer-context";
+import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
 import type { Message } from "./types";
 
@@ -58,6 +60,38 @@ function extractText(node: ReactNode): string {
   return "";
 }
 
+function CoursePdfInlineButton({
+  parsedPdf,
+  children,
+}: {
+  parsedPdf: ParsedCoursePdfHref;
+  children: ReactNode;
+}) {
+  const { openCitation } = useCitationDrawer();
+  return (
+    <button
+      type="button"
+      className="chat-inline-cite"
+      onClick={(event) =>
+        openCitation(
+          {
+            course: parsedPdf.course,
+            documentId: parsedPdf.documentId,
+            page: parsedPdf.page,
+            label:
+              typeof children === "string"
+                ? cleanSourceLabel(children)
+                : undefined,
+          },
+          event.currentTarget,
+        )
+      }
+    >
+      {children}
+    </button>
+  );
+}
+
 function InlineCitationPopover({
   citation,
   children,
@@ -65,6 +99,7 @@ function InlineCitationPopover({
   citation: CitationItem;
   children: ReactNode;
 }) {
+  const { openCitation } = useCitationDrawer();
   const popoverId = useId();
   const wrapperRef = useRef<HTMLSpanElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -199,8 +234,12 @@ function InlineCitationPopover({
     closeAll();
   };
 
-  const label = cleanSourceLabel(citation.label) || citation.label || "Source";
-  const isPdf = PDF_HREF_RE.test(citation.href);
+  const parsedPdf = parseCoursePdfHref(citation.href);
+  const label = formatCitationLabel(
+    cleanSourceLabel(citation.label) || citation.label || "Source",
+    parsedPdf?.page,
+  );
+  const isPdf = Boolean(parsedPdf) || PDF_HREF_RE.test(citation.href);
   const excerpt = citation.excerpt?.trim();
 
   return (
@@ -251,15 +290,37 @@ function InlineCitationPopover({
             <span className="chat-cite-popover-excerpt">“{excerpt}”</span>
           ) : null}
           <span className="chat-cite-popover-foot">
-            <a
-              href={citation.href}
-              className="chat-cite-popover-link"
-              target="_blank"
-              rel="noreferrer"
-            >
-              <span>{isPdf ? "Open PDF" : "Open source"}</span>
-              <ExternalLink size={13} aria-hidden="true" />
-            </a>
+            {parsedPdf ? (
+              <button
+                type="button"
+                className="chat-cite-popover-link"
+                onClick={(event) => {
+                  closeAll();
+                  openCitation(
+                    {
+                      course: parsedPdf.course,
+                      documentId: parsedPdf.documentId,
+                      page: parsedPdf.page,
+                      label: cleanSourceLabel(citation.label) || label,
+                    },
+                    triggerRef.current ?? event.currentTarget,
+                  );
+                }}
+              >
+                <FileText size={13} aria-hidden="true" />
+                <span>Open PDF</span>
+              </button>
+            ) : (
+              <a
+                href={citation.href}
+                className="chat-cite-popover-link"
+                target="_blank"
+                rel="noreferrer"
+              >
+                <span>{isPdf ? "Open PDF" : "Open source"}</span>
+                <ExternalLink size={13} aria-hidden="true" />
+              </a>
+            )}
           </span>
         </span>
       )}
@@ -322,6 +383,14 @@ export const ChatMarkdown = memo(function ChatMarkdown({
               </InlineCitationPopover>
             );
           }
+        }
+        const parsedPdf = parseCoursePdfHref(href);
+        if (parsedPdf) {
+          return (
+            <CoursePdfInlineButton parsedPdf={parsedPdf}>
+              {children}
+            </CoursePdfInlineButton>
+          );
         }
         return (
           <a

@@ -16,24 +16,46 @@ const FOCUSABLE_SELECTOR = [
   "[tabindex]:not([tabindex='-1'])",
 ].join(",");
 
+export type FocusableCandidate = {
+  disabled: boolean;
+  hidden: boolean;
+  inert: boolean;
+  tabIndex: number;
+  display: string;
+  visibility: string;
+  hasLayout: boolean;
+};
+
+export function isEligibleFocusable(candidate: FocusableCandidate): boolean {
+  return (
+    !candidate.disabled &&
+    !candidate.hidden &&
+    !candidate.inert &&
+    candidate.tabIndex >= 0 &&
+    candidate.display !== "none" &&
+    candidate.visibility !== "hidden" &&
+    candidate.visibility !== "collapse" &&
+    candidate.hasLayout
+  );
+}
+
 export function getVisibleFocusableElements(
   container: HTMLElement,
 ): HTMLElement[] {
   return Array.from(
     container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
   ).filter((el) => {
-    if (el.hasAttribute("disabled") || el.closest("[inert], [hidden]")) {
-      return false;
-    }
     const style = window.getComputedStyle(el);
-    if (
-      style.display === "none" ||
-      style.visibility === "hidden" ||
-      style.visibility === "collapse"
-    ) {
-      return false;
-    }
-    return el.getClientRects().length > 0;
+    const disabled = el.hasAttribute("disabled") || el.matches(":disabled");
+    return isEligibleFocusable({
+      disabled,
+      hidden: Boolean(el.closest("[hidden]")),
+      inert: Boolean(el.closest("[inert]")),
+      tabIndex: el.tabIndex,
+      display: style.display,
+      visibility: style.visibility,
+      hasLayout: el.getClientRects().length > 0,
+    });
   });
 }
 
@@ -44,7 +66,7 @@ export function resolveNextTrapFocusIndex(
 ): number | null {
   if (count <= 0) return null;
   if (shiftKey) {
-    return currentIndex <= 0 ? count - 1 : null;
+    return currentIndex <= 0 || currentIndex >= count ? count - 1 : null;
   }
   return currentIndex < 0 || currentIndex >= count - 1 ? 0 : null;
 }

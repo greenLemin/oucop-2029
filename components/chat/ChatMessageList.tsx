@@ -18,14 +18,20 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  FileText,
   HelpCircle,
   Pencil,
   RotateCcw,
   X,
 } from "lucide-react";
+import { parseCoursePdfHref } from "@/lib/finals/links";
 import { SaveResponse, cardLines, type Library } from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
-import { cleanSourceLabel } from "../finals/Shared";
+import {
+  useCitationDrawer,
+  type CitationRequest,
+} from "../finals/citation-drawer-context";
+import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
 import { ChatMarkdown } from "./ChatMarkdown";
 import {
   buildSiblingMap,
@@ -194,6 +200,10 @@ type TurnProps = {
   onQuizFrom: (messageId: string) => void;
   onSwitchBranch: (headId: string) => void;
   onOpenCheckpoint: (checkpoint: Checkpoint) => void;
+  onOpenCitation: (
+    request: CitationRequest,
+    trigger?: HTMLElement | null,
+  ) => void;
 };
 
 const ChatMessageTurn = memo(function ChatMessageTurn({
@@ -216,6 +226,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
   onQuizFrom,
   onSwitchBranch,
   onOpenCheckpoint,
+  onOpenCitation,
 }: TurnProps) {
   const thinkingText = isStreamingThis
     ? liveReasoning || liveSummary || m.reasoning || ""
@@ -325,18 +336,48 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
         )}
         {m.citations?.length ? (
           <div className="chat-citations" role="group" aria-label="Sources">
-            {m.citations.map((c) => (
-              <a
-                href={c.href}
-                key={c.id}
-                className="chat-citation-pill"
-                target="_blank"
-                rel="noreferrer"
-              >
-                <span>{cleanSourceLabel(c.label) || "Source"}</span>
-                <ArrowUpRight size={13} aria-hidden="true" />
-              </a>
-            ))}
+            {m.citations.map((c) => {
+              const parsedPdf = parseCoursePdfHref(c.href);
+              const label = formatCitationLabel(
+                cleanSourceLabel(c.label) || "Source",
+                parsedPdf?.page,
+              );
+              if (parsedPdf) {
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className="chat-citation-pill"
+                    onClick={(event) =>
+                      onOpenCitation(
+                        {
+                          course: parsedPdf.course,
+                          documentId: parsedPdf.documentId,
+                          page: parsedPdf.page,
+                          label: cleanSourceLabel(c.label) || label,
+                        },
+                        event.currentTarget,
+                      )
+                    }
+                  >
+                    <FileText size={13} aria-hidden="true" />
+                    <span>{label}</span>
+                  </button>
+                );
+              }
+              return (
+                <a
+                  href={c.href}
+                  key={c.id}
+                  className="chat-citation-pill"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <span>{label}</span>
+                  <ArrowUpRight size={13} aria-hidden="true" />
+                </a>
+              );
+            })}
           </div>
         ) : null}
 
@@ -421,19 +462,49 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                           : `Answer: ${q.choices[result.answer]}.`}
                       </strong>{" "}
                       {result.rationale}
-                      {result.source && (
-                        <details>
-                          <summary>Check the evidence</summary>
-                          <a
-                            href={result.source.href}
-                            target="_blank"
-                            rel="noreferrer"
-                          >
-                            {result.source.label}
-                          </a>
-                          <p>{result.source.excerpt}</p>
-                        </details>
-                      )}
+                      {result.source && (() => {
+                        const parsedPdf = parseCoursePdfHref(result.source.href);
+                        const label = formatCitationLabel(
+                          cleanSourceLabel(result.source.label) || "Source",
+                          parsedPdf?.page,
+                        );
+                        return (
+                          <details>
+                            <summary>Check the evidence</summary>
+                            {parsedPdf ? (
+                              <button
+                                type="button"
+                                className="chat-citation-pill"
+                                onClick={(event) =>
+                                  onOpenCitation(
+                                    {
+                                      course: parsedPdf.course,
+                                      documentId: parsedPdf.documentId,
+                                      page: parsedPdf.page,
+                                      label:
+                                        cleanSourceLabel(result.source!.label) ||
+                                        label,
+                                    },
+                                    event.currentTarget,
+                                  )
+                                }
+                              >
+                                <FileText size={13} aria-hidden="true" />
+                                <span>{label}</span>
+                              </button>
+                            ) : (
+                              <a
+                                href={result.source.href}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                {label}
+                              </a>
+                            )}
+                            <p>{result.source.excerpt}</p>
+                          </details>
+                        );
+                      })()}
                     </p>
                   )}
                 </fieldset>
@@ -514,6 +585,7 @@ const STARTERS = [
 ];
 
 export function ChatMessageList(props: Props) {
+  const { openCitation } = useCitationDrawer();
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const lastId = props.messages.at(-1)?.id;
@@ -526,9 +598,17 @@ export function ChatMessageList(props: Props) {
   }, [lastId, props.messages, props.liveReasoning, props.liveSummary]);
 
   const handlersRef = useRef(props);
+  const openCitationRef = useRef(openCitation);
   useEffect(() => {
     handlersRef.current = props;
+    openCitationRef.current = openCitation;
   });
+
+  const handleOpenCitation = useCallback(
+    (request: CitationRequest, trigger?: HTMLElement | null) =>
+      openCitationRef.current(request, trigger),
+    [],
+  );
 
   const handleFollow = useCallback(
     (prompt: string) => handlersRef.current.onFollow(prompt),
@@ -695,6 +775,7 @@ export function ChatMessageList(props: Props) {
               onQuizFrom={handleQuizFrom}
               onSwitchBranch={handleSwitchBranch}
               onOpenCheckpoint={handleOpenCheckpoint}
+              onOpenCitation={handleOpenCitation}
             />
           );
         })}
