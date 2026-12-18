@@ -1,0 +1,304 @@
+import fs from "node:fs";
+import path from "node:path";
+
+const root = process.cwd();
+
+function readRepoFile(relPath) {
+  return fs.readFileSync(path.join(root, relPath), "utf8");
+}
+
+function collectCssFiles(dirRel) {
+  const results = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (entry.isFile() && entry.name.endsWith(".css")) {
+        results.push(full);
+      }
+    }
+  };
+  walk(path.join(root, dirRel));
+  return results.sort();
+}
+
+function parseHexColor(hex) {
+  const clean = hex.trim().replace(/^#/, "");
+  if (clean.length === 3) {
+    return [
+      parseInt(clean[0] + clean[0], 16),
+      parseInt(clean[1] + clean[1], 16),
+      parseInt(clean[2] + clean[2], 16),
+    ];
+  }
+  if (clean.length === 6) {
+    return [
+      parseInt(clean.slice(0, 2), 16),
+      parseInt(clean.slice(2, 4), 16),
+      parseInt(clean.slice(4, 6), 16),
+    ];
+  }
+  throw new Error(`Unsupported hex color: ${hex}`);
+}
+
+function relativeLuminance(hex) {
+  const [r, g, b] = parseHexColor(hex).map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(hexA, hexB) {
+  const l1 = relativeLuminance(hexA);
+  const l2 = relativeLuminance(hexB);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+function parseDesignMdTokens(markdown) {
+  const yamlMatch = /## Colors[\s\S]*?```yaml\n([\s\S]*?)```/.exec(markdown);
+  if (!yamlMatch) {
+    throw new Error("Could not find Colors YAML block in DESIGN.md");
+  }
+  const tokens = { light: {}, dark: {} };
+  let section = null;
+  for (const rawLine of yamlMatch[1].split("\n")) {
+    const line = rawLine.replace(/\r$/, "");
+    if (/^\s{2}light:\s*$/.test(line)) {
+      section = "light";
+      continue;
+    }
+    if (/^\s{2}dark:\s*$/.test(line)) {
+      section = "dark";
+      continue;
+    }
+    if (/^\s{2}[a-z0-9-]+:/.test(line)) {
+      section = null;
+      continue;
+    }
+    if (section) {
+      const m = /^\s{4}([a-z0-9-]+):\s*"(#[0-9a-fA-F]{6})"\s*$/.exec(line);
+      if (m) {
+        tokens[section][m[1]] = m[2].toUpperCase();
+      }
+    }
+  }
+  return tokens;
+}
+
+function parseGlobalsTokens(css) {
+  const light = {};
+  const dark = {};
+  const rx = /^\s*(--[a-z0-9-]+):\s*light-dark\((#[0-9a-fA-F]{3,6}),\s*(#[0-9a-fA-F]{3,6})\);\s*$/gm;
+  for (const m of css.matchAll(rx)) {
+    light[m[1]] = m[2].toUpperCase();
+    dark[m[1]] = m[3].toUpperCase();
+  }
+  return { light, dark };
+}
+
+function stripCssComments(css) {
+  return css.replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, " "));
+}
+
+function checkComponentCssLiterals(errors) {
+  const componentCssFiles = collectCssFiles("components");
+  const rawHexRx = /#[0-9a-fA-F]{3,8}\b/;
+  const literalKeywordRx = /(?<![-\w])(?:white|black)(?![-\w])/i;
+  const rgbHslRx = /\b(?:rgba?|hsla?)\s*\(/i;
+
+  for (const filePath of componentCssFiles) {
+    const rel = path.relative(root, filePath);
+    const cleaned = stripCssComments(fs.readFileSync(filePath, "utf8"));
+    const lines = cleaned.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      // Split inline minified rules by ';' to inspect each declaration independently.
+      const decls = line.split(";");
+      for (const rawDecl of decls) {
+        const decl = rawDecl.trim();
+        if (!decl) continue;
+        // Extract property:value pair (ignoring selector prefix before '{').
+        const braceIdx = decl.lastIndexOf("{");
+        const propPart = braceIdx >= 0 ? decl.slice(braceIdx + 1).trim() : decl;
+        const colonIdx = propPart.indexOf(":");
+        if (colonIdx < 0) continue;
+        const prop = propPart.slice(0, colonIdx).trim().toLowerCase();
+        const value = propPart.slice(colonIdx + 1).trim();
+        if (!value || prop === "box-shadow" || prop === "text-shadow" || prop === "filter") {
+          continue;
+        }
+        if (rawHexRx.test(value)) {
+          errors.push(`${rel}:${i + 1} contains raw hex color in "${prop}: ${value}"`);
+        }
+        if (literalKeywordRx.test(value)) {
+          errors.push(`${rel}:${i + 1} contains unthemed literal color keyword in "${prop}: ${value}"`);
+        }
+        if (rgbHslRx.test(value)) {
+          errors.push(`${rel}:${i + 1} contains raw rgb()/hsl() color literal in "${prop}: ${value}"`);
+        }
+      }
+    }
+  }
+  return componentCssFiles.length;
+}
+
+const errors = [];
+
+// 1. Validate DESIGN.md & app/globals.css token sync and @supports not parity
+const designMd = readRepoFile("DESIGN.md");
+const globalsCss = readRepoFile("app/globals.css");
+const designTokens = parseDesignMdTokens(designMd);
+const globalTokens = parseGlobalsTokens(globalsCss);
+
+const designToGlobalMap = {
+  canvas: "--paper",
+  surface: "--surface",
+  "surface-subtle": "--surface-subtle",
+  "surface-raised": "--paper-raised",
+  ink: "--ink",
+  muted: "--muted",
+  line: "--line",
+  "line-strong": "--line-strong",
+  "control-line": "--control-line",
+  primary: "--accent-fill",
+  "on-primary": "--on-accent",
+  "primary-hover": "--accent-fill-hover",
+  "primary-ink": "--accent-ink",
+  "primary-tint": "--accent-tint",
+  "primary-line": "--accent-line",
+  info: "--info",
+  "info-tint": "--info-tint",
+  good: "--good",
+  "good-bg": "--good-bg",
+  "good-fill": "--good-fill",
+  "on-good-fill": "--on-good-fill",
+  caution: "--caution",
+  "caution-bg": "--caution-bg",
+  danger: "--danger",
+  "danger-bg": "--danger-bg",
+  "danger-fill": "--danger-fill",
+  "on-danger-fill": "--on-danger-fill",
+};
+
+for (const mode of ["light", "dark"]) {
+  for (const [designKey, cssVar] of Object.entries(designToGlobalMap)) {
+    const expected = designTokens[mode][designKey];
+    const actual = globalTokens[mode][cssVar];
+    if (!expected) {
+      errors.push(`DESIGN.md missing ${mode}.${designKey}`);
+    } else if (!actual) {
+      errors.push(`app/globals.css missing light-dark() token ${cssVar}`);
+    } else if (expected !== actual) {
+      errors.push(`Token mismatch (${mode}): DESIGN.md ${designKey}=${expected} vs app/globals.css ${cssVar}=${actual}`);
+    }
+  }
+}
+
+// Verify @supports not (color: light-dark(#000, #fff)) fallback blocks match :root light-dark() values
+const supportsMatch = /@supports not \(color: light-dark\(#000, #fff\)\)\s*\{([\s\S]*?)\n  \}\n/.exec(
+  globalsCss,
+);
+if (!supportsMatch) {
+  errors.push("Missing @supports not (color: light-dark(#000, #fff)) block in app/globals.css");
+} else {
+  const blocks = supportsMatch[1].match(/:root[^{]*\{[^}]+\}/g) ?? [];
+  if (blocks.length !== 3) {
+    errors.push(`Expected 3 fallback blocks inside @supports not, found ${blocks.length}`);
+  } else {
+    const expectedModes = ["light", "dark", "dark"];
+    blocks.forEach((block, idx) => {
+      const mode = expectedModes[idx];
+      const blockMap = {};
+      for (const m of block.matchAll(/(--[a-z0-9-]+):\s*(#[0-9a-fA-F]{3,6})\s*;/g)) {
+        blockMap[m[1]] = m[2].toUpperCase();
+      }
+      for (const [cssVar, expectedHex] of Object.entries(globalTokens[mode])) {
+        if (blockMap[cssVar] !== expectedHex) {
+          errors.push(
+            `@supports not block ${idx} (${mode}) mismatch for ${cssVar}: expected ${expectedHex}, got ${blockMap[cssVar] ?? "missing"}`,
+          );
+        }
+      }
+    });
+  }
+}
+
+// 2. Validate WCAG 2.2 AA contrast pairs across both light and dark modes
+const contrastChecks = [
+  // WCAG 2.2 SC 1.4.3 Contrast (Minimum) — 4.5:1 for normal text
+  { fg: "--ink", bg: "--paper", min: 4.5, label: "body text on canvas" },
+  { fg: "--ink", bg: "--surface", min: 4.5, label: "body text on surface" },
+  { fg: "--ink", bg: "--surface-subtle", min: 4.5, label: "hovered menu text on surface-subtle" },
+  { fg: "--ink", bg: "--paper-raised", min: 4.5, label: "hovered nav text on surface-raised" },
+  { fg: "--muted", bg: "--paper", min: 4.5, label: "muted text on canvas" },
+  { fg: "--muted", bg: "--surface", min: 4.5, label: "muted text on surface" },
+  { fg: "--muted", bg: "--surface-subtle", min: 4.5, label: "code comment on surface-subtle" },
+  { fg: "--accent-ink", bg: "--accent-tint", min: 4.5, label: "Study menu button / selected choice" },
+  { fg: "--accent", bg: "--accent-tint", min: 4.5, label: "accent text on accent-tint" },
+  { fg: "--accent-ink", bg: "--surface", min: 4.5, label: "accent link on surface" },
+  { fg: "--accent-ink", bg: "--paper", min: 4.5, label: "accent link on canvas" },
+  { fg: "--on-accent", bg: "--accent-fill", min: 4.5, label: "primary button label" },
+  { fg: "--on-accent", bg: "--accent-fill-hover", min: 4.5, label: "primary button hover label" },
+  { fg: "--info", bg: "--info-tint", min: 4.5, label: "citation chip text" },
+  { fg: "--info", bg: "--surface-subtle", min: 4.5, label: "code title on surface-subtle" },
+  { fg: "--good", bg: "--good-bg", min: 4.5, label: "correct choice text" },
+  { fg: "--good", bg: "--surface-subtle", min: 4.5, label: "code string on surface-subtle" },
+  { fg: "--on-good-fill", bg: "--good-fill", min: 4.5, label: "good badge text" },
+  { fg: "--caution", bg: "--caution-bg", min: 4.5, label: "Materials highlight mark / caution badge" },
+  { fg: "--caution", bg: "--surface-subtle", min: 4.5, label: "code number on surface-subtle" },
+  { fg: "--danger", bg: "--danger-bg", min: 4.5, label: "wrong choice text" },
+  { fg: "--on-danger-fill", bg: "--danger-fill", min: 4.5, label: "danger badge text" },
+  { fg: "--code-keyword", bg: "--surface-subtle", min: 4.5, label: "code keyword on surface-subtle" },
+  { fg: "--code-keyword", bg: "--surface", min: 4.5, label: "code keyword on surface" },
+
+  // WCAG 2.2 SC 1.4.11 Non-text Contrast — 3.0:1 for interactive borders and UI icons
+  { fg: "--control-line", bg: "--surface", min: 3.0, label: "interactive control border on surface" },
+  { fg: "--control-line", bg: "--paper", min: 3.0, label: "interactive control border on canvas" },
+  { fg: "--control-line", bg: "--surface-subtle", min: 3.0, label: "interactive control border on surface-subtle" },
+  { fg: "--caution", bg: "--surface", min: 3.0, label: "context ring mid state on surface" },
+  { fg: "--danger", bg: "--surface", min: 3.0, label: "context ring high state on surface" },
+];
+
+let pairsVerified = 0;
+for (const mode of ["light", "dark"]) {
+  for (const check of contrastChecks) {
+    const fgHex = globalTokens[mode][check.fg];
+    const bgHex = globalTokens[mode][check.bg];
+    if (!fgHex || !bgHex) {
+      errors.push(`Missing token for contrast check (${mode}): ${check.fg} on ${check.bg}`);
+      continue;
+    }
+    const ratio = contrastRatio(fgHex, bgHex);
+    pairsVerified++;
+    if (ratio < check.min) {
+      errors.push(
+        `Contrast failure (${mode}) for ${check.label}: ${check.fg} (${fgHex}) on ${check.bg} (${bgHex}) = ${ratio.toFixed(2)}:1 < ${check.min}:1`,
+      );
+    }
+  }
+}
+
+// 3. Reject unthemed color literals in component stylesheets
+const componentFilesChecked = checkComponentCssLiterals(errors);
+
+// 4. Ensure .chat-context-ring does not reintroduce sub-1 opacity hacks
+const chatCss = stripCssComments(readRepoFile("components/chat/chat.css"));
+const contextRingBlock = /\.chat-context-ring\s*\{([^}]*)\}/.exec(chatCss);
+if (!contextRingBlock) {
+  errors.push("Missing .chat-context-ring rule in components/chat/chat.css");
+} else if (/\bopacity\s*:\s*0?\.\d+/i.test(contextRingBlock[1])) {
+  errors.push(".chat-context-ring in components/chat/chat.css must not reduce default opacity");
+}
+
+if (errors.length > 0) {
+  console.error("Contrast & token verification failed:\n" + errors.map((e) => `  - ${e}`).join("\n"));
+  process.exit(1);
+}
+
+console.log(
+  `Contrast & token verification passed (${pairsVerified} WCAG pairs verified across light/dark, ${componentFilesChecked} component stylesheets clean).`,
+);

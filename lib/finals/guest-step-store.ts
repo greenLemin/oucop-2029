@@ -3,6 +3,7 @@ import { bucket, config, db, FinalsError } from "./db";
 const stepLeaseMs = 110_000;
 const stepTtlMs = 24 * 60 * 60 * 1000;
 const maxResultBytes = 1_800_000;
+const maxR2DeleteBatch = 1_000;
 const encoder = new TextEncoder();
 
 async function digest(namespace: string, value: string) {
@@ -18,19 +19,28 @@ function resultKey(sessionHash: string, buildId: string, stepId: string) {
 }
 
 async function deleteResults(keys: string[]) {
-  await Promise.all(keys.filter(Boolean).map((key) => bucket().delete(key).catch(() => undefined)));
+  const unique = [...new Set(keys.filter(Boolean))];
+  if (!unique.length) return;
+  for (let i = 0; i < unique.length; i += maxR2DeleteBatch) {
+    await bucket().delete(unique.slice(i, i + maxR2DeleteBatch)).catch(() => undefined);
+  }
 }
 
 async function prune(sessionHash: string, buildId: string, now: number) {
-  const expired = await db().prepare(`SELECT result_key FROM finals_guest_steps
-    WHERE session_hash=? AND build_id=? AND expires_at<=?`).bind(sessionHash, buildId, now).all<{ result_key: string | null }>();
-  await deleteResults(expired.results.flatMap(({ result_key }) => result_key ? [result_key] : []));
-  await db().prepare("DELETE FROM finals_guest_steps WHERE session_hash=? AND build_id=? AND expires_at<=?")
-    .bind(sessionHash, buildId, now).run();
-  const extra = await db().prepare(`SELECT result_key FROM finals_guest_steps
-    WHERE session_hash=? AND build_id=? ORDER BY updated_at DESC,step_id DESC OFFSET 2`)
-    .bind(sessionHash, buildId).all<{ result_key: string | null }>();
-  await deleteResults(extra.results.flatMap(({ result_key }) => result_key ? [result_key] : []));
+  const [expired, extra] = await db().batch<{ result_key: string | null }>([
+    db().prepare(`DELETE FROM finals_guest_steps
+      WHERE session_hash=? AND build_id=? AND expires_at<=? RETURNING result_key`)
+      .bind(sessionHash, buildId, now),
+    db().prepare(`DELETE FROM finals_guest_steps
+      WHERE session_hash=? AND build_id=? AND step_id IN (
+        SELECT step_id FROM finals_guest_steps
+        WHERE session_hash=? AND build_id=? ORDER BY updated_at DESC,step_id DESC OFFSET 2
+      ) RETURNING result_key`)
+      .bind(sessionHash, buildId, sessionHash, buildId),
+  ]);
+  await deleteResults(
+    [...expired.results, ...extra.results].flatMap(({ result_key }) => result_key ? [result_key] : []),
+  );
 }
 
 export type GuestStepClaim =
