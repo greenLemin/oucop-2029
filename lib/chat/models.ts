@@ -14,7 +14,54 @@ export type VerifiedEmbedding = {
   reason?: string;
 };
 type Scope = { key: string; fingerprint: string };
+type CapabilityRow = {
+  key: string;
+  fingerprint: string;
+  payload: string;
+};
 const embeddingKey = "embeddings";
+const capabilityCacheTtlMs = 60_000;
+
+type ChatConfigurationResult = {
+  models: {
+    readonly key: string;
+    readonly alias: string;
+    readonly label: string;
+    readonly context: number;
+    readonly efforts: string[];
+    readonly defaultEffort: string;
+    readonly status: "verified" | "unavailable" | "unverified";
+    readonly reason: string | undefined;
+    readonly media: MediaKind[];
+    readonly includeUsage: boolean;
+  }[];
+  embedding: VerifiedEmbedding | undefined;
+  key: string;
+};
+
+let capabilityCache:
+  | { cacheKey: string; expiresAt: number; value: ChatConfigurationResult }
+  | undefined;
+
+export function clearCapabilityCache() {
+  capabilityCache = undefined;
+}
+
+function cloneConfiguration(
+  value: ChatConfigurationResult,
+): ChatConfigurationResult {
+  return {
+    models: value.models.map((model) => ({
+      ...model,
+      efforts: [...model.efforts],
+      media: [...model.media],
+    })),
+    embedding: value.embedding
+      ? { ...value.embedding, media: [...value.embedding.media] }
+      : undefined,
+    key: value.key,
+  };
+}
 
 function embeddingAliases() {
   return [
@@ -35,56 +82,93 @@ async function fingerprint(parts: string[]) {
   ).join("");
 }
 
-async function lookup<T>(scope: Scope) {
-  const result = await db()
+async function lookupAll(scopes: Scope[]) {
+  if (!scopes.length) return new Map<string, unknown>();
+  const placeholders = scopes.map(() => "?").join(",");
+  const { results } = await db()
     .prepare(
-      "SELECT payload FROM chat_capabilities WHERE key=? AND fingerprint=?",
+      `SELECT key,fingerprint,payload FROM chat_capabilities WHERE key IN (${placeholders})`,
     )
-    .bind(scope.key, scope.fingerprint)
-    .first<string>("payload");
-  return result ? (JSON.parse(result) as T) : undefined;
+    .bind(...scopes.map((scope) => scope.key))
+    .all<CapabilityRow>();
+  const expected = new Map(scopes.map((scope) => [scope.key, scope.fingerprint]));
+  const matched = new Map<string, unknown>();
+  for (const row of results) {
+    if (expected.get(row.key) !== row.fingerprint || !row.payload) continue;
+    try {
+      matched.set(row.key, JSON.parse(row.payload));
+    } catch {
+      /* ignore malformed payload */
+    }
+  }
+  return matched;
 }
 
-export async function chatConfiguration() {
+export async function chatConfiguration(): Promise<ChatConfigurationResult> {
+  const key = config.OU_LITELLM_API_KEY?.trim() ?? "";
   const profiles = configuredProfiles(config.FINALS_CHAT_MODEL_ALIASES);
-  const models = await Promise.all(
-    profiles.map(async (profile) => {
-      const verified = await lookup<VerifiedModel>({
-        key: profile.key,
-        fingerprint: await fingerprint([profile.alias]),
-      });
-      const efforts = profile.efforts.filter((effort) =>
-        verified?.efforts.includes(effort),
-      );
-      return {
-        key: profile.key,
-        alias: profile.alias,
-        label: profile.label,
-        context: profile.context,
-        efforts,
-        defaultEffort: efforts.includes(profile.defaultEffort)
-          ? profile.defaultEffort
-          : (efforts.at(-1) ?? profile.defaultEffort),
-        status: efforts.length
-          ? "verified"
-          : verified
-            ? "unavailable"
-            : "unverified",
-        reason:
-          verified?.reason ??
-          (!verified
-            ? "Run the owner verification to check this model."
-            : undefined),
-        media: profile.media.filter((kind) => verified?.media.includes(kind)),
-        includeUsage: Boolean(verified?.usage),
-      } as const;
-    }),
-  );
-  const embedding = await lookup<VerifiedEmbedding>({
-    key: embeddingKey,
-    fingerprint: await fingerprint(embeddingAliases()),
+  const aliases = embeddingAliases();
+  const digests = await Promise.all([
+    ...profiles.map((profile) => fingerprint([profile.alias])),
+    fingerprint(aliases),
+  ]);
+  const scopes: Scope[] = [
+    ...profiles.map((profile, index) => ({
+      key: profile.key,
+      fingerprint: digests[index],
+    })),
+    { key: embeddingKey, fingerprint: digests[profiles.length] },
+  ];
+  const cacheKey = JSON.stringify([key, scopes]);
+  if (
+    capabilityCache &&
+    capabilityCache.cacheKey === cacheKey &&
+    capabilityCache.expiresAt > Date.now()
+  ) {
+    return cloneConfiguration(capabilityCache.value);
+  }
+  const records = await lookupAll(scopes);
+  const models = profiles.map((profile) => {
+    const verified = records.get(profile.key) as VerifiedModel | undefined;
+    const efforts = profile.efforts.filter((effort) =>
+      verified?.efforts.includes(effort),
+    );
+    return {
+      key: profile.key,
+      alias: profile.alias,
+      label: profile.label,
+      context: profile.context,
+      efforts,
+      defaultEffort: efforts.includes(profile.defaultEffort)
+        ? profile.defaultEffort
+        : (efforts.at(-1) ?? profile.defaultEffort),
+      status: efforts.length
+        ? "verified"
+        : verified
+          ? "unavailable"
+          : "unverified",
+      reason:
+        verified?.reason ??
+        (!verified
+          ? "Run the owner verification to check this model."
+          : undefined),
+      media: profile.media.filter((kind) => verified?.media.includes(kind)),
+      includeUsage: Boolean(verified?.usage),
+    } as const;
   });
-  return { models, embedding, key: config.OU_LITELLM_API_KEY?.trim() ?? "" };
+  const embedding = records.get(embeddingKey) as VerifiedEmbedding | undefined;
+  const configuration: ChatConfigurationResult = { models, embedding, key };
+  if (
+    models.some((model) => model.status === "verified") ||
+    Boolean(embedding?.alias)
+  ) {
+    capabilityCache = {
+      cacheKey,
+      expiresAt: Date.now() + capabilityCacheTtlMs,
+      value: cloneConfiguration(configuration),
+    };
+  }
+  return configuration;
 }
 
 export type ChatModel = Awaited<
@@ -129,5 +213,6 @@ export async function runProbe(key: string, signal: AbortSignal) {
     )
     .bind(key, digest, JSON.stringify(result), timestamp)
     .run();
+  clearCapabilityCache();
   return result;
 }
