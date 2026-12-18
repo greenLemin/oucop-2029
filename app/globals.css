@@ -3707,3 +3707,11 @@
     .library-header .masthead-actions { gap: .25rem; }
   }
 }
+
+@layer pages {
+  .brand-emblem { width: 3rem; height: 2.65rem; object-fit: contain; flex: none; }
+  .brand-copy { display: flex; flex-direction: column; line-height: 1.08; }
+  .brand-subtitle { font-family: var(--font-sans), sans-serif; font-size: .61rem; font-weight: 500; letter-spacing: .025em; color: var(--muted); margin-top: .28rem; white-space: nowrap; }
+  .library-header .brand-emblem { width: clamp(3.5rem, 5vw, 5rem); height: 4rem; }
+  @media (max-width: 600px) { .brand-subtitle { display: none; } .library-header .brand-emblem { width: 3rem; height: 2.6rem; } }
+}

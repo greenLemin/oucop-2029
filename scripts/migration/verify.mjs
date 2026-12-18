@@ -114,6 +114,7 @@ try {
     app_metadata: { oucop_admin: true },
   });
   await call("/api/finals-admin?view=question-reports");
+  assert.match(await call("/"), /Study Chat/);
   await call("/chat");
   await call("/api/chat/models");
   await call("/api/chat/threads");
