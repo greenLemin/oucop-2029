@@ -3,7 +3,9 @@ import type { TutorScope } from "./tutor";
 import {directions} from "./study";
 import {verifyQuiz} from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
+import { waitUntil } from "@/lib/worker-context";
 import { fitContext, jsonOutput } from "./context";
+import { retainProviderLease } from "./meter";
 import { auxiliaryEffort, chatConfiguration, type ChatModel } from "./models";
 import {
   collectCompletion,
@@ -14,15 +16,12 @@ import {
 import { indexHistory, retrieveContext } from "./retrieval";
 import {
   beginRun,
-  branchHistory,
   getMessage,
   getThread,
-  listSkills,
   missedQuestions,
   runCancelled,
   saveQuiz,
   saveRun,
-  snapshotRunSkills,
   type Citation,
   type RunInput,
   type Usage,
@@ -189,7 +188,8 @@ export async function startRun(
       409,
     );
   }
-  await getThread(owner, threadId);
+  if (options.quizFromId || options.drillQuizId)
+    await getThread(owner, threadId);
   const precursor = options.quizFromId
     ? await getMessage(threadId, options.quizFromId)
     : undefined;
@@ -201,15 +201,13 @@ export async function startRun(
   const timing = AbortSignal.timeout(120_000);
   const stopper = new AbortController();
   const signal = AbortSignal.any([request.signal, timing, stopper.signal]);
-  const run=await beginRun(owner,threadId,options);
-
+  const run = await beginRun(owner, threadId, options);
+  const releaseLease = retainProviderLease();
 
   const flow = new TransformStream<Uint8Array, Uint8Array>();
   const writer = flow.writable.getWriter();
   const encoder = new TextEncoder();
   let cancelled = false;
-  let poll: ReturnType<typeof setInterval> | undefined;
-  let polling = false;
   let text = "";
   let reasoning = "";
   let reasoningSummary = "";
@@ -231,6 +229,14 @@ export async function startRun(
   const onStatus = (value: string) => {
     if (statusEvents.at(-1) !== value) statusEvents.push(value);
   };
+  const checkCancelled = async () => {
+    signal.throwIfAborted();
+    if (await runCancelled(owner, threadId, options.id)) {
+      cancelled = true;
+      stopper.abort();
+      signal.throwIfAborted();
+    }
+  };
   const save = (status: string, quizEligible = false) =>
     saveRun(owner, threadId, options.id, run.assistantId, {
       status,
@@ -246,23 +252,8 @@ export async function startRun(
     stopper.abort();
   });
 
-  void (async () => {
+  const task = (async () => {
     try {
-      poll = setInterval(() => {
-        if (polling) return;
-        polling = true;
-        void runCancelled(owner, threadId, options.id)
-          .then((result) => {
-            if (result) {
-              cancelled = true;
-              stopper.abort();
-            }
-          })
-          .catch(() => {})
-          .finally(() => {
-            polling = false;
-          });
-      }, 2500);
       await emit("start", {
         runId: options.id,
         userId: run.userId,
@@ -272,20 +263,9 @@ export async function startRun(
         text: tutor ? "Searching " + tutor.title + "…" : "Searching your courses…",
       });
 
-      const active = await getThread(owner, threadId);
-      const skills = await listSkills(owner);
-      const selected = [
-        ...new Set([
-          ...(run.input.threadSkillIds ?? active.threadSkillIds),
-          ...(run.input.skillIds ?? []),
-        ]),
-      ];
-      const skillSnapshot = selected.flatMap((id) =>
-        skills.filter((skill) => skill.id === id),
-      );
-      await snapshotRunSkills(owner, threadId, options.id, skillSnapshot);
+      const skillSnapshot = run.skills;
       const attachmentIds = run.input.attachmentIds ?? [];
-      const rawHistory = (await branchHistory(threadId, run.userId)).filter(
+      const rawHistory = run.history.filter(
         ({ role, status }) =>
           role === "user" || status === "complete" || status === "cancelled",
       );
@@ -388,6 +368,7 @@ export async function startRun(
         estimated: true,
       };
       await emit("usage", usage);
+      await checkCancelled();
 
       let eligible = false;
       let quiz = false;
@@ -445,7 +426,6 @@ export async function startRun(
         text = parsed.data.title;
         await emit("delta", { text });
       } else {
-        let lastSave = Date.now();
         const result = await streamCompletion({
           key: registry.key,
           alias: model.alias,
@@ -459,10 +439,6 @@ export async function startRun(
                 throw new ProviderError("output_limit");
               text += delta;
               await emit("delta", { text: delta });
-              if (Date.now() - lastSave >= 4500) {
-                lastSave = Date.now();
-                await save("pending");
-              }
             },
             async reasoning(delta, summary) {
               const buffer = summary ? reasoningSummary : reasoning;
@@ -499,12 +475,15 @@ export async function startRun(
             "The model stopped before finishing. The partial answer was saved.",
             502,
           );
+        await checkCancelled();
         eligible = await quizEligibility(model, registry.key, text, signal);
       }
       signal.throwIfAborted();
-      await save("complete", !quiz && eligible);
-      const message = await getMessage(threadId, run.assistantId);
+      const message =
+        (await save("complete", !quiz && eligible)) ??
+        (await getMessage(threadId, run.assistantId));
       await emit("done", { message });
+      await writer.close().catch(() => {});
       if (registry.embedding?.alias && context.semantic) {
         await indexHistory({
           thread: threadId,
@@ -514,7 +493,7 @@ export async function startRun(
             { id: run.userId, text: run.text },
             { id: run.assistantId, text },
           ],
-          signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
+          signal: AbortSignal.any([stopper.signal, AbortSignal.timeout(3500)]),
         }).catch(() => {});
       }
     } catch (error) {
@@ -537,11 +516,11 @@ export async function startRun(
           .catch(() => {});
       }
     } finally {
-      if (poll !== undefined) clearInterval(poll);
-
       await writer.close().catch(() => {});
+      await releaseLease();
     }
   })();
+  waitUntil(task);
 
   return new Response(flow.readable, {
     headers: {
