@@ -1,12 +1,19 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, Clock, LoaderCircle, Pause, Pencil, Play, RotateCcw, Sparkles } from "lucide-react";
-import { buildLimits, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
-import type { CustomFocus, CustomSettings, ProviderProgress } from "@/lib/finals/custom-types";
+import { CheckCircle2, Clock, Eye, LoaderCircle, Pause, Pencil, Play, RotateCcw, Sparkles } from "lucide-react";
+import type { CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
+import { providerRetryDeadline } from "@/lib/finals/custom-types";
+import type { BuildStage, CustomSettings, ProviderProgress, ReadingProgress } from "@/lib/finals/custom-types";
 import type { DocumentSummary, Objective } from "@/lib/finals/types";
+import {
+  AIExamBuilderForm,
+  builderStateFromSettings,
+  initialAIExamBuilderState,
+  type AIExamBuilderState,
+} from "./AIExamBuilderForm";
 import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
-import { ExamBlueprint } from "./ExamBlueprint";
+import { ExamBuildProgress, buildBannerActivity, type BuildProgressData } from "./ExamBuildProgress";
 import { Notice } from "./Shared";
 
 export type AIExamRow = {
@@ -14,7 +21,7 @@ export type AIExamRow = {
   title: string;
   status: "building" | "paused" | "ready" | "starting" | "error";
   settings?: CustomSettings;
-  stage?: "drafting" | "verifying" | "ready";
+  stage?: BuildStage;
   readyCount: number;
   multipleChoiceReady: number;
   calculationsReady: number;
@@ -30,6 +37,9 @@ export type AIExamRow = {
   canReplace: boolean;
   canRetryStart?: boolean;
   lastError?: string;
+  readingProgress?: ReadingProgress;
+  pendingCount?: number;
+  activeLabel?: string;
 };
 
 export type AIExamAdapter = {
@@ -64,8 +74,6 @@ export type AIExamAdapter = {
   onLoadMore?: () => Promise<void>;
 };
 
-const defaultCounts = [5, 10, 15, 20, 25, 30, 40, 50, 60, 72, 80, 90, 100];
-const timeOptions = [15, 30, 45, 60, 75, 90, 100, 120, 180, 240];
 const resumeTime = new Intl.DateTimeFormat(undefined, {
   month: "short",
   day: "numeric",
@@ -94,7 +102,23 @@ function pausedLabel(pause?: { kind: string }) {
   return "Waiting to retry";
 }
 
-function scopeLabel(focus: CustomFocus) {
+function toProgressData(row: AIExamRow): BuildProgressData {
+  return {
+    title: row.title,
+    status: row.status === "starting" || row.status === "error" ? "building" : row.status,
+    stage: row.stage,
+    readingProgress: row.readingProgress,
+    pendingCount: row.pendingCount,
+    activeLabel: row.activeLabel,
+    readyCount: row.readyCount,
+    multipleChoiceReady: row.multipleChoiceReady,
+    calculationsReady: row.calculationsReady,
+    settings: row.settings ?? { total: row.readyCount || 1, multipleChoice: row.readyCount || 1, calculations: 0 },
+    providerProgress: row.providerProgress,
+  };
+}
+
+function scopeLabel(focus: import("@/lib/finals/custom-types").CustomFocus) {
   if (focus.kind === "all") return "All materials";
   const label = focus.kind === "lectures" ? "lecture" : "objective";
   return focus.ids.length + " " + label + (focus.ids.length === 1 ? "" : "s");
@@ -108,6 +132,8 @@ export function AIExamBuilder({
   customOnly,
   onPremade,
   adapter,
+  calculationTemplates,
+  onInspect,
 }: {
   course: string;
   objectives: Objective[];
@@ -116,17 +142,10 @@ export function AIExamBuilder({
   customOnly?: boolean;
   onPremade?: () => void;
   adapter: AIExamAdapter;
+  calculationTemplates?: CalculationTemplateCapability[];
+  onInspect?: (row: AIExamRow) => void;
 }) {
-  const [title, setTitle] = useState("");
-  const [total, setTotal] = useState(5);
-  const [calculations, setCalculations] = useState(0);
-  const [scope, setScope] = useState<CustomFocus["kind"]>("all");
-  const [focusIds, setFocusIds] = useState<string[]>([]);
-  const [mode, setMode] = useState<CustomSettings["mode"]>("study");
-  const [minutes, setMinutes] = useState("");
-  const [extras, setExtras] = useState<Pick<CustomSettings, "difficulty" | "documentIds" | "preset">>({});
-  const [focusSearch, setFocusSearch] = useState("");
-  const [invalid, setInvalid] = useState(false);
+  const [builder, setBuilder] = useState<AIExamBuilderState>(initialAIExamBuilderState);
   const [deleting, setDeleting] = useState<AIExamRow>();
   const [rename, setRename] = useState<{ id: string; title: string }>();
   const [now, setNow] = useState(Date.now);
@@ -136,8 +155,7 @@ export function AIExamBuilder({
     const timer = window.setTimeout(() => {
       const id = new URLSearchParams(window.location.search).get("objective");
       if (id && objectives.some((item) => item.id === id)) {
-        setScope("objectives");
-        setFocusIds([id]);
+        setBuilder((current) => ({ ...current, scope: "objectives", ids: [id] }));
       }
     }, 0);
     return () => window.clearTimeout(timer);
@@ -158,68 +176,16 @@ export function AIExamBuilder({
     return () => window.clearTimeout(timer);
   }, [adapter.rows, now]);
 
-  const topics = useMemo(() => [...new Set(objectives.map(({ topic }) => topic))], [objectives]);
-  const focus = useMemo<CustomFocus>(
-    () => (scope === "all" ? { kind: "all" } : { kind: scope, ids: focusIds }),
-    [scope, focusIds],
-  );
-  const selection = useMemo(() => selectedObjectives(objectives, focus), [objectives, focus]);
-  const { questionLimit } = buildLimits(selection, customOnly);
-  const boundedTotal = Math.max(1, Math.min(total, questionLimit));
-  const canCalculate =
-    !customOnly && selection.some(({ id }) => adapter.calculationObjectives.includes(id));
-  const effectiveCalculations = canCalculate ? Math.min(Math.max(0, calculations), boundedTotal) : 0;
-  const multipleChoice = boundedTotal - effectiveCalculations;
-  const countChoices = [
-    ...new Set([boundedTotal, 1, ...defaultCounts.filter((count) => count <= questionLimit), questionLimit]),
-  ].sort((a, b) => a - b);
-  const selectionValid = selection.length > 0 && (scope === "all" || focusIds.length > 0);
-
   const running = adapter.rows.find(({ id }) => id === adapter.activeId);
   const ready =
     adapter.recentId && adapter.rows.find(({ id, status }) => id === adapter.recentId && status === "ready");
   const busy = Boolean(adapter.busyId);
   const active = Boolean(adapter.activeId);
 
-  function toggleFocus(id: string) {
-    setFocusIds((before) => (before.includes(id) ? before.filter((value) => value !== id) : [...before, id]));
-  }
-
-  async function submitCreate() {
-    setInvalid(true);
-    if (busy || active || !adapter.availabilityChecked || !adapter.generationReady || !selectionValid) return;
-    const settings: CustomSettings = {
-      ...extras,
-      total: boundedTotal,
-      multipleChoice,
-      calculations: effectiveCalculations,
-      focus,
-      mode,
-      ...(minutes ? { minutes: Number(minutes) } : {}),
-    };
-    const created = await adapter.onCreate({ title: title.trim(), settings });
-    if (created) {
-      setTitle("");
-      setInvalid(false);
-    }
-  }
-
   function prepareCopy(row: AIExamRow) {
     const settings = row.settings;
     if (!settings) return;
-    setExtras({
-      difficulty: settings.difficulty,
-      documentIds: settings.documentIds,
-      preset: settings.preset,
-    });
-    setTitle(row.title.slice(0, 70) + " · new");
-    setTotal(settings.total);
-    setCalculations(customOnly ? 0 : settings.calculations);
-    setScope(settings.focus.kind);
-    setFocusIds(settings.focus.kind === "all" ? [] : settings.focus.ids);
-    setMode(settings.mode);
-    setMinutes(settings.minutes ? String(settings.minutes) : "");
-    setInvalid(false);
+    setBuilder(builderStateFromSettings(row.title.slice(0, 70) + " · new", settings, customOnly));
 
     const heading = formTitleRef.current;
     if (heading) {
@@ -275,200 +241,23 @@ export function AIExamBuilder({
           </Notice>
         )}
         {(!adapter.availabilityChecked || adapter.generationReady) && (
-          <form
-            className="form-stack ai-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void submitCreate();
+          <AIExamBuilderForm
+            course={course}
+            objectives={objectives}
+            documents={documents}
+            coverage={coverage}
+            customOnly={customOnly}
+            calculationTemplates={calculationTemplates}
+            state={builder}
+            onChange={setBuilder}
+            onSubmit={async ({ title, settings }) => {
+              const created = await adapter.onCreate({ title: title.trim(), settings });
+              if (created) setBuilder(initialAIExamBuilderState());
             }}
-          >
-            <ExamBlueprint
-              course={course}
-              documents={documents}
-              coverage={coverage}
-              objectives={objectives}
-              total={boundedTotal}
-              calculations={effectiveCalculations}
-              settings={{
-                ...extras,
-                total: boundedTotal,
-                multipleChoice,
-                calculations: effectiveCalculations,
-                focus,
-                mode,
-                ...(minutes ? { minutes: Number(minutes) } : {}),
-              }}
-              onChange={(next) => {
-                setExtras({
-                  preset: next.preset,
-                  difficulty: next.difficulty,
-                  documentIds: next.documentIds,
-                });
-                setTotal(next.total);
-                setCalculations(customOnly ? 0 : next.calculations);
-                setScope(next.focus.kind);
-                setFocusIds(next.focus.kind === "all" ? [] : next.focus.ids);
-                setMode(next.mode);
-                setMinutes(next.minutes ? String(next.minutes) : "");
-              }}
-            />
-            <div className="form-pair">
-              <label className="field">
-                Focus
-                <select
-                  value={scope}
-                  onChange={(event) => {
-                    setScope(event.target.value as CustomFocus["kind"]);
-                    setFocusIds([]);
-                  }}
-                >
-                  <option value="all">All materials</option>
-                  <option value="lectures">Selected lecture topics</option>
-                  <option value="objectives">Selected learning objectives</option>
-                </select>
-              </label>
-              <label className="field">
-                Question count
-                <select
-                  value={boundedTotal}
-                  onChange={(event) => {
-                    const value = Number(event.target.value);
-                    setTotal(value);
-                    setCalculations((before) => Math.min(before, value));
-                  }}
-                >
-                  {countChoices.map((count) => (
-                    <option key={count} value={count}>
-                      {count} {count === 1 ? "question" : "questions"}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {canCalculate && (
-                <label className="field">
-                  Calculation questions
-                  <select
-                    value={effectiveCalculations}
-                    onChange={(event) => setCalculations(Number(event.target.value))}
-                  >
-                    {Array.from({ length: boundedTotal + 1 }, (_, value) => value).map((count) => (
-                      <option key={count} value={count}>
-                        {count}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-            </div>
-            {scope !== "all" && (
-              <fieldset className="focus-picker">
-                <legend>{scope === "lectures" ? "Lecture topics" : "Learning objectives"}</legend>
-                <input
-                  placeholder="Search lectures or objectives"
-                  aria-label="Search lectures or objectives"
-                  value={focusSearch}
-                  onChange={(event) => setFocusSearch(event.target.value)}
-                />
-                <div className="custom-options">
-                  {topics
-                    .filter((topic) =>
-                      scope === "lectures"
-                        ? topic.toLowerCase().includes(focusSearch.toLowerCase())
-                        : objectives.some(
-                            (objective) =>
-                              objective.topic === topic &&
-                              (objective.title + " " + topic).toLowerCase().includes(focusSearch.toLowerCase()),
-                          ),
-                    )
-                    .map((topic) =>
-                      scope === "lectures" ? (
-                        <label key={topic}>
-                          <input
-                            type="checkbox"
-                            checked={focusIds.includes(topic)}
-                            onChange={() => toggleFocus(topic)}
-                          />
-                          {topic}
-                        </label>
-                      ) : (
-                        <fieldset key={topic}>
-                          <legend>{topic}</legend>
-                          {objectives
-                            .filter(
-                              (objective) =>
-                                objective.topic === topic &&
-                                (objective.title + " " + topic).toLowerCase().includes(focusSearch.toLowerCase()),
-                            )
-                            .map(({ id, title: label }) => (
-                              <label key={id}>
-                                <input
-                                  type="checkbox"
-                                  checked={focusIds.includes(id)}
-                                  onChange={() => toggleFocus(id)}
-                                />
-                                <span>{label}</span>
-                              </label>
-                            ))}
-                        </fieldset>
-                      ),
-                    )}
-                </div>
-                <p className="muted">
-                  {focusIds.length ? `${focusIds.length} selected` : "Select at least one item to generate an exam."}
-                </p>
-              </fieldset>
-            )}
-            <details className="builder-options">
-              <summary>
-                <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
-                Exam settings
-              </summary>
-              <div className="form-stack">
-                <label className="field">
-                  Exam title
-                  <input
-                    maxLength={80}
-                    value={title}
-                    placeholder="Optional"
-                    onChange={(event) => setTitle(event.target.value)}
-                  />
-                </label>
-                <div className="form-pair">
-                  <label className="field">
-                    Feedback
-                    <select
-                      value={mode}
-                      onChange={(event) => setMode(event.target.value === "study" ? "study" : "exam")}
-                    >
-                      <option value="exam">After submission</option>
-                      <option value="study">After each question</option>
-                    </select>
-                  </label>
-                  <label className="field">
-                    Timer
-                    <select value={minutes} onChange={(event) => setMinutes(event.target.value)}>
-                      <option value="">Untimed</option>
-                      {timeOptions.map((value) => (
-                        <option value={value} key={value}>
-                          {value} minutes
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-              </div>
-            </details>
-            {invalid && !selectionValid && <Notice error>Choose at least one lecture or objective.</Notice>}
-            <div className="custom-actions">
-              <button
-                className="button primary"
-                type="submit"
-                disabled={busy || active || !adapter.availabilityChecked || !adapter.generationReady || !selectionValid}
-              >
-                {adapter.busyId === "create" ? "Starting…" : "Generate exam"}
-              </button>
-            </div>
-          </form>
+            disabled={busy || active || !adapter.availabilityChecked || !adapter.generationReady || adapter.loading}
+            submitting={adapter.busyId === "create"}
+            titlePlaceholder="Optional"
+          />
         )}
       </section>
 
@@ -483,9 +272,15 @@ export function AIExamBuilder({
         <div role="status" aria-live="polite">
           {running && running.settings ? (
             <p className="ai-progress">
-              <LoaderCircle size={15} aria-hidden="true" />
-              {running.readyCount} of {running.settings.total} questions ready ·{" "}
-              {running.status === "paused" ? "Retrying shortly…" : "Building your exam…"}
+              <LoaderCircle
+                size={15}
+                className={running.status === "building" ? "ai-spinner" : "ai-spinner is-paused"}
+                aria-hidden="true"
+              />
+              <span>
+                {running.readyCount} of {running.settings.total} questions ready ·{" "}
+                {buildBannerActivity(toProgressData(running), true)}
+              </span>
             </p>
           ) : ready ? (
             <p className="ai-progress" style={{ color: "var(--good)" }}>
@@ -512,7 +307,6 @@ export function AIExamBuilder({
               const retryAt = providerRetryDeadline(row.pause);
               const waiting = retryAt !== undefined && retryAt > now;
               const target = row.settings?.total ?? 0;
-              const pct = Math.min(100, Math.round((row.readyCount / Math.max(1, target)) * 100));
               const isRowActive = adapter.activeId === row.id;
               const isRowPausing = adapter.pausingId === row.id;
               const isRowStarting = adapter.startingId === row.id;
@@ -549,31 +343,8 @@ export function AIExamBuilder({
                       </span>
                     )}
                   </div>
-                  {row.status !== "ready" && target > 0 && (
-                    <div className="build-progress">
-                      <div
-                        className="progress-track"
-                        role="progressbar"
-                        aria-label={row.title + " ready questions"}
-                        aria-valuenow={row.readyCount}
-                        aria-valuemin={0}
-                        aria-valuemax={target}
-                      >
-                        <div className="progress-fill info" style={{ width: `${pct}%` }} />
-                      </div>
-                      <span>
-                        {row.readyCount}/{target} ready
-                      </span>
-                    </div>
-                  )}
-                  {row.stage && (
-                    <p className="muted">
-                      {row.stage === "verifying"
-                        ? "Verifying questions"
-                        : row.stage === "drafting"
-                          ? "Drafting questions"
-                          : "Ready"}
-                    </p>
+                  {row.status !== "ready" && row.settings && (
+                    <ExamBuildProgress build={toProgressData(row)} running={isRowActive} />
                   )}
                   {row.issue && (
                     <p className="muted">
@@ -653,6 +424,12 @@ export function AIExamBuilder({
                           <Play size={14} aria-hidden="true" />
                           {isRowStarting ? "Opening…" : row.hasAttempts ? "Retake" : "Start"}
                         </button>
+                        {onInspect && (
+                          <button className="button secondary" type="button" onClick={() => onInspect(row)}>
+                            <Eye size={14} aria-hidden="true" />
+                            Inspect questions
+                          </button>
+                        )}
                         {adapter.generationReady && (
                           <button
                             className="button ghost small"

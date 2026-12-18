@@ -5,13 +5,16 @@ import { courseApi } from "@/lib/finals/links";
 import { isProviderRetryPause, providerRetryDeadline } from "@/lib/finals/custom-types";
 import type { CustomSettings, CustomSummary } from "@/lib/finals/custom-types";
 import type { Attempt, DocumentSummary, Objective } from "@/lib/finals/types";
+import type { CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
 import { attemptLink, dateLabel, getData, isTransientRequestError, messageFrom, postData, readData } from "./client";
 import { AIExamBuilder, type AIExamAdapter, type AIExamRow } from "./AIExamBuilder";
+import { QuestionPreviewDialog, type PreviewQuestion } from "./QuestionPreviewDialog";
 
 type Library = {
   exams: CustomSummary[];
   more: boolean;
   calculationObjectives: string[];
+  calculationTemplates?: CalculationTemplateCapability[];
   generationReady: boolean;
   corpusReady: boolean;
   generationMode: "grounded" | "hybrid";
@@ -55,6 +58,10 @@ export function CustomExams({
   const formRequest = useRef<{ key: string; id: string } | undefined>(undefined);
   const autoStarted = useRef(new Set<string>());
   const libraryRef = useRef<Library | undefined>(undefined);
+  const previewController = useRef<AbortController | undefined>(undefined);
+  const [preview, setPreview] = useState<{ row: CustomSummary; loading: boolean; error: string; questions: PreviewQuestion[] }>();
+
+  useEffect(() => () => previewController.current?.abort(), []);
 
   useEffect(() => {
     libraryRef.current = library;
@@ -188,6 +195,9 @@ export function CustomExams({
         issue: row.issue,
         pause: row.pause,
         providerProgress: row.providerProgress,
+        readingProgress: row.readingProgress,
+        pendingCount: row.pendingCount,
+        activeLabel: row.activeLabel,
         updatedAt: row.updatedAt,
         openAttemptId: row.openAttemptId,
         latestSubmittedAttemptId: row.latestSubmittedAttemptId,
@@ -200,6 +210,32 @@ export function CustomExams({
   );
 
   const summaryFor = (id: string) => library?.exams.find((item) => item.id === id);
+
+  async function openPreview(row: CustomSummary) {
+    previewController.current?.abort();
+    const ctrl = new AbortController();
+    previewController.current = ctrl;
+    setPreview({ row, loading: true, error: "", questions: [] });
+    try {
+      const data = await readData<{ id: string; title: string; revision: number; questions: PreviewQuestion[] }>(
+        await fetch(endpoint(course) + "?id=" + encodeURIComponent(row.id) + "&preview=1", {
+          cache: "no-store",
+          signal: ctrl.signal,
+        }),
+      );
+      if (ctrl.signal.aborted) return;
+      setPreview({ row, loading: false, error: "", questions: data.questions });
+    } catch (cause) {
+      if (ctrl.signal.aborted) return;
+      setPreview({ row, loading: false, error: messageFrom(cause), questions: [] });
+    }
+  }
+
+  function closePreview() {
+    previewController.current?.abort();
+    previewController.current = undefined;
+    setPreview(undefined);
+  }
 
   const adapter: AIExamAdapter = {
     rows,
@@ -384,14 +420,64 @@ export function CustomExams({
   };
 
   return (
-    <AIExamBuilder
-      course={course}
-      objectives={objectives}
-      documents={documents}
-      coverage={coverage}
-      customOnly={customOnly}
-      onPremade={onPremade}
-      adapter={adapter}
-    />
+    <>
+      <AIExamBuilder
+        course={course}
+        objectives={objectives}
+        documents={documents}
+        coverage={coverage}
+        customOnly={customOnly}
+        onPremade={onPremade}
+        adapter={adapter}
+        calculationTemplates={library?.calculationTemplates}
+        onInspect={(row) => {
+          const target = summaryFor(row.id);
+          if (target) void openPreview(target);
+        }}
+      />
+      <QuestionPreviewDialog
+        open={Boolean(preview)}
+        title={preview ? `Inspect questions · ${preview.row.title}` : "Inspect questions"}
+        loading={preview?.loading}
+        error={preview?.error}
+        questions={preview?.questions ?? []}
+        canReplace={Boolean(library?.generationReady && !busy && !active)}
+        replaceUnavailableReason={
+          library?.generationReady === false
+            ? "AI exam generation is currently unavailable, so replacement copies cannot be created right now."
+            : active || busy
+              ? "Finish the active build before creating a replacement copy."
+              : undefined
+        }
+        onClose={closePreview}
+        onReplace={async (number) => {
+          if (!preview) return;
+          const target = summaryFor(preview.row.id);
+          if (!target) return;
+          await adapter.onReplace(
+            {
+              id: target.id,
+              title: target.title,
+              status: target.status,
+              settings: target.settings,
+              readyCount: target.readyCount,
+              multipleChoiceReady: target.multipleChoiceReady,
+              calculationsReady: target.calculationsReady,
+              issue: target.issue,
+              pause: target.pause,
+              updatedAt: target.updatedAt,
+              openAttemptId: target.openAttemptId,
+              latestSubmittedAttemptId: target.latestSubmittedAttemptId,
+              hasAttempts: target.hasAttempts,
+              canStart: target.status === "ready",
+              canShorten: target.status === "paused" && target.pause?.kind === "evidence" && target.readyCount > 0,
+              canReplace: target.status === "ready" && library?.generationReady === true,
+            },
+            number,
+          );
+          closePreview();
+        }}
+      />
+    </>
   );
 }
