@@ -190,6 +190,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
             <CourseWorkspace
               customOnly={catalog.customOnly}
               course={course}
+              courseTitle={catalog.title}
               view={current}
               documents={documents}
               objectives={objectives}
@@ -217,6 +218,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
             ) : (
               <GuestPractice documents={documents}
                 course={course}
+                courseTitle={catalog.title}
                 customOnly={catalog.customOnly}
                 examDetails={format.versions}
                 revisions={revisions}

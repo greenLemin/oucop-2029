@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock3,
+  ExternalLink,
   FileText,
   MessageCircle,
   X,
@@ -20,7 +21,8 @@ import { courseLink, sourceLink } from "@/lib/finals/links";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
-import type { Answer, Attempt, QuestionReview } from "@/lib/finals/types";
+import type { Answer, Attempt, Choice, Objective, QuestionReview } from "@/lib/finals/types";
+import { ChatDesk } from "../chat/ChatDesk";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
@@ -54,8 +56,8 @@ export type GuestExamTransport = {
   reportQuestion: (body: { qid: string; category: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
-export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, guestTransport }: {
-  customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; guestTransport?: GuestExamTransport;
+export function Exam({ customOnly, course, courseTitle, objectives, id, initialQuestion, formulaPages, pointsPerQuestion, guestTransport }: {
+  customOnly?: boolean; course: string; courseTitle?: string; objectives?: Objective[]; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; guestTransport?: GuestExamTransport;
 }) {
   const [attempt, setAttempt] = useState<Attempt>();
   const [index, setIndex] = useState(0);
@@ -66,6 +68,10 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [resultFilter, setResultFilter] = useState<ResultFilter>("all");
+  const [objectiveFilter, setObjectiveFilter] = useState<string | null>(null);
+  const [tutorDrawer, setTutorDrawer] = useState<{ questionId: string; mode?: string } | null>(null);
+  const tutorTriggerRef = useRef<HTMLElement | null>(null);
+  const tutorCloseRef = useRef<HTMLButtonElement>(null);
   const lock = useRef(false);
   const [destination, setDestination] = useState<string>();
   const leaving = useRef(false);
@@ -97,6 +103,29 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const seconds = deadline ? Math.max(0, Math.ceil((deadline - serverNow) / 1000)) : undefined;
   const expired = seconds === 0 && !submittedAt;
 
+  const closeTutorDrawer = useCallback(() => {
+    setTutorDrawer(null);
+    requestAnimationFrame(() => tutorTriggerRef.current?.focus({ preventScroll: true }));
+  }, []);
+
+  const openTutorDrawer = useCallback((questionId: string, mode: string | undefined, trigger: HTMLElement | null) => {
+    tutorTriggerRef.current = trigger;
+    setTutorDrawer({ questionId, mode });
+    requestAnimationFrame(() => tutorCloseRef.current?.focus({ preventScroll: true }));
+  }, []);
+
+  useEffect(() => {
+    if (!tutorDrawer) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (document.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      closeTutorDrawer();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [tutorDrawer, closeTutorDrawer]);
+
   useEffect(() => {
     const controller = new AbortController();
     void (guestTransport ? guestTransport.load(controller.signal) : getData<Attempt>(course, { view: "attempt", id }, controller.signal)).then((data) => {
@@ -104,6 +133,8 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       syncClock(data);
       setAttempt(data);
       setSaveStatus("");
+      setObjectiveFilter(null);
+      setTutorDrawer(null);
       const requested = new URLSearchParams(location.search).get("result");
       const filter = resultFilters.find(value => value === requested) ?? "all";
       const matches = resultGroups(data)[filter];
@@ -316,7 +347,10 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         }));
       }
       if (resultFilter === "flagged" && !flagged) {
-        const next = attempt?.questions.findIndex(q => q.id !== questionId && attempt.flags.includes(q.id)) ?? -1;
+        const next = attempt?.questions.findIndex((q) =>
+          q.id !== questionId && attempt.flags.includes(q.id) &&
+          (!objectiveFilter || Boolean(attempt.feedback[q.id]?.objectiveIds.includes(objectiveFilter))),
+        ) ?? -1;
         if (next >= 0) jump(next);
         else selectFilter("all");
       }
@@ -364,16 +398,46 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const formulaPage = attempt.version ? formulaPages[attempt.version] : undefined;
   const groups = resultGroups(attempt);
   const { missed, flagged } = groups;
+  const matchesObjective = (qid: string, target: string | null = objectiveFilter) =>
+    !target || Boolean(attempt.feedback[qid]?.objectiveIds.includes(target));
+  const filteredGroups = objectiveFilter
+    ? {
+        all: groups.all.filter((q) => matchesObjective(q.id)),
+        missed: groups.missed.filter((q) => matchesObjective(q.id)),
+        flagged: groups.flagged.filter((q) => matchesObjective(q.id)),
+        correct: groups.correct.filter((q) => matchesObjective(q.id)),
+        incorrect: groups.incorrect.filter((q) => matchesObjective(q.id)),
+        unanswered: groups.unanswered.filter((q) => matchesObjective(q.id)),
+      }
+    : groups;
+  const activeObjective = submitted && objectiveFilter
+    ? attempt.objectives.find((o) => o.id === objectiveFilter)
+    : undefined;
   const effectiveAnswer = (qid: string) => draft?.qid === qid ? writtenValues(draft.values) : attempt.answers[qid];
   const unanswered = submitted ? groups.unanswered : attempt.questions.filter(q => !hasResponse(effectiveAnswer(q.id)));
   const partiallyAnswered = attempt.questions.filter(q => hasResponse(effectiveAnswer(q.id)) && !answerComplete(q, effectiveAnswer(q.id)));
-  const shown = submitted ? groups[resultFilter] : attempt.questions;
+  const shown = submitted ? filteredGroups[resultFilter] : attempt.questions;
   const selectFilter = (filter: ResultFilter) => {
     setResultFilter(filter);
-    const list = groups[filter];
+    const list = filteredGroups[filter];
     if (list.length) {
-      const at = filter === "all" ? index : attempt.questions.findIndex(q => q.id === list[0].id);
+      const at = filter === "all" && !objectiveFilter ? index : attempt.questions.findIndex(q => q.id === list[0].id);
       jump(at, filter);
+    }
+  };
+  const selectObjective = (nextObjective: string | null) => {
+    setObjectiveFilter(nextObjective);
+    const inCurrent = groups[resultFilter].filter((q) => matchesObjective(q.id, nextObjective));
+    if (inCurrent.length) {
+      const nextAt = nextObjective ? attempt.questions.findIndex((q) => q.id === inCurrent[0].id) : index;
+      jump(nextAt >= 0 ? nextAt : 0, resultFilter);
+      return;
+    }
+    const inAll = groups.all.filter((q) => matchesObjective(q.id, nextObjective));
+    setResultFilter("all");
+    if (inAll.length) {
+      const nextAt = attempt.questions.findIndex((q) => q.id === inAll[0].id);
+      jump(nextAt >= 0 ? nextAt : 0, "all");
     }
   };
   const jump = (at: number, filter = resultFilter) => {
@@ -412,6 +476,18 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const saveLabel = failedSave ? "Not saved" : expired ? (gradingDeferred ? "Time ended" : "Finishing…")
     : dirty || pending ? "Saving…" : "Saved";
   const answeredPct = Math.min(100, Math.round((answered / Math.max(1, attempt.total)) * 100));
+  const checkedResults = attempt.mode === "study" ? Object.values(attempt.feedback) : [];
+  const checkedCount = checkedResults.length;
+  const checkedCorrect = checkedResults.filter((item) => item.correct).length;
+  const checkedPct = checkedCount ? Math.round((checkedCorrect / checkedCount) * 100) : 0;
+  const courseObjectives = objectives?.length ? objectives : attempt.objectives;
+  const drawerQuestionIndex = tutorDrawer ? attempt.questions.findIndex((q) => q.id === tutorDrawer.questionId) : -1;
+  const drawerQuestion = drawerQuestionIndex >= 0 ? attempt.questions[drawerQuestionIndex] : undefined;
+  const drawerReview = drawerQuestion ? attempt.feedback[drawerQuestion.id] : undefined;
+  const standaloneTutorHref = tutorDrawer
+    ? tutor + "&question=" + encodeURIComponent(tutorDrawer.questionId) +
+      (tutorDrawer.mode ? "&mode=" + encodeURIComponent(tutorDrawer.mode) : "")
+    : tutor;
 
   const navigatorPanel = <details className="panel navigator" ref={navigator}>
     <summary>
@@ -431,8 +507,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         const at = attempt.questions.findIndex(({ id: key }) => key === question.id);
         const result = attempt.feedback[question.id];
         const answer = effectiveAnswer(question.id);
-        const state = submitted ? result?.correct ? "correct" : hasResponse(answer) ? "missed" : "unanswered"
-          : answerComplete(question, answer) ? "answered" : hasResponse(answer) ? "partly answered" : "unanswered";
+        const state = submitted
+          ? result?.correct ? "correct" : hasResponse(answer) ? "missed" : "unanswered"
+          : attempt.mode === "study" && result
+            ? result.correct ? "correct" : "missed"
+            : answerComplete(question, answer) ? "answered" : hasResponse(answer) ? "partly answered" : "unanswered";
         const flagged = attempt.flags.includes(question.id);
         return <button key={question.id} type="button" data-state={state} data-flagged={flagged} aria-current={at === index ? "step" : undefined}
           aria-label={"Question " + (at + 1) + ", " + state + (flagged ? ", flagged" : "")} disabled={pending || expired} onClick={() => jump(at)}>
@@ -453,6 +532,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             <strong style={{ fontSize: ".95rem" }}>{attempt.title}</strong>
             <span>{answered}/{attempt.total} answered</span>
             <span className="meta-pill">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
+            {attempt.mode === "study" && checkedCount > 0 && (
+              <span className="meta-pill accuracy-pill" role="status" aria-live="polite">
+                {checkedCorrect}/{checkedCount} correct ({checkedPct}%)
+              </span>
+            )}
           </div>
           <div className="exam-status-right">
             <span className="save-pill" role="status">
@@ -529,16 +613,27 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
     {submitted && <div className={styles.filters} role="group" aria-label="Filter reviewed questions">
       {resultFilters.map(filter => {
-        const count = groups[filter].length;
+        const count = filteredGroups[filter].length;
         return <button type="button" key={filter} disabled={!count} aria-pressed={resultFilter === filter}
           onClick={() => selectFilter(filter)}>{filter[0].toUpperCase() + filter.slice(1)} <span>{count}</span></button>;
       })}
+      {activeObjective && (
+        <button
+          type="button"
+          className={styles.objectiveChip}
+          onClick={() => selectObjective(null)}
+          aria-label={`Clear objective filter: ${activeObjective.title}`}
+        >
+          <span>Objective: {activeObjective.title}</span>
+          <X size={14} aria-hidden="true" />
+        </button>
+      )}
     </div>}
     <div className="exam-grid">
       {navigatorPanel}
       <section className="panel question-panel" aria-labelledby="question-heading">
         <div className="question-meta-row">
-          <h3 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : ""}</span></h3>
+          <h3 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && (resultFilter !== "all" || activeObjective) ? ` · ${resultFilter !== "all" ? resultFilter + " " : ""}${activeIndex + 1} of ${shown.length}` : ""}</span></h3>
           {!submitted ? (
             <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={pending || expired}
               onClick={() => void save({ qid: current.id, ...draftChanges, flagged: !isFlagged })}>
@@ -619,7 +714,8 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         )}
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
         {review && <Feedback guest={guest} course={course} review={review} question={current.id}
-          attempt={attempt.id} tutor={tutor + "&question=" + encodeURIComponent(current.id)}
+          attempt={attempt.id}
+          onOpenTutor={(mode, trigger) => openTutorDrawer(current.id, mode, trigger)}
           guestReport={guestTransport?.reportQuestion} />}
 
         <div className="question-controls">
@@ -644,16 +740,15 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       </section>
     </div>
 
-    {submitted && !!attempt.objectives.length && (() => {
-      const topics = [...new Set(attempt.objectives.map((objective) => objective.topic || "General"))];
-      return <details className={"panel " + styles.performance}>
+    {submitted && !!attempt.objectives.length && (
+      <details className={"panel " + styles.performance} open>
         <summary>Performance by objective</summary>
         <div className="button-row">
           <a className="text-link" href={courseLink(course) + "?view=review&section=objectives"}>Practice by objective</a>
           <a className="text-link" href={tutor + "&focus=plan"} rel="noreferrer">Study plan</a>
         </div>
         <div className="topic-group-list">
-          {topics.map((topic) => {
+          {[...new Set(attempt.objectives.map((objective) => objective.topic || "General"))].map((topic) => {
             const group = attempt.objectives.filter((objective) => (objective.topic || "General") === topic);
             const topicCorrect = group.reduce((sum, item) => sum + item.correct, 0);
             const topicTotal = group.reduce((sum, item) => sum + item.total, 0);
@@ -668,24 +763,32 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               <ul className="content-list">
                 {group.map((objective) => {
                   const objPct = objective.total ? Math.round((objective.correct / objective.total) * 100) : 0;
-                  return <li className="content-row" key={objective.id}>
-                    <div>
-                      <strong>{objective.title}</strong>
-                      <div className="progress-track" style={{ maxWidth: "18rem", marginTop: ".4rem" }} aria-hidden="true">
-                        <div className="progress-fill good" style={{ width: `${objPct}%` }} />
+                  const isActive = objectiveFilter === objective.id;
+                  return <li key={objective.id} className={styles.objectiveItem}>
+                    <button
+                      type="button"
+                      className={"content-row " + styles.objectiveButton}
+                      aria-pressed={isActive}
+                      onClick={() => selectObjective(isActive ? null : objective.id)}
+                    >
+                      <div>
+                        <strong>{objective.title}</strong>
+                        <div className="progress-track" style={{ maxWidth: "18rem", marginTop: ".4rem" }} aria-hidden="true">
+                          <div className="progress-fill good" style={{ width: `${objPct}%` }} />
+                        </div>
                       </div>
-                    </div>
-                    <span className={"status-tag " + (objPct >= 80 ? "correct" : objPct >= 60 ? "missed" : "danger")}>
-                      {objective.correct}/{objective.total} · {objPct}%
-                    </span>
+                      <span className={"status-tag " + (objPct >= 80 ? "correct" : objPct >= 60 ? "missed" : "danger")}>
+                        {objective.correct}/{objective.total} · {objPct}%
+                      </span>
+                    </button>
                   </li>;
                 })}
               </ul>
             </div>;
           })}
         </div>
-      </details>;
-    })()}
+      </details>
+    )}
 
     <dialog ref={dialog} className="app-dialog" aria-labelledby="finish-title" closedby="any"
       onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
@@ -724,6 +827,66 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         </div>
       </div>
     </dialog>
+
+    {tutorDrawer && drawerQuestion && drawerReview && (
+      <>
+        <div className={styles.tutorDrawerBackdrop} onClick={closeTutorDrawer} aria-hidden="true" />
+        <aside
+          className={styles.tutorDrawer}
+          role="dialog"
+          aria-label={`Tutor · Question ${drawerQuestionIndex + 1}`}
+        >
+          <div className={styles.tutorDrawerHeader}>
+            <div className={styles.tutorDrawerTitle}>
+              <span className={styles.tutorDrawerDot} aria-hidden="true" />
+              <h2>Tutor · Question {drawerQuestionIndex + 1}</h2>
+            </div>
+            <div className={styles.tutorDrawerControls}>
+              <a
+                className={styles.tutorDrawerLink}
+                href={standaloneTutorHref}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <span>Open in new tab</span>
+                <ExternalLink size={13} aria-hidden="true" />
+              </a>
+              <button
+                ref={tutorCloseRef}
+                type="button"
+                className="icon-button ghost"
+                aria-label="Close Tutor"
+                onClick={closeTutorDrawer}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+          <div className={styles.tutorDrawerContext}>
+            <span className="meta-pill">
+              {attempt.title} · Question {drawerQuestionIndex + 1} · {drawerReview.correct ? "Correct" : drawerReview.response ? "Incorrect" : "Unanswered"}
+            </span>
+          </div>
+          <div className={styles.tutorDrawerBody}>
+            <ChatDesk
+              key={`${tutorDrawer.questionId}:${tutorDrawer.mode ?? "ask"}`}
+              embedded
+              owner={false}
+              tutor={{
+                id: course,
+                title: courseTitle ?? attempt.title,
+                signedIn: !guest,
+                attempt: attempt.id,
+                attemptData: attempt,
+                question: tutorDrawer.questionId,
+                mode: tutorDrawer.mode,
+                objectives: courseObjectives,
+              }}
+            />
+          </div>
+        </aside>
+      </>
+    )}
   </div>;
 }
 
@@ -751,8 +914,9 @@ function QuestionStem({ text }: { text: string }) {
   })}</div>;
 }
 
-function Feedback({ guest, course, review, question, attempt, tutor, guestReport }: {
-  guest?: boolean; course: string; review: QuestionReview; question: string; attempt: string; tutor: string;
+function Feedback({ guest, course, review, question, attempt, onOpenTutor, guestReport }: {
+  guest?: boolean; course: string; review: QuestionReview; question: string; attempt: string;
+  onOpenTutor: (mode: string | undefined, trigger: HTMLElement | null) => void;
   guestReport?: GuestExamTransport["reportQuestion"];
 }) {
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
@@ -760,11 +924,17 @@ function Feedback({ guest, course, review, question, attempt, tutor, guestReport
   const confidenceId="confidence:"+question;
   const tone = review.correct ? "good" : review.response ? "wrong" : "caution";
   const Icon = review.correct ? CheckCircle2 : review.response ? XCircle : AlertCircle;
+  const selectedChoice: Choice | undefined =
+    typeof review.response === "string" && choices.includes(review.response as Choice)
+      ? (review.response as Choice)
+      : undefined;
+  const distractorRationale = selectedChoice ? review.distractorRationales?.[selectedChoice] : undefined;
+  const showMissedCallout = !review.correct && Boolean(distractorRationale || (selectedChoice && review.answer));
 
   return <div className={"feedback " + tone}>
     <div className="feedback-title">
       <Icon size={17} aria-hidden="true" />
-      <span>{review.correct ? "Correct" : review.response ? "Incorrect" : "Unanswered"}{review.answer ? " · Answer " + review.answer : ""}</span>
+      <span>{review.correct ? "Correct" : review.response ? "Incorrect" : "Unanswered"}{review.answer ? " · Correct answer: " + review.answer : ""}</span>
     </div>
     {review.fieldResults && <ul className="content-list">
       {review.fieldResults.map((field) => <li className="content-row" key={field.id}>
@@ -774,27 +944,90 @@ function Feedback({ guest, course, review, question, attempt, tutor, guestReport
         </span>
       </li>)}
     </ul>}
-    {review.answerText && <p>{review.answerText}</p>}
-    {rationale && <p style={{whiteSpace:"pre-line"}}><strong>Explanation</strong><br />{rationale}</p>}
+    {review.answerText && <p className="feedback-answer-text">{review.answerText}</p>}
+    {(showMissedCallout || rationale) && (
+      <div className="feedback-sections">
+        {showMissedCallout && (
+          <div className="feedback-section feedback-callout">
+            <h4>Why your answer missed</h4>
+            <p>
+              {distractorRationale ??
+                `You selected ${selectedChoice} instead of ${review.answer}. Review the explanation below or select Compare choices to contrast each option.`}
+            </p>
+          </div>
+        )}
+        {rationale && (
+          <div className="feedback-section">
+            <h4>Explanation</h4>
+            <p style={{ whiteSpace: "pre-line" }}>{rationale}</p>
+          </div>
+        )}
+      </div>
+    )}
     <SourceLinks course={course} sources={review.sources} maxVisible={3} />
-    <details className="review-actions"><summary>Practice this concept</summary>
-      <div className="button-row">
-        <a className="button secondary small" href={tutor+"&mode=compare"}>Compare choices</a>
-        <a className="button secondary small" href={tutor+"&mode="+(review.fieldResults?"calculation":"teach")}>Walk through it</a>
-        <a className="button secondary small" href={tutor+"&mode=quiz"}>Similar questions</a>
-        <a className="button secondary small" href={tutor+"&mode=cards"}>Make flashcards</a>
+    <div className="review-actions">
+      <div className="review-actions-head">
+        <span className="review-actions-title">Practice this concept</span>
+        <div className="review-actions-links">
+          <button
+            type="button"
+            className="review-action-link"
+            onClick={(event) => onOpenTutor(review.fieldResults ? "calculation" : "teach", event.currentTarget)}
+          >
+            Walk through it
+          </button>
+          <span className="review-action-sep" aria-hidden="true">·</span>
+          <button
+            type="button"
+            className="review-action-link"
+            onClick={(event) => onOpenTutor("quiz", event.currentTarget)}
+          >
+            Similar questions
+          </button>
+          <span className="review-action-sep" aria-hidden="true">·</span>
+          <button
+            type="button"
+            className="review-action-link"
+            onClick={(event) => onOpenTutor("cards", event.currentTarget)}
+          >
+            Make flashcards
+          </button>
+        </div>
       </div>
-      <div className="button-row" role="group" aria-label="Confidence"><span>Confidence</span>
-        {["Unsure","Getting there","Confident"].map((label,index)=><button key={label} className="filter-chip" disabled={status==="Loading…"} aria-pressed={items.some(i=>i.id===confidenceId&&i.confidence===index+1)} onClick={()=>save({kind:"note",id:confidenceId,confidence:index+1,title:label,body:"",objectiveIds:review.objectiveIds,updatedAt:Date.now()})}>{label}</button>)}
+      <div className="review-actions-confidence" role="group" aria-label="Confidence">
+        <span>Confidence:</span>
+        {["Unsure", "Getting there", "Confident"].map((label, index) => (
+          <button
+            key={label}
+            type="button"
+            className="filter-chip"
+            disabled={status === "Loading…"}
+            aria-pressed={items.some((i) => i.id === confidenceId && i.confidence === index + 1)}
+            onClick={() => save({ kind: "note", id: confidenceId, confidence: index + 1, title: label, body: "", objectiveIds: review.objectiveIds, updatedAt: Date.now() })}
+          >
+            {label}
+          </button>
+        ))}
       </div>
-    </details>
+    </div>
     <div className="feedback-footer">
-      {(
-        <a className="button secondary small" href={tutor} rel="noreferrer">
+      <div className="feedback-footer-actions">
+        <button
+          type="button"
+          className="button secondary small feedback-tutor-btn"
+          onClick={(event) => onOpenTutor(undefined, event.currentTarget)}
+        >
           <MessageCircle size={14} aria-hidden="true" />
           Explain with Tutor
-        </a>
-      )}
+        </button>
+        <button
+          type="button"
+          className="button secondary small"
+          onClick={(event) => onOpenTutor("compare", event.currentTarget)}
+        >
+          Compare choices
+        </button>
+      </div>
       {guest && guestReport
         ? <GuestQuestionReport key={question} questionId={question} send={(qid, category) => guestReport({ qid, category })} />
         : <QuestionReport key={question} course={course} attemptId={attempt} questionId={question} />}

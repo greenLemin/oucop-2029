@@ -11,6 +11,35 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
+.chat-shell.is-embedded {
+  height: 100%;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  background: var(--surface);
+}
+
+.chat-shell.is-embedded .chat-main {
+  background: var(--surface);
+}
+
+.chat-shell.is-embedded .chat-scroll-region {
+  padding: 1rem 1rem 2rem;
+  scroll-padding-bottom: 2rem;
+}
+
+.chat-shell.is-embedded .chat-welcome {
+  margin-top: 1rem;
+}
+
+.chat-shell.is-embedded .chat-welcome h2 {
+  font-size: clamp(1.2rem, 2.5vw, 1.45rem);
+  line-height: 1.25;
+}
+
+.chat-shell.is-embedded .chat-study-context {
+  width: calc(100% - 1.5rem);
+}
+
 @layer reset {
   .chat-shell button,
   .chat-shell input,

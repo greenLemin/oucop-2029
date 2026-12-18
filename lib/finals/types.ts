@@ -64,6 +64,7 @@ export type Question = {
   answer?: Choice;
   answerText?: string;
   rationale: string;
+  distractorRationales?: Partial<Record<Choice, string>>;
   objectiveIds: string[];
   sources: Source[];
   calculationSource?: { templateId: string; inputs: Record<string, number> };
@@ -83,6 +84,7 @@ export type QuestionReview = {
   fieldResults?: WrittenFieldResult[];
   correct: boolean;
   rationale: string;
+  distractorRationales?: Partial<Record<Choice, string>>;
   rationaleSource?: Source;
   objectiveIds: string[];
   sources: Source[];

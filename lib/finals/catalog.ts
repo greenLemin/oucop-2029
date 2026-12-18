@@ -88,6 +88,7 @@ export function reviewQuestion(question: Question, state: AttemptState): Questio
     response,
     correct: fieldResults ? fieldResults.every(({ correct }) => correct) : gradeAnswer(question, response ?? undefined),
     rationale: question.rationale,
+    ...(question.distractorRationales ? { distractorRationales: question.distractorRationales } : {}),
     objectiveIds: question.objectiveIds,
     sources: question.sources,
     ...(question.provenance ? { provenance: question.provenance } : {}),

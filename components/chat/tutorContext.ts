@@ -2,21 +2,56 @@ import { getData } from "@/components/finals/client";
 import { getGuestTutorAttempt, listGuestTutorAttemptContexts } from "@/lib/finals/guest-store";
 import type { Attempt, Objective } from "@/lib/finals/types";
 
-export type TutorCourse = { id: string; title: string; signedIn: boolean; mode?:string;documents?:{id:string;title:string}[];page?:number;thread?:string;objective?:string;attempt?: string; question?: string; focus?: string; objectives: Objective[] };
+export type TutorCourse = {
+  id: string;
+  title: string;
+  signedIn: boolean;
+  mode?: string;
+  documents?: { id: string; title: string }[];
+  page?: number;
+  thread?: string;
+  objective?: string;
+  attempt?: string;
+  attemptData?: Attempt;
+  question?: string;
+  focus?: string;
+  objectives: Objective[];
+};
 type TutorContext = { label: string; prompt: string; context: string };
 const printable = (value: unknown) => typeof value === "string" ? value : value == null ? "No response" : JSON.stringify(value);
 const limit = (value: string) => value.slice(0, 16000);
 
+function questionPrompt(mode: string | undefined, correct: boolean) {
+  switch (mode) {
+    case "compare":
+      return "Compare the answer choices for this question and explain why the other options are incorrect.";
+    case "calculation":
+      return "Walk me through the calculation step by step for this question.";
+    case "teach":
+      return "Walk me through the concept tested by this question step by step.";
+    case "quiz":
+      return "Give me similar practice questions testing this same concept.";
+    case "cards":
+      return "Make concise flashcards for the key concept tested by this question.";
+    default:
+      return correct
+        ? "Explain the reasoning behind the correct answer."
+        : "Explain how to solve this question and where my reasoning went wrong.";
+  }
+}
+
 export async function loadTutorContext(course: TutorCourse): Promise<TutorContext | undefined> {
   if (course.question && !course.attempt) throw new Error("This question link is missing its study session. Please open it again from your review.");
   if (course.attempt) {
-    let attempt: Attempt | undefined;
-    try {
-      attempt = course.signedIn
-        ? await getData<Attempt>(course.id, { view: "attempt", id: course.attempt })
-        : await getGuestTutorAttempt(course.id, course.attempt, course.objectives);
-    } catch {
-      throw new Error("This study session could not be opened. Please return to your review and try again.");
+    let attempt: Attempt | undefined = course.attemptData;
+    if (!attempt) {
+      try {
+        attempt = course.signedIn
+          ? await getData<Attempt>(course.id, { view: "attempt", id: course.attempt })
+          : await getGuestTutorAttempt(course.id, course.attempt, course.objectives);
+      } catch {
+        throw new Error("This study session could not be opened. Please return to your review and try again.");
+      }
     }
     if (!attempt) throw new Error("This study session is unavailable in this course or browser.");
     if (course.question) {
@@ -32,7 +67,11 @@ export async function loadTutorContext(course: TutorCourse): Promise<TutorContex
         `Result: ${feedback.correct ? "Correct" : "Incorrect"}`, `Rationale: ${feedback.rationale}`,
         `Objectives: ${feedback.objectiveIds.map((id) => course.objectives.find((o) => o.id === id)?.title ?? id).join(", ")}`,
       ];
-      return { label: `Question ${question.number} · ${attempt.title}`, prompt: feedback.correct ? "Explain the reasoning behind the correct answer." : "Explain how to solve this question and where my reasoning went wrong.", context: limit(lines.join("\n")) };
+      return {
+        label: `Question ${question.number} · ${attempt.title}`,
+        prompt: questionPrompt(course.mode, feedback.correct),
+        context: limit(lines.join("\n")),
+      };
     }
     if (course.focus === "plan") {
       if (attempt.submittedAt === null) throw new Error("Submit this session before building a study plan from its results.");

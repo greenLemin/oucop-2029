@@ -46,10 +46,10 @@ function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestB
 }
 
 export function GuestPractice({
-  documents, course, examDetails, revisions, drillableIds, calculationDocuments = [], objectives, historicalObjectives = objectives, formulaPages, pointsPerQuestion, suggestedMinutes, customOnly,
+  documents, course, courseTitle, examDetails, revisions, drillableIds, calculationDocuments = [], objectives, historicalObjectives = objectives, formulaPages, pointsPerQuestion, suggestedMinutes, customOnly,
   hasPremade, practicePdf, initialAttempt, initialQuestion, initialSection,
 }: {
-  documents: import("@/lib/finals/types").DocumentSummary[]; course: string; examDetails: PracticeFormat["versions"]; revisions: GuestBanks["revisions"]; drillableIds: string[];
+  documents: import("@/lib/finals/types").DocumentSummary[]; course: string; courseTitle?: string; examDetails: PracticeFormat["versions"]; revisions: GuestBanks["revisions"]; drillableIds: string[];
   calculationDocuments?: { id: string; title: string }[];
   objectives: Objective[]; historicalObjectives?: Objective[]; formulaPages: Record<string, number>; pointsPerQuestion?: number; suggestedMinutes?: number; customOnly?: boolean;
   hasPremade: boolean; practicePdf?: string;
@@ -265,7 +265,7 @@ export function GuestPractice({
     };
   }, [course, currentBanks, historicalObjectives, selectedId, openAttempt]);
 
-  if (selectedId && transport) return <Exam customOnly={customOnly} key={selectedId} course={course} id={selectedId} initialQuestion={selectedQuestion || undefined}
+  if (selectedId && transport) return <Exam customOnly={customOnly} key={selectedId} course={course} courseTitle={courseTitle} objectives={historicalObjectives} id={selectedId} initialQuestion={selectedQuestion || undefined}
     formulaPages={formulaPages} pointsPerQuestion={pointsPerQuestion} guestTransport={transport} />;
 
   // Prefer a resumable session, then the latest submission, just like the account picker.

@@ -42,7 +42,7 @@ import "./chat.css";
 import "katex/dist/katex.min.css";
 import "highlight.js/styles/github.css";
 
-export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse }) {
+export function ChatDesk({ owner, tutor, embedded }: { owner: boolean; tutor?: TutorCourse; embedded?: boolean }) {
   const apiBase = tutor ? courseApi(tutor.id) + "/tutor-chat" : "/api/chat";
   const courseHref = tutor ? courseLink(tutor.id) : undefined;
   const reviewHref = tutor?.attempt ? courseHref + "?attempt=" + encodeURIComponent(tutor.attempt) +
@@ -506,17 +506,20 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     models.find((m) => m.key === model)?.status === "verified";
 
   const hasVerifiedModel = models.some((m) => m.status === "verified");
-  const mobileOpen = isMobile && mobileHistoryOpen;
+  const mobileOpen = !embedded && isMobile && mobileHistoryOpen;
+  const Shell = embedded ? "div" : "main";
 
   return (
-    <main
+    <Shell
       className={
         "chat-shell" +
-        (desktopHistoryCollapsed ? " is-sidebar-collapsed" : "") +
+        (embedded ? " is-embedded is-sidebar-collapsed" : "") +
+        (!embedded && desktopHistoryCollapsed ? " is-sidebar-collapsed" : "") +
         (mobileOpen ? " is-mobile-sidebar-open" : "")
       }
-      id="main-content"
+      id={embedded ? undefined : "main-content"}
     >
+      {!embedded && (
       <ChatSidebar
         busy={busy}
         backHref={courseHref}
@@ -550,8 +553,10 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           {!tutor.signedIn && <a className="chat-status-btn" href={accountSignInPath(courseHref + "?view=tutor")} target="_top">Sign in to sync chats</a>}
         </>}
       </ChatSidebar>
+      )}
 
       <section className="chat-main" inert={mobileOpen}>
+        {!embedded && (
         <header className="chat-topbar">
           <div className="chat-topbar-left">
             <button
@@ -609,6 +614,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             )}
           </div>
         </header>
+        )}
 
         {models.length > 0 && !hasVerifiedModel && (
           <div className="chat-setup-notice" role="status">
@@ -948,6 +954,6 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           }}
         />
       )}
-    </main>
+    </Shell>
   );
 }

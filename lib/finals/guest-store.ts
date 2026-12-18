@@ -103,7 +103,7 @@ function review(question: Question, answer: Answer | undefined): QuestionReview 
   });
   return { id: question.id, ...(question.answer ? { answer: question.answer } : {}), ...(question.answerText ? { answerText: question.answerText } : {}),
     ...(fieldResults ? { fieldResults } : {}), response, correct: fieldResults ? fieldResults.every(({ correct }) => correct) : gradeAnswer(question, answer),
-    rationale: question.rationale, objectiveIds: question.objectiveIds, sources: question.sources,
+    rationale: question.rationale, ...(question.distractorRationales ? { distractorRationales: question.distractorRationales } : {}), objectiveIds: question.objectiveIds, sources: question.sources,
     ...(question.provenance ? { provenance: question.provenance } : {}) };
 }
 function toAttempt(item: GuestRecord, objectives: Objective[], gradingDeferred = false): Attempt {
