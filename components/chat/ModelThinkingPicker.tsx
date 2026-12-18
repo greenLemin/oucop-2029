@@ -11,6 +11,7 @@ import {
 
 type Props = {
   models: Model[];
+  loading?: boolean;
   modelKey: string;
   effort: string;
   onSelect: (modelKey: string, effort: string) => void;
@@ -19,6 +20,7 @@ type Props = {
 
 export function ModelThinkingPicker({
   models,
+  loading = false,
   modelKey,
   effort,
   onSelect,
@@ -40,17 +42,24 @@ export function ModelThinkingPicker({
         className="chat-model-pill"
         popoverTarget={id}
         aria-expanded={open}
-        disabled={disabled || verified.length === 0}
+        aria-busy={loading || undefined}
+        disabled={disabled || loading || verified.length === 0}
         title={
-          active
-            ? `${active.label} · Thinking: ${effortLabel(activeEffort)}`
-            : "Select model"
+          loading
+            ? "Loading model…"
+            : active
+              ? `${active.label} · Thinking: ${effortLabel(activeEffort)}`
+              : "Select model"
         }
       >
         <span className="chat-model-pill-name">
-          {active ? compactModelName(active.label) : "No model ready"}
+          {loading
+            ? "Loading model…"
+            : active
+              ? compactModelName(active.label)
+              : "No model ready"}
         </span>
-        {active && activeEffort && (
+        {!loading && active && activeEffort && (
           <>
             <span className="chat-model-pill-sep" aria-hidden="true">
               ·

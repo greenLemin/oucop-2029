@@ -1,7 +1,7 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import {useStudy} from "../finals/useStudy";
-import {initialPreferences} from "@/lib/chat/study";
+import {initialPreferences, type Preferences} from "@/lib/chat/study";
 import {StudyOptions} from "./StudyOptions";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
@@ -42,8 +42,62 @@ import "./chat.css";
 import "katex/dist/katex.min.css";
 import "highlight.js/styles/github.css";
 
-export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse }) {
+type ThreadDraft = {
+  text: string;
+  files: File[];
+  preferences: Preferences;
+  studyContext?: Message["studyContext"];
+  editing: string | null;
+  skillIds: string[];
+  sourceIds: string[];
+  evidenceOnly: boolean;
+  selectedAttachments: string[];
+};
+
+type StoredDraft = Omit<ThreadDraft, "files" | "editing">;
+
+function draftKey(id?: string | null) {
+  return id || "new";
+}
+
+function nowMs() {
+  return Date.now();
+}
+
+function isDefaultPreferences(p: Preferences) {
+  return (
+    p.mode === "ask" &&
+    p.depth === "standard" &&
+    p.count === 5 &&
+    p.difficulty === "exam"
+  );
+}
+
+function hasDraftContent(d: ThreadDraft) {
+  return Boolean(
+    d.text.trim() ||
+      d.files.length > 0 ||
+      !isDefaultPreferences(d.preferences) ||
+      d.studyContext ||
+      d.editing ||
+      d.skillIds.length > 0 ||
+      d.sourceIds.length > 0 ||
+      d.evidenceOnly ||
+      d.selectedAttachments.length > 0,
+  );
+}
+
+export function ChatDesk({
+  owner,
+  tutor,
+  embedded = false,
+}: {
+  owner: boolean;
+  tutor?: TutorCourse;
+  embedded?: boolean;
+}) {
   const apiBase = tutor ? courseApi(tutor.id) + "/tutor-chat" : "/api/chat";
+  const draftStorageKey = "p2.chat.drafts." + (tutor?.id ?? "standalone");
   const courseHref = tutor ? courseLink(tutor.id) : undefined;
   const reviewHref = tutor?.attempt ? courseHref + "?attempt=" + encodeURIComponent(tutor.attempt) +
     (tutor.question ? "&question=" + encodeURIComponent(tutor.question) : "") : undefined;
@@ -51,10 +105,12 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [loadingContext, setLoadingContext] = useState(Boolean(tutor?.question || tutor?.focus));
   const handoff = useRef(true);
   const [threads, setThreads] = useState<Thread[]>([]);
+  const [loadingThreads, setLoadingThreads] = useState(true);
   const [current, setCurrent] = useState<Thread | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [branches, setBranches] = useState<BranchRef[]>([]);
   const [models, setModels] = useState<Model[]>([]);
+  const [loadingModels, setLoadingModels] = useState(true);
   const [embeddingInfo, setEmbeddingInfo] = useState<EmbeddingInfo>();
   const [desktopHistoryCollapsed, setDesktopHistoryCollapsed] = useState(false);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
@@ -67,12 +123,11 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
-  const [study, setStudy] = useState(false);
   const desk=useStudy(tutor?.id??"");
   const [preferences,setPreferences]=useState(()=>initialPreferences(tutor?.mode));
   const [ocr,setOcr]=useState(false);
-  const quiz=preferences.mode==="quiz";
-  const setQuiz=(fn:(v:boolean)=>boolean)=>setPreferences(p=>({...p,mode:fn(p.mode==="quiz")?"quiz":"ask"}));
+  const study = preferences.mode === "hint";
+  const quiz = preferences.mode === "quiz";
   const [sources, setSources] = useState<CourseSource[]>([]);
   const [sourceIds, setSourceIds] = useState<string[]>(()=>tutor?.documents?.map(d=>tutor.id+":"+d.id)??[]);
   const [evidenceOnly, setEvidenceOnly] = useState(Boolean(tutor?.documents?.length));
@@ -107,9 +162,177 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   const abortRef = useRef<AbortController | null>(null);
   const runRef = useRef<string | null>(null);
+  const retryActionRef = useRef<(() => void) | null>(null);
+  const draftsRef = useRef<Map<string, ThreadDraft>>(new Map());
+  const [draftsReady, setDraftsReady] = useState(false);
   const [focusSignal, setFocusSignal] = useState(0);
   const thinkingStartRef = useRef<number | null>(null);
   const thinkingSecondsMap = useRef<Map<string, number>>(new Map());
+
+  const persistDrafts = () => {
+    try {
+      const serializable: Record<string, StoredDraft> = {};
+      for (const [k, d] of draftsRef.current.entries()) {
+        const stored: StoredDraft = {
+          text: d.text,
+          preferences: d.preferences,
+          studyContext: d.studyContext,
+          skillIds: d.skillIds,
+          sourceIds: d.sourceIds,
+          evidenceOnly: d.evidenceOnly,
+          selectedAttachments: d.selectedAttachments,
+        };
+        if (hasDraftContent({ ...stored, files: [], editing: null })) {
+          serializable[k] = stored;
+        }
+      }
+      if (Object.keys(serializable).length > 0) {
+        sessionStorage.setItem(draftStorageKey, JSON.stringify(serializable));
+      } else {
+        sessionStorage.removeItem(draftStorageKey);
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+  };
+
+  const captureDraft = (): ThreadDraft => ({
+    text,
+    files,
+    preferences,
+    studyContext,
+    editing,
+    skillIds,
+    sourceIds,
+    evidenceOnly,
+    selectedAttachments,
+  });
+
+  const saveDraftFor = (key: string, snapshot: ThreadDraft = captureDraft()) => {
+    if (hasDraftContent(snapshot)) {
+      draftsRef.current.set(key, snapshot);
+    } else {
+      draftsRef.current.delete(key);
+    }
+    persistDrafts();
+  };
+
+  const clearDraftFor = (key: string) => {
+    draftsRef.current.delete(key);
+    persistDrafts();
+  };
+
+  const applyDraft = (draft?: ThreadDraft, validAttachmentIds?: Set<string>) => {
+    if (draft) {
+      setText(draft.text);
+      setFiles(draft.files);
+      setPreferences(draft.preferences);
+      setStudyContext(draft.studyContext);
+      setEditing(draft.editing);
+      setSkillIds(draft.skillIds);
+      setSourceIds(draft.sourceIds);
+      setEvidenceOnly(draft.evidenceOnly);
+      setSelectedAttachments(
+        validAttachmentIds
+          ? draft.selectedAttachments.filter((id) => validAttachmentIds.has(id))
+          : draft.selectedAttachments,
+      );
+    } else {
+      setText("");
+      setFiles([]);
+      setPreferences(initialPreferences());
+      setStudyContext(undefined);
+      setEditing(null);
+      setSkillIds([]);
+      setSourceIds([]);
+      setEvidenceOnly(false);
+      setSelectedAttachments([]);
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      try {
+        const raw = sessionStorage.getItem(draftStorageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as Record<string, StoredDraft>;
+          const next = new Map<string, ThreadDraft>();
+          for (const [k, d] of Object.entries(parsed)) {
+            if (d && typeof d.text === "string") {
+              next.set(k, {
+                text: d.text,
+                files: [],
+                preferences: d.preferences ?? initialPreferences(),
+                studyContext: d.studyContext,
+                editing: null,
+                skillIds: Array.isArray(d.skillIds) ? d.skillIds : [],
+                sourceIds: Array.isArray(d.sourceIds) ? d.sourceIds : [],
+                evidenceOnly: Boolean(d.evidenceOnly),
+                selectedAttachments: Array.isArray(d.selectedAttachments)
+                  ? d.selectedAttachments
+                  : [],
+              });
+            }
+          }
+          draftsRef.current = next;
+          const savedNew = next.get("new");
+          if (savedNew && !tutor?.thread && !tutor?.question && !tutor?.focus) {
+            if (savedNew.text) setText((prev) => prev || savedNew.text);
+            if (!tutor?.mode) setPreferences(savedNew.preferences);
+            if (!tutor?.documents?.length) {
+              setSourceIds(savedNew.sourceIds);
+              setEvidenceOnly(savedNew.evidenceOnly);
+            }
+            setSkillIds(savedNew.skillIds);
+            if (savedNew.studyContext) setStudyContext(savedNew.studyContext);
+          }
+        }
+      } catch {
+        /* ignore malformed storage */
+      }
+      setDraftsReady(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [draftStorageKey, tutor?.thread, tutor?.question, tutor?.focus, tutor?.mode, tutor?.documents?.length]);
+
+  useEffect(() => {
+    if (!draftsReady) return;
+    const key = draftKey(current?.id);
+    const snapshot: ThreadDraft = {
+      text,
+      files,
+      preferences,
+      studyContext,
+      editing,
+      skillIds,
+      sourceIds,
+      evidenceOnly,
+      selectedAttachments,
+    };
+    if (hasDraftContent(snapshot)) {
+      draftsRef.current.set(key, snapshot);
+    } else {
+      draftsRef.current.delete(key);
+    }
+    persistDrafts();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    draftsReady,
+    current?.id,
+    text,
+    files,
+    preferences,
+    studyContext,
+    editing,
+    skillIds,
+    sourceIds,
+    evidenceOnly,
+    selectedAttachments,
+  ]);
 
   const api = async (path: string, options?: RequestInit) => {
     if (tutor?.signedIn && (path.startsWith("/threads?") || path === "/skills"))
@@ -147,16 +370,11 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   function resetDraft() {
     handoff.current = false;
-    setStudyContext(undefined);
-    setText("");
-    setEditing(null);
-    setFiles([]);
-    setSkillIds([]);
-    setSourceIds([]);
-    setEvidenceOnly(false);
-    setPreferences(initialPreferences());
+    clearDraftFor(draftKey(current?.id));
+    applyDraft(undefined);
     setAnswers({});
     setError("");
+    retryActionRef.current = null;
     setLiveUsage(null);
   }
 
@@ -166,7 +384,10 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         (await api("/threads?q=" + encodeURIComponent(search))).threads,
       );
     } catch (e) {
+      retryActionRef.current = () => void refresh();
       setError((e as Error).message);
+    } finally {
+      setLoadingThreads(false);
     }
   };
 
@@ -177,9 +398,12 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     });
 
   const open = async (id: string, switching = false) => {
+    if (switching) {
+      saveDraftFor(draftKey(current?.id));
+    }
     try {
       const d = await api("/threads/" + id);
-      if (switching) resetDraft();
+      const nextAttachments: AttachmentItem[] = d.attachments || [];
       setCurrent(d.thread);
       setThreadSkillIds(d.thread.threadSkillIds || []);
       setMessages(applyThinkingSeconds(d.messages));
@@ -189,35 +413,62 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       setLiveReasoning("");
       setLiveSummary("");
       setLiveUsage(null);
-      setAttachments(d.attachments || []);
-      setSelectedAttachments([]);
+      setAttachments(nextAttachments);
+      if (switching) {
+        handoff.current = false;
+        setError("");
+        retryActionRef.current = null;
+        applyDraft(
+          draftsRef.current.get(id),
+          new Set(nextAttachments.map((a) => a.id)),
+        );
+      } else {
+        setSelectedAttachments([]);
+      }
       try { setAnswers(JSON.parse(localStorage.getItem("p2.quiz."+id)??"{}")??{}); } catch {setAnswers({});}
       return d.messages as Message[];
     } catch (e) {
+      retryActionRef.current = () => void open(id, switching);
       setError((e as Error).message);
     }
   };
 
   const loadModels = async (preferKey?: string) => {
-    const d = await api("/models");
-    const next = (d.models as Model[]).map(m=>m.label==="DeepSeek V4.1 Flash 1017"?{...m,label:"DeepSeek V4.1 Flash 1214"}:m);
-    setModels(next);
-    setEmbeddingInfo(d.embedding);
-    const currentValid = next.find(
-      (x) => x.key === (preferKey ?? model) && x.status === "verified",
-    );
-    const fallback = next.find((x) => x.status === "verified");
-    const chosen = currentValid ?? fallback;
-    if (chosen) {
-      setModel(chosen.key);
-      setEffort((prev) =>
-        chosen.efforts.includes(prev) ? prev : chosen.defaultEffort,
+    setLoadingModels(true);
+    try {
+      const d = await api("/models");
+      const next = (d.models as Model[]).map(m=>m.label==="DeepSeek V4.1 Flash 1017"?{...m,label:"DeepSeek V4.1 Flash 1214"}:m);
+      setModels(next);
+      setEmbeddingInfo(d.embedding);
+      const currentValid = next.find(
+        (x) => x.key === (preferKey ?? model) && x.status === "verified",
       );
+      const fallback = next.find((x) => x.status === "verified");
+      const chosen = currentValid ?? fallback;
+      if (chosen) {
+        setModel(chosen.key);
+        setEffort((prev) =>
+          chosen.efforts.includes(prev) ? prev : chosen.defaultEffort,
+        );
+      }
+    } catch (e) {
+      retryActionRef.current = () => void loadModels(preferKey);
+      setError((e as Error).message);
+    } finally {
+      setLoadingModels(false);
     }
   };
 
+  const retryInitial = async () => {
+    setError("");
+    retryActionRef.current = null;
+    setLoadingThreads(true);
+    await Promise.all([refresh(), loadModels()]);
+  };
+
   const readInitial=useEffectEvent((path:string)=>api(path));
-  const openSaved=useEffectEvent((id:string)=>open(id));
+  const openSaved=useEffectEvent((id:string)=>open(id, true));
+  const runRetryInitial = useEffectEvent(() => void retryInitial());
   useEffect(() => {
     let active = true;
     void readInitial("/threads?q=" + encodeURIComponent(search))
@@ -225,7 +476,13 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         if (active) setThreads(d.threads);
       })
       .catch((e) => {
-        if (active) setError((e as Error).message);
+        if (active) {
+          retryActionRef.current = () => runRetryInitial();
+          setError((e as Error).message);
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingThreads(false);
       });
     return () => {
       active = false;
@@ -251,7 +508,13 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         }
       })
       .catch((e) => {
-        if (active) setError((e as Error).message);
+        if (active) {
+          retryActionRef.current = () => runRetryInitial();
+          setError((e as Error).message);
+        }
+      })
+      .finally(() => {
+        if (active) setLoadingModels(false);
       });
     void readInitial("/sources")
       .then((d) => {
@@ -270,17 +533,29 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   const create = (archived?: string) => {
     if (busy) return;
-    resetDraft();
-    if (archived) setStudyContext({ label: "Earlier tutor chat", context: archived });
+    if (current) {
+      saveDraftFor(current.id);
+      if (archived) {
+        handoff.current = false;
+        applyDraft(undefined);
+        setStudyContext({ label: "Earlier tutor chat", context: archived });
+      } else {
+        handoff.current = false;
+        applyDraft(draftsRef.current.get("new"));
+      }
+    } else {
+      resetDraft();
+      if (archived) setStudyContext({ label: "Earlier tutor chat", context: archived });
+    }
     setCurrent(null);
     setThreadSkillIds([]);
     setMessages([]);
     setBranches([]);
     setCheckpoints([]);
     setAttachments([]);
-    setSelectedAttachments([]);
     setOlder(false);
     setError("");
+    retryActionRef.current = null;
     setMobileHistoryOpen(false);
     setFocusSignal((n) => n + 1);
   };
@@ -298,6 +573,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     )
       return;
     let thread = current;
+    const startedNew = !thread;
+    retryActionRef.current = () => void send(extra);
     setBusy(true);
     const prompt = text;
     const direct = !extra.regenerateId && !extra.quizFromId && !extra.drillQuizId;
@@ -335,7 +612,10 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           }
         })();
       }
-      setFiles([]);
+      if (uploaded.length) {
+        setFiles([]);
+        setSelectedAttachments((prev) => [...new Set([...prev, ...uploaded])]);
+      }
       setStatus("Preparing response…");
       const controller = new AbortController();
       abortRef.current = controller;
@@ -385,10 +665,15 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           if (event === "start") {
             runRef.current = d.runId;
             activeAssistantId = d.assistantId;
+            retryActionRef.current = () => void send({ regenerateId: d.assistantId });
             if (direct) {
+              if (startedNew) clearDraftFor("new");
+              clearDraftFor(thread.id);
               setText("");
               setEditing(null);
               setStudyContext(undefined);
+              setFiles([]);
+              setSelectedAttachments([]);
               setMessages((m) => [
                 ...m,
                 { id: d.userId, role: "user", text: prompt, studyContext },
@@ -412,7 +697,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
                 activeAssistantId,
                 Math.max(
                   1,
-                  Math.round((Date.now() - thinkingStartRef.current) / 1000),
+                  Math.round((nowMs() - thinkingStartRef.current) / 1000),
                 ),
               );
             }
@@ -432,7 +717,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           }
           if (event === "reasoning") {
             if (!thinkingStartRef.current) {
-              thinkingStartRef.current = Date.now();
+              thinkingStartRef.current = nowMs();
             }
             if (d.summary) setLiveSummary((x) => x + d.text);
             else setLiveReasoning((x) => x + d.text);
@@ -507,18 +792,23 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   const hasVerifiedModel = models.some((m) => m.status === "verified");
   const mobileOpen = isMobile && mobileHistoryOpen;
+  const showTopbar = !embedded || isMobile || desktopHistoryCollapsed || Boolean(current);
+  const ShellTag = embedded ? "div" : "main";
 
   return (
-    <main
+    <ShellTag
       className={
         "chat-shell" +
+        (embedded ? " is-embedded" : "") +
         (desktopHistoryCollapsed ? " is-sidebar-collapsed" : "") +
         (mobileOpen ? " is-mobile-sidebar-open" : "")
       }
-      id="main-content"
+      id={embedded ? undefined : "main-content"}
     >
       <ChatSidebar
+        embedded={embedded}
         busy={busy}
+        loadingThreads={loadingThreads}
         backHref={courseHref}
         open={!desktopHistoryCollapsed || mobileOpen}
         mobileOpen={mobileOpen}
@@ -552,65 +842,67 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       </ChatSidebar>
 
       <section className="chat-main" inert={mobileOpen}>
-        <header className="chat-topbar">
-          <div className="chat-topbar-left">
-            <button
-              type="button"
-              className="chat-icon-btn chat-open-sidebar-mobile"
-              ref={mobileHistoryButton}
-              aria-label="Open chats"
-              aria-expanded={mobileOpen}
-              aria-controls="chat-history"
-              onClick={() => setMobileHistoryOpen(true)}
-            >
-              <Menu size={19} aria-hidden="true" />
-            </button>
-            {desktopHistoryCollapsed && (
+        {showTopbar && (
+          <header className="chat-topbar">
+            <div className="chat-topbar-left">
               <button
                 type="button"
-                className="chat-icon-btn chat-open-sidebar-desktop"
-                aria-label="Show sidebar"
-                title="Show sidebar"
-                aria-expanded={!desktopHistoryCollapsed}
+                className="chat-icon-btn chat-open-sidebar-mobile"
+                ref={mobileHistoryButton}
+                aria-label="Open chats"
+                aria-expanded={mobileOpen}
                 aria-controls="chat-history"
-                onClick={() => setDesktopHistoryCollapsed(false)}
+                onClick={() => setMobileHistoryOpen(true)}
               >
-                <PanelLeftOpen size={18} aria-hidden="true" />
+                <Menu size={19} aria-hidden="true" />
               </button>
-            )}
-            {tutor && <a href={courseHref} className="chat-course-link" title={tutor.title}>{tutor.title}</a>}
-            {current ? (
-              <button
-                type="button"
-                className="chat-title-btn"
-                title="Rename chat"
-                onClick={() => setRenameTarget(current)}
-              >
-                <span>{current.title || "New chat"}</span>
-              </button>
-            ) : (
-              <h1 className="chat-topbar-title">{tutor ? "Tutor" : "Study chat"}</h1>
-            )}
-          </div>
+              {desktopHistoryCollapsed && (
+                <button
+                  type="button"
+                  className="chat-icon-btn chat-open-sidebar-desktop"
+                  aria-label="Show sidebar"
+                  title="Show sidebar"
+                  aria-expanded={!desktopHistoryCollapsed}
+                  aria-controls="chat-history"
+                  onClick={() => setDesktopHistoryCollapsed(false)}
+                >
+                  <PanelLeftOpen size={18} aria-hidden="true" />
+                </button>
+              )}
+              {tutor && !embedded && <a href={courseHref} className="chat-course-link" title={tutor.title}>{tutor.title}</a>}
+              {current ? (
+                <button
+                  type="button"
+                  className="chat-title-btn"
+                  title="Rename chat"
+                  onClick={() => setRenameTarget(current)}
+                >
+                  <span>{current.title || "New chat"}</span>
+                </button>
+              ) : (
+                !embedded && <h1 className="chat-topbar-title">{tutor ? "Tutor" : "Study chat"}</h1>
+              )}
+            </div>
 
-          <div className="chat-topbar-right">
-            <AppearanceControl />
-            {(isMobile || desktopHistoryCollapsed || current) && (
-              <button
-                type="button"
-                className="chat-icon-btn"
-                disabled={busy}
-                aria-label="New chat"
-                title="New chat"
-                onClick={() => void create()}
-              >
-                <SquarePen size={18} aria-hidden="true" />
-              </button>
-            )}
-          </div>
-        </header>
+            <div className="chat-topbar-right">
+              {!embedded && <AppearanceControl />}
+              {(isMobile || desktopHistoryCollapsed || current) && (
+                <button
+                  type="button"
+                  className="chat-icon-btn"
+                  disabled={busy}
+                  aria-label="New chat"
+                  title="New chat"
+                  onClick={() => void create()}
+                >
+                  <SquarePen size={18} aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </header>
+        )}
 
-        {models.length > 0 && !hasVerifiedModel && (
+        {!loadingModels && models.length > 0 && !hasVerifiedModel && (
           <div className="chat-setup-notice" role="status">
             <span>
               No AI model is currently ready.{" "}
@@ -728,24 +1020,32 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           busy={busy}
           status={status}
           error={error}
+          onRetryError={() => {
+            setError("");
+            const action = retryActionRef.current;
+            if (action) action();
+            else void retryInitial();
+          }}
+          onDismissError={() => {
+            setError("");
+            retryActionRef.current = null;
+          }}
           canSend={canSend}
           editing={Boolean(editing)}
           onCancelEdit={() => {
+            clearDraftFor(draftKey(current?.id));
             setEditing(null);
             setStudyContext(undefined);
             setText("");
           }}
           models={models}
+          loadingModels={loadingModels}
           model={model}
           effort={effort}
           onSelectModel={(nextModel, nextEffort) => {
             setModel(nextModel);
             setEffort(nextEffort);
           }}
-          study={study}
-          onToggleStudy={() => setStudy((s) => !s)}
-          quiz={quiz}
-          onToggleQuiz={() => setQuiz((q) => !q)}
           skills={skills}
           skillIds={skillIds}
           threadSkillIds={threadSkillIds}
@@ -819,6 +1119,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           if (confirmDelete.kind === "thread") {
             const id = confirmDelete.thread.id;
             await api("/threads/" + id, { method: "DELETE" });
+            clearDraftFor(id);
             if (current?.id === id) {
               resetDraft();
               setCurrent(null);
@@ -948,6 +1249,6 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           }}
         />
       )}
-    </main>
+    </ShellTag>
   );
 }
