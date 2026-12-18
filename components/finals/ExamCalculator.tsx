@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Calculator, Check, Copy, CornerDownLeft, Delete, X } from "lucide-react";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 import { addDecimal, applyUnaryOp, evaluateExpression, subtractDecimal } from "./exam-calc-engine";
 import styles from "./ExamCalculator.module.css";
 

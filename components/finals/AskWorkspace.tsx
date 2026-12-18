@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Menu, PanelLeftClose, PanelLeftOpen, Search, SquarePen, Trash2, X } from "lucide-react";
+import { handoffFocus } from "@/hooks/focus-handoff";
 import type { TutorSummary } from "@/lib/finals/types";
 import { dateLabel } from "./client";
 import styles from "./AskWorkspace.module.css";
@@ -34,6 +35,8 @@ export function AskWorkspace({
   onDelete: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const hideSidebarRef = useRef<HTMLButtonElement>(null);
+  const showSidebarRef = useRef<HTMLButtonElement>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   useEffect(() => {
@@ -115,11 +118,15 @@ export function AskWorkspace({
         <div className={styles.sidebarTop}>
           <h2>Conversations</h2>
           <button
+            ref={hideSidebarRef}
             type="button"
             className={styles.iconButton}
             aria-label="Hide sidebar"
             title="Hide sidebar"
-            onClick={() => setSidebarOpen(false)}
+            onClick={() => {
+              setSidebarOpen(false);
+              handoffFocus(showSidebarRef);
+            }}
           >
             <PanelLeftClose size={17} aria-hidden="true" />
           </button>
@@ -165,11 +172,15 @@ export function AskWorkspace({
             </button>
             {!sidebarOpen && (
               <button
+                ref={showSidebarRef}
                 className={styles.historyToggleDesktop + " " + styles.iconButton}
                 type="button"
                 aria-label="Show sidebar"
                 title="Show sidebar"
-                onClick={() => setSidebarOpen(true)}
+                onClick={() => {
+                  setSidebarOpen(true);
+                  handoffFocus(hideSidebarRef);
+                }}
               >
                 <PanelLeftOpen size={17} aria-hidden="true" />
               </button>
