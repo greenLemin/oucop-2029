@@ -1,3 +1,4 @@
+import { cookies } from "next/headers";
 import { chatAllowed } from "@/lib/chat/access";
 import { getAccount } from "./account";
 import { SiteHeader } from "@/components/finals/Shell";
@@ -21,7 +22,8 @@ const courses = activeCourses.map(({ id, title, code, customOnly }) => {
 });
 
 export default async function Launcher() {
-  const user = await getAccount();
+  const [user, cookieStore] = await Promise.all([getAccount(), cookies()]);
+  const initialList = cookieStore.get("p2-finals-course-view")?.value === "list";
   const canChat = chatAllowed(user);
   const [resume, recent] = user ? await Promise.all([
     latestLauncherPractice(user.userId).catch(() => null),
@@ -38,7 +40,13 @@ export default async function Launcher() {
       />
       <main className="frame launcher" id="main-content">
         {user && <GuestMerge />}
-        <Bookshelf courses={courses} signedIn={Boolean(user)} resume={resume} recent={recent} />
+        <Bookshelf
+          courses={courses}
+          signedIn={Boolean(user)}
+          resume={resume}
+          recent={recent}
+          initialList={initialList}
+        />
         {canChat && (
           <div className="owner-tools">
             <a className="text-link" href={"/settings/question-reports"} rel="noreferrer">Question maintenance</a>
