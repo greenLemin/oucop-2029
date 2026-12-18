@@ -73,7 +73,7 @@ export function GuestPractice({
   const currentBanks = useMemo(() => courseBanks(course, revisions), [course, revisions]);
   const [version, setVersion] = useState(versions[0] ?? "");
   const [mode, setMode] = useState<"exam" | "study">("exam");
-  const [minutes, setMinutes] = useState(() => (suggestedMinutes ? String(suggestedMinutes) : ""));
+  const [minutes, setMinutes] = useState("");
   const [focus, setFocus] = useState("mixed");
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");

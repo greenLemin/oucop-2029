@@ -23,6 +23,7 @@ import { courseLink, sourceLink } from "@/lib/finals/links";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
+import { feedbackModeLabel } from "@/lib/finals/feedback-mode";
 import type { Answer, Attempt, Choice, QuestionReview } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -895,7 +896,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           <div className="exam-status-left">
             <h1 className={styles.attemptTitle}>{attempt.title}</h1>
             <span>{answered}/{attempt.total} answered</span>
-            <span className="meta-pill">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
+            <span className="meta-pill">{feedbackModeLabel(attempt.mode)}</span>
           </div>
           <div className="exam-status-right">
             <span className={"save-pill" + (failedSave ? " is-error" : "")} role="status">

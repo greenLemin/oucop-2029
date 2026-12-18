@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ChevronDown, Clock, Info, Pause, Play, Sparkles } from "lucide-react";
 import { courseApi } from "@/lib/finals/links";
+import { FEEDBACK_FIELD_LABEL, FEEDBACK_MODE_OPTIONS } from "@/lib/finals/feedback-mode";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import type { CustomFocus, CustomSettings, CustomSummary, LeaseOwner } from "@/lib/finals/custom-types";
@@ -399,8 +400,8 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           <div className="form-stack">
             <label className="field">Exam title <input maxLength={80} value={form.title} placeholder="Optional" onChange={(event) => change("title", event.target.value)} /></label>
             <div className="form-pair">
-              <label className="field">Feedback <select value={form.mode} onChange={(event) => { markCustomPreset(); change("mode", event.target.value === "study" ? "study" : "exam"); }}>
-                <option value="exam">After submission</option><option value="study">After each question</option>
+              <label className="field">{FEEDBACK_FIELD_LABEL} <select value={form.mode} onChange={(event) => { markCustomPreset(); change("mode", event.target.value === "study" ? "study" : "exam"); }}>
+                {FEEDBACK_MODE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select></label>
               <label className="field">Timer <select value={form.minutes} onChange={(event) => { markCustomPreset(); change("minutes", event.target.value); }}>
                 <option value="">Untimed</option>{timeOptions.map((value) => <option value={value} key={value}>{value} minutes</option>)}
