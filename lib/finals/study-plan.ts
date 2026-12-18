@@ -24,7 +24,9 @@ export function planSteps(minutes: number, topic: string, objectiveId?: string, 
   const count = minutes <= 10 ? 2 : minutes <= 20 ? 3 : 4;
   return tasks.slice(0, count).map((task, index) => ({ ...task, minutes: Math.floor(minutes / count) + (index < minutes % count ? 1 : 0) }));
 }
+export const REVIEW_INTERVAL_DAYS = [1, 3, 7, 14, 30] as const;
+
 export function nextReview(streak: number) {
-  const days = [1, 3, 7, 14, 30][Math.min(Math.max(streak, 0), 4)];
+  const days = REVIEW_INTERVAL_DAYS[Math.min(Math.max(streak, 0), REVIEW_INTERVAL_DAYS.length - 1)];
   return Date.now() + days * 86400000;
 }

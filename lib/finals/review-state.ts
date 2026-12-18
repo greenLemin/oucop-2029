@@ -1,5 +1,6 @@
 import { gradeAnswer } from "./answers";
 import { db } from "./db";
+import { REVIEW_INTERVAL_DAYS } from "./study-plan";
 import type { AttemptState, Question } from "./types";
 
 type Scope = { user: string; course: string };
@@ -30,6 +31,8 @@ type PendingAttempt = {
 };
 
 const day = 86_400_000;
+const reviewIntervalsMs = REVIEW_INTERVAL_DAYS.map((days) => days * day);
+const maxStreak = REVIEW_INTERVAL_DAYS.length - 1;
 const historyPageSize = 16;
 const historyBatchSize = 4;
 export const dueDrillTitle = "Due review drill";
@@ -40,7 +43,7 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
   const flagged = new Set(state.flags);
   const statements: import("@/db").Statement[] = [];
 
-  // Keep each statement below D1's limit of 100 bound parameters.
+  // Keep each statement strictly below D1's 100-parameter bind limit (24 * 3 + 14 = 86).
   const questionsPerStatement = 24;
   for (let offset = 0; offset < questions.length; offset += questionsPerStatement) {
     const group = questions.slice(offset, offset + questionsPerStatement);
@@ -74,26 +77,38 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
         missed=excluded.missed,
         due_at=CASE
           WHEN excluded.missed=1 THEN excluded.due_at
-          WHEN excluded.streak=1 THEN excluded.last_submission_at + CASE WHEN finals_review_state.streak=0 THEN ? ELSE ? END
+          WHEN excluded.streak=1 OR finals_review_state.missed=1 OR finals_review_state.due_at IS NOT NULL OR finals_review_state.streak>0
+            THEN excluded.last_submission_at + CASE
+              WHEN finals_review_state.streak<=0 THEN ?
+              WHEN finals_review_state.streak=1 THEN ?
+              WHEN finals_review_state.streak=2 THEN ?
+              ELSE ?
+            END
           WHEN finals_review_state.flagged=0 AND finals_review_state.explicit_flag=1 THEN finals_review_state.due_at
           ELSE COALESCE(finals_review_state.due_at, excluded.due_at)
         END,
         due_from_flag=CASE
-          WHEN excluded.missed=1 OR excluded.streak=1 THEN 0
-          WHEN finals_review_state.due_at IS NOT NULL OR finals_review_state.explicit_flag=1 THEN finals_review_state.due_from_flag
+          WHEN excluded.missed=1 OR excluded.streak=1 OR finals_review_state.missed=1 OR finals_review_state.due_at IS NOT NULL OR finals_review_state.streak>0 THEN 0
+          WHEN finals_review_state.explicit_flag=1 THEN finals_review_state.due_from_flag
           ELSE excluded.due_from_flag
         END,
         streak=CASE
           WHEN excluded.missed=1 THEN 0
-          WHEN excluded.streak=1 THEN LEAST(finals_review_state.streak+1, 2)
+          WHEN excluded.streak=1 OR finals_review_state.missed=1 OR finals_review_state.due_at IS NOT NULL OR finals_review_state.streak>0
+            THEN LEAST(finals_review_state.streak+1, ?)
           ELSE finals_review_state.streak
         END,
         last_submission_at=excluded.last_submission_at,
         last_submission_id=excluded.last_submission_id
       WHERE (finals_review_state.last_submission_at, finals_review_state.last_submission_id)
         < (excluded.last_submission_at, excluded.last_submission_id)
-    `).bind(...values, id, scope.user, scope.course, submittedAt, isDueDrill ? day : 0, Number(isDueDrill), 3 * day,
-      Number(isDueDrill), Number(isDueDrill), 3 * day, 7 * day));
+    `).bind(
+      ...values, id, scope.user, scope.course, submittedAt,
+      isDueDrill ? reviewIntervalsMs[0] : 0, Number(isDueDrill), reviewIntervalsMs[1],
+      Number(isDueDrill), Number(isDueDrill),
+      reviewIntervalsMs[1], reviewIntervalsMs[2], reviewIntervalsMs[3], reviewIntervalsMs[4],
+      maxStreak,
+    ));
 
     // A newer answer owns the grading state. Import older flags independently.
     if (legacyFlags.length) statements.push(database.prepare(`

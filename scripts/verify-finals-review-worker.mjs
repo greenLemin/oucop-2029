@@ -1,7 +1,60 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
+
+let database;
+const supabaseMock = createServer(async (req, res) => {
+  const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  if (req.method === "GET" && url.pathname === "/auth/v1/user") {
+    const token = (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
+    if (!token) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: "Unauthorized" }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({
+      id: token,
+      email: `${token}@sites.test`,
+      email_confirmed_at: "2026-01-01T00:00:00Z",
+      app_metadata: { oucop_admin: token === "owner" },
+    }));
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/rest/v1/rpc/study_batch") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const { statements } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    try {
+      const prepared = statements.map(({ query, args }) => {
+        const bound = [];
+        const sqlite = query
+          .replace(/\(\s*\$1->>(\d+)\s*\)(?:::bigint|::jsonb)?/g, (_, idx) => {
+            bound.push(args[Number(idx)]);
+            return "?";
+          })
+          .replace(/jsonb_array_elements_text\(([^)]+)\)/g, "json_each($1)")
+          .replace(/\bGREATEST\(/g, "MAX(")
+          .replace(/\bLEAST\(/g, "MIN(");
+        assert.ok(bound.length < 100, `D1 parameter limit exceeded (${bound.length} >= 100): ${sqlite.slice(0, 120)}`);
+        return database.prepare(sqlite).bind(...bound);
+      });
+      const results = prepared.length ? await database.batch(prepared) : [];
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(results));
+    } catch (error) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: error instanceof Error ? error.message : String(error), code: "400" }));
+    }
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+});
+await new Promise((resolve) => supabaseMock.listen(0, "127.0.0.1", resolve));
+const supabaseUrl = `http://127.0.0.1:${supabaseMock.address().port}`;
 
 const server = new URL("../dist/server/", import.meta.url);
 const chunks = (await readdir(server, { recursive: true }))
@@ -15,7 +68,11 @@ const worker = new Miniflare({
   compatibilityFlags: ["nodejs_compat"],
   d1Databases: { DB: "finals-review-fixture" },
   r2Buckets: ["BUCKET"],
-  bindings: { FINALS_MAINTENANCE: "false" },
+  bindings: {
+    FINALS_MAINTENANCE: "false",
+    SUPABASE_URL: supabaseUrl,
+    SUPABASE_SECRET_KEY: "test-secret",
+  },
 });
 const course = "pharmacy-practice-iii";
 const api = "http://localhost/api/finals/" + course;
@@ -29,8 +86,7 @@ async function call(user, query = "", payload, status = 200) {
     method: payload ? "POST" : "GET",
     headers: {
       "Content-Type": "application/json",
-      "oai-authenticated-user-id": user,
-      "oai-authenticated-user-email": user + "@sites.test",
+      Cookie: `oucop_access=${user}`,
     },
     body: payload && JSON.stringify(payload),
   });
@@ -40,7 +96,7 @@ async function call(user, query = "", payload, status = 200) {
 }
 
 try {
-  const database = await worker.getD1Database("DB");
+  database = await worker.getD1Database("DB");
   const migrations = new URL("../drizzle/", import.meta.url);
   const reviewMigration = (await readdir(migrations)).find((name) => /^0007_.*\.sql$/.test(name));
   const correctionMigration = (await readdir(migrations)).find((name) => /^0006_.*\.sql$/.test(name));
@@ -188,7 +244,140 @@ try {
   assert.ok((await review(learner)).items.some((item) => item.id === recovery.id));
   assert.equal((await database.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(pending.id).first()).review_synced, 1);
 
-  console.log("Persistent Review passed historical paging, scope isolation, flags, due ordering, schedule transitions and write recovery.");
+  // Unified non-due transitions, full 5-step [1, 3, 7, 14, 30]-day schedule, flag preservation, and idempotency.
+  const unifiedUser = "review-unified";
+  const secondQuestion = data.exams.V1[1];
+  const startV1 = (user) => call(user, "", { action: "start", id: crypto.randomUUID(), version: "V1", mode: "study" });
+  const answerCorrect = async (user, attempt, q, extra = {}) => call(user, "", {
+    action: "save", id: attempt.id, revision: attempt.revision, qid: q.id, answer: q.answer, ...extra,
+  });
+  const submitFor = (user, attempt) => call(user, "", { action: "submit", id: attempt.id, revision: attempt.revision });
+
+  // 1) Initial non-due V1 exam: miss question[0], answer question[1] correctly and flag it.
+  let exam1 = await startV1(unifiedUser);
+  exam1 = await answerCorrect(unifiedUser, exam1, secondQuestion, { flagged: true });
+  exam1 = await submitFor(unifiedUser, exam1);
+  assert.equal((await rowFor(unifiedUser, question.id)).missed, 1);
+  assert.equal((await rowFor(unifiedUser, question.id)).streak, 0);
+  assert.equal((await rowFor(unifiedUser, question.id)).due_at, exam1.submittedAt);
+  assert.equal((await rowFor(unifiedUser, question.id)).due_from_flag, 0);
+  assert.equal((await rowFor(unifiedUser, secondQuestion.id)).missed, 0);
+  assert.equal((await rowFor(unifiedUser, secondQuestion.id)).flagged, 1);
+  assert.equal((await rowFor(unifiedUser, secondQuestion.id)).streak, 0);
+  assert.equal((await rowFor(unifiedUser, secondQuestion.id)).due_at, exam1.submittedAt);
+  assert.equal((await rowFor(unifiedUser, secondQuestion.id)).due_from_flag, 1);
+  await setFlag(unifiedUser, exam1.id, secondQuestion.id, false);
+  assert.equal((await rowFor(unifiedUser, secondQuestion.id)).due_at, null, "unflagging a flag-only row clears due_at");
+  assert.equal((await rowFor(unifiedUser, secondQuestion.id)).due_from_flag, 0);
+
+  // 2) Non-due correct re-answer of previously missed question -> streak 1, +3 days, due_from_flag 0.
+  let exam2 = await startV1(unifiedUser);
+  exam2 = await answerCorrect(unifiedUser, exam2, question);
+  exam2 = await submitFor(unifiedUser, exam2);
+  assert.equal((await rowFor(unifiedUser, question.id)).missed, 0);
+  assert.equal((await rowFor(unifiedUser, question.id)).streak, 1);
+  assert.equal((await rowFor(unifiedUser, question.id)).due_at, exam2.submittedAt + 3 * day);
+  assert.equal((await rowFor(unifiedUser, question.id)).due_from_flag, 0);
+  assert.ok(!(await review(unifiedUser)).items.some((item) => item.id === question.id), "non-due correct answer clears overdue miss");
+
+  // Repeat submission is idempotent and does not double-increment streak.
+  await submitFor(unifiedUser, exam2);
+  assert.equal((await rowFor(unifiedUser, question.id)).streak, 1, "repeat non-due submission does not double-increment streak");
+  assert.equal((await rowFor(unifiedUser, question.id)).due_at, exam2.submittedAt + 3 * day);
+
+  // Older missed submission does not overwrite newer correct grading state.
+  await seed({ user: unifiedUser, questions: [question], submittedAt: exam1.submittedAt - day, correct: false }).statement.run();
+  await review(unifiedUser);
+  assert.equal((await rowFor(unifiedUser, question.id)).missed, 0, "older miss does not overwrite newer correct state");
+  assert.equal((await rowFor(unifiedUser, question.id)).streak, 1);
+  assert.equal((await rowFor(unifiedUser, question.id)).due_at, exam2.submittedAt + 3 * day);
+
+  // 3) Full 5-step [1, 3, 7, 14, 30]-day streak progression across non-due and due submissions.
+  // streak 1 -> 2 (+7 days) via non-due exam
+  let exam3 = await startV1(unifiedUser);
+  exam3 = await answerCorrect(unifiedUser, exam3, question);
+  exam3 = await submitFor(unifiedUser, exam3);
+  assert.equal((await rowFor(unifiedUser, question.id)).streak, 2);
+  assert.equal((await rowFor(unifiedUser, question.id)).due_at, exam3.submittedAt + 7 * day);
+  assert.equal((await rowFor(unifiedUser, question.id)).due_from_flag, 0);
+
+  // streak 2 -> 3 (+14 days) via non-due exam
+  let exam4 = await startV1(unifiedUser);
+  exam4 = await answerCorrect(unifiedUser, exam4, question);
+  exam4 = await submitFor(unifiedUser, exam4);
+  assert.equal((await rowFor(unifiedUser, question.id)).streak, 3);
+  assert.equal((await rowFor(unifiedUser, question.id)).due_at, exam4.submittedAt + 14 * day);
+  assert.equal((await rowFor(unifiedUser, question.id)).due_from_flag, 0);
+
+  // streak 3 -> 4 (+30 days) via non-due exam
+  let exam5 = await startV1(unifiedUser);
+  exam5 = await answerCorrect(unifiedUser, exam5, question);
+  exam5 = await submitFor(unifiedUser, exam5);
+  assert.equal((await rowFor(unifiedUser, question.id)).streak, 4);
+  assert.equal((await rowFor(unifiedUser, question.id)).due_at, exam5.submittedAt + 30 * day);
+  assert.equal((await rowFor(unifiedUser, question.id)).due_from_flag, 0);
+
+  // Cap at streak 4 (+30 days) on subsequent correct answer
+  let exam6 = await startV1(unifiedUser);
+  exam6 = await answerCorrect(unifiedUser, exam6, question);
+  exam6 = await submitFor(unifiedUser, exam6);
+  assert.equal((await rowFor(unifiedUser, question.id)).streak, 4, "streak caps at index 4 (30 days)");
+  assert.equal((await rowFor(unifiedUser, question.id)).due_at, exam6.submittedAt + 30 * day);
+
+  // Flagging and unflagging a spaced-repetition scheduled row preserves due_at.
+  await setFlag(unifiedUser, exam6.id, question.id, true);
+  assert.equal((await rowFor(unifiedUser, question.id)).due_at, exam6.submittedAt + 30 * day);
+  assert.equal((await rowFor(unifiedUser, question.id)).due_from_flag, 0);
+  await setFlag(unifiedUser, exam6.id, question.id, false);
+  assert.equal((await rowFor(unifiedUser, question.id)).due_at, exam6.submittedAt + 30 * day, "unflagging scheduled row preserves due_at");
+
+  // Miss in Due review drill resets streak to 0 and schedules +1 day (interval index 0).
+  await database.prepare("UPDATE finals_review_state SET due_at=? WHERE user_id=? AND course=? AND question_id=?")
+    .bind(old - day, unifiedUser, course, question.id).run();
+  let resetDrill = await startDue(unifiedUser);
+  assert.ok(resetDrill.questions.some((item) => item.id === question.id));
+  resetDrill = await submitFor(unifiedUser, resetDrill);
+  assert.equal((await rowFor(unifiedUser, question.id)).missed, 1);
+  assert.equal((await rowFor(unifiedUser, question.id)).streak, 0, "miss resets streak to 0");
+  assert.equal((await rowFor(unifiedUser, question.id)).due_at, resetDrill.submittedAt + day, "due drill miss schedules +1 day");
+  assert.equal((await rowFor(unifiedUser, question.id)).due_from_flag, 0);
+
+  // 4) Guest import applies unified spaced-repetition transitions without exceeding D1 param limit.
+  const guestUser = "review-guest";
+  await seed({ user: guestUser, questions: [question], submittedAt: old, correct: false }).statement.run();
+  assert.equal((await review(guestUser)).dueCount, 1);
+  const guestSubmittedAt = Date.now();
+  const guestResponse = await worker.dispatchFetch("http://localhost/api/guest/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: `oucop_access=${guestUser}` },
+    body: JSON.stringify({
+      version: 1,
+      records: [{
+        id: crypto.randomUUID(),
+        course,
+        version: "V1",
+        mode: "study",
+        createdAt: guestSubmittedAt - 1000,
+        updatedAt: guestSubmittedAt,
+        deadline: null,
+        submittedAt: guestSubmittedAt,
+        answers: { [question.id]: question.answer },
+        flags: [],
+        checked: [],
+        cursor: 0,
+      }],
+    }),
+  });
+  const guestBody = await guestResponse.json();
+  assert.equal(guestResponse.status, 200, JSON.stringify(guestBody));
+  assert.equal(guestBody.acknowledgedIds.length, 1);
+  assert.equal((await rowFor(guestUser, question.id)).missed, 0);
+  assert.equal((await rowFor(guestUser, question.id)).streak, 1);
+  assert.equal((await rowFor(guestUser, question.id)).due_at, guestSubmittedAt + 3 * day);
+  assert.equal((await rowFor(guestUser, question.id)).due_from_flag, 0);
+
+  console.log("Persistent Review passed historical paging, scope isolation, flags, due ordering, unified 5-step schedule transitions, guest import, and write recovery.");
 } finally {
   await worker.dispose();
+  supabaseMock.close();
 }
