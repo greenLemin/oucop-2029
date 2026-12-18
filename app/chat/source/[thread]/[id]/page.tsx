@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Download, FileText } from "lucide-react";
 import { getAccount } from "@/app/account";
@@ -10,6 +11,20 @@ type Props = {
   params: Promise<{ thread: string; id: string }>;
   searchParams: Promise<{ chunk?: string; t?: string }>;
 };
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const user = await getAccount();
+  if (!user || !chatAllowed(user)) return { title: "Private Source" };
+  const { thread, id } = await params;
+  const file = await db()
+    .prepare(
+      "SELECT a.name FROM chat_attachments a JOIN chat_threads t ON t.id = a.thread_id WHERE a.id = ? AND a.thread_id = ? AND a.user_id = ? AND t.owner_id = ?",
+    )
+    .bind(id, thread, user.userId, user.userId)
+    .first<{ name: string }>()
+    .catch(() => null);
+  return { title: file?.name || "Private Source" };
+}
 
 export default async function SourcePage({ params, searchParams }: Props) {
   const user = await getAccount();
