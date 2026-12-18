@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono, Lora } from "next/font/google";
 import { AppearanceSync } from "@/components/finals/Appearance";
+import { CitationDrawerProvider } from "@/components/finals/CitationDrawer";
 import { themeBootstrap } from "@/components/finals/theme-preference";
 import "./globals.css";
 
@@ -53,7 +54,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <a className="skip-link" href="#main-content">
           Skip to content
         </a>
-        {children}
+        <CitationDrawerProvider>{children}</CitationDrawerProvider>
       </body>
     </html>
   );

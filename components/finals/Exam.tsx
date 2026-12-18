@@ -27,6 +27,7 @@ import type { Answer, Attempt, Choice, QuestionReview } from "@/lib/finals/types
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ExamSaveQueue, type ExamQueueSnapshot } from "./exam-save-queue";
+import { useCitationDrawer } from "./citation-drawer-context";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
 import styles from "./Exam.module.css";
@@ -118,6 +119,7 @@ export type GuestExamTransport = {
 export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, guestTransport }: {
   customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; guestTransport?: GuestExamTransport;
 }) {
+  const { openCitation } = useCitationDrawer();
   const [attempt, setAttempt] = useState<Attempt>();
   const [index, setIndex] = useState(0);
   const [now, setNow] = useState(0);
@@ -799,11 +801,25 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           </span>
         )}
         {formulaPage && attempt.version && (
-          <a className="citation-pill focus-formula-link" target="_blank" rel="noreferrer"
-            href={sourceLink(course, { documentId: examDocumentId(attempt.version), page: formulaPage, label: "" })}>
+          <button
+            type="button"
+            className="citation-pill focus-formula-link"
+            aria-label={`Formula sheet, page ${formulaPage}`}
+            onClick={(event) =>
+              openCitation(
+                {
+                  course,
+                  documentId: examDocumentId(attempt.version!),
+                  page: formulaPage,
+                  label: "Formula sheet",
+                },
+                event.currentTarget,
+              )
+            }
+          >
             <FileText size={13} aria-hidden="true" />
-            <span>Formula sheet</span>
-          </a>
+            <span>Formula sheet · p. {formulaPage}</span>
+          </button>
         )}
         <button
           className="button secondary small exam-mobile-submit"
@@ -844,11 +860,24 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               </span>
             )}
             {formulaPage && attempt.version && (
-              <a className="citation-pill" target="_blank" rel="noreferrer"
-                href={sourceLink(course, { documentId: examDocumentId(attempt.version), page: formulaPage, label: "" })}>
+              <button
+                type="button"
+                className="citation-pill"
+                onClick={(event) =>
+                  openCitation(
+                    {
+                      course,
+                      documentId: examDocumentId(attempt.version!),
+                      page: formulaPage,
+                      label: "Formula sheet",
+                    },
+                    event.currentTarget,
+                  )
+                }
+              >
                 <FileText size={13} aria-hidden="true" />
-                Formula sheet
-              </a>
+                <span>Formula sheet · p. {formulaPage}</span>
+              </button>
             )}
             <button
               className="button secondary small exam-mobile-submit"
@@ -898,10 +927,26 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           {(!guest || guestTransport?.retryMissed) && <button type="button" className="button secondary" disabled={retrying}
             onClick={() => void retryMisses()}>{retrying ? "Opening drill…" : "Retry missed"}</button>}
         </> : <a className="button primary" href={courseLink(course) + "?tool=drills"}>Start a new drill</a>}
-        {attempt.version && <a className="citation-pill" target="_blank" rel="noreferrer" href={sourceLink(course, { documentId: examDocumentId(attempt.version, true), page: null, label: "" })}>
-          <FileText size={13} aria-hidden="true" />
-          Answer key PDF
-        </a>}
+        {attempt.version && (
+          <button
+            type="button"
+            className="citation-pill"
+            onClick={(event) =>
+              openCitation(
+                {
+                  course,
+                  documentId: examDocumentId(attempt.version!, true),
+                  page: 1,
+                  label: "Answer key PDF",
+                },
+                event.currentTarget,
+              )
+            }
+          >
+            <FileText size={13} aria-hidden="true" />
+            <span>Answer key PDF</span>
+          </button>
+        )}
       </div>
     </section>}
 
