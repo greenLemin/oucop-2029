@@ -47,40 +47,105 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const get = (name: string) => (typeof search[name] === "string" ? search[name] : undefined);
   const view = get("view");
   const user = await getAccount();
-  if (view === "ask" || view === "tutor") {
-    const picked = [...new Set([search.document].flat())].flatMap(id=>{
-      const doc=catalog.data.documents.find(d=>d.id===id);
-      return doc?[{id:doc.id,title:doc.title,pages:doc.pages}]:[];
-    }).slice(0,2);
-    const page=Number(get("page"));
-    return <ChatDesk key={course} owner={false} tutor={{
-      id: course, title: catalog.title, signedIn: Boolean(user),
-      mode: picked.length>1?"compare":get("mode"), documents:picked,
-      page:Number.isInteger(page)&&page>0&&page<=picked[0]?.pages?page:undefined,
-      thread:get("thread"),objective:get("objective"),
-      attempt: get("attempt"), question: get("question"), focus: get("focus"),
-      objectives: catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic })),
-    }} />;
-  }
   const tabs = catalog.customOnly
     ? (["practice", "review", "ask", "materials"] as const)
     : (["practice", "review", "tutor", "materials"] as const);
-  if (catalog.customOnly && view && !tabs.some((tab) => tab === view)) redirect(path);
+  const normalizedView =
+    view === "ask" || view === "tutor"
+      ? catalog.customOnly
+        ? "ask"
+        : "tutor"
+      : view;
+  if (catalog.customOnly && normalizedView && !tabs.some((tab) => tab === normalizedView)) redirect(path);
   const defaultTab = "practice";
-  const current = tabs.find((tab) => tab === view) ?? (get("attempt") ? "practice" : defaultTab);
+  const current = tabs.find((tab) => tab === normalizedView) ?? (get("attempt") ? "practice" : defaultTab);
+  const isTutor = current === "tutor" || current === "ask";
   const attemptId = get("attempt");
+  const inExamFocus = Boolean(attemptId) && !isTutor;
   const tabLink = (tab: typeof current) => path + (tab === defaultTab ? "" : "?view=" + tab);
   const returnParams = new URLSearchParams();
   for (const name of ["view", "attempt", "question", "focus", "tool", "section", "filter", "result"]) {
     const value = get(name);
     if (value) returnParams.set(name, value);
   }
+  if (isTutor) {
+    for (const name of ["mode", "page", "thread", "objective", "compare"]) {
+      const value = get(name);
+      if (value) returnParams.set(name, value);
+    }
+    for (const documentId of [search.document].flat()) {
+      if (typeof documentId === "string" && documentId) returnParams.append("document", documentId);
+    }
+  }
   const returnTo = path + (returnParams.size ? "?" + returnParams : "");
 
   const canChat = chatAllowed(user);
+  const courseList = activeCourses.map(({ id, title, code }) => ({ id, title, code }));
+
+  if (isTutor) {
+    const picked = [...new Set([search.document].flat())].flatMap((id) => {
+      const doc = catalog.data.documents.find((d) => d.id === id);
+      return doc ? [{ id: doc.id, title: doc.title, pages: doc.pages }] : [];
+    }).slice(0, 2);
+    const page = Number(get("page"));
+    return (
+      <>
+        <SiteHeader
+          signedIn={Boolean(user)}
+          showChat={canChat}
+          returnTo={returnTo}
+          owner={Boolean(user && config.FINALS_MAINTENANCE === "true" && isOwner(user))}
+          currentCourse={{ id: course, title: catalog.title, code: catalog.code }}
+          courses={courseList}
+        />
+        <main className="course-page ask-course-page" id="main-content">
+          <div className="course-tutor-chrome">
+            <div className="frame">
+              <div className="course-header-band" data-course={course}>
+                <div className="course-heading">
+                  <CourseGlyph course={course} />
+                  <div className="course-heading-copy">
+                    <h1>{catalog.title}</h1>
+                    {catalog.code && <span className="course-code">{catalog.code}</span>}
+                  </div>
+                </div>
+                <nav aria-label="Course navigation" className="course-nav">
+                  {tabs.map((tab) => (
+                    <a key={tab} href={tabLink(tab)} aria-current={current === tab ? "page" : undefined}>
+                      {tab === "ask" ? "Tutor" : tab}
+                    </a>
+                  ))}
+                </nav>
+              </div>
+            </div>
+          </div>
+          <ChatDesk
+            key={course}
+            owner={false}
+            embedded
+            returnTo={returnTo}
+            tutor={{
+              id: course,
+              title: catalog.title,
+              signedIn: Boolean(user),
+              mode: picked.length > 1 ? "compare" : get("mode"),
+              documents: picked,
+              page: Number.isInteger(page) && page > 0 && page <= picked[0]?.pages ? page : undefined,
+              thread: get("thread"),
+              objective: get("objective"),
+              attempt: attemptId,
+              question: get("question"),
+              focus: get("focus"),
+              objectives: catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic })),
+            }}
+          />
+        </main>
+      </>
+    );
+  }
 
   const activity =
-    user && current === "practice" && !get("attempt")
+    user && current === "practice" && !attemptId
       ? await latestCoursePractice({ user: user.userId, course, data: catalog.data }).catch(() => undefined)
       : null;
   const objectives = finalObjectives(catalog.data);
@@ -137,8 +202,6 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const guestObjectives = catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic }));
   const activeIds = new Set(objectives.map(o => o.id));
 
-  const courseList = activeCourses.map(({ id, title, code }) => ({ id, title, code }));
-
   return (
     <>
       <SiteHeader
@@ -148,18 +211,18 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
         owner={Boolean(user && config.FINALS_MAINTENANCE === "true" && isOwner(user))}
         currentCourse={{ id: course, title: catalog.title, code: catalog.code }}
         courses={courseList}
-        focus={attemptId ? { label: catalog.title, href: get("section") === "history" || get("section") === "queue"
+        focus={inExamFocus ? { label: catalog.title, href: get("section") === "history" || get("section") === "queue"
           ? path + "?view=review&section=" + get("section") + (["missed", "flagged"].includes(get("filter") ?? "") ? "&filter=" + get("filter") : "")
           : path + "?view=practice" } : undefined}
       />
       <main
         className={
           "frame course-page" +
-          (attemptId ? " focus-page" : "")
+          (inExamFocus ? " focus-page" : "")
         }
         id="main-content"
       >
-        {!attemptId && (
+        {!inExamFocus && (
           <div className="course-header-band" data-course={course}>
             <div className="course-heading">
               <CourseGlyph course={course} />

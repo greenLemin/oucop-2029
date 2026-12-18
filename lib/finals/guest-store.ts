@@ -9,6 +9,7 @@ import { dueDrillTitle } from "./review-constants";
 
 const dbName = "p2-finals-guest-v1";
 const storeName = "attempts";
+const readinessStoreName = "guest-readiness";
 const aiStoreName = "guest-ai";
 const tutorStoreName = "guest-tutor";
 const writtenSyncGraceMs = 2_000;
@@ -42,7 +43,7 @@ export type GuestAttemptSummary = AttemptSummary & { needsRefresh?: boolean };
 function openDb(): Promise<IDBDatabase> {
   if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB is unavailable in this browser."));
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(dbName, 4);
+    const request = indexedDB.open(dbName, 5);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(storeName)) {
@@ -61,6 +62,22 @@ function openDb(): Promise<IDBDatabase> {
         const store = db.createObjectStore(tutorStoreName, { keyPath: "id" });
         store.createIndex("course", "course", { unique: false });
         store.createIndex("updatedAt", "updatedAt", { unique: false });
+      }
+      if (!db.objectStoreNames.contains(readinessStoreName)) {
+        const readiness = db.createObjectStore(readinessStoreName, { keyPath: "id" });
+        readiness.createIndex("course", "course", { unique: false });
+        // One-time projection backfill for existing guest attempts. Readiness
+        // queries afterwards read only the compact projection store.
+        if (typeof attemptStore.openCursor === "function") {
+          const cursorRequest = attemptStore.openCursor();
+          cursorRequest.onsuccess = () => {
+            const cursor = cursorRequest.result;
+            if (!cursor) return;
+            const record = cursor.value as GuestRecord;
+            if (record.submittedAt !== null) readiness.put(readinessProjection(record));
+            cursor.continue();
+          };
+        }
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -107,6 +124,33 @@ function review(question: Question, answer: Answer | undefined): QuestionReview 
     ...(fieldResults ? { fieldResults } : {}), response, correct: fieldResults ? fieldResults.every(({ correct }) => correct) : gradeAnswer(question, answer),
     rationale: question.rationale, objectiveIds: question.objectiveIds, sources: question.sources,
     ...(question.provenance ? { provenance: question.provenance } : {}) };
+}
+export type GuestReadinessProjection = {
+  id: string;
+  course: string;
+  submittedAt: number | null;
+  updatedAt: number;
+  dueDrill: boolean;
+  flags: string[];
+  questions: { id: string; correct: boolean }[];
+};
+function readinessProjection(item: GuestRecord): GuestReadinessProjection {
+  return {
+    id: item.id,
+    course: item.course,
+    submittedAt: item.submittedAt,
+    updatedAt: item.updatedAt,
+    dueDrill: (item.dueDrill === true || item.title === dueDrillTitle) && !item.version && item.kind !== "ai",
+    flags: [...item.flags],
+    questions: item.questions.map((question) => ({
+      id: question.id,
+      correct: review(question, item.answers[question.id]).correct,
+    })),
+  };
+}
+function syncReadiness(store: IDBObjectStore, item: GuestRecord) {
+  if (item.submittedAt === null) return;
+  store.put(readinessProjection(item));
 }
 function toAttempt(item: GuestRecord, objectives: Objective[], gradingDeferred = false): Attempt {
   const shown = new Set(item.submittedAt !== null ? item.questions.map(({ id }) => id) : item.checked);
@@ -189,32 +233,43 @@ export async function latestGuestPractice(courses: string[]) {
 }
 
 export async function guestCourseReadiness(courses: string[]): Promise<Record<string, CourseReadiness>> {
-  if (!courses.length) return {};
-  const allowed = new Set(courses);
-  const rows = (await transact("readonly", (store) => store.getAll())) as GuestRecord[];
-  const byCourse = new Map<string, GuestRecord[]>();
-  for (const row of rows) {
-    if (!allowed.has(row.course)) continue;
-    const list = byCourse.get(row.course);
-    if (list) list.push(row);
-    else byCourse.set(row.course, [row]);
+  const ids = [...new Set(courses)];
+  if (!ids.length) return {};
+  const database = await openDb();
+  try {
+    return await new Promise<Record<string, CourseReadiness>>((resolve, reject) => {
+      const tx = database.transaction(readinessStoreName, "readonly");
+      const store = tx.objectStore(readinessStoreName);
+      const byCourse = new Map<string, GuestReadinessProjection[]>();
+      let failed: DOMException | null = null;
+      for (const course of ids) {
+        const request = store.index("course").getAll(course);
+        request.onsuccess = () => {
+          byCourse.set(course, (request.result ?? []) as GuestReadinessProjection[]);
+        };
+        request.onerror = () => {
+          failed = request.error;
+        };
+      }
+      tx.oncomplete = () => {
+        if (failed) {
+          reject(failed);
+          return;
+        }
+        const now = Date.now();
+        const readiness: Record<string, CourseReadiness> = {};
+        for (const course of ids) {
+          const entry = computeGuestCourseReadiness(byCourse.get(course) ?? [], now);
+          if (entry) readiness[course] = entry;
+        }
+        resolve(readiness);
+      };
+      tx.onerror = () => reject(tx.error ?? failed ?? new Error("Could not read guest readiness."));
+      tx.onabort = () => reject(tx.error ?? failed ?? new Error("Guest readiness was interrupted."));
+    });
+  } finally {
+    database.close();
   }
-  const readiness: Record<string, CourseReadiness> = {};
-  for (const [course, courseRows] of byCourse) {
-    const due = reviewItems(courseRows, new Set(courseRows.flatMap(({ flags }) => flags))).length;
-    const latest = courseRows
-      .filter(({ submittedAt }) => submittedAt !== null)
-      .sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0) || b.updatedAt - a.updatedAt)[0];
-    let latestPercent: number | null = null;
-    if (latest && latest.questions.length > 0) {
-      const score = summary(latest).score;
-      if (score !== null) latestPercent = Math.round((score / latest.questions.length) * 100);
-    }
-    if (due > 0 || latestPercent !== null) {
-      readiness[course] = { due, latestPercent };
-    }
-  }
-  return readiness;
 }
 
 export type GuestBanks = {
@@ -227,8 +282,9 @@ export type GuestBanks = {
 async function persistBank(item: GuestRecord, revision: string, questions?: Question[]) {
   const db = await openDb();
   return new Promise<GuestRecord | undefined>((resolve, reject) => {
-    const tx = db.transaction(storeName, "readwrite");
+    const tx = db.transaction([storeName, readinessStoreName], "readwrite");
     const store = tx.objectStore(storeName);
+    const readinessStore = tx.objectStore(readinessStoreName);
     const request = store.get(item.id);
     let result: GuestRecord | undefined;
     request.onsuccess = () => {
@@ -240,6 +296,7 @@ async function persistBank(item: GuestRecord, revision: string, questions?: Ques
       if (next) {
         result = { ...next, bankRevision: next.version ? revision : undefined };
         store.put(result);
+        syncReadiness(readinessStore, result);
       }
     };
     tx.oncomplete = () => { db.close(); resolve(result); };
@@ -380,8 +437,9 @@ function newGuestRecord(course: string, version: string | null, kind: "premade" 
 export async function updateGuestAttempt(course: string, id: string, changes: { qid?: string; answer?: Answer; flagged?: boolean; cursor?: number; check?: boolean; submit?: boolean; finalSync?: boolean }, objectives: Objective[], correctionsUnavailable = false): Promise<Attempt | undefined> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, "readwrite");
+    const tx = db.transaction([storeName, readinessStoreName], "readwrite");
     const store = tx.objectStore(storeName);
+    const readinessStore = tx.objectStore(readinessStoreName);
     let result: Attempt | undefined;
     const request = store.get(id);
     request.onsuccess = () => {
@@ -393,7 +451,8 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
           next.flags = changes.flagged ? [...new Set([...next.flags, changes.qid])] : next.flags.filter((qid) => qid !== changes.qid);
           result = toAttempt(next, objectives);
           store.put(next);
-          queueGlobalFlagSync(store, course, id, changes.qid, changes.flagged, next.updatedAt);
+          syncReadiness(readinessStore, next);
+          queueGlobalFlagSync(store, readinessStore, course, id, changes.qid, changes.flagged, next.updatedAt);
         } else result = toAttempt(item, objectives);
         return;
       }
@@ -413,7 +472,7 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
         if (answer === undefined) delete next.answers[changes.qid]; else next.answers[changes.qid] = answer;
       }
       if (changes.qid && changes.flagged !== undefined) next.flags = changes.flagged ? [...new Set([...next.flags, changes.qid])] : next.flags.filter((qid) => qid !== changes.qid);
-      if (changes.qid && changes.flagged !== undefined) queueGlobalFlagSync(store, course, id, changes.qid, changes.flagged, next.updatedAt);
+      if (changes.qid && changes.flagged !== undefined) queueGlobalFlagSync(store, readinessStore, course, id, changes.qid, changes.flagged, next.updatedAt);
       if (!gradingDeferred && changes.qid && changes.check && next.mode === "study") {
         const question = next.questions.find(({ id: qid }) => qid === changes.qid);
         if (question && answerComplete(question, next.answers[question.id])) next.checked = [...new Set([...next.checked, changes.qid])];
@@ -422,6 +481,7 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
       if (!gradingDeferred && (changes.submit || (next.deadline !== null && next.deadline <= now))) next.submittedAt = now;
       result = toAttempt(next, objectives, gradingDeferred);
       store.put(next);
+      syncReadiness(readinessStore, next);
     };
     request.onerror = () => reject(request.error ?? new Error("Could not read guest attempt."));
     tx.oncomplete = () => { db.close(); resolve(result); };
@@ -429,35 +489,36 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not save guest attempt.")); };
   });
 }
-function queueGlobalFlagSync(store: IDBObjectStore, course: string, sourceId: string, qid: string, flagged: boolean, updatedAt: number) {
+function queueGlobalFlagSync(store: IDBObjectStore, readinessStore: IDBObjectStore, course: string, sourceId: string, qid: string, flagged: boolean, updatedAt: number) {
   const request = store.index("course").getAll(course);
   request.onsuccess = () => {
     for (const record of request.result as GuestRecord[]) {
       if (record.id === sourceId || !record.questions.some(({ id }) => id === qid)) continue;
       const flags = flagged ? [...new Set([...record.flags, qid])] : record.flags.filter((id) => id !== qid);
       if (flags.length === record.flags.length && flags.every((id, index) => id === record.flags[index])) continue;
-      store.put({ ...record, flags, updatedAt });
+      const next = { ...record, flags, updatedAt };
+      store.put(next);
+      syncReadiness(readinessStore, next);
     }
   };
 }
 
 const dayMs = 86_400_000;
 
-export function computeGuestReviewItems(rows: GuestRecord[], globalFlags: Set<string>, now = Date.now()): GuestReviewItem[] {
+function computeGuestReviewSchedule(rows: GuestReadinessProjection[], globalFlags: Set<string>) {
   const submitted = rows.filter(({ submittedAt }) => submittedAt !== null)
     .sort((a, b) => (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.id.localeCompare(b.id));
-  const latest = new Map<string, { question: Question; item: GuestRecord }>();
+  const latest = new Map<string, GuestReadinessProjection>();
   for (const item of submitted) {
-    for (const question of item.questions) latest.set(question.id, { question, item });
+    for (const question of item.questions) latest.set(question.id, item);
   }
   const states = new Map<string, { missed: boolean; streak: number; dueAt: number | undefined; dueFromFlag: boolean }>();
   for (const item of submitted) {
     const submittedAt = item.submittedAt ?? item.updatedAt;
-    const isDueDrill = (item.dueDrill === true || item.title === dueDrillTitle) && !item.version && item.kind !== "ai";
+    const isDueDrill = item.dueDrill;
     for (const entry of item.questions) {
       const qid = entry.id;
-      const question = latest.get(qid)!.question;
-      const correct = review(question, item.answers[qid]).correct;
+      const correct = entry.correct;
       const rowFlagged = item.flags.includes(qid);
       const current = states.get(qid) ?? { missed: false, streak: 0, dueAt: undefined, dueFromFlag: false };
       if (!correct) {
@@ -482,19 +543,54 @@ export function computeGuestReviewItems(rows: GuestRecord[], globalFlags: Set<st
       states.set(qid, current);
     }
   }
-  const items = [...latest.entries()].flatMap(([qid, { question, item }]) => {
-    const result = review(question, item.answers[qid]);
-    const flagged = globalFlags.has(qid);
+  const schedule = new Map<string, { missed: boolean; flagged: boolean; dueAt: number | undefined }>();
+  for (const [qid, item] of latest) {
     const state = states.get(qid)!;
-    const missed = state.missed;
+    const flagged = globalFlags.has(qid);
     let dueAt = state.dueAt;
     if (flagged && dueAt === undefined) dueAt = item.submittedAt ?? item.updatedAt;
     else if (!flagged && state.dueFromFlag) dueAt = undefined;
-    return missed || flagged || (dueAt !== undefined && dueAt <= now)
-      ? [{ question, dueAt, review: result, attemptId: item.id, flagged, missed, updatedAt: item.submittedAt ?? item.updatedAt }]
+    schedule.set(qid, { missed: state.missed, flagged, dueAt });
+  }
+  return { latest, schedule };
+}
+
+export function computeGuestReviewItems(rows: GuestRecord[], globalFlags: Set<string>, now = Date.now()): GuestReviewItem[] {
+  const submittedRows = rows.filter(({ submittedAt }) => submittedAt !== null)
+    .sort((a, b) => (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.id.localeCompare(b.id));
+  const latest = new Map<string, { question: Question; item: GuestRecord }>();
+  for (const item of submittedRows) {
+    for (const question of item.questions) latest.set(question.id, { question, item });
+  }
+  const { schedule } = computeGuestReviewSchedule(rows.map(readinessProjection), globalFlags);
+  return [...latest.entries()].flatMap(([qid, { question, item }]) => {
+    const result = review(question, item.answers[qid]);
+    const entry = schedule.get(qid)!;
+    return entry.missed || entry.flagged || (entry.dueAt !== undefined && entry.dueAt <= now)
+      ? [{ question, dueAt: entry.dueAt, review: result, attemptId: item.id, flagged: entry.flagged, missed: entry.missed, updatedAt: item.submittedAt ?? item.updatedAt }]
       : [];
   }).sort((a, b) => Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt);
-  return items;
+}
+
+export function computeGuestCourseReadiness(records: GuestReadinessProjection[], now = Date.now()): CourseReadiness | undefined {
+  if (!records.length) return undefined;
+  const submitted = records.filter(({ submittedAt }) => submittedAt !== null);
+  if (!submitted.length) return undefined;
+  const globalFlags = new Set(submitted.flatMap(({ flags }) => flags));
+  const { schedule } = computeGuestReviewSchedule(records, globalFlags);
+  let due = 0;
+  for (const entry of schedule.values()) {
+    if (entry.dueAt !== undefined && entry.dueAt <= now) due++;
+  }
+  const latest = [...submitted].sort((a, b) =>
+    (b.submittedAt ?? 0) - (a.submittedAt ?? 0) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))[0];
+  let latestPercent: number | null = null;
+  if (latest && latest.questions.length > 0) {
+    const score = latest.questions.filter(({ correct }) => correct).length;
+    latestPercent = Math.round((score / latest.questions.length) * 100);
+  }
+  if (due === 0 && latestPercent === null) return undefined;
+  return { due, latestPercent };
 }
 
 function reviewItems(rows: GuestRecord[], globalFlags: Set<string>): GuestReviewItem[] {
@@ -504,9 +600,10 @@ export async function acknowledgeGuestAttempts(ids: string[]): Promise<void> {
   if (!ids.length) return;
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(storeName, "readwrite");
+    const tx = db.transaction([storeName, readinessStoreName], "readwrite");
     const store = tx.objectStore(storeName);
-    ids.forEach((id) => store.delete(id));
+    const readinessStore = tx.objectStore(readinessStoreName);
+    ids.forEach((id) => { store.delete(id); readinessStore.delete(id); });
     tx.oncomplete = () => { db.close(); resolve(); };
     tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest attempts.")); };
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest attempts.")); };
@@ -516,8 +613,9 @@ export async function acknowledgeUnchangedGuestAttempts(records: GuestExportReco
   if (!records.length) return [];
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, "readwrite");
+    const tx = db.transaction([storeName, readinessStoreName], "readwrite");
     const store = tx.objectStore(storeName);
+    const readinessStore = tx.objectStore(readinessStoreName);
     const deleted: string[] = [];
     for (const expected of records) {
       const request = store.get(expected.id);
@@ -525,7 +623,7 @@ export async function acknowledgeUnchangedGuestAttempts(records: GuestExportReco
         const current = request.result as GuestRecord | undefined;
         const currentExport = current && isImportableGuestExam(current) ? toExportRecord(current) : undefined;
         const unchanged = currentExport && JSON.stringify(stableValue(currentExport)) === JSON.stringify(stableValue(expected));
-        if (unchanged) { store.delete(expected.id); deleted.push(expected.id); }
+        if (unchanged) { store.delete(expected.id); readinessStore.delete(expected.id); deleted.push(expected.id); }
       };
     }
     tx.oncomplete = () => { db.close(); resolve(deleted); };
@@ -575,8 +673,9 @@ export async function acknowledgeUnchangedGuestDrills(records: GuestDrillExportR
   if (!records.length) return [];
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, "readwrite");
+    const tx = db.transaction([storeName, readinessStoreName], "readwrite");
     const store = tx.objectStore(storeName);
+    const readinessStore = tx.objectStore(readinessStoreName);
     const deleted: string[] = [];
     for (const expected of records) {
       const request = store.get(expected.id);
@@ -584,7 +683,7 @@ export async function acknowledgeUnchangedGuestDrills(records: GuestDrillExportR
         const current = request.result as GuestRecord | undefined;
         const currentExport = current && toGuestDrillExport(current);
         if (currentExport && JSON.stringify(stableValue(currentExport)) === JSON.stringify(stableValue(expected))) {
-          store.delete(expected.id); deleted.push(expected.id);
+          store.delete(expected.id); readinessStore.delete(expected.id); deleted.push(expected.id);
         }
       };
     }
@@ -894,8 +993,9 @@ export async function acknowledgeGuestAIImports(records: GuestAIImportAttempt[])
   if (!records.length) return [];
   const db = await openDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(storeName, "readwrite");
+    const tx = db.transaction([storeName, readinessStoreName], "readwrite");
     const store = tx.objectStore(storeName);
+    const readinessStore = tx.objectStore(readinessStoreName);
     const deleted: string[] = [];
     for (const expected of records) {
       const request = store.get(expected.id);
@@ -906,7 +1006,7 @@ export async function acknowledgeGuestAIImports(records: GuestAIImportAttempt[])
           id: current.id, guestAIId: current.guestAIId, mode: current.mode, createdAt: current.createdAt, updatedAt: current.updatedAt,
           deadline: current.deadline, submittedAt: current.submittedAt, answers: current.answers, flags: current.flags, checked: current.checked, cursor: current.cursor,
         };
-        if (JSON.stringify(stableValue(snapshot)) === JSON.stringify(stableValue(expected))) { store.delete(expected.id); deleted.push(expected.id); }
+        if (JSON.stringify(stableValue(snapshot)) === JSON.stringify(stableValue(expected))) { store.delete(expected.id); readinessStore.delete(expected.id); deleted.push(expected.id); }
       };
     }
     tx.oncomplete = () => { db.close(); resolve(deleted); };
@@ -990,8 +1090,9 @@ export async function exportGuestBrowserData() {
 export async function clearGuestBrowserData(): Promise<void> {
   const database = await openDb();
   await new Promise<void>((resolve, reject) => {
-    const tx = database.transaction([storeName, aiStoreName, tutorStoreName], "readwrite");
+    const tx = database.transaction([storeName, readinessStoreName, aiStoreName, tutorStoreName], "readwrite");
     tx.objectStore(storeName).clear();
+    tx.objectStore(readinessStoreName).clear();
     tx.objectStore(aiStoreName).clear();
     tx.objectStore(tutorStoreName).clear();
     tx.oncomplete = () => { database.close(); resolve(); };

@@ -4,8 +4,16 @@ import { calculationDrill, calculationDrillCapabilities } from "../lib/finals/ca
 import { calculationObjectives } from "../lib/finals/custom-capabilities";
 import { finalObjectives } from "../lib/finals/final-scope";
 import { guestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
-import { computeGuestReviewItems, reconcileGuestPreset } from "../lib/finals/guest-store";
-import type { GuestRecord, GuestReviewItem } from "../lib/finals/guest-store";
+import {
+  clearGuestBrowserData,
+  computeGuestCourseReadiness,
+  computeGuestReviewItems,
+  guestCourseReadiness,
+  reconcileGuestPreset,
+  startGuestDrill,
+  updateGuestAttempt,
+} from "../lib/finals/guest-store";
+import type { GuestReadinessProjection, GuestRecord, GuestReviewItem } from "../lib/finals/guest-store";
 import { dueDrillTitle } from "../lib/finals/review-constants";
 
 const course = findCourse("pharmacokinetics");
@@ -189,6 +197,232 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   assert.equal(afterFlagDue3d.length, 1);
   assert.equal(afterFlagDue3d[0].dueAt, dueFlagCorrect.submittedAt! + 3 * day,
     "unflagging does not change the advanced due time");
+
+  // Readiness due count aligns with server launcherReadiness: only due_at <= now.
+  const projection = (record: GuestRecord): GuestReadinessProjection => ({
+    id: record.id,
+    course: record.course,
+    submittedAt: record.submittedAt,
+    updatedAt: record.updatedAt,
+    dueDrill: (record.dueDrill === true || record.title === dueDrillTitle) && !record.version && record.kind !== "ai",
+    flags: record.flags,
+    questions: record.questions.map((question) => ({
+      id: question.id,
+      correct: record.answers[question.id] === question.answer,
+    })),
+  });
+  const assertDueParity = (records: GuestRecord[], flags: Set<string>, now: number) => {
+    const reviewDue = computeGuestReviewItems(records, flags, now)
+      .filter((item) => item.dueAt !== undefined && item.dueAt <= now).length;
+    const readiness = computeGuestCourseReadiness(records.map(projection), now);
+    assert.equal(readiness?.due ?? 0, reviewDue,
+      "guest readiness due count matches dueAt <= now review semantics");
+  };
+  assert.deepEqual(computeGuestCourseReadiness([projection(missed)], t0 + 1000), { due: 1, latestPercent: 0 });
+  assert.deepEqual(computeGuestCourseReadiness([projection(missed), projection(retry1)], retry1.submittedAt! + 1000),
+    { due: 0, latestPercent: 100 }, "latest percent remains while due count is zero");
+  assert.deepEqual(computeGuestCourseReadiness([projection(missed), projection(retry1)], retry1.submittedAt! + 3 * day),
+    { due: 1, latestPercent: 100 });
+  assert.deepEqual(computeGuestCourseReadiness([projection(dueWrong)], t0 + 1000),
+    { due: 0, latestPercent: 0 }, "future missed due-drill is not due yet");
+  assert.deepEqual(computeGuestCourseReadiness([projection(dueWrong)], t0 + day),
+    { due: 1, latestPercent: 0 }, "missed due-drill becomes due at +1d");
+  const flaggedFutureNow = dueFlagCorrect.submittedAt! + 1000;
+  assert.equal(computeGuestReviewItems([flagSeed, dueFlagCorrect], new Set([q.id]), flaggedFutureNow).length, 1,
+    "future flagged item still appears in the review queue");
+  assert.deepEqual(
+    computeGuestCourseReadiness([projection(flagSeed), projection(dueFlagCorrect)], flaggedFutureNow),
+    { due: 0, latestPercent: 100 },
+    "flagged item with a future dueAt is not counted as due",
+  );
+  assert.deepEqual(
+    computeGuestCourseReadiness([projection(flagSeed), projection(dueFlagCorrect)], dueFlagCorrect.submittedAt! + 3 * day),
+    { due: 1, latestPercent: 100 },
+    "flagged item becomes due once its dueAt passes",
+  );
+  assertDueParity([missed], new Set(), t0 + 1000);
+  assertDueParity([missed, retry1], new Set(), retry1.submittedAt! + 1000);
+  assertDueParity([missed, retry1], new Set(), retry1.submittedAt! + 3 * day);
+  assertDueParity([dueWrong], new Set(), t0 + 1000);
+  assertDueParity([dueWrong], new Set(), t0 + day);
+  assertDueParity([flagSeed, dueFlagCorrect], new Set([q.id]), flaggedFutureNow);
+  assertDueParity([flagSeed, dueFlagCorrect], new Set([q.id]), dueFlagCorrect.submittedAt! + 3 * day);
+
+  // Server latest-percent tie breaker is submitted_at DESC, id DESC.
+  const tieA = makeRecord("g-tie-a", t0 + 10, true);
+  const tieB = makeRecord("g-tie-b", t0 + 10, false);
+  assert.equal(computeGuestCourseReadiness([projection(tieA), projection(tieB)], t0 + 20)?.latestPercent, 0,
+    "latest attempts with equal submittedAt break ties by descending id");
+}
+
+// Guest readiness reads a compact IndexedDB projection instead of full attempt snapshots.
+{
+  class FakeRequest<T = unknown> {
+    result!: T;
+    error: Error | null = null;
+    onsuccess: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onupgradeneeded: (() => void) | null = null;
+    onblocked: (() => void) | null = null;
+    transaction: FakeTransaction | null = null;
+  }
+  class FakeStore {
+    readonly data = new Map<string, Record<string, unknown>>();
+    readonly indexes = new Map<string, string>();
+    readonly indexNames = { contains: (name: string) => this.indexes.has(name) };
+    createIndex(name: string, keyPath: string) { this.indexes.set(name, keyPath); }
+  }
+  class FakeObjectStoreView {
+    constructor(private readonly store: FakeStore, private readonly tx: FakeTransaction) {}
+    get indexNames() { return this.store.indexNames; }
+    createIndex(name: string, keyPath: string) { this.store.createIndex(name, keyPath); }
+    get(key: string) {
+      return this.tx.enqueue(() => {
+        const value = this.store.data.get(key);
+        return value === undefined ? undefined : structuredClone(value);
+      });
+    }
+    getAll() {
+      return this.tx.enqueue(() => [...this.store.data.values()].map((value) => structuredClone(value)));
+    }
+    add(value: Record<string, unknown>) {
+      return this.tx.enqueue(() => {
+        const key = String(value.id);
+        if (this.store.data.has(key)) throw new Error(`Key ${key} already exists`);
+        this.store.data.set(key, structuredClone(value));
+        return key;
+      });
+    }
+    put(value: Record<string, unknown>) {
+      return this.tx.enqueue(() => {
+        const key = String(value.id);
+        this.store.data.set(key, structuredClone(value));
+        return key;
+      });
+    }
+    delete(key: string) {
+      return this.tx.enqueue(() => {
+        this.store.data.delete(key);
+        return undefined;
+      });
+    }
+    clear() {
+      return this.tx.enqueue(() => {
+        this.store.data.clear();
+        return undefined;
+      });
+    }
+    index(name: string) {
+      const keyPath = this.store.indexes.get(name);
+      if (!keyPath) throw new Error(`Missing index ${name}`);
+      return {
+        getAll: (query?: unknown) =>
+          this.tx.enqueue(() =>
+            [...this.store.data.values()]
+              .filter((row) => query === undefined || row[keyPath] === query)
+              .map((row) => structuredClone(row)),
+          ),
+      };
+    }
+  }
+  class FakeTransaction {
+    error: Error | null = null;
+    oncomplete: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    private pending = 0;
+    private scheduled = false;
+    constructor(private readonly stores: Map<string, FakeStore>) {}
+    objectStore(name: string) {
+      const store = this.stores.get(name);
+      if (!store) throw new Error(`Missing store ${name}`);
+      return new FakeObjectStoreView(store, this);
+    }
+    enqueue<T>(fn: () => T): FakeRequest<T> {
+      const req = new FakeRequest<T>();
+      this.pending++;
+      queueMicrotask(() => {
+        try {
+          req.result = fn();
+          req.onsuccess?.();
+        } catch (err) {
+          req.error = err instanceof Error ? err : new Error(String(err));
+          this.error = req.error;
+          req.onerror?.();
+          this.onerror?.();
+        } finally {
+          this.pending--;
+          if (this.pending === 0 && !this.scheduled) {
+            this.scheduled = true;
+            queueMicrotask(() => {
+              if (!this.error) this.oncomplete?.();
+            });
+          }
+        }
+      });
+      return req;
+    }
+  }
+  class FakeDatabase {
+    readonly stores = new Map<string, FakeStore>();
+    readonly objectStoreNames = { contains: (name: string) => this.stores.has(name) };
+    createObjectStore(name: string) {
+      const store = new FakeStore();
+      this.stores.set(name, store);
+      return store;
+    }
+    transaction() { return new FakeTransaction(this.stores); }
+    close() {}
+  }
+  const databases = new Map<string, FakeDatabase>();
+  const fakeIndexedDB = {
+    open(name: string) {
+      const req = new FakeRequest<FakeDatabase>();
+      queueMicrotask(() => {
+        let db = databases.get(name);
+        if (!db) {
+          db = new FakeDatabase();
+          databases.set(name, db);
+          req.result = db;
+          req.transaction = new FakeTransaction(db.stores);
+          req.onupgradeneeded?.();
+        } else req.result = db;
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+  const previousIndexedDB = (globalThis as unknown as { indexedDB?: unknown }).indexedDB;
+  (globalThis as unknown as { indexedDB: unknown }).indexedDB = fakeIndexedDB;
+  try {
+    const readinessQuestion = all.find((item) => Boolean(item.answer))!;
+    const wrong = readinessQuestion.answer === "A" ? "B" : "A";
+    const attempt = await startGuestDrill(course.id, "Readiness drill", [readinessQuestion]);
+    await updateGuestAttempt(course.id, attempt.id, { qid: readinessQuestion.id, answer: wrong }, course.data.objectives);
+    await updateGuestAttempt(course.id, attempt.id, { submit: true }, course.data.objectives);
+    const expected = { due: 1, latestPercent: 0 };
+    assert.deepEqual(await guestCourseReadiness([course.id, "unused-course"]), { [course.id]: expected });
+
+    const db = databases.get("p2-finals-guest-v1")!;
+    const attemptsStore = db.stores.get("attempts")!;
+    const readinessStore = db.stores.get("guest-readiness")!;
+    assert.equal(readinessStore.data.size, 1, "submitting an attempt writes one compact readiness projection");
+    const savedProjection = JSON.stringify([...readinessStore.data.values()][0]);
+    assert.ok(!savedProjection.includes("stem") && !savedProjection.includes("rationale"),
+      "readiness projection omits question snapshot payloads");
+    assert.ok(savedProjection.length < JSON.stringify([...attemptsStore.data.values()][0]).length / 4,
+      "readiness projection is much smaller than the attempt snapshot");
+
+    // Even with the attempts store emptied (simulating bulky snapshots not being
+    // loaded), readiness still resolves purely from the compact projection store.
+    attemptsStore.data.clear();
+    assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: expected },
+      "guestCourseReadiness does not scan or load attempt snapshots");
+    await clearGuestBrowserData();
+    assert.deepEqual(await guestCourseReadiness([course.id]), {}, "clearing browser data clears readiness projections");
+  } finally {
+    (globalThis as unknown as { indexedDB?: unknown }).indexedDB = previousIndexedDB;
+  }
 }
 
 console.log("Guest quick-drill and calculation checks passed.");

@@ -1,9 +1,11 @@
-.tools,.saved>div{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
-.tools{width:min(100%,820px);margin:0 auto;padding:5px 14px;font-size:13px}
-.tools select,.saved button{background:transparent;border:1px solid var(--control-line);color:inherit;border-radius:9px;min-height:var(--target-min,2.75rem);min-width:var(--target-min,2.75rem);padding:4px 9px;font:inherit;cursor:pointer}
+.tools,.saved>div{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.tools{width:min(100%,calc(46rem + 2rem));margin:0 auto;padding:6px 1rem;font-size:13px}
+.modeGroup{display:inline-flex;align-items:center;gap:6px}
+.modeLabel{color:var(--muted);font-size:12px;font-weight:600;white-space:nowrap}
+.tools select,.saved button{background:var(--surface);border:1px solid var(--control-line);color:inherit;border-radius:10px;min-height:var(--target-min,2.75rem);min-width:var(--target-min,2.75rem);padding:4px 10px;font:inherit;cursor:pointer}
 .tools option{color:CanvasText;background:Canvas}
-.tools label{display:flex;align-items:center;min-height:var(--target-min,2.75rem);gap:6px;margin-left:auto;font-size:12px;cursor:pointer}
-.tools input[type="checkbox"]{width:var(--target-wcag,1.5rem);height:var(--target-wcag,1.5rem);flex:none;cursor:pointer}
+.ocrLabel{display:inline-flex;align-items:center;gap:6px;margin-left:auto;min-height:var(--target-min,2.75rem);font-size:12px;color:var(--muted);cursor:pointer}
+.ocrLabel input[type="checkbox"]{width:var(--target-wcag,1.5rem);height:var(--target-wcag,1.5rem);flex:none;cursor:pointer}
 .saved{font-size:14px;margin-block:12px;overflow-wrap:anywhere}
 .saved small{display:block;margin:5px 0;opacity:.8}
 .saved details{border-bottom:1px solid var(--line);padding:8px 2px}
@@ -12,4 +14,4 @@
 .saved button:disabled{opacity:.6;cursor:default}
 .saved blockquote{margin:10px 0;padding-left:12px;border-left:3px solid var(--control-line)}
 .saved a{color:inherit;text-decoration:underline}
-@media(max-width:520px){.tools{padding:3px 8px;gap:4px;font-size:12px}.tools select{padding-inline:3px}.tools label{margin:0}}
+@media(max-width:767px){.tools{padding:4px 0.65rem;gap:6px;font-size:12px}.tools select,.saved button,.ocrLabel{min-height:44px}.tools select{padding-inline:8px}.ocrLabel{margin-left:0}}

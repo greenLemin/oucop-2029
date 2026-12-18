@@ -90,7 +90,7 @@ function StudyMenu({
         className={`app-popover ${styles.studyPopover}`}
         data-placement="bottom"
         data-align="end"
-        aria-label={`Study actions for ${doc.title}`}
+        aria-label={`Study menu for ${doc.title}`}
         role="group"
       >
         <nav aria-label={`Study actions for ${doc.title}`} className={styles.studyNav}>
