@@ -90,14 +90,34 @@ function QuizText({ text }: { text: string }) {
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
     return () => {
+      mountedRef.current = false;
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
       }
     };
   }, []);
+
+  const handleCopy = async () => {
+    if (!navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      return;
+    }
+    if (!mountedRef.current) return;
+    setCopied(true);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setCopied(false);
+    }, 1600);
+  };
 
   return (
     <>
@@ -106,15 +126,7 @@ function CopyButton({ text }: { text: string }) {
         className="chat-action-btn"
         title={copied ? "Copied" : "Copy"}
         onClick={() => {
-          void navigator.clipboard?.writeText(text).catch(() => {});
-          setCopied(true);
-          if (timerRef.current !== null) {
-            window.clearTimeout(timerRef.current);
-          }
-          timerRef.current = window.setTimeout(() => {
-            timerRef.current = null;
-            setCopied(false);
-          }, 1600);
+          void handleCopy();
         }}
       >
         {copied ? (
@@ -206,6 +218,7 @@ export function ChatMessageList(props: Props) {
       const el = event.currentTarget;
       following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
     }}>
+      <StatusAnnouncer srOnly message={props.library?.status} />
       <div className="chat-column">
         {props.older && props.messages.length > 0 && (
           <div className="chat-older-wrap">
