@@ -6,7 +6,7 @@ import { applyQuestionCorrections, originalRevision } from "@/lib/finals/questio
 import { drillPool, findCourse, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
 import { calculationCapabilities, calculationObjectives } from "@/lib/finals/custom-capabilities";
 import { advanceGuestBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
-import type { BuildState } from "@/lib/finals/custom-store";
+import { summarizeBuildProgress, type BuildState } from "@/lib/finals/custom-store";
 import { providerAttemptLimit } from "@/lib/finals/custom-types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import { generationCorpusReady } from "@/lib/finals/corpus";
@@ -112,9 +112,11 @@ function payloadResponse(body: string, setCookie?: string) {
 function summary(title: string, state: BuildState) {
   const calculationsReady = state.questions.filter((question) => question.fields?.length).length;
   const failed = state.providerFailure;
+  const status = state.questions.length === state.settings.total ? "ready" : state.pause || state.issue ? "paused" : "building";
+  const progress = summarizeBuildProgress(status, state);
   return {
-    stage:state.questions.length===state.settings.total?"ready":state.pending?"verifying":"drafting",
-    title, status: state.questions.length === state.settings.total ? "ready" : state.pause || state.issue ? "paused" : "building",
+    ...progress,
+    title, status,
     settings: state.settings, readyCount: state.questions.length,
     calculationsReady, multipleChoiceReady: state.questions.length - calculationsReady,
     issue: state.issue, pause: state.pause,

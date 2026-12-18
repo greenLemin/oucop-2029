@@ -12,14 +12,32 @@ export function studyPriorities(coverage: Coverage[], misses: StudySignal[] = []
     return { ...objective, score, reason: reasons.length ? reasons.join(' · ') : objective.answered ? `${objective.correct} of ${objective.answered} correct` : 'Not practiced yet' };
   }).sort((a, b) => b.score - a.score);
 }
-export function planSteps(minutes: number, topic: string, objectiveId?: string, attemptId?: string, questionId?: string) {
+export type PlanStepOptions = {
+  hasDrills?: boolean;
+  customOnly?: boolean;
+  filter?: string;
+};
+export function planSteps(
+  minutes: number,
+  topic: string,
+  objectiveId?: string,
+  attemptId?: string,
+  questionId?: string,
+  options: PlanStepOptions = {},
+) {
   const objective = encodeURIComponent(objectiveId || '');
-  const review = attemptId && questionId ? `?attempt=${encodeURIComponent(attemptId)}&question=${encodeURIComponent(questionId)}` : `?tool=drills&objective=${objective}`;
+  const allowDrills = options.hasDrills ?? !options.customOnly;
+  const practiceHref = `?tool=${allowDrills ? 'drills' : 'ai'}&objective=${objective}`;
+  const tutorView = options.customOnly ? 'ask' : 'tutor';
+  const filterParam = options.filter === 'missed' || options.filter === 'flagged' ? options.filter : 'all';
+  const review = attemptId && questionId
+    ? `?view=practice&attempt=${encodeURIComponent(attemptId)}&question=${encodeURIComponent(questionId)}&section=queue&filter=${filterParam}`
+    : practiceHref;
   const tasks = [
     { label: `Review a question in ${topic}`, href: review },
-    { label: 'Practice focused questions', href: `?tool=drills&objective=${objective}` },
-    { label: 'Learn the concepts you missed', href: `?view=tutor&objective=${objective}&mode=teach` },
-    { label: 'Build a focused quiz', href: `?tool=ai&objective=${objective}` },
+    { label: allowDrills ? 'Practice focused questions' : 'Build focused practice in AI exam builder', href: practiceHref },
+    { label: 'Learn the concepts you missed', href: `?view=${tutorView}&objective=${objective}&mode=teach` },
+    { label: 'Open AI exam builder', href: `?tool=ai&objective=${objective}` },
   ];
   const count = minutes <= 10 ? 2 : minutes <= 20 ? 3 : 4;
   return tasks.slice(0, count).map((task, index) => ({ ...task, minutes: Math.floor(minutes / count) + (index < minutes % count ? 1 : 0) }));
