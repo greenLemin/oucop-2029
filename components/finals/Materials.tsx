@@ -5,7 +5,7 @@ import { ChevronDown, Download, ExternalLink, FileText, Search, X, Sparkles } fr
 import { sourceLink } from "@/lib/finals/links";
 import type { DocumentSummary, Source } from "@/lib/finals/types";
 import { getData, messageFrom } from "./client";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import { Empty, Notice, SourceLinks, sanitizeDisplaySnippet } from "./Shared";
 import styles from "./Materials.module.css";
 
@@ -49,7 +49,7 @@ function StudyMenu({
   doc: DocumentSummary;
   documents: DocumentSummary[];
 }) {
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu("bottom", "end");
+  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({ placement: "bottom", align: "end" });
   const [page, setPage] = useState("");
   const [compare, setCompare] = useState("");
   const tutorHref = (mode: string) =>
