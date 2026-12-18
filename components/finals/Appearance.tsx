@@ -112,6 +112,7 @@ export function AppearanceControl({
         ref={popoverRef}
         id={id}
         popover="auto"
+        role="group"
         className="app-popover app-popover-menu"
         data-placement={placement}
         data-align={align}
