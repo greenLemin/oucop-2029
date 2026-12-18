@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { findCourse, reviewQuestion } from "../lib/finals/catalog";
+import { courses, drillPool, findCourse, reviewQuestion } from "../lib/finals/catalog";
 import { calculationDrill } from "../lib/finals/calculation-templates";
-import { selectGuestDrillQuestions } from "../lib/finals/guest-practice";
+import { guestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
 import { hasPracticeDrills, resolvePracticeTool } from "../lib/finals/practice-tools";
 import { reconcileGuestPreset, summarizeGuestAIAttempts } from "../lib/finals/guest-store";
 import type { GuestReviewItem } from "../lib/finals/guest-store";
@@ -64,5 +64,31 @@ assert.deepEqual(summarizeGuestAIAttempts([], now), {
   latestSubmittedAttemptId: null,
   hasAttempts: false,
 });
+
+for (const summary of courses) {
+  const entry = findCourse(summary.id);
+  assert.ok(entry, `course ${summary.id} exists`);
+  const allowedIds = new Set(drillPool(entry.data).map(({ id }) => id));
+  const guestPool = guestDrillPool(entry.data, Object.keys(entry.data.exams));
+  const outOfScope = guestPool.filter(({ id }) => !allowedIds.has(id)).map(({ id }) => id);
+  assert.deepEqual(outOfScope, [], `${summary.id} guestDrillPool matches drillPool scope`);
+  const drillsOnly = guestDrillPool(entry.data, []);
+  const drillsOnlyOutOfScope = drillsOnly.filter(({ id }) => !allowedIds.has(id)).map(({ id }) => id);
+  assert.deepEqual(drillsOnlyOutOfScope, [], `${summary.id} guestDrillPool with empty versions matches drillPool scope`);
+}
+
+const biotech = findCourse("pharmaceutical-biotechnology");
+assert.ok(biotech, "Pharmaceutical Biotechnology course exists");
+const excludedBiotechObjectives = new Set([
+  "L26-LO1", "L26-LO2", "L26-LO3",
+  "L27-LO1", "L27-LO2", "L27-LO3",
+]);
+for (const versions of [Object.keys(biotech.data.exams), []]) {
+  const biotechPool = guestDrillPool(biotech.data, versions);
+  const leaked = biotechPool.filter((question) =>
+    question.objectiveIds.some((id) => excludedBiotechObjectives.has(id)),
+  );
+  assert.deepEqual(leaked.map(({ id }) => id), [], "Pharmaceutical Biotechnology omits excluded L26/L27 objectives from guestDrillPool");
+}
 
 console.log("Guest quick-drill and calculation checks passed.");
