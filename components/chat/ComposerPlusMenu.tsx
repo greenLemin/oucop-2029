@@ -1,9 +1,7 @@
 "use client";
 
 import {
-  BookOpen,
   Check,
-  ClipboardCheck,
   FolderOpen,
   GraduationCap,
   Paperclip,
@@ -13,35 +11,23 @@ import {
 import { useAnchoredPopover } from "./popover";
 
 type Props = {
-  courseTitle?: string;
   study: boolean;
   onToggleStudy: () => void;
-  quiz: boolean;
-  onToggleQuiz: () => void;
   activeSkillCount: number;
-  focusedSourceCount: number;
-  evidenceOnly: boolean;
   threadFileCount: number;
   onAttachClick: () => void;
   onOpenSkills: () => void;
-  onOpenSources: () => void;
   onOpenFiles: () => void;
   disabled?: boolean;
 };
 
 export function ComposerPlusMenu({
-  courseTitle,
   study,
   onToggleStudy,
-  quiz,
-  onToggleQuiz,
   activeSkillCount,
-  focusedSourceCount,
-  evidenceOnly,
   threadFileCount,
   onAttachClick,
   onOpenSkills,
-  onOpenSources,
   onOpenFiles,
   disabled,
 }: Props) {
@@ -104,23 +90,6 @@ export function ComposerPlusMenu({
 
         <button
           type="button"
-          className={"chat-menu-item" + (quiz ? " is-active" : "")}
-          aria-pressed={quiz}
-          onClick={() => {
-            onToggleQuiz();
-            close();
-          }}
-        >
-          <ClipboardCheck size={16} aria-hidden="true" />
-          <span className="chat-menu-text">
-            <strong>Quiz mode</strong>
-            <small>Builds an interactive practice quiz</small>
-          </span>
-          {quiz && <Check size={15} className="chat-menu-check" aria-hidden="true" />}
-        </button>
-
-        <button
-          type="button"
           className="chat-menu-item"
           onClick={() => {
             close();
@@ -134,28 +103,6 @@ export function ComposerPlusMenu({
           </span>
           {activeSkillCount > 0 && (
             <span className="chat-menu-badge">{activeSkillCount}</span>
-          )}
-        </button>
-
-        <hr className="chat-menu-sep" aria-hidden="true" />
-
-        <button
-          type="button"
-          className="chat-menu-item is-secondary"
-          onClick={() => {
-            close();
-            onOpenSources();
-          }}
-        >
-          <BookOpen size={16} aria-hidden="true" />
-          <span className="chat-menu-text">
-            <strong>Focus on specific sources</strong>
-            <small>{courseTitle ? "Search this course’s materials" : "All courses are searched automatically"}</small>
-          </span>
-          {(focusedSourceCount > 0 || evidenceOnly) && (
-            <span className="chat-menu-badge">
-              {focusedSourceCount > 0 ? focusedSourceCount : "Only"}
-            </span>
           )}
         </button>
 

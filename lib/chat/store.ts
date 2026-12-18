@@ -33,6 +33,7 @@ export type Turn = {
   role: "assistant" | "user";
   text: string;
   status: string;
+  priorCitations?: Citation[];
 };
 export type SkillInput = {
   name: string;
@@ -313,13 +314,15 @@ export async function branchHistory(
       UNION ALL SELECT m.id,m.parent_id,branch.depth+1 FROM chat_messages m
         JOIN branch ON m.id=branch.parent_id WHERE m.thread_id=? AND branch.depth<63)
       SELECT m.id,m.parent_id AS parentId,m.role,m.text,m.status,
+        CASE WHEN branch.depth=1 THEN m.citations END AS priorJson,
         m.payload::jsonb #>> '{studyContext,context}' AS studyText FROM branch
       JOIN chat_messages m ON m.id=branch.id ORDER BY branch.depth`,
       )
       .bind(thread, cursor, thread)
-      .all<Turn & { studyText?: string }>();
+      .all<Turn & { studyText?: string;priorJson?:string }>();
     if (!page.results.length) break;
-    for (const { studyText, ...turn } of page.results) {
+    for (const { studyText, priorJson, ...turn } of page.results) {
+      if(priorJson)turn.priorCitations=parse(priorJson,[]);
       if (turn.role === "user" && studyText) {
         turn.text = "Here is the specific material I am asking about:\n" + studyText +
           "\n\nMy request about this exact material:\n" + turn.text;
@@ -339,22 +342,14 @@ export async function beginRun(
   threadId: string,
   input: RunInput,
 ) {
-  await reconcileRun(owner, threadId);
-  const thread = await getThread(owner, threadId);
+  let thread = await getThread(owner, threadId);
+  if(thread.activeRunId){
+    await reconcileRun(owner,threadId);
+    thread=await getThread(owner,threadId);
+  }
   if (thread.activeRunId)
     throw new FinalsError("A response is already running in this chat.", 409);
-  if (
-    await db()
-      .prepare("SELECT id FROM chat_runs WHERE id=?")
-      .bind(input.id)
-      .first()
-  ) {
-    throw new FinalsError(
-      "This request was already received. Reopen the chat to see its response.",
-      409,
-    );
-  }
-
+  // The unique run key and the revision guard reject duplicate submissions atomically.
   let parentId = input.parentId ?? thread.headId;
   let userId = crypto.randomUUID();
   let text = input.text?.trim() ?? "";
@@ -403,7 +398,7 @@ export async function beginRun(
   const settings = JSON.stringify(
     input.threadSkillIds ?? thread.threadSkillIds,
   );
-  const { results: historyRows } = input.regenerateId
+  const { results: historyRows } = input.regenerateId || !thread.headId
     ? { results: [] }
     : await db()
         .prepare(
@@ -419,7 +414,7 @@ export async function beginRun(
     db()
       .prepare(
         `UPDATE chat_threads SET title=?,head_id=?,active_run_id=?,updated_at=?,revision=revision+1,thread_skill_ids=?
-      WHERE id=? AND owner_id=? AND revision=? AND active_run_id IS NULL`,
+      WHERE id=? AND owner_id=? AND revision=? AND active_run_id IS NULL AND NOT EXISTS (SELECT 1 FROM chat_runs WHERE id=?)`,
       )
       .bind(
         title,
@@ -430,6 +425,7 @@ export async function beginRun(
         threadId,
         owner,
         thread.revision,
+        runId,
       ),
     ...(input.regenerateId
       ? []
@@ -481,20 +477,30 @@ export async function beginRun(
       "The chat changed in another tab. Reload and try again.",
       409,
     );
-  return { assistantId, userId, input, text };
+  return { assistantId, userId, input, text, thread, parentId, title };
 }
 
-export async function cancelRun(
-  owner: string,
-  threadId: string,
-  runId: string,
-) {
-  await db()
-    .prepare(
-      `UPDATE chat_runs SET status='cancelling' WHERE id=? AND thread_id=? AND owner_id=? AND status='running'`,
-    )
-    .bind(runId, threadId, owner)
-    .run();
+export async function cancelRun(owner: string, threadId: string, runId: string) {
+  // Release immediately even if the streaming Worker is already disconnected.
+  // Late saves are guarded by the run status and cannot overwrite a retry.
+  await db().batch([
+    db()
+      .prepare(
+        `UPDATE chat_messages SET status='cancelled' WHERE thread_id=? AND status='pending'
+      AND id IN (SELECT assistant_id FROM chat_runs WHERE id=? AND thread_id=? AND owner_id=? AND status IN ('running','cancelling'))`,
+      )
+      .bind(threadId, runId, threadId, owner),
+    db()
+      .prepare(
+        "UPDATE chat_runs SET status='cancelled',updated_at=? WHERE id=? AND thread_id=? AND owner_id=? AND status IN ('running','cancelling')",
+      )
+      .bind(Date.now(), runId, threadId, owner),
+    db()
+      .prepare(
+        "UPDATE chat_threads SET active_run_id=NULL WHERE id=? AND owner_id=? AND active_run_id=?",
+      )
+      .bind(threadId, owner, runId),
+  ]);
 }
 
 export async function runCancelled(
@@ -791,9 +797,8 @@ export async function missedQuestions(
 }
 
 export async function getMessage(thread: string, id: string) {
-  const row = await getTurn(thread, id);
-  if (!row) throw new FinalsError("Message not found.", 404);
   const details = await db().batch([
+    db().prepare(`SELECT ${messageColumns} FROM chat_messages WHERE thread_id=? AND id=?`).bind(thread,id),
     db()
       .prepare(
         "SELECT content,summary FROM chat_message_reasoning WHERE message_id=?",
@@ -806,10 +811,12 @@ export async function getMessage(thread: string, id: string) {
       )
       .bind(id, thread),
   ]);
+  const row=details[0].results[0] as MessageRow|undefined;
+  if(!row)throw new FinalsError("Message not found.",404);
   return messageView(
     row,
-    details[0].results[0] as { content: string; summary: string } | undefined,
-    details[1].results[0] as
+    details[1].results[0] as { content: string; summary: string } | undefined,
+    details[2].results[0] as
       { payload: string; attempt: string | null } | undefined,
   );
 }

@@ -5,12 +5,16 @@ import {
   Activity,
   ArrowLeft,
   PanelLeftClose,
-  Pencil,Pin,PinOff,
+  Ellipsis,
+  Pencil,
+  Pin,
+  PinOff,
   Search,
   SquarePen,
   Trash2,
   X,
 } from "lucide-react";
+import { useAnchoredPopover } from "./popover";
 import { AppearanceControl } from "@/components/finals/Appearance";
 import type { Model, Thread } from "./types";
 
@@ -27,7 +31,7 @@ type Props = {
   onSearchChange: (value: string) => void;
   onNewChat: () => void;
   onOpenThread: (id: string) => void;
-  onPin:(thread:Thread)=>void;
+  onPin: (thread: Thread) => void;
   onRequestRename: (thread: Thread) => void;
   onRequestDelete: (thread: Thread) => void;
   owner: boolean;
@@ -36,7 +40,9 @@ type Props = {
 };
 
 export function ChatSidebar({
-  children, backHref, busy,
+  children,
+  backHref,
+  busy,
   open,
   mobileOpen,
   onClose,
@@ -46,7 +52,8 @@ export function ChatSidebar({
   onSearchChange,
   onNewChat,
   onOpenThread,
-  onPin,onRequestRename,
+  onPin,
+  onRequestRename,
   onRequestDelete,
   owner,
   models,
@@ -62,11 +69,7 @@ export function ChatSidebar({
   return (
     <>
       {mobileOpen && (
-        <div
-          className="chat-drawer-backdrop"
-          aria-hidden="true"
-          onClick={onClose}
-        />
+        <div className="chat-drawer-backdrop" aria-hidden="true" onClick={onClose} />
       )}
       <aside
         id="chat-history"
@@ -79,8 +82,12 @@ export function ChatSidebar({
         aria-modal={mobileOpen || undefined}
         aria-label="Chats"
         onKeyDown={(event) => {
-          if (mobileOpen && event.key === "Escape" && !event.defaultPrevented &&
-            !event.currentTarget.querySelector(":popover-open")) {
+          if (
+            mobileOpen &&
+            event.key === "Escape" &&
+            !event.defaultPrevented &&
+            !event.currentTarget.querySelector(":popover-open")
+          ) {
             event.preventDefault();
             onClose();
           }
@@ -112,7 +119,12 @@ export function ChatSidebar({
           </button>
         </div>
 
-        <button type="button" className="chat-new-btn" disabled={busy} onClick={onNewChat}>
+        <button
+          type="button"
+          className="chat-new-btn"
+          disabled={busy}
+          onClick={onNewChat}
+        >
           <SquarePen size={16} aria-hidden="true" />
           <span>New chat</span>
         </button>
@@ -128,6 +140,7 @@ export function ChatSidebar({
           />
         </div>
 
+        <div className="chat-history-label">Chats</div>
         <nav className="chat-thread-list" aria-label="Chat history">
           {threads.length === 0 ? (
             <p className="chat-sidebar-empty">
@@ -143,7 +156,8 @@ export function ChatSidebar({
               >
                 <button
                   type="button"
-                  className="chat-thread-open" disabled={busy}
+                  className="chat-thread-open"
+                  disabled={busy}
                   aria-current={t.id === currentId ? "page" : undefined}
                   onClick={() => {
                     onOpenThread(t.id);
@@ -153,33 +167,17 @@ export function ChatSidebar({
                   }}
                 >
                   <span className="chat-thread-title">
-                    {t.pinned?<Pin size={13} aria-label="Pinned"/>:null} {t.title || "New chat"}
+                    {t.pinned ? <Pin size={13} aria-label="Pinned" /> : null}{" "}
+                    {t.title || "New chat"}
                   </span>
                 </button>
-                <div className="chat-thread-actions">
-                  <button type="button" className="chat-thread-action" disabled={busy} onClick={()=>onPin(t)}
-                    aria-label={(t.pinned?"Unpin ":"Pin ")+t.title} title={t.pinned?"Unpin":"Pin"}>
-                    {t.pinned?<PinOff size={14}/>:<Pin size={14}/>}
-                  </button>
-                  <button
-                    type="button"
-                    className="chat-thread-action" disabled={busy}
-                    aria-label={"Rename " + (t.title || "chat")}
-                    title="Rename"
-                    onClick={() => onRequestRename(t)}
-                  >
-                    <Pencil size={14} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="chat-thread-action is-danger" disabled={busy}
-                    aria-label={"Delete " + (t.title || "chat")}
-                    title="Delete"
-                    onClick={() => onRequestDelete(t)}
-                  >
-                    <Trash2 size={14} aria-hidden="true" />
-                  </button>
-                </div>
+                <ThreadMenu
+                  thread={t}
+                  busy={busy}
+                  onPin={onPin}
+                  onRequestRename={onRequestRename}
+                  onRequestDelete={onRequestDelete}
+                />
               </div>
             ))
           )}
@@ -198,8 +196,7 @@ export function ChatSidebar({
               <span>Model status</span>
               <span
                 className={
-                  "chat-status-dot " +
-                  (verifiedCount > 0 ? "is-ready" : "is-warn")
+                  "chat-status-dot " + (verifiedCount > 0 ? "is-ready" : "is-warn")
                 }
                 aria-hidden="true"
               />
@@ -208,5 +205,73 @@ export function ChatSidebar({
         </div>
       </aside>
     </>
+  );
+}
+
+function ThreadMenu({
+  thread: t,
+  busy,
+  onPin,
+  onRequestRename,
+  onRequestDelete,
+}: Pick<Props, "busy" | "onPin" | "onRequestRename" | "onRequestDelete"> & {
+  thread: Thread;
+}) {
+  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover("end");
+  return (
+    <div className="chat-thread-actions">
+      <button
+        type="button"
+        ref={triggerRef}
+        popoverTarget={id}
+        aria-label={"Options for " + t.title}
+        aria-expanded={open}
+        disabled={busy}
+        className="chat-thread-action"
+      >
+        <Ellipsis size={17} />
+      </button>
+      <div
+        ref={popoverRef}
+        id={id}
+        popover="auto"
+        className="chat-popover chat-thread-menu"
+        data-align="end"
+      >
+        <button
+          type="button"
+          className="chat-menu-item"
+          onClick={() => {
+            close();
+            onPin(t);
+          }}
+        >
+          {t.pinned ? <PinOff size={15} /> : <Pin size={15} />}
+          {t.pinned ? "Unpin" : "Pin"}
+        </button>
+        <button
+          type="button"
+          className="chat-menu-item"
+          onClick={() => {
+            close();
+            onRequestRename(t);
+          }}
+        >
+          <Pencil size={15} />
+          Rename
+        </button>
+        <button
+          type="button"
+          className="chat-menu-item is-danger"
+          onClick={() => {
+            close();
+            onRequestDelete(t);
+          }}
+        >
+          <Trash2 size={15} />
+          Delete
+        </button>
+      </div>
+    </div>
   );
 }

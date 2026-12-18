@@ -1,5 +1,6 @@
+import { chatRuntime, countRequest } from "./runtime";
 import { courses, findCourse } from "@/lib/finals/catalog";
-import { retrieveWorkspaceCourseEvidence } from "@/lib/finals/corpus";
+import { searchWorkspace } from "@/lib/finals/corpus";
 import { askTerms, excerpt } from "@/lib/finals/evidence";
 import { sourceLink } from "@/lib/finals/links";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
@@ -158,6 +159,7 @@ async function toMedia(
       "This media exceeds the verified 10 MiB provider input size. Attach a smaller clip or image.",
       413,
     );
+  countRequest();
   const stream = await bucket().get(attachment.object_key);
   signal.throwIfAborted();
   if (!stream || stream.size > nativeBudget)
@@ -303,7 +305,7 @@ async function privateSearch(
   const { results: shards } = await db()
     .prepare(
       `SELECT object_key FROM chat_vector_shards
-    WHERE model=? AND attachment_id IN (${scope}) ORDER BY ordinal LIMIT 48`,
+    WHERE model=? AND attachment_id IN (${scope}) ORDER BY ordinal LIMIT 8`,
     )
     .bind(semantic.alias, ...files.map(({ id }) => id))
     .all<{ object_key: string }>();
@@ -312,6 +314,7 @@ async function privateSearch(
     signal.throwIfAborted();
     const records = await Promise.all(
       shards.slice(i, i + 4).map(async ({ object_key }) => {
+        countRequest();
         const stored = await bucket().get(object_key);
         return stored && stored.size < 100_000
           ? stored.json<{ id: string; values: number[] }[]>()
@@ -403,21 +406,13 @@ async function searchHistory(
     .map(({ text }) => text.slice(0, 1100));
 }
 
-export async function indexHistory(input: {
+async function saveHistoryVectors(input: {
   thread: string;
-  credential: string;
   alias: string;
-  turns: { id: string; text: string }[];
-  signal: AbortSignal;
+  turns: Turn[];
+  embeddings: number[][];
 }) {
-  const turns = input.turns.filter(({ text }) => text.trim().length >= 24);
-  if (!turns.length) return;
-  const embeddings = await embedContent(
-    input.credential,
-    input.alias,
-    turns.map(({ text }) => text.slice(0, 5000)),
-    input.signal,
-  );
+  const { turns, embeddings } = input;
   await db().batch(
     turns.map(({ id }, i) =>
       db()
@@ -471,13 +466,29 @@ export async function retrieveContext(input: {
   let semantic: { alias: string; values: number[] } | undefined;
   if (embedding?.alias && terms.length) {
     try {
-      const [values] = await embedContent(
+      // Piggyback the last exchange on the next query. A second provider
+      // call after "done" can starve an immediate guest follow-up.
+      const turns = input.evidenceOnly
+        ? []
+        : input.history.slice(-2).filter((t) => t.text.trim().length >= 24);
+      const [values, ...embeddings] = await embedContent(
         input.credential,
         embedding.alias,
-        [query.slice(0, 4000)],
+        [query.slice(0, 4000), ...turns.map((t) => t.text.slice(0, 3000))],
         AbortSignal.any([signal, AbortSignal.timeout(5000)]),
       );
       semantic = { alias: embedding.alias, values };
+      if (turns.length)
+        chatRuntime
+          .getStore()
+          ?.waitUntil(
+            saveHistoryVectors({
+              thread,
+              alias: embedding.alias,
+              turns,
+              embeddings,
+            }).catch(() => {}),
+          );
     } catch {
       signal.throwIfAborted();
     }
@@ -485,42 +496,47 @@ export async function retrieveContext(input: {
   if (!semantic && (terms.length || files.length))
     input.onStatus("Full-text retrieval");
 
-  for (const { id } of courses) {
-    if (input.course && id !== input.course) continue;
-    signal.throwIfAborted();
-    const include = restrict
+  // An explicit course in the question narrows default search without
+  // overriding Tutor or the source picker. Do not scope on a topic mention alone.
+  const normalized=query.toLowerCase();
+  const named=courses.filter(c=>[c.title,c.code].some(name=>{
+    if(!name)return false;
+    const at=normalized.indexOf(name.toLowerCase());
+    if(at<0)return false;
+    return /(?:from|using|in|search|my)\s+(?:my |the )?$/.test(normalized.slice(0,at)) ||
+      /^\s+(?:slides|lectures|course|materials|notes)\b/.test(normalized.slice(at+name.length));
+  }));
+  const focused=!restrict&&!input.course&&named.length===1?named[0]:undefined;
+  const scopes = courses.flatMap(({ id }) => {
+    if ((input.course && input.course !== id) || (focused && id!==focused.id)) return [];
+    const selected = restrict
       ? new Set(
           [...chosen]
-            .filter((source) => source.startsWith(id + ":"))
-            .map((source) => source.slice(id.length + 1)),
+            .filter((k) => k.startsWith(id + ":"))
+            .map((k) => k.slice(id.length + 1)),
         )
       : undefined;
-    if ((include && !include.size) || (!terms.length && !include?.size))
-      continue;
     const scope = findCourse(id);
-    if (!scope) continue;
-    try {
-      const matches = await retrieveWorkspaceCourseEvidence(
-        { course: id, ...scope },
-        query,
-        include,
-        semantic,
-        signal,
-        input.tutorPrompt,
-      );
-      for (const match of matches) {
-        candidates.push({
-          score: match.score,
-          sourceId: id + ":" + match.source.documentId,
-          label: match.source.label,
-          href: sourceLink(id, match.source),
-          text: match.text,
-        });
-      }
-    } catch {
-      signal.throwIfAborted();
-      input.onStatus("Some course materials are temporarily unavailable.");
-    }
+    if (!scope || (selected ? !selected.size : !terms.length)) return [];
+    return [{ scope: { course: id, ...scope }, selected }];
+  });
+  if (scopes.length) {
+    const topic = query.replace(/\b(?:cite (?:a |the )?(?:page|slide|source)|in (?:one|two|a|\d+) (?:short )?sentences?|with (?:a )?citations?)\b/gi," ").trim();
+    const matches = await searchWorkspace(
+      scopes,
+      topic || query,
+      semantic,
+      signal,
+      input.tutorPrompt,
+    );
+    for (const match of matches)
+      candidates.push({
+        score: match.score,
+        sourceId: match.course + ":" + match.source.documentId,
+        label: match.source.label,
+        href: sourceLink(match.course, match.source),
+        text: match.text,
+      });
   }
 
   const { chunks, hits, matchedMedia } = await privateSearch(
@@ -534,9 +550,7 @@ export async function retrieveContext(input: {
   const forced = await chunksAt(
     thread,
     owner,
-    files
-      .filter(({ id }) => selected.has(id) || chosen.has(id))
-      .map(({ id }) => id),
+    files.filter(({ id }) => selected.has(id) || chosen.has(id)).map(({ id }) => id),
     "",
   );
   const existing = new Set(chunks.map(({ id }) => id));
@@ -560,16 +574,15 @@ export async function retrieveContext(input: {
 
   const referenced = files.filter(
     (file) =>
-      selected.has(file.id) ||
-      chosen.has(file.id) ||
-      matchedMedia.includes(file.id),
+      selected.has(file.id) || chosen.has(file.id) || matchedMedia.includes(file.id),
   );
   const mediaParts: ChatContent[] = [];
   const preprocessingDeadline = Date.now() + 54_000;
   let mediaBytes = 0;
   for (const attachment of referenced) {
     const kind = mediaKind(attachment);
-    const explicitlySelected = selected.has(attachment.id) || chosen.has(attachment.id);
+    const explicitlySelected =
+      selected.has(attachment.id) || chosen.has(attachment.id);
     if (!kind) {
       if (!chunks.some((chunk) => chunk.attachment_id === attachment.id))
         input.onStatus(attachment.name + " is awaiting searchable text.");
@@ -617,7 +630,10 @@ export async function retrieveContext(input: {
       signal.throwIfAborted();
       const remaining = preprocessingDeadline - Date.now();
       if (remaining <= 0) break;
-      const timeout = Math.min(27_000, Math.ceil(remaining / (preprocessors.length - index)));
+      const timeout = Math.min(
+        27_000,
+        Math.ceil(remaining / (preprocessors.length - index)),
+      );
       try {
         input.onStatus("Analyzing " + kind + " with " + preprocessor.label + "…");
         description = await collectCompletion(
@@ -682,12 +698,18 @@ export async function retrieveContext(input: {
     }
   }
   const diverse = new Map<string, number>();
-  const evidence = candidates
-    .sort((a, b) => b.score - a.score)
+  // Give each explicitly selected source a place before allocating extra passages.
+  const ranked = candidates.sort((a, b) => b.score - a.score);
+  const first = new Set(
+    [...chosen, ...selected]
+      .map((id) => ranked.find((c) => c.sourceId === id))
+      .filter((c): c is Candidate => !!c),
+  );
+  const evidence = [...first, ...ranked.filter((c) => !first.has(c))]
     .filter(({ sourceId }) => {
       const n = diverse.get(sourceId) ?? 0;
       diverse.set(sourceId, n + 1);
-      return n < (chosen.size===1?8:chosen.size>1?6:3);
+      return n < (chosen.size === 1 ? 8 : chosen.size > 1 ? 6 : 3);
     })
     .slice(0, 14)
     .map(({ label, href, text }, i) => ({
@@ -696,9 +718,10 @@ export async function retrieveContext(input: {
       href,
       text,
     }));
-  const history = !input.evidenceOnly
-    ? await searchHistory(thread, input.history, fts, semantic)
-    : [];
+  const history =
+    input.history.length > 6 && !input.evidenceOnly
+      ? await searchHistory(thread, input.history, fts, semantic)
+      : [];
   return {
     evidence,
     mediaParts,

@@ -1,10 +1,18 @@
 "use client";
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import {useStudy} from "../finals/useStudy";
-import {initialPreferences} from "@/lib/chat/study";
-import {StudyOptions} from "./StudyOptions";
+import { useStudy } from "../finals/useStudy";
+import { initialPreferences } from "@/lib/chat/study";
+import { StudyOptions } from "./StudyOptions";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
+import {
+  Lightbulb,
+  ListChecks,
+  Layers,
+  Menu,
+  PanelLeftOpen,
+  SquarePen,
+  X,
+} from "lucide-react";
 import { accountSignInPath } from "@/lib/account-links";
 import { courseApi, courseLink } from "@/lib/finals/links";
 import { TutorArchive } from "./TutorArchive";
@@ -45,17 +53,38 @@ import "highlight.js/styles/github.css";
 export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse }) {
   const apiBase = tutor ? courseApi(tutor.id) + "/tutor-chat" : "/api/chat";
   const courseHref = tutor ? courseLink(tutor.id) : undefined;
-  const reviewHref = tutor?.attempt ? courseHref + "?attempt=" + encodeURIComponent(tutor.attempt) +
-    (tutor.question ? "&question=" + encodeURIComponent(tutor.question) : "") : undefined;
+  const reviewHref = tutor?.attempt
+    ? courseHref +
+      "?attempt=" +
+      encodeURIComponent(tutor.attempt) +
+      (tutor.question ? "&question=" + encodeURIComponent(tutor.question) : "")
+    : undefined;
   const [studyContext, setStudyContext] = useState<Message["studyContext"]>();
-  const [loadingContext, setLoadingContext] = useState(Boolean(tutor?.question || tutor?.focus));
+  const [loadingContext, setLoadingContext] = useState(
+    Boolean(tutor?.question || tutor?.focus),
+  );
   const handoff = useRef(true);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [current, setCurrent] = useState<Thread | null>(null);
+  const selectedThread = useRef("");
   const [messages, setMessages] = useState<Message[]>([]);
   const [branches, setBranches] = useState<BranchRef[]>([]);
   const [models, setModels] = useState<Model[]>([]);
   const [embeddingInfo, setEmbeddingInfo] = useState<EmbeddingInfo>();
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    const fit = () =>
+      document.documentElement.style.setProperty(
+        "--chat-height",
+        (viewport?.height ?? window.innerHeight) + "px",
+      );
+    fit();
+    viewport?.addEventListener("resize", fit);
+    return () => {
+      viewport?.removeEventListener("resize", fit);
+      document.documentElement.style.removeProperty("--chat-height");
+    };
+  }, []);
   const [desktopHistoryCollapsed, setDesktopHistoryCollapsed] = useState(false);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const isMobile = useIsMobile();
@@ -65,17 +94,23 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [text, setText] = useState("");
   const [search, setSearch] = useState("");
   const [error, setError] = useState("");
+  const [failedId, setFailedId] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [study, setStudy] = useState(false);
-  const desk=useStudy(tutor?.id??"");
-  const [preferences,setPreferences]=useState(()=>initialPreferences(tutor?.mode));
-  const [ocr,setOcr]=useState(false);
-  const quiz=preferences.mode==="quiz";
-  const setQuiz=(fn:(v:boolean)=>boolean)=>setPreferences(p=>({...p,mode:fn(p.mode==="quiz")?"quiz":"ask"}));
+  const desk = useStudy(tutor?.id ?? "");
+  const [preferences, setPreferences] = useState(() =>
+    initialPreferences(tutor?.mode),
+  );
+  const [ocr, setOcr] = useState(false);
+  const quiz = preferences.mode === "quiz";
   const [sources, setSources] = useState<CourseSource[]>([]);
-  const [sourceIds, setSourceIds] = useState<string[]>(()=>tutor?.documents?.map(d=>tutor.id+":"+d.id)??[]);
-  const [evidenceOnly, setEvidenceOnly] = useState(Boolean(tutor?.documents?.length));
+  const [sourceIds, setSourceIds] = useState<string[]>(
+    () => tutor?.documents?.map((d) => tutor.id + ":" + d.id) ?? [],
+  );
+  const [evidenceOnly, setEvidenceOnly] = useState(
+    Boolean(tutor?.documents?.length),
+  );
   const [skills, setSkills] = useState<Skill[]>([]);
   const [skillIds, setSkillIds] = useState<string[]>([]);
   const [threadSkillIds, setThreadSkillIds] = useState<string[]>([]);
@@ -102,8 +137,9 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [filesOpen, setFilesOpen] = useState(false);
   const [modelStatusOpen, setModelStatusOpen] = useState(false);
   const [probingKey, setProbingKey] = useState<string | null>(null);
-  const [summaryCheckpoint, setSummaryCheckpoint] =
-    useState<Checkpoint | null>(null);
+  const [summaryCheckpoint, setSummaryCheckpoint] = useState<Checkpoint | null>(
+    null,
+  );
 
   const abortRef = useRef<AbortController | null>(null);
   const runRef = useRef<string | null>(null);
@@ -115,7 +151,13 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     if (tutor?.signedIn && (path.startsWith("/threads?") || path === "/skills"))
       await syncGuestTutor().catch((e) => setError((e as Error).message));
     const r = await fetch(apiBase + path, options);
-    if (r.ok && tutor && !tutor.signedIn && options?.method === "POST" && (path === "/threads" || path === "/skills"))
+    if (
+      r.ok &&
+      tutor &&
+      !tutor.signedIn &&
+      options?.method === "POST" &&
+      (path === "/threads" || path === "/skills")
+    )
       noteGuestTutorActivity();
     const d = r.status === 204 ? {} : ((await r.json()) as any);
     if (!r.ok) throw Error(d.error || "Request failed");
@@ -131,18 +173,31 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   useEffect(() => {
     if (!tutor) return;
     let active = true;
-    void loadTutorContext(tutor).then((context) => {
-      if (!active || !handoff.current) return;
-      if (context) {
-        setStudyContext({ label: context.label.slice(0, 180), context: context.context });
-        setText((draft) => draft || context.prompt);
-      } else if (tutor.focus === "plan") {
-        setText((draft) => draft || "Help me build a study plan for " + tutor.title + ".");
-      }
-    }).catch((cause) => {
-      if (active && handoff.current) setError((cause as Error).message);
-    }).finally(() => { if (active) setLoadingContext(false); });
-    return () => { active = false; };
+    void loadTutorContext(tutor)
+      .then((context) => {
+        if (!active || !handoff.current) return;
+        if (context) {
+          setStudyContext({
+            label: context.label.slice(0, 180),
+            context: context.context,
+          });
+          setText((draft) => draft || context.prompt);
+        } else if (tutor.focus === "plan") {
+          setText(
+            (draft) =>
+              draft || "Help me build a study plan for " + tutor.title + ".",
+          );
+        }
+      })
+      .catch((cause) => {
+        if (active && handoff.current) setError((cause as Error).message);
+      })
+      .finally(() => {
+        if (active) setLoadingContext(false);
+      });
+    return () => {
+      active = false;
+    };
   }, [tutor]);
 
   function resetDraft() {
@@ -162,9 +217,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   const refresh = async () => {
     try {
-      setThreads(
-        (await api("/threads?q=" + encodeURIComponent(search))).threads,
-      );
+      setThreads((await api("/threads?q=" + encodeURIComponent(search))).threads);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -178,7 +231,9 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   const open = async (id: string, switching = false) => {
     try {
+      selectedThread.current = id;
       const d = await api("/threads/" + id);
+      if (selectedThread.current !== id) return;
       if (switching) resetDraft();
       setCurrent(d.thread);
       setThreadSkillIds(d.thread.threadSkillIds || []);
@@ -191,16 +246,28 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       setLiveUsage(null);
       setAttachments(d.attachments || []);
       setSelectedAttachments([]);
-      try { setAnswers(JSON.parse(localStorage.getItem("p2.quiz."+id)??"{}")??{}); } catch {setAnswers({});}
+      try {
+        setAnswers(JSON.parse(localStorage.getItem("p2.quiz." + id) ?? "{}") ?? {});
+      } catch {
+        setAnswers({});
+      }
       return d.messages as Message[];
     } catch (e) {
       setError((e as Error).message);
     }
   };
 
+  const reconcile = useEffectEvent((id: string) => open(id));
+  const last = messages.at(-1);
+  useEffect(() => {
+    if (!current || busy || last?.status !== "pending") return;
+    const timer = setTimeout(() => void reconcile(current.id), 4500);
+    return () => clearTimeout(timer);
+  }, [current, busy, last]);
+
   const loadModels = async (preferKey?: string) => {
     const d = await api("/models");
-    const next = (d.models as Model[]).map(m=>m.label==="DeepSeek V4.1 Flash 1017"?{...m,label:"DeepSeek V4.1 Flash 1214"}:m);
+    const next = d.models as Model[];
     setModels(next);
     setEmbeddingInfo(d.embedding);
     const currentValid = next.find(
@@ -210,44 +277,48 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     const chosen = currentValid ?? fallback;
     if (chosen) {
       setModel(chosen.key);
-      setEffort((prev) =>
-        chosen.efforts.includes(prev) ? prev : chosen.defaultEffort,
-      );
+      setEffort((prev) => (chosen.efforts.includes(prev) ? prev : "auto"));
     }
   };
 
-  const readInitial=useEffectEvent((path:string)=>api(path));
-  const openSaved=useEffectEvent((id:string)=>open(id));
+  const readInitial = useEffectEvent((path: string) => api(path));
+  const openSaved = useEffectEvent((id: string) => open(id));
   useEffect(() => {
     let active = true;
-    void readInitial("/threads?q=" + encodeURIComponent(search))
-      .then((d) => {
-        if (active) setThreads(d.threads);
-      })
-      .catch((e) => {
-        if (active) setError((e as Error).message);
-      });
+    const timer = setTimeout(
+      () =>
+        void readInitial("/threads?q=" + encodeURIComponent(search))
+          .then((d) => {
+            if (active) setThreads(d.threads);
+          })
+          .catch((e) => {
+            if (active) setError((e as Error).message);
+          }),
+      search ? 200 : 0,
+    );
     return () => {
+      clearTimeout(timer);
       active = false;
     };
   }, [search]);
 
   useEffect(() => {
     let active = true;
-    const thread=tutor?.thread;
-    if(thread&&/^[a-zA-Z0-9_-]{1,100}$/.test(thread))queueMicrotask(()=>{if(active)void openSaved(thread)});
+    const thread = tutor?.thread;
+    if (thread && /^[a-zA-Z0-9_-]{1,100}$/.test(thread))
+      queueMicrotask(() => {
+        if (active) void openSaved(thread);
+      });
     void readInitial("/models")
       .then((d) => {
         if (!active) return;
-        const next = (d.models as Model[]).map(m=>m.label==="DeepSeek V4.1 Flash 1017"?{...m,label:"DeepSeek V4.1 Flash 1214"}:m);
+        const next = d.models as Model[];
         setModels(next);
         setEmbeddingInfo(d.embedding);
         const chosen = next.find((x) => x.status === "verified");
         if (chosen) {
           setModel(chosen.key);
-          // Start Tutor with a fast response. Students can still select any
-          // verified reasoning level on the same model.
-          setEffort(tutor && chosen.efforts.includes("off") ? "off" : chosen.defaultEffort);
+          setEffort("auto");
         }
       })
       .catch((e) => {
@@ -271,7 +342,9 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const create = (archived?: string) => {
     if (busy) return;
     resetDraft();
-    if (archived) setStudyContext({ label: "Earlier tutor chat", context: archived });
+    if (archived)
+      setStudyContext({ label: "Earlier tutor chat", context: archived });
+    selectedThread.current = "";
     setCurrent(null);
     setThreadSkillIds([]);
     setMessages([]);
@@ -287,7 +360,9 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   const send = async (extra: Record<string, unknown> = {}) => {
     if (
-      busy || loadingContext ||
+      busy ||
+      loadingContext ||
+      last?.status === "pending" ||
       (!text.trim() &&
         !files.length &&
         !selectedAttachments.length &&
@@ -299,15 +374,27 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       return;
     let thread = current;
     setBusy(true);
+    setError("");
+    setStatus("Sending…");
+    setFailedId("");
+    const controller = new AbortController();
+    abortRef.current = controller;
+    let activeAssistantId = "";
+    let flush = () => {};
+    let frame = 0;
     const prompt = text;
     const direct = !extra.regenerateId && !extra.quizFromId && !extra.drillQuizId;
     try {
       if (!thread) {
-        const d = await api("/threads", jsonReq({ title: studyContext?.label.slice(0, 120) }));
+        const d = await api(
+          "/threads",
+          jsonReq({ title: studyContext?.label.slice(0, 120) }),
+        );
         thread = d.thread;
         setCurrent(thread);
       }
       if (!thread) return;
+      controller.signal.throwIfAborted();
       setError("");
       setLiveReasoning("");
       setLiveSummary("");
@@ -316,29 +403,21 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       if (files.length) setStatus("Uploading files…");
       const uploaded: string[] = [];
       for (const f of files) {
+        controller.signal.throwIfAborted();
         const duration = await videoDuration(f);
         const attachmentId = await uploadFile(thread.id, f, duration, apiBase);
         uploaded.push(attachmentId);
         setStatus("Reading " + f.name + "…");
-        await uploadExtraction(thread.id, attachmentId, f, apiBase,{ocr,progress:setStatus});
-        void (async () => {
-          try {
-            for (let n = 0; n < 20; n++) {
-              const result = await api(
-                "/threads/" + thread!.id + "/index",
-                jsonReq({ id: attachmentId }),
-              );
-              if (!result.more) break;
-            }
-          } catch {
-            /* lexical retrieval remains available */
-          }
-        })();
+        await uploadExtraction(thread.id, attachmentId, f, apiBase, {
+          ocr,
+          progress: setStatus,
+        });
       }
+      if (uploaded.length)
+        setSelectedAttachments([...selectedAttachments, ...uploaded]);
       setFiles([]);
       setStatus("Preparing response…");
-      const controller = new AbortController();
-      abortRef.current = controller;
+      controller.signal.throwIfAborted();
       const r = await fetch(apiBase + "/threads/" + thread.id + "/runs", {
         ...jsonReq({
           id: crypto.randomUUID(),
@@ -347,12 +426,19 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           model,
           effort,
           study,
-          quiz,preferences,
+          quiz,
+          preferences,
           skillIds,
           threadSkillIds,
-          sourceIds,
-          attachmentIds: [...selectedAttachments, ...uploaded],
-          evidenceOnly,
+          sourceIds: extra.regenerateId && !sourceIds.length ? undefined : sourceIds,
+          attachmentIds:
+            extra.regenerateId && !selectedAttachments.length && !uploaded.length
+              ? undefined
+              : [...selectedAttachments, ...uploaded],
+          evidenceOnly:
+            extra.regenerateId && !sourceIds.length && !evidenceOnly
+              ? undefined
+              : evidenceOnly,
           ...extra,
         }),
         signal: controller.signal,
@@ -365,7 +451,35 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       const reader = r.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-      let activeAssistantId = "";
+      let pending = "",
+        reason = "",
+        summary = "";
+      flush = () => {
+        cancelAnimationFrame(frame);
+        frame = 0;
+        if (pending) {
+          const chunk = pending;
+          pending = "";
+          setMessages((m) =>
+            m.map((x) =>
+              x.id === activeAssistantId ? { ...x, text: x.text + chunk } : x,
+            ),
+          );
+        }
+        if (reason) {
+          const chunk = reason;
+          reason = "";
+          setLiveReasoning((x) => x + chunk);
+        }
+        if (summary) {
+          const chunk = summary;
+          summary = "";
+          setLiveSummary((x) => x + chunk);
+        }
+      };
+      const schedule = () => {
+        if (!frame) frame = requestAnimationFrame(flush);
+      };
       let ended = false;
       while (true) {
         const packet = await reader.read().catch((error) => {
@@ -373,7 +487,10 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           return { value: undefined, done: true };
         });
         if (packet.done) break;
-        buffer = (buffer + decoder.decode(packet.value, { stream: true })).replace(/\r\n/g, "\n");
+        buffer = (buffer + decoder.decode(packet.value, { stream: true })).replace(
+          /\r\n/g,
+          "\n",
+        );
         let i: number;
         while ((i = buffer.indexOf("\n\n")) >= 0) {
           const block = buffer.slice(0, i);
@@ -385,8 +502,15 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           if (event === "start") {
             runRef.current = d.runId;
             activeAssistantId = d.assistantId;
+            const updated = { ...thread, title: d.title ?? thread.title };
+            setCurrent(updated);
+            setThreads((list) =>
+              [updated, ...list.filter((t) => t.id !== updated.id)].sort(
+                (a, b) => Number(b.pinned) - Number(a.pinned),
+              ),
+            );
             if (direct) {
-              setText("");
+              setText((value) => (value === prompt ? "" : value));
               setEditing(null);
               setStudyContext(undefined);
               setMessages((m) => [
@@ -416,11 +540,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
                 ),
               );
             }
-            setMessages((m) =>
-              m.map((x, j) =>
-                j === m.length - 1 ? { ...x, text: x.text + d.text } : x,
-              ),
-            );
+            pending += d.text;
+            schedule();
           }
           if (event === "status") {
             const label =
@@ -434,12 +555,24 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             if (!thinkingStartRef.current) {
               thinkingStartRef.current = Date.now();
             }
-            if (d.summary) setLiveSummary((x) => x + d.text);
-            else setLiveReasoning((x) => x + d.text);
+            if (d.summary) summary += d.text;
+            else reason += d.text;
+            schedule();
           }
           if (event === "usage") setLiveUsage(d);
-          if (event === "error" || event === "done") ended = true;
-          if (event === "error") setError(d.error);
+          if (event === "error" || event === "done") {
+            flush();
+            ended = true;
+          }
+          if (event === "error") {
+            setFailedId(activeAssistantId);
+            setError(d.error);
+            setMessages((list) =>
+              list.map((x) =>
+                x.id === activeAssistantId ? { ...x, status: "interrupted" } : x,
+              ),
+            );
+          }
           if (event === "done") {
             const secs = thinkingSecondsMap.current.get(d.message.id);
             setMessages((m) =>
@@ -454,13 +587,68 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       }
       // The host can close a stream after the final save but before delivering
       // the done event. Reconcile this exact reply before suggesting a retry.
+      flush();
+      // Extracted text and native media are usable immediately. Do not
+      // compete with the first answer for a provider slot during upload.
+      if (ended && uploaded.length) {
+        const path = "/threads/" + thread.id + "/index";
+        void (async () => {
+          for (const id of uploaded) {
+            for (let page = 0; page < 20; page++) {
+              const result = await api(path, jsonReq({ id }));
+              if (!result.more) break;
+            }
+          }
+        })().catch(() => {
+          /* Full-text retrieval remains available. */
+        });
+      }
+      if (
+        ended &&
+        direct &&
+        !extra.editId &&
+        !uploaded.length &&
+        !checkpoints.length &&
+        !search &&
+        !controller.signal.aborted
+      ) {
+        setLiveReasoning("");
+        setLiveSummary("");
+        setSelectedAttachments([]);
+        setLiveUsage(null);
+        return;
+      }
       const saved = await open(thread.id);
-      if (!ended && saved && !saved.some((message) =>
-        message.id === activeAssistantId && message.status === "complete"
-      )) setError("The stream ended early. Regenerate to try again.");
+      if (
+        !ended &&
+        saved &&
+        !saved.some(
+          (message) =>
+            message.id === activeAssistantId && message.status === "complete",
+        )
+      ) {
+        setFailedId(activeAssistantId);
+        setError("Connection lost before the reply finished.");
+      }
       await refresh();
     } catch (e) {
-      if ((e as Error).name !== "AbortError") setError((e as Error).message);
+      flush();
+      if ((e as Error).name !== "AbortError") {
+        setFailedId(activeAssistantId);
+        if (activeAssistantId)
+          setMessages((list) =>
+            list.map((m) =>
+              m.id === activeAssistantId ? { ...m, status: "interrupted" } : m,
+            ),
+          );
+        setError((e as Error).message);
+      } else if (thread && activeAssistantId) {
+        setMessages((list) =>
+          list.map((x) =>
+            x.id === activeAssistantId ? { ...x, status: "cancelled" } : x,
+          ),
+        );
+      }
     } finally {
       setBusy(false);
       setStatus("");
@@ -470,12 +658,19 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   };
 
   const stop = () => {
-    if (current && runRef.current)
-      void fetch(apiBase + "/threads/" + current.id + "/runs/" + runRef.current, {
+    const controller = abortRef.current;
+    if (current && runRef.current) {
+      setStatus("Stopping…");
+      void api("/threads/" + current.id + "/runs/" + runRef.current, {
         method: "DELETE",
-      });
-    abortRef.current?.abort();
-    if (current) void open(current.id);
+      })
+        .catch(() =>
+          setError(
+            "Couldn’t confirm the stop. Reopen this chat to check the saved reply.",
+          ),
+        )
+        .finally(() => controller?.abort());
+    } else controller?.abort();
   };
 
   const toggle = (id: string, values: string[], set: (v: string[]) => void) =>
@@ -497,7 +692,9 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     (lastReported?.input ?? 0) + (lastReported?.output ?? 0) + draftEstimate;
   const contextPercent = contextLimit ? (consumption / contextLimit) * 100 : 0;
 
-  const canSend = !loadingContext &&
+  const canSend =
+    !loadingContext &&
+    last?.status !== "pending" &&
     (Boolean(text.trim()) ||
       files.length > 0 ||
       selectedAttachments.length > 0 ||
@@ -534,9 +731,16 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         onSearchChange={setSearch}
         onNewChat={() => void create()}
         onOpenThread={(id) => void open(id, true)}
-        onPin={async t=>{
-          try{await api("/threads/"+t.id,{...jsonReq({pinned:!t.pinned}),method:"PATCH"});await refresh()}
-          catch(e){setError((e as Error).message)}
+        onPin={async (t) => {
+          try {
+            await api("/threads/" + t.id, {
+              ...jsonReq({ pinned: !t.pinned }),
+              method: "PATCH",
+            });
+            await refresh();
+          } catch (e) {
+            setError((e as Error).message);
+          }
         }}
         onRequestRename={(t) => setRenameTarget(t)}
         onRequestDelete={(t) => setConfirmDelete({ kind: "thread", thread: t })}
@@ -544,14 +748,35 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         models={models}
         onOpenModelStatus={() => setModelStatusOpen(true)}
       >
-        {tutor && <>
-          {reviewHref && <a className="chat-status-btn" href={reviewHref}>Return to practice session</a>}
-          <TutorArchive course={tutor.id} signedIn={tutor.signedIn} onContinue={create} />
-          {!tutor.signedIn && <a className="chat-status-btn" href={accountSignInPath(courseHref + "?view=tutor")} target="_top">Sign in to sync chats</a>}
-        </>}
+        {tutor && (
+          <>
+            {reviewHref && (
+              <a className="chat-status-btn" href={reviewHref}>
+                Return to practice session
+              </a>
+            )}
+            <TutorArchive
+              course={tutor.id}
+              signedIn={tutor.signedIn}
+              onContinue={create}
+            />
+            {!tutor.signedIn && (
+              <a
+                className="chat-status-btn"
+                href={accountSignInPath(courseHref + "?view=tutor")}
+                target="_top"
+              >
+                Sign in to sync chats
+              </a>
+            )}
+          </>
+        )}
       </ChatSidebar>
 
-      <section className="chat-main" inert={mobileOpen}>
+      <section
+        className={"chat-main" + (!messages.length ? " is-empty" : "")}
+        inert={mobileOpen}
+      >
         <header className="chat-topbar">
           <div className="chat-topbar-left">
             <button
@@ -578,7 +803,11 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
                 <PanelLeftOpen size={18} aria-hidden="true" />
               </button>
             )}
-            {tutor && <a href={courseHref} className="chat-course-link" title={tutor.title}>{tutor.title}</a>}
+            {tutor && (
+              <a href={courseHref} className="chat-course-link" title={tutor.title}>
+                {tutor.title}
+              </a>
+            )}
             {current ? (
               <button
                 type="button"
@@ -594,8 +823,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           </div>
 
           <div className="chat-topbar-right">
-            <AppearanceControl />
-            {(isMobile || desktopHistoryCollapsed || current) && (
+            {(isMobile || desktopHistoryCollapsed) && <AppearanceControl />}
+            {(isMobile || desktopHistoryCollapsed) && (
               <button
                 type="button"
                 className="chat-icon-btn"
@@ -631,8 +860,24 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         )}
 
         <ChatMessageList
-          library={tutor&&current?{...desk,href:courseHref+"?view=tutor&thread="+encodeURIComponent(current.id),review:courseHref+"?view=review"}:undefined}
-          onFollow={prompt=>{setPreferences(initialPreferences());setText(prompt);}}
+          failedId={failedId}
+          error={error}
+          library={
+            tutor && current
+              ? {
+                  ...desk,
+                  href:
+                    courseHref +
+                    "?view=tutor&thread=" +
+                    encodeURIComponent(current.id),
+                  review: courseHref + "?view=review",
+                }
+              : undefined
+          }
+          onFollow={(prompt) => {
+            setPreferences(initialPreferences());
+            setText(prompt);
+          }}
           tutor={tutor}
           contextLabel={studyContext?.label}
           messages={messages}
@@ -644,9 +889,15 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           liveSummary={liveSummary}
           answers={answers}
           onAnswerChange={(questionId, choice) =>
-            setAnswers(prev=>{
-              const next={...prev,[questionId]:choice};
-              try {if(current)localStorage.setItem("p2.quiz."+current.id,JSON.stringify(next))}catch{}
+            setAnswers((prev) => {
+              const next = { ...prev, [questionId]: choice };
+              try {
+                if (current)
+                  localStorage.setItem(
+                    "p2.quiz." + current.id,
+                    JSON.stringify(next),
+                  );
+              } catch {}
               return next;
             })
           }
@@ -683,10 +934,6 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
               setError((e as Error).message);
             }
           }}
-          onStarterClick={(prompt) => {
-            setText(prompt);
-            setFocusSignal((n) => n + 1);
-          }}
           onEdit={(m) => {
             setStudyContext(m.studyContext);
             setText(m.text);
@@ -707,19 +954,40 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           onOpenCheckpoint={(cp) => setSummaryCheckpoint(cp)}
         />
 
-        {loadingContext && <div className="chat-study-context" role="status">Loading study session…</div>}
+        {loadingContext && (
+          <div className="chat-study-context" role="status">
+            Loading study session…
+          </div>
+        )}
         {studyContext && (
           <div className="chat-study-context">
             <details>
               <summary>{studyContext.label}</summary>
               <div>{studyContext.context}</div>
             </details>
-            <button className="chat-icon-btn" type="button" aria-label="Remove study context" disabled={busy}
-              onClick={() => setStudyContext(undefined)}><X size={16} /></button>
+            <button
+              className="chat-icon-btn"
+              type="button"
+              aria-label="Remove study context"
+              disabled={busy}
+              onClick={() => setStudyContext(undefined)}
+            >
+              <X size={16} />
+            </button>
           </div>
         )}
-        <StudyOptions value={preferences} set={setPreferences} busy={busy} ocr={ocr} setOcr={setOcr}/>
         <ChatComposer
+          settings={
+            <StudyOptions
+              value={preferences}
+              set={setPreferences}
+              busy={busy}
+              ocr={ocr}
+              setOcr={setOcr}
+              showOcr={files.some((f) => /\.pdf$/i.test(f.name))}
+            />
+          }
+          sourceLabel={sources.find((s) => s.id === sourceIds[0])?.label}
           courseTitle={tutor?.title}
           text={text}
           onTextChange={setText}
@@ -727,7 +995,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           onStop={stop}
           busy={busy}
           status={status}
-          error={error}
+          error={failedId && messages.some((m) => m.id === failedId) ? "" : error}
           canSend={canSend}
           editing={Boolean(editing)}
           onCancelEdit={() => {
@@ -744,8 +1012,6 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           }}
           study={study}
           onToggleStudy={() => setStudy((s) => !s)}
-          quiz={quiz}
-          onToggleQuiz={() => setQuiz((q) => !q)}
           skills={skills}
           skillIds={skillIds}
           threadSkillIds={threadSkillIds}
@@ -779,6 +1045,53 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           hasCompacted={checkpoints.length > 0}
           focusSignal={focusSignal}
         />
+        {!messages.length && !busy && (
+          <div className="chat-prompts">
+            {(
+              [
+                [
+                  "teach",
+                  Lightbulb,
+                  studyContext ? "Explain this" : "Explain a concept",
+                  studyContext
+                    ? "Walk me through this question step by step."
+                    : "Help me understand ",
+                ],
+                [
+                  "cards",
+                  Layers,
+                  "Flashcards",
+                  studyContext
+                    ? "Make flashcards about the concepts tested here."
+                    : "Make flashcards about ",
+                ],
+                [
+                  "quiz",
+                  ListChecks,
+                  "Quiz me",
+                  studyContext
+                    ? "Quiz me on the same concept with new examples."
+                    : tutor
+                      ? "Quiz me on key concepts from " + tutor.title + "."
+                      : "Quiz me on ",
+                ],
+              ] as const
+            ).map(([mode, Icon, label, prompt]) => (
+              <button
+                type="button"
+                key={mode}
+                onClick={() => {
+                  setPreferences(initialPreferences(mode));
+                  setText((value) => (value.trim() ? value : prompt));
+                  setFocusSignal((n) => n + 1);
+                }}
+              >
+                <Icon size={16} aria-hidden="true" />
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       <RenameThreadDialog
@@ -821,6 +1134,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             await api("/threads/" + id, { method: "DELETE" });
             if (current?.id === id) {
               resetDraft();
+              selectedThread.current = "";
               setCurrent(null);
               setMessages([]);
               setBranches([]);
@@ -854,9 +1168,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         skillIds={skillIds}
         threadSkillIds={threadSkillIds}
         onToggleSkill={(id) => toggle(id, skillIds, setSkillIds)}
-        onToggleThreadSkill={(id) =>
-          toggle(id, threadSkillIds, setThreadSkillIds)
-        }
+        onToggleThreadSkill={(id) => toggle(id, threadSkillIds, setThreadSkillIds)}
         onSaveSkill={async (data, editId) => {
           if (editId) {
             await api("/skills/" + editId, {
@@ -909,7 +1221,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
               current.id,
               a.id,
               new File([blob], a.name, { type: a.mimeType }),
-              apiBase,{ocr,progress:setStatus},
+              apiBase,
+              { ocr, progress: setStatus },
             );
             await open(current.id);
           } catch (e) {

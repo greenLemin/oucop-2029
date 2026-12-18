@@ -10,6 +10,17 @@ Use Node 22.13 or later. Run `npm ci`, then `npm run verify:ai-exam` for the bui
 
 `npm run verify:preview` exercises live services. It downloads and hashes all PDFs, creates and removes a temporary account, tests guest import and signed-in study, probes the embedding provider and generates a small guest exam per course. OU calls consume quota. The older Sites and D1 fixture scripts are historical and excluded from these commands.
 
+## Chat verification
+
+Use the preview URL for the candidate Worker. All live model tests consume OU quota.
+
+- Run `node scripts/migration/verify-chat-runs.mjs <preview-url>` for a real greeting, a grounded follow-up, persistence and thread release. Add `--matrix` to cover each verified reasoning level.
+- Run `node scripts/migration/verify-tutor.mjs <preview-url>` to check guest slide lookup, a follow-up, flashcards, a quiz and grading in one conversation.
+- Run `node --env-file=.dev.vars scripts/migration/verify.mjs <preview-url> --chat` for account access, cancellation, retry and grading checks.
+- Run `node --env-file=.dev.vars scripts/verify-workspace-retrieval.mjs` to measure top-five source recall against the OUCOP database with embeddings unavailable. This measures retrieval separately from generated answers.
+
+The service-only `chat_passages` function needs the two incremental chat migrations after the original five. It reads bounded page candidates from the catalog. Existing exam generation continues to read full lectures.
+
 ## Runtime settings
 
 Cloudflare binds `COURSE_PDFS` to the private bucket `course-pdfs`. Preserve dashboard variables with `keep_vars`. Keep credentials in Worker secrets and a gitignored, owner-readable `.dev.vars` for local work. Never expose the secret key to the browser.
@@ -34,7 +45,7 @@ Cloudflare binds `COURSE_PDFS` to the private bucket `course-pdfs`. Preserve das
 
 The preview includes the five new Supabase and signing settings. For an authorized production rollout, promote the tested Worker version with its bindings, or supply the same settings before an independent deployment. Cloudflare Builds follows main. Set the Supabase Auth site URL and exact allowed sign-in redirect to the production origin and its `/signin` path at cutover. Keep the preview redirect only while in use.
 
-Guests keep progress in browser storage. Sign-in uses verified Supabase email accounts and secure HttpOnly cookies. To grant administration, verify the intended account UUID and set `app_metadata.oucop_admin` to boolean true via the trusted Supabase Admin API. User-editable metadata cannot grant access. Private Chat requires that role and the private Chat flag. Maintenance remains closed. No permanent administrator was provisioned.
+Guests keep progress in browser storage. Sign-in uses verified Supabase email accounts and secure HttpOnly cookies. To grant administration, verify the intended account UUID and set `app_metadata.oucop_admin` to boolean true via the trusted Supabase Admin API. User-editable metadata cannot grant access. Study Chat and Tutor support guest and signed-in use. Only administrators can run provider probes. Guest Study Chat is isolated by browser cookie. Maintenance remains closed. No permanent administrator was provisioned.
 
 ## Data operations
 

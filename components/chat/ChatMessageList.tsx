@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -8,6 +8,7 @@ import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import {
   ArrowUpRight,
+  BookOpenText,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -17,7 +18,7 @@ import {
   Pencil,
   RotateCcw,
 } from "lucide-react";
-import {SaveResponse,cardLines,type Library} from "./StudyOptions";
+import { SaveResponse, cardLines, type Library } from "./StudyOptions";
 import { cleanSourceLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
 import {
@@ -29,7 +30,8 @@ import {
 } from "./types";
 
 type Props = {
-  library?:Library;onFollow:(p:string)=>void;
+  library?: Library;
+  onFollow: (p: string) => void;
   tutor?: { title: string; signedIn: boolean };
   contextLabel?: string;
   messages: Message[];
@@ -44,7 +46,8 @@ type Props = {
   onGradeQuiz: (quizId: string, questionIds: string[]) => Promise<void>;
   onDrillQuiz: (quizId: string) => void;
   onLoadOlder: () => void;
-  onStarterClick: (prompt: string) => void;
+  failedId: string;
+  error: string;
   onEdit: (message: Message) => void;
   onRegenerate: (messageId: string) => void;
   onQuizFrom: (messageId: string) => void;
@@ -73,7 +76,7 @@ function CopyableCodeBlock({ children }: { children?: ReactNode }) {
   );
 }
 
-function QuizText({ text }: { text: string }) {
+const QuizText = memo(function QuizText({ text }: { text: string }) {
   return (
     <ReactMarkdown
       remarkPlugins={[remarkMath]}
@@ -83,7 +86,7 @@ function QuizText({ text }: { text: string }) {
       {text}
     </ReactMarkdown>
   );
-}
+});
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -132,9 +135,7 @@ function BranchSwitcher({
         className="chat-branch-btn"
         aria-label="Previous version"
         disabled={disabled || index === 0}
-        onClick={() =>
-          onSwitch(findBranchLeaf(branches, siblings[index - 1].id))
-        }
+        onClick={() => onSwitch(findBranchLeaf(branches, siblings[index - 1].id))}
       >
         <ChevronLeft size={14} aria-hidden="true" />
       </button>
@@ -146,9 +147,7 @@ function BranchSwitcher({
         className="chat-branch-btn"
         aria-label="Next version"
         disabled={disabled || index === siblings.length - 1}
-        onClick={() =>
-          onSwitch(findBranchLeaf(branches, siblings[index + 1].id))
-        }
+        onClick={() => onSwitch(findBranchLeaf(branches, siblings[index + 1].id))}
       >
         <ChevronRight size={14} aria-hidden="true" />
       </button>
@@ -156,17 +155,51 @@ function BranchSwitcher({
   );
 }
 
-const STARTERS = [
-  "Explain a difficult concept",
-  "Walk me through a practice problem",
-  "Quiz me on a topic",
-];
+const Answer = memo(function Answer({ m }: { m: Message }) {
+  return (
+    <div className="chat-markdown">
+      <ReactMarkdown
+        remarkPlugins={[
+          remarkGfm,
+          remarkMath,
+          [remarkCitationLinks, m.citations ?? []],
+        ]}
+        rehypePlugins={[rehypeKatex, rehypeHighlight]}
+        components={{
+          pre: ({ children }) => <CopyableCodeBlock>{children}</CopyableCodeBlock>,
+          a: ({ href, children }) => {
+            const isCitation =
+              href && /^\/(?:api\/(?:finals|chat)\/|chat\/source\/)/.test(href);
+            return (
+              <a
+                href={href}
+                className={isCitation ? "chat-inline-cite" : undefined}
+                target={
+                  isCitation || /\.pdf(?:[?#]|$)/i.test(href ?? "")
+                    ? "_blank"
+                    : undefined
+                }
+                rel="noreferrer"
+              >
+                {children}
+              </a>
+            );
+          },
+        }}
+      >
+        {m.text}
+      </ReactMarkdown>
+    </div>
+  );
+});
 
 export function ChatMessageList(props: Props) {
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const lastId = props.messages.at(-1)?.id;
-  useEffect(() => { following.current = true; }, [lastId]);
+  useEffect(() => {
+    following.current = true;
+  }, [lastId]);
   useEffect(() => {
     const el = pane.current;
     if (el && following.current) el.scrollTop = el.scrollHeight;
@@ -181,10 +214,14 @@ export function ChatMessageList(props: Props) {
     .slice(-1);
 
   return (
-    <div className="chat-scroll-region" ref={pane} onScroll={(event) => {
-      const el = event.currentTarget;
-      following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
-    }}>
+    <div
+      className="chat-scroll-region"
+      ref={pane}
+      onScroll={(event) => {
+        const el = event.currentTarget;
+        following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+      }}
+    >
       <div className="chat-column">
         {props.older && props.messages.length > 0 && (
           <div className="chat-older-wrap">
@@ -200,35 +237,33 @@ export function ChatMessageList(props: Props) {
 
         {props.messages.length === 0 && (
           <div className="chat-welcome">
-            <h2>{props.contextLabel || "What are you working through?"}</h2>
-            <p>{props.contextLabel
-              ? "Your study context is attached. Ask about any step or send the suggested question."
-              : props.tutor
-                ? "Ask a question, attach notes, or start a quiz. Tutor searches " + props.tutor.title + " materials."
-                : "Ask a question, attach notes or slides, or start a practice quiz from your courses."}</p>
-            <div className="chat-prompts">
-              {(props.contextLabel ? ["Walk me through it step by step", "Give me a hint", "Quiz me on this"] : STARTERS).map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  onClick={() => props.onStarterClick(prompt)}
-                >
-                  {prompt}
-                </button>
-              ))}
+            <div className="chat-book">
+              <BookOpenText size={29} strokeWidth={1.65} aria-hidden="true" />
             </div>
+            <h2>
+              {props.contextLabel
+                ? "Let’s work through it"
+                : "What are we studying?"}
+            </h2>
+            <p>
+              {props.contextLabel
+                ? "Your question is attached. Ask about any step."
+                : props.tutor
+                  ? "Using materials from " + props.tutor.title + "."
+                  : "Ask about your lectures, work through a problem or practice with a quiz."}
+            </p>
             {props.tutor && !props.tutor.signedIn && (
-              <p className="chat-guest-note">Guest chats and uploads are saved on the site for this browser and sync when you sign in.</p>
+              <p className="chat-guest-note">
+                Guest chats and uploads are saved on the site for this browser and
+                sync when you sign in.
+              </p>
             )}
           </div>
         )}
 
         {hiddenCheckpoints.map((c) => (
           <div className="chat-checkpoint-divider" key={c.id}>
-            <button
-              type="button"
-              onClick={() => props.onOpenCheckpoint(c)}
-            >
+            <button type="button" onClick={() => props.onOpenCheckpoint(c)}>
               Earlier messages summarized
             </button>
           </div>
@@ -239,7 +274,10 @@ export function ChatMessageList(props: Props) {
             (c) => c.messageId === m.id,
           );
           const isStreamingThis =
-            props.busy && m.role === "assistant" && m.id === lastAssistantId;
+            props.busy &&
+            m.role === "assistant" &&
+            m.id === lastAssistantId &&
+            !m.status;
           const thinkingText = isStreamingThis
             ? props.liveReasoning || props.liveSummary || m.reasoning || ""
             : m.reasoning || m.reasoningSummary || "";
@@ -252,19 +290,20 @@ export function ChatMessageList(props: Props) {
               <article className="chat-turn is-user" key={m.id}>
                 {msgCheckpoints.map((c) => (
                   <div className="chat-checkpoint-divider" key={c.id}>
-                    <button
-                      type="button"
-                      onClick={() => props.onOpenCheckpoint(c)}
-                    >
+                    <button type="button" onClick={() => props.onOpenCheckpoint(c)}>
                       Earlier messages summarized
                     </button>
                   </div>
                 ))}
                 <div className="chat-user-wrap">
-                  <div className="chat-user-bubble">{m.text}
-                    {m.studyContext && <details className="chat-saved-context">
-                      <summary>{m.studyContext.label}</summary>{m.studyContext.context}
-                    </details>}
+                  <div className="chat-user-bubble">
+                    {m.text}
+                    {m.studyContext && (
+                      <details className="chat-saved-context">
+                        <summary>{m.studyContext.label}</summary>
+                        {m.studyContext.context}
+                      </details>
+                    )}
                   </div>
                   <div className="chat-turn-actions is-user">
                     <BranchSwitcher
@@ -295,21 +334,30 @@ export function ChatMessageList(props: Props) {
             <article className="chat-turn is-assistant" key={m.id}>
               {msgCheckpoints.map((c) => (
                 <div className="chat-checkpoint-divider" key={c.id}>
-                  <button
-                    type="button"
-                    onClick={() => props.onOpenCheckpoint(c)}
-                  >
+                  <button type="button" onClick={() => props.onOpenCheckpoint(c)}>
                     Earlier messages summarized
                   </button>
                 </div>
               ))}
 
               <div className="chat-assistant-body">
+                {!isStreamingThis &&
+                  (m.status === "interrupted" ||
+                    m.status === "cancelled" ||
+                    m.status === "pending" ||
+                    props.failedId === m.id) && (
+                    <div className="chat-recovery" role="status">
+                      {props.failedId === m.id && props.error
+                        ? props.error
+                        : m.status === "cancelled"
+                          ? "Response stopped."
+                          : m.status === "pending"
+                            ? "Waiting for a saved response…"
+                            : "The reply was interrupted."}
+                    </div>
+                  )}
                 {showThinking && (
-                  <details
-                    className="chat-thinking"
-                    open={isStreamingThis && !m.text}
-                  >
+                  <details className="chat-thinking" open={false}>
                     <summary>
                       <span
                         className={
@@ -335,52 +383,31 @@ export function ChatMessageList(props: Props) {
                   </details>
                 )}
 
-                {m.text && !m.quiz && !(m.status==="complete"&&cardLines(m).length) && (
-                  <div className="chat-markdown">
-                    <ReactMarkdown
-                      remarkPlugins={[
-                        remarkGfm,
-                        remarkMath,
-                        [remarkCitationLinks, m.citations ?? []],
-                      ]}
-                      rehypePlugins={[rehypeKatex, rehypeHighlight]}
-                      components={{
-                        pre: ({ children }) => (
-                          <CopyableCodeBlock>{children}</CopyableCodeBlock>
-                        ),
-                        a: ({ href, children }) => {
-                          const isCitation =
-                            href &&
-                            /^\/(?:api\/(?:finals|chat)\/|chat\/source\/)/.test(
-                              href,
-                            );
-                          return (
-                            <a
-                              href={href}
-                              className={
-                                isCitation ? "chat-inline-cite" : undefined
-                              }
-                              target={isCitation || /\.pdf(?:[?#]|$)/i.test(href ?? "") ? "_blank" : undefined}
-                              rel="noreferrer"
-                            >
-                              {children}
-                            </a>
-                          );
-                        },
-                      }}
-                    >
-                      {m.text}
-                    </ReactMarkdown>
-                  </div>
-                )}
+                {m.text &&
+                  !m.quiz &&
+                  !(m.status === "complete" && cardLines(m).length) && (
+                    <Answer m={m} />
+                  )}
 
-                {m.status==="complete"&&m.text&&(!m.quiz||m.quiz.attempt)&&<SaveResponse library={props.library} m={m} follow={props.onFollow}/>}
+                {m.status === "complete" &&
+                  m.text &&
+                  (m.citations?.length ||
+                    props.library ||
+                    cardLines(m).length > 0) &&
+                  (!m.quiz || m.quiz.attempt) && (
+                    <SaveResponse
+                      library={props.library}
+                      m={m}
+                      follow={props.onFollow}
+                    />
+                  )}
                 {m.citations?.length ? (
                   <div className="chat-citations" aria-label="Sources">
                     {m.citations.map((c) => (
                       <a
                         href={c.href}
                         key={c.id}
+                        title={c.excerpt}
                         className="chat-citation-pill"
                         target="_blank"
                         rel="noreferrer"
@@ -420,9 +447,7 @@ export function ChatMessageList(props: Props) {
                               const isCorrect =
                                 Boolean(result) && result?.answer === i;
                               const isWrong =
-                                Boolean(result) &&
-                                selected &&
-                                !result?.correct;
+                                Boolean(result) && selected && !result?.correct;
                               return (
                                 <label
                                   key={i}
@@ -438,9 +463,7 @@ export function ChatMessageList(props: Props) {
                                     name={q.id}
                                     checked={selected}
                                     disabled={Boolean(m.quiz?.attempt)}
-                                    onChange={() =>
-                                      props.onAnswerChange(q.id, i)
-                                    }
+                                    onChange={() => props.onAnswerChange(q.id, i)}
                                   />
                                   <span>
                                     <QuizText text={c} />
@@ -462,7 +485,19 @@ export function ChatMessageList(props: Props) {
                                   : `Answer: ${q.choices[result.answer]}.`}
                               </strong>{" "}
                               {result.rationale}
-                              {result.source&&<details><summary>Check the evidence</summary><a href={result.source.href} target="_blank" rel="noreferrer">{result.source.label}</a><p>{result.source.excerpt}</p></details>}
+                              {result.source && (
+                                <details>
+                                  <summary>Check the evidence</summary>
+                                  <a
+                                    href={result.source.href}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                  >
+                                    {result.source.label}
+                                  </a>
+                                  <p>{result.source.excerpt}</p>
+                                </details>
+                              )}
                             </p>
                           )}
                         </fieldset>
@@ -513,24 +548,22 @@ export function ChatMessageList(props: Props) {
                       type="button"
                       className="chat-action-btn"
                       onClick={() => props.onRegenerate(m.id)}
-                      disabled={props.busy}
+                      disabled={props.busy || m.status === "pending"}
                     >
                       <RotateCcw size={14} aria-hidden="true" />
-                      <span>Regenerate</span>
+                      <span>{m.status === "complete" ? "Regenerate" : "Retry"}</span>
                     </button>
-                    {m.quizEligible &&
-                      !m.quiz &&
-                      m.status === "complete" && (
-                        <button
-                          type="button"
-                          className="chat-quiz-me-pill"
-                          onClick={() => props.onQuizFrom(m.id)}
-                          disabled={props.busy}
-                        >
-                          <HelpCircle size={14} aria-hidden="true" />
-                          <span>Quiz me</span>
-                        </button>
-                      )}
+                    {m.quizEligible && !m.quiz && m.status === "complete" && (
+                      <button
+                        type="button"
+                        className="chat-quiz-me-pill"
+                        onClick={() => props.onQuizFrom(m.id)}
+                        disabled={props.busy}
+                      >
+                        <HelpCircle size={14} aria-hidden="true" />
+                        <span>Quiz me</span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

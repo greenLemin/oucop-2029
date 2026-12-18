@@ -773,66 +773,145 @@ export async function retrieveEvidence(
   return result(semantic ? "hybrid" : "lexical", evidence.map((entry, i) => ({ id: "S" + (i + 1), ...entry })));
 }
 
-// The site-wide workspace searches one existing index at a time without
-// populating the course tutor's decoded-index cache.
-export async function retrieveWorkspaceCourseEvidence(
-  scope: CorpusScope, query: string, selected: ReadonlySet<string> | undefined,
-  embedding: { alias: string; values: number[] } | undefined, signal: AbortSignal,
+type PassageRow = {
+  course: string;
+  document_id: string;
+  page: number;
+  purpose: string;
+  body: string;
+  score: number;
+};
+
+// Chat searches bounded page candidates. Generation still uses complete ordered lectures.
+export async function searchWorkspace(
+  scopes: { scope: CorpusScope; selected?: ReadonlySet<string> }[],
+  query: string,
+  embedding: { alias: string; values: number[] } | undefined,
+  signal: AbortSignal,
   tutorPrompt?: string,
 ) {
   signal.throwIfAborted();
-  const required = await manifestDigest(scope.data);
-  const requestedPage=Number(/\b(?:page|slide|p\.)\s*#?\s*(\d{1,4})\b/i.exec(query)?.[1]);
-  const revision=await waitForRead(currentCorpusRevision(scope.course,required),signal);
-  const corpus=revision?await waitForRead(getIndex(scope.course,required,revision),signal):null;
-  if(!corpus)throw new FinalsError("Course index unavailable.",503);
-  // A named practice item is different from a general search of the
-  // teaching slides. Use the exact booklet and key from this same corpus.
-  const reference = tutorPrompt && !selected ? inferredPracticeReference(tutorPrompt) : undefined;
-  const exact = reference?.question ? practiceQuestion(corpus, scope, reference.version, reference.question, {
-    includeKey: reference.wantsKey && !/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt!),
-    wantsKey: reference.wantsKey, physicalOnly: true,
-  }) : [];
-  const terms = askTerms([query, ...exact.map(({ text }) => text)].join(" ")).slice(0, 24);
-  const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
-  const ranks=await hybridRanks(scope.course,corpus,query,embedding?.alias===model&&embedding.values.length>=requestedDimensions
-    ?Array.from(embedding.values.slice(0,requestedDimensions)):undefined,selected?[...selected]:undefined).catch(()=>null);
-
-  const hint=/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt??query);
-  const weights=new Map(terms.map(term=>[term,Math.min(5,Math.log(1+corpus.pages.length/(1+(corpus.frequencies.get(term)??0))))]));
-  const titles=new Map(scope.data.documents.map(d=>[d.id,new Set(tokens(d.title))]));
-  const teaching = corpus.pages.flatMap((page, i) => {
-    const document = documents.get(page.documentId);
-    if (!document || page.purpose === "noncontent" || !page.text.trim() ||
-        (hint&&(page.purpose==="key"||document.kind.endsWith("-key")))||
-        (selected ? !selected.has(page.documentId) :
-          !finalTeachingPage(scope.data, page.documentId, page.page)||["exam","exam-key","assignment-key","scope-guide"].includes(document.kind))) return [];
-    if(selected?.size===1&&requestedPage&&page.page!==requestedPage)return [];
-    const title=titles.get(document.id)!;
-    let score=0,hits=0;
-    for(const term of terms){
-      const weight=weights.get(term)!;
-      if(page.terms.has(term)){score+=weight;hits++;}
-      if(title.has(term))score+=0.3*weight;
-      if(terms.length<=3&&page.lower.slice(0,48).includes(term)&&term.length>4)score+=weight;
+  const hint = /\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt ?? query);
+  const reference =
+    scopes.length === 1 && tutorPrompt && !scopes[0].selected
+      ? inferredPracticeReference(tutorPrompt)
+      : undefined;
+  const exact = [];
+  if (reference?.question) {
+    const { scope } = scopes[0];
+    const includeKey = reference.wantsKey && !hint;
+    const ids = [examDocumentId(reference.version)];
+    if (includeKey) ids.push(examDocumentId(reference.version, true));
+    const { data, error } = await database()
+      .from("pages")
+      .select("documentId:document_id,page,purpose,text:body")
+      .eq("course", scope.course)
+      .in("document_id", ids)
+      .order("page")
+      .abortSignal(signal);
+    if (error) throw new FinalsError("Could not read the practice booklet.", 503);
+    for (const match of practiceQuestion({ pages: data }, scope, reference.version, reference.question, {
+      includeKey,
+      wantsKey: reference.wantsKey,
+      physicalOnly: true,
+    })) {
+      exact.push({ ...match, course: scope.course, score: 100 });
     }
-    score+=hits*hits/Math.max(terms.length,1);
-    if(requestedPage===page.page&&(selected||score>0))score+=12;
-    score+=ranks?.(i)??0;
-    if (!score && !selected) return [];
-    return [{ page, document, score }];
-  }).sort((a, b) => b.score - a.score);
-  const counts=new Map<string,number>();
-  const passages=teaching.filter(({document})=>{
-    const count=counts.get(document.id)??0;
-    counts.set(document.id,count+1);
-    return count<(selected?8:4);
-  }).sort((a,b)=>b.score-a.score).slice(0,selected?16:10).map(({ page, document, score }) => ({
-    score,
-    text: excerpt(page.text, terms, 1250),
-    source: { documentId: document.id, page: page.page, label: document.title + " · p. " + page.page },
-  }));
-  return [...exact.map(({ source, text }) => ({ source, text, score: 100 })), ...passages];
+  }
+  const terms = askTerms(
+    [query, ...exact.map((e) => e.text)]
+      .join(" ")
+      .replace(/-/g, " ")
+      .replace(/\b(\w{4,})ly\b/gi, "$1"),
+  ).slice(0, 24);
+  const requestedPage = Number(/\b(?:page|slide|p\.)\s*#?\s*(\d{1,4})\b/i.exec(query)?.[1]);
+  const filters = await Promise.all(
+    scopes.map(async ({ scope, selected }) => {
+      const docs = scope.data.documents
+        .filter((d) => {
+          if (hint && d.kind.endsWith("-key")) return false;
+          if (selected) return selected.has(d.id);
+          return (
+            !["exam", "exam-key", "assignment-key", "scope-guide"].includes(d.kind) &&
+            (!scope.data.finalScope || Boolean(scope.data.finalScope.teaching[d.id]))
+          );
+        })
+        .map((d) => d.id);
+      return {
+        id: scope.course,
+        manifest: await manifestDigest(scope.data),
+        docs,
+        exact_page: selected?.size === 1 && requestedPage ? requestedPage : null,
+        selected: Boolean(selected),
+      };
+    }),
+  );
+  if (!filters.length) return exact;
+  const vector =
+    embedding?.alias === model && embedding.values.length >= requestedDimensions
+      ? embedding.values.slice(0, requestedDimensions)
+      : null;
+  const search = (values: number[] | null) =>
+    database()
+      .rpc("chat_passages", {
+        scopes: filters,
+        keywords: terms.slice(0, 16).join(" OR "),
+        query_embedding: values,
+      })
+      .abortSignal(signal);
+  let result = await search(vector);
+  if (result.error && vector && !signal.aborted) result = await search(null);
+  signal.throwIfAborted();
+  if (result.error) throw new FinalsError("Course search is temporarily unavailable. Please retry.", 503);
+  const rows = (result.data ?? []) as PassageRow[];
+  const freq = new Map<string, number>();
+  const pages = rows.map((row) => {
+    const words = new Set(tokens(row.body.replace(/-/g, " ")));
+    for (const term of terms) if (words.has(term)) freq.set(term, (freq.get(term) ?? 0) + 1);
+    return { row, words };
+  });
+  const passages = pages.flatMap(({ row, words }) => {
+    const entry = scopes.find((s) => s.scope.course === row.course);
+    const doc = entry?.scope.data.documents.find((d) => d.id === row.document_id);
+    if (!entry || !doc || (hint && row.purpose === "key")) return [];
+    if (entry.selected ? !entry.selected.has(doc.id) : !finalTeachingPage(entry.scope.data, doc.id, row.page))
+      return [];
+    let hits = 0,
+      score = Number(row.score) * 50;
+    const heading = new Set(tokens(row.body.slice(0, 64).replace(/-/g, " ")));
+    const title = new Set(tokens(doc.title));
+    for (const term of terms) {
+      const weight = 1 + Math.log((1 + pages.length) / (1 + (freq.get(term) ?? 0)));
+      if (words.has(term)) {
+        hits++;
+        score += weight;
+      }
+      if (title.has(term)) score += weight * 0.25;
+      if (heading.has(term)) score += weight * (terms.length <= 3 ? 1.4 : 0.45);
+    }
+    if (requestedPage === row.page && (entry.selected || hits)) score += 12;
+    score += (hits * hits) / Math.max(terms.length, 1);
+    return [
+      {
+        course: row.course,
+        score,
+        text: excerpt(row.body, terms, 1250),
+        source: { documentId: doc.id, page: row.page, label: doc.title + " · p. " + row.page },
+      },
+    ];
+  });
+  return [...exact, ...passages].sort((a, b) => b.score - a.score);
+}
+
+export async function retrieveWorkspaceCourseEvidence(
+  scope: CorpusScope,
+  query: string,
+  selected: ReadonlySet<string> | undefined,
+  embedding: { alias: string; values: number[] } | undefined,
+  signal: AbortSignal,
+  tutorPrompt?: string,
+) {
+  return searchWorkspace([{ scope, selected }], query, embedding, signal, tutorPrompt);
 }
 
 // Keep lecture order and page boundaries intact. Search rankings are inappropriate

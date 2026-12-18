@@ -1,3 +1,4 @@
+import { chatRuntime } from "../lib/chat/runtime";
 import handler from "vinext/server/fetch-handler";
 import { guestSession } from "../lib/finals/guest-ai";
 import { createClient, type Session } from "@supabase/supabase-js";
@@ -116,7 +117,10 @@ const worker = {
       headers.set("cookie", (headers.get("cookie") || "") + "; " + guestCookie!.split(";")[0]);
       request = new Request(request, {headers});
     }
-    const response = await handler.fetch(request, env, ctx);
+    const handle = () => handler.fetch(request, env, ctx);
+    const response = await (request.method === "POST" && /\/(?:chat|tutor-chat)\/threads\/[^/]+\/runs$/.test(url.pathname)
+      ? chatRuntime.run({requests:0,finishing:false,waitUntil:task=>ctx.waitUntil(task)},handle)
+      : handle());
     if (!session && !guestCookie) return response;
     const updated = new Response(response.body, response);
     if (session) sessionCookies(updated.headers, session);

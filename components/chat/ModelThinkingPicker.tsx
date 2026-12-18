@@ -28,7 +28,7 @@ export function ModelThinkingPicker({
   const verified = models.filter((m) => m.status === "verified");
   const active =
     verified.find((m) => m.key === modelKey) ?? verified[0];
-  const activeEffort = active?.efforts.includes(effort)
+  const activeEffort = effort==="auto" || active?.efforts.includes(effort)
     ? effort
     : (active?.defaultEffort ?? effort);
 
@@ -93,7 +93,7 @@ export function ModelThinkingPicker({
                     onClick={() => {
                       const nextEffort = m.efforts.includes(activeEffort)
                         ? activeEffort
-                        : m.defaultEffort;
+                        : "auto";
                       onSelect(m.key, nextEffort);
                     }}
                   >
@@ -124,7 +124,7 @@ export function ModelThinkingPicker({
               role="radiogroup"
               aria-label="Thinking depth"
             >
-              {active.efforts.map((level) => {
+              {["auto",...active.efforts].map((level) => {
                 const selected = level === activeEffort;
                 return (
                   <button
