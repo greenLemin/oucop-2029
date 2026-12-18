@@ -4,6 +4,7 @@ const currentTimestamp = () => Date.now();
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, Clock, LoaderCircle, Pause, Play, Sparkles, Trash2 } from "lucide-react";
+import { handoffFocus } from "@/hooks/focus-handoff";
 import type { DocumentSummary, Objective, Question } from "@/lib/finals/types";
 import type { CustomFocus, CustomSettings, ProviderProgress } from "@/lib/finals/custom-types";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
@@ -98,6 +99,9 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(item => item.id === id)) { setScope("objectives"); setFocusIds([id]); } }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [mode, setMode] = useState<CustomSettings["mode"]>("exam");
   const [minutes, setMinutes] = useState("");
+  const builderHeadingRef = useRef<HTMLHeadingElement>(null);
+  const settingsDetailsRef = useRef<HTMLDetailsElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [activeId, setActiveId] = useState("");
@@ -353,7 +357,9 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     setScope(settings.focus.kind); setFocusIds(settings.focus.kind === "all" ? [] : settings.focus.ids);
     setMode(settings.mode); setMinutes(settings.minutes ? String(settings.minutes) : "");
     setExtras({ preset: settings.preset, difficulty: settings.difficulty, documentIds: settings.documentIds });
+    if (settingsDetailsRef.current) settingsDetailsRef.current.open = true;
     document.getElementById("guest-ai-title")?.scrollIntoView({ behavior: "smooth" });
+    handoffFocus(() => titleInputRef.current ?? builderHeadingRef.current);
   };
 
   const launch = async (row: GuestAIRecord) => {
@@ -398,7 +404,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     <section className="panel ai-builder-panel" aria-labelledby="guest-ai-title">
       <div className="panel-heading">
         <Sparkles size={20} aria-hidden="true" />
-        <h2 id="guest-ai-title">Build an AI practice exam</h2>
+        <h2 id="guest-ai-title" ref={builderHeadingRef} tabIndex={-1}>Build an AI practice exam</h2>
       </div>
       <p>Generate custom questions from course materials. Drafts save in this browser.</p>
       {error && <Notice error>{error}</Notice>}
@@ -427,13 +433,13 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               <label key={id}><input type="checkbox" checked={focusIds.includes(id)} onChange={() => toggleFocus(id)} />{label}</label>)}</fieldset>)}</div>
           <p className="muted">{focusIds.length ? `${focusIds.length} selected` : "Select at least one item to generate an exam."}</p>
         </fieldset>}
-        <details className="builder-options">
+        <details ref={settingsDetailsRef} className="builder-options">
           <summary>
             <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
             Exam settings
           </summary>
           <div className="form-stack">
-            <label className="field">Exam title<input maxLength={80} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="AI practice exam" /></label>
+            <label className="field">Exam title<input ref={titleInputRef} maxLength={80} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="AI practice exam" /></label>
             <div className="form-pair">
               <label className="field">Feedback<select value={mode} onChange={(event) => setMode(event.target.value === "study" ? "study" : "exam")}>
                 <option value="exam">After submission</option><option value="study">After each question</option>

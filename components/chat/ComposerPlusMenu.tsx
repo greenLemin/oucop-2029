@@ -10,7 +10,7 @@ import {
   Plus,
   Sparkles,
 } from "lucide-react";
-import { useAnchoredPopover } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 
 type Props = {
   courseTitle?: string;
@@ -45,8 +45,8 @@ export function ComposerPlusMenu({
   onOpenFiles,
   disabled,
 }: Props) {
-  const { id, triggerRef, popoverRef, open, close } =
-    useAnchoredPopover("start");
+  const { id, triggerRef, popoverRef, open, close, onKeyDown } =
+    useAnchoredMenu("top", "start");
 
   return (
     <div className="chat-plus-wrap">
@@ -69,12 +69,13 @@ export function ComposerPlusMenu({
         className="chat-popover chat-plus-popover"
         data-align="start"
         aria-label="Composer options"
+        onKeyDown={onKeyDown}
       >
         <button
           type="button"
           className="chat-menu-item"
           onClick={() => {
-            close();
+            close({ restoreFocus: false });
             onAttachClick();
           }}
         >
@@ -123,7 +124,7 @@ export function ComposerPlusMenu({
           type="button"
           className="chat-menu-item"
           onClick={() => {
-            close();
+            close({ restoreFocus: false });
             onOpenSkills();
           }}
         >
@@ -143,7 +144,7 @@ export function ComposerPlusMenu({
           type="button"
           className="chat-menu-item is-secondary"
           onClick={() => {
-            close();
+            close({ restoreFocus: false });
             onOpenSources();
           }}
         >
@@ -164,7 +165,7 @@ export function ComposerPlusMenu({
             type="button"
             className="chat-menu-item is-secondary"
             onClick={() => {
-              close();
+              close({ restoreFocus: false });
               onOpenFiles();
             }}
           >

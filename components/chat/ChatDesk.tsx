@@ -11,6 +11,7 @@ import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
 import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { handoffFocus } from "@/hooks/focus-handoff";
 import { AppearanceControl } from "@/components/finals/Appearance";
 import { uploadExtraction, videoDuration } from "./extract";
 import { uploadFile, clearUpload } from "./upload";
@@ -60,6 +61,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const isMobile = useIsMobile();
   const mobileHistoryButton = useRef<HTMLButtonElement>(null);
+  const desktopShowSidebarButton = useRef<HTMLButtonElement>(null);
+  const desktopHideSidebarButton = useRef<HTMLButtonElement>(null);
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   const [text, setText] = useState("");
@@ -520,13 +523,18 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       <ChatSidebar
         busy={busy}
         backHref={courseHref}
+        isMobile={isMobile}
+        desktopCloseRef={desktopHideSidebarButton}
         open={!desktopHistoryCollapsed || mobileOpen}
         mobileOpen={mobileOpen}
         onClose={() => {
           if (mobileOpen) {
             setMobileHistoryOpen(false);
-            requestAnimationFrame(() => mobileHistoryButton.current?.focus());
-          } else setDesktopHistoryCollapsed(true);
+            handoffFocus(mobileHistoryButton);
+          } else {
+            setDesktopHistoryCollapsed(true);
+            handoffFocus(desktopShowSidebarButton);
+          }
         }}
         threads={threads}
         currentId={current?.id}
@@ -567,13 +575,17 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             </button>
             {desktopHistoryCollapsed && (
               <button
+                ref={desktopShowSidebarButton}
                 type="button"
                 className="chat-icon-btn chat-open-sidebar-desktop"
                 aria-label="Show sidebar"
                 title="Show sidebar"
                 aria-expanded={!desktopHistoryCollapsed}
                 aria-controls="chat-history"
-                onClick={() => setDesktopHistoryCollapsed(false)}
+                onClick={() => {
+                  setDesktopHistoryCollapsed(false);
+                  handoffFocus(desktopHideSidebarButton);
+                }}
               >
                 <PanelLeftOpen size={18} aria-hidden="true" />
               </button>
