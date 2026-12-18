@@ -31,19 +31,37 @@ function clearBlockedFingerprint() {
 }
 
 export function GuestMerge() {
-  useEffect(()=>{void import("./useStudy").then(m=>m.importStudy()).catch(()=>{/* Keep local entries for the next sync. */});},[]);
   const router = useRouter();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const [studyError, setStudyError] = useState("");
   const [pending, setPending] = useState(0);
   const [confirmClear, setConfirmClear] = useState(false);
   const running = useRef(false);
+  const runStudyImport = useCallback(async () => {
+    try {
+      const m = await import("./useStudy");
+      await m.importStudy();
+      setStudyError("");
+    } catch (cause) {
+      setStudyError(
+        cause instanceof Error && cause.message
+          ? `Study notes could not sync: ${cause.message}. Your local copy remains on this device.`
+          : "Study notes could not sync. Your local copy remains on this device.",
+      );
+    }
+  }, []);
+  useEffect(() => {
+    const timer = window.setTimeout(() => void runStudyImport(), 0);
+    return () => window.clearTimeout(timer);
+  }, [runStudyImport]);
   const run = useCallback(async (force = false) => {
     if (running.current) return;
     running.current = true;
     setError(""); setStatus("");
     let currentFingerprint = "";
     try {
+      if (force) await runStudyImport();
       void syncGuestTutor().catch((cause: Error) => setError(cause.message));
       const all = (await exportGuestAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const drills = (await exportGuestDrillAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
@@ -220,7 +238,7 @@ export function GuestMerge() {
       setError(message + (unfinished ? ` ${unfinished} unfinished AI ${unfinished === 1 ? "build remains" : "builds remain"} locally. Retry the import while its session is still active.` : ""));
       writeBlockedFingerprint(currentFingerprint || blockedFingerprint({ message }));
     } finally { running.current = false; }
-  }, [router]);
+  }, [router, runStudyImport]);
   useEffect(() => { const timer = window.setTimeout(() => void run(), 0); return () => window.clearTimeout(timer); }, [run]);
 
   async function download() {
@@ -239,21 +257,27 @@ export function GuestMerge() {
     clearBlockedFingerprint();
     setPending(0);
     setError("");
+    setStudyError("");
     setStatus("Guest study data was removed from this browser.");
   }
 
-  if (!pending && !status && !error) return null;
+  const visibleError = [error, studyError].filter(Boolean).join(" ");
+  if (!pending && !status && !visibleError) return null;
   return <>
     <section className="import-status" aria-live="polite">
-      {error ? <details>
-        <summary>Some progress is still on this device. <strong>Manage sync</strong></summary>
-        <Notice error>{error}</Notice>
-        <div className="button-row" style={{ marginTop: ".75rem" }}>
+      {visibleError ? <>
+        <Notice error>{visibleError}</Notice>
+        <div className="button-row" style={{ marginTop: ".6rem" }}>
           <button className="button secondary small" type="button" onClick={() => void run(true)}>Retry import</button>
-          <button className="button secondary small" type="button" onClick={() => void download()}>Export backup</button>
-          <button className="text-link" type="button" onClick={() => setConfirmClear(true)}>Remove browser guest data</button>
         </div>
-      </details>
+        <details style={{ marginTop: ".65rem" }}>
+          <summary>Some progress is still on this device. <strong>Backup or remove local data</strong></summary>
+          <div className="button-row" style={{ marginTop: ".75rem" }}>
+            <button className="button secondary small" type="button" onClick={() => void download()}>Export backup</button>
+            <button className="text-link" type="button" onClick={() => setConfirmClear(true)}>Remove browser guest data</button>
+          </div>
+        </details>
+      </>
         : status ? <p role="status">{status}</p> : <p role="status">Syncing {pending} guest {pending === 1 ? "record" : "records"} to your account…</p>}
     </section>
     <ConfirmDialog

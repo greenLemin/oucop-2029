@@ -1,5 +1,7 @@
 import { env } from "cloudflare:workers";
+import { parseRetryAfterSeconds, ProviderError } from "./errors";
 import {measured} from "./meter";
+export { ProviderError };
 export type MediaKind = "image" | "video";
 export type ChatContent =
   | { type: "text"; text: string }
@@ -88,16 +90,6 @@ export function configuredProfiles(aliases?: string) {
   });
 }
 
-export class ProviderError extends Error {
-  constructor(
-    readonly code: string,
-    readonly status?: number,
-    readonly responseFormat?: "HTML" | "JSON",
-  ) {
-    super(code);
-  }
-}
-
 async function failedResponse(code: string, response: Response) {
   const contentType = response.headers.get("content-type") ?? "";
   const format = contentType.includes("text/html")
@@ -105,8 +97,11 @@ async function failedResponse(code: string, response: Response) {
     : contentType.includes("json")
       ? "JSON"
       : undefined;
+  const retryAfterSeconds = parseRetryAfterSeconds(
+    response.headers.get("retry-after"),
+  );
   await response.body?.cancel().catch(() => {});
-  return new ProviderError(code, response.status, format);
+  return new ProviderError(code, response.status, format, retryAfterSeconds);
 }
 
 type Packet = {

@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { courseLink, sourceLink } from "@/lib/finals/links";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
+import { effectiveQuestionAnswer, reconcilePendingChoice, resolvePendingAnswer, type PendingChoice } from "@/lib/finals/exam-recovery";
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import type { Answer, Attempt, QuestionReview } from "@/lib/finals/types";
@@ -89,6 +90,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const dialog = useRef<HTMLDialogElement>(null);
   const navigator = useRef<HTMLDetailsElement>(null);
   const [draft, setDraft] = useState<Draft>();
+  const [pendingChoice, setPendingChoice] = useState<PendingChoice>();
   const triedDraft = useRef<Draft | undefined>(undefined);
   const deadline = attempt?.deadline;
   const submittedAt = attempt?.submittedAt;
@@ -103,6 +105,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       const initial = data.questions.findIndex((question) => question.id === initialQuestion);
       syncClock(data);
       setAttempt(data);
+      setPendingChoice(undefined);
       setSaveStatus("");
       const requested = new URLSearchParams(location.search).get("result");
       const filter = resultFilters.find(value => value === requested) ?? "all";
@@ -153,13 +156,18 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         changes.cursor !== undefined && next.cursor !== changes.cursor;
       if (next.submittedAt && mismatch && changes.answer !== undefined) {
         setDraft(undefined);
+        setPendingChoice(undefined);
         throw new Error("Your last answer did not sync before time ended. The result uses your saved answers.");
       }
-      if (mismatch && !next.submittedAt) throw new Error(next.deadline && next.deadline <= next.serverTime
-        ? "Time ended before this change could be saved."
-        : "This attempt changed on another device. Your latest saved progress is shown. Try your action again.");
+      if (mismatch && !next.submittedAt) {
+        setPendingChoice(undefined);
+        throw new Error(next.deadline && next.deadline <= next.serverTime
+          ? "Time ended before this change could be saved."
+          : "This attempt changed on another device. Your latest saved progress is shown. Try your action again.");
+      }
       if (changes.answer !== undefined) {
         setDraft((current) => current?.qid === qid && sameAnswer(next.answers[qid], writtenValues(current.values)) ? undefined : current);
+        setPendingChoice((current) => reconcilePendingChoice(current, next, qid, false));
       }
       if (typeof changes.cursor === "number") {
         setIndex(next.cursor);
@@ -198,12 +206,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     dialog.current?.close();
     try {
       let latest = attempt;
-      if (draft) {
-        const answer = writtenValues(draft.values);
-        latest = await mutate({ action: "save", id, revision: attempt.revision, qid: draft.qid, answer, finalSync: true });
+      const unsaved = resolvePendingAnswer(attempt, draft, pendingChoice);
+      if (unsaved) {
+        latest = await mutate({ action: "save", id, revision: attempt.revision, qid: unsaved.qid, answer: unsaved.answer, finalSync: true });
         setAttempt(latest);
-        if (!sameAnswer(latest.answers[draft.qid], answer)) {
-          if (!latest.submittedAt) throw new Error("Your written answers could not be saved. Try submitting again.");
+        if (!sameAnswer(latest.answers[unsaved.qid], unsaved.answer)) {
+          if (!latest.submittedAt) throw new Error("Your answers could not be saved. Try submitting again.");
           setError("Your last answer did not sync before time ended. The result uses your saved answers.");
         }
       }
@@ -214,10 +222,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       setSaveStatus("");
       setIndex(0);
       setDraft(undefined);
+      setPendingChoice(undefined);
       requestAnimationFrame(() => summaryHeading.current?.focus());
     } catch (cause) { setError(messageFrom(cause)); }
     finally { lock.current = false; setPending(false); setSubmitting(false); }
-  }, [attempt, id, draft, mutate, gradingDeferred]);
+  }, [attempt, id, draft, pendingChoice, mutate, gradingDeferred]);
 
   useEffect(() => {
     if (!expired || pending || gradingDeferred && (!draft || finalSyncDraft.current === draft)) return;
@@ -239,7 +248,10 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           setAttempt(latest);
           if (draft && !sameAnswer(latest.answers[draft.qid], writtenValues(draft.values)))
             setError("Your last answer did not sync before time ended. The result uses your saved answers.");
+          else if (pendingChoice && !sameAnswer(latest.answers[pendingChoice.qid], pendingChoice.answer))
+            setError("Your last answer did not sync before time ended. The result uses your saved answers.");
           setDraft(undefined);
+          setPendingChoice(undefined);
           dialog.current?.close();
           requestAnimationFrame(() => summaryHeading.current?.focus());
         }
@@ -250,14 +262,24 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     const timer = gradingDeferred ? undefined : window.setInterval(() => void finish(), 500);
     void finish();
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [expired, pending, draft, save, course, id, guestTransport, gradingDeferred]);
+  }, [expired, pending, draft, pendingChoice, save, course, id, guestTransport, gradingDeferred]);
 
-  const dirty = Boolean(draft && attempt && !attempt.submittedAt &&
-    !sameAnswer(attempt.answers[draft.qid], writtenValues(draft.values)));
+  const pendingAnswer = resolvePendingAnswer(attempt, draft, pendingChoice);
+  const dirty = Boolean(pendingAnswer);
+
+  useEffect(() => {
+    if (!pendingAnswer || submittedAt || expired) return;
+    const onOnline = () => {
+      if (lock.current || pending) return;
+      void save({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, finalSync: Boolean(deadline) });
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [pendingAnswer, submittedAt, expired, pending, deadline, save]);
 
   async function retryCorrections() {
     if (pending || lock.current) return;
-    if (dirty && draft && !expired && !await save({ qid: draft.qid, answer: writtenValues(draft.values), finalSync: Boolean(deadline) })) return;
+    if (pendingAnswer && !expired && !await save({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, finalSync: Boolean(deadline) })) return;
     leaving.current = true;
     location.reload();
   }
@@ -286,7 +308,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
   useEffect(() => {
     if (!destination || pending || lock.current) return;
-    if (!dirty || !draft) {
+    if (!pendingAnswer) {
       leaving.current = true;
       location.assign(destination);
       return;
@@ -294,12 +316,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     if (expired) {
       return;
     }
-    // This effect resumes navigation only after the pending draft has been saved.
+    // This effect resumes navigation only after the pending answer has been saved.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    void save({ qid: draft.qid, answer: writtenValues(draft.values), finalSync: Boolean(deadline) }).then((saved) => {
+    void save({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, finalSync: Boolean(deadline) }).then((saved) => {
       if (!saved) setDestination(undefined);
     });
-  }, [destination, pending, dirty, draft, expired, deadline, save]);
+  }, [destination, pending, pendingAnswer, expired, deadline, save]);
 
   async function updateReviewFlag(questionId: string, flagged: boolean) {
     if (flagBusy) return;
@@ -357,14 +379,18 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const review = attempt.feedback[current.id];
   const saved = attempt.answers[current.id];
   const written = draft?.qid === current.id ? draft.values : typeof saved === "object" ? saved : {};
-  const draftChanges: Changes = draft?.qid === current.id ? { qid: current.id, answer: writtenValues(written) } : {};
+  const draftChanges: Changes = draft?.qid === current.id
+    ? { qid: current.id, answer: writtenValues(written) }
+    : pendingChoice?.qid === current.id
+      ? { qid: current.id, answer: pendingChoice.answer }
+      : {};
   const answered = attempt.answered + (draftChanges.answer === undefined ? 0 :
     Number(answerComplete(current, draftChanges.answer)) - Number(answerComplete(current, saved)));
   const isExam = attempt.kind ? attempt.kind !== "drill" : Boolean(attempt.version || attempt.customExamId);
   const formulaPage = attempt.version ? formulaPages[attempt.version] : undefined;
   const groups = resultGroups(attempt);
   const { missed, flagged } = groups;
-  const effectiveAnswer = (qid: string) => draft?.qid === qid ? writtenValues(draft.values) : attempt.answers[qid];
+  const effectiveAnswer = (qid: string) => effectiveQuestionAnswer(attempt.answers, qid, draft, pendingChoice);
   const unanswered = submitted ? groups.unanswered : attempt.questions.filter(q => !hasResponse(effectiveAnswer(q.id)));
   const partiallyAnswered = attempt.questions.filter(q => hasResponse(effectiveAnswer(q.id)) && !answerComplete(q, effectiveAnswer(q.id)));
   const shown = submitted ? groups[resultFilter] : attempt.questions;
@@ -499,9 +525,9 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
     {gradingDeferred && <Notice error>{expired ? "Grading will resume when exam corrections are available." : "Keep working. Grading is paused while exam corrections are unavailable."}{" "}
       <button className="inline-action" type="button" disabled={pending} onClick={() => void retryCorrections()}>Try again</button></Notice>}
-    {error && <Notice error>{error} {dirty && draft && !expired
+    {error && <Notice error>{error} {pendingAnswer && !expired
       ? <button className="inline-action" type="button" disabled={pending} onClick={() =>
-        void save({ qid: draft.qid, answer: writtenValues(draft.values), finalSync: Boolean(deadline) })}>Retry save</button>
+        void save({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, finalSync: Boolean(deadline) })}>Retry save</button>
       : <button className="inline-action" type="button" onClick={() => { setError(""); setReload((n) => n + 1); }}>Reload attempt</button>}</Notice>}
     {retryError && <Notice error>{retryError}</Notice>}
     {flagError && <Notice error>{flagError}</Notice>}
@@ -572,13 +598,17 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         </fieldset> : <fieldset className="answers"><legend className="sr-only">Choose one answer</legend>
           {current.options.map((option, i) => {
             const letter = choices[i];
-            const selected = attempt.answers[current.id] === letter;
+            const displayedChoice = pendingChoice?.qid === current.id ? pendingChoice.answer : attempt.answers[current.id];
+            const selected = displayedChoice === letter;
             const isCorrectChoice = review?.answer === letter;
             const isWrongSelected = Boolean(review && selected && review.answer !== letter);
             const stateClass = isCorrectChoice ? " correct" : isWrongSelected ? " wrong" : selected && !review ? " selected" : "";
             return <label key={letter} className={"answer" + stateClass}>
               <input type="radio" name={"answer-" + current.id} value={letter} checked={selected}
-                disabled={submitted || expired || pending || Boolean(review)} onChange={() => void save({ qid: current.id, answer: letter })} />
+                disabled={submitted || expired || pending || Boolean(review)} onChange={() => {
+                  setPendingChoice({ qid: current.id, answer: letter });
+                  void save({ qid: current.id, answer: letter });
+                }} />
               <span className="answer-badge" aria-hidden="true">
                 {letter}
               </span>

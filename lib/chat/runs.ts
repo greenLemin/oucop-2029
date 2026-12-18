@@ -3,6 +3,7 @@ import type { TutorScope } from "./tutor";
 import {directions} from "./study";
 import {verifyQuiz} from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
+import { formatChatRunError } from "./errors";
 import { fitContext, jsonOutput } from "./context";
 import { auxiliaryEffort, chatConfiguration, type ChatModel } from "./models";
 import {
@@ -98,18 +99,8 @@ function systemPrompt(options: {
     .join("\n\n");
 }
 
-function shownError(error: unknown) {
-  if (isFinalsError(error)) return error.message;
-  if (error instanceof ProviderError) {
-    if (error.status === 429) return "OU is busy. Try again shortly.";
-    if (error.status === 401 || error.status === 403)
-      return "OU denied this model request. Verify the model again in provider settings.";
-    if (error.code === "stream_incomplete")
-      return "OU ended the response early. The partial answer was saved.";
-  }
-  if (error instanceof DOMException && error.name === "TimeoutError")
-    return "The response timed out. Regenerate to continue.";
-  return "Chat couldn’t complete the response. Regenerate to try again.";
+export function shownError(error: unknown) {
+  return formatChatRunError(error, isFinalsError);
 }
 
 function selectedSources(citations: Citation[]) {
@@ -526,11 +517,16 @@ export async function startRun(
           status: error instanceof ProviderError ? error.status : undefined,
           kind: error instanceof ProviderError ? error.code : "interrupted",
         });
+        const retryAfterSeconds =
+          error instanceof ProviderError ? error.retryAfterSeconds : undefined;
         await writer
           .write(
             encoder.encode(
               "event: error\ndata: " +
-                JSON.stringify({ error: shownError(error) }) +
+                JSON.stringify({
+                  error: shownError(error),
+                  ...(retryAfterSeconds ? { retryAfterSeconds } : {}),
+                }) +
                 "\n\n",
             ),
           )
