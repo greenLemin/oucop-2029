@@ -2,6 +2,47 @@ import { bucket, db, FinalsError } from "@/lib/finals/db";
 
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 50;
+export const UPLOAD_LEASE_MS = 60 * 60 * 1000;
+
+export function isNoSuchUploadError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as {
+    name?: unknown;
+    code?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    message?: unknown;
+    cause?: unknown;
+  };
+  if (err.name === "NoSuchUpload" || err.code === "NoSuchUpload") return true;
+  if (err.status === 404 || err.statusCode === 404) return true;
+  if (typeof err.message === "string") {
+    if (
+      /NoSuchUpload|multipart upload does not exist|upload(?:\s+id)?\s+(?:not\s+found|does\s+not\s+exist)|already\s+aborted|\b10024\b|\b404\b/i.test(
+        err.message,
+      )
+    ) {
+      return true;
+    }
+  }
+  if (err.cause && err.cause !== error) return isNoSuchUploadError(err.cause);
+  return false;
+}
+
+export async function abortMultipartUpload(
+  uploadOrKey: R2MultipartUpload | string,
+  uploadId?: string,
+) {
+  try {
+    const upload =
+      typeof uploadOrKey === "string"
+        ? bucket().resumeMultipartUpload(uploadOrKey, uploadId!)
+        : uploadOrKey;
+    await upload.abort();
+  } catch (error) {
+    if (!isNoSuchUploadError(error)) throw error;
+  }
+}
 type Row = {
   id: string;
   name: string;
@@ -142,7 +183,11 @@ export async function uploadAttachment(
           );
         await upload.complete(parts);
       } catch (error) {
-        await upload.abort();
+        try {
+          await abortMultipartUpload(upload);
+        } catch (abortError) {
+          console.error("chat_upload_abort_error", abortError);
+        }
         throw error;
       } finally {
         reader.releaseLock();
@@ -159,7 +204,11 @@ export async function uploadAttachment(
       created_at: created,
     });
   } catch (error) {
-    await bucket().delete(key);
+    try {
+      await bucket().delete(key);
+    } catch (deleteError) {
+      console.error("chat_upload_cleanup_error", deleteError);
+    }
     await db()
       .prepare("DELETE FROM chat_attachments WHERE id = ? AND user_id = ?")
       .bind(id, user)
@@ -282,13 +331,20 @@ export async function deleteAttachment(
     .bind(id)
     .first<{ upload_id: string; state: string }>();
   const token = crypto.randomUUID();
+  const now = Date.now();
+  if (
+    !upload &&
+    row.status === "uploading" &&
+    row.created_at >= now - UPLOAD_LEASE_MS
+  ) {
+    throw new FinalsError("Upload operation is in progress.", 409);
+  }
   if (upload) {
-    const now = Date.now();
     const lock = await db()
       .prepare(
         "UPDATE chat_upload_sessions SET state='deleting', lease_token=?, lease_at=? WHERE attachment_id=? AND (state IN ('open','complete') OR (state IN ('part','completing','deleting') AND lease_at < ?))",
       )
-      .bind(token, now, id, now - 60 * 60 * 1000)
+      .bind(token, now, id, now - UPLOAD_LEASE_MS)
       .run();
     if (!lock.meta.changes)
       throw new FinalsError("Upload operation is in progress.", 409);
@@ -299,17 +355,19 @@ export async function deleteAttachment(
       upload.state !== "complete" &&
       !(await bucket().head(row.object_key))
     )
-      await bucket()
-        .resumeMultipartUpload(row.object_key, upload.upload_id)
-        .abort();
+      await abortMultipartUpload(row.object_key, upload.upload_id);
     const shards = await db()
       .prepare(
         "SELECT object_key FROM chat_vector_shards WHERE attachment_id = ?",
       )
       .bind(id)
       .all<{ object_key: string }>();
-    for (const shard of shards.results) await bucket().delete(shard.object_key);
-    await bucket().delete(row.object_key);
+    const keys = [
+      ...shards.results.map(({ object_key }) => object_key),
+      row.object_key,
+    ];
+    for (let i = 0; i < keys.length; i += 1000)
+      await bucket().delete(keys.slice(i, i + 1000));
     await db().batch([
       db()
         .prepare("DELETE FROM chat_vector_shards WHERE attachment_id = ?")
@@ -330,13 +388,18 @@ export async function deleteAttachment(
         .bind(id, thread, user),
     ]);
   } catch (error) {
-    if (upload)
+    if (upload) {
+      const restoreState =
+        upload.state === "complete" || row.status !== "uploading"
+          ? "complete"
+          : "open";
       await db()
         .prepare(
-          "UPDATE chat_upload_sessions SET state='open', lease_token=NULL, lease_at=NULL WHERE attachment_id=? AND lease_token=?",
+          "UPDATE chat_upload_sessions SET state=?, lease_token=NULL, lease_at=NULL WHERE attachment_id=? AND lease_token=?",
         )
-        .bind(id, token)
+        .bind(restoreState, id, token)
         .run();
+    }
     throw error;
   }
 }

@@ -1,5 +1,9 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
-import { indexTextAttachment } from "@/lib/chat/files";
+import {
+  abortMultipartUpload,
+  indexTextAttachment,
+  UPLOAD_LEASE_MS,
+} from "@/lib/chat/files";
 const PART = 8 * 1024 * 1024;
 type Upload = {
   id: string;
@@ -32,7 +36,6 @@ async function session(thread: string, user: string, id: string) {
   if (!r) throw new FinalsError("Upload not found.", 404);
   return r;
 }
-const LEASE_MS = 60 * 60 * 1000;
 export async function acquireUpload(id: string, state: string) {
   const token = crypto.randomUUID(),
     now = Date.now();
@@ -40,7 +43,7 @@ export async function acquireUpload(id: string, state: string) {
     .prepare(
       "UPDATE chat_upload_sessions SET state=?, lease_token=?, lease_at=? WHERE attachment_id=? AND (state='open' OR (state IN ('part','completing','deleting') AND lease_at < ?))",
     )
-    .bind(state, token, now, id, now - LEASE_MS)
+    .bind(state, token, now, id, now - UPLOAD_LEASE_MS)
     .run();
   if (!result.meta.changes)
     throw new FinalsError("Another upload operation is in progress.", 409);
@@ -153,7 +156,13 @@ export async function startMultipart(
       parts: [],
     };
   } catch (error) {
-    if (upload) await upload.abort();
+    if (upload) {
+      try {
+        await abortMultipartUpload(upload);
+      } catch (abortError) {
+        console.error("chat_multipart_abort_error", abortError);
+      }
+    }
     await db()
       .prepare("DELETE FROM chat_attachments WHERE id=? AND user_id=?")
       .bind(id, user)
