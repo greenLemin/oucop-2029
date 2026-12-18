@@ -2,7 +2,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { Check, Monitor, Moon, Sun } from "lucide-react";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 import { themePreference, themeStorageKey, type ThemePreference } from "./theme-preference";
 
 const changeEvent = "p2-appearance-change";
@@ -60,7 +60,7 @@ export function AppearanceControl({
 }) {
   const preference = useSyncExternalStore<ThemePreference | null>(subscribe, currentPreference, () => null);
   const osDark = useSyncExternalStore(subscribeOsDark, currentOsDark, () => false);
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu(placement, align);
+  const { id, triggerRef, popoverRef, open, close, onKeyDown } = useAnchoredMenu(placement, align);
 
   function choose(next: ThemePreference) {
     applyPreference(next);
@@ -82,27 +82,6 @@ export function AppearanceControl({
     { value: "light", label: "Light", icon: Sun },
     { value: "dark", label: "Dark", icon: Moon },
   ];
-
-  function onMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") {
-      return;
-    }
-    const items = Array.from(
-      event.currentTarget.querySelectorAll<HTMLButtonElement>("button.app-popover-item:not(:disabled)"),
-    );
-    if (!items.length) return;
-    event.preventDefault();
-    const index = items.indexOf(document.activeElement as HTMLButtonElement);
-    const nextIndex =
-      event.key === "Home"
-        ? 0
-        : event.key === "End"
-          ? items.length - 1
-          : event.key === "ArrowDown"
-            ? (index + 1 + items.length) % items.length
-            : (index - 1 + items.length) % items.length;
-    items[nextIndex]?.focus();
-  }
 
   return (
     <>
@@ -133,7 +112,7 @@ export function AppearanceControl({
         data-placement={placement}
         data-align={align}
         aria-label="Theme preference"
-        onKeyDown={onMenuKeyDown}
+        onKeyDown={onKeyDown}
       >
         {options.map(({ value, label, hint, icon: Icon }) => {
           const selected = preference === value;

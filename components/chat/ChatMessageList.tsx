@@ -610,7 +610,10 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
             <p>{props.contextLabel
               ? "Your study context is attached. Ask about any step or send the suggested question."
               : props.tutor
-                ? "Ask a question, attach notes, or start a quiz. Tutor searches " + props.tutor.title + " materials."
+                ? (props.tutor.signedIn
+                    ? "Ask a question, attach notes, or start a quiz. Tutor searches "
+                    : "Ask a question, review course topics, or start a quiz. Tutor searches ") +
+                  props.tutor.title + " materials."
                 : "Ask a question, attach notes or slides, or start a practice quiz from your courses."}</p>
             <div className="chat-prompts">
               {(props.contextLabel ? ["Walk me through it step by step", "Give me a hint", "Quiz me on this"] : STARTERS).map((prompt) => (
@@ -624,7 +627,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
               ))}
             </div>
             {props.tutor && !props.tutor.signedIn && (
-              <p className="chat-guest-note">Guest chats and uploads are saved on the site for this browser and sync when you sign in.</p>
+              <p className="chat-guest-note">Guest chats are saved on the site for this browser and sync when you sign in. Sign in to upload files.</p>
             )}
           </div>
         )}
