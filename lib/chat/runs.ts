@@ -3,6 +3,7 @@ import type { TutorScope } from "./tutor";
 import {directions} from "./study";
 import {verifyQuiz} from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
+import { settleCleanup, waitUntil } from "@/lib/worker-context";
 import { fitContext, jsonOutput } from "./context";
 import { auxiliaryEffort, chatConfiguration, type ChatModel } from "./models";
 import {
@@ -193,8 +194,18 @@ export async function startRun(
   const writer = flow.writable.getWriter();
   const encoder = new TextEncoder();
   let cancelled = false;
+  let finalized = false;
+  let cleanupAttempted = false;
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   let saving = false;
+  const stopHeartbeat = () => {
+    if (heartbeat !== undefined) {
+      clearInterval(heartbeat);
+      heartbeat = undefined;
+    }
+  };
+  const isStopped = () =>
+    cancelled || request.signal.aborted || stopper.signal.aborted;
   let text = "";
   let reasoning = "";
   let reasoningSummary = "";
@@ -231,7 +242,7 @@ export async function startRun(
     stopper.abort();
   });
 
-  void (async () => {
+  const streamTask = (async () => {
     try {
       heartbeat = setInterval(() => {
         if (saving || cancelled || signal.aborted) return;
@@ -241,6 +252,7 @@ export async function startRun(
             if (result.cancelled) {
               cancelled = true;
               stopper.abort();
+              stopHeartbeat();
             }
           })
           .catch(() => {})
@@ -476,10 +488,8 @@ export async function startRun(
       const quizEligible = !createdQuiz && eligible;
       signal.throwIfAborted();
       const saved = await save("complete", quizEligible);
-      if (heartbeat !== undefined) {
-        clearInterval(heartbeat);
-        heartbeat = undefined;
-      }
+      finalized = true;
+      stopHeartbeat();
       const message =
         saved.message ?? (await getMessage(threadId, run.assistantId));
       await emit("done", { message });
@@ -496,30 +506,44 @@ export async function startRun(
         }).catch(() => {});
       }
     } catch (error) {
-      const stopped =
-        cancelled || request.signal.aborted || stopper.signal.aborted;
-      await save(stopped ? "cancelled" : "interrupted").catch(() => {});
+      stopHeartbeat();
+      const stopped = isStopped();
+      if (!finalized && !cleanupAttempted) {
+        cleanupAttempted = true;
+        const saved = await settleCleanup(
+          save(stopped ? "cancelled" : "interrupted"),
+        );
+        if (saved !== undefined) finalized = true;
+      }
       if (!stopped) {
         console.warn(tutor ? "course_tutor_run" : "private_chat_run", {
           status: error instanceof ProviderError ? error.status : undefined,
           kind: error instanceof ProviderError ? error.code : "interrupted",
         });
-        await writer
-          .write(
+        await settleCleanup(
+          writer.write(
             encoder.encode(
               "event: error\ndata: " +
                 JSON.stringify({ error: shownError(error) }) +
                 "\n\n",
             ),
-          )
-          .catch(() => {});
+          ),
+        );
       }
     } finally {
-      if (heartbeat !== undefined) clearInterval(heartbeat);
-
-      await writer.close().catch(() => {});
+      stopHeartbeat();
+      const stopped = isStopped();
+      if (!finalized && !cleanupAttempted) {
+        cleanupAttempted = true;
+        const saved = await settleCleanup(
+          save(stopped ? "cancelled" : "interrupted"),
+        );
+        if (saved !== undefined) finalized = true;
+      }
+      await settleCleanup(stopped ? writer.abort() : writer.close());
     }
   })();
+  waitUntil(streamTask);
 
   return new Response(flow.readable, {
     headers: {
