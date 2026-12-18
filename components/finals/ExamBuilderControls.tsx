@@ -5,8 +5,6 @@ import { Search } from "lucide-react";
 import type { CustomFocus } from "@/lib/finals/custom-types";
 import type { Objective } from "@/lib/finals/types";
 
-const defaultCounts = [5, 10, 15, 20, 25, 30, 40, 50, 60, 72, 80, 90, 100];
-
 export function filterObjectivesByTopic(
   objectives: Objective[],
   topics: string[],
@@ -62,16 +60,6 @@ export function ExamBuilderControls({
   const boundedTotal = Math.max(1, Math.min(total || 1, safeLimit));
   const boundedCalculations = Math.max(0, Math.min(calculations || 0, boundedTotal));
 
-  const countChoices = useMemo(() => {
-    const values = new Set<number>([
-      1,
-      boundedTotal,
-      safeLimit,
-      ...defaultCounts.filter((count) => count <= safeLimit),
-    ]);
-    return [...values].sort((a, b) => a - b);
-  }, [boundedTotal, safeLimit]);
-
   const query = focusSearch.trim().toLowerCase();
   const matchingTopics = useMemo(
     () =>
@@ -110,16 +98,21 @@ export function ExamBuilderControls({
 
         <label className="field">
           Question count
-          <select
+          <input
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={safeLimit}
+            step={1}
             value={boundedTotal}
-            onChange={(event) => onTotalChange(Number(event.target.value))}
-          >
-            {countChoices.map((count) => (
-              <option key={count} value={count}>
-                {count} {count === 1 ? "question" : "questions"}
-              </option>
-            ))}
-          </select>
+            onChange={(event) => {
+              const parsed = Number.parseInt(event.target.value, 10);
+              const clamped = Number.isFinite(parsed)
+                ? Math.max(1, Math.min(safeLimit, parsed))
+                : 1;
+              onTotalChange(clamped);
+            }}
+          />
         </label>
 
         {showCalculations && (

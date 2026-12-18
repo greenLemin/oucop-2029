@@ -1,3 +1,4 @@
+import { CLIENT_TAB_ID_PATTERN } from "@/lib/finals/build-progress";
 import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
 import { findCourse } from "@/lib/finals/catalog";
@@ -30,11 +31,12 @@ const settings = z.object({
     z.object({ kind: z.literal("objectives"), ids }),
   ]),
 });
+const clientTabId = z.string().trim().regex(CLIENT_TAB_ID_PATTERN).optional();
 const actions = z.discriminatedUnion("action", [
   z.object({action:z.literal("shorten"),id:uuid,revision:z.number().int()}),
   z.object({action:z.literal("replace"),id:uuid,revision:z.number().int(),number:z.number().int().min(1).max(100)}),
   z.object({ action: z.literal("create"), id: uuid, title, settings }),
-  z.object({ action: z.literal("advance"), id: uuid, revision: z.number().int().nonnegative().safe().optional() }),
+  z.object({ action: z.literal("advance"), id: uuid, revision: z.number().int().nonnegative().safe().optional(), clientTabId }),
   z.object({ action: z.literal("pause"), id: uuid, revision: z.number().int().nonnegative().safe().optional() }),
   z.object({ action: z.literal("resume"), id: uuid, revision: z.number().int().nonnegative().safe().optional(), automatic: z.boolean().optional() }),
   z.object({ action: z.literal("delete"), id: uuid, revision: z.number().int().nonnegative().safe() }),
@@ -153,7 +155,7 @@ export async function POST(request: Request, context: Context) {
       case "advance":
         await requireGenerationProvider();
         return builderResponse(await advanceBuild(scope, action.id,
-          AbortSignal.any([request.signal, AbortSignal.timeout(95_000)]), action.revision));
+          AbortSignal.any([request.signal, AbortSignal.timeout(95_000)]), action.revision, action.clientTabId));
       case "pause": return summaryResponse(await setSavedStatus(scope, action.id, "paused", false, action.revision));
       case "resume": {
         const row = await findSaved(scope, action.id);
