@@ -1,7 +1,7 @@
+import { database } from "@/db";
 import { config, db, FinalsError } from "./db";
 
 export type AdmissionInput = { user: string; pool: string; clientIp?: string };
-type Scope = { key: string; callsPerMinute: number; concurrent: number };
 
 const windowMs = 60_000;
 const activeMs = 135_000;
@@ -38,45 +38,38 @@ export async function admitProviderCall(input: AdmissionInput) {
   const callId = crypto.randomUUID();
   const windowStart = Math.floor(now / windowMs) * windowMs;
   const expiresAt = windowStart + windowMs * 2;
+  const activeExpiresAt = now + activeMs;
   const { userKey, ipKey, userLimit } = await scopesFor(input);
-  const scopes: Scope[] = [
-    { key: "user:" + userKey, callsPerMinute: userLimit.callsPerMinute, concurrent: userLimit.concurrent },
-    ...(ipKey ? [{
-      key: "ip:" + ipKey,
-      callsPerMinute: Number(config.FINALS_AI_IP_PER_MINUTE) || 600,
-      concurrent: Number(config.FINALS_AI_IP_CONCURRENT) || 48,
-    }] : []),
-    {
-      key: "global",
-      callsPerMinute: Number(config.FINALS_AI_GLOBAL_PER_MINUTE) || 1_200,
-      concurrent: Number(config.FINALS_AI_GLOBAL_CONCURRENT) || 96,
-    },
-  ];
-  await db().batch([
-    db().prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(now),
-    db().prepare("DELETE FROM finals_ai_active WHERE expires_at<=?").bind(now),
-  ]);
-  const statements = scopes.flatMap((scope) => [
-    db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
-      SELECT ?,?,?,? WHERE (
-        SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?
-      )<?`).bind(callId, scope.key, windowStart, expiresAt, scope.key, windowStart, now, scope.callsPerMinute),
-    db().prepare(`INSERT INTO finals_ai_active(call_id,scope_key,expires_at)
-      SELECT ?,?,? WHERE (
-        SELECT COUNT(*) FROM finals_ai_active WHERE scope_key=? AND expires_at>?
-      )<?`).bind(callId, scope.key, now + activeMs, scope.key, now, scope.concurrent),
-  ]);
-  const results = await db().batch(statements);
-  if (results.some((result) => Number(result.meta.changes ?? 0) !== 1)) {
-    const failed = results.findIndex((result) => Number(result.meta.changes ?? 0) !== 1);
+  const ipPerMinute = ipKey ? Number(config.FINALS_AI_IP_PER_MINUTE) || 600 : null;
+  const ipConcurrent = ipKey ? Number(config.FINALS_AI_IP_CONCURRENT) || 48 : null;
+  const globalPerMinute = Number(config.FINALS_AI_GLOBAL_PER_MINUTE) || 1_200;
+  const globalConcurrent = Number(config.FINALS_AI_GLOBAL_CONCURRENT) || 96;
+
+  const { data, error } = await database().rpc("admit_ai_call", {
+    p_call_id: callId,
+    p_user_scope: "user:" + userKey,
+    p_user_per_minute: userLimit.callsPerMinute,
+    p_user_concurrent: userLimit.concurrent,
+    p_ip_scope: ipKey ? "ip:" + ipKey : null,
+    p_ip_per_minute: ipPerMinute,
+    p_ip_concurrent: ipConcurrent,
+    p_global_per_minute: globalPerMinute,
+    p_global_concurrent: globalConcurrent,
+    p_now: now,
+    p_window_start: windowStart,
+    p_admission_expires_at: expiresAt,
+    p_active_expires_at: activeExpiresAt,
+  });
+  if (error) {
+    console.error("admit_ai_call", error.code);
+    throw Error(error.message);
+  }
+  const outcome = data as { admitted?: boolean; scope?: string; kind?: string } | null;
+  if (!outcome?.admitted) {
     console.warn("finals_ai_admission_denied", {
-      scope: scopes[Math.floor(failed / 2)]?.key.split(":")[0],
-      kind: failed % 2 === 0 ? "rate" : "concurrency",
+      scope: outcome?.scope ?? "unknown",
+      kind: outcome?.kind ?? "unknown",
     });
-    await db().batch([
-      db().prepare("DELETE FROM finals_ai_admissions WHERE call_id=?").bind(callId),
-      db().prepare("DELETE FROM finals_ai_active WHERE call_id=?").bind(callId),
-    ]);
     const retryAfter = Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000));
     throw new FinalsError("AI capacity is busy. Try again in a moment.", 429, { "Retry-After": String(retryAfter) });
   }
