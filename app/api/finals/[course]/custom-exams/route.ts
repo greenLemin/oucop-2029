@@ -78,7 +78,24 @@ export async function GET(request: Request, context: Context) {
     if (id !== null) {
       const parsed = uuid.safeParse(id);
       if (!parsed.success) throw new FinalsError("This saved exam could not be found.", 404);
-      return json(customSummary(await findSaved(scope, parsed.data)));
+      const row = await findSaved(scope, parsed.data);
+      if (params.get('preview') === '1') {
+        if (row.status !== 'ready') {
+          throw new FinalsError("Finish building this exam before inspecting its questions.", 409);
+        }
+        const state = buildState(row);
+        return json({
+          id: row.id,
+          title: row.title,
+          revision: row.revision,
+          questions: state.questions.map((question, index) => ({
+            number: index + 1,
+            stem: question.stem,
+            kind: question.fields?.length ? "calculation" : "multiple-choice",
+          })),
+        });
+      }
+      return json(customSummary(row));
     }
     const offset = Math.max(0, Math.min(3000, Number.parseInt(params.get('offset') ?? '', 10) || 0));
     const generationAvailable = providerAvailable();
