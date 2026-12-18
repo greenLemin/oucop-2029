@@ -5,7 +5,7 @@ import { BookOpen, List, History, Ellipsis, ClipboardList, MessageCircle, Sparkl
 import { courseLink } from "@/lib/finals/links";
 import { latestGuestPractice, latestGuestResult } from "@/lib/finals/guest-store";
 import type { AttemptSummary } from "@/lib/finals/types";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 import { TimeRemaining } from "./TimeRemaining";
 
 type Book = {
@@ -30,7 +30,7 @@ const shortcuts = [
 ] as const;
 
 function StudyTools({ book, list }: { book: Book; list: boolean }) {
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu();
+  const { id, triggerRef, popoverRef, open, close, onKeyDown } = useAnchoredMenu();
   const label = "Study tools for " + book.title;
   return <>
     <button type="button" className="book-tools" ref={triggerRef} popoverTarget={id}
@@ -39,7 +39,7 @@ function StudyTools({ book, list }: { book: Book; list: boolean }) {
       <Ellipsis size={20} aria-hidden />
     </button>
     <div ref={popoverRef} id={id} popover="auto" className="app-popover app-popover-menu book-menu"
-      data-align="end" aria-label={label} role="group">
+      data-align="end" aria-label={label} role="group" onKeyDown={onKeyDown}>
       <div className="app-popover-heading">{book.title}</div>
       {shortcuts.map(([title, query, Icon]) => (
         <a className="app-popover-item" key={query} href={courseLink(book.id) + (query === "?view=tutor" && book.customOnly ? "?view=ask" : query)} onClick={close}>

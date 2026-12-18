@@ -10,10 +10,12 @@ import {
   Plus,
   Sparkles,
 } from "lucide-react";
-import { useAnchoredPopover } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 
 type Props = {
   courseTitle?: string;
+  uploadsAllowed?: boolean;
+  signInHref?: string;
   study: boolean;
   onToggleStudy: () => void;
   quiz: boolean;
@@ -31,6 +33,8 @@ type Props = {
 
 export function ComposerPlusMenu({
   courseTitle,
+  uploadsAllowed = true,
+  signInHref,
   study,
   onToggleStudy,
   quiz,
@@ -45,8 +49,8 @@ export function ComposerPlusMenu({
   onOpenFiles,
   disabled,
 }: Props) {
-  const { id, triggerRef, popoverRef, open, close } =
-    useAnchoredPopover("start");
+  const { id, triggerRef, popoverRef, open, close, onKeyDown } =
+    useAnchoredMenu("top", "start");
 
   return (
     <div className="chat-plus-wrap">
@@ -69,21 +73,37 @@ export function ComposerPlusMenu({
         className="chat-popover chat-plus-popover"
         data-align="start"
         aria-label="Composer options"
+        onKeyDown={onKeyDown}
       >
-        <button
-          type="button"
-          className="chat-menu-item"
-          onClick={() => {
-            close();
-            onAttachClick();
-          }}
-        >
-          <Paperclip size={16} aria-hidden="true" />
-          <span className="chat-menu-text">
-            <strong>Attach files or media</strong>
-            <small>PDFs, slides, docs, images, or video</small>
-          </span>
-        </button>
+        {uploadsAllowed ? (
+          <button
+            type="button"
+            className="chat-menu-item"
+            onClick={() => {
+              close({ restoreFocus: false });
+              onAttachClick();
+            }}
+          >
+            <Paperclip size={16} aria-hidden="true" />
+            <span className="chat-menu-text">
+              <strong>Attach files or media</strong>
+              <small>PDFs, slides, docs, images, or video</small>
+            </span>
+          </button>
+        ) : signInHref ? (
+          <a
+            className="chat-menu-item"
+            href={signInHref}
+            target="_top"
+            onClick={() => close({ restoreFocus: false })}
+          >
+            <Paperclip size={16} aria-hidden="true" />
+            <span className="chat-menu-text">
+              <strong>Sign in to attach files</strong>
+              <small>Upload PDFs, slides, docs, images, or video</small>
+            </span>
+          </a>
+        ) : null}
 
         <button
           type="button"
@@ -123,7 +143,7 @@ export function ComposerPlusMenu({
           type="button"
           className="chat-menu-item"
           onClick={() => {
-            close();
+            close({ restoreFocus: false });
             onOpenSkills();
           }}
         >
@@ -143,7 +163,7 @@ export function ComposerPlusMenu({
           type="button"
           className="chat-menu-item is-secondary"
           onClick={() => {
-            close();
+            close({ restoreFocus: false });
             onOpenSources();
           }}
         >
@@ -164,7 +184,7 @@ export function ComposerPlusMenu({
             type="button"
             className="chat-menu-item is-secondary"
             onClick={() => {
-              close();
+              close({ restoreFocus: false });
               onOpenFiles();
             }}
           >
