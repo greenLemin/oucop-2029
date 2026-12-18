@@ -3706,7 +3706,7 @@
   }
   .library-storage svg { flex: none; }
   @media (max-width: 42rem) {
-    .book-list .book-tools span { display: none; }
+    .book-list .book-tools span:not(.sr-only) { display: none; }
     .book-list .shelf-entry .book-link { gap: .75rem; padding-inline: 0; }
     .book-tools { font-size: .8125rem; margin-top: .1rem; }
     .library-storage { align-items: flex-start; margin-top: .75rem; }
