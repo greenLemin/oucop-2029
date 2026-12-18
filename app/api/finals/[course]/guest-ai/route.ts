@@ -203,8 +203,9 @@ export async function POST(request: Request, context: Context) {
       const id=crypto.randomUUID();
       if(action.action==="shorten"){
         const original=await verifyGuestBuild(action.continuation,course,session);
-        if(original.state.pause?.kind!=="evidence"||!original.state.questions.length)
-          throw new FinalsError("Only a source-limited draft with generated questions can be kept as a partial exam.",409);
+        const isPaused = original.state.questions.length < original.state.settings.total && Boolean(original.state.pause || original.state.issue);
+        if(!isPaused || !original.state.questions.length)
+          throw new FinalsError("Only a paused draft with generated questions can be kept as a partial exam.",409);
         const state=copyExam(original.state.settings,original.state.questions);
         const title=original.title.slice(0,65)+" · verified partial";
         return withCookie(json({id,build:summary(title,state),artifact:await signGuestExamArtifact(guestExamArtifact(id,course,title,state))},201),session.setCookie);

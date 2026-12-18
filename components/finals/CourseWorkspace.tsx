@@ -22,13 +22,14 @@ type Props = {
   attempt?: string;
   question?: string;
   practiceTool?: PracticeTool;
+  onSelectTool?: (tool: PracticeTool) => void;
 };
 
-export function CourseWorkspace({ customOnly, course, format, view, documents, objectives, versions, versionActivity, open, expired, activityUnavailable, calculationTopics, attempt, question, practiceTool }: Props) {
+export function CourseWorkspace({ customOnly, course, format, view, documents, objectives, versions, versionActivity, open, expired, activityUnavailable, calculationTopics, attempt, question, practiceTool, onSelectTool }: Props) {
   if (view === "materials") return <Materials course={course} documents={documents} />;
   if (view === "review") return <Review customOnly={customOnly} hasPreset={versions.length > 0} course={course} objectives={objectives} />;
   return attempt
     ? <Exam customOnly={customOnly} course={course} id={attempt} initialQuestion={question} formulaPages={format.formulaPages} pointsPerQuestion={format.pointsPerQuestion} />
     : <Practice customOnly={customOnly} documents={documents} course={course} objectives={objectives} versions={versions} versionActivity={versionActivity} open={open} expired={expired}
-      activityUnavailable={activityUnavailable} calculationTopics={calculationTopics} format={format} initialTool={practiceTool} />;
+      activityUnavailable={activityUnavailable} calculationTopics={calculationTopics} format={format} initialTool={practiceTool} onSelectTool={onSelectTool} />;
 }

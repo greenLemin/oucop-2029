@@ -28,6 +28,10 @@ export type ProviderProgress = {
   lastKind?: string;
   serviceCode?: string;
 };
+export type QuestionPreview = {
+  number: number;
+  stem: string;
+};
 export type CustomSummary = {
   stage?: "drafting"|"verifying"|"ready";
   id: string;
@@ -37,6 +41,7 @@ export type CustomSummary = {
   readyCount: number;
   multipleChoiceReady: number;
   calculationsReady: number;
+  questionPreviews?: QuestionPreview[];
   issue: string | null;
   pause?: BuildPause;
   providerProgress?: ProviderProgress;

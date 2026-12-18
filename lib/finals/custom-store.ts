@@ -118,6 +118,12 @@ export function buildState(row: SavedRow): BuildState {
   return parsed;
 }
 
+function truncateStem(stem: string, maxLength = 120): string {
+  const compact = stem.replace(/\s+/g, " ").trim();
+  if (compact.length <= maxLength) return compact;
+  return compact.slice(0, maxLength - 1).trimEnd() + "…";
+}
+
 export function customSummary(row: SavedRow): CustomSummary {
   const state = buildState(row);
   const calculationsReady = state.questions.filter((item) => item.fields?.length).length;
@@ -127,6 +133,12 @@ export function customSummary(row: SavedRow): CustomSummary {
     id: row.id, title: row.title, status: row.status, updatedAt: row.updated_at,
     settings: state.settings, issue: state.issue, pause: state.pause, revision: row.revision, readyCount: state.questions.length,
     calculationsReady, multipleChoiceReady: state.questions.length - calculationsReady,
+    ...(row.status === "ready" ? {
+      questionPreviews: state.questions.map((item, index) => ({
+        number: item.number ?? index + 1,
+        stem: truncateStem(item.stem),
+      })),
+    } : {}),
     ...(failed ? { providerProgress: {
       kind: failed.kind, stage: failed.stage ?? "builder", attempts: failed.attempts, limit: providerAttemptLimit,
       lastKind: failed.lastKind,
@@ -147,7 +159,7 @@ export async function findSaved(scope: SavedScope, id: string) {
 
 // Attempts may still need the original question set for scoring and review.
 export async function deleteSaved(scope: SavedScope, id: string, revision: number) {
-  const where = "id=? AND user_id=? AND course=? AND revision=? AND lease_until<=?";
+  const where = "id=? AND user_id=? AND course=? AND revision=? AND (status='paused' OR lease_until<=?)";
   const args = [id, scope.user, scope.course, revision, Date.now()];
   const [removed, retained] = await db().batch([
     db().prepare(`DELETE FROM finals_custom_exams WHERE ${where} AND status<>'deleted'
@@ -179,7 +191,7 @@ export async function setSavedStatus(
   for (let cycle = 0; cycle < 4; cycle++) {
     const row = await findSaved(scope, id);
     if (row.status === "ready" || (row.status === status && status === "building")) return row;
-    if (status === "paused" && row.status === "paused" && buildState(row).pause?.kind === "user") return row;
+    if (status === "paused" && row.status === "paused" && buildState(row).pause?.kind === "user" && row.lease === null && row.lease_until <= 0) return row;
     if (expectedRevision !== undefined && cycle === 0 && row.revision !== expectedRevision) {
       expectedRevision = row.revision;
       continue;
@@ -207,7 +219,7 @@ export async function setSavedStatus(
       delete state.pause;
     }
     const result = status === "paused"
-      ? await db().prepare(`UPDATE finals_custom_exams SET status='paused',state=?,updated_at=?,revision=revision+1
+      ? await db().prepare(`UPDATE finals_custom_exams SET status='paused',lease=NULL,lease_until=0,state=?,updated_at=?,revision=revision+1
           WHERE id=? AND user_id=? AND course=? AND status IN ('building','paused') AND revision=?`)
         .bind(JSON.stringify(state), Date.now(), id, scope.user, scope.course, row.revision).run()
       : await db().prepare(`UPDATE finals_custom_exams SET status='building',state=?,updated_at=?,revision=revision+1

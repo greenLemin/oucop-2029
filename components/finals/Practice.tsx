@@ -36,15 +36,16 @@ function useStart(course: string) {
   return { start, busy, error };
 }
 
-export function Practice({ customOnly, documents, course, versions, objectives, versionActivity, open, expired, activityUnavailable, calculationTopics, format, initialTool }: {
+export function Practice({ customOnly, documents, course, versions, objectives, versionActivity, open, expired, activityUnavailable, calculationTopics, format, initialTool, onSelectTool }: {
   customOnly?: boolean; documents: DocumentSummary[]; course: string; versions: string[]; objectives: Objective[];
   versionActivity: VersionActivity[];
   open: AttemptSummary | null; expired: AttemptSummary | null; activityUnavailable: boolean; calculationTopics: string[]; format: PracticeFormat;
-  initialTool?: PracticeTool;
+  initialTool?: PracticeTool; onSelectTool?: (tool: PracticeTool) => void;
 }) {
   const hasPreset = versions.length > 0;
   const hasDrills = hasPreset || calculationTopics.length > 0;
-  const [tool, setTool] = useState<PracticeTool>(initialTool ?? (hasPreset ? "premade" : "ai"));
+  const [uncontrolledTool, setUncontrolledTool] = useState<PracticeTool>(initialTool ?? (hasPreset ? "premade" : "ai"));
+  const tool = onSelectTool && initialTool ? initialTool : uncontrolledTool;
   const [version, setVersion] = useState(versions[0]);
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
@@ -54,19 +55,24 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   const { start, busy, error } = useStart(course);
 
   useEffect(() => {
+    if (onSelectTool) return;
     const restore = () => {
-      const tool = new URLSearchParams(location.search).get("tool");
-      setTool(tool === "drills" && hasDrills ? "drills" : tool === "ai" || !hasPreset ? "ai" : "premade");
+      const next = new URLSearchParams(location.search).get("tool");
+      setUncontrolledTool(next === "drills" && hasDrills ? "drills" : next === "ai" || !hasPreset ? "ai" : "premade");
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [hasDrills, hasPreset]);
+  }, [hasDrills, hasPreset, onSelectTool]);
 
   function selectTool(next: PracticeTool) {
+    if (onSelectTool) {
+      onSelectTool(next);
+      return;
+    }
     const url = new URL(location.href);
     url.searchParams.set("tool", next);
     window.history.pushState(window.history.state, "", url);
-    setTool(next);
+    setUncontrolledTool(next);
   }
 
   return <div className="workspace">

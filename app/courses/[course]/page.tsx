@@ -3,11 +3,10 @@ import { notFound, redirect } from "next/navigation";
 import { chatAllowed } from "@/lib/chat/access";
 import { getAccount } from "@/app/account";
 import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
+import { CourseShell } from "@/components/finals/CourseShell";
 import { CourseWorkspace } from "@/components/finals/CourseWorkspace";
 import { GuestPractice } from "@/components/finals/GuestPractice";
-import { GuestMerge } from "@/components/finals/GuestMerge";
 import { ChatDesk } from "@/components/chat/ChatDesk";
-import { Materials } from "@/components/finals/Materials";
 import { activeCourses, findCourse } from "@/lib/finals/catalog";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import { finalObjectives } from "@/lib/finals/final-scope";
@@ -59,7 +58,6 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const defaultTab = "practice";
   const current = tabs.find((tab) => tab === view) ?? (get("attempt") ? "practice" : defaultTab);
   const attemptId = get("attempt");
-  const tabLink = (tab: typeof current) => path + (tab === defaultTab ? "" : "?view=" + tab);
   const returnParams = new URLSearchParams();
   for (const name of ["view", "attempt", "question", "focus", "tool", "section", "filter", "result"]) {
     const value = get(name);
@@ -70,7 +68,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const canChat = chatAllowed(user);
 
   const activity =
-    user && current === "practice" && !get("attempt")
+    user && !attemptId
       ? await latestCoursePractice({ user: user.userId, course, data: catalog.data }).catch(() => undefined)
       : null;
   const objectives = finalObjectives(catalog.data);
@@ -86,7 +84,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
         )
       : [];
   const examVersions = Object.keys(catalog.data.exams);
-  const offlineHealthExams = current === "practice" && !attemptId && await healthExamsUnavailable(course, catalog.data);
+  const offlineHealthExams = !attemptId && await healthExamsUnavailable(course, catalog.data);
   const versions = offlineHealthExams ? [] : examVersions;
   const hasMocks = versions.some(isMockVersion);
   const format = {
@@ -127,9 +125,9 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const tool = get("tool");
   const practiceTool =
     tool === "ai" || tool === "drills" || tool === "premade" ? tool : undefined;
-  const guestPractice = !user && (current === "practice" || current === "review");
+  const guestPractice = !user && !attemptId;
   const revisions = guestPractice ? await guestRevisions(course, catalog.data, versions).catch(() => null) : null;
-  const drillableIds = guestPractice && !attemptId && revisions
+  const drillableIds = guestPractice && revisions
     ? [...new Set(guestDrillPool(catalog.data, versions).flatMap(q => q.objectiveIds))] : [];
   // Evidence page lists are used server-side. The picker and local grader
   // need only the objective labels, including those on historical attempts.
@@ -158,7 +156,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
         }
         id="main-content"
       >
-        {!attemptId && (
+        {!attemptId ? (
           <>
             <div className="course-header-band" data-course={course}>
               <div className="course-heading">
@@ -169,28 +167,14 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                 </div>
               </div>
             </div>
-            <nav aria-label="Course navigation" className="course-nav">
-              {tabs.map((tab) => (
-                <a key={tab} href={tabLink(tab)} aria-current={current === tab ? "page" : undefined}>
-                  {tab === "ask" ? "Tutor" : tab}
-                </a>
-              ))}
-            </nav>
-          </>
-        )}
-
-        {user ? (
-          <>
-            {!attemptId && <GuestMerge />}
-            {offlineHealthExams && (
-              <p className="notice" role="status" style={{ marginTop: "1rem" }}>
-                Health Module practice finals will appear here when their source PDFs finish importing.
-              </p>
-            )}
-            <CourseWorkspace
-              customOnly={catalog.customOnly}
+            <CourseShell
               course={course}
-              view={current}
+              customOnly={catalog.customOnly}
+              signedIn={Boolean(user)}
+              tabs={tabs}
+              initialTab={current}
+              initialTool={practiceTool}
+              offlineHealthExams={offlineHealthExams}
               documents={documents}
               objectives={objectives}
               versions={versions}
@@ -200,45 +184,56 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
               expired={activity?.expired ?? null}
               activityUnavailable={activity === undefined}
               calculationTopics={calculationTopics}
-              attempt={attemptId}
-              question={get("question")}
-              practiceTool={practiceTool}
+              revisions={revisions}
+              drillableIds={drillableIds}
+              calculationDocuments={catalog.data.documents.map(({ id, title }) => ({ id, title }))}
+              guestObjectives={guestObjectives.filter(o => activeIds.has(o.id))}
+              historicalObjectives={catalog.data.finalScope ? guestObjectives : undefined}
+              practicePdf={offlineHealthExams ? undefined : practicePdf}
             />
           </>
+        ) : user ? (
+          <CourseWorkspace
+            customOnly={catalog.customOnly}
+            course={course}
+            view={current}
+            documents={documents}
+            objectives={objectives}
+            versions={versions}
+            format={format}
+            versionActivity={activity?.versions ?? []}
+            open={activity?.open ?? null}
+            expired={activity?.expired ?? null}
+            activityUnavailable={activity === undefined}
+            calculationTopics={calculationTopics}
+            attempt={attemptId}
+            question={get("question")}
+            practiceTool={practiceTool}
+          />
         ) : (
-          <>
-            {offlineHealthExams && (
-              <p className="notice" role="status" style={{ marginTop: "1rem" }}>
-                Health Module practice finals will appear here when their source PDFs finish importing.
-              </p>
-            )}
-            {current === "materials" ? (
-              <Materials course={course} documents={documents} />
-            ) : (
-              <GuestPractice documents={documents}
-                course={course}
-                customOnly={catalog.customOnly}
-                examDetails={format.versions}
-                revisions={revisions}
-                drillableIds={drillableIds}
-                calculationDocuments={catalog.data.documents.map(({ id, title }) => ({ id, title }))}
-                objectives={guestObjectives.filter(o => activeIds.has(o.id))}
-                historicalObjectives={catalog.data.finalScope ? guestObjectives : undefined}
-                hasPremade={versions.length > 0}
-                practicePdf={offlineHealthExams ? undefined : practicePdf}
-                formulaPages={format.formulaPages}
-                suggestedMinutes={format.suggestedMinutes}
-                pointsPerQuestion={format.pointsPerQuestion}
-                initialAttempt={attemptId}
-                initialQuestion={get("question")}
-                initialSection={
-                  current === "review"
-                    ? "review"
-                    : practiceTool ?? (versions.length ? "premade" : "ai")
-                }
-              />
-            )}
-          </>
+          <GuestPractice
+            documents={documents}
+            course={course}
+            customOnly={catalog.customOnly}
+            examDetails={format.versions}
+            revisions={revisions}
+            drillableIds={drillableIds}
+            calculationDocuments={catalog.data.documents.map(({ id, title }) => ({ id, title }))}
+            objectives={guestObjectives.filter(o => activeIds.has(o.id))}
+            historicalObjectives={catalog.data.finalScope ? guestObjectives : undefined}
+            hasPremade={versions.length > 0}
+            practicePdf={offlineHealthExams ? undefined : practicePdf}
+            formulaPages={format.formulaPages}
+            suggestedMinutes={format.suggestedMinutes}
+            pointsPerQuestion={format.pointsPerQuestion}
+            initialAttempt={attemptId}
+            initialQuestion={get("question")}
+            initialSection={
+              current === "review"
+                ? "review"
+                : practiceTool ?? (versions.length ? "premade" : "ai")
+            }
+          />
         )}
       </main>
     </>

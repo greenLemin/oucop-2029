@@ -47,13 +47,16 @@ function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestB
 
 export function GuestPractice({
   documents, course, examDetails, revisions, drillableIds, calculationDocuments = [], objectives, historicalObjectives = objectives, formulaPages, pointsPerQuestion, suggestedMinutes, customOnly,
-  hasPremade, practicePdf, initialAttempt, initialQuestion, initialSection,
+  hasPremade, practicePdf, initialAttempt, initialQuestion, initialSection, controlledView, controlledTool, onSelectTool,
 }: {
   documents: import("@/lib/finals/types").DocumentSummary[]; course: string; examDetails: PracticeFormat["versions"]; revisions: GuestBanks["revisions"]; drillableIds: string[];
   calculationDocuments?: { id: string; title: string }[];
   objectives: Objective[]; historicalObjectives?: Objective[]; formulaPages: Record<string, number>; pointsPerQuestion?: number; suggestedMinutes?: number; customOnly?: boolean;
   hasPremade: boolean; practicePdf?: string;
   initialAttempt?: string; initialQuestion?: string; initialSection: Section;
+  controlledView?: "practice" | "review";
+  controlledTool?: PracticeTool;
+  onSelectTool?: (tool: PracticeTool) => void;
 }) {
   const versions = Object.keys(examDetails);
   const correctionsUnavailable = !revisions;
@@ -67,7 +70,10 @@ export function GuestPractice({
   const { section: reviewSection, filter, navigate } = useReviewNavigation();
   const [visibleReviewCount, setVisibleReviewCount] = useState(10);
   const [onlyUnpracticed, setOnlyUnpracticed] = useState(false);
-  const [section, setSection] = useState<Section>(initialSection);
+  const [uncontrolledSection, setUncontrolledSection] = useState<Section>(initialSection);
+  const section: Section = controlledView
+    ? (controlledView === "review" ? "review" : (controlledTool ?? (hasPremade ? "premade" : "ai")))
+    : uncontrolledSection;
   const [selectedId, setSelectedId] = useState(initialAttempt ?? "");
   const [selectedQuestion, setSelectedQuestion] = useState(initialQuestion ?? "");
   const [unfinished, setUnfinished] = useState<GuestAttemptSummary>();
@@ -109,22 +115,27 @@ export function GuestPractice({
   const chooseSection = useCallback((next: Section) => {
     setSelectedQuestion("");
     setSelectedId("");
-    setSection(next);
+    if (controlledView && next !== "review" && onSelectTool) {
+      onSelectTool(next);
+      return;
+    }
+    setUncontrolledSection(next);
     updateLocation(next);
-  }, [updateLocation]);
+  }, [controlledView, onSelectTool, updateLocation]);
 
   useEffect(() => {
+    if (controlledView) return;
     const restore = () => {
       const params = new URLSearchParams(window.location.search);
       setSelectedId(params.get("attempt") ?? "");
       setSelectedQuestion(params.get("question") ?? "");
       const tool = params.get("tool");
-      setSection(params.get("view") === "review" ? "review" :
+      setUncontrolledSection(params.get("view") === "review" ? "review" :
         tool === "ai" || tool === "drills" || tool === "premade" ? tool : !hasPremade ? "ai" : "premade");
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [hasPremade]);
+  }, [controlledView, hasPremade]);
 
   // The exam owns its current attempt. Loading history here would regrade the
   // entire course in the background on every answer and cursor change.
