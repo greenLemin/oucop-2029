@@ -1,7 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -73,17 +81,87 @@ function CopyableCodeBlock({ children }: { children?: ReactNode }) {
   );
 }
 
-function QuizText({ text }: { text: string }) {
+const QUIZ_REMARK_PLUGINS: ComponentProps<typeof ReactMarkdown>["remarkPlugins"] = [
+  remarkMath,
+];
+const QUIZ_REHYPE_PLUGINS: ComponentProps<typeof ReactMarkdown>["rehypePlugins"] = [
+  rehypeKatex,
+];
+const QUIZ_MARKDOWN_COMPONENTS: Components = {
+  p: ({ children }) => <span>{children}</span>,
+};
+
+const EMPTY_CITATIONS: NonNullable<Message["citations"]> = [];
+const DEFAULT_ASSISTANT_REMARK_PLUGINS: ComponentProps<
+  typeof ReactMarkdown
+>["remarkPlugins"] = [remarkGfm, remarkMath, [remarkCitationLinks, EMPTY_CITATIONS]];
+const ASSISTANT_REHYPE_PLUGINS: ComponentProps<
+  typeof ReactMarkdown
+>["rehypePlugins"] = [rehypeKatex, rehypeHighlight];
+const ASSISTANT_MARKDOWN_COMPONENTS: Components = {
+  pre: ({ children }) => <CopyableCodeBlock>{children}</CopyableCodeBlock>,
+  a: ({ href, children }) => {
+    const isCitation =
+      href && /^\/(?:api\/(?:finals|chat)\/|chat\/source\/)/.test(href);
+    return (
+      <a
+        href={href}
+        className={isCitation ? "chat-inline-cite" : undefined}
+        target={
+          isCitation || /\.pdf(?:[?#]|$)/i.test(href ?? "")
+            ? "_blank"
+            : undefined
+        }
+        rel="noreferrer"
+      >
+        {children}
+      </a>
+    );
+  },
+};
+
+const EMPTY_CHECKPOINTS: Checkpoint[] = [];
+
+const QuizText = memo(function QuizText({ text }: { text: string }) {
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkMath]}
-      rehypePlugins={[rehypeKatex]}
-      components={{ p: ({ children }) => <span>{children}</span> }}
+      remarkPlugins={QUIZ_REMARK_PLUGINS}
+      rehypePlugins={QUIZ_REHYPE_PLUGINS}
+      components={QUIZ_MARKDOWN_COMPONENTS}
     >
       {text}
     </ReactMarkdown>
   );
-}
+});
+
+const AssistantMarkdown = memo(function AssistantMarkdown({
+  text,
+  citations,
+}: {
+  text: string;
+  citations?: Message["citations"];
+}) {
+  const remarkPlugins = useMemo<
+    ComponentProps<typeof ReactMarkdown>["remarkPlugins"]
+  >(
+    () =>
+      citations && citations.length > 0
+        ? [remarkGfm, remarkMath, [remarkCitationLinks, citations]]
+        : DEFAULT_ASSISTANT_REMARK_PLUGINS,
+    [citations],
+  );
+  return (
+    <div className="chat-markdown">
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={ASSISTANT_REHYPE_PLUGINS}
+        components={ASSISTANT_MARKDOWN_COMPONENTS}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+});
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -162,7 +240,323 @@ const STARTERS = [
   "Quiz me on a topic",
 ];
 
-export function ChatMessageList(props: Props) {
+type MessageRowProps = {
+  message: Message;
+  checkpoints: Checkpoint[];
+  isStreaming: boolean;
+  liveReasoning: string;
+  liveSummary: string;
+  siblingMap: ReturnType<typeof buildSiblingMap>;
+  branches: BranchRef[];
+  busy: boolean;
+  library?: Library;
+  answers?: Record<string, number>;
+  onFollow: (p: string) => void;
+  onAnswerChange: (questionId: string, choiceIndex: number) => void;
+  onGradeQuiz: (quizId: string, questionIds: string[]) => Promise<void>;
+  onDrillQuiz: (quizId: string) => void;
+  onEdit: (message: Message) => void;
+  onRegenerate: (messageId: string) => void;
+  onQuizFrom: (messageId: string) => void;
+  onSwitchBranch: (headId: string) => void;
+  onOpenCheckpoint: (checkpoint: Checkpoint) => void;
+};
+
+export const MessageRow = memo(function MessageRow({
+  message: m,
+  checkpoints: msgCheckpoints,
+  isStreaming: isStreamingThis,
+  liveReasoning,
+  liveSummary,
+  siblingMap,
+  branches,
+  busy,
+  library,
+  answers,
+  onFollow,
+  onAnswerChange,
+  onGradeQuiz,
+  onDrillQuiz,
+  onEdit,
+  onRegenerate,
+  onQuizFrom,
+  onSwitchBranch,
+  onOpenCheckpoint,
+}: MessageRowProps) {
+  const thinkingText = isStreamingThis
+    ? liveReasoning || liveSummary || m.reasoning || ""
+    : m.reasoning || m.reasoningSummary || "";
+  const showThinking =
+    m.role === "assistant" &&
+    (Boolean(thinkingText) || (isStreamingThis && !m.text));
+
+  if (m.role === "user") {
+    return (
+      <article className="chat-turn is-user">
+        {msgCheckpoints.map((c) => (
+          <div className="chat-checkpoint-divider" key={c.id}>
+            <button type="button" onClick={() => onOpenCheckpoint(c)}>
+              Earlier messages summarized
+            </button>
+          </div>
+        ))}
+        <div className="chat-user-wrap">
+          <div className="chat-user-bubble">
+            {m.text}
+            {m.studyContext && (
+              <details className="chat-saved-context">
+                <summary>{m.studyContext.label}</summary>
+                {m.studyContext.context}
+              </details>
+            )}
+          </div>
+          <div className="chat-turn-actions is-user">
+            <BranchSwitcher
+              messageId={m.id}
+              siblingMap={siblingMap}
+              branches={branches}
+              disabled={busy}
+              onSwitch={onSwitchBranch}
+            />
+            <CopyButton text={m.text} />
+            <button
+              type="button"
+              className="chat-action-btn"
+              aria-label="Edit message"
+              onClick={() => onEdit(m)}
+              disabled={busy}
+            >
+              <Pencil size={14} aria-hidden="true" />
+              <span>Edit</span>
+            </button>
+          </div>
+        </div>
+      </article>
+    );
+  }
+
+  return (
+    <article className="chat-turn is-assistant">
+      {msgCheckpoints.map((c) => (
+        <div className="chat-checkpoint-divider" key={c.id}>
+          <button type="button" onClick={() => onOpenCheckpoint(c)}>
+            Earlier messages summarized
+          </button>
+        </div>
+      ))}
+
+      <div className="chat-assistant-body">
+        {showThinking && (
+          <details
+            className="chat-thinking"
+            open={isStreamingThis && !m.text}
+          >
+            <summary>
+              <span
+                className={
+                  "chat-thinking-label" +
+                  (isStreamingThis && !m.text ? " is-live" : "")
+                }
+              >
+                {isStreamingThis && !m.text
+                  ? "Thinking…"
+                  : m.thinkingSeconds && m.thinkingSeconds > 0
+                    ? `Thought for ${m.thinkingSeconds}s`
+                    : "Thought process"}
+              </span>
+              <ChevronDown
+                size={14}
+                className="chat-thinking-chevron"
+                aria-hidden="true"
+              />
+            </summary>
+            {thinkingText ? (
+              <div className="chat-thinking-trace">{thinkingText}</div>
+            ) : null}
+          </details>
+        )}
+
+        {m.text &&
+          !m.quiz &&
+          !(m.status === "complete" && cardLines(m).length) && (
+            <AssistantMarkdown text={m.text} citations={m.citations} />
+          )}
+
+        {m.status === "complete" &&
+          m.text &&
+          (!m.quiz || m.quiz.attempt) && (
+            <SaveResponse library={library} m={m} follow={onFollow} />
+          )}
+        {m.citations?.length ? (
+          <div className="chat-citations" aria-label="Sources">
+            {m.citations.map((c) => (
+              <a
+                href={c.href}
+                key={c.id}
+                className="chat-citation-pill"
+                target="_blank"
+                rel="noreferrer"
+              >
+                <span>{cleanSourceLabel(c.label) || "Source"}</span>
+                <ArrowUpRight size={13} aria-hidden="true" />
+              </a>
+            ))}
+          </div>
+        ) : null}
+
+        {m.quiz && (
+          <div className="chat-quiz-card">
+            <div className="chat-quiz-head">
+              <h3>{m.quiz.title}</h3>
+              {m.quiz.attempt && (
+                <span className="chat-quiz-score">
+                  Score: {m.quiz.attempt.score} / {m.quiz.attempt.total}
+                </span>
+              )}
+            </div>
+            {m.quiz.questions.map((q, qi) => {
+              const result = m.quiz?.attempt?.results.find(
+                (r) => r.id === q.id,
+              );
+              const chosen =
+                m.quiz?.attempt?.answers[q.id] ?? answers?.[q.id];
+              return (
+                <fieldset className="chat-quiz-q" key={q.id}>
+                  <legend>
+                    <span className="chat-quiz-num">{qi + 1}.</span>{" "}
+                    <QuizText text={q.prompt} />
+                  </legend>
+                  <div className="chat-quiz-choices">
+                    {q.choices.map((c, i) => {
+                      const selected = chosen === i;
+                      const isCorrect =
+                        Boolean(result) && result?.answer === i;
+                      const isWrong =
+                        Boolean(result) && selected && !result?.correct;
+                      return (
+                        <label
+                          key={i}
+                          className={
+                            "chat-quiz-choice" +
+                            (selected ? " is-selected" : "") +
+                            (isCorrect ? " is-correct" : "") +
+                            (isWrong ? " is-wrong" : "")
+                          }
+                        >
+                          <input
+                            type="radio"
+                            name={q.id}
+                            checked={selected}
+                            disabled={Boolean(m.quiz?.attempt)}
+                            onChange={() => onAnswerChange(q.id, i)}
+                          />
+                          <span>
+                            <QuizText text={c} />
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {result && (
+                    <p
+                      className={
+                        "chat-quiz-rationale " +
+                        (result.correct ? "is-correct" : "is-wrong")
+                      }
+                    >
+                      <strong>
+                        {result.correct
+                          ? "Correct."
+                          : `Answer: ${q.choices[result.answer]}.`}
+                      </strong>{" "}
+                      {result.rationale}
+                      {result.source && (
+                        <details>
+                          <summary>Check the evidence</summary>
+                          <a
+                            href={result.source.href}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            {result.source.label}
+                          </a>
+                          <p>{result.source.excerpt}</p>
+                        </details>
+                      )}
+                    </p>
+                  )}
+                </fieldset>
+              );
+            })}
+            <div className="chat-quiz-footer">
+              {!m.quiz.attempt ? (
+                <button
+                  type="button"
+                  className="chat-quiz-submit"
+                  disabled={m.quiz.questions.some(
+                    ({ id }) => answers?.[id] === undefined,
+                  )}
+                  onClick={() =>
+                    void onGradeQuiz(
+                      m.quiz!.id,
+                      m.quiz!.questions.map(({ id }) => id),
+                    )
+                  }
+                >
+                  Check answers
+                </button>
+              ) : m.quiz.attempt.score < m.quiz.attempt.total ? (
+                <button
+                  type="button"
+                  className="chat-quiz-drill"
+                  disabled={busy}
+                  onClick={() => onDrillQuiz(m.quiz!.id)}
+                >
+                  Practice missed questions
+                </button>
+              ) : null}
+            </div>
+          </div>
+        )}
+
+        {!isStreamingThis && (
+          <div className="chat-turn-actions">
+            <BranchSwitcher
+              messageId={m.id}
+              siblingMap={siblingMap}
+              branches={branches}
+              disabled={busy}
+              onSwitch={onSwitchBranch}
+            />
+            {m.text && <CopyButton text={m.text} />}
+            <button
+              type="button"
+              className="chat-action-btn"
+              onClick={() => onRegenerate(m.id)}
+              disabled={busy}
+            >
+              <RotateCcw size={14} aria-hidden="true" />
+              <span>Regenerate</span>
+            </button>
+            {m.quizEligible && !m.quiz && m.status === "complete" && (
+              <button
+                type="button"
+                className="chat-quiz-me-pill"
+                onClick={() => onQuizFrom(m.id)}
+                disabled={busy}
+              >
+                <HelpCircle size={14} aria-hidden="true" />
+                <span>Quiz me</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </article>
+  );
+});
+
+export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const lastId = props.messages.at(-1)?.id;
@@ -175,10 +569,22 @@ export function ChatMessageList(props: Props) {
     () => buildSiblingMap(props.branches),
     [props.branches],
   );
+  const checkpointsByMessageId = useMemo(() => {
+    const map = new Map<string, Checkpoint[]>();
+    for (const c of props.checkpoints) {
+      const list = map.get(c.messageId);
+      if (list) list.push(c);
+      else map.set(c.messageId, [c]);
+    }
+    return map;
+  }, [props.checkpoints]);
   const lastAssistantId = props.messages.at(-1)?.id;
-  const hiddenCheckpoints = props.checkpoints
-    .filter((c) => !props.messages.some((m) => m.id === c.messageId))
-    .slice(-1);
+  const hiddenCheckpoints = useMemo(() => {
+    const messageIds = new Set(props.messages.map((m) => m.id));
+    return props.checkpoints
+      .filter((c) => !messageIds.has(c.messageId))
+      .slice(-1);
+  }, [props.checkpoints, props.messages]);
 
   return (
     <div className="chat-scroll-region" ref={pane} onScroll={(event) => {
@@ -235,309 +641,36 @@ export function ChatMessageList(props: Props) {
         ))}
 
         {props.messages.map((m) => {
-          const msgCheckpoints = props.checkpoints.filter(
-            (c) => c.messageId === m.id,
-          );
           const isStreamingThis =
             props.busy && m.role === "assistant" && m.id === lastAssistantId;
-          const thinkingText = isStreamingThis
-            ? props.liveReasoning || props.liveSummary || m.reasoning || ""
-            : m.reasoning || m.reasoningSummary || "";
-          const showThinking =
-            m.role === "assistant" &&
-            (Boolean(thinkingText) || (isStreamingThis && !m.text));
-
-          if (m.role === "user") {
-            return (
-              <article className="chat-turn is-user" key={m.id}>
-                {msgCheckpoints.map((c) => (
-                  <div className="chat-checkpoint-divider" key={c.id}>
-                    <button
-                      type="button"
-                      onClick={() => props.onOpenCheckpoint(c)}
-                    >
-                      Earlier messages summarized
-                    </button>
-                  </div>
-                ))}
-                <div className="chat-user-wrap">
-                  <div className="chat-user-bubble">{m.text}
-                    {m.studyContext && <details className="chat-saved-context">
-                      <summary>{m.studyContext.label}</summary>{m.studyContext.context}
-                    </details>}
-                  </div>
-                  <div className="chat-turn-actions is-user">
-                    <BranchSwitcher
-                      messageId={m.id}
-                      siblingMap={siblingMap}
-                      branches={props.branches}
-                      disabled={props.busy}
-                      onSwitch={props.onSwitchBranch}
-                    />
-                    <CopyButton text={m.text} />
-                    <button
-                      type="button"
-                      className="chat-action-btn"
-                      aria-label="Edit message"
-                      onClick={() => props.onEdit(m)}
-                      disabled={props.busy}
-                    >
-                      <Pencil size={14} aria-hidden="true" />
-                      <span>Edit</span>
-                    </button>
-                  </div>
-                </div>
-              </article>
-            );
-          }
-
           return (
-            <article className="chat-turn is-assistant" key={m.id}>
-              {msgCheckpoints.map((c) => (
-                <div className="chat-checkpoint-divider" key={c.id}>
-                  <button
-                    type="button"
-                    onClick={() => props.onOpenCheckpoint(c)}
-                  >
-                    Earlier messages summarized
-                  </button>
-                </div>
-              ))}
-
-              <div className="chat-assistant-body">
-                {showThinking && (
-                  <details
-                    className="chat-thinking"
-                    open={isStreamingThis && !m.text}
-                  >
-                    <summary>
-                      <span
-                        className={
-                          "chat-thinking-label" +
-                          (isStreamingThis && !m.text ? " is-live" : "")
-                        }
-                      >
-                        {isStreamingThis && !m.text
-                          ? "Thinking…"
-                          : m.thinkingSeconds && m.thinkingSeconds > 0
-                            ? `Thought for ${m.thinkingSeconds}s`
-                            : "Thought process"}
-                      </span>
-                      <ChevronDown
-                        size={14}
-                        className="chat-thinking-chevron"
-                        aria-hidden="true"
-                      />
-                    </summary>
-                    {thinkingText ? (
-                      <div className="chat-thinking-trace">{thinkingText}</div>
-                    ) : null}
-                  </details>
-                )}
-
-                {m.text && !m.quiz && !(m.status==="complete"&&cardLines(m).length) && (
-                  <div className="chat-markdown">
-                    <ReactMarkdown
-                      remarkPlugins={[
-                        remarkGfm,
-                        remarkMath,
-                        [remarkCitationLinks, m.citations ?? []],
-                      ]}
-                      rehypePlugins={[rehypeKatex, rehypeHighlight]}
-                      components={{
-                        pre: ({ children }) => (
-                          <CopyableCodeBlock>{children}</CopyableCodeBlock>
-                        ),
-                        a: ({ href, children }) => {
-                          const isCitation =
-                            href &&
-                            /^\/(?:api\/(?:finals|chat)\/|chat\/source\/)/.test(
-                              href,
-                            );
-                          return (
-                            <a
-                              href={href}
-                              className={
-                                isCitation ? "chat-inline-cite" : undefined
-                              }
-                              target={isCitation || /\.pdf(?:[?#]|$)/i.test(href ?? "") ? "_blank" : undefined}
-                              rel="noreferrer"
-                            >
-                              {children}
-                            </a>
-                          );
-                        },
-                      }}
-                    >
-                      {m.text}
-                    </ReactMarkdown>
-                  </div>
-                )}
-
-                {m.status==="complete"&&m.text&&(!m.quiz||m.quiz.attempt)&&<SaveResponse library={props.library} m={m} follow={props.onFollow}/>}
-                {m.citations?.length ? (
-                  <div className="chat-citations" aria-label="Sources">
-                    {m.citations.map((c) => (
-                      <a
-                        href={c.href}
-                        key={c.id}
-                        className="chat-citation-pill"
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        <span>{cleanSourceLabel(c.label) || "Source"}</span>
-                        <ArrowUpRight size={13} aria-hidden="true" />
-                      </a>
-                    ))}
-                  </div>
-                ) : null}
-
-                {m.quiz && (
-                  <div className="chat-quiz-card">
-                    <div className="chat-quiz-head">
-                      <h3>{m.quiz.title}</h3>
-                      {m.quiz.attempt && (
-                        <span className="chat-quiz-score">
-                          Score: {m.quiz.attempt.score} / {m.quiz.attempt.total}
-                        </span>
-                      )}
-                    </div>
-                    {m.quiz.questions.map((q, qi) => {
-                      const result = m.quiz?.attempt?.results.find(
-                        (r) => r.id === q.id,
-                      );
-                      const chosen =
-                        m.quiz?.attempt?.answers[q.id] ?? props.answers[q.id];
-                      return (
-                        <fieldset className="chat-quiz-q" key={q.id}>
-                          <legend>
-                            <span className="chat-quiz-num">{qi + 1}.</span>{" "}
-                            <QuizText text={q.prompt} />
-                          </legend>
-                          <div className="chat-quiz-choices">
-                            {q.choices.map((c, i) => {
-                              const selected = chosen === i;
-                              const isCorrect =
-                                Boolean(result) && result?.answer === i;
-                              const isWrong =
-                                Boolean(result) &&
-                                selected &&
-                                !result?.correct;
-                              return (
-                                <label
-                                  key={i}
-                                  className={
-                                    "chat-quiz-choice" +
-                                    (selected ? " is-selected" : "") +
-                                    (isCorrect ? " is-correct" : "") +
-                                    (isWrong ? " is-wrong" : "")
-                                  }
-                                >
-                                  <input
-                                    type="radio"
-                                    name={q.id}
-                                    checked={selected}
-                                    disabled={Boolean(m.quiz?.attempt)}
-                                    onChange={() =>
-                                      props.onAnswerChange(q.id, i)
-                                    }
-                                  />
-                                  <span>
-                                    <QuizText text={c} />
-                                  </span>
-                                </label>
-                              );
-                            })}
-                          </div>
-                          {result && (
-                            <p
-                              className={
-                                "chat-quiz-rationale " +
-                                (result.correct ? "is-correct" : "is-wrong")
-                              }
-                            >
-                              <strong>
-                                {result.correct
-                                  ? "Correct."
-                                  : `Answer: ${q.choices[result.answer]}.`}
-                              </strong>{" "}
-                              {result.rationale}
-                              {result.source&&<details><summary>Check the evidence</summary><a href={result.source.href} target="_blank" rel="noreferrer">{result.source.label}</a><p>{result.source.excerpt}</p></details>}
-                            </p>
-                          )}
-                        </fieldset>
-                      );
-                    })}
-                    <div className="chat-quiz-footer">
-                      {!m.quiz.attempt ? (
-                        <button
-                          type="button"
-                          className="chat-quiz-submit"
-                          disabled={m.quiz.questions.some(
-                            ({ id }) => props.answers[id] === undefined,
-                          )}
-                          onClick={() =>
-                            void props.onGradeQuiz(
-                              m.quiz!.id,
-                              m.quiz!.questions.map(({ id }) => id),
-                            )
-                          }
-                        >
-                          Check answers
-                        </button>
-                      ) : m.quiz.attempt.score < m.quiz.attempt.total ? (
-                        <button
-                          type="button"
-                          className="chat-quiz-drill"
-                          disabled={props.busy}
-                          onClick={() => props.onDrillQuiz(m.quiz!.id)}
-                        >
-                          Practice missed questions
-                        </button>
-                      ) : null}
-                    </div>
-                  </div>
-                )}
-
-                {!isStreamingThis && (
-                  <div className="chat-turn-actions">
-                    <BranchSwitcher
-                      messageId={m.id}
-                      siblingMap={siblingMap}
-                      branches={props.branches}
-                      disabled={props.busy}
-                      onSwitch={props.onSwitchBranch}
-                    />
-                    {m.text && <CopyButton text={m.text} />}
-                    <button
-                      type="button"
-                      className="chat-action-btn"
-                      onClick={() => props.onRegenerate(m.id)}
-                      disabled={props.busy}
-                    >
-                      <RotateCcw size={14} aria-hidden="true" />
-                      <span>Regenerate</span>
-                    </button>
-                    {m.quizEligible &&
-                      !m.quiz &&
-                      m.status === "complete" && (
-                        <button
-                          type="button"
-                          className="chat-quiz-me-pill"
-                          onClick={() => props.onQuizFrom(m.id)}
-                          disabled={props.busy}
-                        >
-                          <HelpCircle size={14} aria-hidden="true" />
-                          <span>Quiz me</span>
-                        </button>
-                      )}
-                  </div>
-                )}
-              </div>
-            </article>
+            <MessageRow
+              key={m.id}
+              message={m}
+              checkpoints={
+                checkpointsByMessageId.get(m.id) ?? EMPTY_CHECKPOINTS
+              }
+              isStreaming={isStreamingThis}
+              liveReasoning={isStreamingThis ? props.liveReasoning : ""}
+              liveSummary={isStreamingThis ? props.liveSummary : ""}
+              siblingMap={siblingMap}
+              branches={props.branches}
+              busy={props.busy}
+              library={props.library}
+              answers={m.quiz && !m.quiz.attempt ? props.answers : undefined}
+              onFollow={props.onFollow}
+              onAnswerChange={props.onAnswerChange}
+              onGradeQuiz={props.onGradeQuiz}
+              onDrillQuiz={props.onDrillQuiz}
+              onEdit={props.onEdit}
+              onRegenerate={props.onRegenerate}
+              onQuizFrom={props.onQuizFrom}
+              onSwitchBranch={props.onSwitchBranch}
+              onOpenCheckpoint={props.onOpenCheckpoint}
+            />
           );
         })}
       </div>
     </div>
   );
-}
+});
