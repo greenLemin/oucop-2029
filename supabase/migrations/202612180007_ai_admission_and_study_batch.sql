@@ -484,10 +484,12 @@ begin
                 expect_cte_body := false;
                 saw_cte_body := true;
                 paren_depth := 1;
-              elsif paren_depth = 0 and saw_cte_body
+              elsif paren_depth = 0 and saw_cte_body and main_kw = ''
                  and substr(query, i + 1) ~* '^\s*(\(|(select|insert|update|delete|values|table|with|merge)\M)'
               then
-                -- Parenthesized main statement after the CTE list.
+                -- Parenthesized main statement immediately after the CTE list.
+                -- Once main_kw is set (UPDATE/DELETE/INSERT), top-level parentheses
+                -- belong to expressions/subqueries and must not imply RETURNING.
                 returns_rows := true;
                 exit;
               else

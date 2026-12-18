@@ -76,7 +76,8 @@ async function verifyMigrationContracts() {
     "elsif word = 'returning'",
     "and main_kw in ('insert', 'update', 'delete', 'merge')",
     "if paren_depth = 0 then",
-    "Parenthesized main statement after the CTE list",
+    "and main_kw = ''",
+    "Parenthesized main statement immediately after the CTE list",
   ]) {
     assert.ok(
       batch.includes(scannerContract),
@@ -104,6 +105,15 @@ async function verifyMigrationContracts() {
   assert.ok(
     !overview.includes("unixepoch()"),
     "AiOverview must not use SQLite-only unixepoch() syntax",
+  );
+  assert.match(
+    overview,
+    /\.first<number>\("count"\)/,
+    "AiOverview must read the count column returned by Postgres",
+  );
+  assert.ok(
+    !overview.includes('.first<number>("count(*)")'),
+    "AiOverview must not assume a bare count(*) column name",
   );
 }
 
