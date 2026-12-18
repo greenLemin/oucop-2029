@@ -670,7 +670,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
       questionCount={replacing?.settings.total ?? 1}
       onClose={() => setReplacing(undefined)}
       onConfirm={async (questionNumber) => {
-        if (!replacing) return;
+        if (!replacing) throw new Error("This exam is no longer available.");
         const ok = await copyAction(replacing, "replace", questionNumber, true);
         if (!ok) throw new Error("Another action is in progress. Try again once it finishes.");
       }}

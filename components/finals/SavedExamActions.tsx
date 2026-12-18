@@ -50,7 +50,11 @@ export function SavedExamMenu({
 
   useEffect(() => {
     if (!open) return;
-    const frame = requestAnimationFrame(() => focusMenuItem(popoverRef.current, "first"));
+    const frame = requestAnimationFrame(() => {
+      const panel = popoverRef.current;
+      if (!panel || panel.contains(document.activeElement)) return;
+      focusMenuItem(panel, "first");
+    });
     return () => cancelAnimationFrame(frame);
   }, [open, popoverRef]);
 

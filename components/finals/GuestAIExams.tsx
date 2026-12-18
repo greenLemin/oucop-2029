@@ -766,7 +766,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       }
       onClose={() => setReplaceTarget(null)}
       onConfirm={async (questionNumber) => {
-        if (!replaceTarget) return;
+        if (!replaceTarget) throw new Error("This exam is no longer available.");
         const ok = await copyAction(replaceTarget, "replace", questionNumber, true);
         if (!ok) throw new Error("Another action is in progress. Try again once it finishes.");
       }}
