@@ -6,6 +6,7 @@ export type TutorScope = {
   title: string;
   user: string;
   guest: boolean;
+  unseededGuest?: boolean;
 };
 
 // Use a separate principal even when the student also owns private Study Chat.
