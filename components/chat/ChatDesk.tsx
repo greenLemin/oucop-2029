@@ -551,7 +551,6 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       const decoder = new TextDecoder();
       let buffer = "";
       let ended = false;
-      let streamError = false;
       while (true) {
         const packet = await reader.read().catch((error) => {
           if (controller.signal.aborted || !started) throw error;
