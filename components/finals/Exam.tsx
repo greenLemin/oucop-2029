@@ -572,7 +572,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     };
   }, [attempt, draft, draftAnswer, groups.unanswered]);
 
-  async function updateReviewFlag(questionId: string, flagged: boolean) {
+  const updateReviewFlag = useCallback(async (questionId: string, flagged: boolean) => {
     if (flagBusy) return;
     setFlagBusy(true);
     setFlagError("");
@@ -586,17 +586,25 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             ? [...new Set([...current.flags, questionId])] : current.flags.filter((value) => value !== questionId),
         }));
       }
-      if (resultFilter === "flagged" && !flagged) {
-        const next = attempt?.questions.findIndex(q => q.id !== questionId && flagSet.has(q.id)) ?? -1;
-        if (next >= 0) jump(next);
-        else selectFilter("all");
+      if (resultFilter === "flagged" && !flagged && attempt) {
+        const nextIdx = attempt.questions.findIndex((q) => q.id !== questionId && flagSet.has(q.id));
+        if (nextIdx >= 0) {
+          const url = new URL(location.href);
+          url.searchParams.set("result", resultFilter);
+          url.searchParams.set("question", attempt.questions[nextIdx].id);
+          history.replaceState(history.state, "", url);
+          setIndex(nextIdx);
+          focusQuestion();
+        } else {
+          setResultFilter("all");
+        }
       }
     } catch (cause) {
       setFlagError(messageFrom(cause));
     } finally {
       setFlagBusy(false);
     }
-  }
+  }, [attempt, course, flagBusy, flagSet, focusQuestion, guestTransport, id, resultFilter]);
 
   useLayoutEffect(() => {
     if (!attempt) return;
@@ -701,7 +709,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeFilter, attempt, draft, expired, flagBusy, flagSet, focusQuestion, gradingDeferred, groups, index, pending, questionIndexById, resultFilter, reviewOpen, save, selectChoice, toggleEliminated, unanswered]);
+  }, [activeFilter, attempt, draft, expired, flagBusy, flagSet, focusQuestion, gradingDeferred, groups, index, pending, questionIndexById, resultFilter, reviewOpen, save, selectChoice, toggleEliminated, unanswered, updateReviewFlag]);
 
   async function retryMisses() {
     if (guestTransport && !guestTransport.retryMissed) return;
