@@ -1,26 +1,119 @@
 /// <reference types="vite/client" />
-import { unzipSync, strFromU8 } from "fflate";
+import type { OfficeWorkerResponse } from "./office-extract.worker";
 
-type Page = {
+export type Page = {
   content: string;
   locator: { page?: number; slide?: number; section?: string };
 };
-export type ExtractionOptions = { ocr?: boolean; progress?: (message: string) => void };
+export type ExtractionOptions = {
+  ocr?: boolean;
+  progress?: (message: string) => void;
+};
+export type ExtractionBatch = {
+  pages: Page[];
+  offset: number;
+  done: boolean;
+};
+
 const LIMIT = 25 * 1024 * 1024;
-const MAX_EXPANDED = 100 * 1024 * 1024;
-function xmlText(xml: string): string {
-  const doc = new DOMParser().parseFromString(xml, "application/xml");
-  if (doc.querySelector("parsererror")) throw new Error("Invalid document XML");
-  return Array.from(doc.getElementsByTagNameNS("*", "p"))
-    .map((p) =>
-      Array.from(p.getElementsByTagNameNS("*", "t"))
-        .map((t) => t.textContent || "")
-        .join(""),
-    )
-    .filter(Boolean)
-    .join("\n");
+const PDF_PAGE_CONCURRENCY = 12;
+const CHUNK_SIZE = 19000;
+const UPLOAD_BATCH_MAX_PAGES = 100;
+const UPLOAD_BATCH_MAX_BYTES = 1_500_000;
+const UPLOAD_BATCH_CONCURRENCY = 4;
+const BATCH_ENVELOPE_BYTES = 64;
+
+export async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  task: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let nextIndex = 0;
+  let failed = false;
+  const workers = Array.from({ length: limit }, async () => {
+    while (!failed) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      try {
+        await task(items[index], index);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  });
+  await Promise.all(workers);
 }
-export async function extractDocument(file: File, options: ExtractionOptions = {}): Promise<Page[] | null> {
+
+export function packExtractionBatches(
+  pages: readonly Page[],
+  maxPages = UPLOAD_BATCH_MAX_PAGES,
+  maxBytes = UPLOAD_BATCH_MAX_BYTES,
+): ExtractionBatch[] {
+  if (pages.length === 0) {
+    return [{ pages: [], offset: 0, done: true }];
+  }
+  const encoder = new TextEncoder();
+  const batches: ExtractionBatch[] = [];
+  let current: Page[] = [];
+  let currentOffset = 0;
+  let currentBytes = BATCH_ENVELOPE_BYTES;
+
+  for (let i = 0; i < pages.length; i++) {
+    const page = pages[i];
+    const pageBytes = encoder.encode(JSON.stringify(page)).byteLength;
+    const nextBytes = currentBytes + (current.length > 0 ? 1 : 0) + pageBytes;
+    if (
+      current.length > 0 &&
+      (current.length >= maxPages || nextBytes > maxBytes)
+    ) {
+      batches.push({ pages: current, offset: currentOffset, done: false });
+      current = [];
+      currentOffset = i;
+      currentBytes = BATCH_ENVELOPE_BYTES;
+    }
+    current.push(page);
+    currentBytes += (current.length > 1 ? 1 : 0) + pageBytes;
+  }
+
+  if (current.length > 0) {
+    batches.push({ pages: current, offset: currentOffset, done: true });
+  }
+  return batches;
+}
+
+async function extractOfficeInWorker(file: File): Promise<Page[]> {
+  const [buffer, { default: OfficeExtractWorker }] = await Promise.all([
+    file.arrayBuffer(),
+    import("./office-extract.worker?worker"),
+  ]);
+  const worker = new OfficeExtractWorker();
+  try {
+    return await new Promise<Page[]>((resolve, reject) => {
+      worker.onmessage = (event: MessageEvent<OfficeWorkerResponse>) => {
+        const response = event.data;
+        if (response.ok) resolve(response.pages);
+        else reject(new Error(response.error));
+      };
+      worker.onerror = (event) => {
+        reject(new Error(event.message || "Extraction failed"));
+      };
+      worker.onmessageerror = () => {
+        reject(new Error("Extraction failed"));
+      };
+      worker.postMessage({ buffer, name: file.name }, [buffer]);
+    });
+  } finally {
+    worker.terminate();
+  }
+}
+
+export async function extractDocument(
+  file: File,
+  options: ExtractionOptions = {},
+): Promise<Page[] | null> {
   if (file.size > LIMIT) throw new Error("File exceeds the 25 MB limit");
   const name = file.name.toLowerCase();
   if (name.endsWith(".pdf") || file.type === "application/pdf") {
@@ -31,96 +124,102 @@ export async function extractDocument(file: File, options: ExtractionOptions = {
     pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
     const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() })
       .promise;
-    if (pdf.numPages > 1000)
-      throw new Error("PDF exceeds the 1,000 page limit");
-    const pages: Page[] = [];
-    const emptyPages: { number: number; page: Awaited<ReturnType<typeof pdf.getPage>> }[] = [];
-    for (let i = 1; i <= pdf.numPages; i++) {
-      const page = await pdf.getPage(i);
-      const text = await page.getTextContent();
-      const content = text.items.map((x) => ("str" in x ? x.str : "")).join(" ").trim();
-      pages.push({ content, locator: { page: i } });
-      if (!content) emptyPages.push({ number: i, page });
-    }
-    if (options.ocr && emptyPages.length) {
-      const targets = emptyPages.slice(0, 12);
-      options.progress?.(`Running local English OCR on ${targets.length} scanned page${targets.length === 1 ? "" : "s"}…`);
-      const { createWorker } = await import("tesseract.js");
-      const worker = await createWorker("eng", 1, { workerPath: "/guided-ocr/worker.min.js", corePath: "/guided-ocr/tesseract-core-lstm.wasm.js", langPath: "/guided-ocr", gzip: true });
-      try {
-        for (const target of targets) {
-          options.progress?.(`Reading scanned page ${target.number} of ${pdf.numPages} locally…`);
-          const base=target.page.getViewport({scale:1});
-          const viewport = target.page.getViewport({ scale: Math.min(1.5,2600/Math.max(base.width,base.height)) });
-          const canvas = document.createElement("canvas");
-          canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
-          const context = canvas.getContext("2d");
-          if (!context) continue;
-          await target.page.render({ canvas, canvasContext: context, viewport }).promise;
-          const result = await worker.recognize(canvas);
-          pages[target.number - 1].content = result.data.text.trim();
-          canvas.width = 0; canvas.height = 0;
+    try {
+      if (pdf.numPages > 1000)
+        throw new Error("PDF exceeds the 1,000 page limit");
+      const pages: Page[] = new Array(pdf.numPages);
+      const emptyPageNumbers: number[] = [];
+      const pageNumbers = Array.from(
+        { length: pdf.numPages },
+        (_, index) => index + 1,
+      );
+      await runWithConcurrency(
+        pageNumbers,
+        PDF_PAGE_CONCURRENCY,
+        async (pageNumber) => {
+          const page = await pdf.getPage(pageNumber);
+          try {
+            const text = await page.getTextContent();
+            const content = text.items
+              .map((x) => ("str" in x ? x.str : ""))
+              .join(" ")
+              .trim();
+            pages[pageNumber - 1] = { content, locator: { page: pageNumber } };
+            if (!content) emptyPageNumbers.push(pageNumber);
+          } finally {
+            page.cleanup();
+          }
+        },
+      );
+      emptyPageNumbers.sort((a, b) => a - b);
+      if (options.ocr && emptyPageNumbers.length) {
+        const targets = emptyPageNumbers.slice(0, 12);
+        options.progress?.(
+          `Running local English OCR on ${targets.length} scanned page${targets.length === 1 ? "" : "s"}…`,
+        );
+        const { createWorker } = await import("tesseract.js");
+        const ocrWorker = await createWorker("eng", 1, {
+          workerPath: "/guided-ocr/worker.min.js",
+          corePath: "/guided-ocr/tesseract-core-lstm.wasm.js",
+          langPath: "/guided-ocr",
+          gzip: true,
+        });
+        try {
+          for (const pageNumber of targets) {
+            options.progress?.(
+              `Reading scanned page ${pageNumber} of ${pdf.numPages} locally…`,
+            );
+            const page = await pdf.getPage(pageNumber);
+            try {
+              const base = page.getViewport({ scale: 1 });
+              const viewport = page.getViewport({
+                scale: Math.min(1.5, 2600 / Math.max(base.width, base.height)),
+              });
+              const canvas = document.createElement("canvas");
+              canvas.width = Math.ceil(viewport.width);
+              canvas.height = Math.ceil(viewport.height);
+              const context = canvas.getContext("2d");
+              if (!context) continue;
+              await page.render({ canvas, canvasContext: context, viewport })
+                .promise;
+              const result = await ocrWorker.recognize(canvas);
+              pages[pageNumber - 1].content = result.data.text.trim();
+              canvas.width = 0;
+              canvas.height = 0;
+            } finally {
+              page.cleanup();
+            }
+          }
+        } finally {
+          await ocrWorker.terminate();
         }
-      } finally { await worker.terminate(); }
-      const unreadable = targets.filter(target => !pages[target.number - 1].content).map(target => target.number);
-      const omitted = emptyPages.length - targets.length;
-      options.progress?.(unreadable.length || omitted ? `OCR coverage incomplete. Unreadable pages: ${unreadable.length ? unreadable.join(", ") : "none"}${omitted ? `; OCR limit left ${omitted} pages unread` : ""}.` : `OCR read ${targets.length} scanned page${targets.length === 1 ? "" : "s"} locally.`);
-    } else {
-      const blank = pages.map((page, index) => page.content.trim() ? 0 : index + 1).filter(Boolean);
-      if (blank.length) options.progress?.(`No selectable text on page${blank.length === 1 ? "" : "s"} ${blank.join(", ")}.`);
+        const unreadable = targets.filter(
+          (pageNumber) => !pages[pageNumber - 1].content,
+        );
+        const omitted = emptyPageNumbers.length - targets.length;
+        options.progress?.(
+          unreadable.length || omitted
+            ? `OCR coverage incomplete. Unreadable pages: ${unreadable.length ? unreadable.join(", ") : "none"}${omitted ? `; OCR limit left ${omitted} pages unread` : ""}.`
+            : `OCR read ${targets.length} scanned page${targets.length === 1 ? "" : "s"} locally.`,
+        );
+      } else {
+        const blank = pages
+          .map((page, index) => (page.content.trim() ? 0 : index + 1))
+          .filter(Boolean);
+        if (blank.length)
+          options.progress?.(
+            `No selectable text on page${blank.length === 1 ? "" : "s"} ${blank.join(", ")}.`,
+          );
+      }
+      return pages;
+    } finally {
+      await pdf.cleanup();
     }
-    await pdf.cleanup();
-    return pages;
   }
   if (!name.endsWith(".docx") && !name.endsWith(".pptx")) return null;
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  // Inspect central directory sizes before decompression to prevent ZIP bombs.
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let total = 0,
-    entries = 0;
-  for (let i = 0; i + 46 <= bytes.length; i++)
-    if (view.getUint32(i, true) === 0x02014b50) {
-      const size = view.getUint32(i + 24, true),
-        compressed = view.getUint32(i + 20, true);
-      total += size;
-      entries++;
-      if (
-        size > MAX_EXPANDED ||
-        total > MAX_EXPANDED ||
-        entries > 5000 ||
-        (size > 1024 * 1024 && size > compressed * 200)
-      )
-        throw new Error("Document archive exceeds extraction limits");
-      i +=
-        45 +
-        view.getUint16(i + 28, true) +
-        view.getUint16(i + 30, true) +
-        view.getUint16(i + 32, true);
-    }
-  if (!entries) throw new Error("Invalid document archive");
-  const zip = unzipSync(bytes, {
-    filter: (f) =>
-      name.endsWith(".docx")
-        ? f.name === "word/document.xml"
-        : /^ppt\/slides\/slide\d+\.xml$/.test(f.name),
-  });
-  if (name.endsWith(".docx")) {
-    const data = zip["word/document.xml"];
-    if (!data) throw new Error("Document text is missing");
-    return [
-      { content: xmlText(strFromU8(data)), locator: { section: "Document" } },
-    ];
-  }
-  return Object.entries(zip)
-    .sort(
-      ([a], [b]) =>
-        Number(a.match(/slide(\d+)/)?.[1]) - Number(b.match(/slide(\d+)/)?.[1]),
-    )
-    .map(([path, data]) => ({
-      content: xmlText(strFromU8(data)),
-      locator: { slide: Number(path.match(/slide(\d+)/)?.[1]) },
-    }));
+  return extractOfficeInWorker(file);
 }
+
 export async function videoDuration(file: File): Promise<number | undefined> {
   if (!file.type.startsWith("video/")) return undefined;
   return new Promise((resolve, reject) => {
@@ -144,6 +243,50 @@ export async function videoDuration(file: File): Promise<number | undefined> {
     video.src = url;
   });
 }
+
+export async function uploadExtractedPages(
+  threadId: string,
+  id: string,
+  extracted: readonly Page[],
+  apiBase = "/api/chat",
+) {
+  const pages = extracted.flatMap((page) => {
+    const pieces: Page[] = [];
+    for (let i = 0; i < page.content.length || i === 0; i += CHUNK_SIZE)
+      pieces.push({
+        content: page.content.slice(i, i + CHUNK_SIZE),
+        locator: page.locator,
+      });
+    return pieces;
+  });
+
+  const batches = packExtractionBatches(pages);
+  const endpoint = `${apiBase}/threads/${threadId}/attachments/${id}/extract`;
+
+  const sendBatch = async (batch: ExtractionBatch) => {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(batch),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new Error(body.error || "Extraction failed");
+    }
+  };
+
+  const earlierBatches = batches.slice(0, -1);
+  const finalBatch = batches[batches.length - 1];
+  if (earlierBatches.length > 0) {
+    await runWithConcurrency(
+      earlierBatches,
+      UPLOAD_BATCH_CONCURRENCY,
+      sendBatch,
+    );
+  }
+  await sendBatch(finalBatch);
+}
+
 export async function uploadExtraction(
   threadId: string,
   id: string,
@@ -153,32 +296,5 @@ export async function uploadExtraction(
 ) {
   const extracted = await extractDocument(file, options);
   if (!extracted) return;
-  const pages = extracted.flatMap((page) => {
-    const pieces: Page[] = [];
-    for (let i = 0; i < page.content.length || i === 0; i += 19000)
-      pieces.push({
-        content: page.content.slice(i, i + 19000),
-        locator: page.locator,
-      });
-    return pieces;
-  });
-  const batch = 20;
-  for (let offset = 0; offset < pages.length || offset === 0; offset += batch) {
-    const res = await fetch(
-      `${apiBase}/threads/${threadId}/attachments/${id}/extract`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          pages: pages.slice(offset, offset + batch),
-          offset,
-          done: offset + batch >= pages.length,
-        }),
-      },
-    );
-    if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(body.error || "Extraction failed");
-    }
-  }
+  await uploadExtractedPages(threadId, id, extracted, apiBase);
 }
