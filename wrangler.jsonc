@@ -7,5 +7,8 @@
   "keep_vars": true,
   "preview_urls": true,
   "assets": { "directory": "./dist/client" },
-  "r2_buckets": [{ "binding": "COURSE_PDFS", "bucket_name": "course-pdfs" }]
+  "r2_buckets": [{ "binding": "COURSE_PDFS", "bucket_name": "course-pdfs" }],
+  "triggers": {
+    "crons": ["0 * * * *", "15 3 * * *"]
+  }
 }

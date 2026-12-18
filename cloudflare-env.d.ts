@@ -45,5 +45,6 @@ declare namespace Cloudflare {
     FINALS_PRIVATE_CHAT?: string;
     FINALS_MAINTENANCE?: string;
     FINALS_QUESTION_REPORT_AUTO?: string;
+    FINALS_STORAGE_GC_DRY_RUN?: string;
   }
 }

@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { FormFieldError } from "@/components/ui/form-field-error";
 import {
   skillSlug,
   type AttachmentItem,
@@ -81,6 +82,7 @@ function RenameThreadForm({
   const [title, setTitle] = useState(thread.title || "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const errorId = useId();
 
   return (
     <form
@@ -107,10 +109,12 @@ function RenameThreadForm({
           value={title}
           maxLength={120}
           autoFocus
+          aria-invalid={error ? "true" : undefined}
+          aria-describedby={error ? errorId : undefined}
           onChange={(e) => setTitle(e.target.value)}
         />
       </label>
-      {error && <p className="chat-dialog-error" role="alert">{error}</p>}
+      <FormFieldError id={errorId} message={error} className="chat-dialog-error" />
       <div className="chat-dialog-actions">
         <button type="button" className="chat-btn-secondary" onClick={onClose}>
           Cancel
@@ -167,6 +171,7 @@ export function ConfirmDialog({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const errorId = useId();
   const dismiss = () => {
     setError("");
     onClose();
@@ -174,7 +179,7 @@ export function ConfirmDialog({
   return (
     <ModalDialog open={open} title={title} locked={busy} onClose={dismiss}>
       <p className="chat-dialog-copy">{message}</p>
-      {error && <p className="chat-dialog-error" role="alert">{error}</p>}
+      <FormFieldError id={errorId} message={error} className="chat-dialog-error" />
       <div className="chat-dialog-actions">
         <button type="button" className="chat-btn-secondary" disabled={busy} onClick={dismiss}>
           Cancel
@@ -228,16 +233,53 @@ export function SkillsDialog({
   ) => Promise<void>;
   onDeleteSkill: (skill: Skill) => void;
 }) {
+  const skillsIdPrefix = useId();
   const [editing, setEditing] = useState<Skill | "new" | null>(null);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
   const [description, setDescription] = useState("");
   const [instructions, setInstructions] = useState("");
   const [formError, setFormError] = useState("");
+  const [invalidFields, setInvalidFields] = useState<{
+    name?: boolean;
+    slug?: boolean;
+    instructions?: boolean;
+  }>({});
   const [saving, setSaving] = useState(false);
+  const errorId = useId();
+  const errorTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (errorTimerRef.current !== null) {
+        window.clearTimeout(errorTimerRef.current);
+      }
+    };
+  }, []);
+
+  const announceFormError = (message: string) => {
+    if (errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = null;
+    }
+    if (!message) {
+      setFormError("");
+      return;
+    }
+    if (formError === message) {
+      setFormError("");
+      errorTimerRef.current = window.setTimeout(() => {
+        errorTimerRef.current = null;
+        setFormError(message);
+      }, 0);
+    } else {
+      setFormError(message);
+    }
+  };
 
   const openEditor = (target: Skill | "new") => {
-    setFormError("");
+    announceFormError("");
+    setInvalidFields({});
     setEditing(target);
     if (target === "new") {
       setName("");
@@ -259,19 +301,27 @@ export function SkillsDialog({
           className="chat-dialog-form"
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!name.trim() || !instructions.trim()) {
-              setFormError("Enter a name and instructions.");
+            const missingName = !name.trim();
+            const missingInstructions = !instructions.trim();
+            if (missingName || missingInstructions) {
+              setInvalidFields({
+                name: missingName,
+                instructions: missingInstructions,
+              });
+              announceFormError("Enter a name and instructions.");
               return;
             }
             const cleanSlug = (slug.trim() || skillSlug(name)).toLowerCase();
             if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(cleanSlug)) {
-              setFormError(
+              setInvalidFields({ slug: true });
+              announceFormError(
                 "Shortcut must use lowercase letters, numbers, and hyphens.",
               );
               return;
             }
             setSaving(true);
-            setFormError("");
+            setInvalidFields({});
+            announceFormError("");
             try {
               await onSaveSkill(
                 {
@@ -284,7 +334,7 @@ export function SkillsDialog({
               );
               setEditing(null);
             } catch (err) {
-              setFormError((err as Error).message);
+              announceFormError((err as Error).message);
             } finally {
               setSaving(false);
             }
@@ -295,9 +345,19 @@ export function SkillsDialog({
             <input
               type="text"
               value={name}
+              aria-invalid={invalidFields.name ? "true" : undefined}
+              aria-describedby={invalidFields.name ? errorId : undefined}
               onChange={(e) => {
                 setName(e.target.value);
-                if (editing === "new") setSlug(skillSlug(e.target.value));
+                if (editing === "new") {
+                  setSlug(skillSlug(e.target.value));
+                  if (invalidFields.slug) {
+                    setInvalidFields((prev) => ({ ...prev, slug: false }));
+                  }
+                }
+                if (invalidFields.name && e.target.value.trim()) {
+                  setInvalidFields((prev) => ({ ...prev, name: false }));
+                }
               }}
               placeholder="e.g., Mechanism Breakdown"
             />
@@ -307,7 +367,14 @@ export function SkillsDialog({
             <input
               type="text"
               value={slug}
-              onChange={(e) => setSlug(e.target.value.toLowerCase())}
+              aria-invalid={invalidFields.slug ? "true" : undefined}
+              aria-describedby={invalidFields.slug ? errorId : undefined}
+              onChange={(e) => {
+                setSlug(e.target.value.toLowerCase());
+                if (invalidFields.slug) {
+                  setInvalidFields((prev) => ({ ...prev, slug: false }));
+                }
+              }}
               placeholder="mechanism-breakdown"
             />
           </label>
@@ -325,16 +392,31 @@ export function SkillsDialog({
             <textarea
               rows={4}
               value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
+              aria-invalid={invalidFields.instructions ? "true" : undefined}
+              aria-describedby={invalidFields.instructions ? errorId : undefined}
+              onChange={(e) => {
+                setInstructions(e.target.value);
+                if (invalidFields.instructions && e.target.value.trim()) {
+                  setInvalidFields((prev) => ({ ...prev, instructions: false }));
+                }
+              }}
               placeholder="Explain the drug mechanism step-by-step, then summarize key side effects."
             />
           </label>
-          {formError && <p className="chat-dialog-error">{formError}</p>}
+          <FormFieldError
+            id={errorId}
+            message={formError}
+            className="chat-dialog-error"
+          />
           <div className="chat-dialog-actions">
             <button
               type="button"
               className="chat-btn-secondary"
-              onClick={() => setEditing(null)}
+              onClick={() => {
+                announceFormError("");
+                setInvalidFields({});
+                setEditing(null);
+              }}
             >
               Back
             </button>
@@ -372,10 +454,14 @@ export function SkillsDialog({
             </p>
           ) : (
             <div className="chat-skill-rows">
-              {skills.map((s) => (
+              {skills.map((s) => {
+                const nameId = `${skillsIdPrefix}-${s.id}-name`;
+                const messageToggleId = `${skillsIdPrefix}-${s.id}-message`;
+                const chatToggleId = `${skillsIdPrefix}-${s.id}-chat`;
+                return (
                 <div className="chat-skill-row" key={s.id}>
                   <div className="chat-skill-info">
-                    <strong>{s.name}</strong>
+                    <strong id={nameId}>{s.name}</strong>
                     <span className="chat-skill-tag">@{s.slug}</span>
                     {s.description && <p>{s.description}</p>}
                   </div>
@@ -385,16 +471,18 @@ export function SkillsDialog({
                         type="checkbox"
                         checked={skillIds.includes(s.id)}
                         onChange={() => onToggleSkill(s.id)}
+                        aria-labelledby={`${messageToggleId} ${nameId}`}
                       />
-                      <span>This message</span>
+                      <span id={messageToggleId}>This message</span>
                     </label>
                     <label>
                       <input
                         type="checkbox"
                         checked={threadSkillIds.includes(s.id)}
                         onChange={() => onToggleThreadSkill(s.id)}
+                        aria-labelledby={`${chatToggleId} ${nameId}`}
                       />
-                      <span>This chat</span>
+                      <span id={chatToggleId}>This chat</span>
                     </label>
                     <button
                       type="button"
@@ -414,7 +502,8 @@ export function SkillsDialog({
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

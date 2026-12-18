@@ -145,7 +145,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     setNow(received);
   }, []);
   const heading = useRef<HTMLHeadingElement>(null);
-  const statusBar = useRef<HTMLDivElement>(null);
+  const statusBar = useRef<HTMLElement>(null);
   const focusQuestion = useCallback(() => requestAnimationFrame(() => {
     heading.current?.focus({ preventScroll: true });
     if (!heading.current) return;
@@ -824,7 +824,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     )}
 
     {!submitted && !hasUnifiedHeader ? (
-      <div className="exam-status-bar" ref={statusBar} aria-label="Exam status">
+      <section className="exam-status-bar" ref={statusBar} aria-label="Exam status">
         <div className="exam-status-row">
           <div className="exam-status-left">
             <h1 className={styles.attemptTitle}>{attempt.title}</h1>
@@ -863,7 +863,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         <div className="progress-track exam-top-progress" role="progressbar" aria-label="Questions answered" aria-valuemin={0} aria-valuemax={attempt.total} aria-valuenow={answered}>
           <div className="progress-fill" style={{ width: `${answeredPct}%` }} />
         </div>
-      </div>
+      </section>
     ) : submitted ? (
       <div className="panel-split">
         <div>

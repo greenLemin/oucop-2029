@@ -21,6 +21,10 @@ export async function importTutorThreads(guestId: string, account: string) {
   }));
   const owners = transfers.map(({ from }) => from);
   const slots = owners.map(() => "?").join(",");
+  const existing = await database.prepare(`SELECT 1 AS found FROM chat_threads WHERE owner_id IN (${slots})
+    UNION ALL SELECT 1 FROM chat_skills WHERE owner_id IN (${slots}) LIMIT 1`)
+    .bind(...owners, ...owners).first();
+  if (!existing) return { threads: 0, skills: 0, imported: 0 };
   const busy = await database.prepare(`SELECT id FROM chat_threads
     WHERE owner_id IN (${slots}) AND active_run_id IS NOT NULL AND updated_at>? LIMIT 1`)
     .bind(...owners, Date.now() - 125000).first();
@@ -38,5 +42,9 @@ export async function importTutorThreads(guestId: string, account: string) {
     statements.push(database.prepare(`UPDATE ${table} SET ${column}=CASE ${column} ${mapping} END
       WHERE ${column} IN (${slots})`).bind(...transfers.flatMap(({ from, to }) => [from, to]), ...owners));
   }
-  await database.batch(statements);
+  const results = await database.batch(statements);
+  const skills = results.slice(0, transfers.length).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
+  const threads = results[transfers.length]?.meta?.changes ?? 0;
+  const other = results.slice(transfers.length + 1).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
+  return { threads, skills, imported: threads + skills + other };
 }
