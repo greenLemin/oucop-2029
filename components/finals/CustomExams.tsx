@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, Clock, LoaderCircle, Pause, Pencil, Play, RotateCcw, Sparkles } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ChevronDown, Clock, Info, Pause, Pencil, Play, RotateCcw, Sparkles } from "lucide-react";
 import { courseApi } from "@/lib/finals/links";
+import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
-import type { CustomFocus, CustomSettings, CustomSummary } from "@/lib/finals/custom-types";
+import type { CustomFocus, CustomSettings, CustomSummary, LeaseOwner } from "@/lib/finals/custom-types";
 import type { Attempt, DocumentSummary, Objective } from "@/lib/finals/types";
 import { attemptLink, dateLabel, getData, isTransientRequestError, messageFrom, postData, readData } from "./client";
 import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
@@ -58,6 +59,9 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState("");
+  const [leaseStatus, setLeaseStatus] = useState<LeaseOwner | null>(null);
+  const [stalled, setStalled] = useState<{ id: string; message: string } | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [invalid, setInvalid] = useState(false);
   const [deleting, setDeleting] = useState<CustomSummary>();
   const [rename, setRename] = useState<{ id: string; title: string }>();
@@ -69,6 +73,10 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const libraryRef = useRef<Library | undefined>(undefined);
   const topics = [...new Set(objectives.map(({ topic }) => topic))];
   const running = library?.exams.find(({ id }) => id === active?.id);
+  const activeId = active?.id;
+  const stalledRow = stalled ? library?.exams.find(({ id }) => id === stalled.id) : undefined;
+  const stalledRetryAt = providerRetryDeadline(stalledRow?.pause);
+  const stalledWaiting = stalledRetryAt !== undefined && stalledRetryAt > now;
   const focus: CustomFocus = form.scope === "all" ? { kind: "all" } : { kind: form.scope, ids: form.ids };
   const selection = selectedObjectives(objectives, focus);
   const canCalculate = selection.some(({ id }) => library?.calculationObjectives.includes(id));
@@ -125,8 +133,21 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   }, [library?.exams, now]);
 
   useEffect(() => {
+    if (!activeId) return;
+    const startedAt = Date.now();
+    const tick = () => setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    const reset = window.setTimeout(tick, 0);
+    const interval = window.setInterval(tick, 1_000);
+    return () => {
+      window.clearTimeout(reset);
+      window.clearInterval(interval);
+    };
+  }, [activeId]);
+
+  useEffect(() => {
     if (!active || library?.generationReady === false) return;
     const owner = new AbortController();
+    const clientTabId = getClientTabId();
     async function advance({ id, revision }: NonNullable<typeof active>) {
       let retries = 0;
       let progress = -1;
@@ -139,7 +160,15 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
       while (!owner.signal.aborted) {
         try {
           if (row?.status === "paused") {
-            if (!isProviderRetryPause(row.pause) || retries >= 3) break;
+            if (!isProviderRetryPause(row.pause)) break;
+            if (retries >= 3) {
+              setLeaseStatus(null);
+              setStalled({
+                id,
+                message: "Exam generation stalled after 3 automatic retries. Your saved questions are safe — resume the build or switch to premade exams.",
+              });
+              break;
+            }
             const retryAt = providerRetryDeadline(row.pause);
             await wait(Math.max(1_000 * 2 ** retries, (retryAt ?? 0) - Date.now()));
             if (owner.signal.aborted) break;
@@ -149,31 +178,47 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             revision = row.revision;
             if (row.status !== "building") break;
           }
-          row = await action(course, { action: "advance", id, revision }, owner.signal);
+          row = await action(course, { action: "advance", id, revision, clientTabId }, owner.signal);
           if (owner.signal.aborted) break;
           record(row);
           setError("");
           if (row.leaseBusy) {
-            setError("Another tab is updating this exam. Checking saved progress…");
-            await wait(row.retryAfterMs ?? 1_000);
+            setLeaseStatus(row.leaseOwner === "self" ? "self" : "other");
+            await wait(Math.max(1_000, Math.min(row.retryAfterMs ?? 1_000, 2_500)));
             continue;
           }
+          setLeaseStatus(null);
+          setStalled((current) => (current?.id === id ? null : current));
           revision = row.revision;
           if (row.readyCount > progress) { progress = row.readyCount; retries = 0; }
           if (row.status === "ready") break;
           if (row.status === "building") await wait(650);
         } catch (cause) {
           if (owner.signal.aborted) break;
-          if (isTransientRequestError(cause) && retries++ < 3) {
-            setError("Checking saved progress…");
-            await wait(1_000 * 2 ** retries);
-            continue;
+          if (isTransientRequestError(cause)) {
+            if (retries < 3) {
+              retries++;
+              setError("Checking saved progress…");
+              await wait(1_000 * 2 ** retries);
+              continue;
+            }
+            setError("");
+            setLeaseStatus(null);
+            setStalled({
+              id,
+              message: `Exam generation stalled after 3 automatic retries (${messageFrom(cause)}). Your saved questions are safe — resume the build or switch to premade exams.`,
+            });
+            break;
           }
+          setLeaseStatus(null);
           setError(messageFrom(cause));
           break;
         }
       }
-      if (!owner.signal.aborted) setActive(undefined);
+      if (!owner.signal.aborted) {
+        setLeaseStatus(null);
+        setActive(undefined);
+      }
     }
     void advance(active);
     return () => owner.abort();
@@ -191,6 +236,8 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   async function create() {
     setInvalid(true);
     setError("");
+    setStalled(null);
+    setLeaseStatus(null);
     if (busy || active || !library?.generationReady || !typesMatch || total < 1 || total > limit || !selection.length) return;
     setBusy("create");
     try {
@@ -248,6 +295,8 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   async function manage(row: CustomSummary, operation: "resume" | "pause" | "start") {
     if (busy || (operation === "resume" && (active || library?.generationReady === false))) return;
     setError("");
+    setLeaseStatus(null);
+    setStalled((current) => (current?.id === row.id ? null : current));
     setBusy(row.id);
     if (operation === "pause") { autoStarted.current.add(row.id); if (active?.id === row.id) setActive(undefined); }
     try {
@@ -358,18 +407,79 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
         <span className="count">Saved to your account</span>
       </div>
       <div role="status" aria-live="polite">
-        {running ? (
-          <p className="ai-progress">
-            <LoaderCircle size={15} aria-hidden="true" />
-            {running.readyCount} of {running.settings.total} questions ready · {running.status === "paused" ? "Retrying shortly…" : "Building your exam…"}
-          </p>
-        ) : ready ? (
+        {running ? (() => {
+          const runningPct = buildProgressPercent(running.readyCount, running.settings.total);
+          const stageText = running.status === "paused" && !running.providerProgress
+            ? "Retrying shortly…"
+            : formatProviderProgress(running.providerProgress, running.stage);
+          return (
+            <div className="ai-build-status">
+              <div
+                className="progress-track"
+                role="progressbar"
+                aria-label="Exam generation progress"
+                aria-valuenow={runningPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+              >
+                <div className="progress-fill" style={{ width: `${runningPct}%` }} />
+              </div>
+              <div className="ai-build-status-header">
+                <p className="ai-build-count">
+                  {running.readyCount} of {running.settings.total} questions ready
+                </p>
+                <span className="ai-build-timer" aria-live="off">
+                  {formatElapsedTime(elapsedSeconds)}
+                </span>
+              </div>
+              <p className="ai-build-stage">{stageText}</p>
+              {leaseStatus === "self" && (
+                <div className="ai-lease-notice">
+                  <Info size={16} aria-hidden="true" />
+                  <span>Reconnecting to your build in progress. Saved questions are safe.</span>
+                </div>
+              )}
+              {leaseStatus === "other" && (
+                <div className="ai-lease-notice other">
+                  <AlertTriangle size={16} aria-hidden="true" />
+                  <span>Another tab is updating this exam. Checking saved progress…</span>
+                </div>
+              )}
+            </div>
+          );
+        })() : ready ? (
           <p className="ai-progress" style={{ color: "var(--good)" }}>
             <CheckCircle2 size={15} aria-hidden="true" />
             {ready.title} is ready to start.
           </p>
         ) : null}
       </div>
+      {stalled && (
+        <Notice error>
+          <p>{stalled.message}</p>
+          <div className="notice-actions">
+            {stalledRow && (
+              <button
+                type="button"
+                className="button primary"
+                disabled={Boolean(busy || active) || stalledWaiting || library?.generationReady === false}
+                onClick={() => {
+                  setStalled(null);
+                  void manage(stalledRow, "resume");
+                }}
+              >
+                <Play size={15} aria-hidden="true" />
+                {stalledWaiting ? "Waiting…" : "Resume build"}
+              </button>
+            )}
+            {onPremade && (
+              <button type="button" className="button secondary" onClick={onPremade}>
+                Open premade exams
+              </button>
+            )}
+          </div>
+        </Notice>
+      )}
       {error && <Notice error>{error}</Notice>}
       {!library && (error ? <button className="button secondary small" type="button" onClick={() => { setError(""); setReload((value) => value + 1); }}>Retry</button> : <p className="muted ledger-empty">Loading saved exams…</p>)}
       {library?.exams.length === 0 && <p className="muted ledger-empty">Your drafts and generated exams will appear here.</p>}
@@ -387,10 +497,17 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
               </p>
             </div>
             {row.status !== "ready" ? (
-              <span className="status-tag missed">
-                <Clock size={12} aria-hidden="true" />
-                {active?.id === row.id ? (pausedLabel(row.pause) === "Waiting to retry" ? "Building" : pausedLabel(row.pause)) : row.status === "paused" ? pausedLabel(row.pause) : "Draft"}
-              </span>
+              active?.id === row.id ? (
+                <span className="status-tag building">
+                  <span className="status-dot" aria-hidden="true" />
+                  {pausedLabel(row.pause) === "Waiting to retry" ? "Building" : pausedLabel(row.pause)}
+                </span>
+              ) : (
+                <span className="status-tag missed">
+                  <Clock size={12} aria-hidden="true" />
+                  {row.status === "paused" ? pausedLabel(row.pause) : "Draft"}
+                </span>
+              )
             ) : (
               <span className="status-tag correct">
                 <CheckCircle2 size={12} aria-hidden="true" />
@@ -398,7 +515,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
               </span>
             )}
           </div>
-          {row.status !== "ready" && (
+          {row.status !== "ready" && active?.id !== row.id && (
             <div className="build-progress">
               <div className="progress-track" role="progressbar" aria-label={row.title + " ready questions"} aria-valuenow={row.readyCount} aria-valuemin={0} aria-valuemax={row.settings.total}>
                 <div className="progress-fill info" style={{ width: `${pct}%` }} />
@@ -406,7 +523,9 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
               <span>{row.readyCount}/{row.settings.total} ready</span>
             </div>
           )}
-          {row.stage && <p className="muted">{row.stage === "verifying" ? "Verifying questions" : row.stage === "drafting" ? "Drafting questions" : "Ready"}</p>}
+          {row.status !== "ready" && (row.providerProgress || row.stage) && (
+            <p className="muted">{formatProviderProgress(row.providerProgress, row.stage)}</p>
+          )}
           {row.issue && <p className="muted">{active?.id === row.id && row.status === "paused" ? "Paused briefly — your questions are saved and will resume automatically." : row.issue}</p>}
           {waiting && <p className="muted">{active?.id === row.id ? "Retrying automatically around " : "Retry available around "} <time dateTime={new Date(retryAt).toISOString()}>{resumeTime.format(retryAt)}</time>.</p>}
           {row.status === "ready" && library.generationReady && <details><summary>Replace a question in a new copy</summary><label>Question number <select id={`replace-${row.id}`} defaultValue="1">{Array.from({ length: row.settings.total }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select></label> <button type="button" disabled={Boolean(busy || active)} onClick={() => void copyAction(row, "replace", Number(((document.querySelector(`[id="replace-${row.id}"]`) as HTMLSelectElement|null)?.value ?? "1")))}>Create replacement copy</button></details>}
@@ -424,7 +543,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
                 Fresh version
               </button>}
             </> : <>
-              {active?.id === row.id ? <button className="button secondary small" type="button" disabled={Boolean(busy)} onClick={() => void manage(row, "pause")}>
+              {active?.id === row.id ? <button className="button secondary" type="button" disabled={Boolean(busy)} onClick={() => void manage(row, "pause")}>
                 <Pause size={14} aria-hidden="true" />
                 Pause
               </button> : <button className="button primary small" type="button" disabled={Boolean(busy || active) || waiting || library.generationReady === false} onClick={() => void manage(row, "resume")}>
