@@ -2,7 +2,10 @@ import handler from "vinext/server/fetch-handler";
 import { createClient, type Session } from "@supabase/supabase-js";
 import { database, study } from "../db";
 import { safeRelativeReturnPath } from "../lib/account-links";
+import { parseMediaType, readBoundedText } from "../lib/bounded-body";
 import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
+
+const MAX_SIGNIN_BODY_BYTES = 8_192;
 
 function sessionCookies(headers: Headers, session?: Session) {
   for (const [key, value, ttl] of [
@@ -75,10 +78,18 @@ const worker = {
           request.headers.get("origin") !== url.origin
         )
           return new Response(null, { status: 403 });
-        const form = await request.formData();
+        if (
+          parseMediaType(request.headers.get("content-type")) !==
+          "application/x-www-form-urlencoded"
+        )
+          return new Response(null, { status: 415 });
+        const body = await readBoundedText(request, MAX_SIGNIN_BODY_BYTES);
+        if (!body.ok) return new Response(null, { status: body.status });
+        if (!body.text) return new Response(null, { status: 400 });
+        const form = new URLSearchParams(body.text);
         const credentials = {
-          email: String(form.get("email")).trim(),
-          password: String(form.get("password")),
+          email: (form.get("email") ?? "").trim(),
+          password: form.get("password") ?? "",
         };
         const client = auth();
         const { data, error } =
