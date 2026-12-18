@@ -2574,6 +2574,27 @@
     color: var(--muted);
   }
 
+  .save-pill.is-failed {
+    color: var(--danger);
+  }
+
+  .save-retry-btn {
+    border: 0;
+    background: none;
+    padding: .1rem .25rem;
+    border-radius: var(--radius-xs);
+    color: var(--accent-ink);
+    font-size: .82rem;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    cursor: pointer;
+  }
+
+  .save-retry-btn:hover {
+    color: var(--ink);
+  }
+
   .save-dot {
     width: 7px;
     height: 7px;
@@ -2603,6 +2624,47 @@
     color: var(--danger);
     background: var(--danger-bg);
     border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+  }
+
+  .timer-divider {
+    color: var(--line-strong);
+    margin-inline: .1rem;
+    font-weight: 400;
+    user-select: none;
+  }
+
+  .timer-toggle {
+    border: 0;
+    background: none;
+    padding: .1rem .15rem;
+    border-radius: var(--radius-xs);
+    color: var(--muted);
+    font-family: var(--font-sans), sans-serif;
+    font-size: .78rem;
+    font-weight: 550;
+    line-height: 1.2;
+    cursor: pointer;
+  }
+
+  .timer-toggle:hover {
+    color: var(--ink);
+  }
+
+  .timer.urgent .timer-toggle {
+    color: color-mix(in srgb, var(--danger) 85%, var(--ink));
+  }
+
+  .timer-show-btn {
+    cursor: pointer;
+    font-family: var(--font-sans), sans-serif;
+    font-size: .82rem;
+    font-weight: 550;
+    color: var(--muted);
+  }
+
+  .timer-show-btn:hover {
+    border-color: var(--line-strong);
+    color: var(--ink);
   }
 
   .exam-top-progress {
@@ -3302,6 +3364,21 @@
       grid-row: 1;
       position: sticky;
       top: 8.5rem;
+    }
+
+    .exam-grid:has(> .navigator:not([open])) {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .exam-grid:has(> .navigator:not([open])) > .navigator {
+      grid-column: 1;
+      grid-row: 1;
+      position: static;
+    }
+
+    .exam-grid:has(> .navigator:not([open])) > .question-panel {
+      grid-column: 1;
+      grid-row: 2;
     }
 
     .navigator > summary .accordion-chevron {
