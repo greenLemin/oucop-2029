@@ -486,11 +486,127 @@ function createStudyStore() {
     return ok([], 0);
   }
 
+  function admitAiCall(params: Record<string, unknown>) {
+    const now = Number(params.p_now);
+    const windowStart = Number(params.p_window_start);
+    const callId = String(params.p_call_id);
+    const admissionExpires = Number(params.p_admission_expires_at);
+    const activeExpires = Number(params.p_active_expires_at);
+    let hash = 0;
+    for (const ch of callId) {
+      hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
+    }
+    const stripe = hash & 15;
+    const globalScope = `global:${stripe}`;
+    const anonGlobalScope =
+      params.p_anon_global_per_minute == null
+        ? null
+        : `anon-global:${stripe}`;
+    admissions = admissions.filter((row) => row.expires_at > now);
+    active = active.filter((row) => row.expires_at > now);
+
+    type ScopeCheck = {
+      scopeKey: string;
+      match: (key: string) => boolean;
+      perMinute: number;
+      concurrent: number;
+      deniedScope: string;
+    };
+    const checks: ScopeCheck[] = [];
+    const addExact = (
+      scopeKey: unknown,
+      perMinute: unknown,
+      concurrent: unknown,
+      deniedScope: string,
+    ) => {
+      if (scopeKey == null) return;
+      const key = String(scopeKey);
+      checks.push({
+        scopeKey: key,
+        match: (candidate) => candidate === key,
+        perMinute: Number(perMinute),
+        concurrent: Number(concurrent),
+        deniedScope,
+      });
+    };
+    addExact(
+      params.p_user_scope,
+      params.p_user_per_minute,
+      params.p_user_concurrent,
+      "user",
+    );
+    addExact(
+      params.p_anon_ip_scope,
+      params.p_anon_ip_per_minute,
+      params.p_anon_ip_concurrent,
+      "anon-ip",
+    );
+    addExact(
+      params.p_ip_scope,
+      params.p_ip_per_minute,
+      params.p_ip_concurrent,
+      "ip",
+    );
+    if (anonGlobalScope) {
+      checks.push({
+        scopeKey: anonGlobalScope,
+        match: (key) => key === "anon-global" || key.startsWith("anon-global:"),
+        perMinute: Number(params.p_anon_global_per_minute),
+        concurrent: Number(params.p_anon_global_concurrent),
+        deniedScope: "anon-global",
+      });
+    }
+    checks.push({
+      scopeKey: globalScope,
+      match: (key) => key === "global" || key.startsWith("global:"),
+      perMinute: Number(params.p_global_per_minute),
+      concurrent: Number(params.p_global_concurrent),
+      deniedScope: "global",
+    });
+
+    for (const check of checks) {
+      const rateCount = admissions.filter(
+        (row) =>
+          check.match(row.scope_key) &&
+          row.window_start === windowStart &&
+          row.expires_at > now,
+      ).length;
+      if (rateCount >= check.perMinute) {
+        return { admitted: false, scope: check.deniedScope, kind: "rate" };
+      }
+      const concurrentCount = active.filter(
+        (row) => check.match(row.scope_key) && row.expires_at > now,
+      ).length;
+      if (concurrentCount >= check.concurrent) {
+        return {
+          admitted: false,
+          scope: check.deniedScope,
+          kind: "concurrency",
+        };
+      }
+    }
+    for (const check of checks) {
+      admissions.push({
+        call_id: callId,
+        scope_key: check.scopeKey,
+        window_start: windowStart,
+        expires_at: admissionExpires,
+      });
+      active.push({
+        call_id: callId,
+        scope_key: check.scopeKey,
+        expires_at: activeExpires,
+      });
+    }
+    return { admitted: true };
+  }
+
   return {
     threads,
     runs,
     messages,
     getActiveCount: () => active.length,
+    admitAiCall,
     batch(statements: { query: string; args: unknown[] }[]) {
       return statements.map(({ query, args }) => execute(query, args));
     },
@@ -582,6 +698,10 @@ export default {
             statements: { query: string; args: unknown[] }[];
           };
           return Response.json(store.batch(body.statements));
+        }
+        if (url.pathname === "/rest/v1/rpc/admit_ai_call") {
+          const body = (await request.json()) as Record<string, unknown>;
+          return Response.json(store.admitAiCall(body));
         }
         return Response.json([]);
       }
