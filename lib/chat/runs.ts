@@ -30,6 +30,7 @@ import {
   runCancelled,
   saveQuiz,
   saveRun,
+  setMessageQuizEligible,
   snapshotRunSkills,
   type Citation,
   type RunInput,
@@ -350,6 +351,7 @@ async function startRunWithinBudget(
   let cancelled = false;
   let finalized = false;
   let cleanupAttempted = false;
+  let streamClosed = false;
   let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeatStopped = false;
   let heartbeatTicks = 0;
@@ -736,10 +738,6 @@ async function startRunWithinBudget(
           );
         checkQuizEligibility = true;
       }
-      const eligible = checkQuizEligibility
-        ? await quizEligibility(model, registry.key, text, signal)
-        : false;
-      const quizEligible = !createdQuiz && eligible;
       if (heartbeatFailure) throw heartbeatFailure;
       signal.throwIfAborted();
       await drainHeartbeat();
@@ -748,7 +746,7 @@ async function startRunWithinBudget(
       finalizing = true;
       heartbeatEpoch++;
       clearHeartbeatTimer();
-      const completed = await save("complete", quizEligible);
+      const completed = await save("complete", false);
       finalized =
         completed.saved || completed.completed || completed.rejected || !guest;
       stopHeartbeat();
@@ -758,20 +756,62 @@ async function startRunWithinBudget(
           429,
         );
       }
-      const message =
-        completed.message ?? (await getMessage(threadId, run.assistantId));
+      const finalStatus =
+        completed.status === "cancelled" ? "cancelled" : "complete";
+      const message = {
+        id: run.assistantId,
+        parentId: run.userId,
+        role: "assistant" as const,
+        text,
+        status: finalStatus,
+        studyContext: undefined,
+        reasoning: reasoning || reasoningSummary || undefined,
+        reasoningSummary: reasoningSummary || undefined,
+        citations,
+        usage,
+        quizEligible: false,
+        quiz: createdQuiz ? { ...createdQuiz, attempt: null } : undefined,
+      };
       await emit("done", { message });
-      if (registry.embedding?.alias && context.semantic) {
-        await indexHistory({
-          thread: threadId,
-          credential: registry.key,
-          alias: registry.embedding.alias,
-          turns: [
-            { id: run.userId, text: run.text },
-            { id: run.assistantId, text },
-          ],
-          signal: AbortSignal.any([timing, AbortSignal.timeout(3500)]),
-        }).catch(() => {});
+      await settleCleanup(writer.close());
+      streamClosed = true;
+      const runQuizCheck =
+        checkQuizEligibility && !createdQuiz && finalStatus === "complete";
+      const runHistoryIndex =
+        Boolean(registry.embedding?.alias && context.semantic) &&
+        finalStatus === "complete";
+      if (runQuizCheck || runHistoryIndex) {
+        const postStreamTasks: Promise<unknown>[] = [];
+        if (runQuizCheck) {
+          postStreamTasks.push(
+            (async () => {
+              const eligible = await quizEligibility(
+                model,
+                registry.key,
+                text,
+                timing,
+              );
+              if (eligible) {
+                await setMessageQuizEligible(threadId, run.assistantId, true);
+              }
+            })().catch(() => {}),
+          );
+        }
+        if (runHistoryIndex && registry.embedding?.alias) {
+          postStreamTasks.push(
+            indexHistory({
+              thread: threadId,
+              credential: registry.key,
+              alias: registry.embedding.alias,
+              turns: [
+                { id: run.userId, text: run.text },
+                { id: run.assistantId, text },
+              ],
+              signal: AbortSignal.any([timing, AbortSignal.timeout(3500)]),
+            }).catch(() => {}),
+          );
+        }
+        await Promise.allSettled(postStreamTasks);
       }
     } catch (error) {
       stopHeartbeat();
@@ -813,7 +853,9 @@ async function startRunWithinBudget(
         );
         if (saved !== undefined) finalized = true;
       }
-      await settleCleanup(stopped ? writer.abort() : writer.close());
+      if (!streamClosed) {
+        await settleCleanup(stopped ? writer.abort() : writer.close());
+      }
     }
   })();
   waitUntil(streamTask);

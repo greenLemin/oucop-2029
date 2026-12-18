@@ -472,6 +472,8 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
   }
   if (sql.startsWith("INSERT INTO chat_runs")) {
     const [id, threadId, owner, assistantId, , updatedAt, , , payload] = args;
+    const thread = state.threads.get(String(threadId));
+    if (!thread || thread.owner !== String(owner) || thread.activeRunId !== String(id)) return ok([], 0);
     state.runs.set(String(id), {
       id: String(id),
       threadId: String(threadId),
@@ -500,6 +502,14 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     if (sql.includes("RETURNING")) return ok([messageColumnsRow(message)], 1);
     return ok([], 1);
   }
+  if (sql.startsWith("UPDATE chat_messages SET quiz_eligible=")) {
+    const [quizEligible, assistantId, threadId] = args;
+    const message = state.messages.get(String(assistantId));
+    if (!message || message.threadId !== String(threadId) || message.status !== "complete") return ok([], 0);
+    message.quizEligible = Number(quizEligible);
+    return ok([], 1);
+  }
+  if (sql.startsWith("INSERT INTO chat_quizzes")) return ok([], 1);
   if (sql.startsWith("UPDATE chat_runs SET status=CASE")) {
     const [status, , now, runId, ownerId, threadId] = args;
     const run = state.runs.get(String(runId));
@@ -608,6 +618,9 @@ const bundled = await build({
     contents: `
       export { startRun } from './lib/chat/runs';
       export { beginRun, cancelRun } from './lib/chat/store';
+      export { clearCapabilityCache } from './lib/chat/models';
+      export { database } from './db/index';
+      export { runWithWaitUntil } from './lib/worker-context';
       export { manifestDigest } from './lib/finals/corpus';
       export { selectDeterministicVectorShards } from './lib/chat/retrieval';
       export { admitProviderCall, releaseProviderCall } from './lib/finals/ai-admission';
@@ -682,6 +695,9 @@ try {
     startRun,
     beginRun,
     cancelRun,
+    clearCapabilityCache,
+    database,
+    runWithWaitUntil,
     manifestDigest,
     selectDeterministicVectorShards,
     admitProviderCall,
@@ -700,6 +716,9 @@ try {
     startRun(request: Request, owner: string, threadId: string, options: Record<string, unknown>, tutor?: Record<string, unknown>): Promise<Response>;
     beginRun(owner: string, threadId: string, input: Record<string, unknown>, existingThread?: unknown, guest?: boolean, beforeWrite?: () => Promise<void>): Promise<unknown>;
     cancelRun(owner: string, threadId: string, runId: string): Promise<void>;
+    clearCapabilityCache(): void;
+    database(): unknown;
+    runWithWaitUntil<T>(waitUntilFn: (p: Promise<unknown>) => void, fn: () => T): T;
     manifestDigest(data: unknown): Promise<string>;
     selectDeterministicVectorShards<T>(shards: readonly T[], limit?: number): T[];
     admitProviderCall(input: { user: string; pool: string; clientIp?: string }): Promise<string>;
@@ -940,34 +959,43 @@ try {
     });
     let budgetFinal = 0;
     let actualOutbound = 0;
-    await runWithSubrequestBudget(async () => {
-      const callId = await admitProviderCall({
-        user: owner,
-        pool: input.course ? "tutor" : "private-chat",
-      });
-      const response = await startRun(
-        request,
-        owner,
-        threadId,
-        {
-          id: runId,
-          text: "Explain the unique evidence marker",
-          model: "deepseek",
-          effort: "low",
-          attachmentIds: (input.attachments ?? []).map((attachment) => attachment.id),
-        },
-        input.course
-          ? { course: input.course, title: `Course ${input.course}`, user: owner, guest: false }
-          : undefined,
-      );
-      await releaseProviderCall(callId);
-      const body = await response.text();
-      assert.ok(!body.includes("event: error"), `${input.label}: stream errored: ${body.slice(-500)}`);
-      assert.ok(body.includes("event: done"), `${input.label}: stream did not complete`);
-      state.lastBody = body;
-      budgetFinal = subrequestCount();
-      actualOutbound = state.outbound;
-    });
+    const waitUntilPromises: Promise<unknown>[] = [];
+    await runWithWaitUntil(
+      (promise) => {
+        waitUntilPromises.push(promise);
+      },
+      async () => {
+        await runWithSubrequestBudget(async () => {
+          const callId = await admitProviderCall({
+            user: owner,
+            pool: input.course ? "tutor" : "private-chat",
+          });
+          const response = await startRun(
+            request,
+            owner,
+            threadId,
+            {
+              id: runId,
+              text: "Explain the unique evidence marker",
+              model: "deepseek",
+              effort: "low",
+              attachmentIds: (input.attachments ?? []).map((attachment) => attachment.id),
+            },
+            input.course
+              ? { course: input.course, title: `Course ${input.course}`, user: owner, guest: false }
+              : undefined,
+          );
+          await releaseProviderCall(callId);
+          const body = await response.text();
+          assert.ok(!body.includes("event: error"), `${input.label}: stream errored: ${body.slice(-500)}`);
+          assert.ok(body.includes("event: done"), `${input.label}: stream did not complete`);
+          state.lastBody = body;
+          await Promise.allSettled(waitUntilPromises);
+          budgetFinal = subrequestCount();
+          actualOutbound = state.outbound;
+        });
+      },
+    );
     assert.ok(actualOutbound > 0);
     assert.equal(budgetFinal, actualOutbound, `${input.label}: real instrumentation count must match actual outbound requests`);
     assert.ok(actualOutbound < SUBREQUEST_LIMIT, `${input.label}: ${actualOutbound} subrequests must stay below 50`);
@@ -1525,6 +1553,297 @@ try {
   assert.match(retrievalSource, /ROW_NUMBER\(\) OVER \(PARTITION BY attachment_id/);
   assert.match(retrievalSource, /chunkLookupStatements/);
   assert.match(storageGcSource, /isCorpusSnapshotKey/);
+
+  // 12. Isolate Supabase client reuse, setup/post-stream study_batch call-count budgets,
+  // immediate SSE close before background quizEligibility/indexHistory, done payload parity,
+  // and concurrent 409 revision conflict preservation.
+  {
+    // 12a. database() reuses the same Supabase client instance per isolate.
+    const firstClient = database();
+    const secondClient = database();
+    assert.equal(firstClient, secondClient, "database() must reuse a single Supabase client per isolate");
+
+    // 12b. Cold turn study_batch call-count budget + immediate SSE close + background quiz_eligible update.
+    clearCapabilityCache();
+    state.courses.length = 0;
+    const [course] = await addCourses("budget-check", 1);
+    const owner = `tutor:${course.id}:account:owner-budget`;
+    const threadId = "thread-budget-check";
+    state.attachments = [];
+    state.chunks = [];
+    state.lookupChunks = [];
+    state.shards = [];
+    seedThread(owner, threadId);
+    state.providerMode = "fast";
+    resetCounters();
+
+    let releaseQuizEligibility!: () => void;
+    let releaseIndexHistory!: () => void;
+    let quizEligibilityStarted = false;
+    let indexHistoryStarted = false;
+    let quizEligibilityFinished = false;
+    let indexHistoryFinished = false;
+    let batchesBeforeDone = 0;
+    let postStreamBatchesBeforeDone = 0;
+    let streamingFinished = false;
+    let doneSeen = false;
+
+    const baseFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const urlString = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const bodyText = typeof init?.body === "string" ? init.body : "";
+      if (urlString.includes("/rest/v1/rpc/study_batch")) {
+        if (!doneSeen) {
+          batchesBeforeDone++;
+          if (streamingFinished) postStreamBatchesBeforeDone++;
+        }
+        return baseFetch(input, init);
+      }
+      if (urlString.includes("/chat/completions")) {
+        const body = JSON.parse(bodyText || "{}") as { messages?: { content?: unknown }[] };
+        const firstText = JSON.stringify(body.messages?.[0]?.content ?? "");
+        if (firstText.includes("Classify the supplied answer")) {
+          quizEligibilityStarted = true;
+          await new Promise<void>((resolve) => {
+            releaseQuizEligibility = resolve;
+          });
+          quizEligibilityFinished = true;
+          return new Response(sse([{ content: '{"eligible":true}', finish: "stop" }]), {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        const res = await baseFetch(input, init);
+        streamingFinished = true;
+        return res;
+      }
+      if (urlString.includes("/embeddings") && streamingFinished) {
+        indexHistoryStarted = true;
+        await new Promise<void>((resolve) => {
+          releaseIndexHistory = resolve;
+        });
+        indexHistoryFinished = true;
+        const parsed = JSON.parse(bodyText || "{}") as { input?: unknown[] };
+        const count = Array.isArray(parsed.input) ? parsed.input.length : 1;
+        return Response.json({
+          data: Array.from({ length: count }, (_, index) => ({
+            index,
+            embedding: Array.from({ length: 256 }, () => 0.05),
+          })),
+        });
+      }
+      return baseFetch(input, init);
+    }) as typeof fetch;
+
+    try {
+      const waitUntilPromises: Promise<unknown>[] = [];
+      let doneMessage: Record<string, unknown> | undefined;
+      await runWithWaitUntil(
+        (promise) => {
+          waitUntilPromises.push(promise);
+        },
+        async () => {
+          await runWithSubrequestBudget(async () => {
+            const runId = crypto.randomUUID();
+            const response = await startRun(
+              new Request("https://example.test/api/chat/runs", { method: "POST" }),
+              owner,
+              threadId,
+              {
+                id: runId,
+                text: "Explain the unique evidence marker",
+                model: "deepseek",
+                effort: "low",
+              },
+              { course: course.id, title: `Course ${course.id}`, user: "owner-budget", guest: false },
+            );
+            const body = await response.text();
+            doneSeen = true;
+            // Stream MUST close before background quizEligibility or indexHistory finish!
+            assert.equal(quizEligibilityFinished, false, "SSE stream must close before quizEligibility finishes");
+            assert.equal(indexHistoryFinished, false, "SSE stream must close before indexHistory finishes");
+            const doneMatch = body.match(/event: done\ndata: ([^\n]+)/);
+            assert.ok(doneMatch, "done event must be emitted");
+            doneMessage = (JSON.parse(doneMatch[1]) as { message: Record<string, unknown> }).message;
+          });
+        },
+      );
+
+      // Verify setup & post-stream study_batch budgets:
+      const capabilityBatches = state.batchLog.filter((stmts) =>
+        stmts.some((sql) => sql.startsWith("SELECT key,fingerprint,payload FROM chat_capabilities")),
+      );
+      assert.equal(capabilityBatches.length, 1, "exactly 1 chat_capabilities query on cold cache");
+      const getThreadBatches = state.batchLog.filter((stmts) =>
+        stmts.some((sql) => sql.startsWith("SELECT id,title,pinned,head_id AS")),
+      );
+      assert.equal(getThreadBatches.length, 1, "exactly 1 thread read (inside beginRun, no duplicate getThread)");
+      const getMessageBatches = state.batchLog.filter((stmts) =>
+        stmts.some((sql) => sql.startsWith("SELECT id,parent_id AS parentId,role,text,status,citations,usage,quiz_eligible,payload FROM chat_messages")),
+      );
+      assert.equal(getMessageBatches.length, 0, "no getMessage read during startRun");
+      const quizReadBatches = state.batchLog.filter((stmts) =>
+        stmts.some((sql) => sql.startsWith("SELECT q.payload,a.payload AS attempt FROM chat_quizzes")),
+      );
+      assert.equal(quizReadBatches.length, 0, "no redundant chat_quizzes read inside saveRun");
+      // Pre-retrieval batches: 1 capability + 2 beginRun = 3 (plus at most 1 retrieval batch before streaming).
+      const preRetrievalBatches = state.batchLog.findIndex((stmts) =>
+        stmts.some((sql) => sql.startsWith("UPDATE chat_threads SET title=")),
+      ) + 1;
+      assert.ok(preRetrievalBatches <= 3, `expected <=3 study_batch calls before retrieveContext, got ${preRetrievalBatches}`);
+      assert.equal(postStreamBatchesBeforeDone, 1, `expected 1 study_batch write after streaming before done, got ${postStreamBatchesBeforeDone}`);
+      assert.ok(batchesBeforeDone <= 5, `bounded study_batch calls before done: ${batchesBeforeDone}`);
+
+      // Verify exact done payload fields match messageView shape.
+      assert.ok(doneMessage, "done message must exist");
+      assert.equal(doneMessage.role, "assistant");
+      assert.equal(doneMessage.status, "complete");
+      assert.equal(doneMessage.quizEligible, false);
+      assert.ok(typeof doneMessage.id === "string" && doneMessage.id.length > 0);
+      assert.ok(typeof doneMessage.parentId === "string" && doneMessage.parentId.length > 0);
+      assert.ok(typeof doneMessage.text === "string" && doneMessage.text.length > 0);
+      assert.ok(Array.isArray(doneMessage.citations));
+      assert.equal(doneMessage.quiz, undefined);
+
+      // Release background tasks and verify quiz_eligible is persisted to chat_messages.
+      const waitDeadline = Date.now() + 1_000;
+      while (Date.now() < waitDeadline && (!quizEligibilityStarted || !indexHistoryStarted)) {
+        await new Promise((resolve) => realSetTimeout(resolve, 5));
+      }
+      assert.equal(quizEligibilityStarted, true, "background quizEligibility must start");
+      assert.equal(indexHistoryStarted, true, "background indexHistory must start");
+      releaseQuizEligibility();
+      releaseIndexHistory();
+      await Promise.allSettled(waitUntilPromises);
+      assert.equal(quizEligibilityFinished, true);
+      assert.equal(indexHistoryFinished, true);
+      const savedAssistant = state.messages.get(String(doneMessage.id));
+      assert.equal(savedAssistant?.quizEligible, 1, "background quizEligibility must update chat_messages.quiz_eligible=1");
+
+      // 12c. Concurrent tab revision conflict still returns HTTP 409 from beginRun.
+      const thread = state.threads.get(threadId)!;
+      await assert.rejects(
+        () =>
+          beginRun(
+            owner,
+            threadId,
+            {
+              id: crypto.randomUUID(),
+              text: "Concurrent edit",
+              model: "deepseek",
+              effort: "low",
+            },
+            undefined,
+            false,
+            async () => {
+              // Simulate another tab incrementing revision between read and write batches.
+              thread.revision += 1;
+            },
+          ),
+        (error: unknown) =>
+          Boolean(
+            error &&
+              typeof error === "object" &&
+              "status" in error &&
+              (error as { status?: number }).status === 409,
+          ),
+        "concurrent tab revision change must return HTTP 409",
+      );
+
+      // 12d. Generated quiz done payload matches messageView shape (publicQuiz + attempt: null) without getMessage.
+      {
+        const quizThreadId = "thread-quiz-done";
+        seedThread(owner, quizThreadId);
+        resetCounters();
+        const quizPayload = JSON.stringify({
+          title: "Pharmacokinetics Check",
+          questions: [
+            {
+              prompt: "Which organ is primarily responsible for first-pass metabolism of oral drugs?",
+              choices: ["Liver", "Kidney", "Lung", "Spleen"],
+              answer: 0,
+              rationale: "Oral drugs enter the portal circulation and pass through the liver before systemic distribution.",
+            },
+          ],
+        });
+        const verifyPayload = JSON.stringify({
+          checks: [
+            {
+              index: 0,
+              answer: 0,
+              unambiguous: true,
+              source: "S1",
+              quote: "unique evidence marker teaching notes with enough detail",
+            },
+          ],
+        });
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const urlString = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+          const bodyText = typeof init?.body === "string" ? init.body : "";
+          if (urlString.includes("/chat/completions")) {
+            const body = JSON.parse(bodyText || "{}") as { messages?: { content?: unknown }[] };
+            const combined = JSON.stringify(body.messages ?? []);
+            const content = combined.includes("Create a quiz using the request")
+              ? quizPayload
+              : verifyPayload;
+            return new Response(sse([{ content, finish: "stop" }]), {
+              status: 200,
+              headers: { "Content-Type": "text/event-stream" },
+            });
+          }
+          return baseFetch(input, init);
+        }) as typeof fetch;
+
+        const quizWaitUntil: Promise<unknown>[] = [];
+        let quizDoneMessage: Record<string, unknown> | undefined;
+        await runWithWaitUntil(
+          (promise) => {
+            quizWaitUntil.push(promise);
+          },
+          async () => {
+            await runWithSubrequestBudget(async () => {
+              const response = await startRun(
+                new Request("https://example.test/api/chat/runs", { method: "POST" }),
+                owner,
+                quizThreadId,
+                {
+                  id: crypto.randomUUID(),
+                  text: "Quiz me on the unique evidence marker",
+                  quiz: true,
+                  model: "deepseek",
+                  effort: "low",
+                },
+                { course: course.id, title: `Course ${course.id}`, user: "owner-budget", guest: false },
+              );
+              const body = await response.text();
+              const doneMatch = body.match(/event: done\ndata: ([^\n]+)/);
+              assert.ok(doneMatch, "quiz turn must emit done event");
+              quizDoneMessage = (JSON.parse(doneMatch[1]) as { message: Record<string, unknown> }).message;
+            });
+          },
+        );
+        await Promise.allSettled(quizWaitUntil);
+        assert.ok(quizDoneMessage, "quiz done message must exist");
+        assert.equal(quizDoneMessage.role, "assistant");
+        assert.equal(quizDoneMessage.status, "complete");
+        assert.equal(quizDoneMessage.text, "Pharmacokinetics Check");
+        assert.equal(quizDoneMessage.quizEligible, false);
+        const quizObj = quizDoneMessage.quiz as Record<string, unknown> | undefined;
+        assert.ok(quizObj && typeof quizObj.id === "string", "quiz payload must include id");
+        assert.equal(quizObj.title, "Pharmacokinetics Check");
+        assert.equal(quizObj.attempt, null, "fresh quiz attempt must be null");
+        assert.ok(Array.isArray(quizObj.questions) && quizObj.questions.length === 1);
+        const firstQ = quizObj.questions[0] as Record<string, unknown>;
+        assert.equal("answer" in firstQ, false, "public quiz question must not expose answer key");
+        const quizGetMessageBatches = state.batchLog.filter((stmts) =>
+          stmts.some((sql) => sql.startsWith("SELECT id,parent_id AS parentId,role,text,status,citations,usage,quiz_eligible,payload FROM chat_messages")),
+        );
+        assert.equal(quizGetMessageBatches.length, 0, "quiz turn must not call getMessage");
+      }
+    } finally {
+      globalThis.fetch = baseFetch;
+    }
+  }
 
   console.log(
     `Chat subrequest, recall determinism, heartbeat/cancellation race, beginRun rejection, and dual-FTS/purpose checks passed (warm chat=${warmChatTotal}, attachment=${attachmentTotal}, target<=${SUBREQUEST_TARGET}).`,
