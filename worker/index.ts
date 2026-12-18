@@ -1,6 +1,7 @@
 import handler from "vinext/server/fetch-handler";
 import { createClient, type Session } from "@supabase/supabase-js";
 import { safeRelativeReturnPath } from "../lib/account-links";
+import { runWithWaitUntil } from "../lib/execution-context";
 
 function sessionCookies(headers: Headers, session?: Session) {
   for (const [key, value, ttl] of [
@@ -107,7 +108,10 @@ const worker = {
         request = new Request(request, { headers });
       }
     }
-    const response = await handler.fetch(request, env, ctx);
+    const response = await runWithWaitUntil(
+      ctx?.waitUntil ? (promise) => ctx.waitUntil(promise) : undefined,
+      () => handler.fetch(request, env, ctx),
+    );
     if (!session) return response;
     const updated = new Response(response.body, response);
     sessionCookies(updated.headers, session);

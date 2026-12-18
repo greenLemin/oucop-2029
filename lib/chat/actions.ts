@@ -6,7 +6,7 @@ import { deleteAttachment, listAttachments, readAttachment, saveExtractedPages, 
 import { completeMultipart, startMultipart, uploadPart } from "./multipart";
 import { chatConfiguration, runProbe } from "@/lib/chat/models";
 import { courseSources, indexAttachment } from "@/lib/chat/retrieval";
-import { startRun } from "@/lib/chat/runs";
+import { abortActiveRun, startRun } from "@/lib/chat/runs";
 import {
   cancelRun,
   createThread,
@@ -239,6 +239,7 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
         }
         if (method === "DELETE" && id.safeParse(target).success) {
           await getThread(owner, item);
+          abortActiveRun(owner, item, target);
           await cancelRun(owner, item, target);
           return new Response(null, { status: 204 });
         }

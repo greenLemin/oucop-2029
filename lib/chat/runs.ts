@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { TutorScope } from "./tutor";
 import {directions} from "./study";
 import {verifyQuiz} from "./quiz-check";
+import { waitUntil } from "@/lib/execution-context";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
 import { fitContext, jsonOutput } from "./context";
 import { auxiliaryEffort, chatConfiguration, type ChatModel } from "./models";
@@ -30,6 +31,25 @@ import {
 
 const answerLimit = 140_000;
 const reasoningLimit = 180_000;
+const initialCancelPollMs = 5_000;
+const maxCancelPollMs = 20_000;
+const activeRuns = new Map<
+  string,
+  { owner: string; threadId: string; abort: () => void }
+>();
+
+export function abortActiveRun(
+  owner: string,
+  threadId: string,
+  runId: string,
+): boolean {
+  const entry = activeRuns.get(runId);
+  if (!entry || entry.owner !== owner || entry.threadId !== threadId) {
+    return false;
+  }
+  entry.abort();
+  return true;
+}
 const quizIntent =
   /^\s*\/quiz\b|\b(?:quiz me|test (?:my knowledge|me)|(?:make|create|generate|start|give me) (?:an? |(?:another|short|practice) )?quiz)\b/i;
 const quizOutput = z.object({
@@ -208,14 +228,49 @@ export async function startRun(
   const writer = flow.writable.getWriter();
   const encoder = new TextEncoder();
   let cancelled = false;
-  let poll: ReturnType<typeof setInterval> | undefined;
-  let polling = false;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollDelayMs = initialCancelPollMs;
+  let pollStopped = false;
+  let finished = false;
+  let pendingSave: Promise<unknown> | null = null;
   let text = "";
   let reasoning = "";
   let reasoningSummary = "";
   let usage: Usage | undefined;
   let citations: Citation[] = [];
   const statusEvents: string[] = [];
+  const stopPolling = () => {
+    pollStopped = true;
+    if (pollTimer !== undefined) {
+      clearTimeout(pollTimer);
+      pollTimer = undefined;
+    }
+  };
+  const abortRun = () => {
+    cancelled = true;
+    stopper.abort();
+    stopPolling();
+  };
+  const schedulePoll = () => {
+    if (pollStopped || signal.aborted) return;
+    pollTimer = setTimeout(() => {
+      pollTimer = undefined;
+      if (pollStopped || signal.aborted) return;
+      void runCancelled(owner, threadId, options.id)
+        .then((result) => {
+          if (result) {
+            abortRun();
+            return;
+          }
+          pollDelayMs = Math.min(pollDelayMs * 2, maxCancelPollMs);
+          schedulePoll();
+        })
+        .catch(() => {
+          pollDelayMs = Math.min(pollDelayMs * 2, maxCancelPollMs);
+          schedulePoll();
+        });
+    }, pollDelayMs);
+  };
   const emit = async (event: string, data: unknown) => {
     signal.throwIfAborted();
     await writer.write(
@@ -231,8 +286,27 @@ export async function startRun(
   const onStatus = (value: string) => {
     if (statusEvents.at(-1) !== value) statusEvents.push(value);
   };
-  const save = (status: string, quizEligible = false) =>
-    saveRun(owner, threadId, options.id, run.assistantId, {
+  const schedulePendingSave = () => {
+    if (finished || pendingSave) return;
+    const current = saveRun(owner, threadId, options.id, run.assistantId, {
+      status: "pending",
+      text,
+      reasoning,
+      reasoningSummary,
+      usage,
+      citations,
+      quizEligible: false,
+    })
+      .catch(() => {})
+      .finally(() => {
+        if (pendingSave === current) pendingSave = null;
+      });
+    pendingSave = current;
+  };
+  const save = async (status: string, quizEligible = false) => {
+    finished = true;
+    if (pendingSave) await pendingSave;
+    return saveRun(owner, threadId, options.id, run.assistantId, {
       status,
       text,
       reasoning,
@@ -241,28 +315,28 @@ export async function startRun(
       citations,
       quizEligible,
     });
+  };
+  let wakeAbort: (() => void) | undefined;
+  const externalAbort = new Promise<void>((resolve) => {
+    wakeAbort = resolve;
+  });
+  void externalAbort.then(() => {
+    if (!finished) abortRun();
+  });
+  activeRuns.set(options.id, {
+    owner,
+    threadId,
+    abort: () => {
+      wakeAbort?.();
+    },
+  });
   void writer.closed.catch(() => {
-    cancelled = true;
-    stopper.abort();
+    abortRun();
   });
 
   void (async () => {
     try {
-      poll = setInterval(() => {
-        if (polling) return;
-        polling = true;
-        void runCancelled(owner, threadId, options.id)
-          .then((result) => {
-            if (result) {
-              cancelled = true;
-              stopper.abort();
-            }
-          })
-          .catch(() => {})
-          .finally(() => {
-            polling = false;
-          });
-      }, 2500);
+      schedulePoll();
       await emit("start", {
         runId: options.id,
         userId: run.userId,
@@ -459,9 +533,9 @@ export async function startRun(
                 throw new ProviderError("output_limit");
               text += delta;
               await emit("delta", { text: delta });
-              if (Date.now() - lastSave >= 4500) {
+              if (Date.now() - lastSave >= 4500 && !pendingSave && !finished) {
                 lastSave = Date.now();
-                await save("pending");
+                schedulePendingSave();
               }
             },
             async reasoning(delta, summary) {
@@ -506,16 +580,18 @@ export async function startRun(
       const message = await getMessage(threadId, run.assistantId);
       await emit("done", { message });
       if (registry.embedding?.alias && context.semantic) {
-        await indexHistory({
-          thread: threadId,
-          credential: registry.key,
-          alias: registry.embedding.alias,
-          turns: [
-            { id: run.userId, text: run.text },
-            { id: run.assistantId, text },
-          ],
-          signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
-        }).catch(() => {});
+        waitUntil(
+          indexHistory({
+            thread: threadId,
+            credential: registry.key,
+            alias: registry.embedding.alias,
+            turns: [
+              { id: run.userId, text: run.text },
+              { id: run.assistantId, text },
+            ],
+            signal: AbortSignal.timeout(3500),
+          }).catch(() => {}),
+        );
       }
     } catch (error) {
       const stopped =
@@ -537,8 +613,8 @@ export async function startRun(
           .catch(() => {});
       }
     } finally {
-      if (poll !== undefined) clearInterval(poll);
-
+      stopPolling();
+      activeRuns.delete(options.id);
       await writer.close().catch(() => {});
     }
   })();
