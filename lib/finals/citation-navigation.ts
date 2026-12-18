@@ -34,6 +34,26 @@ export function nextCitationTab(current: CitationTab, key: string): CitationTab 
   }
 }
 
+export type EscapeContainmentContainer = {
+  contains(node: unknown): boolean;
+} | null | undefined;
+
+export function isDrawerEscapeFocus(
+  eventTarget: unknown,
+  activeElement: unknown,
+  drawer: EscapeContainmentContainer,
+  resizeHandle: EscapeContainmentContainer,
+): boolean {
+  const within = (node: unknown, container: EscapeContainmentContainer) =>
+    Boolean(node && container && (node === container || container.contains(node)));
+  return (
+    within(eventTarget, drawer) ||
+    within(activeElement, drawer) ||
+    within(eventTarget, resizeHandle) ||
+    within(activeElement, resizeHandle)
+  );
+}
+
 export function clampPageNumber(
   page: number,
   totalPages?: number | null,

@@ -7,6 +7,7 @@ import {
 } from "../hooks/use-modal-focus-trap";
 import {
   clampPageNumber,
+  isDrawerEscapeFocus,
   mergeDocumentTotal,
   nextCitationTab,
 } from "../lib/finals/citation-navigation";
@@ -141,6 +142,70 @@ assert.equal(
   resolveNextTrapFocusIndex(pageTextActiveTrap.length, pageTextActiveTrap.length, true),
   pageTextActiveTrap.length - 1,
   "out-of-range focus wraps backward safely",
+);
+
+// 3b. Desktop Escape containment: drawer/resize-handle only, never workspace controls.
+const makeContainer = (nodes: unknown[]) => ({
+  contains(node: unknown) {
+    return nodes.includes(node);
+  },
+});
+const drawerSurface = { kind: "drawer-surface" };
+const drawerButton = { kind: "drawer-button" };
+const drawerBodyText = { kind: "drawer-body-text" };
+const resizeSeparator = { kind: "resize-separator" };
+const resizePill = { kind: "resize-pill" };
+const workspaceInput = { kind: "workspace-input" };
+const workspaceButton = { kind: "workspace-button" };
+const drawerContainer = makeContainer([
+  drawerSurface,
+  drawerButton,
+  drawerBodyText,
+]);
+const resizeContainer = makeContainer([
+  resizeSeparator,
+  resizePill,
+]);
+
+assert.equal(
+  isDrawerEscapeFocus(drawerButton, drawerButton, drawerContainer, resizeContainer),
+  true,
+  "Escape closes when focus/event target is inside the drawer",
+);
+assert.equal(
+  isDrawerEscapeFocus(null, drawerBodyText, drawerContainer, resizeContainer),
+  true,
+  "Escape still closes when active focus is non-focusable drawer body content",
+);
+assert.equal(
+  isDrawerEscapeFocus(drawerSurface, drawerSurface, drawerContainer, resizeContainer),
+  true,
+  "Escape closes when focus is on the drawer container",
+);
+assert.equal(
+  isDrawerEscapeFocus(resizeSeparator, resizeSeparator, drawerContainer, resizeContainer),
+  true,
+  "Escape closes when focus/event target is the resize separator",
+);
+assert.equal(
+  isDrawerEscapeFocus(resizePill, workspaceInput, drawerContainer, resizeContainer),
+  true,
+  "Escape closes when the event target is inside the resize handle even if active focus is body/workspace",
+);
+assert.equal(
+  isDrawerEscapeFocus(workspaceInput, workspaceInput, drawerContainer, resizeContainer),
+  false,
+  "Escape in a workspace input is not intercepted",
+);
+assert.equal(
+  isDrawerEscapeFocus(workspaceButton, workspaceButton, drawerContainer, resizeContainer),
+  false,
+  "Escape on another workspace control is not intercepted",
+);
+assert.equal(
+  isDrawerEscapeFocus(workspaceButton, null, drawerContainer, resizeContainer),
+  false,
+  "Escape without active focus in drawer/handle is not intercepted",
 );
 
 // 4. Pure PDF serving checks against a fake R2 bucket (no Worker/module hooks required).

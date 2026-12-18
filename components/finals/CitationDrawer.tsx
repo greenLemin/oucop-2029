@@ -24,6 +24,7 @@ import {
 import { Group as ResizablePanelGroup, Panel as ResizablePanel, Separator as ResizableSeparator } from "react-resizable-panels";
 import {
   clampPageNumber,
+  isDrawerEscapeFocus,
   mergeDocumentTotal,
   nextCitationTab,
   type CitationTab,
@@ -238,6 +239,8 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
   const pendingFocusRef = useRef<HTMLElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const desktopCloseButtonRef = useRef<HTMLButtonElement | null>(null);
+  const desktopAsideRef = useRef<HTMLElement | null>(null);
+  const desktopResizeHandleRef = useRef<HTMLDivElement | null>(null);
   const pdfTabRef = useRef<HTMLButtonElement | null>(null);
   const textTabRef = useRef<HTMLButtonElement | null>(null);
 
@@ -301,11 +304,21 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     return () => window.cancelAnimationFrame(frame);
   }, [activeCitation, isDesktop]);
 
-  // Desktop split view is non-modal, but Escape closes it when the desktop drawer is open.
+  // Desktop split view is non-modal; Escape only closes it when focus is in the drawer or resize handle.
   useEffect(() => {
     if (!activeCitation || !isDesktop) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || hasOpenTopLayer()) return;
+      if (
+        !isDrawerEscapeFocus(
+          event.target,
+          document.activeElement,
+          desktopAsideRef.current,
+          desktopResizeHandleRef.current,
+        )
+      ) {
+        return;
+      }
       event.preventDefault();
       closeCitation();
     };
@@ -725,6 +738,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
             </ResizablePanel>
 
             <ResizableSeparator
+              elementRef={desktopResizeHandleRef}
               className={styles.resizeHandle}
               aria-label="Resize PDF drawer"
             >
@@ -739,6 +753,8 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
               className={styles.drawerPanel}
             >
               <aside
+                ref={desktopAsideRef}
+                tabIndex={-1}
                 aria-label="PDF verification drawer"
                 style={{ height: "100%", width: "100%" }}
               >
