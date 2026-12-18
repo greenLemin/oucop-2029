@@ -32,10 +32,13 @@ const shortcuts = [
 function StudyTools({ book, list }: { book: Book; list: boolean }) {
   const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu();
   const label = "Study tools for " + book.title;
+  const visible = list ? "Study tools" : `${book.exams} exams · ${book.documents} PDFs`;
+  const accessible = list ? label : `${visible}, study tools for ${book.title}`;
   return <>
     <button type="button" className="book-tools" ref={triggerRef} popoverTarget={id}
-      aria-label={label} title={label} aria-expanded={open}>
-      <span>{list ? "Study tools" : `${book.exams} exams · ${book.documents} PDFs`}</span>
+      title={label} aria-expanded={open}>
+      <span aria-hidden="true">{visible}</span>
+      <span className="sr-only">{accessible}</span>
       <Ellipsis size={20} aria-hidden />
     </button>
     <div ref={popoverRef} id={id} popover="auto" className="app-popover app-popover-menu book-menu"
