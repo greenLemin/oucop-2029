@@ -2,15 +2,26 @@ import { brotliCompressSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import type { Plugin } from "vite";
 
+export interface CourseDataPluginOptions {
+  includeInactiveCourses?: boolean;
+}
+
+const emptyCourseDataModule =
+  "export default { documents: [], pages: [], objectives: [], exams: {}, drills: [] };";
+
 // Pack the original catalog losslessly for Workers. Decode each data file only
 // when that course is first opened. Browser builds keep Vite's JSON loader.
-export function courseData(): Plugin {
+export function courseData(options: CourseDataPluginOptions = {}): Plugin {
   return {
     name: "finals-course-data",
     enforce: "pre",
     apply: "build",
     load(id) {
       if (this.environment.name !== "rsc" || !/\/data\/(?:pharm[\w-]+|principles-of-drug-action-ii|public-health-policy|edition-pages)\.json\?course-data$/.test(id)) return;
+      const includeInactive = options.includeInactiveCourses ?? process.env.INCLUDE_INACTIVE_COURSES === "1";
+      if (!includeInactive && /\/data\/public-health-policy\.json\?course-data$/.test(id)) {
+        return { code: emptyCourseDataModule, map: null, meta: { vite: { lang: "js" } } };
+      }
       const packed = brotliCompressSync(JSON.stringify(JSON.parse(readFileSync(id.split("?")[0], "utf8")))).toString("base64");
       return {code: `import {brotliDecompressSync} from "node:zlib";
         import {Buffer} from "node:buffer";
