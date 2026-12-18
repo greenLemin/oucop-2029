@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
-import { useAnchoredPopover } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 import type { AttachmentItem, Model, Skill } from "./types";
 
 type Props = {
@@ -72,7 +72,7 @@ export function ChatComposer(props: Props) {
     id: ringPopoverId,
     triggerRef: ringTriggerRef,
     popoverRef: ringPopoverRef,
-  } = useAnchoredPopover("end");
+  } = useAnchoredMenu("top", "end");
 
   const triggerMatch = /(?:^|\s)[@/]([a-z0-9-]*)$/i.exec(props.text);
   const matchingSkills = triggerMatch
