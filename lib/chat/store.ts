@@ -351,6 +351,10 @@ export async function beginRun(
   input: RunInput,
   existingThread?: ThreadView,
 ) {
+  if (input.editId && input.regenerateId)
+    throw new FinalsError(
+      "Choose either a message to edit or a response to regenerate.",
+    );
   let thread: ThreadView;
   if (existingThread) {
     if (existingThread.activeRunId) {
@@ -557,15 +561,6 @@ export async function beginRun(
       409,
     );
   return { assistantId, userId, input, text, threadSkillIds };
-}
-
-export async function markQuizEligible(threadId: string, messageId: string) {
-  await db()
-    .prepare(
-      "UPDATE chat_messages SET quiz_eligible=1 WHERE id=? AND thread_id=? AND status='complete'",
-    )
-    .bind(messageId, threadId)
-    .run();
 }
 
 export async function cancelRun(

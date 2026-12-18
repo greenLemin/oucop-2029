@@ -28,7 +28,7 @@ export const profiles: readonly Profile[] = [
     label: "DeepSeek V4.1 Flash 1017",
     context: 1_048_576,
     efforts: ["off", "low", "high", "max"],
-    defaultEffort: "low",
+    defaultEffort: "max",
     media: ["image"],
   },
   {
@@ -37,7 +37,7 @@ export const profiles: readonly Profile[] = [
     label: "Qwen3.8 Flash Next",
     context: 1_000_000,
     efforts: ["off", "low", "medium", "xhigh"],
-    defaultEffort: "medium",
+    defaultEffort: "xhigh",
     media: ["image", "video"],
   },
   {
@@ -46,7 +46,7 @@ export const profiles: readonly Profile[] = [
     label: "MiniMax M3.1 Flash",
     context: 1_048_576,
     efforts: ["low", "medium", "high", "xhigh", "max"],
-    defaultEffort: "medium",
+    defaultEffort: "max",
     media: ["image", "video"],
   },
   {
@@ -55,7 +55,7 @@ export const profiles: readonly Profile[] = [
     label: "GLM 5.3",
     context: 1_048_576,
     efforts: ["low", "high", "max"],
-    defaultEffort: "low",
+    defaultEffort: "max",
     media: [],
   },
   {
@@ -64,7 +64,7 @@ export const profiles: readonly Profile[] = [
     label: "Qwen3.8 27B",
     context: 1_000_000,
     efforts: ["off", "low", "medium", "xhigh"],
-    defaultEffort: "medium",
+    defaultEffort: "xhigh",
     media: ["image", "video"],
   },
 ];

@@ -18,7 +18,6 @@ import {
   getMessage,
   getThread,
   listSkills,
-  markQuizEligible,
   missedQuestions,
   runCancelled,
   saveQuiz,
@@ -213,7 +212,7 @@ export async function startRun(
   let cancelled = false;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let pollStopped = false;
-  let pollDelay = 3000;
+  const pollIntervalMs = 2500;
   const stopPolling = () => {
     pollStopped = true;
     if (pollTimer !== undefined) {
@@ -234,14 +233,12 @@ export async function startRun(
             stopPolling();
             return;
           }
-          pollDelay = Math.min(15_000, Math.round(pollDelay * 1.5));
           schedulePoll();
         })
         .catch(() => {
-          pollDelay = Math.min(15_000, Math.round(pollDelay * 1.5));
           schedulePoll();
         });
-    }, pollDelay);
+    }, pollIntervalMs);
   };
   let text = "";
   let reasoning = "";
@@ -525,8 +522,12 @@ export async function startRun(
           );
         checkQuizEligibility = true;
       }
+      const eligible = checkQuizEligibility
+        ? await quizEligibility(model, registry.key, text, signal)
+        : false;
+      const quizEligible = !createdQuiz && eligible;
       signal.throwIfAborted();
-      await save("complete", false);
+      await save("complete", quizEligible);
       stopPolling();
       const message = {
         id: run.assistantId,
@@ -539,44 +540,21 @@ export async function startRun(
         reasoningSummary: reasoningSummary || undefined,
         citations,
         usage,
-        quizEligible: false,
+        quizEligible,
         quiz: createdQuiz ? { ...createdQuiz, attempt: null } : undefined,
       };
       await emit("done", { message });
-      await writer.close().catch(() => {});
-      const postStreamTasks: Promise<unknown>[] = [];
-      if (checkQuizEligibility) {
-        postStreamTasks.push(
-          quizEligibility(
-            model,
-            registry.key,
-            text,
-            AbortSignal.any([timing, AbortSignal.timeout(9000)]),
-          )
-            .then((isEligible) =>
-              isEligible
-                ? markQuizEligible(threadId, run.assistantId)
-                : undefined,
-            )
-            .catch(() => {}),
-        );
-      }
       if (registry.embedding?.alias && context.semantic) {
-        postStreamTasks.push(
-          indexHistory({
-            thread: threadId,
-            credential: registry.key,
-            alias: registry.embedding.alias,
-            turns: [
-              { id: run.userId, text: run.text },
-              { id: run.assistantId, text },
-            ],
-            signal: AbortSignal.any([timing, AbortSignal.timeout(3500)]),
-          }).catch(() => {}),
-        );
-      }
-      if (postStreamTasks.length) {
-        void Promise.allSettled(postStreamTasks);
+        await indexHistory({
+          thread: threadId,
+          credential: registry.key,
+          alias: registry.embedding.alias,
+          turns: [
+            { id: run.userId, text: run.text },
+            { id: run.assistantId, text },
+          ],
+          signal: AbortSignal.any([timing, AbortSignal.timeout(3500)]),
+        }).catch(() => {});
       }
     } catch (error) {
       const stopped =
