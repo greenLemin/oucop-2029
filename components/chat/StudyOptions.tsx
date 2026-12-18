@@ -37,7 +37,7 @@ export function ChatMarkdownLink({ href, children }: { href?: string; children?:
 
 export function StudyOptions({value,set,ocr,setOcr,busy,allowOcr=true}:{value:Preferences;set:(value:Preferences)=>void;ocr:boolean;setOcr:(v:boolean)=>void;busy:boolean;allowOcr?:boolean}) {
   const practice=value.mode==="quiz"||value.mode==="cards";
-  return <div className={styles.tools} aria-label="Study settings">
+  return <div className={styles.tools} role="group" aria-label="Study settings">
     <select aria-label="Study mode" disabled={busy} value={value.mode} onChange={e=>set({...value,mode:e.target.value as Preferences["mode"]})}>
       {Object.entries(modes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
     </select>
