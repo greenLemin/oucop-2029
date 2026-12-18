@@ -1,9 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Flag } from "lucide-react";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { ModalDialog } from "./ConfirmDialog";
+import {
+  isAbortError,
+  isPendingReportStatus,
+  nextPollDelayMs,
+  shouldStopPollingOnError,
+} from "./question-report-polling";
 import { Notice } from "./Shared";
 
 const categories = {
@@ -14,10 +20,7 @@ const categories = {
 };
 type Category = keyof typeof categories;
 type Report = { id: string; status: string; detail: string | null };
-
-const POLL_INTERVAL_MS = 3_000;
-const POLL_TIMEOUT_MS = 60_000;
-const MAX_POLL_ERRORS = 3;
+type PollState = "active" | "timed_out" | "error";
 
 function ReportModal({
   open,
@@ -119,64 +122,167 @@ export function QuestionReport({
   const [report, setReport] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [pollState, setPollState] = useState<PollState>("active");
   const [pollError, setPollError] = useState("");
-  const [pollCycle, setPollCycle] = useState(0);
+  const [checking, setChecking] = useState(false);
+  const activeControllerRef = useRef<AbortController | null>(null);
 
   const reportId = report?.id;
-  const isPending = Boolean(report && ["reviewing", "pending"].includes(report.status));
+  const reportStatus = report?.status;
 
   useEffect(() => {
-    if (!reportId || !isPending) return;
-    const controller = new AbortController();
-    const startedAt = Date.now();
-    let consecutiveErrors = 0;
-    let timer: number | undefined;
+    return () => {
+      activeControllerRef.current?.abort();
+      activeControllerRef.current = null;
+    };
+  }, [course, attemptId, questionId, reportId]);
 
-    const schedule = () => {
-      if (controller.signal.aborted) return;
-      const elapsed = Date.now() - startedAt;
-      if (elapsed >= POLL_TIMEOUT_MS) {
-        setPollError("Report review is taking longer than expected. Your report is still saved.");
+  useEffect(() => {
+    if (!reportId || !isPendingReportStatus(reportStatus)) return;
+    const currentReportId = reportId;
+
+    let cancelled = false;
+    let stopped = false;
+    let attempts = 0;
+    let timer: number | null = null;
+    let visibleElapsedMs = 0;
+    let visibleSince: number | null = document.visibilityState === "hidden" ? null : Date.now();
+    let effectController: AbortController | null = null;
+
+    function currentElapsedMs() {
+      return visibleElapsedMs + (visibleSince === null ? 0 : Date.now() - visibleSince);
+    }
+
+    function clearPendingTimer() {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    }
+
+    function scheduleNext() {
+      if (cancelled || stopped || timer !== null || document.visibilityState === "hidden") {
+        return;
+      }
+      const delay = nextPollDelayMs(attempts, currentElapsedMs());
+      if (delay === null) {
+        stopped = true;
+        setPollState("timed_out");
         return;
       }
       timer = window.setTimeout(() => {
-        if (controller.signal.aborted) return;
-        if (Date.now() - startedAt >= POLL_TIMEOUT_MS) {
-          setPollError("Report review is taking longer than expected. Your report is still saved.");
+        timer = null;
+        void runPoll();
+      }, delay);
+    }
+
+    async function runPoll() {
+      if (cancelled || stopped || document.visibilityState === "hidden") return;
+      if (activeControllerRef.current) return;
+
+      const controller = new AbortController();
+      effectController = controller;
+      activeControllerRef.current = controller;
+      attempts += 1;
+
+      try {
+        const next = await getData<Report>(
+          course,
+          { view: "question-report", id: currentReportId, attemptId, qid: questionId },
+          controller.signal,
+        );
+        if (cancelled) return;
+        setReport(next);
+        if (!isPendingReportStatus(next.status)) {
+          stopped = true;
           return;
         }
-        void getData<Report>(
-          course,
-          { view: "question-report", id: reportId, attemptId, qid: questionId },
-          controller.signal,
-        )
-          .then((next) => {
-            if (controller.signal.aborted) return;
-            consecutiveErrors = 0;
-            setPollError("");
-            setReport(next);
-            if (["reviewing", "pending"].includes(next.status)) {
-              schedule();
-            }
-          })
-          .catch(() => {
-            if (controller.signal.aborted) return;
-            consecutiveErrors += 1;
-            if (consecutiveErrors >= MAX_POLL_ERRORS) {
-              setPollError("Couldn’t refresh report status right now. Your report is still saved.");
-              return;
-            }
-            schedule();
-          });
-      }, POLL_INTERVAL_MS);
-    };
+        if (next.status !== reportStatus) {
+          return;
+        }
+      } catch (cause) {
+        if (cancelled || isAbortError(cause)) return;
+        if (shouldStopPollingOnError(cause)) {
+          stopped = true;
+          setPollError(messageFrom(cause));
+          setPollState("error");
+          return;
+        }
+      } finally {
+        if (activeControllerRef.current === controller) {
+          activeControllerRef.current = null;
+        }
+        if (effectController === controller) {
+          effectController = null;
+        }
+      }
 
-    schedule();
+      scheduleNext();
+    }
+
+    function onVisibilityChange() {
+      if (cancelled || stopped) return;
+      if (document.visibilityState === "hidden") {
+        if (visibleSince !== null) {
+          visibleElapsedMs += Date.now() - visibleSince;
+          visibleSince = null;
+        }
+        clearPendingTimer();
+      } else {
+        if (visibleSince === null) {
+          visibleSince = Date.now();
+        }
+        if (!activeControllerRef.current) {
+          scheduleNext();
+        }
+      }
+    }
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    scheduleNext();
+
     return () => {
-      if (timer !== undefined) window.clearTimeout(timer);
-      controller.abort();
+      cancelled = true;
+      clearPendingTimer();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (effectController) {
+        effectController.abort();
+        if (activeControllerRef.current === effectController) {
+          activeControllerRef.current = null;
+        }
+      }
     };
-  }, [course, attemptId, questionId, reportId, isPending, pollCycle]);
+  }, [course, attemptId, questionId, reportId, reportStatus]);
+
+  async function checkStatus() {
+    if (!report || activeControllerRef.current) return;
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
+    setChecking(true);
+    setPollError("");
+    try {
+      const next = await getData<Report>(
+        course,
+        { view: "question-report", id: report.id, attemptId, qid: questionId },
+        controller.signal,
+      );
+      setReport(next);
+      if (!isPendingReportStatus(next.status) || next.status !== report.status) {
+        setPollState("active");
+      } else {
+        setPollState("timed_out");
+      }
+    } catch (cause) {
+      if (isAbortError(cause)) return;
+      setPollError(messageFrom(cause));
+      setPollState("error");
+    } finally {
+      if (activeControllerRef.current === controller) {
+        activeControllerRef.current = null;
+      }
+      setChecking(false);
+    }
+  }
 
   async function send() {
     setBusy(true);
@@ -190,6 +296,7 @@ export function QuestionReport({
         category,
         ...(trimmedNote ? { note: trimmedNote } : {}),
       });
+      setPollState("active");
       setPollError("");
       setReport(next);
       setOpen(false);
@@ -201,24 +308,26 @@ export function QuestionReport({
   }
 
   if (report) {
+    const pollingStopped = isPendingReportStatus(report.status) && pollState !== "active";
     return (
       <div style={{ width: "100%", marginTop: ".5rem" }}>
-        {pollError ? (
-          <Notice error>
-            {pollError}{" "}
+        <Notice>{report.detail ?? "The report is being reviewed."}</Notice>
+        {pollingStopped && (
+          <div style={{ marginTop: ".45rem", display: "grid", gap: ".45rem", justifyItems: "start" }}>
+            <Notice error={pollState === "error"}>
+              {pollState === "error"
+                ? pollError || "Automatic status checks paused."
+                : "Review is taking longer than expected. Automatic status checks have paused."}
+            </Notice>
             <button
               type="button"
-              className="inline-action"
-              onClick={() => {
-                setPollError("");
-                setPollCycle((count) => count + 1);
-              }}
+              className="button ghost small"
+              disabled={checking}
+              onClick={() => void checkStatus()}
             >
-              Check status again
+              {checking ? "Checking…" : "Check status"}
             </button>
-          </Notice>
-        ) : (
-          <Notice>{report.detail ?? "The report is being reviewed."}</Notice>
+          </div>
         )}
         {report.status === "corrected" && (
           <a

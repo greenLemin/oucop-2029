@@ -9,5 +9,37 @@ declare namespace Cloudflare {
     FINALS_EMBEDDING_ENDPOINT: string;
     FINALS_EMBEDDING_MODEL: string;
     FINALS_EMBEDDING_DIMENSIONS: string;
+
+    // Optional signing and rate-limit secrets
+    FINALS_GUEST_SIGNING_KEY?: string;
+    FINALS_RATE_LIMIT_KEY?: string;
+
+    // Optional AI rate-limit and concurrency overrides
+    FINALS_AI_ANON_PER_MINUTE?: string;
+    FINALS_AI_USER_PER_MINUTE?: string;
+    FINALS_AI_IP_PER_MINUTE?: string;
+    FINALS_AI_GLOBAL_PER_MINUTE?: string;
+    FINALS_AI_ANON_CONCURRENT?: string;
+    FINALS_AI_USER_CONCURRENT?: string;
+    FINALS_AI_IP_CONCURRENT?: string;
+    FINALS_AI_GLOBAL_CONCURRENT?: string;
+
+    // Optional guided-learning model overrides
+    GUIDED_LEARNING_TEXT_MODEL?: string;
+    GUIDED_LEARNING_TEXT_PROFILE?: string;
+    GUIDED_LEARNING_TEXT_ALTERNATE?: string;
+    GUIDED_LEARNING_TEXT_ALTERNATE_PROFILE?: string;
+
+    // Optional chat model and embedding settings
+    FINALS_CHAT_MODEL_ALIASES?: string;
+    FINALS_CHAT_EMBEDDING_MODEL?: string;
+    FINALS_CHAT_EMBEDDING_FALLBACK?: string;
+
+    // Optional feature flags
+    FINALS_AI_ALTERNATE_ENABLED?: string;
+    FINALS_LIVE_AI?: string;
+    FINALS_PRIVATE_CHAT?: string;
+    FINALS_MAINTENANCE?: string;
+    FINALS_QUESTION_REPORT_AUTO?: string;
   }
 }

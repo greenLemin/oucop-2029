@@ -37,7 +37,8 @@ yarn-error.log*
 /.stitch/
 
 # Workspace scaffolding and publication archives
-/.agents/
+/.agents/*
+!/.agents/environment.json
 /.codex/
 /outputs/
 /work/
