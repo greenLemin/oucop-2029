@@ -1,4 +1,7 @@
+import type { Metadata } from "next";
 import { SiteHeader } from "@/components/finals/Shell";
+
+export const metadata: Metadata = { title: "Page unavailable" };
 
 export default function NotFound() {
   return (

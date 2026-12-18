@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Check } from "lucide-react";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { DocumentSummary, Objective } from "@/lib/finals/types";
 import { sourceLink } from "@/lib/finals/links";
@@ -13,13 +14,27 @@ type Props = {
   onChange: (settings: CustomSettings) => void;
 };
 
+export function estimateBuildTime(total: number): string {
+  const count = Math.max(1, Math.round(total || 1));
+  if (count <= 5) return "Est. 20–40 sec build";
+  if (count <= 15) return "Est. 45–90 sec build";
+  if (count <= 30) return "Est. 1–2 min build";
+  if (count <= 55) return "Est. 2–3 min build";
+  if (count <= 80) return "Est. 3–5 min build";
+  return "Est. 5–7 min build";
+}
+
 export function ExamBlueprint({ course, documents, coverage, total, calculations, objectives, settings: rawSettings, onChange }: Props) {
   const settings = rawSettings as BlueprintSettings;
   const [search, setSearch] = useState("");
-  const teaching = documents.filter(({ kind,teaching }) => teaching!==false && ["slide", "handout", "supplement", "study-guide", "reference", "calculation-reference","drugs","assignment","case"].includes(kind));
+  const teaching = documents.filter(({ kind, teaching }) => teaching !== false && ["slide", "handout", "supplement", "study-guide", "reference", "calculation-reference", "drugs", "assignment", "case"].includes(kind));
   const filtered = teaching.filter(({ title, group }) => (title + " " + group).toLowerCase().includes(search.toLowerCase()));
   const selected = settings.documentIds ?? [];
   const weak = coverage.filter(({ answered, correct }) => answered > correct).sort((a, b) => a.correct / a.answered - b.correct / b.answered).filter(({ id }) => objectives.some((objective) => objective.id === id)).slice(0, 10);
+  const activePreset = settings.preset;
+  const safeTotal = Math.max(1, Number.isFinite(total) ? total : 1);
+  const safeCalc = Math.max(0, Math.min(safeTotal, Number.isFinite(calculations) ? calculations : 0));
+
   function preset(name: string) {
     const next: BlueprintSettings = { ...settings, preset: name };
     if (name === "quick" || name === "weak" || name === "challenge") {
@@ -27,7 +42,7 @@ export function ExamBlueprint({ course, documents, coverage, total, calculations
       next.multipleChoice = next.total;
       next.calculations = 0;
       next.mode = "study";
-      next.minutes=undefined;
+      next.minutes = undefined;
       next.difficulty = name === "challenge" ? "challenging" : "mixed";
       next.focus = name === "weak" && weak.length ? { kind: "objectives", ids: weak.map(({ id }) => id) } : { kind: "all" };
     } else if (name === "simulation") {
@@ -45,14 +60,40 @@ export function ExamBlueprint({ course, documents, coverage, total, calculations
     }
     onChange(next);
   }
+
   return <section className={styles.panel} aria-label="Exam blueprint">
     <div className={styles.presets} role="group" aria-label="Exam presets">
       <strong>Presets</strong>
-      {[["quick", "Quick · 5"], ["weak", "Weak areas · 10"], ["simulation", "Exam simulation"], ["challenge", "Challenge · 10"]].map(([id, label]) =>
-        id === "weak" && !weak.length ? null : <button type="button" key={id} onClick={() => preset(id)}>{label}</button>
-      )}
+      {[["quick", "Quick · 5"], ["weak", "Weak areas · 10"], ["simulation", "Exam simulation"], ["challenge", "Challenge · 10"]].map(([id, label]) => {
+        if (id === "weak" && !weak.length) return null;
+        const pressed = activePreset === id;
+        return (
+          <button type="button" key={id} aria-pressed={pressed} onClick={() => preset(id)}>
+            {pressed && <Check size={14} aria-hidden="true" />}
+            <span>{label}</span>
+          </button>
+        );
+      })}
     </div>
-    <div className={styles.row}><label className="field">Difficulty <select value={settings.difficulty ?? "mixed"} onChange={(event) => onChange({ ...settings, preset: "custom", difficulty: event.target.value as NonNullable<BlueprintSettings["difficulty"]> } as BlueprintSettings)}><option value="mixed">Mixed</option><option value="foundational">Foundational</option><option value="applied">Applied</option><option value="challenging">Challenging</option></select></label><span>{calculations > 0 && `${total - calculations} multiple choice · ${calculations} calculations · `}{settings.mode==="study"?"Immediate feedback":"Feedback after submission"}{settings.minutes?" · "+settings.minutes+" min":""}</span></div>
+    <div className={styles.row}>
+      <label className="field">
+        Difficulty
+        <select value={settings.difficulty ?? "mixed"} onChange={(event) => onChange({ ...settings, preset: "custom", difficulty: event.target.value as NonNullable<BlueprintSettings["difficulty"]> } as BlueprintSettings)}>
+          <option value="mixed">Mixed</option>
+          <option value="foundational">Foundational</option>
+          <option value="applied">Applied</option>
+          <option value="challenging">Challenging</option>
+        </select>
+      </label>
+      <span className={styles.summary}>
+        {safeCalc > 0
+          ? `${safeTotal - safeCalc} multiple choice · ${safeCalc} calculations · `
+          : `${safeTotal} multiple choice · `}
+        {settings.mode === "study" ? "Immediate feedback" : "Feedback after submission"}
+        {settings.minutes ? ` · ${settings.minutes} min` : ""}
+        {` · ${estimateBuildTime(safeTotal)}`}
+      </span>
+    </div>
     {teaching.length > 0 && <details className="builder-options">
       <summary>Filter by document {selected.length > 0 && `(${selected.length} selected)`}</summary>
       <p>Leave all unchecked to use every teaching document in your focus.</p>

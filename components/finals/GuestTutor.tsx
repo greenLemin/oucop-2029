@@ -27,7 +27,7 @@ import { AskResponse } from "./AskResponse";
 import { AskWorkspace } from "./AskWorkspace";
 import askStyles from "./AskWorkspace.module.css";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import { Notice, SourceLinks } from "./Shared";
 import { CourseGlyph } from "./Shell";
 import { TutorCard } from "./Tutor";
@@ -85,7 +85,7 @@ export function GuestTutor({
     popoverRef: optionsPopoverRef,
     open: optionsOpen,
     close: closeOptionsMenu,
-  } = useAnchoredMenu("top", "start");
+  } = useAnchoredPopover({ placement: "top", align: "start" });
 
   const refresh = useCallback(async () => setChats(await listGuestTutorChats(course)), [course]);
   const refreshAttempts = useCallback(

@@ -78,6 +78,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const finalSyncDraft = useRef<Draft | undefined>(undefined);
   const syncClock = (data: Attempt) => { const received = performance.now(); setServerClock({ time: data.serverTime, received }); setNow(received); };
   const heading = useRef<HTMLHeadingElement>(null);
+  const statusBar = useRef<HTMLElement>(null);
   const focusQuestion = useCallback(() => requestAnimationFrame(() => {
     heading.current?.focus({ preventScroll: true });
     if (!heading.current) return;
@@ -92,6 +93,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const triedDraft = useRef<Draft | undefined>(undefined);
   const deadline = attempt?.deadline;
   const submittedAt = attempt?.submittedAt;
+  const examFocusActive = Boolean(attempt && submittedAt === null);
   const gradingDeferred = Boolean(attempt?.gradingDeferred);
   const serverNow = serverClock.time + Math.max(0, now - serverClock.received);
   const seconds = deadline ? Math.max(0, Math.ceil((deadline - serverNow) / 1000)) : undefined;
@@ -124,6 +126,43 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     const timer = window.setInterval(() => setNow(performance.now()), 250);
     return () => window.clearInterval(timer);
   }, [attempt?.deadline, attempt?.submittedAt]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (!examFocusActive) {
+      root.style.removeProperty("--sticky-header-offset");
+      return;
+    }
+
+    const syncStickyOffset = () => {
+      const headerHeight = document.querySelector(".site-header")?.getBoundingClientRect().height ?? 0;
+      const statusHeight = statusBar.current?.getBoundingClientRect().height
+        ?? document.querySelector(".exam-status-bar")?.getBoundingClientRect().height
+        ?? 0;
+      const totalHeight = Math.ceil(headerHeight + statusHeight);
+      if (totalHeight > 0) {
+        root.style.setProperty("--sticky-header-offset", `calc(${totalHeight}px + 1rem)`);
+      } else {
+        root.style.removeProperty("--sticky-header-offset");
+      }
+    };
+
+    syncStickyOffset();
+
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(syncStickyOffset) : undefined;
+    const header = document.querySelector(".site-header");
+    if (observer) {
+      if (header) observer.observe(header);
+      if (statusBar.current) observer.observe(statusBar.current);
+    }
+    window.addEventListener("resize", syncStickyOffset);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", syncStickyOffset);
+      root.style.removeProperty("--sticky-header-offset");
+    };
+  }, [examFocusActive]);
 
   useEffect(() => {
     const compact = window.matchMedia("(max-width: 54rem)");
@@ -436,21 +475,37 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         const flagged = attempt.flags.includes(question.id);
         return <button key={question.id} type="button" data-state={state} data-flagged={flagged} aria-current={at === index ? "step" : undefined}
           aria-label={"Question " + (at + 1) + ", " + state + (flagged ? ", flagged" : "")} disabled={pending || expired} onClick={() => jump(at)}>
+          {flagged && <Bookmark size={11} className="question-flag-icon" aria-hidden="true" />}
           {at + 1}
-          {state === "correct" || state === "answered" ? <Check size={11} aria-hidden /> :
-            state === "missed" ? <X size={11} aria-hidden /> : state === "partly answered" ? <Minus size={11} aria-hidden /> : null}
+          {state === "correct" || state === "answered" ? <Check size={11} className="question-state-icon" aria-hidden="true" /> :
+            state === "missed" ? <X size={11} className="question-state-icon" aria-hidden="true" /> : state === "partly answered" ? <Minus size={11} className="question-state-icon" aria-hidden="true" /> : null}
         </button>;
       })}</div>
+    </div>
+    <div className={styles.legend} aria-hidden="true">
+      {submitted ? (
+        <>
+          <span className={styles.legendItem}><Check size={11} className={styles.legendGood} /> Correct</span>
+          <span className={styles.legendItem}><X size={11} className={styles.legendDanger} /> Missed</span>
+          <span className={styles.legendItem}><Bookmark size={11} className={styles.legendFlag} /> Flagged</span>
+        </>
+      ) : (
+        <>
+          <span className={styles.legendItem}><Check size={11} /> Answered</span>
+          <span className={styles.legendItem}><Minus size={11} /> Partial</span>
+          <span className={styles.legendItem}><Bookmark size={11} className={styles.legendFlag} /> Flagged</span>
+        </>
+      )}
     </div>
     {!submitted && <button className="button secondary full" type="button" disabled={pending || expired || gradingDeferred} onClick={() => dialog.current?.showModal()}>Submit {isExam ? "exam" : "drill"}</button>}
   </details>;
 
   return <div className={`workspace ${styles.exam}`} style={{ marginTop: 0 }}>
     {!submitted ? (
-      <section className="exam-status-bar" aria-label="Exam status">
+      <section className="exam-status-bar" ref={statusBar} aria-label="Exam status">
         <div className="exam-status-row">
           <div className="exam-status-left">
-            <strong style={{ fontSize: ".95rem" }}>{attempt.title}</strong>
+            <h1 className={styles.attemptTitle}>{attempt.title}</h1>
             <span>{answered}/{attempt.total} answered</span>
             <span className="meta-pill">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
           </div>
@@ -491,7 +546,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       <div className="panel-split">
         <div>
           <a className="back-link" href={reviewReturn}><ArrowLeft size={14} aria-hidden="true" />{section === "history" ? "Back to history" : "Back to review"}</a>
-          <h2 tabIndex={-1} ref={summaryHeading} className={styles.title}>Practice results</h2>
+          <h1 tabIndex={-1} ref={summaryHeading} className={styles.title}>Practice results</h1>
           <p>{attempt.title}</p>
         </div>
       </div>
@@ -538,7 +593,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       {navigatorPanel}
       <section className="panel question-panel" aria-labelledby="question-heading">
         <div className="question-meta-row">
-          <h3 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : ""}</span></h3>
+          <h2 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : ""}</span></h2>
           {!submitted ? (
             <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={pending || expired}
               onClick={() => void save({ qid: current.id, ...draftChanges, flagged: !isFlagged })}>

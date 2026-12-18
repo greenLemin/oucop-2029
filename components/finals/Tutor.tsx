@@ -33,7 +33,7 @@ import type {
 } from "@/lib/finals/types";
 import { attemptLink, dateLabel, getData, messageFrom, postData, readData } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import { Notice, SourceLinks, sanitizeDisplaySnippet } from "./Shared";
 import { CourseGlyph } from "./Shell";
 import { AskResponse } from "./AskResponse";
@@ -155,7 +155,7 @@ export function Tutor({
     popoverRef: optionsPopoverRef,
     open: optionsOpen,
     close: closeOptionsMenu,
-  } = useAnchoredMenu("top", "start");
+  } = useAnchoredPopover({ placement: "top", align: "start" });
 
   useEffect(() => {
     const controller = new AbortController();
