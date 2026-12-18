@@ -42,7 +42,6 @@ import type {
 } from "./types";
 import "./chat.css";
 import "katex/dist/katex.min.css";
-import "highlight.js/styles/github.css";
 
 const jsonReq = (body: unknown): RequestInit => ({
   method: "POST",

@@ -738,58 +738,96 @@
 }
 
 .chat-code .hljs {
+  display: block;
   background: transparent;
-  color: var(--ink);
+  color: var(--code-fg);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .chat-code .hljs-comment,
-  :root:not([data-theme="light"]) .chat-code .hljs-quote {
-    color: var(--muted, #9CA3B4);
-  }
-  :root:not([data-theme="light"]) .chat-code .hljs-keyword,
-  :root:not([data-theme="light"]) .chat-code .hljs-selector-tag,
-  :root:not([data-theme="light"]) .chat-code .hljs-type {
-    color: #B5A0FF;
-  }
-  :root:not([data-theme="light"]) .chat-code .hljs-string,
-  :root:not([data-theme="light"]) .chat-code .hljs-attr,
-  :root:not([data-theme="light"]) .chat-code .hljs-regexp {
-    color: var(--good, #6EE0A8);
-  }
-  :root:not([data-theme="light"]) .chat-code .hljs-title,
-  :root:not([data-theme="light"]) .chat-code .hljs-section,
-  :root:not([data-theme="light"]) .chat-code .hljs-name {
-    color: var(--info, #6AD4E2);
-  }
-  :root:not([data-theme="light"]) .chat-code .hljs-number,
-  :root:not([data-theme="light"]) .chat-code .hljs-literal {
-    color: var(--caution, #F5C469);
-  }
+.chat-code .hljs-doctag,
+.chat-code .hljs-keyword,
+.chat-code .hljs-meta .hljs-keyword,
+.chat-code .hljs-template-tag,
+.chat-code .hljs-template-variable,
+.chat-code .hljs-type,
+.chat-code .hljs-variable.language_ {
+  color: var(--code-keyword);
 }
 
-:root[data-theme="dark"] .chat-code .hljs-comment,
-:root[data-theme="dark"] .chat-code .hljs-quote {
-  color: var(--muted, #9CA3B4);
+.chat-code .hljs-title,
+.chat-code .hljs-title.class_,
+.chat-code .hljs-title.class_.inherited__,
+.chat-code .hljs-title.function_ {
+  color: var(--code-title);
 }
-:root[data-theme="dark"] .chat-code .hljs-keyword,
-:root[data-theme="dark"] .chat-code .hljs-selector-tag,
-:root[data-theme="dark"] .chat-code .hljs-type {
-  color: #B5A0FF;
+
+.chat-code .hljs-attr,
+.chat-code .hljs-attribute,
+.chat-code .hljs-literal,
+.chat-code .hljs-meta,
+.chat-code .hljs-number,
+.chat-code .hljs-operator,
+.chat-code .hljs-variable,
+.chat-code .hljs-selector-attr,
+.chat-code .hljs-selector-class,
+.chat-code .hljs-selector-id {
+  color: var(--code-constant);
 }
-:root[data-theme="dark"] .chat-code .hljs-string,
-:root[data-theme="dark"] .chat-code .hljs-attr,
-:root[data-theme="dark"] .chat-code .hljs-regexp {
-  color: var(--good, #6EE0A8);
+
+.chat-code .hljs-regexp,
+.chat-code .hljs-string,
+.chat-code .hljs-meta .hljs-string {
+  color: var(--code-string);
 }
-:root[data-theme="dark"] .chat-code .hljs-title,
-:root[data-theme="dark"] .chat-code .hljs-section,
-:root[data-theme="dark"] .chat-code .hljs-name {
-  color: var(--info, #6AD4E2);
+
+.chat-code .hljs-built_in,
+.chat-code .hljs-symbol {
+  color: var(--code-builtin);
 }
-:root[data-theme="dark"] .chat-code .hljs-number,
-:root[data-theme="dark"] .chat-code .hljs-literal {
-  color: var(--caution, #F5C469);
+
+.chat-code .hljs-comment,
+.chat-code .hljs-code,
+.chat-code .hljs-formula {
+  color: var(--code-comment);
+}
+
+.chat-code .hljs-name,
+.chat-code .hljs-quote,
+.chat-code .hljs-selector-tag,
+.chat-code .hljs-selector-pseudo {
+  color: var(--code-tag);
+}
+
+.chat-code .hljs-subst {
+  color: var(--code-fg);
+}
+
+.chat-code .hljs-section {
+  color: var(--code-title);
+  font-weight: 700;
+}
+
+.chat-code .hljs-bullet {
+  color: var(--code-bullet);
+}
+
+.chat-code .hljs-emphasis {
+  color: var(--code-fg);
+  font-style: italic;
+}
+
+.chat-code .hljs-strong {
+  color: var(--code-fg);
+  font-weight: 700;
+}
+
+.chat-code .hljs-addition {
+  color: var(--code-add-fg);
+  background-color: var(--code-add-bg);
+}
+
+.chat-code .hljs-deletion {
+  color: var(--code-del-fg);
+  background-color: var(--code-del-bg);
 }
 
 .chat-markdown table {
