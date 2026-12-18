@@ -64,12 +64,11 @@
 .exam :global(.navigator .accordion-chevron) { display: block; }
 .exam :global(.question-panel .question-stem) { font-weight: 500; }
 @media (max-width: 54rem) {
-  :global(.focus-page):has(.exam) { padding-top: .45rem; }
+  :global(.focus-page):has(.exam) { padding-top: 0; }
   .exam { gap: .65rem; }
   .exam :global(.exam-grid) { gap: .65rem; }
-  .exam :global(.exam-status-row) { gap: .4rem; }
-  .exam :global(.exam-status-left), .exam :global(.exam-status-right) { justify-content: space-between; width: 100%; gap: .35rem; font-size: .875rem; }
-  .exam :global(.exam-status-right .citation-pill) { min-height: 2.75rem; }
+  .exam :global(.exam-status-row) { flex-wrap: nowrap; gap: .5rem; }
+  .exam :global(.exam-status-left), .exam :global(.exam-status-right) { width: auto; flex-wrap: nowrap; gap: .45rem; font-size: .84rem; }
   .exam :global(.question-numbers-scroll) { max-height: clamp(6rem, 30dvh, 15rem); }
 }
 @media (max-width: 40rem) {

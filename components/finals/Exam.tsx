@@ -135,6 +135,31 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     return () => compact.removeEventListener("change", syncNavigator);
   }, [attempt?.id]);
 
+  useEffect(() => {
+    const root = document.documentElement;
+    const focusPage = document.querySelector<HTMLElement>(".focus-page");
+    const updateStickyOffset = () => {
+      const headerHeight = document.querySelector(".site-header")?.getBoundingClientRect().height ?? 0;
+      const statusHeight = document.querySelector(".exam-status-bar")?.getBoundingClientRect().height ?? 0;
+      const offset = `${Math.ceil(headerHeight + statusHeight + 16)}px`;
+      root.style.setProperty("--focus-sticky-height", offset);
+      focusPage?.style.setProperty("--focus-sticky-height", offset);
+    };
+    updateStickyOffset();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateStickyOffset) : null;
+    const header = document.querySelector(".site-header");
+    const statusBar = document.querySelector(".exam-status-bar");
+    if (header) observer?.observe(header);
+    if (statusBar) observer?.observe(statusBar);
+    window.addEventListener("resize", updateStickyOffset);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", updateStickyOffset);
+      root.style.removeProperty("--focus-sticky-height");
+      focusPage?.style.removeProperty("--focus-sticky-height");
+    };
+  }, [attempt?.id, submittedAt]);
+
   const save = useCallback(async (changes: Changes) => {
     if (lock.current || !attempt || attempt.submittedAt) return false;
     lock.current = true;
@@ -447,25 +472,53 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
   return <div className={`workspace ${styles.exam}`} style={{ marginTop: 0 }}>
     {!submitted ? (
-      <div className="exam-status-bar" aria-label="Exam status">
-        <div className="exam-status-row">
-          <div className="exam-status-left">
-            <strong style={{ fontSize: ".95rem" }}>{attempt.title}</strong>
-            <span>{answered}/{attempt.total} answered</span>
-            <span className="meta-pill">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
-          </div>
-          <div className="exam-status-right">
-            <span className="save-pill" role="status">
-              {failedSave ? <AlertCircle size={15} aria-hidden /> :
-                <span className={"save-dot" + (pending || dirty ? " is-saving" : "")} aria-hidden="true" />}
-              {saveLabel}
-            </span>
-            {seconds !== undefined && (
-              <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
-                <Clock3 size={14} aria-hidden="true" />
-                {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+      <>
+        <div className="exam-status-bar" aria-label="Exam status">
+          <div className="exam-status-row">
+            <div className="exam-status-left">
+              <strong className="exam-status-title" style={{ fontSize: ".95rem" }}>{attempt.title}</strong>
+              <span className="exam-answered-count">
+                {answered}/{attempt.total}<span className="exam-answered-suffix"> answered</span>
               </span>
-            )}
+              <span className="meta-pill exam-status-mode">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
+            </div>
+            <div className="exam-status-right">
+              <span className={"save-pill" + (failedSave ? " is-error" : "")} role="status" title={saveLabel}>
+                {failedSave ? <AlertCircle size={15} aria-hidden /> :
+                  <span className={"save-dot" + (pending || dirty ? " is-saving" : "")} aria-hidden="true" />}
+                <span className="save-label">{saveLabel}</span>
+              </span>
+              {seconds !== undefined && (
+                <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
+                  <Clock3 size={14} aria-hidden="true" />
+                  {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+                </span>
+              )}
+              {formulaPage && attempt.version && (
+                <a className="citation-pill exam-status-formula" target="_blank" rel="noreferrer"
+                  href={sourceLink(course, { documentId: examDocumentId(attempt.version), page: formulaPage, label: "" })}>
+                  <FileText size={13} aria-hidden="true" />
+                  Formula sheet
+                </a>
+              )}
+              <button
+                className="button secondary small exam-mobile-submit"
+                type="button"
+                disabled={pending || expired || gradingDeferred}
+                onClick={() => dialog.current?.showModal()}
+              >
+                Submit {isExam ? "exam" : "drill"}
+              </button>
+            </div>
+          </div>
+          <div className="progress-track exam-top-progress" role="progressbar" aria-label="Questions answered" aria-valuemin={0} aria-valuemax={attempt.total} aria-valuenow={answered}>
+            <div className="progress-fill" style={{ width: `${answeredPct}%` }} />
+          </div>
+        </div>
+        <div className="exam-mobile-header">
+          <strong className="exam-mobile-title">{attempt.title}</strong>
+          <div className="exam-mobile-meta">
+            <span className="meta-pill">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
             {formulaPage && attempt.version && (
               <a className="citation-pill" target="_blank" rel="noreferrer"
                 href={sourceLink(course, { documentId: examDocumentId(attempt.version), page: formulaPage, label: "" })}>
@@ -473,20 +526,9 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                 Formula sheet
               </a>
             )}
-            <button
-              className="button secondary small exam-mobile-submit"
-              type="button"
-              disabled={pending || expired || gradingDeferred}
-              onClick={() => dialog.current?.showModal()}
-            >
-              Submit {isExam ? "exam" : "drill"}
-            </button>
           </div>
         </div>
-        <div className="progress-track exam-top-progress" role="progressbar" aria-label="Questions answered" aria-valuemin={0} aria-valuemax={attempt.total} aria-valuenow={answered}>
-          <div className="progress-fill" style={{ width: `${answeredPct}%` }} />
-        </div>
-      </div>
+      </>
     ) : (
       <div className="panel-split">
         <div>
