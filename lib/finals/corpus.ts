@@ -1,5 +1,5 @@
 import {admitProviderCall,releaseProviderCall,type AdmissionInput} from "./ai-admission";
-import { database } from "@/db";
+import { database, stripNulBytes } from "@/db";
 
 import { z } from "zod";
 import { config, FinalsError } from "./db";
@@ -10,7 +10,7 @@ import { finalTeachingPage } from "./final-scope";
 import type { Evidence } from "./evidence";
 import type { CourseData, Source } from "./types";
 
-type CorpusScope = { user?:string; clientIp?:string; anonymous?:boolean; course: string; data: CourseData; customOnly?: boolean };
+type CorpusScope = { user?:string; clientIp?:string; anonymous?:boolean; unseededGuest?:boolean; course: string; data: CourseData; customOnly?: boolean };
 type PracticeReference = { version: string; question?: string; wantsKey?: boolean };
 type RetrievalOptions = {
   survey?: boolean;
@@ -22,7 +22,25 @@ type RetrievalOptions = {
   materialsGroup?: string;
   documentIds?: string[];
 };
-const model = config.FINALS_EMBEDDING_MODEL?.trim() || "Qwen3 VL Embedding 8B";
+export const DEFAULT_EMBEDDING_MODEL = "Qwen3 VL Embedding 8B";
+export function corpusEmbeddingModel() {
+  return config.FINALS_EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL;
+}
+export function normalizeEmbeddingAlias(alias: string | undefined | null) {
+  return (alias ?? "")
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, " ");
+}
+export function embeddingAliasCompatible(
+  alias: string | undefined | null,
+  expected = corpusEmbeddingModel(),
+) {
+  const normalizedAlias = normalizeEmbeddingAlias(alias);
+  const normalizedExpected = normalizeEmbeddingAlias(expected);
+  return Boolean(normalizedAlias && normalizedExpected && normalizedAlias === normalizedExpected);
+}
 const embeddingEndpoint = config.FINALS_EMBEDDING_ENDPOINT?.trim() || config.OU_LITELLM_BASE_URL?.replace(/\/$/,"") + "/embeddings";
 const requestedDimensions = Math.max(128, Math.min(1_024,
   Number.parseInt(config.FINALS_EMBEDDING_DIMENSIONS ?? "512", 10) || 512));
@@ -277,7 +295,13 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   catch { throw new FinalsError("The selected course index is invalid."); }
   const parsed = schema.safeParse(raw);
   if (!parsed.success || parsed.data.course !== scope.course) throw new FinalsError("The index does not match this course.");
-  const corpus = parsed.data;
+  const corpus = {
+    ...parsed.data,
+    pages: parsed.data.pages.map((page) => ({
+      ...page,
+      text: stripNulBytes(page.text, " "),
+    })),
+  };
   const catalog = new Map(scope.data.documents.map((doc) => [doc.id, doc]));
   const originals = new Set(corpus.documents.map(({ id }) => id));
   const pageKeys = new Set(corpus.pages.map(({ documentId, page }) => documentId + ":" + page));
@@ -417,14 +441,15 @@ function modelsEndpoint() {
 }
 
 function modelListed(value: unknown) {
+  const expected = corpusEmbeddingModel();
   const object = value && typeof value === "object" ? value as Record<string, unknown> : {};
   const entries = Array.isArray(object.data) ? object.data : Array.isArray(object.models) ? object.models : null;
   if (!entries) return null;
   return entries.some((entry) => {
-    if (typeof entry === "string") return entry === model;
+    if (typeof entry === "string") return entry === expected;
     if (!entry || typeof entry !== "object") return false;
     const item = entry as Record<string, unknown>;
-    return ["id", "name", "model", "model_name", "profile", "profile_name"].some((key) => item[key] === model);
+    return ["id", "name", "model", "model_name", "profile", "profile_name"].some((key) => item[key] === expected);
   });
 }
 
@@ -475,7 +500,7 @@ async function requestEmbeddings(input: string[], signal: AbortSignal|undefined,
     response = await fetch(embeddingEndpoint, {
       method: "POST", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { "User-Agent": "P2-Finals-Launcher/1.0", "X-Request-Id": crypto.randomUUID(), Authorization: "Bearer " + config.OU_LITELLM_API_KEY.trim(), "Content-Type": "application/json" },
-      body: JSON.stringify({ model, input }),
+      body: JSON.stringify({ model: corpusEmbeddingModel(), input }),
     });
   } catch {
     signal?.throwIfAborted();
@@ -520,7 +545,7 @@ export async function embeddingProbe() {
     const error = embeddingAttempt.error ?? new EmbeddingError();
     return {
       available: false,
-      model,
+      model: corpusEmbeddingModel(),
       endpoint: safeEndpoint(embeddingEndpoint),
       status: error.status ?? null,
       contentType: error.contentType,
@@ -532,7 +557,7 @@ export async function embeddingProbe() {
   return {
     available: true,
     dimensions: embeddingAttempt.value.vectors[0].length,
-    model,
+    model: corpusEmbeddingModel(),
     endpoint: safeEndpoint(embeddingEndpoint),
     status: 200,
     contentType: embeddingAttempt.value.contentType,
@@ -823,7 +848,10 @@ export async function retrieveEvidence(
     : await queryEmbeddingVector(
         query,
         signal,
-        scope.user ? { user: scope.user, clientIp: scope.clientIp, pool: scope.anonymous ? "anonymous" : "learner" } : undefined,
+        scope.user ? {
+          user: scope.user, clientIp: scope.clientIp, pool: scope.anonymous ? "anonymous" : "learner",
+          unseededGuest: scope.unseededGuest,
+        } : undefined,
       );
   signal?.throwIfAborted();
 

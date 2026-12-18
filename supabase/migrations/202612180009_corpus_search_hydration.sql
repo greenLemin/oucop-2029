@@ -24,14 +24,18 @@ as $$
     limit 100
   ),
   lex as (
-    select p.course, p.document_id, p.page, ts_rank_cd(p.search, q) as weight
-    from public.pages p, websearch_to_tsquery('simple', coalesce(keywords, '')) q
+    select p.course, p.document_id, p.page, ts_rank_cd(p.search, q.query) as weight
+    from public.pages p
+    cross join (
+      select websearch_to_tsquery('english', coalesce(keywords, '')) as query
+    ) q
     where coalesce(btrim(keywords), '') <> ''
+      and q.query <> ''::tsquery
       and (course_id is null or p.course = course_id)
       and (course_ids is null or p.course = any(course_ids))
       and (doc_ids is null or p.document_id = any(doc_ids))
       and (excluded_purposes is null or not (p.purpose = any(excluded_purposes)))
-      and p.search @@ q
+      and p.search @@ q.query
     order by weight desc
     limit 100
   ),
@@ -43,7 +47,7 @@ as $$
     select l.course, l.document_id, l.page, row_number() over (order by l.weight desc) as pos
     from lex l
   ),
-  fused as (
+  fused as materialized (
     select r.course, r.document_id, r.page, sum(1.0 / (60 + r.pos))::float8 as score
     from ranks r
     group by 1, 2, 3
