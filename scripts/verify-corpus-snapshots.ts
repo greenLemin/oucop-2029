@@ -36,7 +36,7 @@ globalFixture.__corpusFixture = {
 
 const bundled = await build({
   stdin: {
-    contents: `export { manifestDigest, retrieveWorkspaceCourseEvidence, importCorpus, currentCorpusRevisions } from './lib/finals/corpus';`,
+    contents: `export { manifestDigest, retrieveEvidence, importCorpus, currentCorpusRevisions } from './lib/finals/corpus';`,
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -143,16 +143,13 @@ try {
   const modulePath = join(directory, "corpus.mjs");
   await writeFile(modulePath, bundled.outputFiles[0].text);
   const corpusModule = await import(modulePath);
-  const { manifestDigest, retrieveWorkspaceCourseEvidence, importCorpus } = corpusModule as {
+  const { manifestDigest, retrieveEvidence, importCorpus } = corpusModule as {
     manifestDigest(data: unknown): Promise<string>;
-    retrieveWorkspaceCourseEvidence(
+    retrieveEvidence(
       scope: { course: string; data: unknown },
       query: string,
-      selected: ReadonlySet<string> | undefined,
-      embedding: undefined,
-      signal: AbortSignal,
-      tutorPrompt?: string,
-      knownRevision?: string | null,
+      topic?: string,
+      opts?: { purpose?: "course-ask"; signal?: AbortSignal },
     ): Promise<{ text: string; source: { documentId: string; page: number } }[]>;
     importCorpus(scope: { course: string; data: unknown }, request: Request): Promise<{ revision: string }>;
   };
@@ -344,14 +341,11 @@ try {
       put: async () => {},
       delete: async () => {},
     };
-    const found = await retrieveWorkspaceCourseEvidence(
+    const found = await retrieveEvidence(
       { course: label, data },
       "fallback database marker",
       undefined,
-      undefined,
-      new AbortController().signal,
-      undefined,
-      valid.revision,
+      { purpose: "course-ask", signal: new AbortController().signal },
     );
     assert.equal(reads.length, 1, `${label}: should attempt snapshot read`);
     assert.ok(
@@ -379,14 +373,11 @@ try {
       put: async () => {},
       delete: async () => {},
     };
-    const found = await retrieveWorkspaceCourseEvidence(
+    const found = await retrieveEvidence(
       { course, data },
       "snapshot marker r2 only",
       undefined,
-      undefined,
-      new AbortController().signal,
-      undefined,
-      valid.revision,
+      { purpose: "course-ask", signal: new AbortController().signal },
     );
     assert.ok(found.some((entry) => entry.text.includes("Snapshot marker r2-only text.")));
     assert.ok(!found.some((entry) => entry.text.includes("Database fallback should not win")));
@@ -410,26 +401,20 @@ try {
       put: async () => {},
       delete: async () => {},
     };
-    const first = await retrieveWorkspaceCourseEvidence(
+    const first = await retrieveEvidence(
       { course, data: dataV1 },
       "alpha-only marker",
       undefined,
-      undefined,
-      new AbortController().signal,
-      undefined,
-      v1.revision,
+      { purpose: "course-ask", signal: new AbortController().signal },
     );
     assert.ok(first.some((entry) => entry.text.includes("alpha-only marker")));
     assert.equal(reads.length, 1);
     // Warm cache with same revision avoids a second R2 read.
-    await retrieveWorkspaceCourseEvidence(
+    await retrieveEvidence(
       { course, data: dataV1 },
       "alpha-only marker",
       undefined,
-      undefined,
-      new AbortController().signal,
-      undefined,
-      v1.revision,
+      { purpose: "course-ask", signal: new AbortController().signal },
     );
     assert.equal(reads.length, 1, "warm snapshot cache should avoid duplicate R2 read");
     // A new revision must bypass the 30s TTL cache immediately.
@@ -442,31 +427,27 @@ try {
       dataV2.pages.map(({ documentId, page, text }) => ({ documentId, page, purpose: "teaching", text })),
     );
     current = v2.object;
-    const second = await retrieveWorkspaceCourseEvidence(
+    const second = await retrieveEvidence(
       { course, data: dataV2 },
       "beta-only replacement marker",
       undefined,
-      undefined,
-      new AbortController().signal,
-      undefined,
-      v2.revision,
+      { purpose: "course-ask", signal: new AbortController().signal },
     );
     assert.equal(reads.length, 2, "new revision must read the new snapshot");
     assert.ok(second.some((entry) => entry.text.includes("beta-only replacement marker")));
     assert.ok(!second.some((entry) => entry.text.includes("alpha-only marker")));
-    // Also verify implicit revision lookup (no knownRevision) does not serve stale cache.
+    // Also verify implicit revision lookup does not serve stale cache.
     globalFixture.__corpusFixture.courses.set(course, { id: course, manifest: manifestV1, revision: v1.revision });
     globalFixture.__corpusFixture.pages.set(
       course,
       dataV1.pages.map(({ documentId, page, text }) => ({ documentId, page, purpose: "teaching", text })),
     );
     current = v1.object;
-    const third = await retrieveWorkspaceCourseEvidence(
+    const third = await retrieveEvidence(
       { course, data: dataV1 },
       "alpha-only marker",
       undefined,
-      undefined,
-      new AbortController().signal,
+      { purpose: "course-ask", signal: new AbortController().signal },
     );
     assert.ok(third.some((entry) => entry.text.includes("alpha-only marker")));
   }

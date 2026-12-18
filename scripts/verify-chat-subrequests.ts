@@ -745,6 +745,23 @@ try {
         const name = url.pathname.slice("/rest/v1/rpc/".length);
         if (name === "admit_ai_call") return Response.json({ admitted: true });
         if (name === "hybrid_search") return Response.json([]);
+        if (name === "workspace_hybrid_search") {
+          const args = bodyText ? (JSON.parse(bodyText) as { course_ids?: string[] }) : {};
+          const ids = new Set(args.course_ids ?? []);
+          const rows = state.courses
+            .filter((course) => ids.has(course.id))
+            .flatMap((course) =>
+              course.data.pages.map((page) => ({
+                course: course.id,
+                document_id: page.documentId,
+                page: page.page,
+                purpose: "teaching",
+                body: page.text,
+                score: 0.03,
+              })),
+            );
+          return Response.json(rows);
+        }
         if (name === "replace_corpus") return Response.json(null);
         return Response.json(null);
       }
@@ -1174,10 +1191,14 @@ try {
     const warmCourses = (await addCourses("cold-chat")).map((course) => course.id);
     const coldTotal = await runTurn({ label: "cold-chat", course: undefined, owner: "owner-cold", threadId: "thread-cold-chat" });
     assert.ok(coldTotal < SUBREQUEST_LIMIT, `cold 6-course chat used ${coldTotal}`);
+    const coldSnapshotGets = state.r2Gets.filter((key) => key.startsWith("finals/") && key.includes("/corpus-"));
+    assert.equal(coldSnapshotGets.length, 0, "cold 6-course workspace chat must not read R2 corpus snapshots");
     console.log(`cold 6-course chat=${coldTotal}`);
     warmChatTotal = await runTurn({ label: "warm-chat", owner: "owner-warm", threadId: "thread-warm-chat" });
-    assert.ok(warmChatTotal < coldTotal, `warm chat (${warmChatTotal}) should use fewer subrequests than cold (${coldTotal})`);
+    assert.ok(warmChatTotal <= coldTotal, `warm chat (${warmChatTotal}) should not exceed cold (${coldTotal})`);
     assert.ok(warmChatTotal < SUBREQUEST_LIMIT);
+    const warmSnapshotGets = state.r2Gets.filter((key) => key.startsWith("finals/") && key.includes("/corpus-"));
+    assert.equal(warmSnapshotGets.length, 0, "warm 6-course workspace chat must not read R2 corpus snapshots");
     const tutorCourse = warmCourses.at(-1)!;
     const tutorTotal = await runTurn({
       label: "tutor",
