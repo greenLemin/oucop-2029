@@ -3,7 +3,7 @@ import StudyDesk, { MistakeNoteButton, MistakeNoteDrawer, NextFocusRibbon } from
 import { useStudy } from "./useStudy";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Bookmark, ChevronDown, MessageCircle, RotateCcw } from "lucide-react";
+import { AlertCircle, Bookmark, MessageCircle, RotateCcw } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
@@ -11,6 +11,7 @@ import { Empty, Notice, PracticeChoices, type PracticeTool } from "./Shared";
 import { CustomExams } from "./CustomExams";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
+import { ObjectivesMatrix } from "./ObjectivesMatrix";
 import { ExamSettings, PremadePicker } from "./PremadePicker";
 
 function useStart(course: string) {
@@ -159,7 +160,6 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   const [history, setHistory] = useState<AttemptsData>();
   const { section, filter, navigate } = useReviewNavigation();
   const [visibleCount, setVisibleCount] = useState(10);
-  const [onlyUnpracticed, setOnlyUnpracticed] = useState(false);
   const [reviewError, setReviewError] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [reviewRetry, setReviewRetry] = useState(0);
@@ -239,9 +239,6 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   const items = review?.items.filter((item) => filter === "all" || (filter === "missed" && item.missed) || (filter === "flagged" && item.flagged)) ?? [];
   const visibleItems = items.slice(0, visibleCount);
   const coverage = (review?.coverage ?? []).filter((item) => objectives.some((objective) => objective.id === item.id));
-  const objectivesShown = coverage.filter((item) => !onlyUnpracticed || item.answered === 0);
-  const practiced = coverage.filter((item) => item.answered > 0).length;
-  const topics = [...new Set(objectivesShown.map((item) => item.topic))];
 
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
@@ -346,52 +343,18 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
     {section === "queue" && review && <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} />}
     <div>
       {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}
-      {section === "objectives" && review && <section className="panel" aria-labelledby="objectives-title">
-        <div className="panel-split">
-          <div>
-            <h2 id="objectives-title">Objective coverage</h2>
-            <p>{practiced} of {coverage.length} objectives practiced</p>
-          </div>
-          <a className="button secondary small" href={courseLink(course) + "?view=tutor&focus=plan"}>Study plan</a>
-        </div>
-        <div className="filter-chips" role="group" aria-label="Filter objectives">
-          <button type="button" className="filter-chip" aria-pressed={!onlyUnpracticed} onClick={() => setOnlyUnpracticed(false)}>All</button>
-          <button type="button" className="filter-chip" aria-pressed={onlyUnpracticed} onClick={() => setOnlyUnpracticed(true)}>Unpracticed</button>
-        </div>
-        {!topics.length && <div className="empty"><h3>{coverage.length ? "All objectives practiced" : "No objectives available"}</h3><p>{coverage.length ? "Choose All to see your progress." : "Current course objectives will appear here when available."}</p>{coverage.length > 0 && <button className="button secondary small" onClick={() => setOnlyUnpracticed(false)}>Show all objectives</button>}</div>}
-        <div>
-          {topics.map((topic, index) => {
-            const groupItems = objectivesShown.filter((item) => item.topic === topic);
-            const groupPracticed = groupItems.filter((item) => item.answered > 0).length;
-            const groupPct = groupItems.length ? Math.round((groupPracticed / groupItems.length) * 100) : 0;
-            return (
-              <details className="topic-accordion" key={topic} open={index === 0}>
-                <summary className="accordion-summary">
-                  <div className="accordion-summary-main">
-                    <div className="accordion-summary-top">
-                      <strong>{topic}</strong>
-                      <span className="count">{groupPracticed}/{groupItems.length} practiced</span>
-                    </div>
-                    <div className="progress-track" aria-hidden="true">
-                      <div className="progress-fill good" style={{ width: `${groupPct}%` }} />
-                    </div>
-                  </div>
-                  <ChevronDown size={17} className="accordion-chevron" aria-hidden="true" />
-                </summary>
-                <ul className="content-list" style={{ marginTop: 0, paddingBottom: ".5rem" }}>
-                  {groupItems.map((item) => <li className="content-row" key={item.id}>
-                    <div>
-                      <strong>{item.title}</strong>
-                      <p>{item.id} · {item.answered ? `${item.correct}/${item.answered} correct` : "Not practiced yet"}</p>
-                    </div>
-                    {hasPreset && item.drillAvailable && <button className="button secondary small" type="button" disabled={start.busy} onClick={() => void start.start({ mode: "study", focus: item.id })}>Practice</button>}
-                  </li>)}
-                </ul>
-              </details>
-            );
-          })}
-        </div>
-      </section>}
+      {section === "objectives" && review && (
+        <ObjectivesMatrix
+          course={course}
+          items={coverage}
+          canPracticeDrill={hasPreset}
+          busy={start.busy}
+          customOnly={customOnly}
+          showStudyPlan
+          headingId="objectives-title"
+          onPractice={(id) => void start.start({ mode: "study", focus: id })}
+        />
+      )}
 
       {section === "history" && (historyError ? <section className="panel"><Notice error>{historyError}</Notice><button className="button secondary small" type="button" onClick={() => { setHistoryError(""); setHistoryRetry((n) => n + 1); }}>Retry history</button></section> : !history ? <Notice>Loading attempt history…</Notice> : <ReviewHistory attempts={history.attempts} more={history.more} paging={paging} loadMore={() => void moreHistory()} action={(entry) => <a className="button secondary small" href={attemptLink(course, entry.id) + "&section=history&filter=" + filter}>{entry.submittedAt ? "Results" : "Resume"}</a>} />)}
     </div>
