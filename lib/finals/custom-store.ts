@@ -1,3 +1,4 @@
+import { encodeLeaseToken } from "./build-progress";
 import { db, FinalsError } from "./db";
 import { providerAttemptLimit } from "./custom-types";
 import type { BuildPause, CustomSettings, CustomStatus, CustomSummary } from "./custom-types";
@@ -226,12 +227,13 @@ export async function renameSaved(scope: SavedScope, id: string, title: string) 
   return findSaved(scope, id);
 }
 
-export async function claimSaved(scope: SavedScope, id: string, token: string, revision?: number) {
+export async function claimSaved(scope: SavedScope, id: string, token: string, revision?: number, clientTabId?: string) {
   const now = Date.now();
+  const lease = encodeLeaseToken(clientTabId, token);
   return db().prepare(`UPDATE finals_custom_exams SET lease=?,lease_until=?
     WHERE id=? AND user_id=? AND course=? AND status='building' AND (lease IS NULL OR lease_until<=?)
       AND (? IS NULL OR revision=?) RETURNING *`)
-    .bind(token, now + 105_000, id, scope.user, scope.course, now, revision ?? null, revision ?? null).first<SavedRow>();
+    .bind(lease, now + 105_000, id, scope.user, scope.course, now, revision ?? null, revision ?? null).first<SavedRow>();
 }
 
 export async function finishSaved(scope: SavedScope, row: SavedRow, token: string, state: BuildState, status: CustomStatus) {
