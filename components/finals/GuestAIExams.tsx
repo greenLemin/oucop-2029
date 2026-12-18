@@ -3,7 +3,7 @@
 const currentTimestamp = () => Date.now();
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, ChevronDown, Clock, LoaderCircle, Pause, Play, Sparkles, Trash2 } from "lucide-react";
+import { CheckCircle2, Clock, Eye, LoaderCircle, Pause, Play, Sparkles, Trash2 } from "lucide-react";
 import type { DocumentSummary, Objective, Question } from "@/lib/finals/types";
 import type { CustomFocus, CustomSettings, ProviderProgress } from "@/lib/finals/custom-types";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
@@ -13,6 +13,7 @@ import { isTransientRequestError, requestError } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
 import { ExamBlueprint } from "./ExamBlueprint";
+import { QuestionPreviewDialog, type PreviewQuestion } from "./QuestionPreviewDialog";
 
 type Build = {
   title: string; status: "building" | "paused" | "ready"; settings: CustomSettings;
@@ -90,7 +91,6 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const [availabilityReload, setAvailabilityReload] = useState(0);
   const [title, setTitle] = useState("");
   const [extras, setExtras] = useState<Pick<CustomSettings, "difficulty" | "documentIds" | "preset">>({});
-  const [focusSearch, setFocusSearch] = useState("");
   const [total, setTotal] = useState(5);
   const [calculations, setCalculations] = useState(0);
   const [scope, setScope] = useState<CustomFocus["kind"]>("all");
@@ -105,6 +105,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const [launchingId, setLaunchingId] = useState("");
   const [recentId, setRecentId] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<GuestAIRecord | null>(null);
+  const [preview, setPreview] = useState<{ row: GuestAIRecord; questions: PreviewQuestion[]; error: string } | null>(null);
   const [clock, setClock] = useState(Date.now);
   const controller = useRef<AbortController | undefined>(undefined);
   const pauseRequested = useRef(false);
@@ -117,7 +118,6 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const focus = useMemo<CustomFocus>(() => scope === "all" ? { kind: "all" } : { kind: scope, ids: focusIds }, [scope, focusIds]);
   const selected = useMemo(() => selectedObjectives(objectives, focus), [objectives, focus]);
   const { questionLimit } = buildLimits(selected, customOnly);
-  const topics = useMemo(() => [...new Set(objectives.map(({ topic }) => topic))], [objectives]);
   const selectionValid = selected.length > 0 && (scope === "all" || focusIds.length > 0);
   const calculationObjectives = availability?.calculationObjectives ?? [];
   const canCalculate = !customOnly && selected.some(({ id }) => calculationObjectives.includes(id));
@@ -126,10 +126,6 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const effectiveCalculations = canCalculate ? Math.min(calculations, boundedTotal) : 0;
   const currentRef = useRef<GuestAIRecord | undefined>(undefined);
   useEffect(() => { currentRef.current = current; }, [current]);
-
-  function toggleFocus(id: string) {
-    setFocusIds((before) => before.includes(id) ? before.filter((value) => value !== id) : [...before, id]);
-  }
 
   useEffect(() => {
     let alive = true;
@@ -335,7 +331,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     } finally { setBusy(""); }
   };
 
-  const copyAction = async (row: GuestAIRecord, operation: "shorten" | "replace", number?: number) => {
+  const copyAction = async (row: GuestAIRecord, operation: "shorten" | "replace", number?: number, rethrow = false) => {
     if (busy || activeId) return;
     setBusy(row.id); setError("");
     try {
@@ -345,7 +341,35 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       const copy: GuestAIRecord = { id: result.id, course, title: result.build.title, createdAt: now, updatedAt: now, status: result.build.status, settings: result.build.settings, build: result.build, continuation: result.continuation, artifact: result.artifact };
       await putGuestAI(copy); setRows((previous) => [copy, ...previous]); setRecentId(copy.id);
       if (copy.status === "building") { autoStarted.current.add(copy.id); setActiveId(copy.id); }
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not create a copy."); } finally { setBusy(""); }
+    } catch (cause) {
+      if (rethrow) throw cause;
+      setError(cause instanceof Error ? cause.message : "Could not create a copy.");
+    } finally { setBusy(""); }
+  };
+
+  const openPreview = (row: GuestAIRecord) => {
+    if (typeof row.artifact !== "string") return;
+    try {
+      const artifact = decodeArtifact(row.artifact);
+      if (artifact.course !== course || artifact.id !== row.id) {
+        throw new Error("This saved exam belongs to another course or draft.");
+      }
+      setPreview({
+        row,
+        error: "",
+        questions: artifact.questions.map((question, index) => ({
+          number: index + 1,
+          stem: question.stem,
+          kind: question.fields?.length ? "calculation" : "multiple-choice",
+        })),
+      });
+    } catch (cause) {
+      setPreview({
+        row,
+        error: cause instanceof Error ? cause.message : "Could not inspect this saved exam.",
+        questions: [],
+      });
+    }
   };
   const prepareCopy = (row: GuestAIRecord) => {
     const settings = row.settings as CustomSettings | undefined; if (!settings) return;
@@ -411,39 +435,20 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
         Some course materials are unavailable. New exams use verified course sources only and may pause if evidence is missing. You can continue saved work.
       </Notice>}
       {availability?.available && <div className="form-stack ai-form">
-        <ExamBlueprint course={course} documents={documents} coverage={coverage} objectives={objectives} total={boundedTotal} calculations={effectiveCalculations} settings={{ ...extras, total: boundedTotal, multipleChoice: boundedTotal - effectiveCalculations, calculations: effectiveCalculations, focus, mode, ...(minutes ? { minutes: Number(minutes) } : {}) }} onChange={(next) => { setExtras({ preset: next.preset, difficulty: next.difficulty, documentIds: next.documentIds }); setTotal(next.total); setCalculations(next.calculations); setScope(next.focus.kind); setFocusIds(next.focus.kind === "all" ? [] : next.focus.ids); setMode(next.mode); setMinutes(next.minutes ? String(next.minutes) : ""); }} />
+        <ExamBlueprint course={course} documents={documents} coverage={coverage} objectives={objectives} settings={{ ...extras, total: boundedTotal, multipleChoice: boundedTotal - effectiveCalculations, calculations: effectiveCalculations, focus, mode, ...(minutes ? { minutes: Number(minutes) } : {}) }} onChange={(next) => { setExtras({ preset: next.preset, difficulty: next.difficulty, documentIds: next.documentIds }); setTotal(next.total); setCalculations(next.calculations); setScope(next.focus.kind); setFocusIds(next.focus.kind === "all" ? [] : next.focus.ids); setMode(next.mode); setMinutes(next.minutes ? String(next.minutes) : ""); }} />
         <div className="form-pair">
-          <label className="field">Focus<select value={scope} onChange={(event) => { setScope(event.target.value as CustomFocus["kind"]); setFocusIds([]); }}>
-            <option value="all">All materials</option><option value="lectures">Selected lecture topics</option><option value="objectives">Selected learning objectives</option>
-          </select></label>
-          <label className="field">Question count<select value={boundedTotal} onChange={(event) => { const value = Number(event.target.value); setTotal(value); setCalculations((before) => Math.min(before, value)); }}>{countChoices.map((count) => <option key={count} value={count}>{count} {count === 1 ? "question" : "questions"}</option>)}</select></label>
-          {canCalculate && <label className="field">Calculation questions<select value={effectiveCalculations} onChange={(event) => setCalculations(Number(event.target.value))}>{Array.from({ length: boundedTotal + 1 }, (_, value) => value).map((count) => <option key={count} value={count}>{count}</option>)}</select></label>}
+          <label className="field">Question count<select value={boundedTotal} onChange={(event) => { const value = Number(event.target.value); setExtras((current) => ({ ...current, preset: "custom" })); setTotal(value); setCalculations((before) => Math.min(before, value)); }}>{countChoices.map((count) => <option key={count} value={count}>{count} {count === 1 ? "question" : "questions"}</option>)}</select></label>
+          {canCalculate && <label className="field">Calculation questions<select value={effectiveCalculations} onChange={(event) => { setExtras((current) => ({ ...current, preset: "custom" })); setCalculations(Number(event.target.value)); }}>{Array.from({ length: boundedTotal + 1 }, (_, value) => value).map((count) => <option key={count} value={count}>{count}</option>)}</select></label>}
         </div>
-        {scope !== "all" && <fieldset className="focus-picker"><legend>{scope === "lectures" ? "Lecture topics" : "Learning objectives"}</legend>
-          <input placeholder="Search lectures or objectives" aria-label="Search lectures or objectives" value={focusSearch} onChange={(event) => setFocusSearch(event.target.value)} />
-          <div className="custom-options">{topics.filter((topic) => scope === "lectures" ? topic.toLowerCase().includes(focusSearch.toLowerCase()) : objectives.some((objective) => objective.topic === topic && (objective.title + " " + topic).toLowerCase().includes(focusSearch.toLowerCase()))).map((topic) => scope === "lectures"
-            ? <label key={topic}><input type="checkbox" checked={focusIds.includes(topic)} onChange={() => toggleFocus(topic)} />{topic}</label>
-            : <fieldset key={topic}><legend>{topic}</legend>{objectives.filter(({ topic: group }) => group === topic && (objectives.find((objective) => objective.topic === group && (objective.title + " " + topic).toLowerCase().includes(focusSearch.toLowerCase())) !== undefined)).map(({ id, title: label }) =>
-              <label key={id}><input type="checkbox" checked={focusIds.includes(id)} onChange={() => toggleFocus(id)} />{label}</label>)}</fieldset>)}</div>
-          <p className="muted">{focusIds.length ? `${focusIds.length} selected` : "Select at least one item to generate an exam."}</p>
-        </fieldset>}
-        <details className="builder-options">
-          <summary>
-            <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
-            Exam settings
-          </summary>
-          <div className="form-stack">
-            <label className="field">Exam title<input maxLength={80} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="AI practice exam" /></label>
-            <div className="form-pair">
-              <label className="field">Feedback<select value={mode} onChange={(event) => setMode(event.target.value === "study" ? "study" : "exam")}>
-                <option value="exam">After submission</option><option value="study">After each question</option>
-              </select></label>
-              <label className="field">Timer<select value={minutes} onChange={(event) => setMinutes(event.target.value)}>
-                <option value="">Untimed</option>{[15, 30, 45, 60, 75, 90, 100, 120, 180, 240].map((value) => <option key={value} value={value}>{value} minutes</option>)}
-              </select></label>
-            </div>
-          </div>
-        </details>
+        <div className="form-pair">
+          <label className="field">Feedback<select value={mode} onChange={(event) => { setExtras((current) => ({ ...current, preset: "custom" })); setMode(event.target.value === "study" ? "study" : "exam"); }}>
+            <option value="exam">After submission</option><option value="study">After each question</option>
+          </select></label>
+          <label className="field">Timer<select value={minutes} onChange={(event) => { setExtras((current) => ({ ...current, preset: "custom" })); setMinutes(event.target.value); }}>
+            <option value="">Untimed</option>{[15, 30, 45, 60, 75, 90, 100, 120, 180, 240].map((value) => <option key={value} value={value}>{value} minutes</option>)}
+          </select></label>
+        </div>
+        <label className="field">Exam title (optional)<input maxLength={80} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="AI practice exam" /></label>
         <div className="custom-actions">
           <button className="button primary" type="button" disabled={Boolean(busy) || Boolean(activeId) || !selectionValid} onClick={() => void create()}>{busy === "create" ? "Starting…" : "Generate exam"}</button>
         </div>
@@ -498,9 +503,12 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               {build.status === "building" && build.providerProgress && friendlyProgress(build.providerProgress) && <p className="muted">{friendlyProgress(build.providerProgress)}</p>}
               {waiting && <p className="muted">{running ? "Retrying automatically around " : "Retry available around "}<time dateTime={new Date(retryAt).toISOString()}>{new Date(retryAt).toLocaleTimeString()}</time>.</p>}</> : <p>Saved draft · {row.lastError || row.status}</p>}
           </div>
-          {row.artifact && <details><summary>Replace a question in a new copy</summary><label>Question number <select id={`guest-replace-${row.id}`} defaultValue="1">{Array.from({ length: target }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select></label> <button type="button" disabled={Boolean(busy || activeId)} onClick={() => void copyAction(row, "replace", Number(((document.querySelector(`[id="guest-replace-${row.id}"]`) as HTMLSelectElement|null)?.value ?? "1")))}>Create replacement copy</button></details>}
           <div className="guest-ai-row-actions">
             {row.artifact && <button className="button ghost small" type="button" onClick={() => prepareCopy(row)}>Fresh version</button>}
+            {row.artifact && <button className="button secondary" type="button" onClick={() => openPreview(row)}>
+              <Eye size={14} aria-hidden="true" />
+              Inspect questions
+            </button>}
             {build?.status === "paused" && pause?.kind === "evidence" && count > 0 && row.continuation && <button className="button secondary small" type="button" disabled={Boolean(busy || activeId)} onClick={() => void copyAction(row, "shorten")}>Keep {count} generated {count === 1 ? "question" : "questions"}</button>}
             {row.artifact && <button className="button primary small" type="button" disabled={Boolean(launchingId)} onClick={() => void launch(row)}>
               <Play size={14} aria-hidden="true" />
@@ -530,6 +538,25 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       onConfirm={async () => {
         if (!deleteTarget) return;
         await remove(deleteTarget);
+      }}
+    />
+    <QuestionPreviewDialog
+      open={Boolean(preview)}
+      title={preview ? `Inspect questions · ${preview.row.title}` : "Inspect questions"}
+      error={preview?.error}
+      questions={preview?.questions ?? []}
+      canReplace={Boolean(availability?.available && !busy && !activeId)}
+      replaceUnavailableReason={
+        availability?.available === false
+          ? "AI exam generation is currently unavailable, so replacement copies cannot be created right now."
+          : activeId || busy
+            ? "Finish the active build before creating a replacement copy."
+            : undefined
+      }
+      onClose={() => setPreview(null)}
+      onReplace={async (number) => {
+        if (!preview) return;
+        await copyAction(preview.row, "replace", number, true);
       }}
     />
   </>;
