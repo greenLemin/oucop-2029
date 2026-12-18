@@ -672,6 +672,272 @@ await expectConflict(
   "regenerate preferences mismatch",
 );
 
+// Regenerate replay text is optional/effective-prompt based, not compared to
+// the stripped payload.text field.
+assert.ok(
+  await getRunReplay(OWNER, REGEN_THREAD, {
+    ...regenInput,
+    text: "Original prompt",
+  }),
+  "regenerate accepts matching prompt text",
+);
+assert.ok(
+  await getRunReplay(OWNER, REGEN_THREAD, { ...regenInput, text: "   " }),
+  "regenerate accepts empty text",
+);
+await expectConflict(
+  () =>
+    getRunReplay(OWNER, REGEN_THREAD, {
+      ...regenInput,
+      text: "Wrong prompt",
+    }),
+  "regenerate text mismatch",
+);
+
+const replaySettings = {
+  study: false,
+  quiz: false,
+  preferences: {
+    mode: "ask" as const,
+    depth: "standard" as const,
+    count: 5,
+    difficulty: "exam" as const,
+  },
+  skillIds: [] as string[],
+  threadSkillIds: [] as string[],
+  sourceIds: [] as string[],
+  attachmentIds: [] as string[],
+  evidenceOnly: false,
+};
+
+function completeStoredRun(
+  threadId: string,
+  runId: string,
+  assistantId: string,
+  text = "Completed",
+) {
+  sqlite
+    .prepare("UPDATE chat_runs SET status='complete', updated_at=? WHERE id=?")
+    .run(Date.now(), runId);
+  sqlite
+    .prepare("UPDATE chat_messages SET status='complete', text=? WHERE id=?")
+    .run(text, assistantId);
+  sqlite
+    .prepare("UPDATE chat_threads SET active_run_id=NULL WHERE id=?")
+    .run(threadId);
+}
+
+// Regenerate after an edit inherits editId into the stored regenerate payload;
+// client retries send only regenerateId + settings and must still replay.
+completeStoredRun(EDIT_THREAD, editInput.id, editFirst.assistantId, "Edited answer");
+const editRegenInput = {
+  id: crypto.randomUUID(),
+  regenerateId: editFirst.assistantId,
+  model: "deepseek",
+  effort: "off",
+  ...replaySettings,
+};
+const editRegen = await beginRun(OWNER, EDIT_THREAD, editRegenInput);
+assert.equal(editRegen.replay, false);
+if ("replay" in editRegen && editRegen.replay) throw new Error("unexpected replay");
+const editRegenRow = sqlite
+  .prepare("SELECT payload FROM chat_runs WHERE id=?")
+  .get(editRegenInput.id) as { payload: string };
+const editRegenPayload = JSON.parse(editRegenRow.payload) as Record<string, unknown>;
+assert.equal(editRegenPayload.editId, editTarget);
+assert.equal(editRegenPayload.regenerateId, editFirst.assistantId);
+const afterEditRegenCounts = counts();
+const editRegenReplay = await beginRun(OWNER, EDIT_THREAD, editRegenInput);
+assert.equal(editRegenReplay.replay, true);
+assert.equal(editRegenReplay.assistantId, editRegen.assistantId);
+assert.equal(editRegenReplay.text, "Edited prompt");
+assert.ok(
+  await getRunReplay(OWNER, EDIT_THREAD, {
+    ...editRegenInput,
+    text: "Edited prompt",
+  }),
+  "regenerate-after-edit accepts matching text",
+);
+assert.ok(
+  await getRunReplay(OWNER, EDIT_THREAD, { ...editRegenInput, text: "" }),
+  "regenerate-after-edit accepts empty text",
+);
+await expectConflict(
+  () =>
+    getRunReplay(OWNER, EDIT_THREAD, {
+      ...editRegenInput,
+      text: "Wrong edited prompt",
+    }),
+  "regenerate-after-edit text mismatch",
+);
+await expectConflict(
+  () =>
+    getRunReplay(OWNER, EDIT_THREAD, {
+      ...editRegenInput,
+      model: "other-model",
+    }),
+  "regenerate-after-edit model mismatch",
+);
+await expectConflict(
+  () =>
+    getRunReplay(OWNER, EDIT_THREAD, {
+      ...editRegenInput,
+      preferences: { mode: "quiz", depth: "brief", count: 3, difficulty: "challenge" },
+    }),
+  "regenerate-after-edit preferences mismatch",
+);
+await expectConflict(
+  () =>
+    getRunReplay(OWNER, EDIT_THREAD, {
+      ...editRegenInput,
+      regenerateId: crypto.randomUUID(),
+    }),
+  "regenerate-after-edit id mismatch",
+);
+assert.deepEqual(counts(), afterEditRegenCounts);
+
+// Regenerate after quizFromId inherits quizFromId into the stored payload.
+const QUIZ_THREAD = "thread-quizfrom-replay";
+sqlite
+  .prepare(
+    "INSERT INTO chat_threads (id, owner_id, title, created_at, updated_at) VALUES (?, ?, 'New chat', ?, ?)",
+  )
+  .run(QUIZ_THREAD, OWNER, now, now);
+const quizInput = {
+  id: crypto.randomUUID(),
+  quizFromId: crypto.randomUUID(),
+  model: "deepseek",
+  effort: "off",
+  ...replaySettings,
+};
+const quizFirst = await beginRun(OWNER, QUIZ_THREAD, quizInput);
+assert.equal(quizFirst.replay, false);
+if ("replay" in quizFirst && quizFirst.replay) throw new Error("unexpected replay");
+assert.equal(quizFirst.text, "Quiz me on this answer.");
+completeStoredRun(QUIZ_THREAD, quizInput.id, quizFirst.assistantId, "Quiz answer");
+const quizRegenInput = {
+  id: crypto.randomUUID(),
+  regenerateId: quizFirst.assistantId,
+  model: "deepseek",
+  effort: "off",
+  ...replaySettings,
+};
+const quizRegen = await beginRun(OWNER, QUIZ_THREAD, quizRegenInput);
+assert.equal(quizRegen.replay, false);
+if ("replay" in quizRegen && quizRegen.replay) throw new Error("unexpected replay");
+const quizRegenRow = sqlite
+  .prepare("SELECT payload FROM chat_runs WHERE id=?")
+  .get(quizRegenInput.id) as { payload: string };
+const quizRegenPayload = JSON.parse(quizRegenRow.payload) as Record<string, unknown>;
+assert.equal(quizRegenPayload.quizFromId, quizInput.quizFromId);
+assert.equal(quizRegenPayload.regenerateId, quizFirst.assistantId);
+const afterQuizRegenCounts = counts();
+const quizRegenReplay = await beginRun(OWNER, QUIZ_THREAD, quizRegenInput);
+assert.equal(quizRegenReplay.replay, true);
+assert.equal(quizRegenReplay.assistantId, quizRegen.assistantId);
+assert.equal(quizRegenReplay.text, "Quiz me on this answer.");
+assert.ok(
+  await getRunReplay(OWNER, QUIZ_THREAD, {
+    ...quizRegenInput,
+    text: "Quiz me on this answer.",
+  }),
+  "regenerate-after-quizFromId accepts matching text",
+);
+assert.ok(
+  await getRunReplay(OWNER, QUIZ_THREAD, { ...quizRegenInput, text: "  " }),
+  "regenerate-after-quizFromId accepts empty text",
+);
+await expectConflict(
+  () =>
+    getRunReplay(OWNER, QUIZ_THREAD, {
+      ...quizRegenInput,
+      text: "Wrong quiz prompt",
+    }),
+  "regenerate-after-quizFromId text mismatch",
+);
+await expectConflict(
+  () =>
+    getRunReplay(OWNER, QUIZ_THREAD, {
+      ...quizRegenInput,
+      quizFromId: crypto.randomUUID(),
+    }),
+  "regenerate-after-quizFromId flag mismatch",
+);
+assert.deepEqual(counts(), afterQuizRegenCounts);
+
+// Regenerate after drillQuizId inherits drillQuizId into the stored payload.
+const DRILL_THREAD = "thread-drill-replay";
+sqlite
+  .prepare(
+    "INSERT INTO chat_threads (id, owner_id, title, created_at, updated_at) VALUES (?, ?, 'New chat', ?, ?)",
+  )
+  .run(DRILL_THREAD, OWNER, now, now);
+const drillInput = {
+  id: crypto.randomUUID(),
+  drillQuizId: crypto.randomUUID(),
+  model: "deepseek",
+  effort: "off",
+  ...replaySettings,
+};
+const drillFirst = await beginRun(OWNER, DRILL_THREAD, drillInput);
+assert.equal(drillFirst.replay, false);
+if ("replay" in drillFirst && drillFirst.replay) throw new Error("unexpected replay");
+assert.equal(drillFirst.text, "Help me practice the concepts I missed.");
+completeStoredRun(DRILL_THREAD, drillInput.id, drillFirst.assistantId, "Drill answer");
+const drillRegenInput = {
+  id: crypto.randomUUID(),
+  regenerateId: drillFirst.assistantId,
+  model: "deepseek",
+  effort: "off",
+  ...replaySettings,
+};
+const drillRegen = await beginRun(OWNER, DRILL_THREAD, drillRegenInput);
+assert.equal(drillRegen.replay, false);
+if ("replay" in drillRegen && drillRegen.replay) throw new Error("unexpected replay");
+const drillRegenRow = sqlite
+  .prepare("SELECT payload FROM chat_runs WHERE id=?")
+  .get(drillRegenInput.id) as { payload: string };
+const drillRegenPayload = JSON.parse(drillRegenRow.payload) as Record<string, unknown>;
+assert.equal(drillRegenPayload.drillQuizId, drillInput.drillQuizId);
+assert.equal(drillRegenPayload.regenerateId, drillFirst.assistantId);
+const afterDrillRegenCounts = counts();
+const drillRegenReplay = await beginRun(OWNER, DRILL_THREAD, drillRegenInput);
+assert.equal(drillRegenReplay.replay, true);
+assert.equal(drillRegenReplay.assistantId, drillRegen.assistantId);
+assert.equal(drillRegenReplay.text, "Help me practice the concepts I missed.");
+assert.ok(
+  await getRunReplay(OWNER, DRILL_THREAD, {
+    ...drillRegenInput,
+    text: "Help me practice the concepts I missed.",
+  }),
+  "regenerate-after-drill accepts matching text",
+);
+await expectConflict(
+  () =>
+    getRunReplay(OWNER, DRILL_THREAD, {
+      ...drillRegenInput,
+      text: "Wrong drill prompt",
+    }),
+  "regenerate-after-drill text mismatch",
+);
+await expectConflict(
+  () =>
+    getRunReplay(OWNER, DRILL_THREAD, {
+      ...drillRegenInput,
+      effort: "high",
+    }),
+  "regenerate-after-drill effort mismatch",
+);
+await expectConflict(
+  () =>
+    getRunReplay(OWNER, DRILL_THREAD, {
+      ...drillRegenInput,
+      drillQuizId: crypto.randomUUID(),
+    }),
+  "regenerate-after-drill flag mismatch",
+);
+assert.deepEqual(counts(), afterDrillRegenCounts);
+
 // Concurrent same-runId cross-thread race: winner inserts a run on thread A
 // just before loser's batch for thread B. Loser must not update thread B.
 const RACE_A = "thread-race-a";

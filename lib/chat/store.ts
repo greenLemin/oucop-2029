@@ -485,17 +485,29 @@ function runReplayMatches(
   input: RunInput,
 ) {
   if (input.model !== row.model || input.effort !== row.effort) return false;
-  if ((input.editId ?? null) !== (payload.editId ?? null)) return false;
   if ((input.regenerateId ?? null) !== (payload.regenerateId ?? null))
     return false;
-  if ((input.quizFromId ?? null) !== (payload.quizFromId ?? null))
-    return false;
-  if ((input.drillQuizId ?? null) !== (payload.drillQuizId ?? null))
-    return false;
   if (payload.regenerateId) {
-    // Regeneration requests inherit omitted options from the original prompt.
-    if ((input.text?.trim() ?? "") !== (payload.text?.trim() ?? ""))
+    // Regeneration requests inherit omitted options from the original prompt,
+    // including editId/quizFromId/drillQuizId flags stored on that prompt.
+    if (
+      input.editId !== undefined &&
+      (input.editId ?? null) !== (payload.editId ?? null)
+    )
       return false;
+    if (
+      input.quizFromId !== undefined &&
+      (input.quizFromId ?? null) !== (payload.quizFromId ?? null)
+    )
+      return false;
+    if (
+      input.drillQuizId !== undefined &&
+      (input.drillQuizId ?? null) !== (payload.drillQuizId ?? null)
+    )
+      return false;
+    const incomingText = input.text?.trim() ?? "";
+    const storedPrompt = row.userText?.trim() ?? "";
+    if (incomingText && incomingText !== storedPrompt) return false;
     if (
       input.parentId !== undefined &&
       (input.parentId ?? null) !== (payload.parentId ?? null)
@@ -542,6 +554,11 @@ function runReplayMatches(
       return false;
     return true;
   }
+  if ((input.editId ?? null) !== (payload.editId ?? null)) return false;
+  if ((input.quizFromId ?? null) !== (payload.quizFromId ?? null))
+    return false;
+  if ((input.drillQuizId ?? null) !== (payload.drillQuizId ?? null))
+    return false;
   if ((input.parentId ?? null) !== (payload.parentId ?? null)) return false;
   if (!sameStudyContextValue(input.studyContext, payload.studyContext))
     return false;

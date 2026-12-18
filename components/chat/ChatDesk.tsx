@@ -835,6 +835,20 @@ export function ChatDesk({
           setSelectedAttachments((prev) =>
             prev.includes(attachmentId) ? prev : [...prev, attachmentId],
           );
+          setAttachments((prev) =>
+            prev.some((item) => item.id === attachmentId)
+              ? prev
+              : [
+                  ...prev,
+                  {
+                    id: attachmentId,
+                    name: upload.file.name,
+                    status: "processing",
+                    mimeType:
+                      upload.file.type || "application/octet-stream",
+                  },
+                ],
+          );
           if (pending.startedNew) {
             const newDraft = draftsRef.current.get("new");
             if (newDraft?.files.includes(upload.file)) {
@@ -865,6 +879,13 @@ export function ChatDesk({
         );
         ensureActive();
         upload.extracted = true;
+        setAttachments((prev) =>
+          prev.map((item) =>
+            item.id === attachmentId
+              ? { ...item, status: "ready" }
+              : item,
+          ),
+        );
         void (async () => {
           try {
             for (let n = 0; n < 20; n++) {
@@ -1217,7 +1238,7 @@ export function ChatDesk({
       void fetch(apiBase + "/threads/" + current.id + "/runs/" + runRef.current, {
         method: "DELETE",
       });
-    if (current) void open(current.id);
+    if (current) void open(current.id, false, true);
   };
 
   const togglePin = async (thread: Thread) => {
