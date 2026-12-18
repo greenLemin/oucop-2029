@@ -34,7 +34,6 @@ function sendChunkedRequest(
     let settled = false;
     let responseStarted = false;
     let requestFailed = false;
-    let nextChunk = 0;
 
     function finish() {
       if (!req.destroyed) req.destroy();
@@ -45,22 +44,6 @@ function sendChunkedRequest(
       settled = true;
       finish();
       reject(err);
-    }
-
-    function writeMore() {
-      if (settled || responseStarted || requestFailed || req.destroyed) return;
-      try {
-        while (nextChunk < chunks.length) {
-          const chunk = chunks[nextChunk++];
-          if (!req.write(chunk)) {
-            req.once("drain", writeMore);
-            return;
-          }
-        }
-        req.end();
-      } catch (err) {
-        fail(err instanceof Error ? err : new Error(String(err)));
-      }
     }
 
     const req = http.request(
@@ -103,7 +86,31 @@ function sendChunkedRequest(
       if (responseStarted) return;
       fail(err);
     });
-    writeMore();
+
+    void (async () => {
+      try {
+        for (const chunk of chunks) {
+          if (settled || responseStarted || requestFailed || req.destroyed) return;
+          // Wait for each write to flush, then let response events run before
+          // queueing more chunks so an early 413 can stop the upload cleanly.
+          await new Promise<void>((resolveWrite, rejectWrite) => {
+            req.write(chunk, (err) => {
+              if (err) rejectWrite(err);
+              else resolveWrite();
+            });
+          });
+          if (settled || responseStarted || requestFailed || req.destroyed) return;
+          await new Promise<void>((resolveTick) => setTimeout(resolveTick, 0));
+        }
+        if (!settled && !responseStarted && !requestFailed && !req.destroyed) {
+          req.end();
+        }
+      } catch (err) {
+        requestFailed = true;
+        if (responseStarted) return;
+        fail(err instanceof Error ? err : new Error(String(err)));
+      }
+    })();
   });
 }
 
