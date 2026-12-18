@@ -23,7 +23,7 @@
   row-gap: .35rem;
   margin-block: 1rem;
   font-size: .9rem;
-  font-weight: 550;
+  font-weight: 500;
 }
 .groups select { width: min(100%, 24rem); min-width: 0; font-size: 1rem; font-weight: 400; }
 .materials :global(.material-group > summary) {
@@ -70,7 +70,7 @@
   color: var(--material-accent);
   background: color-mix(in srgb, var(--material-accent) 5%, var(--surface));
   font-size: .84rem;
-  font-weight: 650;
+  font-weight: 600;
   cursor: pointer;
   list-style: none;
 }

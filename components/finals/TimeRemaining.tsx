@@ -58,5 +58,5 @@ export function TimeRemaining({ deadline, serverTime }: { deadline: number; serv
   }, [deadline, seconds, announce]);
 
   if (seconds === 0) return <span>Time ended</span>;
-  return <span>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")} remaining</span>;
+  return <span className="resume-timer">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")} remaining</span>;
 }
