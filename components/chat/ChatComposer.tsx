@@ -422,6 +422,8 @@ export function ChatComposer(props: Props) {
                 id={ringPopoverId}
                 ref={ringPopoverRef}
                 popover="auto"
+                role="group"
+                aria-label="Conversation memory"
                 className="chat-popover chat-ring-popover"
                 data-align="end"
               >

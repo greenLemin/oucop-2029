@@ -341,11 +341,15 @@
   margin: .5rem 0;
 }
 
-.checks label {
+.checks li {
   display: flex;
   align-items: center;
   gap: .6rem;
   min-height: var(--target-min, 2.75rem);
+}
+
+.checks label {
+  display: inline;
   margin: 0;
   cursor: pointer;
 }
@@ -353,6 +357,7 @@
 .checks input {
   width: var(--target-wcag, 1.5rem);
   height: var(--target-wcag, 1.5rem);
+  flex-shrink: 0;
   cursor: pointer;
 }
 
