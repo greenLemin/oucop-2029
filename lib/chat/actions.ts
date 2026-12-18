@@ -1,5 +1,5 @@
 import {meter} from "./meter";
-import {admitProviderCall,releaseProviderCall} from "@/lib/finals/ai-admission";
+import {admitGuestChatWrite,admitProviderCall,releaseProviderCall} from "@/lib/finals/ai-admission";
 import {settleCleanup} from "@/lib/worker-context";
 import { z } from "zod";
 import type { TutorScope } from "./tutor";
@@ -17,10 +17,15 @@ import {
   gradeQuiz,
   listSkills,
   listThreads,
+  purgeExpiredGuestChats,
   putSkill,
   threadDetail,
   updateThread,
 } from "@/lib/chat/store";
+import {
+  GUEST_MAX_MESSAGE_CHARS,
+  GUEST_MAX_STUDY_CONTEXT_CHARS,
+} from "@/lib/chat/guest-limits";
 import { config, FinalsError, json } from "@/lib/finals/db";
 
 
@@ -102,6 +107,13 @@ async function body<Shape extends z.ZodType>(
 }
 
 export async function chatAction(request: Request, path: string[], owner: string, tutor?: TutorScope) {
+  const limitGuestWrite = async () => {
+    if (!tutor?.guest) return;
+    await admitGuestChatWrite({
+      user: tutor.user,
+      clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+    });
+  };
   return meter.run(async (kind,call)=>{
     const pool=tutor?(tutor.guest?"anonymous":"tutor"):"private-chat";
     const id=await admitProviderCall({user:tutor?.user??owner,pool,clientIp:request.headers.get("cf-connecting-ip")??undefined});
@@ -112,9 +124,9 @@ export async function chatAction(request: Request, path: string[], owner: string
       await settleCleanup(releaseProviderCall(id));
       console.info("chat_provider",{pool,kind,success,ms:Date.now()-start});
     }
-  },()=>dispatchChat(request,path,owner,tutor));
+  },()=>dispatchChat(request,path,owner,tutor,limitGuestWrite));
 }
-async function dispatchChat(request: Request, path: string[], owner: string, tutor?: TutorScope) {
+async function dispatchChat(request: Request, path: string[], owner: string, tutor: TutorScope | undefined, limitGuestWrite: () => Promise<void>) {
   const [resource, item, action, target, subaction] = path;
   const method = request.method;
   const search = new URL(request.url).searchParams;
@@ -159,19 +171,30 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
   }
   if (resource === "sources" && !item && method === "GET")
     return json({ sources: courseSources(tutor?.course) });
+  const guest = Boolean(tutor?.guest);
+  const limitGuestAttachmentWrite = async () => {
+    await limitGuestWrite();
+    if (guest) await purgeExpiredGuestChats().catch(() => {});
+  };
   if (resource === "skills" && !action) {
     if (!item && method === "GET")
       return json({ skills: await listSkills(owner) });
-    if (!item && method === "POST")
+    if (!item && method === "POST") {
+      const input = await body(request, skillShape);
+      await limitGuestWrite();
       return json(
-        { skill: await putSkill(owner, await body(request, skillShape)) },
+        { skill: await putSkill(owner, input, undefined, guest) },
         201,
       );
+    }
     if (id.safeParse(item).success) {
-      if (method === "PATCH")
+      if (method === "PATCH") {
+        const input = await body(request, skillShape);
+        await limitGuestWrite();
         return json({
-          skill: await putSkill(owner, await body(request, skillShape), item),
+          skill: await putSkill(owner, input, item, guest),
         });
+      }
       if (method === "DELETE") {
         await deleteSkill(owner, item);
         return new Response(null, { status: 204 });
@@ -192,7 +215,8 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
           request,
           z.object({ title: title.optional() }),
         );
-        return json({ thread: await createThread(owner, input.title) }, 201);
+        await limitGuestWrite();
+        return json({ thread: await createThread(owner, input.title, guest) }, 201);
       }
     } else if (id.safeParse(item).success) {
       if (!action) {
@@ -207,24 +231,31 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
             attachments: await listAttachments(item, owner),
           });
         }
-        if (method === "PATCH")
+        if (method === "PATCH") {
+          const input = await body(
+            request,
+            z.object({ title: title.optional(), headId: id.optional(), pinned:z.boolean().optional() }),
+          );
+          await limitGuestWrite();
           return json({
-            thread: await updateThread(
-              owner,
-              item,
-              await body(
-                request,
-                z.object({ title: title.optional(), headId: id.optional(), pinned:z.boolean().optional() }),
-              ),
-            ),
+            thread: await updateThread(owner, item, input),
           });
+        }
         if (method === "DELETE") {
           await deleteThread(owner, item);
           return new Response(null, { status: 204 });
         }
       }
       if (action === "attachments")
-        return attachmentAction(request, owner, item, path.slice(3));
+        return attachmentAction(
+          request,
+          owner,
+          item,
+          path.slice(3),
+          guest,
+          limitGuestWrite,
+          limitGuestAttachmentWrite,
+        );
       if (action === "runs" && !subaction) {
         if (method === "POST" && !target) {
           const input = await body(request, runShape);
@@ -236,6 +267,16 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
             if (input.sourceIds.some((key) => !allowed.has(key)))
               throw new FinalsError("Choose materials from this course.");
           }
+          if (
+            tutor?.guest &&
+            ((input.text?.length ?? 0) > GUEST_MAX_MESSAGE_CHARS ||
+              (input.studyContext?.context.length ?? 0) >
+                GUEST_MAX_STUDY_CONTEXT_CHARS)
+          )
+            throw new FinalsError(
+              "Guest messages must be 12,000 characters or fewer, with study context under 8,000 characters. Sign in for larger inputs.",
+              413,
+            );
           return startRun(request, owner, item, input, tutor);
         }
         if (method === "DELETE" && id.safeParse(target).success) {
@@ -249,6 +290,7 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
         const { key, embedding } = await chatConfiguration();
         if (!key || !embedding?.alias)
           return json({ more: false, indexed: 0, retrieval: "full-text" });
+        await limitGuestWrite();
         return json(
           await indexAttachment(
             owner,
@@ -271,6 +313,7 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
           request,
           z.object({ answers: z.record(id, z.number().int().min(0).max(4)) }),
         );
+        await limitGuestWrite();
         return json({
           attempt: await gradeQuiz(owner, item, target, answers),
         });
@@ -280,19 +323,47 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
   throw new FinalsError("Chat action not found.", 404);
 }
 
-async function attachmentAction(request: Request, owner: string, thread: string, path: string[]) {
+async function attachmentAction(
+  request: Request,
+  owner: string,
+  thread: string,
+  path: string[],
+  guest = false,
+  limitGuestWrite: () => Promise<void>,
+  limitGuestAttachmentWrite: () => Promise<void>,
+) {
   const [file, action, part] = path;
   const method = request.method;
   if (!file) {
     if (method === "GET") return json({ attachments: await listAttachments(thread, owner) });
-    if (method === "POST") return json({ attachment: await uploadAttachment(request, thread, owner) }, 201);
+    if (method === "POST")
+      return json(
+        {
+          attachment: await uploadAttachment(
+            request,
+            thread,
+            owner,
+            guest,
+            limitGuestAttachmentWrite,
+          ),
+        },
+        201,
+      );
   }
   if (file === "multipart" && !action && method === "POST") {
     const input = await body(request, z.object({
       attachmentId: id.optional(), name: z.string().optional(), mimeType: z.string().optional(),
       size: z.number().optional(), duration: z.number().optional(),
     }), 4096);
-    return json(await startMultipart(thread, owner, input));
+    return json(
+      await startMultipart(
+        thread,
+        owner,
+        input,
+        guest,
+        limitGuestAttachmentWrite,
+      ),
+    );
   }
   if (id.safeParse(file).success && path.length <= 3) {
     if (!action && method === "GET") return readAttachment(request, thread, owner, file);
@@ -301,9 +372,26 @@ async function attachmentAction(request: Request, owner: string, thread: string,
       return new Response(null, { status: 204 });
     }
     if (action === "parts" && part && method === "PUT")
-      return json({ part: await uploadPart(request, thread, owner, file, Number(part)) });
+      return json({
+        part: await uploadPart(
+          request,
+          thread,
+          owner,
+          file,
+          Number(part),
+          limitGuestWrite,
+        ),
+      });
     if (action === "complete" && !part && method === "POST")
-      return json({ attachment: await completeMultipart(thread, owner, file) });
+      return json({
+        attachment: await completeMultipart(
+          thread,
+          owner,
+          file,
+          guest,
+          limitGuestWrite,
+        ),
+      });
     if (action === "extract" && !part && method === "POST") {
       const input = await body(request, z.object({
         pages: z.array(z.object({
@@ -312,7 +400,16 @@ async function attachmentAction(request: Request, owner: string, thread: string,
         })),
         offset: z.number().default(0), done: z.boolean().default(false),
       }), 2_100_000);
-      await saveExtractedPages(thread, owner, file, input.pages, input.offset, input.done);
+      await saveExtractedPages(
+        thread,
+        owner,
+        file,
+        input.pages,
+        input.offset,
+        input.done,
+        guest,
+        limitGuestWrite,
+      );
       return json({ status: input.done ? "ready" : "processing" });
     }
   }

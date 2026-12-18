@@ -112,8 +112,22 @@ try {
   };
   await call("/api/guest/import", guest);
   await call("/api/guest/import", guest);
+  const digest = new Uint8Array(
+    await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(`${user.id}\0guest-attempt-v1\0${importedId}`),
+    ),
+  );
+  digest[6] = (digest[6] & 0x0f) | 0x50;
+  digest[8] = (digest[8] & 0x3f) | 0x80;
+  const hex = [...digest.subarray(0, 16)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+  const derivedImportedId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   assert.equal(
-    (await call(endpoint + "?view=attempt&id=" + importedId)).answers[qid],
+    (await call(endpoint + "?view=attempt&id=" + derivedImportedId)).answers[
+      qid
+    ],
     "B",
   );
   const resume = await call(endpoint + "?view=attempt&id=" + id);

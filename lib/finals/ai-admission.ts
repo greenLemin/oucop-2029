@@ -120,3 +120,52 @@ export async function releaseProviderCall(callId: string) {
   }
   throw last;
 }
+
+export async function admitGuestChatWrite(input: { user: string; clientIp?: string }) {
+  const now = Date.now();
+  const callId = crypto.randomUUID();
+  const windowStart = Math.floor(now / windowMs) * windowMs;
+  const expiresAt = windowStart + windowMs * 2;
+  const userKey = await rateLimitDigest("chat-write-user", input.user);
+  const clientIp = input.clientIp?.trim();
+  const ipKey = clientIp ? await rateLimitDigest("chat-write-ip", clientIp) : undefined;
+  const ipLimit = positiveLimit(config.FINALS_GUEST_CHAT_WRITES_IP_PER_MINUTE, 30);
+  const scopes = [
+    {
+      key: "chat-write:user:" + userKey,
+      perMinute: positiveLimit(config.FINALS_GUEST_CHAT_WRITES_USER_PER_MINUTE, 20),
+    },
+    ipKey
+      ? {
+          key: "chat-write:ip:" + ipKey,
+          perMinute: ipLimit,
+        }
+      : {
+          key: "chat-write:ip:missing",
+          perMinute: Math.min(10, ipLimit),
+        },
+    {
+      key: "chat-write:global",
+      perMinute: positiveLimit(config.FINALS_GUEST_CHAT_WRITES_GLOBAL_PER_MINUTE, 120),
+    },
+  ];
+  await db().prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(now).run();
+  const statements = scopes.map((scope) =>
+    db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
+      SELECT ?,?,?,? WHERE (
+        SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?
+      )<?`).bind(callId, scope.key, windowStart, expiresAt, scope.key, windowStart, now, scope.perMinute),
+  );
+  const results = await db().batch(statements);
+  if (results.some((result) => Number(result.meta.changes ?? 0) !== 1)) {
+    const failed = results.findIndex((result) => Number(result.meta.changes ?? 0) !== 1);
+    console.warn("finals_guest_chat_write_denied", {
+      scope: scopes[failed]?.key.split(":")[1],
+    });
+    await db().prepare("DELETE FROM finals_ai_admissions WHERE call_id=?").bind(callId).run();
+    const retryAfter = Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000));
+    throw new FinalsError("Too many guest tutor write requests. Try again in a moment.", 429, {
+      "Retry-After": String(retryAfter),
+    });
+  }
+}
