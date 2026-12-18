@@ -1,8 +1,9 @@
 import { fileAvailable } from "./files";
 import { applyQuestionCorrections, loadQuestionCorrections } from "./question-grading";
 import type { CourseData, Question } from "./types";
-import { guestBankDigest } from "./guest-practice";
-export { guestDrillPool } from "./guest-practice";
+import { guestBankDigest, guestDrillPool } from "./guest-practice";
+
+export { guestDrillPool };
 
 type Corrections = Awaited<ReturnType<typeof loadQuestionCorrections>>;
 
