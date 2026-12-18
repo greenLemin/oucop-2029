@@ -5,19 +5,23 @@ const currentTimestamp = () => Date.now();
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, Clock, LoaderCircle, Pause, Play, Sparkles, Trash2 } from "lucide-react";
 import type { DocumentSummary, Objective, Question } from "@/lib/finals/types";
-import type { CustomFocus, CustomSettings, ProviderProgress } from "@/lib/finals/custom-types";
+import type { BuildStage, CustomFocus, CustomSettings, ProviderProgress, ReadingProgress } from "@/lib/finals/custom-types";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import { courseApi } from "@/lib/finals/links";
 import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, type GuestAIRecord } from "@/lib/finals/guest-store";
 import { isTransientRequestError, requestError } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ExamBuildProgress, buildBannerActivity } from "./ExamBuildProgress";
 import { Notice } from "./Shared";
 import { ExamBlueprint } from "./ExamBlueprint";
 
 type Build = {
   title: string; status: "building" | "paused" | "ready"; settings: CustomSettings;
-  stage?: "drafting" | "verifying" | "ready";
-  readyCount: number; calculationsReady: number; multipleChoiceReady: number;
+  stage?: BuildStage;
+  readingProgress?: ReadingProgress;
+  pendingCount?: number;
+  activeLabel?: string;
+  readyCount: number; calculationsReady?: number; multipleChoiceReady?: number;
   issue: string | null; pause?: { kind: string; retryAt?: number }; providerProgress?: ProviderProgress;
 };
 type ArtifactPayload = { version: 1; kind: "p2-finals-guest-exam"; id: string; course: string; createdAt: number; title: string; settings: CustomSettings; questions: Question[] };
@@ -63,17 +67,10 @@ function decodeArtifact(token: string): ArtifactPayload {
   return value as ArtifactPayload;
 }
 
-function pct(value: number, total: number) { return total ? Math.min(100, Math.round(value / total * 100)) : 0; }
-const stageLabel: Record<string, string> = {
-  "course-proposal": "Drafting questions from course slides",
-  "knowledge-proposal": "Drafting general knowledge questions",
-  "course-verification": "Checking questions against course evidence",
-  "knowledge-verification": "Verifying answers",
-};
-function friendlyProgress(progress?: ProviderProgress) {
-  if (!progress || progress.attempts <= 0) return "";
-  const stage = stageLabel[progress.stage] ?? "Writing questions";
-  return stage + " (retrying automatically)…";
+function scopeLabel(focus: CustomFocus) {
+  if (focus.kind === "all") return "All materials";
+  const label = focus.kind === "lectures" ? "lecture" : "objective";
+  return focus.ids.length + " " + label + (focus.ids.length === 1 ? "" : "s");
 }
 
 export function GuestAIExams({ course, objectives, documents = [], coverage = [], customOnly, onLaunch, onPremade }: {
@@ -449,12 +446,19 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
         </div>
       </div>}
       <div role="status" aria-live="polite" aria-atomic="true">
-        {recent && recentBuild && <p className="ai-progress">
-          {recentBuild.status === "building" && <LoaderCircle size={15} aria-hidden="true" />}
-          {recentBuild.readyCount} of {recentBuild.settings.total} questions ready ·{" "}
-          {recentBuild.status === "ready" ? "Ready to start." : recentBuild.status === "paused"
-            ? current ? "Paused briefly — retrying automatically." : recentRetryAt !== undefined && recentRetryAt > clock ? "Retry will unlock shortly." : "Saved. Retry from the draft below."
-            : current ? "Building your exam…" : "Draft saved."}
+        {recent && recentBuild && <p className={"ai-progress" + (recentBuild.status === "ready" ? " is-ready" : "")}>
+          {recentBuild.status === "building" && (
+            <LoaderCircle size={15} className={current ? "ai-spinner" : "ai-spinner is-paused"} aria-hidden="true" />
+          )}
+          {recentBuild.status === "ready" && <CheckCircle2 size={15} aria-hidden="true" />}
+          <span>
+            {recentBuild.readyCount} of {recentBuild.settings.total} questions ready ·{" "}
+            {recentBuild.status === "paused" && !current && recentRetryAt !== undefined && recentRetryAt > clock
+              ? "Retry will unlock shortly."
+              : recentBuild.status === "paused" && !current
+                ? "Saved. Retry from the draft below."
+                : buildBannerActivity(recentBuild, Boolean(current))}
+          </span>
         </p>}
       </div>
     </section>
@@ -469,37 +473,39 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       </div>
       <ul className="content-list">{rows.map((row) => {
         const build = row.build as Build | undefined;
+        const rowSettings = build?.settings ?? (row.settings as CustomSettings | undefined);
         const count = build?.readyCount ?? 0;
-        const target = build?.settings.total ?? (row.settings as CustomSettings | undefined)?.total ?? 0;
+        const target = rowSettings?.total ?? 0;
         const pause = build?.pause;
         const retryAt = providerRetryDeadline(pause);
         const waiting = retryAt !== undefined && retryAt > clock;
         const running = activeId === row.id;
-        return <li className="content-row" key={row.id}>
-          <div className="guest-ai-row-main">
-            <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: ".45rem" }}>
+        return <li className="saved-exam" key={row.id}>
+          <div className="custom-heading">
+            <div>
               <strong>{row.title}</strong>
-              {build?.status === "ready" ? (
-                <span className="status-tag correct"><CheckCircle2 size={12} aria-hidden="true" />Ready</span>
-              ) : build ? (
-                <span className="status-tag missed"><Clock size={12} aria-hidden="true" />{running ? "Building" : build.status === "paused" ? "Paused" : "Draft"}</span>
-              ) : null}
-            </div>
-            {build ? <><p>{build.status === "ready" ? `${target} questions ready` : `${count} of ${target} questions ready`}</p>
-              {build.status !== "ready" && (
-                <div className="build-progress" style={{ marginTop: ".35rem" }}>
-                  <div className="progress-track" role="progressbar" aria-label={`${count} of ${target} questions ready`} aria-valuenow={pct(count, target)} aria-valuemin={0} aria-valuemax={100}>
-                    <div className="progress-fill info" style={{ width: `${pct(count, target)}%` }} />
-                  </div>
-                </div>
+              {rowSettings && (
+                <p className="muted">
+                  {rowSettings.total} questions · {rowSettings.multipleChoice} multiple choice
+                  {rowSettings.calculations ? " · " + rowSettings.calculations + " calculations" : ""} · {scopeLabel(rowSettings.focus)}
+                </p>
               )}
-              {build.stage && <p className="muted">{build.stage === "verifying" ? "Verifying questions" : build.stage === "drafting" ? "Drafting questions" : "Ready"}</p>}
-              {build.issue && <p className="muted">{running && build.status === "paused" ? "Paused briefly — your questions are saved and will resume automatically." : build.issue}</p>}
-              {build.status === "building" && build.providerProgress && friendlyProgress(build.providerProgress) && <p className="muted">{friendlyProgress(build.providerProgress)}</p>}
-              {waiting && <p className="muted">{running ? "Retrying automatically around " : "Retry available around "}<time dateTime={new Date(retryAt).toISOString()}>{new Date(retryAt).toLocaleTimeString()}</time>.</p>}</> : <p>Saved draft · {row.lastError || row.status}</p>}
+            </div>
+            {build?.status === "ready" ? (
+              <span className="status-tag correct"><CheckCircle2 size={12} aria-hidden="true" />Ready</span>
+            ) : build ? (
+              <span className="status-tag missed"><Clock size={12} aria-hidden="true" />{running ? "Building" : build.status === "paused" ? "Paused" : "Draft"}</span>
+            ) : null}
           </div>
+          {build ? <>
+            {build.status !== "ready" && (
+              <ExamBuildProgress build={build} running={running} />
+            )}
+            {build.issue && <p className="muted">{running && build.status === "paused" ? "Paused briefly — your questions are saved and will resume automatically." : build.issue}</p>}
+            {waiting && <p className="muted">{running ? "Retrying automatically around " : "Retry available around "}<time dateTime={new Date(retryAt).toISOString()}>{new Date(retryAt).toLocaleTimeString()}</time>.</p>}
+          </> : <p className="muted">Saved draft · {row.lastError || row.status}</p>}
           {row.artifact && <details><summary>Replace a question in a new copy</summary><label>Question number <select id={`guest-replace-${row.id}`} defaultValue="1">{Array.from({ length: target }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select></label> <button type="button" disabled={Boolean(busy || activeId)} onClick={() => void copyAction(row, "replace", Number(((document.querySelector(`[id="guest-replace-${row.id}"]`) as HTMLSelectElement|null)?.value ?? "1")))}>Create replacement copy</button></details>}
-          <div className="guest-ai-row-actions">
+          <div className="custom-actions">
             {row.artifact && <button className="button ghost small" type="button" onClick={() => prepareCopy(row)}>Fresh version</button>}
             {build?.status === "paused" && pause?.kind === "evidence" && count > 0 && row.continuation && <button className="button secondary small" type="button" disabled={Boolean(busy || activeId)} onClick={() => void copyAction(row, "shorten")}>Keep {count} generated {count === 1 ? "question" : "questions"}</button>}
             {row.artifact && <button className="button primary small" type="button" disabled={Boolean(launchingId)} onClick={() => void launch(row)}>

@@ -8,6 +8,7 @@ import type { CustomFocus, CustomSettings, CustomSummary } from "@/lib/finals/cu
 import type { Attempt, DocumentSummary, Objective } from "@/lib/finals/types";
 import { attemptLink, dateLabel, getData, isTransientRequestError, messageFrom, postData, readData } from "./client";
 import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
+import { ExamBuildProgress, buildBannerActivity } from "./ExamBuildProgress";
 import { Notice } from "./Shared";
 import { ExamBlueprint } from "./ExamBlueprint";
 
@@ -360,13 +361,15 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
       <div role="status" aria-live="polite">
         {running ? (
           <p className="ai-progress">
-            <LoaderCircle size={15} aria-hidden="true" />
-            {running.readyCount} of {running.settings.total} questions ready · {running.status === "paused" ? "Retrying shortly…" : "Building your exam…"}
+            <LoaderCircle size={15} className={running.status === "building" ? "ai-spinner" : "ai-spinner is-paused"} aria-hidden="true" />
+            <span>
+              {running.readyCount} of {running.settings.total} questions ready · {buildBannerActivity(running, true)}
+            </span>
           </p>
         ) : ready ? (
-          <p className="ai-progress" style={{ color: "var(--good)" }}>
+          <p className="ai-progress is-ready">
             <CheckCircle2 size={15} aria-hidden="true" />
-            {ready.title} is ready to start.
+            <span>{ready.title} is ready to start.</span>
           </p>
         ) : null}
       </div>
@@ -376,7 +379,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
       {library && library.exams.length > 0 && <ul className="content-list">{library.exams.map((row) => {
         const retryAt = providerRetryDeadline(row.pause);
         const waiting = retryAt !== undefined && retryAt > now;
-        const pct = Math.min(100, Math.round((row.readyCount / Math.max(1, row.settings.total)) * 100));
+        const isRowActive = active?.id === row.id;
         return <li className="saved-exam" key={row.id}>
           <div className="custom-heading">
             <div>
@@ -389,7 +392,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             {row.status !== "ready" ? (
               <span className="status-tag missed">
                 <Clock size={12} aria-hidden="true" />
-                {active?.id === row.id ? (pausedLabel(row.pause) === "Waiting to retry" ? "Building" : pausedLabel(row.pause)) : row.status === "paused" ? pausedLabel(row.pause) : "Draft"}
+                {isRowActive ? (pausedLabel(row.pause) === "Waiting to retry" ? "Building" : pausedLabel(row.pause)) : row.status === "paused" ? pausedLabel(row.pause) : "Draft"}
               </span>
             ) : (
               <span className="status-tag correct">
@@ -399,15 +402,9 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             )}
           </div>
           {row.status !== "ready" && (
-            <div className="build-progress">
-              <div className="progress-track" role="progressbar" aria-label={row.title + " ready questions"} aria-valuenow={row.readyCount} aria-valuemin={0} aria-valuemax={row.settings.total}>
-                <div className="progress-fill info" style={{ width: `${pct}%` }} />
-              </div>
-              <span>{row.readyCount}/{row.settings.total} ready</span>
-            </div>
+            <ExamBuildProgress build={row} running={isRowActive} />
           )}
-          {row.stage && <p className="muted">{row.stage === "verifying" ? "Verifying questions" : row.stage === "drafting" ? "Drafting questions" : "Ready"}</p>}
-          {row.issue && <p className="muted">{active?.id === row.id && row.status === "paused" ? "Paused briefly — your questions are saved and will resume automatically." : row.issue}</p>}
+          {row.issue && <p className="muted">{isRowActive && row.status === "paused" ? "Paused briefly — your questions are saved and will resume automatically." : row.issue}</p>}
           {waiting && <p className="muted">{active?.id === row.id ? "Retrying automatically around " : "Retry available around "} <time dateTime={new Date(retryAt).toISOString()}>{resumeTime.format(retryAt)}</time>.</p>}
           {row.status === "ready" && library.generationReady && <details><summary>Replace a question in a new copy</summary><label>Question number <select id={`replace-${row.id}`} defaultValue="1">{Array.from({ length: row.settings.total }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select></label> <button type="button" disabled={Boolean(busy || active)} onClick={() => void copyAction(row, "replace", Number(((document.querySelector(`[id="replace-${row.id}"]`) as HTMLSelectElement|null)?.value ?? "1")))}>Create replacement copy</button></details>}
           <div className="custom-actions">

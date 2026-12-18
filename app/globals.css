@@ -2011,14 +2011,187 @@
     font-size: .84rem;
   }
 
+  @keyframes ai-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
   .ai-progress {
-    display: inline-flex;
+    display: flex;
     align-items: center;
-    gap: .45rem;
-    margin-top: .5rem;
+    gap: .55rem;
+    margin-top: .75rem;
+    padding: .65rem .85rem;
+    border: 1px solid color-mix(in srgb, var(--accent-line) 42%, transparent);
+    border-radius: var(--radius-sm);
+    background: var(--accent-tint);
     font-size: .88rem;
     font-weight: 600;
     color: var(--accent-ink);
+  }
+
+  .ai-progress.is-ready {
+    border-color: color-mix(in srgb, var(--good) 35%, transparent);
+    background: var(--good-bg);
+    color: var(--good);
+  }
+
+  .ai-progress svg,
+  .build-retry-telemetry svg {
+    flex: none;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .ai-spinner:not(.is-paused) {
+      animation: ai-spin .9s linear infinite;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ai-spinner {
+      animation: none;
+    }
+  }
+
+  .build-pipeline {
+    display: grid;
+    gap: .75rem;
+    margin-top: .25rem;
+  }
+
+  .build-stepper {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: .5rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .build-step {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    min-width: 0;
+  }
+
+  .build-step-track {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    margin-bottom: .4rem;
+  }
+
+  .build-step-node {
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: var(--radius-pill);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--muted);
+  }
+
+  .build-step.is-completed .build-step-node {
+    border-color: var(--accent-fill);
+    background: var(--accent-fill);
+    color: var(--on-accent);
+  }
+
+  .build-step.is-active .build-step-node {
+    border-color: var(--accent-line);
+    background: var(--accent-tint);
+    color: var(--accent-ink);
+  }
+
+  .build-step-dot {
+    width: .375rem;
+    height: .375rem;
+    border-radius: var(--radius-pill);
+    background: var(--line-strong);
+  }
+
+  .build-step-line {
+    flex: 1;
+    height: 1px;
+    margin-left: .45rem;
+    background: var(--line);
+  }
+
+  .build-step-line.is-complete {
+    background: color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+
+  .build-step-label {
+    font-size: .78rem;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--muted);
+  }
+
+  .build-step.is-completed .build-step-label {
+    color: var(--ink);
+  }
+
+  .build-step.is-active .build-step-label {
+    color: var(--accent-ink);
+  }
+
+  .build-step-detail {
+    margin-top: .15rem;
+    font-size: .72rem;
+    line-height: 1.25;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .build-progress-count {
+    flex: none;
+    font-size: .82rem;
+    font-weight: 600;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .build-telemetry {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: .35rem 1rem;
+    font-size: .8rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .build-activity {
+    color: var(--ink);
+    font-weight: 500;
+    min-width: 0;
+  }
+
+  .build-retry-telemetry {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    margin: 0;
+    font-size: .8rem;
+    color: var(--accent-ink);
+  }
+
+  @media (max-width: 36rem) {
+    .build-stepper {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: .65rem .5rem;
+    }
+
+    .build-step:nth-child(2) .build-step-line {
+      display: none;
+    }
   }
 
   .custom-options {
@@ -2101,7 +2274,6 @@
   .build-progress .progress-track {
     flex: 1;
     min-width: 4rem;
-    max-width: 22rem;
   }
 
   .guest-ai-list {

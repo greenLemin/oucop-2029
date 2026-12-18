@@ -383,7 +383,8 @@ async function readLectures(scope: Scope, state: BuildState, allowed: Objective[
   }
   const ordered = pages.sort((a, b) => rank(a) - rank(b));
   if (sections.length === 1) return { evidence: ordered };
-  if (!state.reading || state.reading.revision !== revision) state.reading = { revision, notes: [] };
+  if (!state.reading || state.reading.revision !== revision) state.reading = { revision, notes: [], totalSections: sections.length };
+  else state.reading.totalSections = sections.length;
   const notes = state.reading.notes;
   if (notes.length < sections.length) {
     const result = await ask(scope, {
@@ -1123,10 +1124,19 @@ async function runBuildStep(
   let activeObjectiveId = state.pending?.items[0]?.objectiveIds[0];
   let activeStage: BuilderStage | undefined;
   let pause: BuildPause | undefined;
+  const setActiveFocus = (objective?: Objective) => {
+    const topic = objective?.topic?.trim();
+    const title = objective?.title?.trim();
+    if (topic) state.activeTopic = topic.length > 119 ? topic.slice(0, 118).trimEnd() + "…" : topic;
+    else delete state.activeTopic;
+    if (title) state.activeObjective = title.length > 119 ? title.slice(0, 118).trimEnd() + "…" : title;
+    else delete state.activeObjective;
+  };
   try {
     const pending = state.pending;
     if (pending) {
       activeObjectiveId = pending.items[0]?.objectiveIds[0];
+      setActiveFocus(allowed.find(({ id }) => id === activeObjectiveId));
       activeStage = pending.provenance === "general-knowledge" ? "knowledge-verification" : "course-verification";
       added = await verify(scope, state, signal, budget);
       advancedPending = Boolean((state.pending && state.pending !== pending) || state.knowledgeFallback);
@@ -1135,6 +1145,7 @@ async function runBuildStep(
       const fallback = state.knowledgeFallback;
       activeObjectiveId = fallback.objectiveId;
       const objective = allowed.find(({ id }) => id === fallback.objectiveId);
+      setActiveFocus(objective);
       if (objective) await proposeKnowledge(scope, state, objective, fallback.count,
         [...allQuestions(scope.data), ...(scope.data.drills ?? []), ...priorQuestions, ...(state.excluded??[]), ...state.questions], signal, budget);
       advancedPending = Boolean(state.pending || state.knowledgeFallback);
@@ -1148,6 +1159,7 @@ async function runBuildStep(
         if (!choice.allExhausted) {
           proposing = choice.objective.id;
           activeObjectiveId = choice.objective.id;
+          setActiveFocus(choice.objective);
           activeStage = "course-proposal";
           const context = await readLectures(scope, state, allowed, choice.objective, signal, budget);
           if (!context) return { status: "building", issue: null, pause: undefined, canceled: false };
@@ -1161,6 +1173,8 @@ async function runBuildStep(
           Math.min(5, settings.calculations - calculated, target?.remaining ?? settings.calculations), seen);
         activeStage = "course-proposal";
         const objective = allowed.find(o => problems[0].objectiveIds.includes(o.id)) ?? allowed[0];
+        activeObjectiveId = objective.id;
+        setActiveFocus(objective);
         const context = await readLectures(scope, state, allowed, objective, signal, budget);
         if (!context) return { status: "building", issue: null, pause: undefined, canceled: false };
         added = await authorCalculations(scope, state, problems, context, seen, signal, budget);
@@ -1221,6 +1235,10 @@ async function runBuildStep(
       " questions from the selected course sources. Retry to search the sources again or keep the verified questions.";
   }
   const status = state.questions.length === settings.total ? "ready" : hardPause || evidenceStall ? "paused" : "building";
+  if (status === "ready") {
+    delete state.activeTopic;
+    delete state.activeObjective;
+  }
   state.issue = status === "paused"
     ? issue ?? "This batch could not be verified. Your draft is saved. Resume to try again."
     : null;
