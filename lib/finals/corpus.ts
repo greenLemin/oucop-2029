@@ -1,5 +1,5 @@
 import {admitProviderCall,releaseProviderCall,type AdmissionInput} from "./ai-admission";
-import { database } from "@/db";
+import { database, stripNulBytes } from "@/db";
 
 import { z } from "zod";
 import { config, FinalsError } from "./db";
@@ -10,7 +10,7 @@ import { finalTeachingPage } from "./final-scope";
 import type { Evidence } from "./evidence";
 import type { CourseData, Source } from "./types";
 
-type CorpusScope = { user?:string; clientIp?:string; anonymous?:boolean; course: string; data: CourseData; customOnly?: boolean };
+type CorpusScope = { user?:string; clientIp?:string; anonymous?:boolean; unseededGuest?:boolean; course: string; data: CourseData; customOnly?: boolean };
 type PracticeReference = { version: string; question?: string; wantsKey?: boolean };
 type RetrievalOptions = {
   survey?: boolean;
@@ -159,7 +159,13 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   catch { throw new FinalsError("The selected course index is invalid."); }
   const parsed = schema.safeParse(raw);
   if (!parsed.success || parsed.data.course !== scope.course) throw new FinalsError("The index does not match this course.");
-  const corpus = parsed.data;
+  const corpus = {
+    ...parsed.data,
+    pages: parsed.data.pages.map((page) => ({
+      ...page,
+      text: stripNulBytes(page.text, " "),
+    })),
+  };
   const catalog = new Map(scope.data.documents.map((doc) => [doc.id, doc]));
   const originals = new Set(corpus.documents.map(({ id }) => id));
   const pageKeys = new Set(corpus.pages.map(({ documentId, page }) => documentId + ":" + page));
@@ -686,7 +692,7 @@ export async function retrieveEvidence(
   }
   const semantic = purpose === "materials" || variant || !words.length
     ? null
-    : await semanticQuery(scope.course, index, query, signal,scope.user?{user:scope.user,clientIp:scope.clientIp,pool:scope.anonymous?"anonymous":"learner"}:undefined).catch(() => null);
+    : await semanticQuery(scope.course, index, query, signal,scope.user?{user:scope.user,clientIp:scope.clientIp,pool:scope.anonymous?"anonymous":"learner",unseededGuest:scope.unseededGuest}:undefined).catch(() => null);
   signal?.throwIfAborted();
   const weight = (term: string) => Math.log(1 + index.pages.length / (2 + (index.frequencies.get(term) ?? 0)));
   const wantsMatzkeResult = isOrdinaryAsk && scope.course === "pharmacokinetics" && /\bmatzke\b/i.test(query) &&
