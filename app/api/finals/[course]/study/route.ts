@@ -2,9 +2,11 @@ import {z} from "zod";
 import {getAccount} from "@/app/account";
 import {findCourse} from "@/lib/finals/catalog";
 import {db, json, FinalsError, errorResponse, requireApiUser} from "@/lib/finals/db";
+import {parseMediaType, readBoundedText} from "@/lib/bounded-body";
 import {safeStudyLink} from "@/lib/finals/study-items";
 export const dynamic="force-dynamic";
 type Context={params:Promise<{course:string}>};
+const MAX_STUDY_BODY_BYTES=500_000;
 const link=z.string().max(1900).refine(safeStudyLink);
 const stamp=z.number().int().nonnegative().safe();
 const item=z.object({
@@ -28,14 +30,23 @@ export async function GET(request:Request,{params}:Context) {
     return json({account:user.userId,items:rows.results.map(r=>JSON.parse(r.payload)),next:rows.results.length===50?rows.results.at(-1)?.id:null});
   } catch(e){return errorResponse(e)}
 }
+async function boundedJson(request:Request) {
+  if(parseMediaType(request.headers.get("content-type"))!=="application/json")
+    throw new FinalsError("Invalid study update.",400);
+  const body=await readBoundedText(request,MAX_STUDY_BODY_BYTES);
+  if(!body.ok) {
+    if(body.status===413)throw new FinalsError("This request is too large.",413);
+    throw new FinalsError("Invalid study update.",400);
+  }
+  try {return JSON.parse(body.text) as unknown;}
+  catch {throw new FinalsError("Invalid study update.",400);}
+}
 export async function POST(request:Request,{params}:Context) {
   try {
     const {userId}=await requireApiUser(request);
     const {course}=await params;
     if(!findCourse(course))throw new FinalsError("Unknown course.",404);
-    if(!request.headers.get("content-type")?.includes("application/json")||Number(request.headers.get("content-length"))>500000)
-      throw new FinalsError("Invalid study update.",400);
-    const result=z.object({account:z.literal(userId),items:z.array(item).min(1).max(20)}).safeParse(await request.json());
+    const result=z.object({account:z.literal(userId),items:z.array(item).min(1).max(20)}).safeParse(await boundedJson(request));
     if(!result.success||result.data.items.some(i=>i.updatedAt>Date.now()+300000))throw new FinalsError("Refresh to sync these study items.",409);
     const rows=await db().batch(result.data.items.map(i=>db().prepare(
       "INSERT INTO finals_study_items(user_id,course,id,payload,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id,course,id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at WHERE excluded.updated_at>finals_study_items.updated_at")
