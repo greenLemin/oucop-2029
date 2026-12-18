@@ -1,16 +1,17 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
   useRef,
-  type CSSProperties,
   type MouseEvent,
   type ReactNode,
+  type Ref,
 } from "react";
 import { FileText } from "lucide-react";
 import { sanitizeDisplaySnippet } from "../finals/Shared";
 import { splitCitationLabel, type CitationItem } from "./citations";
-import { useAnchoredPopover } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 
 export function shouldInterceptCitationClick(event: MouseEvent): boolean {
   return (
@@ -36,8 +37,7 @@ export function InlineCitationChip({
   onOpen,
   fallbackText,
 }: Props) {
-  const { id, anchorName, triggerRef, popoverRef, open, show, close } =
-    useAnchoredPopover<HTMLAnchorElement>("center");
+  const { id, triggerRef, popoverRef, close } = useAnchoredMenu("top", "end");
   const closeTimerRef = useRef<number | null>(null);
 
   const parsed = splitCitationLabel(citation.label, citation.href, citation.id);
@@ -52,48 +52,50 @@ export function InlineCitationChip({
     }
   };
 
-  const openPreview = () => {
+  const showPreview = useCallback(() => {
     clearCloseTimer();
-    show();
-  };
+    const panel = popoverRef.current as
+      | (HTMLDivElement & { showPopover?: () => void })
+      | null;
+    panel?.showPopover?.();
+  }, [popoverRef]);
 
   const scheduleClose = () => {
     clearCloseTimer();
     closeTimerRef.current = window.setTimeout(() => {
-      close();
+      close({ restoreFocus: false });
     }, 120);
   };
 
   useEffect(() => {
     return () => {
       clearCloseTimer();
-      close();
+      close({ restoreFocus: false });
     };
   }, [close]);
 
   return (
     <span className="chat-inline-cite-wrap">
       <a
-        ref={triggerRef}
+        ref={triggerRef as Ref<HTMLAnchorElement>}
         href={citation.href}
         className={"chat-inline-cite" + (active ? " is-active" : "")}
-        style={{ anchorName } as CSSProperties}
-        aria-describedby={open ? id : undefined}
-        onMouseEnter={openPreview}
+        aria-describedby={id}
+        onMouseEnter={showPreview}
         onMouseLeave={scheduleClose}
-        onFocus={openPreview}
+        onFocus={showPreview}
         onBlur={scheduleClose}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
             clearCloseTimer();
-            close();
+            close({ restoreFocus: false });
           }
         }}
         onClick={(event) => {
           if (onOpen && shouldInterceptCitationClick(event)) {
             event.preventDefault();
             clearCloseTimer();
-            close();
+            close({ restoreFocus: false });
             onOpen(citation);
           }
         }}
@@ -108,10 +110,10 @@ export function InlineCitationChip({
         id={id}
         ref={popoverRef}
         popover="manual"
-        role="tooltip"
-        data-align="center"
+        role="dialog"
+        aria-label="Citation preview"
+        data-align="end"
         className="chat-popover chat-cite-popover"
-        style={{ positionAnchor: anchorName } as CSSProperties}
         onMouseEnter={clearCloseTimer}
         onMouseLeave={scheduleClose}
       >

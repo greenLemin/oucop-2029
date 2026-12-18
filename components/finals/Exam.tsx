@@ -1,18 +1,24 @@
 "use client";
 import {useStudy} from "./useStudy";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
+  BookOpen,
   Check,
+  Eraser,
   Minus,
   Bookmark,
   CheckCircle2,
   ChevronDown,
   Clock3,
   FileText,
+  Keyboard,
   MessageCircle,
+  Pause,
+  Play,
+  Strikethrough,
   X,
   XCircle,
 } from "lucide-react";
@@ -20,33 +26,146 @@ import { courseLink, sourceLink } from "@/lib/finals/links";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
-import type { Answer, Attempt, QuestionReview } from "@/lib/finals/types";
+import type { Answer, Attempt, Choice, QuestionReview } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
+import { ExamCalculator } from "./ExamCalculator";
+import { ExamReferenceDrawer } from "./ExamReferenceDrawer";
+import {
+  loadQuestionMarks,
+  saveQuestionMarks,
+  splitBlockSegments,
+  toggleHighlightRange,
+  type QuestionMarks,
+  type StemHighlight,
+} from "./exam-annotations";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
 import styles from "./Exam.module.css";
 
 const resultFilters = ["all", "missed", "flagged", "correct", "incorrect", "unanswered"] as const;
 type ResultFilter = typeof resultFilters[number];
+const activeFilters = ["all", "unanswered", "flagged"] as const;
+type ActiveFilter = typeof activeFilters[number];
+const reviewFilters = ["all", "unanswered", "partial", "flagged"] as const;
+type ReviewFilter = typeof reviewFilters[number];
 
 function hasResponse(answer: Answer | undefined) {
   return typeof answer === "string" ? Boolean(answer.trim()) : Boolean(answer && Object.values(answer).some(v => v.trim()));
 }
 
-function resultGroups(attempt: Attempt) {
+type ServerClock = { time: number; received: number };
+
+function remainingMs(deadline: number, serverClock: ServerClock, now: number) {
+  const serverNow = serverClock.time + Math.max(0, now - serverClock.received);
+  return Math.max(0, deadline - serverNow);
+}
+
+export function ExamTimer({ deadline, serverClock }: { deadline: number; serverClock: ServerClock }) {
+  const [now, setNow] = useState(serverClock.received);
+
+  useEffect(() => {
+    let timer: number | undefined;
+    const sync = () => {
+      const current = performance.now();
+      setNow(current);
+      return remainingMs(deadline, serverClock, current);
+    };
+    const stop = () => {
+      if (timer !== undefined) {
+        window.clearInterval(timer);
+        timer = undefined;
+      }
+    };
+    const start = () => {
+      if (timer !== undefined || document.visibilityState === "hidden") return;
+      if (remainingMs(deadline, serverClock, performance.now()) <= 0) return;
+      timer = window.setInterval(() => {
+        if (sync() <= 0) stop();
+      }, 1000);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        stop();
+      } else if (sync() > 0) {
+        start();
+      }
+    };
+    start();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [deadline, serverClock]);
+
+  const effectiveNow = Math.max(now, serverClock.received);
+  const seconds = Math.ceil(remainingMs(deadline, serverClock, effectiveNow) / 1000);
+
+  return (
+    <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
+      <Clock3 size={14} aria-hidden="true" />
+      {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+    </span>
+  );
+}
+
+export function resultGroups(attempt: Attempt, flagSet: ReadonlySet<string> = new Set(attempt.flags)) {
   const all = attempt.questions;
-  const missed = all.filter(q => attempt.feedback[q.id]?.correct === false);
-  return {
-    all, missed,
-    flagged: all.filter(q => attempt.flags.includes(q.id)),
-    correct: all.filter(q => attempt.feedback[q.id]?.correct),
-    incorrect: missed.filter(q => hasResponse(attempt.answers[q.id])),
-    unanswered: all.filter(q => !hasResponse(attempt.answers[q.id])),
-  };
+  const missed: Attempt["questions"] = [];
+  const flagged: Attempt["questions"] = [];
+  const correct: Attempt["questions"] = [];
+  const incorrect: Attempt["questions"] = [];
+  const unanswered: Attempt["questions"] = [];
+  for (const question of all) {
+    const feedback = attempt.feedback[question.id];
+    const responded = hasResponse(attempt.answers[question.id]);
+    if (flagSet.has(question.id)) flagged.push(question);
+    if (feedback?.correct) {
+      correct.push(question);
+    } else if (feedback?.correct === false) {
+      missed.push(question);
+      if (responded) incorrect.push(question);
+    }
+    if (!responded) unanswered.push(question);
+  }
+  return { all, missed, flagged, correct, incorrect, unanswered };
 }
 
 type Draft = { qid: string; values: Record<string, string> };
-type Changes = { finalSync?: boolean; qid?: string; answer?: Answer; cursor?: number; flagged?: boolean; check?: boolean };
+type Changes = { finalSync?: boolean; qid?: string; answer?: Answer; cursor?: number; flagged?: boolean; eliminated?: Choice[]; check?: boolean };
+
+const shiftedDigits = ["!", "@", "#", "$", "%"] as const;
+
+function sameChoices(a: readonly Choice[] | undefined, b: readonly Choice[] | undefined) {
+  const left = a ?? [];
+  const right = b ?? [];
+  return left.length === right.length && left.every((value, i) => value === right[i]);
+}
+
+function isEditableTarget(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  if (tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag === "INPUT") {
+    const type = (target as HTMLInputElement).type.toLowerCase();
+    return !["radio", "checkbox", "button", "submit", "reset"].includes(type);
+  }
+  return false;
+}
+
+function shiftDigitIndex(event: KeyboardEvent) {
+  if (!event.shiftKey) return -1;
+  if (event.code >= "Digit1" && event.code <= "Digit5") return Number(event.code.slice(5)) - 1;
+  if (event.key >= "1" && event.key <= "5") return Number(event.key) - 1;
+  return shiftedDigits.indexOf(event.key as typeof shiftedDigits[number]);
+}
+
+function choiceKeyIndex(event: KeyboardEvent) {
+  if (event.shiftKey) return -1;
+  if (event.key >= "1" && event.key <= "5") return Number(event.key) - 1;
+  return choices.indexOf(event.key.toUpperCase() as Choice);
+}
 export type GuestExamTransport = {
   retryMissed?: () => Promise<void>;
   load: (signal?: AbortSignal) => Promise<Attempt>;
@@ -59,13 +178,19 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 }) {
   const [attempt, setAttempt] = useState<Attempt>();
   const [index, setIndex] = useState(0);
-  const [now, setNow] = useState(0);
+  const [deadlineReached, setDeadlineReached] = useState(false);
   const [pending, setPending] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [saveStatus, setSaveStatus] = useState("");
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [resultFilter, setResultFilter] = useState<ResultFilter>("all");
+  const [activeFilter, setActiveFilter] = useState<ActiveFilter>("all");
+  const [filterNotice, setFilterNotice] = useState("");
+  const [reviewOpen, setReviewOpen] = useState(false);
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
+  const activeFilterRef = useRef<ActiveFilter>("all");
+  const filterNoticeTimer = useRef<number | undefined>(undefined);
   const lock = useRef(false);
   const [destination, setDestination] = useState<string>();
   const leaving = useRef(false);
@@ -74,9 +199,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const [retryError, setRetryError] = useState("");
   const [flagBusy, setFlagBusy] = useState(false);
   const [flagError, setFlagError] = useState("");
-  const [serverClock, setServerClock] = useState({ time: 0, received: 0 });
+  const [serverClock, setServerClock] = useState<ServerClock>({ time: 0, received: 0 });
   const finalSyncDraft = useRef<Draft | undefined>(undefined);
-  const syncClock = (data: Attempt) => { const received = performance.now(); setServerClock({ time: data.serverTime, received }); setNow(received); };
+  const syncClock = useCallback((data: Attempt) => {
+    const received = performance.now();
+    setServerClock({ time: data.serverTime, received });
+    setDeadlineReached(Boolean(data.deadline && !data.submittedAt && data.deadline <= data.serverTime));
+  }, []);
   const heading = useRef<HTMLHeadingElement>(null);
   const focusQuestion = useCallback(() => requestAnimationFrame(() => {
     heading.current?.focus({ preventScroll: true });
@@ -86,16 +215,25 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     window.scrollBy({ top: heading.current.getBoundingClientRect().top - offset, behavior: "instant" });
   }), []);
   const summaryHeading = useRef<HTMLHeadingElement>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
+  const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const shortcutsDialog = useRef<HTMLDialogElement>(null);
   const navigator = useRef<HTMLDetailsElement>(null);
+  const navigatorScroll = useRef<HTMLDivElement>(null);
+  const referenceTriggerRef = useRef<HTMLButtonElement>(null);
+  const [referenceOpen, setReferenceOpen] = useState(false);
+  const [activeFieldId, setActiveFieldId] = useState<string>();
+  const [marksByQuestion, setMarksByQuestion] = useState<Record<string, QuestionMarks>>({});
   const [draft, setDraft] = useState<Draft>();
+  const [optimisticEliminated, setOptimisticEliminated] = useState<Record<string, Choice[]>>({});
+  const queuedEliminated = useRef<{ qid: string; eliminated: Choice[] } | undefined>(undefined);
   const triedDraft = useRef<Draft | undefined>(undefined);
   const deadline = attempt?.deadline;
   const submittedAt = attempt?.submittedAt;
+  const paused = Boolean(!submittedAt && typeof attempt?.pausedAt === "number" && typeof attempt?.pausedRemainingMs === "number");
+  const isTimed = Boolean(deadline || paused);
+  const pauseSeconds = paused ? Math.max(0, Math.ceil((attempt?.pausedRemainingMs ?? 0) / 1000)) : undefined;
   const gradingDeferred = Boolean(attempt?.gradingDeferred);
-  const serverNow = serverClock.time + Math.max(0, now - serverClock.received);
-  const seconds = deadline ? Math.max(0, Math.ceil((deadline - serverNow) / 1000)) : undefined;
-  const expired = seconds === 0 && !submittedAt;
+  const expired = Boolean(!paused && deadline && !submittedAt && (deadlineReached || deadline <= serverClock.time));
 
   useEffect(() => {
     const controller = new AbortController();
@@ -104,6 +242,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       syncClock(data);
       setAttempt(data);
       setSaveStatus("");
+      setActiveFilter("all");
+      activeFilterRef.current = "all";
+      setFilterNotice("");
+      setReviewOpen(false);
+      setReviewFilter("all");
       const requested = new URLSearchParams(location.search).get("result");
       const filter = resultFilters.find(value => value === requested) ?? "all";
       const matches = resultGroups(data)[filter];
@@ -114,16 +257,42 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       if (data.submittedAt && initial >= 0) focusQuestion();
     }).catch((cause) => { if (!controller.signal.aborted) setError(messageFrom(cause)); });
     return () => controller.abort();
-  }, [course, id, initialQuestion, reload, guestTransport, focusQuestion]);
+  }, [course, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock]);
 
   const mutate = useCallback((body: Record<string, unknown>, signal?: AbortSignal) => guestTransport
     ? guestTransport.mutate(body) : postData<Attempt>(course, body, signal), [course, guestTransport]);
 
   useEffect(() => {
-    if (!attempt?.deadline || attempt.submittedAt) return;
-    const timer = window.setInterval(() => setNow(performance.now()), 250);
-    return () => window.clearInterval(timer);
-  }, [attempt?.deadline, attempt?.submittedAt]);
+    if (!deadline || submittedAt || deadline <= serverClock.time) return;
+    let timer: number | undefined;
+    const scheduleTimeout = (delay: number) => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const left = remainingMs(deadline, serverClock, performance.now());
+        if (left <= 0) setDeadlineReached(true);
+        else scheduleTimeout(left);
+      }, Math.min(Math.max(0, delay), 2_147_483_647));
+    };
+    scheduleTimeout(remainingMs(deadline, serverClock, performance.now()));
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "hidden") return;
+      const left = remainingMs(deadline, serverClock, performance.now());
+      if (left <= 0) {
+        if (timer !== undefined) {
+          window.clearTimeout(timer);
+          timer = undefined;
+        }
+        setDeadlineReached(true);
+      } else {
+        scheduleTimeout(left);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [deadline, submittedAt, serverClock]);
 
   useEffect(() => {
     const compact = window.matchMedia("(max-width: 54rem)");
@@ -135,8 +304,30 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     return () => compact.removeEventListener("change", syncNavigator);
   }, [attempt?.id]);
 
+  useEffect(() => {
+    activeFilterRef.current = activeFilter;
+  }, [activeFilter]);
+
+  useEffect(() => () => window.clearTimeout(filterNoticeTimer.current), []);
+
+  useEffect(() => {
+    const tile = navigatorScroll.current?.querySelector<HTMLButtonElement>('[aria-current="step"]');
+    if (!tile) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    tile.scrollIntoView({ block: "nearest", inline: "nearest", behavior: reduced ? "instant" : "smooth" });
+  }, [index, activeFilter, resultFilter, submittedAt, reviewOpen, attempt?.id]);
+
+  const showFilterNotice = useCallback((message: string) => {
+    setFilterNotice(message);
+    window.clearTimeout(filterNoticeTimer.current);
+    if (message) {
+      filterNoticeTimer.current = window.setTimeout(() => setFilterNotice(""), 5000);
+    }
+  }, []);
+
   const save = useCallback(async (changes: Changes) => {
     if (lock.current || !attempt || attempt.submittedAt) return false;
+    if (!attempt.submittedAt && typeof attempt.pausedAt === "number" && typeof attempt.pausedRemainingMs === "number") return false;
     lock.current = true;
     setPending(true);
     setError("");
@@ -149,6 +340,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       const qid = typeof changes.qid === "string" ? changes.qid : "";
       const mismatch = changes.answer !== undefined && !sameAnswer(next.answers[qid], changes.answer) ||
         changes.flagged !== undefined && next.flags.includes(qid) !== changes.flagged ||
+        changes.eliminated !== undefined && !sameChoices(next.eliminated?.[qid], changes.eliminated) ||
         changes.check && !next.feedback[qid] ||
         changes.cursor !== undefined && next.cursor !== changes.cursor;
       if (next.submittedAt && mismatch && changes.answer !== undefined) {
@@ -161,6 +353,25 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       if (changes.answer !== undefined) {
         setDraft((current) => current?.qid === qid && sameAnswer(next.answers[qid], writtenValues(current.values)) ? undefined : current);
       }
+      if (changes.eliminated !== undefined && queuedEliminated.current?.qid !== qid) {
+        setOptimisticEliminated((current) => {
+          if (!(qid in current)) return current;
+          const updated = { ...current };
+          delete updated[qid];
+          return updated;
+        });
+      }
+      if (!next.submittedAt && activeFilterRef.current === "unanswered" && next.questions.every(q => hasResponse(next.answers[q.id]))) {
+        setActiveFilter("all");
+        activeFilterRef.current = "all";
+        showFilterNotice("All questions answered — showing all.");
+      } else if (!next.submittedAt && activeFilterRef.current === "flagged" && next.flags.length === 0) {
+        setActiveFilter("all");
+        activeFilterRef.current = "all";
+        showFilterNotice("No flagged questions left — showing all.");
+      } else if (changes.flagged === true) {
+        showFilterNotice("");
+      }
       if (typeof changes.cursor === "number") {
         setIndex(next.cursor);
         focusQuestion();
@@ -168,6 +379,15 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       setSaveStatus("Saved");
       return !mismatch;
     } catch (cause) {
+      if (changes.eliminated !== undefined && typeof changes.qid === "string" && queuedEliminated.current?.qid !== changes.qid) {
+        const failedQid = changes.qid;
+        setOptimisticEliminated((current) => {
+          if (!(failedQid in current)) return current;
+          const updated = { ...current };
+          delete updated[failedQid];
+          return updated;
+        });
+      }
       setSaveStatus("Not saved");
       setError(messageFrom(cause));
       return false;
@@ -175,10 +395,44 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       lock.current = false;
       setPending(false);
     }
-  }, [attempt, id, mutate, focusQuestion]);
+  }, [attempt, id, mutate, focusQuestion, showFilterNotice, syncClock]);
+
+  const togglePause = useCallback(async () => {
+    if (lock.current || !attempt || attempt.submittedAt || gradingDeferred) return;
+    const currentlyPaused = typeof attempt.pausedAt === "number" && typeof attempt.pausedRemainingMs === "number";
+    if (!currentlyPaused && !attempt.deadline) return;
+    lock.current = true;
+    setPending(true);
+    setError("");
+    try {
+      let latest = attempt;
+      if (!currentlyPaused && draft) {
+        const answer = writtenValues(draft.values);
+        latest = await mutate({ action: "save", id, revision: attempt.revision, qid: draft.qid, answer, finalSync: true });
+        syncClock(latest);
+        setAttempt(latest);
+        if (sameAnswer(latest.answers[draft.qid], answer)) setDraft(undefined);
+      }
+      if (latest.submittedAt) return;
+      const next = await mutate({
+        action: currentlyPaused ? "resume" : "pause",
+        id,
+        revision: latest.revision,
+      });
+      syncClock(next);
+      setAttempt(next);
+      setSaveStatus("Saved");
+      if (currentlyPaused) focusQuestion();
+    } catch (cause) {
+      setError(messageFrom(cause));
+    } finally {
+      lock.current = false;
+      setPending(false);
+    }
+  }, [attempt, draft, focusQuestion, gradingDeferred, id, mutate, syncClock]);
 
   useEffect(() => {
-    if (!draft || pending || submittedAt || expired || triedDraft.current === draft) return;
+    if (!draft || pending || submittedAt || expired || paused || triedDraft.current === draft) return;
     const estimatedNow = serverClock.time + Math.max(0, performance.now() - serverClock.received);
     const nearDeadline = Boolean(deadline && deadline - estimatedNow < 1500);
     const timer = window.setTimeout(() => {
@@ -187,7 +441,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       void save({ qid: draft.qid, answer: writtenValues(draft.values), ...(nearDeadline ? { finalSync: true } : {}) });
     }, nearDeadline ? 0 : 650);
     return () => window.clearTimeout(timer);
-  }, [draft, pending, submittedAt, expired, deadline, serverClock, save]);
+  }, [draft, pending, submittedAt, expired, paused, deadline, serverClock, save]);
 
   const submit = useCallback(async () => {
     if (lock.current || !attempt || attempt.submittedAt || gradingDeferred) return;
@@ -195,7 +449,6 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     setPending(true);
     setError("");
     setSubmitting(true);
-    dialog.current?.close();
     try {
       let latest = attempt;
       if (draft) {
@@ -211,13 +464,14 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       syncClock(next);
       setAttempt(next);
       if (!next.submittedAt) throw new Error("The attempt changed while submitting. Submit again to grade the latest saved answers.");
+      setReviewOpen(false);
       setSaveStatus("");
       setIndex(0);
       setDraft(undefined);
       requestAnimationFrame(() => summaryHeading.current?.focus());
     } catch (cause) { setError(messageFrom(cause)); }
     finally { lock.current = false; setPending(false); setSubmitting(false); }
-  }, [attempt, id, draft, mutate, gradingDeferred]);
+  }, [attempt, id, draft, mutate, gradingDeferred, syncClock]);
 
   useEffect(() => {
     if (!expired || pending || gradingDeferred && (!draft || finalSyncDraft.current === draft)) return;
@@ -240,7 +494,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           if (draft && !sameAnswer(latest.answers[draft.qid], writtenValues(draft.values)))
             setError("Your last answer did not sync before time ended. The result uses your saved answers.");
           setDraft(undefined);
-          dialog.current?.close();
+          setReviewOpen(false);
           requestAnimationFrame(() => summaryHeading.current?.focus());
         }
       } catch (cause) {
@@ -301,7 +555,80 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     });
   }, [destination, pending, dirty, draft, expired, deadline, save]);
 
-  async function updateReviewFlag(questionId: string, flagged: boolean) {
+  useEffect(() => {
+    const queued = queuedEliminated.current;
+    if (!queued || pending || lock.current || !attempt || attempt.submittedAt || expired) return;
+    queuedEliminated.current = undefined;
+    if (!sameChoices(attempt.eliminated?.[queued.qid], queued.eliminated)) {
+      void save({ qid: queued.qid, eliminated: queued.eliminated });
+    }
+  }, [pending, attempt, expired, save]);
+
+  const toggleEliminated = useCallback((qid: string, letter: Choice) => {
+    if (!attempt || attempt.submittedAt !== null || expired || paused || attempt.feedback[qid]) return;
+    const currentList = optimisticEliminated[qid] ?? attempt.eliminated?.[qid] ?? [];
+    const nextList = currentList.includes(letter)
+      ? currentList.filter((item) => item !== letter)
+      : choices.filter((item) => item === letter || currentList.includes(item));
+    setOptimisticEliminated((current) => ({ ...current, [qid]: nextList }));
+    if (lock.current) {
+      queuedEliminated.current = { qid, eliminated: nextList };
+      return;
+    }
+    void save({ qid, eliminated: nextList });
+  }, [attempt, expired, paused, optimisticEliminated, save]);
+
+  const selectChoice = useCallback((qid: string, letter: Choice) => {
+    if (!attempt || attempt.submittedAt !== null || expired || paused || pending || attempt.feedback[qid]) return;
+    const currentList = optimisticEliminated[qid] ?? attempt.eliminated?.[qid] ?? [];
+    if (currentList.includes(letter)) {
+      const nextList = currentList.filter((item) => item !== letter);
+      setOptimisticEliminated((current) => ({ ...current, [qid]: nextList }));
+      if (queuedEliminated.current?.qid === qid) queuedEliminated.current = undefined;
+      void save({ qid, answer: letter, eliminated: nextList });
+      return;
+    }
+    void save({ qid, answer: letter });
+  }, [attempt, expired, paused, optimisticEliminated, pending, save]);
+
+  const attemptQuestions = attempt?.questions;
+  const attemptFlags = attempt?.flags;
+
+  const questionIndexById = useMemo(() => {
+    const map = new Map<string, number>();
+    attemptQuestions?.forEach((question, idx) => {
+      map.set(question.id, idx);
+    });
+    return map;
+  }, [attemptQuestions]);
+
+  const flagSet: ReadonlySet<string> = useMemo(() => new Set(attemptFlags), [attemptFlags]);
+
+  const groups = useMemo(
+    () => (attempt ? resultGroups(attempt, flagSet) : { all: [], missed: [], flagged: [], correct: [], incorrect: [], unanswered: [] }),
+    [attempt, flagSet],
+  );
+
+  const draftAnswer = useMemo(() => (draft ? writtenValues(draft.values) : undefined), [draft]);
+
+  const { unanswered, partiallyAnswered } = useMemo(() => {
+    if (!attempt) return { unanswered: [] as Attempt["questions"], partiallyAnswered: [] as Attempt["questions"] };
+    const isSubmitted = attempt.submittedAt !== null;
+    const missing: Attempt["questions"] = [];
+    const partial: Attempt["questions"] = [];
+    for (const question of attempt.questions) {
+      const answer = draft?.qid === question.id ? draftAnswer : attempt.answers[question.id];
+      const responded = hasResponse(answer);
+      if (!isSubmitted && !responded) missing.push(question);
+      if (responded && !answerComplete(question, answer)) partial.push(question);
+    }
+    return {
+      unanswered: isSubmitted ? groups.unanswered : missing,
+      partiallyAnswered: partial,
+    };
+  }, [attempt, draft, draftAnswer, groups.unanswered]);
+
+  const updateReviewFlag = useCallback(async (questionId: string, flagged: boolean) => {
     if (flagBusy) return;
     setFlagBusy(true);
     setFlagError("");
@@ -315,17 +642,131 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             ? [...new Set([...current.flags, questionId])] : current.flags.filter((value) => value !== questionId),
         }));
       }
-      if (resultFilter === "flagged" && !flagged) {
-        const next = attempt?.questions.findIndex(q => q.id !== questionId && attempt.flags.includes(q.id)) ?? -1;
-        if (next >= 0) jump(next);
-        else selectFilter("all");
+      if (resultFilter === "flagged" && !flagged && attempt) {
+        const nextIdx = attempt.questions.findIndex((q) => q.id !== questionId && flagSet.has(q.id));
+        if (nextIdx >= 0) {
+          const url = new URL(location.href);
+          url.searchParams.set("result", resultFilter);
+          url.searchParams.set("question", attempt.questions[nextIdx].id);
+          history.replaceState(history.state, "", url);
+          setIndex(nextIdx);
+          focusQuestion();
+        } else {
+          setResultFilter("all");
+        }
       }
     } catch (cause) {
       setFlagError(messageFrom(cause));
     } finally {
       setFlagBusy(false);
     }
-  }
+  }, [attempt, course, flagBusy, flagSet, focusQuestion, guestTransport, id, resultFilter]);
+
+  useLayoutEffect(() => {
+    if (!attempt) return;
+    const isSubmitted = attempt.submittedAt !== null;
+    const question = attempt.questions[index];
+    if (!question) return;
+    const review = attempt.feedback[question.id];
+    const savedAnswer = attempt.answers[question.id];
+    const writtenVals = draft?.qid === question.id ? draft.values : typeof savedAnswer === "object" ? savedAnswer : {};
+    const currentDraftChanges: Changes = draft?.qid === question.id ? { qid: question.id, answer: writtenValues(writtenVals) } : {};
+    const inProgressShown = activeFilter === "unanswered" ? unanswered
+      : activeFilter === "flagged" ? groups.flagged
+      : attempt.questions;
+    const shownList = isSubmitted
+      ? groups[resultFilter]
+      : (activeFilter !== "all" && inProgressShown.length === 0 ? attempt.questions : inProgressShown);
+    const activeIdx = shownList.findIndex((q) => q.id === question.id);
+    const isCurrentFlagged = flagSet.has(question.id);
+    const navigateBy = (offset: number) => {
+      const target = shownList[activeIdx + offset];
+      if (!target) return;
+      const at = questionIndexById.get(target.id);
+      if (at === undefined) return;
+      if (navigator.current && window.matchMedia("(max-width: 54rem)").matches) navigator.current.open = false;
+      if (!isSubmitted) void save({ ...currentDraftChanges, cursor: at });
+      else {
+        const url = new URL(location.href);
+        url.searchParams.set("result", resultFilter);
+        url.searchParams.set("question", attempt.questions[at].id);
+        history.replaceState(history.state, "", url);
+        setIndex(at);
+        focusQuestion();
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (shortcutsDialog.current?.open) {
+        if (event.key === "?") {
+          event.preventDefault();
+          shortcutsDialog.current.close();
+        }
+        return;
+      }
+      if (isEditableTarget(event.target)) return;
+
+      if (event.key === "?") {
+        event.preventDefault();
+        shortcutsDialog.current?.showModal();
+        return;
+      }
+      if (reviewOpen) return;
+      if (paused) return;
+
+      const lower = event.key.toLowerCase();
+      if (!event.shiftKey && (event.key === "ArrowLeft" || lower === "p")) {
+        if (activeIdx > 0 && !pending && !expired) {
+          event.preventDefault();
+          navigateBy(-1);
+        }
+        return;
+      }
+      if (!event.shiftKey && (event.key === "ArrowRight" || lower === "n")) {
+        if (activeIdx < shownList.length - 1 && !pending && !expired) {
+          event.preventDefault();
+          navigateBy(1);
+        }
+        return;
+      }
+      if (!event.shiftKey && lower === "f") {
+        event.preventDefault();
+        if (!isSubmitted) {
+          if (!pending && !expired) void save({ qid: question.id, ...currentDraftChanges, flagged: !isCurrentFlagged });
+        } else if (!flagBusy) {
+          void updateReviewFlag(question.id, !isCurrentFlagged);
+        }
+        return;
+      }
+      if (!event.shiftKey && lower === "c") {
+        if (!isSubmitted && attempt.mode === "study" && !review && !pending && !expired && !gradingDeferred &&
+            answerComplete(question, currentDraftChanges.answer ?? savedAnswer)) {
+          event.preventDefault();
+          void save({ qid: question.id, ...currentDraftChanges, check: true });
+        }
+        return;
+      }
+
+      if (question.fields?.length || isSubmitted || expired || review) return;
+
+      const strikeIdx = shiftDigitIndex(event);
+      if (strikeIdx >= 0 && strikeIdx < question.options.length) {
+        event.preventDefault();
+        toggleEliminated(question.id, choices[strikeIdx]);
+        return;
+      }
+
+      const selectIdx = choiceKeyIndex(event);
+      if (selectIdx >= 0 && selectIdx < question.options.length) {
+        event.preventDefault();
+        selectChoice(question.id, choices[selectIdx]);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeFilter, attempt, draft, expired, flagBusy, flagSet, focusQuestion, gradingDeferred, groups, index, paused, pending, questionIndexById, resultFilter, reviewOpen, save, selectChoice, toggleEliminated, unanswered, updateReviewFlag]);
 
   async function retryMisses() {
     if (guestTransport && !guestTransport.retryMissed) return;
@@ -362,24 +803,109 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     Number(answerComplete(current, draftChanges.answer)) - Number(answerComplete(current, saved)));
   const isExam = attempt.kind ? attempt.kind !== "drill" : Boolean(attempt.version || attempt.customExamId);
   const formulaPage = attempt.version ? formulaPages[attempt.version] : undefined;
-  const groups = resultGroups(attempt);
+  const formulaUrl = formulaPage && attempt.version
+    ? sourceLink(course, { documentId: examDocumentId(attempt.version), page: formulaPage, label: "" })
+    : undefined;
+  const currentMarks: QuestionMarks = marksByQuestion[current.id] ?? loadQuestionMarks(attempt.id, current.id);
+  const hasMarks = currentMarks.highlights.length > 0;
+  const updateCurrentMarks = (updater: (prev: QuestionMarks) => QuestionMarks) => {
+    setMarksByQuestion((prev) => {
+      const base = prev[current.id] ?? loadQuestionMarks(attempt.id, current.id);
+      const next = updater(base);
+      saveQuestionMarks(attempt.id, current.id, next);
+      return { ...prev, [current.id]: next };
+    });
+  };
+  const handleToggleHighlight = (block: number, start: number, end: number) => {
+    if (paused) return;
+    updateCurrentMarks((prev) => ({
+      ...prev,
+      highlights: toggleHighlightRange(prev.highlights, block, start, end),
+    }));
+  };
+  const clearCurrentMarks = () => {
+    updateCurrentMarks(() => ({ highlights: [], struck: [] }));
+  };
+  const insertCalcValue = (value: string) => {
+    if (paused || submitted || Boolean(review) || !current.fields?.length) return;
+    const targetField = current.fields.find((f) => f.id === activeFieldId)?.id ?? current.fields[0].id;
+    setDraft({ qid: current.id, values: { ...written, [targetField]: value } });
+  };
   const { missed, flagged } = groups;
-  const effectiveAnswer = (qid: string) => draft?.qid === qid ? writtenValues(draft.values) : attempt.answers[qid];
-  const unanswered = submitted ? groups.unanswered : attempt.questions.filter(q => !hasResponse(effectiveAnswer(q.id)));
-  const partiallyAnswered = attempt.questions.filter(q => hasResponse(effectiveAnswer(q.id)) && !answerComplete(q, effectiveAnswer(q.id)));
-  const shown = submitted ? groups[resultFilter] : attempt.questions;
+  const effectiveAnswer = (qid: string) => draft?.qid === qid ? draftAnswer : attempt.answers[qid];
+  const activeGroups: Record<ActiveFilter, Attempt["questions"]> = {
+    all: attempt.questions,
+    unanswered,
+    flagged,
+  };
+  const effectiveActiveFilter: ActiveFilter = !submitted && activeFilter !== "all" && activeGroups[activeFilter].length === 0
+    ? "all" : activeFilter;
+  const shown = submitted ? groups[resultFilter] : activeGroups[effectiveActiveFilter];
+  const reviewGroups: Record<ReviewFilter, Attempt["questions"]> = {
+    all: attempt.questions,
+    unanswered,
+    partial: partiallyAnswered,
+    flagged,
+  };
+  const effectiveReviewFilter: ReviewFilter = reviewFilter !== "all" && reviewGroups[reviewFilter].length === 0
+    ? "all" : reviewFilter;
+  const reviewShown = reviewGroups[effectiveReviewFilter];
+  const checkedFeedback = attempt.questions
+    .map((q) => attempt.feedback[q.id])
+    .filter((item): item is QuestionReview => Boolean(item));
+  const checkedCount = checkedFeedback.length;
+  const checkedCorrect = checkedFeedback.filter((item) => item.correct).length;
+  const checkedPct = checkedCount > 0 ? Math.round((checkedCorrect / checkedCount) * 100) : 0;
   const selectFilter = (filter: ResultFilter) => {
     setResultFilter(filter);
     const list = groups[filter];
     if (list.length) {
-      const at = filter === "all" ? index : attempt.questions.findIndex(q => q.id === list[0].id);
+      const at = filter === "all" ? index : (questionIndexById.get(list[0].id) ?? -1);
       jump(at, filter);
     }
   };
+  const selectActiveFilter = (filter: ActiveFilter) => {
+    setActiveFilter(filter);
+    activeFilterRef.current = filter;
+    showFilterNotice("");
+    if (reviewOpen) return;
+    const list = activeGroups[filter];
+    if (list.length && !list.some((q) => q.id === current.id)) {
+      const at = questionIndexById.get(list[0].id);
+      if (at !== undefined) jump(at);
+    }
+  };
+  const openReview = () => {
+    if (navigator.current && window.matchMedia("(max-width: 54rem)").matches) navigator.current.open = false;
+    showFilterNotice("");
+    setReviewFilter("all");
+    setReviewOpen(true);
+    requestAnimationFrame(() => {
+      reviewHeading.current?.focus({ preventScroll: true });
+      if (!reviewHeading.current) return;
+      const offset = [".site-header", ".exam-status-bar"].reduce((height, selector) =>
+        height + (document.querySelector(selector)?.getBoundingClientRect().height ?? 0), 24);
+      window.scrollBy({ top: reviewHeading.current.getBoundingClientRect().top - offset, behavior: "instant" });
+    });
+  };
+  const closeReview = () => {
+    setReviewOpen(false);
+    focusQuestion();
+  };
+  const toggleReview = () => {
+    if (reviewOpen) closeReview();
+    else openReview();
+  };
   const jump = (at: number, filter = resultFilter) => {
     if (navigator.current && window.matchMedia("(max-width: 54rem)").matches) navigator.current.open = false;
-    if (!submitted) void save({ ...draftChanges, cursor: at });
-    else {
+    if (reviewOpen) setReviewOpen(false);
+    if (!submitted) {
+      if (at === index && !draftChanges.answer) {
+        focusQuestion();
+        return;
+      }
+      void save({ ...draftChanges, cursor: at });
+    } else {
       const url = new URL(location.href);
       url.searchParams.set("result", filter);
       url.searchParams.set("question", attempt.questions[at].id);
@@ -388,16 +914,39 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       focusQuestion();
     }
   };
-  const nextIndex = (questions: Attempt["questions"]) =>
-    attempt.questions.indexOf(questions.find(q => attempt.questions.indexOf(q) > index) ?? questions[0]);
-  const checkBeforeSubmit = (questions: Attempt["questions"]) => {
-    if (dialog.current?.open) dialog.current.close();
-    jump(nextIndex(questions));
+  const jumpFromReview = (at: number) => {
+    const target = attempt.questions[at];
+    if (activeFilter !== "all" && target && !activeGroups[activeFilter].some((q) => q.id === target.id)) {
+      setActiveFilter("all");
+      activeFilterRef.current = "all";
+      showFilterNotice("");
+    }
+    jump(at);
   };
   const activeIndex = shown.findIndex((q) => q.id === current.id);
-  const jumpTo = (offset: number) => {
-    const question = shown[activeIndex + offset];
-    if (question) jump(attempt.questions.findIndex(({ id: key }) => key === question.id));
+  const prevQuestion = activeIndex >= 0
+    ? shown[activeIndex - 1]
+    : [...shown].reverse().find((q) => (questionIndexById.get(q.id) ?? -1) < index);
+  const nextQuestion = activeIndex >= 0
+    ? shown[activeIndex + 1]
+    : shown.find((q) => (questionIndexById.get(q.id) ?? -1) > index);
+  const jumpToQuestion = (question: Attempt["questions"][number] | undefined) => {
+    if (!question) return;
+    const at = questionIndexById.get(question.id);
+    if (at !== undefined) jump(at);
+  };
+  const tileState = (question: Attempt["questions"][number]) => {
+    const result = attempt.feedback[question.id];
+    const answer = effectiveAnswer(question.id);
+    if (submitted) return result?.correct ? "correct" : hasResponse(answer) ? "missed" : "unanswered";
+    if (attempt.mode === "study" && result) return result.correct ? "correct" : "missed";
+    return answerComplete(question, answer) ? "answered" : hasResponse(answer) ? "partly answered" : "unanswered";
+  };
+  const tileIcon = (state: string) => {
+    if (state === "correct" || (attempt.mode !== "study" && state === "answered")) return <Check size={11} aria-hidden />;
+    if (state === "missed") return <X size={11} aria-hidden />;
+    if (state === "partly answered") return <Minus size={11} aria-hidden />;
+    return null;
   };
   const guest = Boolean(guestTransport);
   const tutorView = customOnly ? "ask" : "tutor";
@@ -406,7 +955,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const section = params.get("section") === "history" ? "history" : "queue";
   const returnFilter = ["all", "missed", "flagged"].includes(params.get("filter") || "") ? params.get("filter") : "all";
   const reviewReturn = courseLink(course) + "?view=review&section=" + section + "&filter=" + returnFilter;
-  const isFlagged = attempt.flags.includes(current.id);
+  const isFlagged = flagSet.has(current.id);
 
   const failedSave = saveStatus === "Not saved" || Boolean(dirty && error);
   const saveLabel = failedSave ? "Not saved" : expired ? (gradingDeferred ? "Time ended" : "Finishing…")
@@ -418,31 +967,34 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       <span>{submitted ? `Questions · ${shown.length} shown` : `Jump to question${flagged.length ? " · " + flagged.length + " flagged" : ""}`}</span>
       <ChevronDown size={16} className="accordion-chevron" aria-hidden="true" />
     </summary>
-    {!submitted && <div className={styles.jumpLinks}>
-      {unanswered.length > 0 && <button type="button" disabled={pending || expired}
-        onClick={() => checkBeforeSubmit(unanswered)}>Unanswered ({unanswered.length})</button>}
-      {partiallyAnswered.length > 0 && <button type="button" disabled={pending || expired}
-        onClick={() => checkBeforeSubmit(partiallyAnswered)}>Partial ({partiallyAnswered.length})</button>}
-      {flagged.length > 0 && <button type="button" disabled={pending || expired}
-        onClick={() => checkBeforeSubmit(flagged)}>Flagged ({flagged.length})</button>}
-    </div>}
-    <div className="question-numbers-scroll">
+    {!submitted && <>
+      <div className={styles.navFilters} role="group" aria-label="Filter navigator questions">
+        {activeFilters.map((filter) => {
+          const count = activeGroups[filter].length;
+          const label = filter === "all" ? "All" : filter === "unanswered" ? "Unanswered" : "Flagged";
+          return <button key={filter} type="button" className={styles.filterPill}
+            aria-pressed={effectiveActiveFilter === filter}
+            disabled={pending || expired || paused || (filter !== "all" && count === 0)}
+            onClick={() => selectActiveFilter(filter)}>
+            {label} <span>{count}</span>
+          </button>;
+        })}
+      </div>
+      {filterNotice && <p className={styles.filterNote} role="status">{filterNotice}</p>}
+    </>}
+    <div className="question-numbers-scroll" ref={navigatorScroll}>
       <div className="question-numbers">{shown.map((question) => {
-        const at = attempt.questions.findIndex(({ id: key }) => key === question.id);
-        const result = attempt.feedback[question.id];
-        const answer = effectiveAnswer(question.id);
-        const state = submitted ? result?.correct ? "correct" : hasResponse(answer) ? "missed" : "unanswered"
-          : answerComplete(question, answer) ? "answered" : hasResponse(answer) ? "partly answered" : "unanswered";
-        const flagged = attempt.flags.includes(question.id);
-        return <button key={question.id} type="button" data-state={state} data-flagged={flagged} aria-current={at === index ? "step" : undefined}
-          aria-label={"Question " + (at + 1) + ", " + state + (flagged ? ", flagged" : "")} disabled={pending || expired} onClick={() => jump(at)}>
+        const at = questionIndexById.get(question.id) ?? -1;
+        const state = tileState(question);
+        const isTileFlagged = flagSet.has(question.id);
+        return <button key={question.id} type="button" data-state={state} data-flagged={isTileFlagged} aria-current={at === index ? "step" : undefined}
+          aria-label={"Question " + (at + 1) + ", " + state + (isTileFlagged ? ", flagged" : "")} disabled={pending || expired || paused} onClick={() => jump(at)}>
           {at + 1}
-          {state === "correct" || state === "answered" ? <Check size={11} aria-hidden /> :
-            state === "missed" ? <X size={11} aria-hidden /> : state === "partly answered" ? <Minus size={11} aria-hidden /> : null}
+          {tileIcon(state)}
         </button>;
       })}</div>
     </div>
-    {!submitted && <button className="button secondary full" type="button" disabled={pending || expired || gradingDeferred} onClick={() => dialog.current?.showModal()}>Submit {isExam ? "exam" : "drill"}</button>}
+    {!submitted && <button className="button secondary full" type="button" aria-pressed={reviewOpen} disabled={pending || expired || paused || gradingDeferred} onClick={toggleReview}>Review &amp; submit</button>}
   </details>;
 
   return <div className={`workspace ${styles.exam}`} style={{ marginTop: 0 }}>
@@ -453,6 +1005,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             <strong style={{ fontSize: ".95rem" }}>{attempt.title}</strong>
             <span>{answered}/{attempt.total} answered</span>
             <span className="meta-pill">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
+            {attempt.mode === "study" && checkedCount > 0 && (
+              <span className={`meta-pill ${styles.accuracyPill}`}>
+                {checkedCorrect}/{checkedCount} checked · {checkedPct}%
+              </span>
+            )}
           </div>
           <div className="exam-status-right">
             <span className="save-pill" role="status">
@@ -460,26 +1017,65 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                 <span className={"save-dot" + (pending || dirty ? " is-saving" : "")} aria-hidden="true" />}
               {saveLabel}
             </span>
-            {seconds !== undefined && (
-              <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
+            <button
+              className={`button secondary small ${styles.shortcutsButton}`}
+              type="button"
+              onClick={() => shortcutsDialog.current?.showModal()}
+              aria-label="Keyboard shortcuts"
+            >
+              <Keyboard size={14} aria-hidden="true" />
+              <span>? Shortcuts</span>
+            </button>
+            {paused && pauseSeconds !== undefined && (
+              <span
+                className={`timer ${styles.timerPaused}`}
+                role="timer"
+                aria-label="Timer paused"
+              >
                 <Clock3 size={14} aria-hidden="true" />
-                {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+                Paused · {Math.floor(pauseSeconds / 60)}:{String(pauseSeconds % 60).padStart(2, "0")}
               </span>
             )}
-            {formulaPage && attempt.version && (
-              <a className="citation-pill" target="_blank" rel="noreferrer"
-                href={sourceLink(course, { documentId: examDocumentId(attempt.version), page: formulaPage, label: "" })}>
-                <FileText size={13} aria-hidden="true" />
-                Formula sheet
-              </a>
-            )}
+            {!paused && deadline && <ExamTimer deadline={deadline} serverClock={serverClock} />}
+            <div className={styles.toolbarGroup} role="toolbar" aria-label="Exam tools">
+              <ExamCalculator
+                disabled={paused}
+                canInsert={Boolean(!paused && !review && current.fields?.length)}
+                onInsert={insertCalcValue}
+              />
+              <button
+                ref={referenceTriggerRef}
+                type="button"
+                className={referenceOpen ? styles.toolbarBtnActive : styles.toolbarBtn}
+                aria-expanded={referenceOpen}
+                aria-haspopup="dialog"
+                disabled={paused}
+                onClick={() => setReferenceOpen(true)}
+              >
+                {formulaUrl ? <FileText size={15} aria-hidden="true" /> : <BookOpen size={15} aria-hidden="true" />}
+                <span>{formulaUrl ? "Formula sheet" : "Reference"}</span>
+              </button>
+              {isTimed && !expired && (
+                <button
+                  type="button"
+                  className={paused ? styles.toolbarBtnActive : styles.toolbarBtn}
+                  aria-pressed={paused}
+                  disabled={pending || gradingDeferred}
+                  onClick={() => void togglePause()}
+                >
+                  {paused ? <Play size={15} aria-hidden="true" /> : <Pause size={15} aria-hidden="true" />}
+                  <span>{paused ? "Resume" : "Pause"}</span>
+                </button>
+              )}
+            </div>
             <button
               className="button secondary small exam-mobile-submit"
               type="button"
-              disabled={pending || expired || gradingDeferred}
-              onClick={() => dialog.current?.showModal()}
+              aria-pressed={reviewOpen}
+              disabled={pending || expired || paused || gradingDeferred}
+              onClick={toggleReview}
             >
-              Submit {isExam ? "exam" : "drill"}
+              Review &amp; submit
             </button>
           </div>
         </div>
@@ -536,26 +1132,158 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     </div>}
     <div className="exam-grid">
       {navigatorPanel}
+      {!submitted && reviewOpen ? (
+        <section className={`panel question-panel ${styles.reviewPanel}`} aria-labelledby="review-heading">
+          <div className={styles.reviewHead}>
+            <h2 id="review-heading" tabIndex={-1} ref={reviewHeading}>Review before submitting</h2>
+            <p className={styles.reviewSummary}>
+              {answered} of {attempt.total} answered · {unanswered.length} unanswered
+              {partiallyAnswered.length > 0 ? ` · ${partiallyAnswered.length} partial` : ""}
+              {" · "}{flagged.length} flagged
+            </p>
+          </div>
+
+          <div className={styles.reviewFilters} role="group" aria-label="Filter review questions">
+            {reviewFilters.map((filter) => {
+              const count = reviewGroups[filter].length;
+              const label = filter === "all" ? "All" : filter === "unanswered" ? "Unanswered" : filter === "partial" ? "Partial" : "Flagged";
+              return <button key={filter} type="button" className={styles.filterPill}
+                aria-pressed={effectiveReviewFilter === filter}
+                disabled={filter !== "all" && count === 0}
+                onClick={() => setReviewFilter(filter)}>
+                {label} <span>{count}</span>
+              </button>;
+            })}
+          </div>
+
+          <div className={`question-numbers ${styles.reviewGrid}`}>
+            {reviewShown.map((question) => {
+              const at = questionIndexById.get(question.id) ?? -1;
+              const state = tileState(question);
+              const isTileFlagged = flagSet.has(question.id);
+              return <button key={question.id} type="button" data-state={state} data-flagged={isTileFlagged}
+                aria-current={at === index ? "step" : undefined}
+                aria-label={"Question " + (at + 1) + ", " + state + (isTileFlagged ? ", flagged" : "")}
+                disabled={pending || expired || submitting}
+                onClick={() => jumpFromReview(at)}>
+                {at + 1}
+                {tileIcon(state)}
+              </button>;
+            })}
+          </div>
+
+          <div className={styles.reviewLegend} aria-label="Question status legend">
+            {attempt.mode === "study" && <>
+              <span className={styles.legendItem}>
+                <span className={`${styles.legendSwatch} ${styles.legendCorrect}`} aria-hidden="true"><Check size={10} /></span>
+                Correct
+              </span>
+              <span className={styles.legendItem}>
+                <span className={`${styles.legendSwatch} ${styles.legendMissed}`} aria-hidden="true"><X size={10} /></span>
+                Missed
+              </span>
+            </>}
+            <span className={styles.legendItem}>
+              <span className={`${styles.legendSwatch} ${styles.legendAnswered}`} aria-hidden="true" />
+              Answered
+            </span>
+            {partiallyAnswered.length > 0 && (
+              <span className={styles.legendItem}>
+                <span className={`${styles.legendSwatch} ${styles.legendPartial}`} aria-hidden="true"><Minus size={10} /></span>
+                Partial
+              </span>
+            )}
+            <span className={styles.legendItem}>
+              <span className={`${styles.legendSwatch} ${styles.legendUnanswered}`} aria-hidden="true" />
+              Unanswered
+            </span>
+            <span className={styles.legendItem}>
+              <span className={styles.legendFlagDot} aria-hidden="true" />
+              Flagged
+            </span>
+          </div>
+
+          <div className={styles.reviewActions}>
+            <button className="button secondary" type="button" disabled={submitting} onClick={closeReview}>
+              Return to {isExam ? "exam" : "drill"}
+            </button>
+            <button
+              className="button primary"
+              type="button"
+              disabled={pending || expired || gradingDeferred || submitting}
+              onClick={() => void submit()}
+            >
+              {submitting ? "Submitting…" : `Confirm and submit ${isExam ? "exam" : "drill"}`}
+            </button>
+          </div>
+        </section>
+      ) : (
       <section className="panel question-panel" aria-labelledby="question-heading">
+        {paused ? (
+          <div className={styles.pauseOverlay} role="region" aria-labelledby="pause-heading">
+            <div className={styles.pauseIcon} aria-hidden="true">
+              <Pause size={22} />
+            </div>
+            <h3 id="pause-heading" ref={heading} tabIndex={-1} className={styles.pauseTitle}>
+              {isExam ? "Exam paused" : "Drill paused"}
+            </h3>
+            {pauseSeconds !== undefined && (
+              <p className={styles.pauseTimer}>
+                {Math.floor(pauseSeconds / 60)}:{String(pauseSeconds % 60).padStart(2, "0")} remaining
+              </p>
+            )}
+            <p className={styles.pauseCopy}>
+              Your countdown is suspended and saved progress is protected. Resume when you are ready to continue.
+            </p>
+            <button
+              type="button"
+              className="button primary"
+              disabled={pending || gradingDeferred}
+              onClick={() => void togglePause()}
+            >
+              <Play size={16} aria-hidden="true" />
+              Resume {isExam ? "exam" : "drill"}
+            </button>
+          </div>
+        ) : (<>
         <div className="question-meta-row">
-          <h3 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : ""}</span></h3>
-          {!submitted ? (
-            <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={pending || expired}
-              onClick={() => void save({ qid: current.id, ...draftChanges, flagged: !isFlagged })}>
-              <Bookmark size={14} aria-hidden="true" />
-              {isFlagged ? "Flagged" : "Flag"}
-            </button>
-          ) : (
-            <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={flagBusy}
-              onClick={() => void updateReviewFlag(current.id, !isFlagged)}>
-              <Bookmark size={14} aria-hidden="true" />
-              {isFlagged ? "Flagged" : "Flag"}
-            </button>
-          )}
+          <h3 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : !submitted && effectiveActiveFilter !== "all" ? ` · ${effectiveActiveFilter} ${activeIndex >= 0 ? `${activeIndex + 1} of ${shown.length}` : `${shown.length} left`}` : ""}</span></h3>
+          <div className={styles.questionMetaActions}>
+            {!submitted && hasMarks && (
+              <button
+                className="button secondary small"
+                type="button"
+                disabled={pending || expired}
+                onClick={clearCurrentMarks}
+              >
+                <Eraser size={14} aria-hidden="true" />
+                Clear marks
+              </button>
+            )}
+            {!submitted ? (
+              <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={pending || expired}
+                onClick={() => void save({ qid: current.id, ...draftChanges, flagged: !isFlagged })}>
+                <Bookmark size={14} aria-hidden="true" />
+                {isFlagged ? "Flagged" : "Flag"}
+                <kbd className={styles.kbd} aria-hidden="true">F</kbd>
+              </button>
+            ) : (
+              <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={flagBusy}
+                onClick={() => void updateReviewFlag(current.id, !isFlagged)}>
+                <Bookmark size={14} aria-hidden="true" />
+                {isFlagged ? "Flagged" : "Flag"}
+                <kbd className={styles.kbd} aria-hidden="true">F</kbd>
+              </button>
+            )}
+          </div>
         </div>
 
         {current.provenance === "general-knowledge" && <p className="notice" style={{ marginBottom: ".9rem" }}>General subject knowledge · Not verified against course slides.</p>}
-        <QuestionStem text={current.stem} />
+        <QuestionStem
+          text={current.stem}
+          highlights={currentMarks.highlights}
+          onToggleHighlight={!submitted ? handleToggleHighlight : undefined}
+        />
         {current.figures?.map(({ id: figureId, alt, documentId }) => <figure className="exam-figure" key={figureId}>
           {/* eslint-disable-next-line @next/next/no-img-element -- Figures are served from authenticated course assets. */}
           <img src={sourceLink(course, { documentId, page: null, label: "" }) + "?figure=" + encodeURIComponent(figureId)} alt={alt} />
@@ -567,46 +1295,72 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             <span>{field.label}{field.unit ? " · " + field.unit : ""}{field.decimals !== undefined ? " · " + field.decimals + (field.decimals === 1 ? " decimal place" : " decimal places") : ""}</span>
             <input type="text" inputMode={field.decimals === undefined ? "text" : "decimal"} autoComplete="off" maxLength={140}
               disabled={submitted || expired || submitting || Boolean(review)} value={written[field.id] ?? ""}
+              onFocus={() => setActiveFieldId(field.id)}
               onChange={(event) => setDraft({ qid: current.id, values: { ...written, [field.id]: event.target.value } })} />
           </label>)}
         </fieldset> : <fieldset className="answers"><legend className="sr-only">Choose one answer</legend>
           {current.options.map((option, i) => {
             const letter = choices[i];
             const selected = attempt.answers[current.id] === letter;
+            const eliminatedList = optimisticEliminated[current.id] ?? attempt.eliminated?.[current.id] ?? [];
+            const isEliminated = eliminatedList.includes(letter);
             const isCorrectChoice = review?.answer === letter;
             const isWrongSelected = Boolean(review && selected && review.answer !== letter);
             const stateClass = isCorrectChoice ? " correct" : isWrongSelected ? " wrong" : selected && !review ? " selected" : "";
-            return <label key={letter} className={"answer" + stateClass}>
-              <input type="radio" name={"answer-" + current.id} value={letter} checked={selected}
-                disabled={submitted || expired || pending || Boolean(review)} onChange={() => void save({ qid: current.id, answer: letter })} />
-              <span className="answer-badge" aria-hidden="true">
-                {letter}
-              </span>
-              <span
-                className="answer-body"
-                style={{
-                  display: "flex",
-                  alignItems: "baseline",
-                  justifyContent: "space-between",
-                  flexWrap: "wrap",
-                  gap: ".35rem .75rem",
-                }}
-              >
-                <span style={{ flex: "1 1 14rem", minWidth: 0 }}>{option}</span>
-                {isCorrectChoice && (
-                  <span className="answer-note" style={{ marginTop: 0, flex: "none" }}>
-                    <CheckCircle2 size={14} aria-hidden="true" />
-                    {selected ? "Your answer · Correct" : "Correct answer"}
-                  </span>
-                )}
-                {isWrongSelected && (
-                  <span className="answer-note" style={{ marginTop: 0, flex: "none" }}>
-                    <XCircle size={14} aria-hidden="true" />
-                    Your answer
-                  </span>
-                )}
-              </span>
-            </label>;
+            const canEliminate = !submitted && !expired && !paused && !review;
+            return <div
+              key={letter}
+              className={"answer" + stateClass + (isEliminated && !review ? ` ${styles.eliminated}` : "")}
+              onContextMenu={canEliminate ? (event) => {
+                event.preventDefault();
+                toggleEliminated(current.id, letter);
+              } : undefined}
+            >
+              <label className={styles.answerSelect}>
+                <input type="radio" name={"answer-" + current.id} value={letter} checked={selected}
+                  disabled={submitted || expired || pending || Boolean(review)} onChange={() => selectChoice(current.id, letter)} />
+                <span className="answer-badge" aria-hidden="true">
+                  {letter}
+                </span>
+                <span
+                  className="answer-body"
+                  style={{
+                    display: "flex",
+                    alignItems: "baseline",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: ".35rem .75rem",
+                  }}
+                >
+                  <span className={isEliminated && !review ? styles.eliminatedText : undefined} style={{ flex: "1 1 14rem", minWidth: 0 }}>{option}</span>
+                  {isCorrectChoice && (
+                    <span className="answer-note" style={{ marginTop: 0, flex: "none" }}>
+                      <CheckCircle2 size={14} aria-hidden="true" />
+                      {selected ? "Your answer · Correct" : "Correct answer"}
+                    </span>
+                  )}
+                  {isWrongSelected && (
+                    <span className="answer-note" style={{ marginTop: 0, flex: "none" }}>
+                      <XCircle size={14} aria-hidden="true" />
+                      Your answer
+                    </span>
+                  )}
+                </span>
+              </label>
+              {!submitted && !review && (
+                <button
+                  type="button"
+                  className={styles.strikeButton}
+                  aria-pressed={isEliminated}
+                  aria-label={isEliminated ? `Remove strikethrough from option ${letter}` : `Strikethrough option ${letter}`}
+                  title={isEliminated ? `Remove strikethrough (Shift+${i + 1})` : `Strike out option ${letter} (Shift+${i + 1})`}
+                  disabled={expired || paused}
+                  onClick={() => toggleEliminated(current.id, letter)}
+                >
+                  <Strikethrough size={15} aria-hidden="true" />
+                </button>
+              )}
+            </div>;
           })}
         </fieldset>}
 
@@ -623,25 +1377,29 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           guestReport={guestTransport?.reportQuestion} />}
 
         <div className="question-controls">
-          <button className="button secondary" type="button" disabled={activeIndex <= 0 || pending || expired} onClick={() => jumpTo(-1)}>
+          <button className="button secondary" type="button" disabled={!prevQuestion || pending || expired || paused} onClick={() => jumpToQuestion(prevQuestion)}>
+            <kbd className={styles.kbd} aria-hidden="true">←</kbd>
             Previous
           </button>
           <div className="question-controls-right">
-            {activeIndex < shown.length - 1 && (
-              <button className="button primary" type="button" disabled={pending || expired} onClick={() => jumpTo(1)}>
+            {nextQuestion && (
+              <button className="button primary" type="button" disabled={pending || expired || paused} onClick={() => jumpToQuestion(nextQuestion)}>
                 Next question
+                <kbd className={`${styles.kbd} ${styles.kbdPrimary}`} aria-hidden="true">→</kbd>
               </button>
             )}
-            {submitted && activeIndex === shown.length - 1 &&
+            {submitted && !nextQuestion &&
               <a className="button primary" href={reviewReturn}>{section === "history" ? "Back to history" : "Finish review"}</a>}
-            {!submitted && activeIndex === shown.length - 1 && (
-              <button className="button primary" type="button" disabled={pending || expired || gradingDeferred} onClick={() => dialog.current?.showModal()}>
-                Submit {isExam ? "exam" : "drill"}
+            {!submitted && !nextQuestion && (
+              <button className="button primary" type="button" disabled={pending || expired || paused || gradingDeferred} onClick={openReview}>
+                Review &amp; submit
               </button>
             )}
           </div>
         </div>
+        </>)}
       </section>
+      )}
     </div>
 
     {submitted && !!attempt.objectives.length && (() => {
@@ -687,47 +1445,79 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       </details>;
     })()}
 
-    <dialog ref={dialog} className="app-dialog" aria-labelledby="finish-title" closedby="any"
+    {!submitted && (
+      <ExamReferenceDrawer
+        open={referenceOpen}
+        onClose={() => setReferenceOpen(false)}
+        formulaUrl={formulaUrl}
+        formulaPage={formulaPage}
+        returnFocusRef={referenceTriggerRef}
+      />
+    )}
+
+    <dialog ref={shortcutsDialog} className="app-dialog" aria-labelledby="shortcuts-title" closedby="any"
       onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
       <div className="app-dialog-head">
-        <h2 id="finish-title">Submit {isExam ? "this exam" : "this drill"}?</h2>
+        <h2 id="shortcuts-title">Keyboard shortcuts</h2>
         <button
           type="button"
           className="icon-button ghost"
-          aria-label="Close dialog"
-          onClick={() => dialog.current?.close()}
+          aria-label="Close shortcuts dialog"
+          onClick={() => shortcutsDialog.current?.close()}
         >
           <X size={18} aria-hidden="true" />
         </button>
       </div>
       <div className="app-dialog-body">
-        <p className="app-dialog-copy">
-          <strong>{answered} of {attempt.total} answered.</strong>{" "}
-          {unanswered.length || partiallyAnswered.length ? "Check unfinished answers before grading." : "Submit to grade your answers."}
-        </p>
-        <div className={styles.checklist}>
-          {unanswered.length > 0 && <button type="button" disabled={pending || expired} onClick={() => checkBeforeSubmit(unanswered)}>
-            {unanswered.length} unanswered <span>Go to question {nextIndex(unanswered) + 1}</span>
-          </button>}
-          {partiallyAnswered.length > 0 && <button type="button" disabled={pending || expired} onClick={() => checkBeforeSubmit(partiallyAnswered)}>
-            {partiallyAnswered.length} partially answered <span>Check answers</span>
-          </button>}
-          {flagged.length > 0 && <button type="button" disabled={pending || expired} onClick={() => checkBeforeSubmit(flagged)}>
-            {flagged.length} flagged <span>Review flags</span>
-          </button>}
-        </div>
+        <p className="app-dialog-copy">Shortcuts pause automatically while typing in calculation fields.</p>
+        <dl className={styles.shortcutList}>
+          <div className={styles.shortcutRow}>
+            <dt>Select choice A–E</dt>
+            <dd><kbd className={styles.dialogKbd}>1</kbd>–<kbd className={styles.dialogKbd}>5</kbd> or <kbd className={styles.dialogKbd}>A</kbd>–<kbd className={styles.dialogKbd}>E</kbd></dd>
+          </div>
+          <div className={styles.shortcutRow}>
+            <dt>Cross out choice</dt>
+            <dd><kbd className={styles.dialogKbd}>Shift</kbd>+<kbd className={styles.dialogKbd}>1</kbd>–<kbd className={styles.dialogKbd}>5</kbd> or right-click</dd>
+          </div>
+          <div className={styles.shortcutRow}>
+            <dt>Previous question</dt>
+            <dd><kbd className={styles.dialogKbd}>←</kbd> or <kbd className={styles.dialogKbd}>P</kbd></dd>
+          </div>
+          <div className={styles.shortcutRow}>
+            <dt>Next question</dt>
+            <dd><kbd className={styles.dialogKbd}>→</kbd> or <kbd className={styles.dialogKbd}>N</kbd></dd>
+          </div>
+          <div className={styles.shortcutRow}>
+            <dt>Flag / unflag question</dt>
+            <dd><kbd className={styles.dialogKbd}>F</kbd></dd>
+          </div>
+          <div className={styles.shortcutRow}>
+            <dt>Check answer (study mode)</dt>
+            <dd><kbd className={styles.dialogKbd}>C</kbd></dd>
+          </div>
+          <div className={styles.shortcutRow}>
+            <dt>Shortcuts dialog</dt>
+            <dd><kbd className={styles.dialogKbd}>?</kbd> or <kbd className={styles.dialogKbd}>Esc</kbd></dd>
+          </div>
+        </dl>
         <div className="app-dialog-actions">
-          <form method="dialog"><button className="button secondary" autoFocus>Keep working</button></form>
-          <button className="button primary" type="button" disabled={pending || expired || gradingDeferred} onClick={() => void submit()}>
-            Submit {isExam ? "exam" : "drill"}
-          </button>
+          <form method="dialog"><button className="button secondary" autoFocus>Close</button></form>
         </div>
       </div>
     </dialog>
-  </div>;
+    </div>;
 }
 
-function QuestionStem({ text }: { text: string }) {
+function QuestionStem({
+  text,
+  highlights = [],
+  onToggleHighlight,
+}: {
+  text: string;
+  highlights?: StemHighlight[];
+  onToggleHighlight?: (block: number, start: number, end: number) => void;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const blocks: { rows: string[]; table: boolean }[] = [];
   for (const line of text.split("\n")) {
     const table = / {2,}\| {2,}/.test(line);
@@ -735,8 +1525,78 @@ function QuestionStem({ text }: { text: string }) {
     if (previous?.table === table) previous.rows.push(line);
     else blocks.push({ rows: [line], table });
   }
-  return <div className="question-stem">{blocks.map(({ rows, table }, index) => {
-    if (!table) return <p key={index}>{rows.join("\n")}</p>;
+
+  const handleMouseUp = () => {
+    if (!onToggleHighlight || !containerRef.current) return;
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+    const selRange = selection.getRangeAt(0);
+    if (!containerRef.current.contains(selRange.commonAncestorContainer)) return;
+
+    const blockEls = containerRef.current.querySelectorAll<HTMLElement>("[data-stem-block]");
+    let applied = false;
+    for (const blockEl of blockEls) {
+      if (!selRange.intersectsNode(blockEl)) continue;
+      const blockIdx = Number(blockEl.dataset.stemBlock);
+      const totalLen = blockEl.textContent?.length ?? 0;
+      if (totalLen === 0) continue;
+
+      const blockRange = document.createRange();
+      blockRange.selectNodeContents(blockEl);
+
+      const startCmp = selRange.compareBoundaryPoints(Range.START_TO_START, blockRange);
+      const endCmp = selRange.compareBoundaryPoints(Range.END_TO_END, blockRange);
+
+      let start = 0;
+      if (startCmp > 0) {
+        const pre = document.createRange();
+        pre.setStart(blockEl, 0);
+        pre.setEnd(selRange.startContainer, selRange.startOffset);
+        start = pre.toString().length;
+      }
+
+      let end = totalLen;
+      if (endCmp < 0) {
+        const preEnd = document.createRange();
+        preEnd.setStart(blockEl, 0);
+        preEnd.setEnd(selRange.endContainer, selRange.endOffset);
+        end = preEnd.toString().length;
+      }
+
+      if (end > start) {
+        onToggleHighlight(blockIdx, start, end);
+        applied = true;
+      }
+    }
+    if (applied) {
+      selection.removeAllRanges();
+    }
+  };
+
+  return <div ref={containerRef} className="question-stem" onMouseUp={handleMouseUp}>{blocks.map(({ rows, table }, index) => {
+    if (!table) {
+      const paragraphText = rows.join("\n");
+      const segments = splitBlockSegments(paragraphText, highlights, index);
+      return <p key={index} data-stem-block={index}>{segments.map((seg) =>
+        seg.highlighted ? (
+          <mark
+            key={`${index}-${seg.start}-${seg.end}`}
+            className={styles.stemMark}
+            title={onToggleHighlight ? "Click to remove highlight" : undefined}
+            onClick={() => {
+              if (!onToggleHighlight) return;
+              const sel = window.getSelection();
+              if (sel && !sel.isCollapsed) return;
+              onToggleHighlight(index, seg.start, seg.end);
+            }}
+          >
+            {seg.text}
+          </mark>
+        ) : (
+          <span key={`${index}-${seg.start}-${seg.end}`}>{seg.text}</span>
+        ),
+      )}</p>;
+    }
     const [head, ...body] = rows.map((row) => row.split(/ {2,}\| {2,}/).map((cell) => cell.trim()));
     if (!body.length || body.some((row) => row.length !== head.length))
       return <pre className="question-table" key={index} tabIndex={0}>{rows.join("\n")}</pre>;

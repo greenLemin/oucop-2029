@@ -1,11 +1,40 @@
+"use client";
+
+import type { ReactNode } from "react";
+import { useEffect, useRef } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import {modes, type Preferences} from "@/lib/chat/study";
+import { remarkCitationLinks } from "./citations";
+import type {CitationItem} from "./citations";
 import type {Message} from "./types";
 import type {useStudy} from "../finals/useStudy";
-import type {CitationItem} from "./citations";
 import {shouldInterceptCitationClick} from "./InlineCitationChip";
 import styles from "./StudyOptions.module.css";
 
-export function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:(value:Preferences)=>void;ocr:boolean;setOcr:(v:boolean)=>void;busy:boolean}) {
+export function ChatMarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
+  const isCitation =
+    href && /^\/(?:api\/(?:finals|chat)\/|chat\/source\/)/.test(href);
+  return (
+    <a
+      href={href}
+      className={isCitation ? "chat-inline-cite" : undefined}
+      target={
+        isCitation || /\.pdf(?:[?#]|$)/i.test(href ?? "")
+          ? "_blank"
+          : undefined
+      }
+      rel="noreferrer"
+    >
+      {children}
+    </a>
+  );
+}
+
+export function StudyOptions({value,set,ocr,setOcr,busy,allowOcr=true}:{value:Preferences;set:(value:Preferences)=>void;ocr:boolean;setOcr:(v:boolean)=>void;busy:boolean;allowOcr?:boolean}) {
   const practice=value.mode==="quiz"||value.mode==="cards";
   return <div className={styles.tools} aria-label="Study settings">
     <select aria-label="Study mode" disabled={busy} value={value.mode} onChange={e=>set({...value,mode:e.target.value as Preferences["mode"]})}>
@@ -14,7 +43,7 @@ export function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:
     {practice?<><select disabled={busy} aria-label="Number of items" value={value.count} onChange={e=>set({...value,count:Number(e.target.value)})}>
       {[1,3,5,8,10,12].map(n=><option key={n} value={n}>{n} {value.mode==="quiz"?"Q":n===1?"card":"cards"}</option>)}
     </select><select disabled={busy} aria-label="Difficulty" value={value.difficulty} onChange={e=>set({...value,difficulty:e.target.value as Preferences["difficulty"]})}><option value="foundational">Foundational</option><option value="exam">Exam level</option><option value="challenge">Challenge</option></select></>:<select aria-label="Answer length" disabled={busy} value={value.depth} onChange={e=>set({...value,depth:e.target.value as Preferences["depth"]})}><option value="brief">Brief</option><option value="standard">Standard</option><option value="detailed">Detailed</option></select>}
-    <label title="Read scanned pages on this device when attaching a PDF"><input type="checkbox" checked={ocr} disabled={busy} onChange={e=>setOcr(e.target.checked)}/> Scan PDFs</label>
+    {allowOcr && <label title="Read scanned pages on this device when attaching a PDF"><input type="checkbox" checked={ocr} disabled={busy} onChange={e=>setOcr(e.target.checked)}/> Scan PDFs</label>}
   </div>
 }
 export type Library=ReturnType<typeof useStudy> & {href:string; review:string};
@@ -23,6 +52,14 @@ export const cardLines=(m:Message)=>m.text.split("\n").flatMap(line=>{
   return match?[{title:match[1],body:match[2]}]:[];
 });
 export function SaveResponse({m,library,follow,onOpenCitation}:{m:Message;library?:Library;follow:(prompt:string)=>void;onOpenCitation?:(citation:CitationItem)=>void}){
+  const announce = useAnnounce();
+  const prevStatus = useRef(library?.status);
+  useEffect(() => {
+    const status = library?.status;
+    if (prevStatus.current === status) return;
+    prevStatus.current = status;
+    if (status && status !== "Loading…") announce(status, "polite");
+  }, [library?.status, announce]);
   const cards=cardLines(m);
   const id="answer-"+m.id;
   const saved=library?.items.some(i=>i.id===id)||(cards.length>0&&cards.every(c=>library?.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase())));
@@ -32,7 +69,32 @@ export function SaveResponse({m,library,follow,onOpenCitation}:{m:Message;librar
     return [String(i+1)+". "+q.prompt,...q.choices,result?"Correct answer: "+q.choices[result.answer]+" — "+result.rationale:""].join("\n");
   }).join("\n\n"):m.text;
   return <section className={styles.saved}>
-    {cards.map((c,i)=><details key={i}><summary>{c.title}</summary><p>{c.body}</p></details>)}
+    {cards.map((c,i)=><details key={i}>
+      <summary>
+        <ReactMarkdown
+          remarkPlugins={[remarkMath]}
+          rehypePlugins={[rehypeKatex]}
+          components={{ p: ({ children }) => <>{children}</> }}
+        >
+          {c.title}
+        </ReactMarkdown>
+      </summary>
+      <div className="chat-markdown">
+        <ReactMarkdown
+          remarkPlugins={[
+            remarkGfm,
+            remarkMath,
+            [remarkCitationLinks, m.citations ?? []],
+          ]}
+          rehypePlugins={[rehypeKatex]}
+          components={{
+            a: ChatMarkdownLink,
+          }}
+        >
+          {c.body}
+        </ReactMarkdown>
+      </div>
+    </details>)}
     <div>{library&&(saved?<a href={library.review}>Saved in Review</a>:cards.length?<button onClick={()=>{
       const seen=new Set(library.items.filter(i=>i.kind==="card").map(i=>i.title.trim().toLowerCase()));
       cards.forEach((c,i)=>{const key=c.title.trim().toLowerCase();if(!seen.has(key)){
