@@ -594,7 +594,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           </div>
 
           <div className="chat-topbar-right">
-            <AppearanceControl />
+            {(isMobile || desktopHistoryCollapsed) && <AppearanceControl />}
             {(isMobile || desktopHistoryCollapsed || current) && (
               <button
                 type="button"
