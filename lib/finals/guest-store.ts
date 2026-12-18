@@ -3,6 +3,7 @@ import type { Answer, Attempt, AttemptSummary, Objective, Question, QuestionRevi
 import type { CalculationImportItem } from "./calculation-templates";
 import type { GuestDrillExportRecord } from "./guest-drill-contract";
 import { guestBankDigest, type GuestBank } from "./guest-practice";
+import { isGuestDraftContinuationExpired } from "./guest-merge";
 import { versionTitle } from "./premade";
 
 const dbName = "p2-finals-guest-v1";
@@ -28,7 +29,7 @@ export type GuestAIImportAttempt = {
   id: string; guestAIId: string; mode: "exam" | "study"; createdAt: number; updatedAt: number;
   deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
 };
-export type GuestAIImportBatch = { id: string; artifact: string; attempts: GuestAIImportAttempt[] };
+export type GuestAIImportBatch = { id: string; updatedAt: number; artifact: string; attempts: GuestAIImportAttempt[] };
 export type GuestAIDraftExport = { id: string; course: string; title: string; updatedAt: number; continuation: string };
 export type GuestTutorChat = { id: string; course: string; title: string; createdAt: number; updatedAt: number; messages: import("./types").TutorMessage[] };
 export type GuestTutorAttemptContext = { id: string; title: string; mode: "exam" | "study"; version: string | null; guestAIId?: string;
@@ -569,9 +570,9 @@ export async function countUnimportableGuestAttempts(course?: string): Promise<n
   const validArtifacts = new Set(ai.filter(({ artifact }) => typeof artifact === "string" && artifact.length > 0).map(({ id }) => id));
   return attempts.filter((row) => !isImportableGuestExam(row) && !toGuestDrillExport(row) && !(row.kind === "ai" && row.guestAIId && validArtifacts.has(row.guestAIId))).length;
 }
-export async function countUnimportableGuestAIRecords(): Promise<number> {
+export async function countUnimportableGuestAIRecords(now = Date.now()): Promise<number> {
   const rows = await listAllGuestAI();
-  return rows.filter(({ artifact, continuation }) => !artifact && !continuation).length;
+  return rows.filter(({ artifact, continuation }) => !artifact && (!continuation || isGuestDraftContinuationExpired(continuation, now))).length;
 }
 function isImportableGuestExam(item: GuestRecord): item is GuestRecord & { version: string } {
   return preset(item) && typeof item.version === "string";
@@ -759,13 +760,14 @@ export async function exportGuestAIImports(): Promise<GuestAIImportBatch[]> {
       id: item.id, guestAIId: record.id, mode: item.mode, createdAt: item.createdAt, updatedAt: item.updatedAt,
       deadline: item.deadline, submittedAt: item.submittedAt, answers: item.answers, flags: item.flags, checked: item.checked, cursor: item.cursor,
     }));
-    return [{ id: record.id, artifact: record.artifact, attempts: linked }];
+    return [{ id: record.id, updatedAt: record.updatedAt, artifact: record.artifact, attempts: linked }];
   });
 }
-export async function exportGuestAIDrafts(): Promise<GuestAIDraftExport[]> {
+export async function exportGuestAIDrafts(now = Date.now()): Promise<GuestAIDraftExport[]> {
   const records = await listAllGuestAI();
   return records.flatMap((record) => {
     if (!record.continuation || record.artifact) return [];
+    if (isGuestDraftContinuationExpired(record.continuation, now)) return [];
     const build = record.build && typeof record.build === "object" ? record.build as Record<string, unknown> : undefined;
     const pause = build?.pause && typeof build.pause === "object" ? build.pause as Record<string, unknown> : undefined;
     if (record.manualPause && pause?.kind !== "user") return [];
@@ -824,6 +826,36 @@ export async function acknowledgeGuestAIArtifact(id: string, expectedArtifact: s
     tx.oncomplete = () => { db.close(); resolve(acknowledged); };
     tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest exam.")); };
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest exam.")); };
+  });
+}
+export async function remapGuestReviewSources(attemptIdMap: Record<string, string>): Promise<string[]> {
+  const map = new Map(Object.entries(attemptIdMap).filter(([sourceId, targetId]) => sourceId && targetId && sourceId !== targetId));
+  if (!map.size) return [];
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, "readwrite");
+    const store = tx.objectStore(storeName);
+    const updated: string[] = [];
+    const request = store.getAll();
+    request.onsuccess = () => {
+      for (const record of request.result as GuestRecord[]) {
+        if (record.kind !== "drill" || !record.reviewSources?.length) continue;
+        let changed = false;
+        const reviewSources = record.reviewSources.map((sourceId) => {
+          const mapped = map.get(sourceId);
+          if (!mapped || mapped === sourceId) return sourceId;
+          changed = true;
+          return mapped;
+        });
+        if (!changed) continue;
+        store.put({ ...record, reviewSources });
+        updated.push(record.id);
+      }
+    };
+    request.onerror = () => reject(request.error ?? new Error("Could not update guest review drill sources."));
+    tx.oncomplete = () => { db.close(); resolve(updated); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not update guest review drill sources.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest review drill source update was interrupted.")); };
   });
 }
 export async function acknowledgeGuestAIImports(records: GuestAIImportAttempt[]): Promise<string[]> {

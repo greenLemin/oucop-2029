@@ -174,6 +174,14 @@ export async function latestOpen(scope: Scope) {
   return row ? summary(row, scope.data) : null;
 }
 
+export const LATEST_COURSE_PRACTICE_VERSIONS_SQL = `SELECT id, version, submitted_at AS submittedAt FROM (
+      SELECT id, version, submitted_at, ROW_NUMBER() OVER (
+        PARTITION BY version ORDER BY (submitted_at IS NULL) DESC, submitted_at DESC, updated_at DESC, id DESC
+      ) AS rank FROM finals_attempts
+      WHERE user_id=? AND course=? AND version IS NOT NULL AND custom_exam_id IS NULL
+        AND (submitted_at IS NOT NULL OR deadline IS NULL OR deadline>?)
+    ) AS ranked WHERE rank=1`;
+
 export async function latestCoursePractice(scope: Scope) {
   await finalizeExpired(scope);
   const [open, latestSubmitted, versions] = await Promise.all([
@@ -181,13 +189,16 @@ export async function latestCoursePractice(scope: Scope) {
     db().prepare(`SELECT * FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
       ORDER BY submitted_at DESC, id DESC LIMIT 1`).bind(scope.user, scope.course).first<AttemptRow>(),
     // One link per booklet, without fetching the answer snapshots or paginating history.
-    db().prepare(`SELECT id, version, submitted_at AS submittedAt FROM (
-      SELECT id, version, submitted_at, ROW_NUMBER() OVER (
-        PARTITION BY version ORDER BY (submitted_at IS NULL) DESC, submitted_at DESC, updated_at DESC, id DESC
-      ) AS rank FROM finals_attempts
-      WHERE user_id=? AND course=? AND version IS NOT NULL AND custom_exam_id IS NULL
-        AND (submitted_at IS NOT NULL OR deadline IS NULL OR deadline>?)
-    ) WHERE rank=1`).bind(scope.user, scope.course, Date.now()).all<VersionActivity>().catch(() => null),
+    db().prepare(LATEST_COURSE_PRACTICE_VERSIONS_SQL)
+      .bind(scope.user, scope.course, Date.now())
+      .all<VersionActivity>()
+      .catch((error) => {
+        console.error("latest_course_practice_versions_error", {
+          course: scope.course,
+          message: error instanceof Error ? error.message : String(error),
+        });
+        return null;
+      }),
   ]);
   const expired = latestSubmitted?.deadline != null && latestSubmitted.submitted_at != null &&
     latestSubmitted.submitted_at >= latestSubmitted.deadline
