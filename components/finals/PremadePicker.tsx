@@ -1,10 +1,12 @@
 "use client";
 
+import { useRef } from "react";
 import { Check, FileText } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
 import { bookletVersion, examDocumentId, isMockVersion, versionTitle } from "@/lib/finals/premade";
 import { attemptLink } from "./client";
 import type { PracticeFormat, VersionActivity } from "@/lib/finals/types";
+import { useTabIndicator } from "./useTabIndicator";
 
 export function PremadePicker({ activity, course, versions, details, minutes, points, value, onSelect, documents, name }: {
   activity: VersionActivity[];
@@ -83,13 +85,24 @@ export function ExamSettings({ version, mode, minutes, setMode, setMinutes, busy
   version: string; mode: "exam" | "study"; minutes: string; busy: boolean;
   setMode: (value: "exam" | "study") => void; setMinutes: (value: string) => void; onStart?: () => void;
 }) {
+  const modeRef = useRef<HTMLDivElement>(null);
+  const indicator = useTabIndicator(modeRef, mode);
+
   return <>
     <div className="exam-preferences">
       <fieldset>
         <legend>Show answers</legend>
-        <div className="segmented-control" role="group" aria-label="Feedback mode">
+        <div
+          ref={modeRef}
+          className="segmented-control"
+          role="group"
+          aria-label="Feedback mode"
+          data-indicator-ready={indicator.ready ? "true" : undefined}
+          data-indicator-animate={indicator.animate ? "true" : undefined}
+        >
           <button type="button" aria-pressed={mode === "exam"} onClick={() => setMode("exam")}>After submission</button>
           <button type="button" aria-pressed={mode === "study"} onClick={() => setMode("study")}>After each question</button>
+          <span className="segmented-control-thumb" aria-hidden="true" style={indicator.style} />
         </div>
       </fieldset>
       <label className="field">Timer

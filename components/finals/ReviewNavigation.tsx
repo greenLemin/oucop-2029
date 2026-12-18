@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import styles from "./ReviewNavigation.module.css";
+import { useTabIndicator } from "./useTabIndicator";
 
 export type ReviewSection = "queue" | "history" | "objectives";
 export type ReviewFilter = "all" | "missed" | "flagged";
@@ -28,6 +29,23 @@ export function useReviewNavigation() {
 export function ReviewNavigation({ section, navigate, queue, historyCount, objectives }: {
   section: ReviewSection; navigate: (section: ReviewSection) => void; queue: number; historyCount: number | string; objectives: number;
 }) {
-  return <nav className={styles.nav} aria-label="Review sections">{([ ["queue", "Queue", queue], ["history", "History", historyCount], ["objectives", "Objectives", objectives] ] as const).map(([value, label, count]) =>
-    <button key={value} type="button" className={styles.item} aria-current={section === value ? "page" : undefined} onClick={() => navigate(value)}>{label}<span>{count}</span></button>)}</nav>;
+  const navRef = useRef<HTMLElement>(null);
+  const indicator = useTabIndicator(navRef, `${section}:${queue}:${historyCount}:${objectives}`);
+
+  return (
+    <nav
+      ref={navRef}
+      className={styles.nav}
+      aria-label="Review sections"
+      data-indicator-ready={indicator.ready ? "true" : undefined}
+      data-indicator-animate={indicator.animate ? "true" : undefined}
+    >
+      {([["queue", "Queue", queue], ["history", "History", historyCount], ["objectives", "Objectives", objectives]] as const).map(([value, label, count]) => (
+        <button key={value} type="button" className={styles.item} aria-current={section === value ? "page" : undefined} onClick={() => navigate(value)}>
+          {label}<span>{count}</span>
+        </button>
+      ))}
+      <span className={styles.thumb} aria-hidden="true" style={indicator.style} />
+    </nav>
+  );
 }

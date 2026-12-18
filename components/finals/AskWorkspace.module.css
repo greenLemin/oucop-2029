@@ -63,7 +63,7 @@
   color: var(--ink);
   font-size: .88rem;
   font-weight: 630;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background-color var(--motion-state-change), border-color var(--motion-state-change), color var(--motion-state-change);
 }
 .newChat:hover:not(:disabled) {
   background: var(--accent-tint);
@@ -81,7 +81,7 @@
   border-radius: 8px;
   background: transparent;
   color: var(--muted);
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: background-color var(--motion-state-change), color var(--motion-state-change);
 }
 .iconButton:hover:not(:disabled) {
   background: var(--paper-raised);
@@ -152,7 +152,7 @@
   background: transparent;
   color: var(--ink);
   text-align: left;
-  transition: background-color 110ms ease;
+  transition: background-color var(--motion-state-change);
 }
 .historyList button:hover { background: var(--paper-raised); }
 .historyList button[aria-current] {
@@ -224,6 +224,25 @@
   border-right: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
+  opacity: 0;
+  transition:
+    opacity var(--motion-surface-exit),
+    display var(--motion-surface-exit) allow-discrete,
+    overlay var(--motion-surface-exit) allow-discrete;
+  transition-behavior: allow-discrete;
+}
+.historyDialog[open] {
+  opacity: 1;
+  transition:
+    opacity var(--motion-surface-enter),
+    display var(--motion-surface-enter) allow-discrete,
+    overlay var(--motion-surface-enter) allow-discrete;
+  transition-behavior: allow-discrete;
+}
+@starting-style {
+  .historyDialog[open] {
+    opacity: 0;
+  }
 }
 .historyDialog:modal {
   overscroll-behavior: contain;
@@ -231,6 +250,51 @@
 .historyDialog::backdrop {
   background: var(--backdrop);
   overscroll-behavior: contain;
+  opacity: 0;
+  transition:
+    opacity var(--motion-surface-exit),
+    display var(--motion-surface-exit) allow-discrete,
+    overlay var(--motion-surface-exit) allow-discrete;
+  transition-behavior: allow-discrete;
+}
+.historyDialog[open]::backdrop {
+  opacity: 1;
+  transition:
+    opacity var(--motion-surface-enter),
+    display var(--motion-surface-enter) allow-discrete,
+    overlay var(--motion-surface-enter) allow-discrete;
+  transition-behavior: allow-discrete;
+}
+@starting-style {
+  .historyDialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .historyDialog {
+    transform: translateX(-100%);
+    transition:
+      opacity var(--motion-surface-exit),
+      transform var(--motion-surface-exit),
+      display var(--motion-surface-exit) allow-discrete,
+      overlay var(--motion-surface-exit) allow-discrete;
+    transition-behavior: allow-discrete;
+  }
+  .historyDialog[open] {
+    transform: translateX(0);
+    transition:
+      opacity var(--motion-surface-enter),
+      transform var(--motion-surface-enter),
+      display var(--motion-surface-enter) allow-discrete,
+      overlay var(--motion-surface-enter) allow-discrete;
+    transition-behavior: allow-discrete;
+  }
+  @starting-style {
+    .historyDialog[open] {
+      opacity: 0;
+      transform: translateX(-100%);
+    }
+  }
 }
 .dialogContent {
   height: 100%;
@@ -305,7 +369,7 @@
   color: var(--ink);
   font-size: .85rem;
   font-weight: 560;
-  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+  transition: border-color var(--motion-state-change), background-color var(--motion-state-change), color var(--motion-state-change);
 }
 .starters button:hover:not(:disabled) {
   border-color: var(--accent-line);
@@ -362,9 +426,9 @@
   font-size: .86rem;
   font-weight: 550;
 }
-.working svg { animation: spin 1.2s linear infinite; color: var(--accent-ink); }
+.working svg { color: var(--accent-ink); }
 @keyframes spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { .working svg { animation: none; } }
+@media (prefers-reduced-motion: no-preference) { .working svg { animation: spin 1.2s linear infinite; } }
 
 .statuses { display: grid; gap: .5rem; }
 .statuses:not(:empty) { margin-top: .85rem; }
@@ -402,7 +466,7 @@
   border-radius: var(--radius-composer);
   background: var(--surface);
   box-shadow: var(--shadow-float);
-  transition: border-color 120ms ease;
+  transition: border-color var(--motion-state-change);
 }
 .composer:focus-within { border-color: var(--accent-line); }
 .activePills {
@@ -485,7 +549,7 @@
   color: var(--ink);
   font-size: .82rem;
   font-weight: 600;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color var(--motion-state-change), border-color var(--motion-state-change);
 }
 .optionsTrigger:hover:not(:disabled) {
   background: var(--paper-raised);
@@ -513,7 +577,7 @@
   border-radius: var(--radius-pill);
   background: var(--accent-fill);
   color: var(--on-accent);
-  transition: background-color 120ms ease;
+  transition: background-color var(--motion-state-change);
 }
 .sendCircle:hover:not(:disabled) { background: var(--accent-fill-hover); }
 .sendCircle:disabled { opacity: .35; }

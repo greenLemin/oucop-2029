@@ -93,6 +93,12 @@
     --pad: clamp(1rem, 2.2vw, 1.5rem);
     --gutter: clamp(1rem, 4vw, 2rem);
 
+    /* Motion */
+    --motion-state-change: 120ms cubic-bezier(0.2, 0, 0, 1);
+    --motion-surface-enter: 220ms cubic-bezier(0.2, 0, 0, 1);
+    --motion-surface-exit: 140ms cubic-bezier(0.3, 0, 1, 1);
+    --motion-tab-indicator: 180ms cubic-bezier(0.22, 1, 0.36, 1);
+
     font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     font-size: 100%;
     font-synthesis: none;
@@ -1309,6 +1315,7 @@
 
   /* Segmented Controls & Preset Pills */
   .segmented-control {
+    position: relative;
     justify-self: start;
     width: fit-content;
     display: inline-flex;
@@ -1322,7 +1329,21 @@
     max-width: 100%;
   }
 
+  .segmented-control-thumb {
+    display: none;
+    position: absolute;
+    top: 0;
+    left: 0;
+    z-index: 0;
+    pointer-events: none;
+    border-radius: 7px;
+    background: var(--surface);
+    box-shadow: 0 1px 4px rgba(17, 19, 24, 0.12);
+  }
+
   .segmented-control button {
+    position: relative;
+    z-index: 1;
     min-height: 2.25rem;
     display: inline-flex;
     align-items: center;
@@ -1431,6 +1452,111 @@
     margin-top: 1.1rem;
   }
 
+  .app-popover[popover] {
+    opacity: 0;
+    transition:
+      opacity var(--motion-surface-exit),
+      display var(--motion-surface-exit) allow-discrete,
+      overlay var(--motion-surface-exit) allow-discrete;
+    transition-behavior: allow-discrete;
+  }
+
+  .app-popover[popover]:is(:popover-open, .\:popover-open) {
+    opacity: 1;
+    transition:
+      opacity var(--motion-surface-enter),
+      display var(--motion-surface-enter) allow-discrete,
+      overlay var(--motion-surface-enter) allow-discrete;
+    transition-behavior: allow-discrete;
+  }
+
+  @starting-style {
+    .app-popover[popover]:is(:popover-open, .\:popover-open) {
+      opacity: 0;
+    }
+  }
+
+  .app-dialog {
+    opacity: 0;
+    transition:
+      opacity var(--motion-surface-exit),
+      display var(--motion-surface-exit) allow-discrete,
+      overlay var(--motion-surface-exit) allow-discrete;
+    transition-behavior: allow-discrete;
+  }
+
+  .app-dialog[open] {
+    opacity: 1;
+    transition:
+      opacity var(--motion-surface-enter),
+      display var(--motion-surface-enter) allow-discrete,
+      overlay var(--motion-surface-enter) allow-discrete;
+    transition-behavior: allow-discrete;
+  }
+
+  @starting-style {
+    .app-dialog[open] {
+      opacity: 0;
+    }
+  }
+
+  .app-dialog::backdrop {
+    opacity: 0;
+    transition:
+      opacity var(--motion-surface-exit),
+      display var(--motion-surface-exit) allow-discrete,
+      overlay var(--motion-surface-exit) allow-discrete;
+    transition-behavior: allow-discrete;
+  }
+
+  .app-dialog[open]::backdrop {
+    opacity: 1;
+    transition:
+      opacity var(--motion-surface-enter),
+      display var(--motion-surface-enter) allow-discrete,
+      overlay var(--motion-surface-enter) allow-discrete;
+    transition-behavior: allow-discrete;
+  }
+
+  @starting-style {
+    .app-dialog[open]::backdrop {
+      opacity: 0;
+    }
+  }
+
+  .button,
+  .icon-button,
+  .theme-trigger,
+  .course-switcher-trigger,
+  .header-chat-pill,
+  .header-quiet-link,
+  .app-popover-item,
+  .citation-pill,
+  .citation-more,
+  .segmented-control button,
+  .preset-pill,
+  .version-card,
+  .filter-chip,
+  .answer,
+  .answer-badge,
+  .question-numbers button,
+  .course-nav a,
+  .course-nav button,
+  .focus-back-link {
+    transition:
+      background-color var(--motion-state-change),
+      border-color var(--motion-state-change),
+      color var(--motion-state-change),
+      box-shadow var(--motion-state-change),
+      opacity var(--motion-state-change);
+  }
+
+  .field :where(input, select, textarea) {
+    transition:
+      border-color var(--motion-state-change),
+      box-shadow var(--motion-state-change);
+  }
+
   @media (prefers-reduced-motion: no-preference) {
     .site-header {
       view-transition-name: site-header;
@@ -1440,19 +1566,32 @@
       view-transition-name: course-title;
     }
 
+    .focus-masthead {
+      view-transition-name: focus-masthead;
+    }
+
+    .focus-title {
+      view-transition-name: focus-title;
+    }
+
     .app-popover[popover] {
-      opacity: 0;
       transform: translateY(-2px);
       transition:
-        opacity 140ms cubic-bezier(0.2, 0, 0, 1),
-        transform 140ms cubic-bezier(0.2, 0, 0, 1),
-        display 140ms allow-discrete,
-        overlay 140ms allow-discrete;
+        opacity var(--motion-surface-exit),
+        transform var(--motion-surface-exit),
+        display var(--motion-surface-exit) allow-discrete,
+        overlay var(--motion-surface-exit) allow-discrete;
+      transition-behavior: allow-discrete;
     }
 
     .app-popover[popover]:is(:popover-open, .\:popover-open) {
-      opacity: 1;
       transform: translateY(0);
+      transition:
+        opacity var(--motion-surface-enter),
+        transform var(--motion-surface-enter),
+        display var(--motion-surface-enter) allow-discrete,
+        overlay var(--motion-surface-enter) allow-discrete;
+      transition-behavior: allow-discrete;
     }
 
     @starting-style {
@@ -1463,18 +1602,23 @@
     }
 
     .app-dialog {
-      opacity: 0;
       transform: translateY(6px) scale(0.99);
       transition:
-        opacity 180ms cubic-bezier(0.2, 0, 0, 1),
-        transform 180ms cubic-bezier(0.2, 0, 0, 1),
-        display 180ms allow-discrete,
-        overlay 180ms allow-discrete;
+        opacity var(--motion-surface-exit),
+        transform var(--motion-surface-exit),
+        display var(--motion-surface-exit) allow-discrete,
+        overlay var(--motion-surface-exit) allow-discrete;
+      transition-behavior: allow-discrete;
     }
 
     .app-dialog[open] {
-      opacity: 1;
       transform: translateY(0) scale(1);
+      transition:
+        opacity var(--motion-surface-enter),
+        transform var(--motion-surface-enter),
+        display var(--motion-surface-enter) allow-discrete,
+        overlay var(--motion-surface-enter) allow-discrete;
+      transition-behavior: allow-discrete;
     }
 
     @starting-style {
@@ -1484,22 +1628,20 @@
       }
     }
 
-    .app-dialog::backdrop {
-      opacity: 0;
+    .segmented-control[data-indicator-ready="true"] .segmented-control-thumb {
+      display: block;
+    }
+
+    .segmented-control[data-indicator-ready="true"][data-indicator-animate="true"] .segmented-control-thumb {
       transition:
-        opacity 180ms cubic-bezier(0.2, 0, 0, 1),
-        display 180ms allow-discrete,
-        overlay 180ms allow-discrete;
+        transform var(--motion-tab-indicator),
+        width var(--motion-tab-indicator);
     }
 
-    .app-dialog[open]::backdrop {
-      opacity: 1;
-    }
-
-    @starting-style {
-      .app-dialog[open]::backdrop {
-        opacity: 0;
-      }
+    .segmented-control[data-indicator-ready="true"] button[aria-current="true"],
+    .segmented-control[data-indicator-ready="true"] button[aria-pressed="true"] {
+      background: transparent;
+      box-shadow: none;
     }
 
     .button,
@@ -1522,21 +1664,16 @@
     .course-nav button,
     .accordion-chevron {
       transition:
-        background-color 120ms cubic-bezier(0.2, 0, 0, 1),
-        border-color 120ms cubic-bezier(0.2, 0, 0, 1),
-        color 120ms cubic-bezier(0.2, 0, 0, 1),
-        box-shadow 140ms cubic-bezier(0.2, 0, 0, 1),
-        transform 140ms cubic-bezier(0.2, 0, 0, 1);
+        background-color var(--motion-state-change),
+        border-color var(--motion-state-change),
+        color var(--motion-state-change),
+        box-shadow var(--motion-state-change),
+        opacity var(--motion-state-change),
+        transform var(--motion-state-change);
     }
 
     .progress-fill {
-      transition: width 200ms cubic-bezier(0.2, 0, 0, 1);
-    }
-
-    .field :where(input, select, textarea) {
-      transition:
-        border-color 120ms cubic-bezier(0.2, 0, 0, 1),
-        box-shadow 120ms cubic-bezier(0.2, 0, 0, 1);
+      transition: width var(--motion-surface-enter);
     }
   }
 }
@@ -1681,7 +1818,7 @@
   .book-link:focus-visible { outline-offset: 4px; }
 
   @media (hover: hover) and (prefers-reduced-motion: no-preference) {
-    .book-shelf .book-link { transition: transform .18s ease-out; }
+    .book-shelf .book-link { transition: transform var(--motion-surface-enter); }
     .book-shelf .book-link:hover { transform: translateY(-.38rem); }
   }
 
@@ -2905,6 +3042,30 @@
     border: 1px solid var(--line);
     border-radius: var(--radius-sm);
     background: var(--surface-subtle);
+    opacity: 1;
+    transition: opacity var(--motion-surface-enter);
+  }
+
+  @starting-style {
+    .feedback {
+      opacity: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .feedback {
+      transform: translateY(0);
+      transition:
+        opacity var(--motion-surface-enter),
+        transform var(--motion-surface-enter);
+    }
+
+    @starting-style {
+      .feedback {
+        opacity: 0;
+        transform: translateY(6px);
+      }
+    }
   }
 
   .feedback.good {
@@ -3455,7 +3616,7 @@
       width: 100%;
     }
 
-    .segmented-control:not(:has(> button:nth-child(3))) {
+    .segmented-control:not(:has(> button:nth-of-type(3))) {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
@@ -3592,6 +3753,9 @@
   .workspace > .segmented-control { padding: .22rem; border-radius: .8rem; }
   .segmented-control button { font-size: .9rem; font-weight: 550; }
   .segmented-control button:is([aria-current="true"],[aria-pressed="true"]) { color: var(--accent-ink); box-shadow: 0 1px 4px #0002; }
+  @media (prefers-reduced-motion: no-preference) {
+    .segmented-control[data-indicator-ready="true"] button:is([aria-current="true"],[aria-pressed="true"]) { background: transparent; box-shadow: none; }
+  }
   .resume { background: transparent; padding: 0 0 0 .9rem; border: 0; border-left: 3px solid var(--accent); border-radius: 0; gap: .5rem; flex-wrap: nowrap; }
   .resume > div { overflow-wrap: anywhere; min-width: 0; }
   .resume .button { flex-shrink: 0; }

@@ -21,6 +21,7 @@
   color: var(--ink);
   font-size: .9rem;
   font-weight: 500;
+  transition: background-color var(--motion-state-change), border-color var(--motion-state-change), color var(--motion-state-change);
 }
 .filters button span { margin-left: .2rem; font-variant-numeric: tabular-nums; }
 .filters button[aria-pressed="true"] { background: var(--accent-fill); color: var(--on-accent); border-color: transparent; }
@@ -43,6 +44,7 @@
 .jumpLinks button, .checklist button {
   border: none; background: none; min-height: 2.75rem;
   padding: .35rem 0; color: var(--accent-ink); font-size: .875rem; font-weight: 550;
+  transition: color var(--motion-state-change), border-color var(--motion-state-change);
 }
 .jumpLinks button:hover, .checklist button:hover span { text-decoration: underline; }
 .checklist:not(:empty) { margin-top: .8rem; border-bottom: 1px solid var(--line); }

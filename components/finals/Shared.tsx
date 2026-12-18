@@ -1,9 +1,10 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ClipboardList, FileText, Sparkles, Zap } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
 import type { Source } from "@/lib/finals/types";
+import { useTabIndicator } from "./useTabIndicator";
 
 export type PracticeTool = "premade" | "ai" | "drills";
 
@@ -73,15 +74,24 @@ export function PracticeChoices({
   hasPremade: boolean;
   hasDrills: boolean;
 }) {
+  const navRef = useRef<HTMLElement>(null);
   const choices: { tool: PracticeTool; label: string; icon: typeof Sparkles }[] = [
     { tool: "ai", label: "AI exams", icon: Sparkles },
   ];
   if (hasPremade) choices.unshift({ tool: "premade", label: "Premade exams", icon: ClipboardList });
   if (hasDrills) choices.push({ tool: "drills", label: "Quick drills", icon: Zap });
+  const indicator = useTabIndicator(navRef, `${selected}:${choices.length}`);
+
   if (choices.length < 2) return null;
 
   return (
-    <nav className="segmented-control" aria-label="Practice tools">
+    <nav
+      ref={navRef}
+      className="segmented-control"
+      aria-label="Practice tools"
+      data-indicator-ready={indicator.ready ? "true" : undefined}
+      data-indicator-animate={indicator.animate ? "true" : undefined}
+    >
       {choices.map(({ tool, label, icon: Icon }) => (
         <button
           key={tool}
@@ -93,6 +103,7 @@ export function PracticeChoices({
           <span>{label}</span>
         </button>
       ))}
+      <span className="segmented-control-thumb" aria-hidden="true" style={indicator.style} />
     </nav>
   );
 }

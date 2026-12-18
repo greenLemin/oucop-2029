@@ -61,13 +61,11 @@ export function ChatSidebar({
 
   return (
     <>
-      {mobileOpen && (
-        <div
-          className="chat-drawer-backdrop"
-          aria-hidden="true"
-          onClick={onClose}
-        />
-      )}
+      <div
+        className={"chat-drawer-backdrop" + (mobileOpen ? " is-mobile-open" : "")}
+        aria-hidden="true"
+        onClick={onClose}
+      />
       <aside
         id="chat-history"
         className={

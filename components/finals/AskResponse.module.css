@@ -15,7 +15,7 @@
   font-weight: 600;
   text-decoration: none;
   vertical-align: baseline;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color var(--motion-state-change), border-color var(--motion-state-change);
 }
 .citation:hover {
   border-color: var(--info);
@@ -55,7 +55,7 @@
   color: var(--muted);
   font-size: .82rem;
   font-weight: 600;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background-color var(--motion-state-change), border-color var(--motion-state-change), color var(--motion-state-change);
 }
 .copyBtn:hover, .sources summary:hover {
   background: var(--paper-raised);
@@ -66,8 +66,10 @@
 .sources[open] { flex-basis: 100%; }
 .sources summary { list-style: none; }
 .sources summary::-webkit-details-marker { display: none; }
-.sourcesChevron { transition: transform 150ms ease; }
 .sources[open] .sourcesChevron { transform: rotate(180deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .sourcesChevron { transition: transform var(--motion-state-change); }
+}
 .sources ol {
   padding: .75rem .9rem .75rem 1.85rem;
   margin: .45rem 0 0;

@@ -1,4 +1,5 @@
 .nav {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   width: min(100%, 34rem);
@@ -8,7 +9,20 @@
   background: var(--surface-subtle);
   border-radius: .8rem;
 }
+.thumb {
+  display: none;
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: .55rem;
+  background: var(--surface);
+  box-shadow: 0 1px 4px #0002;
+}
 .item {
+  position: relative;
+  z-index: 1;
   display: flex;
   justify-content: center;
   align-items: center;
@@ -22,13 +36,33 @@
   font-size: .925rem;
   font-weight: 550;
   cursor: pointer;
+  transition: color var(--motion-state-change), background-color var(--motion-state-change);
 }
 .item:hover { color: var(--ink); }
 .item[aria-current="page"] { background: var(--surface); color: var(--accent-ink); box-shadow: 0 1px 4px #0002; }
 .item span { font-size: .8125rem; padding: .1rem .45rem; border-radius: 1rem; background: var(--paper-raised); }
+@media (prefers-reduced-motion: no-preference) {
+  .nav[data-indicator-ready="true"] .thumb {
+    display: block;
+  }
+  .nav[data-indicator-ready="true"][data-indicator-animate="true"] .thumb {
+    transition: transform var(--motion-tab-indicator), width var(--motion-tab-indicator);
+  }
+  .nav[data-indicator-ready="true"] .item[aria-current="page"] {
+    background: transparent;
+    box-shadow: none;
+  }
+}
 .controls { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: .75rem; margin: 1.25rem 0; }
 .controls label { display: grid; gap: .3rem; min-width: 0; font-size: .875rem; font-weight: 550; }
-.controls input, .controls select { width: 100%; min-width: 0; font-size: 1rem; font-weight: 400; min-height: 2.75rem; }
+.controls input, .controls select {
+  width: 100%;
+  min-width: 0;
+  font-size: 1rem;
+  font-weight: 400;
+  min-height: 2.75rem;
+  transition: border-color var(--motion-state-change), box-shadow var(--motion-state-change);
+}
 .more { margin-top: 1rem; }
 @media (max-width: 42rem) {
   .controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
