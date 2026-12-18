@@ -40,13 +40,19 @@ function parse(row: AttemptRow): AttemptState {
   return JSON.parse(row.state) as AttemptState;
 }
 
+function isPaused(state: AttemptState): boolean {
+  return typeof state.pausedAt === "number" && typeof state.pausedRemainingMs === "number";
+}
+
 function summary(row: AttemptRow, data: CourseData): AttemptSummary {
   const state = parse(row);
   return {
     id: row.id, version: row.version, customExamId: row.custom_exam_id,
     kind: row.custom_exam_id ? "ai" : row.version ? "premade" : "drill",
     title: row.title, mode: row.mode, createdAt: row.created_at,
-    updatedAt: row.updated_at, deadline: row.deadline, submittedAt: row.submitted_at, score: row.score,
+    updatedAt: row.updated_at, deadline: row.deadline,
+    ...(isPaused(state) ? { pausedAt: state.pausedAt, pausedRemainingMs: state.pausedRemainingMs } : {}),
+    submittedAt: row.submitted_at, score: row.score,
     total: state.questionIds.length, answered: state.requiredFields ? state.questionIds.filter((id) => {
       const answer = state.answers[id];
       const fields = state.requiredFields?.[id];
@@ -130,6 +136,8 @@ export async function submittedQuestions(scope: Scope, id: string) {
 async function finalize(scope: Scope, row: AttemptRow) {
   if (row.submitted_at !== null) return row;
   const state = parse(row);
+  delete state.pausedAt;
+  delete state.pausedRemainingMs;
   const { questions, revisions } = await questionsFor(scope, row, state);
   const score = questions.filter((q) => gradeAnswer(q, state.answers[q.id])).length;
   if (Object.keys(revisions).length) state.gradingRevisions = revisions;
@@ -146,7 +154,8 @@ async function finalize(scope: Scope, row: AttemptRow) {
 
 export async function getAttempt(scope: Scope, id: string) {
   let row = await required(scope, id);
-  if (row.submitted_at === null && row.deadline !== null && row.deadline + FINAL_SYNC_MS <= Date.now()) row = await finalize(scope, row);
+  const state = parse(row);
+  if (row.submitted_at === null && !isPaused(state) && row.deadline !== null && row.deadline + FINAL_SYNC_MS <= Date.now()) row = await finalize(scope, row);
   return view(row, scope);
 }
 
@@ -220,7 +229,7 @@ async function finalizeExpired(scope: Scope) {
     .bind(scope.user, scope.course, Date.now() - FINAL_SYNC_MS).all<AttemptRow>();
   for (const row of rows.results) {
     let current = row;
-    while (current.submitted_at === null && current.deadline !== null && current.deadline + FINAL_SYNC_MS <= Date.now()) {
+    while (current.submitted_at === null && !isPaused(parse(current)) && current.deadline !== null && current.deadline + FINAL_SYNC_MS <= Date.now()) {
       const next = await finalize(scope, current);
       if (next.revision === current.revision) break;
       current = next;
@@ -441,6 +450,7 @@ export async function saveAttempt(scope: Scope, input: Save) {
   if (row.deadline !== null && now >= row.deadline + grace) return getAttempt(scope, input.id);
   if (row.revision !== input.revision) return view(row, scope);
   const state = parse(row);
+  if (isPaused(state)) return view(row, scope);
   if (input.cursor !== undefined) {
     if (input.cursor < 0 || input.cursor >= state.questionIds.length) throw new FinalsError("That question is unavailable.");
     state.cursor = input.cursor;
@@ -476,6 +486,43 @@ export async function saveAttempt(scope: Scope, input: Save) {
     WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NULL AND (deadline IS NULL OR deadline>?)
     RETURNING *
   `).bind(JSON.stringify(state), writeTime, row.id, scope.user, scope.course, row.revision, writeTime - grace).first<AttemptRow>();
+  return updated ? view(updated, scope) : getAttempt(scope, row.id);
+}
+
+export async function pauseAttempt(scope: Scope, id: string, revision: number) {
+  const row = await required(scope, id);
+  if (row.submitted_at !== null) return view(row, scope);
+  const state = parse(row);
+  if (isPaused(state)) return view(row, scope);
+  if (row.deadline === null) throw new FinalsError("Only timed attempts can be paused.", 400);
+  const now = Date.now();
+  if (now >= row.deadline) return getAttempt(scope, id);
+  if (row.revision !== revision) return view(row, scope);
+  state.pausedAt = now;
+  state.pausedRemainingMs = Math.max(1000, row.deadline - now);
+  const updated = await db().prepare(`
+    UPDATE finals_attempts SET deadline=NULL,state=?,updated_at=?,revision=revision+1
+    WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NULL AND deadline IS NOT NULL AND deadline>?
+    RETURNING *
+  `).bind(JSON.stringify(state), now, row.id, scope.user, scope.course, row.revision, now).first<AttemptRow>();
+  return updated ? view(updated, scope) : getAttempt(scope, row.id);
+}
+
+export async function resumeAttempt(scope: Scope, id: string, revision: number) {
+  const row = await required(scope, id);
+  if (row.submitted_at !== null) return view(row, scope);
+  const state = parse(row);
+  if (!isPaused(state)) return view(row, scope);
+  if (row.revision !== revision) return view(row, scope);
+  const now = Date.now();
+  const nextDeadline = now + Math.max(1000, state.pausedRemainingMs ?? 1000);
+  delete state.pausedAt;
+  delete state.pausedRemainingMs;
+  const updated = await db().prepare(`
+    UPDATE finals_attempts SET deadline=?,state=?,updated_at=?,revision=revision+1
+    WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NULL
+    RETURNING *
+  `).bind(nextDeadline, JSON.stringify(state), now, row.id, scope.user, scope.course, row.revision).first<AttemptRow>();
   return updated ? view(updated, scope) : getAttempt(scope, row.id);
 }
 

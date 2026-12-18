@@ -111,6 +111,8 @@ export type AttemptState = {
   requiredFields?: Record<string, string[]>;
   snapshot?: Question[];
   gradingRevisions?: Record<string, string>;
+  pausedAt?: number;
+  pausedRemainingMs?: number;
 };
 
 export type AttemptSummary = {
@@ -123,6 +125,8 @@ export type AttemptSummary = {
   createdAt: number;
   updatedAt: number;
   deadline: number | null;
+  pausedAt?: number | null;
+  pausedRemainingMs?: number | null;
   submittedAt: number | null;
   score: number | null;
   total: number;

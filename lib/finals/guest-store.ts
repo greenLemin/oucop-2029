@@ -13,7 +13,7 @@ const writtenSyncGraceMs = 2_000;
 export type GuestRecord = {
   id: string; course: string; version: string | null; kind?: "premade" | "drill" | "ai"; drillType?: "catalog" | "calculation"; title?: string; guestAIId?: string;
   mode: "exam" | "study"; createdAt: number; updatedAt: number;
-  deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
+  deadline: number | null; pausedAt?: number; pausedRemainingMs?: number; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
   questions: Question[];
   bankRevision?: string;
   reviewSources?: string[];
@@ -86,7 +86,10 @@ async function transact<T>(mode: IDBTransactionMode, operation: (store: IDBObjec
 function summary(item: GuestRecord, needsRefresh = false): GuestAttemptSummary {
   return { id: item.id, version: item.version, kind: item.kind ?? (item.version ? "premade" : "drill"),
     title: item.title ?? (item.version ? versionTitle(item.version) : "Quick drill"), mode: item.mode, createdAt: item.createdAt,
-    updatedAt: item.updatedAt, deadline: item.deadline, submittedAt: item.submittedAt, score: item.submittedAt === null ? null : item.questions.filter((q) => review(q, item.answers[q.id]).correct).length,
+    updatedAt: item.updatedAt, deadline: item.deadline,
+    ...(typeof item.pausedAt === "number" && typeof item.pausedRemainingMs === "number"
+      ? { pausedAt: item.pausedAt, pausedRemainingMs: item.pausedRemainingMs } : {}),
+    submittedAt: item.submittedAt, score: item.submittedAt === null ? null : item.questions.filter((q) => review(q, item.answers[q.id]).correct).length,
     total: item.questions.length, answered: item.questions.filter((q) => answerComplete(q, item.answers[q.id])).length, ...(needsRefresh ? { needsRefresh: true } : {}) };
 }
 function viewQuestion(question: Question): QuestionView {
@@ -260,7 +263,7 @@ export async function getGuestAttempt(course: string, id: string, objectives: Ob
   if (!current && saved.submittedAt !== null)
     throw new Error("Could not verify the current answer key. Your results are saved. Refresh to try again.");
   const item = current ?? saved;
-  if (current && item.submittedAt === null && item.deadline !== null && item.deadline <= Date.now())
+  if (current && item.submittedAt === null && !(typeof item.pausedAt === "number" && typeof item.pausedRemainingMs === "number") && item.deadline !== null && item.deadline <= Date.now())
     return updateGuestAttempt(course, id, { submit: true }, objectives);
   return toAttempt(item, objectives, !current);
 }
@@ -344,7 +347,7 @@ function newGuestRecord(course: string, version: string | null, kind: "premade" 
   return { id: crypto.randomUUID(), course, version, kind, ...(drillType ? { drillType } : {}), title, ...(guestAIId ? { guestAIId } : {}), mode, createdAt: now, updatedAt: now,
     deadline: minutes ? now + minutes * 60_000 : null, submittedAt: null, answers: {}, flags: [], checked: [], cursor: 0, questions: compactQuestions };
 }
-export async function updateGuestAttempt(course: string, id: string, changes: { qid?: string; answer?: Answer; flagged?: boolean; cursor?: number; check?: boolean; submit?: boolean; finalSync?: boolean }, objectives: Objective[], correctionsUnavailable = false): Promise<Attempt | undefined> {
+export async function updateGuestAttempt(course: string, id: string, changes: { qid?: string; answer?: Answer; flagged?: boolean; cursor?: number; check?: boolean; submit?: boolean; finalSync?: boolean; pause?: boolean; resume?: boolean }, objectives: Objective[], correctionsUnavailable = false): Promise<Attempt | undefined> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, "readwrite");
@@ -373,20 +376,37 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
         return;
       }
       const next: GuestRecord = { ...item, answers: { ...item.answers }, flags: [...item.flags], checked: [...item.checked], updatedAt: now };
-      if (changes.qid && changes.answer !== undefined && next.questions.some((q) => q.id === changes.qid) &&
-          !(next.mode === "study" && next.checked.includes(changes.qid))) {
-        const q = next.questions.find(({ id: qid }) => qid === changes.qid)!;
-        const answer = sanitizeAnswer(q, typeof changes.answer === "object" ? writtenValues(changes.answer) : changes.answer);
-        if (answer === undefined) delete next.answers[changes.qid]; else next.answers[changes.qid] = answer;
+      const currentlyPaused = typeof next.pausedAt === "number" && typeof next.pausedRemainingMs === "number";
+      if (changes.pause && !currentlyPaused && next.deadline !== null && next.deadline > now) {
+        next.pausedAt = now;
+        next.pausedRemainingMs = Math.max(1000, next.deadline - now);
+        next.deadline = null;
+      } else if (changes.resume && currentlyPaused) {
+        next.deadline = now + Math.max(1000, next.pausedRemainingMs ?? 1000);
+        delete next.pausedAt;
+        delete next.pausedRemainingMs;
       }
-      if (changes.qid && changes.flagged !== undefined) next.flags = changes.flagged ? [...new Set([...next.flags, changes.qid])] : next.flags.filter((qid) => qid !== changes.qid);
-      if (changes.qid && changes.flagged !== undefined) queueGlobalFlagSync(store, course, id, changes.qid, changes.flagged, next.updatedAt);
-      if (!gradingDeferred && changes.qid && changes.check && next.mode === "study") {
-        const question = next.questions.find(({ id: qid }) => qid === changes.qid);
-        if (question && answerComplete(question, next.answers[question.id])) next.checked = [...new Set([...next.checked, changes.qid])];
+      const nowPaused = typeof next.pausedAt === "number" && typeof next.pausedRemainingMs === "number";
+      if (!nowPaused) {
+        if (changes.qid && changes.answer !== undefined && next.questions.some((q) => q.id === changes.qid) &&
+            !(next.mode === "study" && next.checked.includes(changes.qid))) {
+          const q = next.questions.find(({ id: qid }) => qid === changes.qid)!;
+          const answer = sanitizeAnswer(q, typeof changes.answer === "object" ? writtenValues(changes.answer) : changes.answer);
+          if (answer === undefined) delete next.answers[changes.qid]; else next.answers[changes.qid] = answer;
+        }
+        if (changes.qid && changes.flagged !== undefined) next.flags = changes.flagged ? [...new Set([...next.flags, changes.qid])] : next.flags.filter((qid) => qid !== changes.qid);
+        if (changes.qid && changes.flagged !== undefined) queueGlobalFlagSync(store, course, id, changes.qid, changes.flagged, next.updatedAt);
+        if (!gradingDeferred && changes.qid && changes.check && next.mode === "study") {
+          const question = next.questions.find(({ id: qid }) => qid === changes.qid);
+          if (question && answerComplete(question, next.answers[question.id])) next.checked = [...new Set([...next.checked, changes.qid])];
+        }
+        if (typeof changes.cursor === "number") next.cursor = Math.max(0, Math.min(next.questions.length - 1, changes.cursor));
       }
-      if (typeof changes.cursor === "number") next.cursor = Math.max(0, Math.min(next.questions.length - 1, changes.cursor));
-      if (!gradingDeferred && (changes.submit || (next.deadline !== null && next.deadline <= now))) next.submittedAt = now;
+      if (!gradingDeferred && (changes.submit || (!nowPaused && next.deadline !== null && next.deadline <= now))) {
+        delete next.pausedAt;
+        delete next.pausedRemainingMs;
+        next.submittedAt = now;
+      }
       result = toAttempt(next, objectives, gradingDeferred);
       store.put(next);
     };
