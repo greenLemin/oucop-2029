@@ -269,6 +269,7 @@ async function runWorkerTests() {
       workerUrl,
       "/api/finals/pharmacokinetics/study",
       {
+        Origin: workerOrigin,
         "Content-Type": "application/json; charset=utf-8",
         Cookie: "oucop_access=valid-token",
       },
@@ -282,6 +283,7 @@ async function runWorkerTests() {
       workerUrl,
       "/api/finals/pharmacokinetics/study",
       {
+        Origin: workerOrigin,
         "Content-Type": "application/json",
         Cookie: "oucop_access=valid-token",
       },
@@ -297,6 +299,7 @@ async function runWorkerTests() {
         method: "POST",
         redirect: "manual",
         headers: {
+          Origin: workerOrigin,
           "Content-Type": "application/json",
           Cookie: "oucop_access=valid-token",
         },
@@ -310,6 +313,7 @@ async function runWorkerTests() {
       workerUrl,
       "/api/finals/pharmacokinetics/study",
       {
+        Origin: workerOrigin,
         "Content-Type": "application/json; charset=utf-8",
         Cookie: "oucop_access=valid-token",
       },
