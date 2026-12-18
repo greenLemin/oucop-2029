@@ -3,7 +3,7 @@
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { Ellipsis } from "lucide-react";
 import { ModalDialog } from "./ConfirmDialog";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 
 export type SavedExamMenuItem = {
   key: string;
@@ -45,7 +45,7 @@ export function SavedExamMenu({
   items: SavedExamMenuItem[];
   onSelect: (key: string) => void;
 }) {
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu("bottom", "end");
+  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({ placement: "bottom", align: "end" });
   const label = `More actions for ${examTitle}`;
 
   useEffect(() => {
