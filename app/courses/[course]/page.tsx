@@ -4,6 +4,7 @@ import { chatAllowed } from "@/lib/chat/access";
 import { getAccount } from "@/app/account";
 import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
 import { CourseWorkspace } from "@/components/finals/CourseWorkspace";
+import { CitationPreviewProvider } from "@/components/finals/CitationPreviewContext";
 import { GuestPractice } from "@/components/finals/GuestPractice";
 import { GuestMerge } from "@/components/finals/GuestMerge";
 import { ChatDesk } from "@/components/chat/ChatDesk";
@@ -179,67 +180,74 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
           </>
         )}
 
-        {user ? (
-          <>
-            {!attemptId && <GuestMerge />}
-            {offlineHealthExams && (
-              <p className="notice" role="status" style={{ marginTop: "1rem" }}>
-                Health Module practice finals will appear here when their source PDFs finish importing.
-              </p>
-            )}
-            <CourseWorkspace
-              customOnly={catalog.customOnly}
-              course={course}
-              view={current}
-              documents={documents}
-              objectives={objectives}
-              versions={versions}
-              format={format}
-              versionActivity={activity?.versions ?? []}
-              open={activity?.open ?? null}
-              expired={activity?.expired ?? null}
-              activityUnavailable={activity === undefined}
-              calculationTopics={calculationTopics}
-              attempt={attemptId}
-              question={get("question")}
-              practiceTool={practiceTool}
-            />
-          </>
-        ) : (
-          <>
-            {offlineHealthExams && (
-              <p className="notice" role="status" style={{ marginTop: "1rem" }}>
-                Health Module practice finals will appear here when their source PDFs finish importing.
-              </p>
-            )}
-            {current === "materials" ? (
-              <Materials course={course} documents={documents} />
-            ) : (
-              <GuestPractice documents={documents}
-                course={course}
+        {(() => {
+          const workspace = user ? (
+            <>
+              {!attemptId && <GuestMerge />}
+              {offlineHealthExams && (
+                <p className="notice" role="status" style={{ marginTop: "1rem" }}>
+                  Health Module practice finals will appear here when their source PDFs finish importing.
+                </p>
+              )}
+              <CourseWorkspace
                 customOnly={catalog.customOnly}
-                examDetails={format.versions}
-                revisions={revisions}
-                drillableIds={drillableIds}
-                calculationDocuments={catalog.data.documents.map(({ id, title }) => ({ id, title }))}
-                objectives={guestObjectives.filter(o => activeIds.has(o.id))}
-                historicalObjectives={catalog.data.finalScope ? guestObjectives : undefined}
-                hasPremade={versions.length > 0}
-                practicePdf={offlineHealthExams ? undefined : practicePdf}
-                formulaPages={format.formulaPages}
-                suggestedMinutes={format.suggestedMinutes}
-                pointsPerQuestion={format.pointsPerQuestion}
-                initialAttempt={attemptId}
-                initialQuestion={get("question")}
-                initialSection={
-                  current === "review"
-                    ? "review"
-                    : practiceTool ?? (versions.length ? "premade" : "ai")
-                }
+                course={course}
+                view={current}
+                documents={documents}
+                objectives={objectives}
+                versions={versions}
+                format={format}
+                versionActivity={activity?.versions ?? []}
+                open={activity?.open ?? null}
+                expired={activity?.expired ?? null}
+                activityUnavailable={activity === undefined}
+                calculationTopics={calculationTopics}
+                attempt={attemptId}
+                question={get("question")}
+                practiceTool={practiceTool}
               />
-            )}
-          </>
-        )}
+            </>
+          ) : (
+            <>
+              {offlineHealthExams && (
+                <p className="notice" role="status" style={{ marginTop: "1rem" }}>
+                  Health Module practice finals will appear here when their source PDFs finish importing.
+                </p>
+              )}
+              {current === "materials" ? (
+                <Materials course={course} documents={documents} />
+              ) : (
+                <GuestPractice documents={documents}
+                  course={course}
+                  customOnly={catalog.customOnly}
+                  examDetails={format.versions}
+                  revisions={revisions}
+                  drillableIds={drillableIds}
+                  calculationDocuments={catalog.data.documents.map(({ id, title }) => ({ id, title }))}
+                  objectives={guestObjectives.filter(o => activeIds.has(o.id))}
+                  historicalObjectives={catalog.data.finalScope ? guestObjectives : undefined}
+                  hasPremade={versions.length > 0}
+                  practicePdf={offlineHealthExams ? undefined : practicePdf}
+                  formulaPages={format.formulaPages}
+                  suggestedMinutes={format.suggestedMinutes}
+                  pointsPerQuestion={format.pointsPerQuestion}
+                  initialAttempt={attemptId}
+                  initialQuestion={get("question")}
+                  initialSection={
+                    current === "review"
+                      ? "review"
+                      : practiceTool ?? (versions.length ? "premade" : "ai")
+                  }
+                />
+              )}
+            </>
+          );
+          return attemptId ? workspace : (
+            <CitationPreviewProvider course={course} documents={documents}>
+              {workspace}
+            </CitationPreviewProvider>
+          );
+        })()}
       </main>
     </>
   );

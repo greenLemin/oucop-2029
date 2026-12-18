@@ -2258,6 +2258,13 @@
     -webkit-line-clamp: 2;
   }
 
+  .review-source {
+    display: flex;
+    flex-wrap: wrap;
+    gap: .4rem;
+    margin-top: .45rem;
+  }
+
   .review-meta {
     display: flex;
     flex-wrap: wrap;

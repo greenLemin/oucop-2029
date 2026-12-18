@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { DocumentSummary, Objective } from "@/lib/finals/types";
 import { sourceLink } from "@/lib/finals/links";
+import { isPlainLeftClick, useCitationPreview } from "./CitationPreviewContext";
 import styles from "./ExamBlueprint.module.css";
 
 type BlueprintSettings = CustomSettings & { preset?: string; difficulty?: "foundational" | "applied" | "challenging" | "mixed"; documentIds?: string[] };
@@ -14,6 +15,7 @@ type Props = {
 };
 
 export function ExamBlueprint({ course, documents, coverage, total, calculations, objectives, settings: rawSettings, onChange }: Props) {
+  const preview = useCitationPreview();
   const settings = rawSettings as BlueprintSettings;
   const [search, setSearch] = useState("");
   const teaching = documents.filter(({ kind,teaching }) => teaching!==false && ["slide", "handout", "supplement", "study-guide", "reference", "calculation-reference","drugs","assignment","case"].includes(kind));
@@ -60,7 +62,18 @@ export function ExamBlueprint({ course, documents, coverage, total, calculations
       <div className={styles.documents}>
         {filtered.map((document) => <div key={document.id}>
           <label><input type="checkbox" checked={selected.includes(document.id)} onChange={() => onChange({ ...settings, preset: "custom", documentIds: selected.includes(document.id) ? selected.filter((id) => id !== document.id) : [...selected, document.id] } as BlueprintSettings)} /> <span>{document.title}<small>{document.group}</small></span></label>
-          <a href={sourceLink(course, { documentId: document.id, page: null, label: document.title })} target="_blank" rel="noreferrer" aria-label={`Open ${document.title}`}>Open</a>
+          <a
+            href={sourceLink(course, { documentId: document.id, page: null, label: document.title })}
+            target="_blank"
+            rel="noreferrer"
+            aria-label={`Open ${document.title}`}
+            onClick={(event) => {
+              if (preview && isPlainLeftClick(event)) {
+                event.preventDefault();
+                preview.openSource({ documentId: document.id, page: null, label: document.title }, course);
+              }
+            }}
+          >Open</a>
         </div>)}
         {!filtered.length && <p>No matching teaching materials.</p>}
       </div>

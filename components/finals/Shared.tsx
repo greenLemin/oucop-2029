@@ -3,50 +3,12 @@
 import { useState, type ReactNode } from "react";
 import { ClipboardList, FileText, Sparkles, Zap } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
+import { sanitizeDisplaySnippet } from "@/lib/finals/text";
 import type { Source } from "@/lib/finals/types";
+import { isPlainLeftClick, useCitationPreview } from "./CitationPreviewContext";
 
+export { sanitizeDisplaySnippet };
 export type PracticeTool = "premade" | "ai" | "drills";
-
-const puaSymbolMap: Record<string, string> = {
-  "\uF0E9": "↑",
-  "\uF0E1": "↑",
-  "\uF0AD": "↑",
-  "\uF0DD": "↑",
-  "\uF0EA": "↓",
-  "\uF0E2": "↓",
-  "\uF0AF": "↓",
-  "\uF0DF": "↓",
-  "\uF0E0": "→",
-  "\uF0E8": "→",
-  "\uF0DE": "⇒",
-  "\uF0A7": "•",
-  "\uF0B7": "•",
-  "\uF0D8": "•",
-  "\uF075": "•",
-  "\uF076": "•",
-  "\uF071": "•",
-  "\uF07A": "•",
-  "\uF062": "β",
-  "\uF06C": "λ",
-  "\uF044": "Δ",
-  "\uF0A5": "∞",
-  "\uF0F2": "∫",
-  "\uF0A2": "′",
-  "\uF02B": "+",
-  "\uF02D": "-",
-  "\uF03D": "=",
-  "\uF0B4": "×",
-  "\uF0D7": "×",
-};
-
-export function sanitizeDisplaySnippet(text: string): string {
-  return text
-    .replace(/[\uE000-\uF8FF\uFFFD]|[\u{F0000}-\u{10FFFF}]/gu, (ch) => puaSymbolMap[ch] ?? "")
-    .replace(/\u25A1/g, " ")
-    .replace(/[ \t]{2,}/g, " ")
-    .replace(/[ \t]*\n[ \t]*/g, "\n")
-    .trim();
-}
 
 export function cleanSourceLabel(label: string): string {
   if (!/#page=\d+/i.test(label)) return label.trim();
@@ -114,6 +76,34 @@ export function Empty({ title, children }: { title: string; children: ReactNode 
   );
 }
 
+export function CitationPillLink({
+  href,
+  label,
+}: {
+  href: string;
+  label: string;
+}) {
+  const preview = useCitationPreview();
+  const displayLabel = cleanSourceLabel(label) || "Source";
+
+  return (
+    <a
+      className="citation-pill"
+      target="_blank"
+      rel="noreferrer"
+      href={href}
+      onClick={(event) => {
+        if (preview && isPlainLeftClick(event) && preview.openHref(href, displayLabel)) {
+          event.preventDefault();
+        }
+      }}
+    >
+      <FileText size={13} aria-hidden="true" />
+      <span>{displayLabel}</span>
+    </a>
+  );
+}
+
 export function SourceLinks({
   course,
   sources,
@@ -124,6 +114,7 @@ export function SourceLinks({
   maxVisible?: number;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const preview = useCitationPreview();
 
   if (!sources.length) return null;
 
@@ -138,13 +129,20 @@ export function SourceLinks({
         const label =
           cleanSourceLabel(source.label) ||
           (source.page && source.page > 0 ? `p. ${source.page}` : "Source");
+        const href = sourceLink(course, source);
         return (
           <li key={source.documentId + "-" + source.page + "-" + index}>
             <a
               className="citation-pill"
               target="_blank"
               rel="noreferrer"
-              href={sourceLink(course, source)}
+              href={href}
+              onClick={(event) => {
+                if (preview && isPlainLeftClick(event)) {
+                  event.preventDefault();
+                  preview.openSource(source, course);
+                }
+              }}
             >
               <FileText size={13} aria-hidden="true" />
               <span>{label}</span>

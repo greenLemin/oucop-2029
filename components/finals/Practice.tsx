@@ -6,7 +6,7 @@ import { AlertCircle, Bookmark, ChevronDown, MessageCircle, RotateCcw } from "lu
 import { courseLink } from "@/lib/finals/links";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
-import { Empty, Notice, PracticeChoices, type PracticeTool } from "./Shared";
+import { CitationPillLink, Empty, Notice, PracticeChoices, type PracticeTool } from "./Shared";
 import { CustomExams } from "./CustomExams";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
@@ -307,6 +307,11 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                   <span>{item.objectiveIds.map((id) => objectives.find((objective) => objective.id === id)?.topic ?? id).filter((topic, idx, list) => list.indexOf(topic) === idx).join(" · ")}</span>
                 </div>
                 <strong className="review-stem">{item.stem}</strong>
+                {item.sourceHref && (
+                  <div className="review-source">
+                    <CitationPillLink href={item.sourceHref} label={item.sourceLabel || "Source"} />
+                  </div>
+                )}
               </div>
               <div className="review-row-actions">
                 <a className="button secondary small" aria-label={"Review " + item.stem.slice(0, 100)} href={attemptLink(course, item.attemptId) + "&section=queue&filter=" + filter + "&question=" + encodeURIComponent(item.id)}>Review answer</a>

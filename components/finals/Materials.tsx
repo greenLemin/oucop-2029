@@ -6,6 +6,7 @@ import { sourceLink } from "@/lib/finals/links";
 import type { DocumentSummary, Source } from "@/lib/finals/types";
 import { getData, messageFrom } from "./client";
 import { Empty, Notice, SourceLinks, sanitizeDisplaySnippet } from "./Shared";
+import { isPlainLeftClick, useCitationPreview } from "./CitationPreviewContext";
 import styles from "./Materials.module.css";
 
 type SearchMatch = { id: string; text: string; source: Source };
@@ -40,6 +41,7 @@ function HighlightText({ text, query }: { text: string; query: string }) {
 }
 
 export function Materials({ course, documents }: { course: string; documents: DocumentSummary[] }) {
+  const preview = useCitationPreview();
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
   const [search, setSearch] = useState<{ query: string; group: string; matches: SearchMatch[]; error?: string }>();
@@ -199,8 +201,14 @@ export function Materials({ course, documents }: { course: string; documents: Do
                   <ChevronDown size={17} className="accordion-chevron" aria-hidden="true" />
                 </summary>
                 <ul className="content-list">
-                  {pairs.map(({ exam, key }) => (
-                    <li className="content-row material-row material-pair" key={exam.id}>
+                  {pairs.map(({ exam, key }) => {
+                    const isPreviewing =
+                      preview?.active?.documentId === exam.id ||
+                      (Boolean(key) && preview?.active?.documentId === key?.id);
+                    const examSource = { documentId: exam.id, page: null, label: exam.title };
+                    const keySource = key ? { documentId: key.id, page: null, label: key.title } : null;
+                    return (
+                    <li className={`content-row material-row material-pair${isPreviewing ? ` ${styles.activeRow}` : ""}`} key={exam.id}>
                       <FileText className="file-icon" size={19} aria-hidden="true" />
                       <div>
                         <strong>{exam.title}</strong>
@@ -212,35 +220,47 @@ export function Materials({ course, documents }: { course: string; documents: Do
                       <span className="button-row material-pair-actions">
                         <a
                           className="button primary small"
-                          href={sourceLink(course, { documentId: exam.id, page: null, label: exam.title })}
+                          href={sourceLink(course, examSource)}
                           target="_blank"
                           rel="noreferrer"
                           aria-label={"Open practice exam: " + exam.title}
+                          onClick={(event) => {
+                            if (preview && isPlainLeftClick(event)) {
+                              event.preventDefault();
+                              preview.openSource(examSource, course);
+                            }
+                          }}
                         >
                           Exam
                         </a>
                         <a
                           download className="icon-button material-download-btn"
-                          href={sourceLink(course, { documentId: exam.id, page: null, label: exam.title }, true)}
+                          href={sourceLink(course, examSource, true)}
                           title="Download exam"
                           aria-label={"Download practice exam: " + exam.title}
                         >
                           <Download size={16} aria-hidden="true" />
                         </a>
-                        {key && (
+                        {key && keySource && (
                           <>
                             <a
                               className="button secondary small"
-                              href={sourceLink(course, { documentId: key.id, page: null, label: key.title })}
+                              href={sourceLink(course, keySource)}
                               target="_blank"
                               rel="noreferrer"
                               aria-label={"Open answer key: " + key.title}
+                              onClick={(event) => {
+                                if (preview && isPlainLeftClick(event)) {
+                                  event.preventDefault();
+                                  preview.openSource(keySource, course);
+                                }
+                              }}
                             >
                               Key
                             </a>
                             <a
                               download className="icon-button material-download-btn"
-                              href={sourceLink(course, { documentId: key.id, page: null, label: key.title }, true)}
+                              href={sourceLink(course, keySource, true)}
                               title="Download answer key"
                               aria-label={"Download answer key: " + key.title}
                             >
@@ -250,13 +270,15 @@ export function Materials({ course, documents }: { course: string; documents: Do
                         )}
                       </span>
                     </li>
-                  ))}
+                    );
+                  })}
                   {unpaired.map((doc) => {
                     const source = { documentId: doc.id, page: null, label: doc.title };
                     const studyable = !["exam", "exam-key", "assignment-key"].includes(doc.kind);
                     const tutorHref = (mode: string) => `/courses/${encodeURIComponent(course)}?view=tutor&document=${encodeURIComponent(doc.id)}&mode=${mode}`;
+                    const isPreviewing = preview?.active?.documentId === doc.id;
                     return (
-                      <li className="content-row material-row" key={doc.id}>
+                      <li className={`content-row material-row${isPreviewing ? ` ${styles.activeRow}` : ""}`} key={doc.id}>
                         <FileText className="file-icon" size={19} aria-hidden="true" />
                         <div>
                           <strong>{doc.title}</strong>
@@ -272,6 +294,12 @@ export function Materials({ course, documents }: { course: string; documents: Do
                             target="_blank"
                             rel="noreferrer"
                             aria-label={"Open PDF: " + doc.title}
+                            onClick={(event) => {
+                              if (preview && isPlainLeftClick(event)) {
+                                event.preventDefault();
+                                preview.openSource(source, course);
+                              }
+                            }}
                           >
                             Open
                             <ExternalLink size={13} aria-hidden="true" />

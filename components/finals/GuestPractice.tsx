@@ -18,7 +18,8 @@ import {
 import { messageFrom, readData } from "./client";
 import { GuestAIExams } from "./GuestAIExams";
 import { ExamSettings, PremadePicker } from "./PremadePicker";
-import { Notice, PracticeChoices, type PracticeTool } from "./Shared";
+import { CitationPillLink, Notice, PracticeChoices, type PracticeTool } from "./Shared";
+import { isPlainLeftClick, useCitationPreview } from "./CitationPreviewContext";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 
@@ -56,6 +57,7 @@ export function GuestPractice({
   initialAttempt?: string; initialQuestion?: string; initialSection: Section;
 }) {
   const versions = Object.keys(examDetails);
+  const preview = useCitationPreview();
   const correctionsUnavailable = !revisions;
   const currentBanks = useMemo(() => courseBanks(course, revisions), [course, revisions]);
   const [version, setVersion] = useState(versions[0] ?? "");
@@ -285,7 +287,7 @@ export function GuestPractice({
         <h2 id="guest-practice-title">Choose an exam</h2>
         {correctionsUnavailable ? <Notice error>Exam corrections are temporarily unavailable. Your saved work is still here.{" "}
           <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
-          {practicePdf && <> · <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a></>}
+          {practicePdf && <> · <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer" onClick={(event) => { if (preview && isPlainLeftClick(event) && preview.openHref(practicePdf, "Practice PDF")) event.preventDefault(); }}>Open practice PDF</a></>}
         </Notice> : !versions.length ? <Notice>No premade exams are available for this course yet.</Notice> : <div className="form-stack">
           <PremadePicker activity={versionActivity} course={course} versions={versions} details={examDetails}
             minutes={suggestedMinutes} points={pointsPerQuestion}
@@ -369,7 +371,12 @@ export function GuestPractice({
             </button>)}
         </div>
         {visibleReview.length ? <>
-          <ul className="content-list">{visibleReview.map((item, index) => <li className="review-row" key={item.question.id} data-review-index={index} tabIndex={-1}>
+          <ul className="content-list">{visibleReview.map((item, index) => {
+            const primarySource = item.question.sources[0];
+            const sourceHref = primarySource ? reviewSourceLink(course, primarySource) : undefined;
+            const sourceLabel = primarySource?.label;
+            return (
+          <li className="review-row" key={item.question.id} data-review-index={index} tabIndex={-1}>
             <div className="review-row-main">
               <div className="review-meta">
                 {item.missed
@@ -379,6 +386,11 @@ export function GuestPractice({
                 <span>Question {item.question.number}</span>
               </div>
               <strong className="review-stem">{item.question.stem}</strong>
+              {sourceHref && (
+                <div className="review-source">
+                  <CitationPillLink href={sourceHref} label={sourceLabel || "Source"} />
+                </div>
+              )}
             </div>
             <div className="review-row-actions">
               <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id) + "&section=queue&filter=" + filter)}>Review answer</button>
@@ -388,7 +400,9 @@ export function GuestPractice({
                 <MessageCircle size={16} aria-hidden="true" />
               </a>}
             </div>
-          </li>)}</ul>
+          </li>
+            );
+          })}</ul>
           {filteredReview.length > visibleReviewCount && <button className="button secondary small" style={{ marginTop: ".75rem" }} type="button" onClick={() => {
             const next = visibleReviewCount;
             setVisibleReviewCount((count) => Math.min(filteredReview.length, count + 10));

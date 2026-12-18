@@ -4,6 +4,7 @@ import { Check, FileText } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
 import { bookletVersion, examDocumentId, isMockVersion, versionTitle } from "@/lib/finals/premade";
 import { attemptLink } from "./client";
+import { isPlainLeftClick, useCitationPreview } from "./CitationPreviewContext";
 import type { PracticeFormat, VersionActivity } from "@/lib/finals/types";
 
 export function PremadePicker({ activity, course, versions, details, minutes, points, value, onSelect, documents, name }: {
@@ -18,6 +19,7 @@ export function PremadePicker({ activity, course, versions, details, minutes, po
   documents: { id: string }[];
   name: string;
 }) {
+  const preview = useCitationPreview();
   const groups = [
     { label: "Practice exams", versions: versions.filter((version) => !isMockVersion(version)) },
     { label: "Mock exams", versions: versions.filter(isMockVersion) },
@@ -67,12 +69,21 @@ export function PremadePicker({ activity, course, versions, details, minutes, po
             href={attemptLink(course, previous.id) + (previous.submittedAt ? "&section=history" : "")}>
             {previous.submittedAt ? "Results" : "Resume"}
           </a>}
-          {links.map(({ id, label }) => (
-            <a key={id} className="text-link" target="_blank" rel="noreferrer" aria-label={`Open ${label}`}
-              href={sourceLink(course, { documentId: id, page: null, label })}>
-              <FileText size={15} aria-hidden="true" />{label}
-            </a>
-          ))}
+          {links.map(({ id, label }) => {
+            const source = { documentId: id, page: null, label };
+            return (
+              <a key={id} className="text-link" target="_blank" rel="noreferrer" aria-label={`Open ${label}`}
+                href={sourceLink(course, source)}
+                onClick={(event) => {
+                  if (preview && isPlainLeftClick(event)) {
+                    event.preventDefault();
+                    preview.openSource(source, course);
+                  }
+                }}>
+                <FileText size={15} aria-hidden="true" />{label}
+              </a>
+            );
+          })}
         </div>
       )}
     </div>
