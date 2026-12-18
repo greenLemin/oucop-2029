@@ -24,8 +24,10 @@ import {
 import { Group as ResizablePanelGroup, Panel as ResizablePanel, Separator as ResizableSeparator } from "react-resizable-panels";
 import {
   clampPageNumber,
+  mergeDocumentTotal,
   nextCitationTab,
   type CitationTab,
+  type DocumentTotalState,
 } from "@/lib/finals/citation-navigation";
 import {
   getVisibleFocusableElements,
@@ -61,7 +63,11 @@ function subscribeDesktop(callback: () => void) {
   if (typeof window === "undefined") return () => {};
   const mql = window.matchMedia(DESKTOP_QUERY);
   mql.addEventListener("change", callback);
-  return () => mql.removeEventListener("change", callback);
+  window.addEventListener("resize", callback);
+  return () => {
+    mql.removeEventListener("change", callback);
+    window.removeEventListener("resize", callback);
+  };
 }
 
 function getDesktopSnapshot() {
@@ -214,10 +220,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
   const [activeCitation, setActiveCitation] = useState<CitationRequest | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [pageInput, setPageInput] = useState("1");
-  const [totalPagesState, setTotalPagesState] = useState<{
-    key: string;
-    total: number;
-  } | null>(null);
+  const [totalPagesState, setTotalPagesState] = useState<DocumentTotalState>(null);
   const [tab, setTab] = useState<CitationTab>("pdf");
   const [zoom, setZoom] = useState(100);
   const [drawerWidthPct, setDrawerWidthPct] = useState(48);
@@ -234,6 +237,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
   const triggerRef = useRef<HTMLElement | null>(null);
   const pendingFocusRef = useRef<HTMLElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const desktopCloseButtonRef = useRef<HTMLButtonElement | null>(null);
   const pdfTabRef = useRef<HTMLButtonElement | null>(null);
   const textTabRef = useRef<HTMLButtonElement | null>(null);
 
@@ -287,23 +291,27 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     if (trigger.isConnected) trigger.focus();
   }, [activeCitation]);
 
-  // Move focus into the drawer when opened
+  // Move focus into the drawer when opened or when the desktop split view mounts after a breakpoint toggle.
   useEffect(() => {
     if (!activeCitation) return;
+    const target = isDesktop ? desktopCloseButtonRef : closeButtonRef;
     const frame = window.requestAnimationFrame(() => {
-      closeButtonRef.current?.focus();
+      target.current?.focus();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [activeCitation]);
+  }, [activeCitation, isDesktop]);
 
-  const handleDesktopDrawerKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLElement>) => {
+  // Desktop split view is non-modal, but Escape closes it when the desktop drawer is open.
+  useEffect(() => {
+    if (!activeCitation || !isDesktop) return;
+    const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || hasOpenTopLayer()) return;
       event.preventDefault();
       closeCitation();
-    },
-    [closeCitation],
-  );
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [activeCitation, isDesktop, closeCitation]);
 
   // Fetch indexed CoursePage text for Page text tab and 404 fallback
   useEffect(() => {
@@ -322,9 +330,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
 
     const applyReportedTotal = (total: number) => {
       if (!Number.isInteger(total) || total < 1) return;
-      setTotalPagesState((prev) =>
-        prev?.key === requestDocKey ? prev : { key: requestDocKey, total },
-      );
+      setTotalPagesState((prev) => mergeDocumentTotal(prev, requestDocKey, total));
       const clamped = clampPageNumber(currentPage, total);
       if (clamped !== currentPage) {
         setCurrentPage(clamped);
@@ -389,9 +395,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
   const handleTotalPages = useCallback(
     (total: number) => {
       if (!docKey || !Number.isInteger(total) || total < 1) return;
-      setTotalPagesState((prev) =>
-        prev?.key === docKey && prev.total === total ? prev : { key: docKey, total },
-      );
+      setTotalPagesState((prev) => mergeDocumentTotal(prev, docKey, total));
       const clamped = clampPageNumber(currentPage, total);
       if (clamped !== currentPage) {
         setCurrentPage(clamped);
@@ -500,37 +504,38 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
             </button>
           </div>
 
-          <div className={styles.divider} aria-hidden="true" />
-
-          <a
-            href={downloadUrl}
-            download
-            className={styles.iconAction}
-            aria-label={`Download ${resolvedTitle}`}
-            title="Download PDF"
-          >
-            <Download size={16} aria-hidden="true" />
-          </a>
-          <a
-            href={pdfPageUrl}
-            target="_blank"
-            rel="noreferrer"
-            className={styles.iconAction}
-            aria-label={`Open ${resolvedTitle} in new tab`}
-            title="Open in new tab"
-          >
-            <ExternalLink size={16} aria-hidden="true" />
-          </a>
-          <button
-            ref={closeButtonRef}
-            type="button"
-            className={styles.iconAction}
-            aria-label="Close PDF drawer"
-            title="Close (Esc)"
-            onClick={closeCitation}
-          >
-            <X size={16} aria-hidden="true" />
-          </button>
+          <div className={styles.headerButtons}>
+            <div className={styles.divider} aria-hidden="true" />
+            <a
+              href={downloadUrl}
+              download
+              className={styles.iconAction}
+              aria-label={`Download ${resolvedTitle}`}
+              title="Download PDF"
+            >
+              <Download size={16} aria-hidden="true" />
+            </a>
+            <a
+              href={pdfPageUrl}
+              target="_blank"
+              rel="noreferrer"
+              className={styles.iconAction}
+              aria-label={`Open ${resolvedTitle} in new tab`}
+              title="Open in new tab"
+            >
+              <ExternalLink size={16} aria-hidden="true" />
+            </a>
+            <button
+              ref={isDesktop ? desktopCloseButtonRef : closeButtonRef}
+              type="button"
+              className={styles.iconAction}
+              aria-label="Close PDF drawer"
+              title="Close (Esc)"
+              onClick={closeCitation}
+            >
+              <X size={16} aria-hidden="true" />
+            </button>
+          </div>
         </div>
       </header>
 
@@ -736,7 +741,6 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
               <aside
                 aria-label="PDF verification drawer"
                 style={{ height: "100%", width: "100%" }}
-                onKeyDown={handleDesktopDrawerKeyDown}
               >
                 {drawerContent}
               </aside>

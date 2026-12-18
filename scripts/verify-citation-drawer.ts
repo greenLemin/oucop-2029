@@ -1,8 +1,22 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { registerHooks } from "node:module";
-import { clampPageNumber, nextCitationTab } from "../lib/finals/citation-navigation";
+import {
+  isEligibleFocusable,
+  resolveNextTrapFocusIndex,
+  type FocusableCandidate,
+} from "../hooks/use-modal-focus-trap";
+import {
+  clampPageNumber,
+  mergeDocumentTotal,
+  nextCitationTab,
+} from "../lib/finals/citation-navigation";
 import { parseCoursePdfHref } from "../lib/finals/links";
+import {
+  pdfObjectKey,
+  servePdfFromBucket,
+  verifyStoredPdfWithBucket,
+  type PdfStorageBucket,
+} from "../lib/finals/pdf-serving";
 import type { Document } from "../lib/finals/types";
 import { formatCitationLabel } from "../components/finals/Shared";
 
@@ -47,7 +61,7 @@ assert.equal(formatCitationLabel("#page=19", null), "p. 19");
 assert.equal(formatCitationLabel("", null), "Source");
 assert.equal(formatCitationLabel("Lecture 5", 0), "Lecture 5");
 
-// 2. Page clamping and roving tab navigation
+// 2. Page clamping, stale totals, and roving tab navigation
 assert.equal(clampPageNumber(99, 5), 5, "pages above the known total clamp to the last page");
 assert.equal(clampPageNumber(3, 5), 3);
 assert.equal(clampPageNumber(0, 5), 1, "pages below one clamp to the first page");
@@ -59,6 +73,20 @@ assert.equal(clampPageNumber(12_000, null), 9999, "unknown totals keep the exist
 assert.equal(clampPageNumber(2, 1), 1);
 assert.equal(clampPageNumber(5, 0), 1);
 
+const knownTotal = mergeDocumentTotal(null, "course::doc", 5);
+assert.deepEqual(knownTotal, { key: "course::doc", total: 5 });
+assert.equal(mergeDocumentTotal(knownTotal, "course::doc", 5), knownTotal, "same total is stable");
+assert.deepEqual(
+  mergeDocumentTotal(knownTotal, "course::doc", 9),
+  { key: "course::doc", total: 9 },
+  "same document reporting a new total replaces the stale total",
+);
+assert.equal(mergeDocumentTotal(knownTotal, "course::doc", 0), knownTotal, "invalid totals are ignored");
+assert.deepEqual(mergeDocumentTotal(knownTotal, "course::other", 7), {
+  key: "course::other",
+  total: 7,
+});
+
 assert.equal(nextCitationTab("pdf", "ArrowRight"), "text");
 assert.equal(nextCitationTab("text", "ArrowRight"), "pdf");
 assert.equal(nextCitationTab("pdf", "ArrowLeft"), "text");
@@ -68,20 +96,67 @@ assert.equal(nextCitationTab("pdf", "End"), "text");
 assert.equal(nextCitationTab("pdf", "Tab"), null);
 assert.equal(nextCitationTab("pdf", "Escape"), null);
 
-// 3. servePdf 304/404/200/206 behavior against a fake R2 bucket
-type StoredObject = {
+// 3. Focus trap eligibility and boundary wrap when Page text is the active tab.
+// This mirrors the PDF tab (tabIndex=-1, still matching button:not([disabled])) being excluded.
+const baseControl: FocusableCandidate = {
+  disabled: false,
+  hidden: false,
+  inert: false,
+  tabIndex: 0,
+  display: "inline-flex",
+  visibility: "visible",
+  hasLayout: true,
+};
+const pageTextActiveControls: Array<{ name: string; candidate: FocusableCandidate }> = [
+  { name: "pdf-tab", candidate: { ...baseControl, tabIndex: -1 } },
+  { name: "page-text-tab", candidate: { ...baseControl } },
+  { name: "download", candidate: { ...baseControl } },
+  { name: "open-in-new-tab", candidate: { ...baseControl } },
+  { name: "close", candidate: { ...baseControl } },
+  { name: "disabled-pager", candidate: { ...baseControl, disabled: true } },
+  { name: "hidden-panel-control", candidate: { ...baseControl, hidden: true } },
+  { name: "inert-background-control", candidate: { ...baseControl, inert: true } },
+];
+const pageTextActiveTrap = pageTextActiveControls
+  .filter(({ candidate }) => isEligibleFocusable(candidate))
+  .map(({ name }) => name);
+assert.deepEqual(
+  pageTextActiveTrap,
+  ["page-text-tab", "download", "open-in-new-tab", "close"],
+  "negative-tabIndex, disabled, hidden, and inert controls are excluded from the trap",
+);
+assert.equal(
+  resolveNextTrapFocusIndex(0, pageTextActiveTrap.length, true),
+  pageTextActiveTrap.length - 1,
+  "Shift+Tab from the first active control wraps to the last control, never the inactive PDF tab",
+);
+assert.equal(
+  resolveNextTrapFocusIndex(pageTextActiveTrap.length - 1, pageTextActiveTrap.length, false),
+  0,
+  "Tab from the last control wraps to the active Page text tab",
+);
+assert.equal(resolveNextTrapFocusIndex(1, pageTextActiveTrap.length, true), null);
+assert.equal(resolveNextTrapFocusIndex(0, pageTextActiveTrap.length, false), null);
+assert.equal(
+  resolveNextTrapFocusIndex(pageTextActiveTrap.length, pageTextActiveTrap.length, true),
+  pageTextActiveTrap.length - 1,
+  "out-of-range focus wraps backward safely",
+);
+
+// 4. Pure PDF serving checks against a fake R2 bucket (no Worker/module hooks required).
+type Stored = {
   headCalls: number;
   getCalls: number;
   objects: Map<string, Uint8Array>;
 };
 
-const stored: StoredObject = {
+const stored: Stored = {
   headCalls: 0,
   getCalls: 0,
   objects: new Map(),
 };
 
-const mockBucket = {
+const mockBucket: PdfStorageBucket = {
   async head(key: string) {
     stored.headCalls += 1;
     const bytes = stored.objects.get(key);
@@ -97,59 +172,13 @@ const mockBucket = {
     return {
       size: bytes.byteLength,
       body: new Response(slice as BodyInit).body,
-      arrayBuffer: async () => bytes.slice().buffer,
+      arrayBuffer: async () => bytes.slice().buffer as ArrayBuffer,
     };
   },
   async put(key: string, value: Uint8Array) {
     stored.objects.set(key, new Uint8Array(value));
   },
 };
-
-const globals = globalThis as Record<string, unknown>;
-globals.__VERIFY_CITATION_ENV__ = { COURSE_PDFS: mockBucket };
-globals.__VERIFY_CITATION_STUDY__ = {};
-
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (specifier === "cloudflare:workers") {
-      return { url: "verify:citation-cloudflare", shortCircuit: true };
-    }
-    if (specifier === "@/db") {
-      return { url: "verify:citation-db", shortCircuit: true };
-    }
-    if (specifier === "@/app/account") {
-      return { url: "verify:citation-account", shortCircuit: true };
-    }
-    return nextResolve(specifier, context);
-  },
-  load(url, context, nextLoad) {
-    if (url === "verify:citation-cloudflare") {
-      return {
-        format: "module",
-        shortCircuit: true,
-        source: "export const env = globalThis.__VERIFY_CITATION_ENV__;",
-      };
-    }
-    if (url === "verify:citation-db") {
-      return {
-        format: "module",
-        shortCircuit: true,
-        source: "export const study = globalThis.__VERIFY_CITATION_STUDY__;",
-      };
-    }
-    if (url === "verify:citation-account") {
-      return {
-        format: "module",
-        shortCircuit: true,
-        source: "export async function getAccount() { return null; }",
-      };
-    }
-    return nextLoad(url, context);
-  },
-});
-
-const { servePdf, verifyStoredPdf } = await import("../lib/finals/files");
-const { isFinalsError } = await import("../lib/finals/db");
 
 const bytes = new Uint8Array([0x25, 0x50, 0x44, 0x46]); // %PDF
 const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -164,30 +193,46 @@ const document: Document = {
   kind: "slide",
   relativePath: "lecture1.pdf",
 };
-const objectKey = `finals/pharmacokinetics/doc-1/${sha256}.pdf`;
+const objectKey = pdfObjectKey("pharmacokinetics", document);
+assert.equal(objectKey, `finals/pharmacokinetics/doc-1/${sha256}.pdf`);
 const etag = `"${sha256}"`;
+const missing = () =>
+  Object.assign(new Error("This PDF isn’t available yet."), { status: 404 });
+const isMissing = (error: unknown) =>
+  error instanceof Error && "status" in error && error.status === 404;
+const cacheControl = "private, max-age=86400, stale-while-revalidate=604800";
 
-assert.equal(await verifyStoredPdf("pharmacokinetics", document), false, "missing PDF fails verification");
+assert.equal(
+  await verifyStoredPdfWithBucket(mockBucket, objectKey, document),
+  false,
+  "missing PDF fails verification",
+);
 
-// Missing R2 objects must return 404 even when the client sends a matching ETag.
+// Missing R2 objects must return 404 even when a matching ETag/conditional + Range is sent.
 stored.headCalls = 0;
 stored.getCalls = 0;
 await assert.rejects(
-  () => servePdf("pharmacokinetics", document, false, null, etag),
-  (error: unknown) => isFinalsError(error) && error.status === 404,
+  () => servePdfFromBucket(mockBucket, objectKey, document, false, "bytes=1-2", etag, missing),
+  isMissing,
   "304 must not mask a missing R2 object",
 );
 assert.equal(stored.headCalls, 1, "conditional request checks object existence");
 assert.equal(stored.getCalls, 0, "missing conditional request does not fetch a body");
 
-stored.objects.set(objectKey, bytes);
-assert.equal(await verifyStoredPdf("pharmacokinetics", document), true);
+stored.headCalls = 0;
+stored.getCalls = 0;
+await assert.rejects(
+  () => servePdfFromBucket(mockBucket, objectKey, document, false, null, null, missing),
+  isMissing,
+);
+assert.equal(stored.getCalls, 1, "unconditional missing request reaches get and returns 404");
 
-const cacheControl = "private, max-age=86400, stale-while-revalidate=604800";
+stored.objects.set(objectKey, bytes);
+assert.equal(await verifyStoredPdfWithBucket(mockBucket, objectKey, document), true);
 
 stored.headCalls = 0;
 stored.getCalls = 0;
-const notModified = await servePdf("pharmacokinetics", document, false, null, etag);
+const notModified = await servePdfFromBucket(mockBucket, objectKey, document, false, null, etag, missing);
 assert.equal(notModified.status, 304);
 assert.equal(notModified.body, null);
 assert.equal(notModified.headers.get("etag"), etag);
@@ -196,10 +241,63 @@ assert.equal(notModified.headers.get("x-content-type-options"), "nosniff");
 assert.equal(stored.headCalls, 1);
 assert.equal(stored.getCalls, 0);
 
-const weakNotModified = await servePdf("pharmacokinetics", document, false, null, `W/${etag}`);
+// RFC 9110: If-None-Match takes precedence over Range for conditional GET.
+stored.headCalls = 0;
+stored.getCalls = 0;
+const conditionalRange = await servePdfFromBucket(
+  mockBucket,
+  objectKey,
+  document,
+  false,
+  "bytes=1-2",
+  etag,
+  missing,
+);
+assert.equal(conditionalRange.status, 304, "matching If-None-Match + Range returns 304");
+assert.equal(conditionalRange.body, null);
+assert.equal(conditionalRange.headers.get("etag"), etag);
+assert.equal(conditionalRange.headers.get("cache-control"), cacheControl);
+assert.equal(conditionalRange.headers.get("content-range"), null);
+assert.equal(stored.headCalls, 1);
+assert.equal(stored.getCalls, 0);
+
+const wildcardConditionalRange = await servePdfFromBucket(
+  mockBucket,
+  objectKey,
+  document,
+  false,
+  "bytes=1-2",
+  "*",
+  missing,
+);
+assert.equal(wildcardConditionalRange.status, 304, "wildcard If-None-Match + Range returns 304");
+
+const nonMatchingRange = await servePdfFromBucket(
+  mockBucket,
+  objectKey,
+  document,
+  false,
+  "bytes=1-2",
+  `"different"`,
+  missing,
+);
+assert.equal(nonMatchingRange.status, 206, "non-matching If-None-Match still honors Range");
+assert.equal(nonMatchingRange.headers.get("content-range"), "bytes 1-2/4");
+assert.equal(nonMatchingRange.headers.get("content-length"), "2");
+assert.deepEqual(new Uint8Array(await nonMatchingRange.arrayBuffer()), bytes.slice(1, 3));
+
+const weakNotModified = await servePdfFromBucket(
+  mockBucket,
+  objectKey,
+  document,
+  false,
+  null,
+  `W/${etag}`,
+  missing,
+);
 assert.equal(weakNotModified.status, 304, "weak ETags still match for conditional GET");
 
-const full = await servePdf("pharmacokinetics", document, false, null, null);
+const full = await servePdfFromBucket(mockBucket, objectKey, document, false, null, null, missing);
 assert.equal(full.status, 200);
 assert.equal(full.headers.get("content-type"), "application/pdf");
 assert.equal(full.headers.get("accept-ranges"), "bytes");
@@ -213,33 +311,35 @@ assert.equal(
 );
 assert.deepEqual(new Uint8Array(await full.arrayBuffer()), bytes);
 
-const partial = await servePdf("pharmacokinetics", document, false, "bytes=1-2", null);
+const partial = await servePdfFromBucket(mockBucket, objectKey, document, false, "bytes=1-2", null, missing);
 assert.equal(partial.status, 206);
 assert.equal(partial.headers.get("content-range"), "bytes 1-2/4");
 assert.equal(partial.headers.get("content-length"), "2");
 assert.deepEqual(new Uint8Array(await partial.arrayBuffer()), bytes.slice(1, 3));
 
-const suffix = await servePdf("pharmacokinetics", document, false, "bytes=-2", null);
+const suffix = await servePdfFromBucket(mockBucket, objectKey, document, false, "bytes=-2", null, missing);
 assert.equal(suffix.status, 206);
 assert.equal(suffix.headers.get("content-range"), "bytes 2-3/4");
 assert.deepEqual(new Uint8Array(await suffix.arrayBuffer()), bytes.slice(2, 4));
 
-const download = await servePdf("pharmacokinetics", document, true, null, null);
+const download = await servePdfFromBucket(mockBucket, objectKey, document, true, null, null, missing);
 assert.equal(download.status, 200);
 assert.match(download.headers.get("content-disposition") ?? "", /^attachment;/);
 
-const unsatisfiable = await servePdf("pharmacokinetics", document, false, "bytes=3-1", null);
+const unsatisfiable = await servePdfFromBucket(mockBucket, objectKey, document, false, "bytes=3-1", null, missing);
 assert.equal(unsatisfiable.status, 416);
 assert.equal(unsatisfiable.headers.get("content-range"), "bytes */4");
 assert.equal(unsatisfiable.body, null);
 
 const otherSha = createHash("sha256").update("not the same bytes").digest("hex");
 const mismatchedDocument: Document = { ...document, sha256: otherSha };
-stored.objects.set(`finals/pharmacokinetics/doc-1/${otherSha}.pdf`, bytes);
+stored.objects.set(pdfObjectKey("pharmacokinetics", mismatchedDocument), bytes);
 assert.equal(
-  await verifyStoredPdf("pharmacokinetics", mismatchedDocument),
+  await verifyStoredPdfWithBucket(mockBucket, pdfObjectKey("pharmacokinetics", mismatchedDocument), mismatchedDocument),
   false,
-  "SHA mismatch is rejected by verifyStoredPdf",
+  "SHA mismatch is rejected by verifyStoredPdfWithBucket",
 );
 
-console.log("Citation drawer checks passed: links, labels, page clamp, tabs, and PDF 304/404/range responses.");
+console.log(
+  "Citation drawer checks passed: links, labels, page clamp/totals, tabs, focus trap, and PDF conditional/range responses.",
+);

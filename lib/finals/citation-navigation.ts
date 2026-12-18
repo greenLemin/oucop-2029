@@ -1,6 +1,21 @@
 export type CitationTab = "pdf" | "text";
 
+export type DocumentTotalState = {
+  key: string;
+  total: number;
+} | null;
+
 export const CITATION_TABS: readonly CitationTab[] = ["pdf", "text"];
+
+export function mergeDocumentTotal(
+  previous: DocumentTotalState,
+  key: string,
+  total: number,
+): DocumentTotalState {
+  if (!key || !Number.isInteger(total) || total < 1) return previous;
+  if (previous?.key === key && previous.total === total) return previous;
+  return { key, total };
+}
 
 export function nextCitationTab(current: CitationTab, key: string): CitationTab | null {
   const index = CITATION_TABS.indexOf(current);

@@ -424,4 +424,16 @@
   }
 }
 
-@media print { :global(body):has(.printing) * { visibility:hidden; } .printing .printSelected,.printing .printSelected * { visibility:visible; } .printing .printSelected { position:absolute; inset:0; border:0; background:var(--surface); } .printing .printSelected button { display:none; } }
+@media print {
+  :global(body):has(.printing) * { visibility:hidden; }
+  .printing .printSelected,
+  .printing .printSelected * { visibility:visible; }
+  .printing .printSelected { position:absolute; inset:0; border:0; background:var(--surface); }
+  .printing .printSelected button { display:none; }
+  .printing .printSelected :global(button.citation-pill) {
+    display:inline-flex;
+    border:1px solid var(--line-strong);
+    background:transparent;
+    color:var(--ink);
+  }
+}

@@ -2,6 +2,8 @@
 .response > div + div { margin-top: .85rem; }
 .text { margin: 0; white-space: pre-wrap; }
 .citation {
+  appearance: none;
+  -webkit-appearance: none;
   display: inline-flex;
   align-items: center;
   gap: .25rem;
@@ -11,11 +13,15 @@
   color: var(--info);
   border: 1px solid color-mix(in srgb, var(--info) 28%, var(--line));
   border-radius: var(--radius-pill);
+  font: inherit;
   font-size: .78rem;
   font-weight: 600;
+  line-height: inherit;
   font-variant-numeric: tabular-nums;
+  text-align: left;
   text-decoration: none;
   vertical-align: baseline;
+  cursor: pointer;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 .citation:hover {

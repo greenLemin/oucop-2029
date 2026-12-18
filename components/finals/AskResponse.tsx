@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Check, ChevronDown, Copy, FileText } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
 import type { Source, TutorMessage } from "@/lib/finals/types";
-import { useCitationDrawer } from "./CitationDrawer";
+import { useCitationDrawer } from "./citation-drawer-context";
 import { cleanSourceLabel, formatCitationLabel, sanitizeDisplaySnippet } from "./Shared";
 import styles from "./AskResponse.module.css";
 
