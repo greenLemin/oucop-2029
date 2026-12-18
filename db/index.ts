@@ -25,6 +25,10 @@ export function database() {
   return cachedClient;
 }
 
+export function stripNulBytes(text: string, replacement = "") {
+  return text.replaceAll("\u0000", replacement);
+}
+
 type Result<T> = { results: T[]; meta: { changes: number }; success: boolean };
 export class Statement {
   constructor(
@@ -47,7 +51,9 @@ export class Statement {
                 value.byteLength,
               ),
             ]
-          : value,
+          : typeof value === "string"
+            ? stripNulBytes(value)
+            : value,
     );
     const query = this.sql
       .replace(/\bAS ([a-z]\w*[A-Z]\w*)\b/g, 'AS "$1"')

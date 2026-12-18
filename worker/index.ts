@@ -1,7 +1,23 @@
 import handler from "vinext/server/fetch-handler";
-import { createClient, type Session } from "@supabase/supabase-js";
+import {
+  createClient,
+  isAuthRetryableFetchError,
+  type AuthError,
+  type Session,
+} from "@supabase/supabase-js";
 import { safeRelativeReturnPath } from "../lib/account-links";
 import { withExecutionContext } from "../lib/worker-context";
+
+function isTransientAuthError(error: AuthError | null): boolean {
+  if (!error) return false;
+  if (isAuthRetryableFetchError(error) || error.name === "AuthUnknownError")
+    return true;
+  return (
+    error.status === 0 ||
+    error.status === 429 ||
+    (error.status !== undefined && error.status >= 500)
+  );
+}
 
 function sessionCookies(headers: Headers, session?: Session) {
   for (const [key, value, ttl] of [
@@ -37,8 +53,8 @@ const worker = {
       const url = new URL(request.url);
       const cookie = request.headers.get("cookie") || "";
       const refresh = cookie.match(/(?:^|;\s*)oucop_refresh=([^;]+)/)?.[1];
-      const auth = () =>
-        createClient(env.SUPABASE_URL, env.SUPABASE_PUBLISHABLE_KEY, {
+      const auth = (key = env.SUPABASE_PUBLISHABLE_KEY) =>
+        createClient(env.SUPABASE_URL, key, {
           auth: {
             persistSession: false,
             autoRefreshToken: false,
@@ -59,7 +75,25 @@ const worker = {
           return new Response(null, { status: 403 });
         if (url.pathname === "/signout") {
           const access = cookie.match(/(?:^|;\s*)oucop_access=([^;]+)/)?.[1];
-          if (access) await auth().admin.signOut(access, "local");
+          if (access) {
+            try {
+              const { error } = await auth(env.SUPABASE_SECRET_KEY).admin.signOut(
+                access,
+                "local",
+              );
+              if (error) {
+                console.error("signout_revocation_failed", {
+                  name: error.name,
+                  status: error.status,
+                  code: error.code,
+                });
+              }
+            } catch (error) {
+              console.error("signout_revocation_failed", {
+                name: error instanceof Error ? error.name : "Unknown",
+              });
+            }
+          }
           sessionCookies(headers);
         } else {
           if (request.method === "GET") return loginForm();
@@ -97,22 +131,31 @@ const worker = {
         return new Response(null, { status: 303, headers });
       }
       let session: Session | null = null;
+      let clearSession = false;
       if (refresh && !cookie.includes("oucop_access=")) {
-        const result = await auth().refreshSession({ refresh_token: refresh });
-        session = result.data.session;
-        if (session) {
-          const headers = new Headers(request.headers);
-          headers.set(
-            "cookie",
-            cookie + "; oucop_access=" + session.access_token,
-          );
-          request = new Request(request, { headers });
+        try {
+          const result = await auth().refreshSession({ refresh_token: refresh });
+          session = result.data.session;
+          if (session) {
+            const headers = new Headers(request.headers);
+            headers.set(
+              "cookie",
+              cookie + "; oucop_access=" + session.access_token,
+            );
+            request = new Request(request, { headers });
+          } else if (!isTransientAuthError(result.error)) {
+            clearSession = true;
+          }
+        } catch (error) {
+          console.error("session_refresh_error", {
+            name: error instanceof Error ? error.name : "Unknown",
+          });
         }
       }
       const response = await handler.fetch(request, env, ctx);
-      if (!session) return response;
+      if (!session && !clearSession) return response;
       const updated = new Response(response.body, response);
-      sessionCookies(updated.headers, session);
+      sessionCookies(updated.headers, session ?? undefined);
       return updated;
     });
   },

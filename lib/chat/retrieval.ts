@@ -1,6 +1,10 @@
 import { courses, findCourse } from "@/lib/finals/catalog";
-import { retrieveWorkspaceCourseEvidence } from "@/lib/finals/corpus";
-import { askTerms, excerpt } from "@/lib/finals/evidence";
+import { findCourseMeta } from "@/lib/finals/catalog-meta";
+import {
+  retrieveWorkspaceCourseEvidence,
+  retrieveWorkspaceMultiCourseEvidence,
+} from "@/lib/finals/corpus";
+import { askTerms, excerpt, searchTerms } from "@/lib/finals/evidence";
 import { sourceLink } from "@/lib/finals/links";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
@@ -50,7 +54,7 @@ const vectorWidth = 256;
 
 export function courseSources(course?: string) {
   return courses.filter(({ id }) => !course || id === course).flatMap(({ id, title }) =>
-    (findCourse(id)?.data.documents ?? []).map((document) => ({
+    (findCourseMeta(id)?.documents ?? []).map((document) => ({
       id: id + ":" + document.id,
       course: title,
       label: document.title,
@@ -80,11 +84,10 @@ function chunksAt(thread: string, owner: string, ids: string[], match: string) {
   return match
     ? db()
         .prepare(
-          `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_search s
-      JOIN chat_attachment_chunks c ON s.item_id=c.id
+          `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c
       JOIN chat_attachments a ON a.id=c.attachment_id
-      WHERE to_tsvector('simple',s.content) @@ websearch_to_tsquery('simple',?) AND s.kind='chunk' AND s.thread_id=? AND a.user_id=? AND a.id IN (${param})
-      ORDER BY item_id LIMIT 36`,
+      WHERE c.search @@ websearch_to_tsquery('english',?) AND a.thread_id=? AND a.user_id=? AND a.id IN (${param})
+      ORDER BY c.id LIMIT 36`,
         )
         .bind(match, thread, owner, ...ids)
         .all<Chunk>()
@@ -360,8 +363,8 @@ async function searchHistory(
     ? (
         await db()
           .prepare(
-            `SELECT item_id AS id FROM chat_search WHERE to_tsvector('simple',content) @@ websearch_to_tsquery('simple',?) AND thread_id=?
-      AND kind='message' ORDER BY item_id LIMIT 30`,
+            `SELECT id FROM chat_messages WHERE search @@ websearch_to_tsquery('english',?) AND thread_id=?
+      ORDER BY id LIMIT 30`,
           )
           .bind(fts, thread)
           .all<{ id: string }>()
@@ -457,7 +460,7 @@ export async function retrieveContext(input: {
 }) {
   const { thread, owner, query, signal, embedding } = input;
   const terms = askTerms(query);
-  const fts = fullTextQuery(terms.join(" "));
+  const fts = fullTextQuery(searchTerms(query).join(" "));
   const chosen = new Set(input.sourceIds);
   const selected = new Set(input.attachments);
   const all = await attachmentRows(owner, thread);
@@ -485,35 +488,40 @@ export async function retrieveContext(input: {
   if (!semantic && (terms.length || files.length))
     input.onStatus("Full-text retrieval");
 
-  for (const { id } of courses) {
-    if (input.course && id !== input.course) continue;
+  const targets = courses
+    .filter(({ id }) => !input.course || id === input.course)
+    .map(({ id }) => {
+      const include = restrict
+        ? new Set(
+            [...chosen]
+              .filter((source) => source.startsWith(id + ":"))
+              .map((source) => source.slice(id.length + 1)),
+          )
+        : undefined;
+      if ((include && !include.size) || (!terms.length && !include?.size))
+        return null;
+      const scope = findCourse(id);
+      return scope ? { id, scope, include } : null;
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+
+  if (targets.length > 1 && !restrict) {
     signal.throwIfAborted();
-    const include = restrict
-      ? new Set(
-          [...chosen]
-            .filter((source) => source.startsWith(id + ":"))
-            .map((source) => source.slice(id.length + 1)),
-        )
-      : undefined;
-    if ((include && !include.size) || (!terms.length && !include?.size))
-      continue;
-    const scope = findCourse(id);
-    if (!scope) continue;
     try {
-      const matches = await retrieveWorkspaceCourseEvidence(
-        { course: id, ...scope },
+      const matches = await retrieveWorkspaceMultiCourseEvidence(
+        targets.map(({ id, scope }) => ({ course: id, ...scope })),
         query,
-        include,
         semantic,
         signal,
         input.tutorPrompt,
+        () => input.onStatus("Some course materials are temporarily unavailable."),
       );
       for (const match of matches) {
         candidates.push({
           score: match.score,
-          sourceId: id + ":" + match.source.documentId,
+          sourceId: match.course + ":" + match.source.documentId,
           label: match.source.label,
-          href: sourceLink(id, match.source),
+          href: sourceLink(match.course, match.source),
           text: match.text,
         });
       }
@@ -521,6 +529,37 @@ export async function retrieveContext(input: {
       signal.throwIfAborted();
       input.onStatus("Some course materials are temporarily unavailable.");
     }
+  } else {
+    let unavailable = false;
+    const perCourse = await Promise.all(
+      targets.map(async ({ id, scope, include }) => {
+        signal.throwIfAborted();
+        try {
+          const matches = await retrieveWorkspaceCourseEvidence(
+            { course: id, ...scope },
+            query,
+            include,
+            semantic,
+            signal,
+            input.tutorPrompt,
+          );
+          return matches.map((match) => ({
+            score: match.score,
+            sourceId: id + ":" + match.source.documentId,
+            label: match.source.label,
+            href: sourceLink(id, match.source),
+            text: match.text,
+          }));
+        } catch {
+          signal.throwIfAborted();
+          unavailable = true;
+          return [];
+        }
+      }),
+    );
+    if (unavailable)
+      input.onStatus("Some course materials are temporarily unavailable.");
+    for (const items of perCourse) candidates.push(...items);
   }
 
   const { chunks, hits, matchedMedia } = await privateSearch(
