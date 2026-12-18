@@ -26,12 +26,12 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: { default: "P2 Finals Launcher", template: "%s · P2 Finals Launcher" },
+  title: { default: "OUCOP 2029", template: "%s · OUCOP 2029" },
   description: "Practice for P2 finals with premade and AI-generated exams, saved review, and course materials.",
   openGraph: {
     type: "website",
-    siteName: "P2 Finals Launcher",
-    title: "P2 Finals Launcher",
+    siteName: "OUCOP 2029",
+    title: "OUCOP 2029",
     description: "Study for P2 finals with premade practice, AI-generated exams, quick drills, and course PDFs.",
   },
   robots: { index: false, follow: false },
