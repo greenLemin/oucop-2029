@@ -1,89 +1,504 @@
-import {seedTeaching} from "./fixture-course.mjs";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
+import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import { Miniflare } from "miniflare";
 
-const server = new URL("../dist/server/", import.meta.url);
-const chunks = (await readdir(server, { recursive: true })).filter((file) => file !== "index.js" && /\.[cm]?js$/.test(file));
+async function verifyMigrationContracts() {
+  const migrationDir = new URL("../supabase/migrations/", import.meta.url);
+  const migrationNames = await readdir(migrationDir);
+  assert.ok(
+    migrationNames.includes("202612180007_ai_admission_and_study_batch.sql"),
+    "AI admission migration must use the 202612180007 slot",
+  );
+  assert.ok(
+    !migrationNames.includes("202612180006_ai_admission_and_study_batch.sql"),
+    "duplicate 0006 AI admission migration must not remain",
+  );
+  const migration = await readFile(
+    new URL("202612180007_ai_admission_and_study_batch.sql", migrationDir),
+    "utf8",
+  );
+  const admitStart = migration.indexOf("create or replace function public.admit_ai_call");
+  const admitEnd = migration.indexOf("revoke all on function public.admit_ai_call");
+  assert.ok(admitStart >= 0 && admitEnd > admitStart);
+  const admit = migration.slice(admitStart, admitEnd);
+  const globalLock = admit.indexOf(
+    "perform pg_advisory_xact_lock(hashtextextended('admit_ai_call:global', 0));",
+  );
+  const subtransaction = admit.indexOf("Subtransaction ensures any limit denial");
+  const globalCheck = admit.indexOf("where scope_key = any(v_global_scopes)");
+  assert.ok(globalLock >= 0, "global caps need a hard transaction-scoped advisory lock");
+  assert.ok(
+    globalLock < subtransaction && globalLock < globalCheck,
+    "global advisory lock must cover global check+insert inside the atomic section",
+  );
+  assert.match(
+    admit,
+    /exception\s+when sqlstate 'P0001' then\s+return jsonb_build_object/,
+    "denial subtransaction must return without orphan rows",
+  );
+  assert.match(
+    migration,
+    /revoke all on function public\.admit_ai_call\([\s\S]*?\) from public, anon, authenticated;/,
+  );
+  assert.match(
+    migration,
+    /grant execute on function public\.admit_ai_call\([\s\S]*?\) to service_role;/,
+  );
+
+  const batchStart = migration.indexOf("create or replace function public.study_batch");
+  assert.ok(batchStart > admitEnd);
+  const batch = migration.slice(batchStart);
+  assert.match(
+    batch,
+    /if statements::text like '%INSERT INTO finals_ai_admissions%' then\s+perform pg_advisory_xact_lock\(290010\);/,
+    "study_batch must preserve the 0004 guest quota/report admission serialization marker",
+  );
+  assert.ok(
+    batch.indexOf("pg_advisory_xact_lock(290010)") <
+      batch.indexOf("for item in select * from jsonb_array_elements(statements)"),
+    "admission marker lock must be acquired before executing any statement",
+  );
+  assert.match(
+    batch,
+    /query !~\* '\^\(select\|insert into\|update\|delete from\|with\)\\s' or\s+query ~ '\(;\|--\|\/\\\*\)' or query !~\* '\\m\(finals_\[a-z_\]\+\|chat_\[a-z_\]\+\)\\M'/,
+    "study_batch SQL allowlist guard must remain intact",
+  );
+  for (const scannerContract of [
+    "dollar_tag",
+    "escape_single",
+    "E'\\\\'",
+    "main_kw",
+    "SEARCH/CYCLE",
+    "elsif word = 'returning'",
+    "and main_kw in ('insert', 'update', 'delete', 'merge')",
+    "if paren_depth = 0 then",
+    "and main_kw = ''",
+    "Parenthesized main statement immediately after the CTE list",
+  ]) {
+    assert.ok(
+      batch.includes(scannerContract),
+      `study_batch scanner contract missing: ${scannerContract}`,
+    );
+  }
+  assert.match(
+    batch,
+    /revoke all on function public\.study_batch\(jsonb\) from public, anon, authenticated;/,
+  );
+  assert.match(
+    batch,
+    /grant execute on function public\.study_batch\(jsonb\) to service_role;/,
+  );
+
+  const overview = await readFile(
+    new URL("../components/finals/AiOverview.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    overview,
+    /scope_key='global' OR scope_key LIKE 'global:%'/,
+    "AiOverview must aggregate legacy and striped global scopes",
+  );
+  assert.ok(
+    !overview.includes("unixepoch()"),
+    "AiOverview must not use SQLite-only unixepoch() syntax",
+  );
+  assert.match(
+    overview,
+    /\.first<number>\("count"\)/,
+    "AiOverview must read the count column returned by Postgres",
+  );
+  assert.ok(
+    !overview.includes('.first<number>("count(*)")'),
+    "AiOverview must not assume a bare count(*) column name",
+  );
+}
+
+await verifyMigrationContracts();
+
+const serverDir = new URL("../dist/server/", import.meta.url);
+const chunks = (await readdir(serverDir, { recursive: true })).filter(
+  (file) => file !== "index.js" && /\.[cm]?js$/.test(file),
+);
+
+const course = "pharmacokinetics";
+const courseData = JSON.parse(
+  await readFile(new URL(`../data/${course}.json`, import.meta.url), "utf8"),
+);
+const allowedDocId =
+  Object.keys(courseData.finalScope?.teaching ?? {}).find(
+    (id) => courseData.finalScope.teaching[id] === true,
+  ) ?? courseData.documents[0].id;
+const source = { documentId: allowedDocId, page: 1 };
+const document =
+  courseData.documents.find((entry) => entry.id === source.documentId) ??
+  courseData.documents[0];
+const pageText =
+  "The blue classroom card is the marked reference. " +
+  "Beta-blocker pharmacology changes heart rate and blood pressure. " +
+  "Teaching handout for pharmacokinetics.";
+const documentsDigest = [...courseData.documents]
+  .sort((a, b) => a.id.localeCompare(b.id))
+  .map(({ id, sha256, pages }) => [id, sha256, pages]);
+const manifest = createHash("sha256")
+  .update(JSON.stringify(documentsDigest))
+  .digest("hex");
+
+const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(`
+  CREATE TABLE finals_ai_calls (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    pool TEXT NOT NULL
+  );
+  CREATE TABLE finals_ai_admissions (
+    call_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    window_start INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (call_id, scope_key)
+  );
+  CREATE TABLE finals_ai_active (
+    call_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (call_id, scope_key)
+  );
+`);
+
 let providerCalls = 0;
+let admitRpcCalls = 0;
+const studyBatchLog = [];
+
+function runStudyBatch(statements) {
+  studyBatchLog.push(statements.map((item) => item.query));
+  const out = [];
+  sqlite.exec("BEGIN");
+  try {
+    for (const { query, args = [] } of statements) {
+      const bound = [];
+      const sql = query
+        .replace(
+          /\(\$1->>(\d+)\)(?:::bigint)?|\(\$1->(\d+)\)/g,
+          (_, textIndex, jsonIndex) => {
+            const raw = args[Number(textIndex ?? jsonIndex)];
+            bound.push(Array.isArray(raw) ? JSON.stringify(raw) : raw);
+            return "?";
+          },
+        )
+        .trim();
+      const stmt = sqlite.prepare(sql);
+      if (/^(select|with)\b/i.test(sql) || /\breturning\b/i.test(sql)) {
+        const rows = stmt.all(...bound);
+        out.push({ results: rows, meta: { changes: rows.length }, success: true });
+      } else {
+        const info = stmt.run(...bound);
+        out.push({
+          results: [],
+          meta: { changes: Number(info.changes ?? 0) },
+          success: true,
+        });
+      }
+    }
+    sqlite.exec("COMMIT");
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    throw error;
+  }
+  return out;
+}
+
+function admitAiCall(params) {
+  const now = Number(params.p_now);
+  const windowStart = Number(params.p_window_start);
+  const callId = String(params.p_call_id);
+  const admissionExpires = Number(params.p_admission_expires_at);
+  const activeExpires = Number(params.p_active_expires_at);
+  let hash = 0;
+  for (const ch of callId) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
+  const stripe = hash & 15;
+  const checks = [];
+  const addExact = (scopeKey, perMinute, concurrent, deniedScope) => {
+    if (scopeKey == null) return;
+    const key = String(scopeKey);
+    checks.push({
+      scopeKey: key,
+      legacy: key,
+      exact: true,
+      perMinute: Number(perMinute),
+      concurrent: Number(concurrent),
+      deniedScope,
+    });
+  };
+  addExact(params.p_user_scope, params.p_user_per_minute, params.p_user_concurrent, "user");
+  addExact(params.p_anon_ip_scope, params.p_anon_ip_per_minute, params.p_anon_ip_concurrent, "anon-ip");
+  addExact(params.p_ip_scope, params.p_ip_per_minute, params.p_ip_concurrent, "ip");
+  if (params.p_anon_global_per_minute != null) {
+    checks.push({
+      scopeKey: `anon-global:${stripe}`,
+      legacy: "anon-global",
+      exact: false,
+      perMinute: Number(params.p_anon_global_per_minute),
+      concurrent: Number(params.p_anon_global_concurrent),
+      deniedScope: "anon-global",
+    });
+  }
+  checks.push({
+    scopeKey: `global:${stripe}`,
+    legacy: "global",
+    exact: false,
+    perMinute: Number(params.p_global_per_minute),
+    concurrent: Number(params.p_global_concurrent),
+    deniedScope: "global",
+  });
+
+  sqlite.prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").run(now);
+  sqlite.prepare("DELETE FROM finals_ai_active WHERE expires_at<=?").run(now);
+  const rateCount = (check) =>
+    check.exact
+      ? sqlite.prepare(
+          "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?",
+        ).get(check.scopeKey, windowStart, now).c
+      : sqlite.prepare(
+          "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE (scope_key=? OR scope_key LIKE ?) AND window_start=? AND expires_at>?",
+        ).get(check.legacy, check.legacy + ":%", windowStart, now).c;
+  const concurrentCount = (check) =>
+    check.exact
+      ? sqlite.prepare(
+          "SELECT COUNT(*) AS c FROM finals_ai_active WHERE scope_key=? AND expires_at>?",
+        ).get(check.scopeKey, now).c
+      : sqlite.prepare(
+          "SELECT COUNT(*) AS c FROM finals_ai_active WHERE (scope_key=? OR scope_key LIKE ?) AND expires_at>?",
+        ).get(check.legacy, check.legacy + ":%", now).c;
+
+  for (const check of checks) {
+    if (Number(rateCount(check)) >= check.perMinute) {
+      return { admitted: false, scope: check.deniedScope, kind: "rate" };
+    }
+    if (Number(concurrentCount(check)) >= check.concurrent) {
+      return { admitted: false, scope: check.deniedScope, kind: "concurrency" };
+    }
+  }
+  for (const check of checks) {
+    sqlite.prepare(
+      "INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) VALUES (?,?,?,?)",
+    ).run(callId, check.scopeKey, windowStart, admissionExpires);
+    sqlite.prepare(
+      "INSERT INTO finals_ai_active(call_id,scope_key,expires_at) VALUES (?,?,?)",
+    ).run(callId, check.scopeKey, activeExpires);
+  }
+  return { admitted: true };
+}
+
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url, "http://127.0.0.1");
+  const sendJson = (status, body) => {
+    res.writeHead(status, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(body));
+  };
+  if (url.pathname === "/rest/v1/courses") {
+    const row = { manifest, revision: "fixture-revision" };
+    const single = (req.headers.accept ?? "").includes("vnd.pgrst.object");
+    sendJson(200, single ? row : [row]);
+    return;
+  }
+  if (url.pathname === "/rest/v1/documents") {
+    sendJson(200, [{ id: document.id, sha256: document.sha256, pages: 1 }]);
+    return;
+  }
+  if (url.pathname === "/rest/v1/pages") {
+    sendJson(200, [{
+      documentId: document.id,
+      page: source.page,
+      purpose: "teaching",
+      text: pageText,
+    }]);
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/hybrid_search" && req.method === "POST") {
+    sendJson(200, []);
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/study_batch" && req.method === "POST") {
+    const requestChunks = [];
+    for await (const chunk of req) requestChunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(requestChunks).toString("utf8"));
+    try {
+      sendJson(200, runStudyBatch(body.statements ?? []));
+    } catch (error) {
+      sendJson(400, { message: error.message, code: "P0001" });
+    }
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/admit_ai_call" && req.method === "POST") {
+    const requestChunks = [];
+    for await (const chunk of req) requestChunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(requestChunks).toString("utf8"));
+    admitRpcCalls++;
+    sendJson(200, admitAiCall(body));
+    return;
+  }
+  if (url.pathname === "/embeddings" && req.method === "POST") {
+    sendJson(503, { error: { message: "fixture embeddings unavailable" } });
+    return;
+  }
+  if (url.pathname === "/chat/completions" && req.method === "POST") {
+    const requestChunks = [];
+    for await (const chunk of req) requestChunks.push(chunk);
+    const request = JSON.parse(Buffer.concat(requestChunks).toString("utf8"));
+    providerCalls++;
+    const input = JSON.parse(request.messages[1].content);
+    const evidence = input.evidence?.[0];
+    assert.ok(evidence?.id && evidence?.text, "provider request must include evidence");
+    const quote = evidence.text.trim().slice(0, 80);
+    assert.ok(quote.length >= 15, "fixture quote must satisfy tutor citation length");
+    const content = JSON.stringify({
+      status: "grounded",
+      title: "Fixture answer",
+      blocks: [{
+        text: "The course material explains this concept.",
+        citations: [{ id: evidence.id, quote }],
+      }],
+    });
+    if (request.stream) {
+      const payload =
+        `data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: null }] })}\n\n` +
+        `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n` +
+        "data: [DONE]\n\n";
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      res.end(payload);
+    } else {
+      sendJson(200, { choices: [{ message: { content }, finish_reason: "stop" }] });
+    }
+    return;
+  }
+  sendJson(404, { error: "not found" });
+});
+
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const { port } = server.address();
+const supabaseUrl = `http://127.0.0.1:${port}`;
+
 const worker = new Miniflare({
-  modules: ["index.js", ...chunks].map((file) => ({ type: "ESModule", path: fileURLToPath(new URL(file, server)) })),
-  modulesRoot: fileURLToPath(server),
+  modules: ["index.js", ...chunks].map((file) => ({
+    type: "ESModule",
+    path: fileURLToPath(new URL(file, serverDir)),
+  })),
+  modulesRoot: fileURLToPath(serverDir),
   compatibilityDate: "2026-05-15",
   compatibilityFlags: ["nodejs_compat"],
-  d1Databases: { DB: "ai-admission-fixture" },
-  r2Buckets: ["BUCKET"],
+  r2Buckets: ["COURSE_PDFS"],
   bindings: {
-    STUDY_AI_API_KEY: "fixture-token", GUIDED_LEARNING_TEXT_MODEL: "fixture-model",
-    FINALS_AI_ALTERNATE_ENABLED: "false", FINALS_AI_USER_PER_MINUTE: "1",
-    FINALS_AI_USER_CONCURRENT: "5", FINALS_AI_GLOBAL_PER_MINUTE: "100",
-  },
-  async outboundService(request) {
-    providerCalls++;
-    const { messages } = await request.json();
-    const input = JSON.parse(messages[1].content);
-    const output = input.task?.startsWith("Write ")
-      ? { items: [{ stem: "Which classroom card is the marked reference?", options: [
-        "Blue classroom card", "Red classroom card", "Green classroom card", "Purple classroom card",
-      ], answer: 0, citation: input.evidence[0][0] }] }
-      : { items: [{ i: 0, decision: "verified", answer: "A", confidence: 0.99,
-        rationale: "The foundational concept has one unambiguous correct answer.", }] };
-    const content = JSON.stringify(output);
-    return new Response(
-      `data: ${JSON.stringify({ id: "admission-fixture", choices: [{ delta: { content }, finish_reason: null }] })}\n\n` +
-      `data: ${JSON.stringify({ id: "admission-fixture", choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n` +
-      "data: [DONE]\n\n",
-      { headers: { "Content-Type": "text/event-stream" } },
-    );
+    SUPABASE_URL: supabaseUrl,
+    SUPABASE_PUBLISHABLE_KEY: "test-pub-key",
+    SUPABASE_SECRET_KEY: "test-secret-key",
+    OU_LITELLM_BASE_URL: supabaseUrl,
+    OU_LITELLM_API_KEY: "fixture-token",
+    GUIDED_LEARNING_TEXT_MODEL: "fixture-model",
+    FINALS_AI_ALTERNATE_ENABLED: "false",
+    FINALS_LIVE_AI: "true",
+    FINALS_RATE_LIMIT_KEY: "fixture-rate-limit-key",
+    FINALS_AI_ANON_PER_MINUTE: "5",
+    FINALS_AI_ANON_CONCURRENT: "4",
+    FINALS_AI_ANON_GLOBAL_PER_MINUTE: "100",
+    FINALS_AI_ANON_GLOBAL_CONCURRENT: "10",
+    FINALS_AI_GLOBAL_PER_MINUTE: "1000",
   },
 });
 
-// Seed a teaching page so a cold Worker makes a provider call.
-const endpoint = "http://localhost/api/finals/pharmaceutical-care-i-health-module/custom-exams";
+const endpoint = `http://localhost/api/finals/${course}/guest-ai`;
 const headers = {
   "Content-Type": "application/json",
-  "oai-authenticated-user-id": "admission-student",
-  "oai-authenticated-user-email": "admission-student@sites.test",
+  Origin: "http://localhost",
+  "Sec-Fetch-Site": "same-origin",
+  "CF-Connecting-IP": "203.0.113.10",
 };
-const post = async (payload) => {
-  const response = await worker.dispatchFetch(endpoint, { method: "POST", headers, body: JSON.stringify(payload) });
+const body = JSON.stringify({
+  action: "tutor",
+  mode: "ask",
+  text: "Explain beta-blocker pharmacology",
+});
+const post = async (cookie) => {
+  const response = await worker.dispatchFetch(endpoint, {
+    method: "POST",
+    headers: { ...headers, ...(cookie ? { Cookie: cookie } : {}) },
+    body,
+  });
   const text = await response.text();
   return { response, text, body: text ? JSON.parse(text) : undefined };
 };
 
 try {
-  const database = await worker.getD1Database("DB");
-  for (const migration of (await readdir(new URL("../drizzle/", import.meta.url)))
-    .filter((name) => /^\d{4}_.*\.sql$/.test(name) && name >= "0004_").sort()) {
-    const sql = await readFile(new URL("../drizzle/" + migration, import.meta.url), "utf8");
-    await database.batch(sql.split("--> statement-breakpoint").map((part) => part.trim()).filter(Boolean).map((part) => database.prepare(part)));
-  }
-  const selected=await seedTeaching(await worker.getR2Bucket("BUCKET"),"pharmaceutical-care-i-health-module");
-  const id = crypto.randomUUID();
-  const created = await post({
-    action: "create", id, title: "Admission fixture",
-    settings: { total: 1, multipleChoice: 1, calculations: 0, mode: "study", focus: { kind: "objectives",ids:[selected] } },
-  });
-  assert.equal(created.response.status, 201, created.text);
-  const proposal = await post({ action: "advance", id, revision: created.body.revision });
-  assert.equal(proposal.response.status, 200, proposal.text);
+  const allowed = await post("");
+  assert.equal(allowed.response.status, 200, allowed.text);
+  assert.equal(allowed.body.reply.status, "grounded");
+  const guestCookie = allowed.response.headers.get("set-cookie")?.split(";")[0];
+  assert.ok(guestCookie, "guest tutor must issue a session cookie");
   assert.equal(providerCalls, 1);
-  const admitted = await database.prepare("SELECT COUNT(*) AS total FROM finals_ai_admissions").first();
+  assert.ok(admitRpcCalls >= 1, "provider admission must use admit_ai_call RPC");
+  assert.ok(
+    !studyBatchLog.some((queries) =>
+      queries.some((query) => /INSERT INTO finals_ai_admissions/i.test(query)),
+    ),
+    "provider admission must not emulate admission through study_batch inserts",
+  );
+  const admitted = sqlite
+    .prepare("SELECT COUNT(*) AS total FROM finals_ai_admissions")
+    .get();
   assert.ok(admitted.total >= 1, "an allowed provider call must persist its admission window");
-  const userScope = await database.prepare(`SELECT scope_key,window_start,expires_at FROM finals_ai_admissions
-    WHERE scope_key LIKE 'user:%' LIMIT 1`).first();
+  const userScope = sqlite
+    .prepare(`SELECT scope_key,window_start,expires_at FROM finals_ai_admissions
+      WHERE scope_key LIKE 'user:%' LIMIT 1`)
+    .get();
   assert.ok(userScope, "the admitted provider call must include a per-user scope");
-  await database.batch(Array.from({ length: 200 }, () =>
-    database.prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
-      VALUES (?,?,?,?)`).bind(crypto.randomUUID(), userScope.scope_key, userScope.window_start, userScope.expires_at)));
-  const denied = await post({ action: "advance", id, revision: proposal.body.revision });
+  const globalScope = sqlite
+    .prepare(`SELECT scope_key FROM finals_ai_admissions
+      WHERE scope_key LIKE 'global:%' LIMIT 1`)
+    .get();
+  assert.ok(globalScope, "the admitted provider call must include a striped global scope");
+
+  const fill = sqlite.prepare(
+    `INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
+     VALUES (?,?,?,?)`,
+  );
+  sqlite.exec("BEGIN");
+  for (let i = 0; i < 200; i++) {
+    fill.run(
+      crypto.randomUUID(),
+      userScope.scope_key,
+      userScope.window_start,
+      userScope.expires_at,
+    );
+  }
+  sqlite.exec("COMMIT");
+  const admissionsBefore = sqlite
+    .prepare("SELECT COUNT(*) AS total FROM finals_ai_admissions")
+    .get().total;
+  const adoptBefore = admitRpcCalls;
+
+  const denied = await post(guestCookie);
   assert.equal(denied.response.status, 429, denied.text);
   assert.match(denied.response.headers.get("retry-after") ?? "", /^\d+$/);
+  assert.ok(admitRpcCalls > adoptBefore, "denied admission must still use admit_ai_call RPC");
   assert.equal(providerCalls, 1, "Denied admission must happen before the provider request");
-  const audit = await database.prepare("SELECT COUNT(*) AS total FROM finals_ai_calls").first();
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS total FROM finals_ai_admissions").get().total,
+    admissionsBefore,
+    "Denied admission must not leave orphan admission rows",
+  );
+  const audit = sqlite
+    .prepare("SELECT COUNT(*) AS total FROM finals_ai_calls")
+    .get();
   assert.equal(audit.total, 1, "Denied provider admission must not create a usage row");
-  console.log("AI admission verified atomic per-user limiting, Retry-After, and zero provider/audit writes after denial.");
+  console.log(
+    "AI admission verified atomic per-user limiting, admit_ai_call RPC usage, Retry-After, and zero provider/audit writes after denial.",
+  );
 } finally {
   await worker.dispose();
+  await new Promise((resolve) => server.close(resolve));
+  sqlite.close();
 }
