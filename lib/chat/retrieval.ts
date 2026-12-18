@@ -1,4 +1,5 @@
 import { courses, findCourse } from "@/lib/finals/catalog";
+import { findCourseMeta } from "@/lib/finals/catalog-meta";
 import { retrieveWorkspaceCourseEvidence } from "@/lib/finals/corpus";
 import { askTerms, excerpt } from "@/lib/finals/evidence";
 import { sourceLink } from "@/lib/finals/links";
@@ -50,7 +51,7 @@ const vectorWidth = 256;
 
 export function courseSources(course?: string) {
   return courses.filter(({ id }) => !course || id === course).flatMap(({ id, title }) =>
-    (findCourse(id)?.data.documents ?? []).map((document) => ({
+    (findCourseMeta(id)?.documents ?? []).map((document) => ({
       id: id + ":" + document.id,
       course: title,
       label: document.title,
