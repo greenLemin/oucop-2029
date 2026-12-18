@@ -138,7 +138,9 @@ try {
   await seed({
     user: learner, questions: [futureQuestion], submittedAt: Date.now(), correct: false, reviewSynced: 2, title: "Due review drill",
   }).statement.run();
-  assert.equal((await review(learner)).dueCount, 5);
+  const learnerQueue = await review(learner);
+  assert.equal(learnerQueue.dueCount, 7);
+  assert.ok(learnerQueue.items.length >= 7);
   assert.equal((await rowFor(learner, batch.at(-1).id)).missed, 0, "large question sets span D1 statements");
   assert.equal((await rowFor(learner, futureQuestion.id)).missed, 1);
   assert.ok((await rowFor(learner, futureQuestion.id)).due_at > Date.now(), "a miss from a due drill is scheduled for tomorrow");
@@ -171,6 +173,9 @@ try {
   assert.equal((await rowFor(learner, flagged)).due_at, drill.submittedAt + day, "unflagging does not change the schedule");
 
   await forceDue(scheduled);
+  const queueWithHiddenDue = await review(learner);
+  assert.ok(!queueWithHiddenDue.items.some((item) => item.id === scheduled));
+  assert.equal(queueWithHiddenDue.dueCount, 2, "a resolved row with due_at <= now does not inflate dueCount");
   let secondDrill = await startDue(learner);
   assert.equal(secondDrill.questions[0].id, scheduled);
   secondDrill = await call(learner, "", {
@@ -181,6 +186,18 @@ try {
   assert.equal((await rowFor(learner, scheduled)).streak, 2);
   assert.equal((await review(learner)).dueCount, 0);
   await startDue(learner, 404);
+
+  const resolvedUser = "review-resolved-due";
+  const resolvedQuestion = { ...question, id: "resolved-past-due" };
+  const resolvedAttempt = seed({ user: resolvedUser, questions: [resolvedQuestion], submittedAt: old, correct: true, reviewSynced: 1 });
+  await resolvedAttempt.statement.run();
+  await database.prepare(`
+    INSERT INTO finals_review_state (user_id, course, question_id, attempt_id, flagged, missed, due_at, due_from_flag, streak, last_submission_at, last_submission_id)
+    VALUES (?, ?, ?, ?, 0, 0, ?, 0, 1, ?, ?)
+  `).bind(resolvedUser, course, resolvedQuestion.id, resolvedAttempt.id, old - day, old, resolvedAttempt.id).run();
+  const resolvedQueue = await review(resolvedUser);
+  assert.equal(resolvedQueue.items.length, 0);
+  assert.equal(resolvedQueue.dueCount, 0, "empty visible queue reports dueCount 0 even with a past-due resolved row");
 
   const recovery = { ...question, id: "recover-live-miss" };
   const pending = seed({ user: learner, questions: [recovery], submittedAt: old, correct: false, reviewSynced: 2 });

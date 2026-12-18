@@ -319,7 +319,7 @@ export async function reviewQueue(scope: Scope) {
   const { records, answered, hasSubmissions } = await reviewRecords(scope);
   const importingHistory = await importReviewHistory(scope);
   await refreshCorrectedReviewEntries(scope);
-  const [all, due] = await Promise.all([listReviewState(scope), listDueReview(scope)]);
+  const all = await listReviewState(scope);
   const details = await reviewDetails(scope, all);
   const items: ReviewItem[] = details.flatMap(({ entry, question, missed, response }) => {
     const flagged = Boolean(entry.flagged);
@@ -328,6 +328,11 @@ export async function reviewQueue(scope: Scope) {
       response:typeof response==="string"?response:response?Object.values(response).join(", "):"Unanswered",
       rationale:question.rationale,sourceLabel:question.sources[0]?.label,sourceHref:question.sources[0]?reviewSourceLink(scope.course,question.sources[0]):undefined }] : [];
   });
+  // Derive dueCount from visible items so it stays consistent with the queue and is not capped at 5.
+  // Known boundary: resolved items (missed=0, flagged=0, streak>=1) are excluded here to match items
+  // even though listDueReview can still select them during a spaced-repetition due drill.
+  const now = Date.now();
+  const dueCount = items.filter((item) => item.dueAt !== undefined && item.dueAt <= now).length;
   const objectivePerformance = objectiveScores(scope.data.objectives, records.map(({ question, state }) => reviewQuestion(question, state)));
   const scores = new Map(objectiveScores(scope.data.objectives, answered.map(({ question, state }) =>
     reviewQuestion(question, state))).map((score) => [score.id, score]));
@@ -336,7 +341,7 @@ export async function reviewQueue(scope: Scope) {
     const score = scores.get(objective.id);
     return { ...objective, answered: score?.total ?? 0, correct: score?.correct ?? 0, drillAvailable: available.has(objective.id) };
   });
-  return { items, objectives: objectivePerformance, coverage, hasSubmissions, importingHistory, dueCount: due.length };
+  return { items, objectives: objectivePerformance, coverage, hasSubmissions, importingHistory, dueCount };
 }
 
 export async function quizProgress(scope: Scope) {
