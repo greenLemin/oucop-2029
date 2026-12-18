@@ -7,10 +7,23 @@
 }
 
 .tools {
-  width: min(100%, 820px);
+  width: min(100%, calc(46rem + 2rem));
   margin: 0 auto;
-  padding: 5px 14px;
+  padding: 6px 1rem;
   font-size: 13px;
+}
+
+.modeGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.modeLabel {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .tools select,
@@ -34,17 +47,18 @@
   background: Canvas;
 }
 
-.tools label {
-  display: flex;
+.ocrLabel {
+  display: inline-flex;
   align-items: center;
-  min-height: var(--target-min, 2.75rem);
   gap: 6px;
   margin-left: auto;
+  min-height: var(--target-min, 2.75rem);
   font-size: 12px;
+  color: var(--muted);
   cursor: pointer;
 }
 
-.tools input[type="checkbox"] {
+.ocrLabel input[type="checkbox"] {
   width: var(--target-wcag, 1.5rem);
   height: var(--target-wcag, 1.5rem);
   flex: none;
@@ -192,18 +206,26 @@
   min-height: var(--target-min, 2.75rem);
 }
 
-@media (max-width: 520px) {
+@media (max-width: 767px) {
   .tools {
-    padding: 3px 8px;
-    gap: 4px;
+    padding: 4px 0.65rem;
+    gap: 6px;
     font-size: 12px;
   }
+  .tools select,
+  .actions button,
+  .ocrLabel {
+    min-height: 44px;
+  }
   .tools select {
-    padding-inline: 3px;
+    padding-inline: 8px;
   }
-  .tools label {
-    margin: 0;
+  .ocrLabel {
+    margin-left: 0;
   }
+}
+
+@media (max-width: 520px) {
   .cardList {
     padding: 0 0.9rem;
   }
