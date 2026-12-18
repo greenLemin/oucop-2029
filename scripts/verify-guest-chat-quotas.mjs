@@ -660,7 +660,8 @@ try {
       "CF-Connecting-IP": "198.51.100.19",
     },
   });
-  assert.equal(importRes.status, 204, "tutor-import should transfer guest threads cleanly");
+  assert.equal(importRes.status, 200, "tutor-import should transfer guest threads cleanly");
+  assert.equal((await importRes.json()).status, "imported", "tutor-import should report imported threads");
   const transferred = await mf.dispatchFetch(`${base}/threads/${syncThreadId}`, {
     method: "GET",
     headers: {

@@ -5,6 +5,7 @@ import type { GuestDrillExportRecord } from "./guest-drill-contract";
 import { guestBankDigest, type GuestBank } from "./guest-practice";
 import { isGuestDraftContinuationExpired } from "./guest-merge";
 import { versionTitle } from "./premade";
+import { dueDrillTitle } from "./review-constants";
 
 const dbName = "p2-finals-guest-v1";
 const storeName = "attempts";
@@ -12,7 +13,7 @@ const aiStoreName = "guest-ai";
 const tutorStoreName = "guest-tutor";
 const writtenSyncGraceMs = 2_000;
 export type GuestRecord = {
-  id: string; course: string; version: string | null; kind?: "premade" | "drill" | "ai"; drillType?: "catalog" | "calculation"; title?: string; guestAIId?: string;
+  id: string; course: string; version: string | null; kind?: "premade" | "drill" | "ai"; drillType?: "catalog" | "calculation"; title?: string; dueDrill?: boolean; guestAIId?: string;
   mode: "exam" | "study"; createdAt: number; updatedAt: number;
   deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
   questions: Question[];
@@ -289,7 +290,7 @@ export async function startGuestDrill(course: string, title: string, questions: 
 }
 // Rebuild a study set from the original submissions, including AI and written questions.
 export async function startGuestReview(course: string, sources: { attemptId: string; qid?: string }[],
-  banks: GuestBanks) {
+  banks: GuestBanks, options: { dueDrill?: boolean } = {}) {
   const records = new Map<string, GuestRecord>();
   const questions: Question[] = [];
   const reviewSources: string[] = [];
@@ -309,7 +310,9 @@ export async function startGuestReview(course: string, sources: { attemptId: str
     }
   }
   if (!questions.length) throw new Error("There are no missed questions to retry.");
-  const item = newGuestRecord(course, null, "drill", sources[0].qid ? "Review drill" : "Retry missed questions", questions, "study");
+  const item = newGuestRecord(course, null, "drill",
+    options.dueDrill ? dueDrillTitle : sources[0].qid ? "Review drill" : "Retry missed questions", questions, "study");
+  if (options.dueDrill) item.dueDrill = true;
   item.reviewSources = reviewSources;
   await transact("readwrite", store => store.add(item));
   return summary(item);
@@ -409,24 +412,64 @@ function queueGlobalFlagSync(store: IDBObjectStore, course: string, sourceId: st
   };
 }
 
-function reviewItems(rows: GuestRecord[], globalFlags: Set<string>): GuestReviewItem[] {
-  const latest = new Map<string, { question: Question; item: GuestRecord }>();
+const dayMs = 86_400_000;
+
+export function computeGuestReviewItems(rows: GuestRecord[], globalFlags: Set<string>, now = Date.now()): GuestReviewItem[] {
   const submitted = rows.filter(({ submittedAt }) => submittedAt !== null)
-    .sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0) || b.updatedAt - a.updatedAt);
+    .sort((a, b) => (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.id.localeCompare(b.id));
+  const latest = new Map<string, { question: Question; item: GuestRecord }>();
   for (const item of submitted) {
-    for (const question of item.questions) if (!latest.has(question.id)) latest.set(question.id, { question, item });
+    for (const question of item.questions) latest.set(question.id, { question, item });
+  }
+  const states = new Map<string, { missed: boolean; streak: number; dueAt: number | undefined; dueFromFlag: boolean }>();
+  for (const item of submitted) {
+    const submittedAt = item.submittedAt ?? item.updatedAt;
+    const isDueDrill = (item.dueDrill === true || item.title === dueDrillTitle) && !item.version && item.kind !== "ai";
+    for (const entry of item.questions) {
+      const qid = entry.id;
+      const question = latest.get(qid)!.question;
+      const correct = review(question, item.answers[qid]).correct;
+      const rowFlagged = item.flags.includes(qid);
+      const current = states.get(qid) ?? { missed: false, streak: 0, dueAt: undefined, dueFromFlag: false };
+      if (!correct) {
+        current.missed = true;
+        current.streak = 0;
+        current.dueAt = submittedAt + (isDueDrill ? dayMs : 0);
+        current.dueFromFlag = false;
+      } else {
+        const shouldAdvance = current.missed
+          || (!current.dueFromFlag && current.dueAt !== undefined && current.dueAt <= submittedAt)
+          || (isDueDrill && (current.dueAt === undefined || current.dueAt <= submittedAt));
+        current.missed = false;
+        if (shouldAdvance) {
+          current.dueAt = submittedAt + (current.streak === 0 ? 3 : 7) * dayMs;
+          current.streak = Math.min(current.streak + 1, 2);
+          current.dueFromFlag = false;
+        } else if (current.dueAt === undefined && rowFlagged) {
+          current.dueAt = submittedAt;
+          current.dueFromFlag = true;
+        }
+      }
+      states.set(qid, current);
+    }
   }
   const items = [...latest.entries()].flatMap(([qid, { question, item }]) => {
     const result = review(question, item.answers[qid]);
     const flagged = globalFlags.has(qid);
-    const missed = !result.correct;
-    const history=submitted.filter(row=>row.questions.some(q=>q.id===qid));
-    const streak=history.findIndex(row=>!review(question,row.answers[qid]).correct);
-    const interval=missed?0:streak===1?3:streak>1?7:0;
-    const dueAt=(item.submittedAt??item.updatedAt)+interval*86400000;
-    return missed || flagged || (interval>0 && dueAt<=Date.now()) ? [{ question, dueAt, review: result, attemptId: item.id, flagged, missed, updatedAt: item.submittedAt ?? item.updatedAt }] : [];
+    const state = states.get(qid)!;
+    const missed = state.missed;
+    let dueAt = state.dueAt;
+    if (flagged && dueAt === undefined) dueAt = item.submittedAt ?? item.updatedAt;
+    else if (!flagged && state.dueFromFlag) dueAt = undefined;
+    return missed || flagged || (dueAt !== undefined && dueAt <= now)
+      ? [{ question, dueAt, review: result, attemptId: item.id, flagged, missed, updatedAt: item.submittedAt ?? item.updatedAt }]
+      : [];
   }).sort((a, b) => Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt);
   return items;
+}
+
+function reviewItems(rows: GuestRecord[], globalFlags: Set<string>): GuestReviewItem[] {
+  return computeGuestReviewItems(rows, globalFlags);
 }
 export async function acknowledgeGuestAttempts(ids: string[]): Promise<void> {
   if (!ids.length) return;
@@ -480,7 +523,7 @@ export async function exportGuestAttempts(course?: string): Promise<GuestExportR
 }
 function toGuestDrillExport(row: GuestRecord): GuestDrillExportRecord | undefined {
   if (row.kind !== "drill" || !row.questions.length) return;
-  const common = { id: row.id, course: row.course, title: (row.title ?? "Quick drill").slice(0, 100), mode: row.mode,
+  const common = { id: row.id, course: row.course, title: (row.title ?? "Quick drill").slice(0, 100), ...(row.dueDrill ? { dueDrill: true } : {}), mode: row.mode,
     createdAt: row.createdAt, updatedAt: row.updatedAt, deadline: row.deadline, submittedAt: row.submittedAt,
     answers: row.answers, flags: row.flags, checked: row.checked, cursor: row.cursor };
   if (row.reviewSources) return { ...common, kind: "review", questionIds: row.questions.map(q => q.id), reviewSources: row.reviewSources };
@@ -843,13 +886,76 @@ export async function acknowledgeGuestAIImports(records: GuestAIImportAttempt[])
   });
 }
 
+const studyDbName = "finals-study-v1";
+const studyStoreName = "items";
+const studyGuestOwner = "guest";
+
+export type GuestStudyEntry = {
+  key: string;
+  owner: string;
+  course: string;
+  item: import("./study-items").StudyItem;
+  pending: boolean;
+};
+
+function openStudyDb(): Promise<IDBDatabase> {
+  if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB is unavailable in this browser."));
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(studyDbName, 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains(studyStoreName)) {
+        db.createObjectStore(studyStoreName, { keyPath: "key" }).createIndex("scope", ["owner", "course"]);
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error ?? new Error("Could not open local study storage."));
+  });
+}
+
+export async function listGuestStudyEntries(): Promise<GuestStudyEntry[]> {
+  const database = await openStudyDb();
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction(studyStoreName, "readonly");
+    const request = tx.objectStore(studyStoreName).getAll();
+    tx.oncomplete = () => {
+      database.close();
+      const rows = (request.result as GuestStudyEntry[] | undefined) ?? [];
+      resolve(rows.filter((entry) => entry.owner === studyGuestOwner));
+    };
+    tx.onerror = () => { database.close(); reject(tx.error ?? new Error("Could not read guest study data.")); };
+    tx.onabort = () => { database.close(); reject(tx.error ?? new Error("Could not read guest study data.")); };
+  });
+}
+
+async function clearGuestStudyEntries(): Promise<void> {
+  const database = await openStudyDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = database.transaction(studyStoreName, "readwrite");
+    const store = tx.objectStore(studyStoreName);
+    const request = store.getAll();
+    request.onsuccess = () => {
+      const rows = (request.result as GuestStudyEntry[] | undefined) ?? [];
+      for (const entry of rows) {
+        if (entry.owner === studyGuestOwner) {
+          store.delete(entry.key);
+        }
+      }
+    };
+    tx.oncomplete = () => { database.close(); resolve(); };
+    tx.onerror = () => { database.close(); reject(tx.error ?? new Error("Could not clear guest study data.")); };
+    tx.onabort = () => { database.close(); reject(tx.error ?? new Error("Guest study cleanup was interrupted.")); };
+  });
+}
+
 export async function exportGuestBrowserData() {
-  const [attempts, ai, tutor] = await Promise.all([
+  const [attempts, ai, tutor, study] = await Promise.all([
     transact("readonly", (store) => store.getAll()),
     listAllGuestAI(),
     aiTransact("readonly", (store) => store.getAll(), tutorStoreName),
+    listGuestStudyEntries(),
   ]);
-  return { version: 1 as const, exportedAt: Date.now(), attempts, ai, tutor };
+  return { version: 1 as const, exportedAt: Date.now(), attempts, ai, tutor, study };
 }
 
 export async function clearGuestBrowserData(): Promise<void> {
@@ -863,4 +969,5 @@ export async function clearGuestBrowserData(): Promise<void> {
     tx.onerror = () => { database.close(); reject(tx.error ?? new Error("Could not clear guest browser data.")); };
     tx.onabort = () => { database.close(); reject(tx.error ?? new Error("Guest browser cleanup was interrupted.")); };
   });
+  await clearGuestStudyEntries();
 }

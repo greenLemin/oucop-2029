@@ -20,6 +20,21 @@ export class TransientMergeError extends Error {
   }
 }
 
+export class PermanentMergeError extends Error {
+  readonly kind = "permanent" as const;
+  readonly status?: number;
+
+  constructor(message: string, status?: number) {
+    super(message);
+    this.name = "PermanentMergeError";
+    this.status = status;
+  }
+}
+
+export function classifyMergeError(error: unknown): MergeErrorKind {
+  return error instanceof PermanentMergeError ? "permanent" : "transient";
+}
+
 export function nowMs(): number {
   return Date.now();
 }
@@ -53,6 +68,8 @@ export type MergeFingerprintInput = {
   aiAttempts: FingerprintItem[];
   drafts: FingerprintItem[];
   chats: FingerprintItem[];
+  study?: FingerprintItem[];
+  tutorSync?: boolean;
 };
 
 function sortFingerprintTuples(items: FingerprintItem[]): Array<[string, number]> {
@@ -69,6 +86,8 @@ export function computeMergeFingerprint(input: MergeFingerprintInput): string {
     aiAttempts: sortFingerprintTuples(input.aiAttempts),
     drafts: sortFingerprintTuples(input.drafts),
     chats: sortFingerprintTuples(input.chats),
+    study: sortFingerprintTuples(input.study ?? []),
+    tutorSync: input.tutorSync === true,
   }).slice(0, 200_000);
 }
 

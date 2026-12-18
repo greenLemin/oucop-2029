@@ -147,9 +147,13 @@
 }
 
 .chat-search-wrap input:focus {
-  outline: none;
   border-color: var(--accent-line);
   background: var(--surface);
+}
+
+.chat-search-wrap input:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .chat-search-wrap input::placeholder {
@@ -1258,12 +1262,17 @@
   max-height: 200px;
   padding: 0.25rem 0.35rem;
   border: 0;
-  outline: none;
+  border-radius: var(--radius-xs);
   resize: none;
   background: transparent;
   color: var(--ink);
   font-size: 1rem;
   line-height: 1.5;
+}
+
+.chat-composer textarea:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .chat-composer textarea::placeholder {

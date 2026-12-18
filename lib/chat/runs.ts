@@ -16,7 +16,7 @@ import {
   streamCompletion,
   type ProviderMessage,
 } from "./provider";
-import { indexHistory, retrieveContext } from "./retrieval";
+import { attachmentRows, indexHistory, retrieveContext } from "./retrieval";
 import {
   beginRun,
   branchHistory,
@@ -194,15 +194,17 @@ export async function startRun(
       409,
     );
   }
-  await getThread(owner, threadId);
-  const precursor = options.quizFromId
-    ? await getMessage(threadId, options.quizFromId)
-    : undefined;
+  const thread = await getThread(owner, threadId);
+  const [precursor, missed] = await Promise.all([
+    options.quizFromId
+      ? getMessage(threadId, options.quizFromId)
+      : Promise.resolve(undefined),
+    options.drillQuizId
+      ? missedQuestions(owner, threadId, options.drillQuizId)
+      : Promise.resolve(undefined),
+  ]);
   if (precursor && !precursor.quizEligible)
     throw new FinalsError("This response is not available for a quiz.", 400);
-  const missed = options.drillQuizId
-    ? await missedQuestions(owner, threadId, options.drillQuizId)
-    : undefined;
   if (tutor?.guest)
     await admitGuestChatWrite({
       user: tutor.user,
@@ -216,15 +218,43 @@ export async function startRun(
   const reasoningLimit = guest
     ? GUEST_MAX_REASONING_CHARS
     : defaultReasoningLimit;
-  const run = await beginRun(owner, threadId, options, guest);
+  const run = await beginRun(owner, threadId, options, thread, guest);
 
 
   const flow = new TransformStream<Uint8Array, Uint8Array>();
   const writer = flow.writable.getWriter();
   const encoder = new TextEncoder();
   let cancelled = false;
-  let poll: ReturnType<typeof setInterval> | undefined;
-  let polling = false;
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollStopped = false;
+  const pollIntervalMs = 2500;
+  const stopPolling = () => {
+    pollStopped = true;
+    if (pollTimer !== undefined) {
+      clearTimeout(pollTimer);
+      pollTimer = undefined;
+    }
+  };
+  const schedulePoll = () => {
+    if (pollStopped || signal.aborted) return;
+    pollTimer = setTimeout(() => {
+      pollTimer = undefined;
+      if (pollStopped || signal.aborted) return;
+      void runCancelled(owner, threadId, options.id)
+        .then((result) => {
+          if (result) {
+            cancelled = true;
+            stopper.abort();
+            stopPolling();
+            return;
+          }
+          schedulePoll();
+        })
+        .catch(() => {
+          schedulePoll();
+        });
+    }, pollIntervalMs);
+  };
   let text = "";
   let reasoning = "";
   let reasoningSummary = "";
@@ -270,21 +300,7 @@ export async function startRun(
 
   void (async () => {
     try {
-      poll = setInterval(() => {
-        if (polling) return;
-        polling = true;
-        void runCancelled(owner, threadId, options.id)
-          .then((result) => {
-            if (result) {
-              cancelled = true;
-              stopper.abort();
-            }
-          })
-          .catch(() => {})
-          .finally(() => {
-            polling = false;
-          });
-      }, 2500);
+      schedulePoll();
       await emit("start", {
         runId: options.id,
         userId: run.userId,
@@ -294,20 +310,22 @@ export async function startRun(
         text: tutor ? "Searching " + tutor.title + "…" : "Searching your courses…",
       });
 
-      const active = await getThread(owner, threadId);
-      const skills = await listSkills(owner);
+      const [skills, historyTurns, preloadedAttachments] = await Promise.all([
+        listSkills(owner),
+        branchHistory(threadId, run.userId),
+        attachmentRows(owner, threadId),
+      ]);
       const selected = [
         ...new Set([
-          ...(run.input.threadSkillIds ?? active.threadSkillIds),
+          ...run.threadSkillIds,
           ...(run.input.skillIds ?? []),
         ]),
       ];
       const skillSnapshot = selected.flatMap((id) =>
         skills.filter((skill) => skill.id === id),
       );
-      await snapshotRunSkills(owner, threadId, options.id, skillSnapshot);
       const attachmentIds = run.input.attachmentIds ?? [];
-      const rawHistory = (await branchHistory(threadId, run.userId)).filter(
+      const rawHistory = historyTurns.filter(
         ({ role, status }) =>
           role === "user" || status === "complete" || status === "cancelled",
       );
@@ -333,29 +351,33 @@ export async function startRun(
             turn.text = turn.text.replace(/ *\[S\d+(?:,\s*S\d+)*\]/gi, "");
         }
       }
-      const context = await retrieveContext({
-        course: tutor?.course,
-        tutorPrompt: run.input.preferences?.mode==="hint"?"Hint only. "+run.text:tutor && !precursor ? run.text : undefined,
-        owner,
-        thread: threadId,
-        query,
-        history: rawHistory.slice(0, -2),
-        attachments: attachmentIds,
-        sourceIds: run.input.sourceIds?.length
-          ? run.input.sourceIds
-          : selectedSources(precursor?.citations ?? []),
-        evidenceOnly: Boolean(run.input.evidenceOnly),
-        credential: registry.key,
-        embedding: registry.embedding,
-        model,
-        models: registry.models,
-        signal,
-        onStatus(message) {
-          onStatus(message);
-          // Provider stages can take seconds before retrieval returns.
-          void emitStatus().catch(() => {});
-        },
-      });
+      const [context] = await Promise.all([
+        retrieveContext({
+          course: tutor?.course,
+          tutorPrompt: run.input.preferences?.mode==="hint"?"Hint only. "+run.text:tutor && !precursor ? run.text : undefined,
+          owner,
+          thread: threadId,
+          query,
+          history: rawHistory.slice(0, -2),
+          attachments: attachmentIds,
+          preloadedAttachments,
+          sourceIds: run.input.sourceIds?.length
+            ? run.input.sourceIds
+            : selectedSources(precursor?.citations ?? []),
+          evidenceOnly: Boolean(run.input.evidenceOnly),
+          credential: registry.key,
+          embedding: registry.embedding,
+          model,
+          models: registry.models,
+          signal,
+          onStatus(message) {
+            onStatus(message);
+            // Provider stages can take seconds before retrieval returns.
+            void emitStatus().catch(() => {});
+          },
+        }),
+        snapshotRunSkills(owner, threadId, options.id, skillSnapshot),
+      ]);
       await emitStatus();
       const evidence = context.evidence;
       const preference=run.input.preferences;
@@ -411,8 +433,8 @@ export async function startRun(
       };
       await emit("usage", usage);
 
-      let eligible = false;
-      let quiz = false;
+      let checkQuizEligibility = false;
+      let createdQuiz: Awaited<ReturnType<typeof saveQuiz>> | undefined;
       const wantsQuiz=!run.input.drillQuizId&&(run.input.quiz||run.input.quizFromId||quizIntent.test(run.text));
       const comparisonMissing=preference?.mode==="compare"&&run.input.sourceIds?.some(id=>!selectedSources(evidence).includes(id));
       if (comparisonMissing){
@@ -460,10 +482,9 @@ export async function startRun(
           messages,key:registry.key,alias:model.alias,effort:auxiliaryEffort(model),signal,includeUsage:model.includeUsage,maxTokens:5200
         }));
         // Keep all quotes and supporting links sealed with the answer key until grading.
-        await saveQuiz(owner, threadId, run.assistantId, {
+        createdQuiz = await saveQuiz(owner, threadId, run.assistantId, {
           ...parsed.data,questions,citations:[],
         });
-        quiz = true;
         text = parsed.data.title;
         await emit("delta", { text });
       } else {
@@ -521,16 +542,34 @@ export async function startRun(
             "The model stopped before finishing. The partial answer was saved.",
             502,
           );
-        eligible = await quizEligibility(model, registry.key, text, signal);
+        checkQuizEligibility = true;
       }
+      const eligible = checkQuizEligibility
+        ? await quizEligibility(model, registry.key, text, signal)
+        : false;
+      const quizEligible = !createdQuiz && eligible;
       signal.throwIfAborted();
-      const completed = await save("complete", !quiz && eligible);
+      const completed = await save("complete", quizEligible);
+      stopPolling();
       if (!completed && guest)
         throw new FinalsError(
           "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
           429,
         );
-      const message = await getMessage(threadId, run.assistantId);
+      const message = {
+        id: run.assistantId,
+        parentId: run.userId,
+        role: "assistant" as const,
+        text,
+        status: "complete",
+        studyContext: undefined,
+        reasoning: reasoning || reasoningSummary || undefined,
+        reasoningSummary: reasoningSummary || undefined,
+        citations,
+        usage,
+        quizEligible,
+        quiz: createdQuiz ? { ...createdQuiz, attempt: null } : undefined,
+      };
       await emit("done", { message });
       if (registry.embedding?.alias && context.semantic) {
         await indexHistory({
@@ -541,7 +580,7 @@ export async function startRun(
             { id: run.userId, text: run.text },
             { id: run.assistantId, text },
           ],
-          signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
+          signal: AbortSignal.any([timing, AbortSignal.timeout(3500)]),
         }).catch(() => {});
       }
     } catch (error) {
@@ -564,7 +603,7 @@ export async function startRun(
           .catch(() => {});
       }
     } finally {
-      if (poll !== undefined) clearInterval(poll);
+      stopPolling();
 
       await writer.close().catch(() => {});
     }

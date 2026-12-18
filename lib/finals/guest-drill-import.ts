@@ -6,6 +6,7 @@ import { gradeAnswer, sanitizeAnswer } from "./answers";
 import { calculationImportItemSchema } from "./guest-drill-contract";
 import { reconstructCalculationQuestion } from "./calculation-templates";
 import { db, FinalsError } from "./db";
+import { dueDrillTitle } from "./review-constants";
 import { reviewSubmissionStatements } from "./review-state";
 import type { AttemptState, Question } from "./types";
 
@@ -15,7 +16,7 @@ const answerSchema = z.union([
 ]);
 const common = z.object({
   id: z.string().uuid(), course: z.string().min(1).max(100), kind: z.enum(["catalog", "calculation"]),
-  title: z.string().min(1).max(100), mode: z.enum(["exam", "study"]),
+  title: z.string().min(1).max(100), dueDrill: z.boolean().optional(), mode: z.enum(["exam", "study"]),
   createdAt: z.number().int().positive(), updatedAt: z.number().int().positive(), deadline: z.number().int().positive().nullable(),
   submittedAt: z.number().int().positive().nullable(), answers: z.record(z.string().min(1).max(100), answerSchema),
   flags: z.array(z.string().min(1).max(100)).max(20), checked: z.array(z.string().min(1).max(100)).max(20),
@@ -129,7 +130,7 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
   }));
 
   const acknowledgedIds: string[] = [];
-  const reviewWrites: import("@/db").Statement[] = [];
+  const pendingReview: Array<{ course: string; id: string; submittedAt: number; isDueDrill: boolean; state: AttemptState; questions: Question[] }> = [];
   for (const entry of prepared) {
     const { record, catalog, state, questions } = entry;
     const stored = await database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,
@@ -142,12 +143,16 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
       const score = questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
       await database.prepare("UPDATE finals_attempts SET score=? WHERE id=? AND user_id=? AND submitted_at=?")
         .bind(score, record.id, userId, record.submittedAt).run();
-      if (stored.review_synced !== 1) reviewWrites.push(...reviewSubmissionStatements({ user: userId, course: catalog.id }, {
-        id: record.id, submittedAt: record.submittedAt, isDueDrill: false, state, questions,
-      }));
+      if (stored.review_synced !== 1) pendingReview.push({
+        course: catalog.id, id: record.id, submittedAt: record.submittedAt,
+        isDueDrill: record.dueDrill === true || record.title === dueDrillTitle, state, questions,
+      });
     }
     acknowledgedIds.push(record.id);
   }
+  pendingReview.sort((a, b) => a.submittedAt - b.submittedAt || a.id.localeCompare(b.id));
+  const reviewWrites = pendingReview.flatMap(({ course, id, submittedAt, isDueDrill, state, questions }) =>
+    reviewSubmissionStatements({ user: userId, course }, { id, submittedAt, isDueDrill, state, questions }));
   if (reviewWrites.length) await database.batch(reviewWrites);
   return { acknowledgedIds };
 }
