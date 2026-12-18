@@ -1,6 +1,32 @@
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { allQuestions, drillQuestions, findCourse, objectiveScores, publicQuestion, reviewQuestion, validateCourse } from "../lib/finals/catalog";
 import { findEvidence } from "../lib/finals/evidence";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "cloudflare:workers") return { url: "data:text/javascript,export const env = {};", shortCircuit: true };
+    return nextResolve(specifier, context);
+  },
+});
+
+const { Statement } = await import("../db");
+const { LATEST_COURSE_PRACTICE_VERSIONS_SQL } = await import("../lib/finals/attempts");
+
+{
+  const now = 1_700_000_000_000;
+  const compiled = new Statement(LATEST_COURSE_PRACTICE_VERSIONS_SQL)
+    .bind("user-1", "pharmacy-practice-iii", now)
+    .compile();
+  assert.match(compiled.query, /\)\s+AS\s+ranked\s+WHERE\s+rank=1\b/);
+  assert.ok(compiled.query.includes('AS "submittedAt"'));
+  assert.ok(compiled.query.includes("AS rank "));
+  assert.ok(!compiled.query.includes("?"));
+  assert.ok(compiled.query.includes("user_id=($1->>0)"));
+  assert.ok(compiled.query.includes("course=($1->>1)"));
+  assert.ok(compiled.query.includes("deadline>($1->>2)::bigint"));
+  assert.deepEqual(compiled.args, ["user-1", "pharmacy-practice-iii", now]);
+}
 
 const course = findCourse("pharmacy-practice-iii");
 assert.ok(course);

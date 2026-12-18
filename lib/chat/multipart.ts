@@ -40,7 +40,61 @@ async function session(thread: string, user: string, id: string) {
   if (!r) throw new FinalsError("Upload not found.", 404);
   return r;
 }
-const LEASE_MS = 60 * 60 * 1000;
+export const UPLOAD_LEASE_MS = 60 * 60 * 1000;
+
+function isMissingMultipartUploadError(error: unknown): boolean {
+  if (typeof error === "string") {
+    return /\b(NoSuchUpload|10024|404)\b|not\s*found|does not exist|no such upload/i.test(
+      error,
+    );
+  }
+  if (!error || typeof error !== "object") return false;
+  const err = error as {
+    name?: unknown;
+    code?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    message?: unknown;
+    cause?: unknown;
+    $metadata?: { httpStatusCode?: unknown };
+  };
+  if (
+    err.name === "NoSuchUpload" ||
+    err.code === "NoSuchUpload" ||
+    err.code === 10024 ||
+    err.code === "10024" ||
+    err.status === 404 ||
+    err.statusCode === 404 ||
+    err.$metadata?.httpStatusCode === 404
+  ) {
+    return true;
+  }
+  if (
+    typeof err.message === "string" &&
+    /\b(NoSuchUpload|10024|404)\b|not\s*found|does not exist|no such upload/i.test(
+      err.message,
+    )
+  ) {
+    return true;
+  }
+  if (err.cause && err.cause !== error) {
+    return isMissingMultipartUploadError(err.cause);
+  }
+  return false;
+}
+
+export async function abortMultipartUploadIfExists(
+  objectKey: string,
+  uploadId: string,
+) {
+  try {
+    await bucket().resumeMultipartUpload(objectKey, uploadId).abort();
+  } catch (error) {
+    if (isMissingMultipartUploadError(error)) return;
+    throw error;
+  }
+}
+
 export async function acquireUpload(id: string, state: string) {
   const token = crypto.randomUUID(),
     now = Date.now();
@@ -48,7 +102,7 @@ export async function acquireUpload(id: string, state: string) {
     .prepare(
       "UPDATE chat_upload_sessions SET state=?, lease_token=?, lease_at=? WHERE attachment_id=? AND (state='open' OR (state IN ('part','completing','deleting') AND lease_at < ?))",
     )
-    .bind(state, token, now, id, now - LEASE_MS)
+    .bind(state, token, now, id, now - UPLOAD_LEASE_MS)
     .run();
   if (!result.meta.changes)
     throw new FinalsError("Another upload operation is in progress.", 409);

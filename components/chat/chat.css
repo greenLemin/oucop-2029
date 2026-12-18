@@ -410,7 +410,7 @@
 
 .chat-older-btn:hover {
   color: var(--ink);
-  border-color: var(--line-strong);
+  border-color: var(--control-line);
 }
 
 .chat-welcome {
@@ -489,7 +489,7 @@
 
 .chat-checkpoint-divider button:hover {
   color: var(--ink);
-  border-color: var(--line-strong);
+  border-color: var(--control-line);
 }
 
 .chat-turn {
@@ -696,51 +696,51 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) .chat-code .hljs-comment,
   :root:not([data-theme="light"]) .chat-code .hljs-quote {
-    color: var(--muted, #9CA3B4);
+    color: var(--muted);
   }
   :root:not([data-theme="light"]) .chat-code .hljs-keyword,
   :root:not([data-theme="light"]) .chat-code .hljs-selector-tag,
   :root:not([data-theme="light"]) .chat-code .hljs-type {
-    color: #B5A0FF;
+    color: var(--code-keyword);
   }
   :root:not([data-theme="light"]) .chat-code .hljs-string,
   :root:not([data-theme="light"]) .chat-code .hljs-attr,
   :root:not([data-theme="light"]) .chat-code .hljs-regexp {
-    color: var(--good, #6EE0A8);
+    color: var(--good);
   }
   :root:not([data-theme="light"]) .chat-code .hljs-title,
   :root:not([data-theme="light"]) .chat-code .hljs-section,
   :root:not([data-theme="light"]) .chat-code .hljs-name {
-    color: var(--info, #6AD4E2);
+    color: var(--info);
   }
   :root:not([data-theme="light"]) .chat-code .hljs-number,
   :root:not([data-theme="light"]) .chat-code .hljs-literal {
-    color: var(--caution, #F5C469);
+    color: var(--caution);
   }
 }
 
 :root[data-theme="dark"] .chat-code .hljs-comment,
 :root[data-theme="dark"] .chat-code .hljs-quote {
-  color: var(--muted, #9CA3B4);
+  color: var(--muted);
 }
 :root[data-theme="dark"] .chat-code .hljs-keyword,
 :root[data-theme="dark"] .chat-code .hljs-selector-tag,
 :root[data-theme="dark"] .chat-code .hljs-type {
-  color: #B5A0FF;
+  color: var(--code-keyword);
 }
 :root[data-theme="dark"] .chat-code .hljs-string,
 :root[data-theme="dark"] .chat-code .hljs-attr,
 :root[data-theme="dark"] .chat-code .hljs-regexp {
-  color: var(--good, #6EE0A8);
+  color: var(--good);
 }
 :root[data-theme="dark"] .chat-code .hljs-title,
 :root[data-theme="dark"] .chat-code .hljs-section,
 :root[data-theme="dark"] .chat-code .hljs-name {
-  color: var(--info, #6AD4E2);
+  color: var(--info);
 }
 :root[data-theme="dark"] .chat-code .hljs-number,
 :root[data-theme="dark"] .chat-code .hljs-literal {
-  color: var(--caution, #F5C469);
+  color: var(--caution);
 }
 
 .chat-markdown table {
@@ -1286,7 +1286,7 @@
 
 .chat-plus-btn:hover:not(:disabled) {
   background: var(--paper-raised);
-  border-color: var(--line-strong);
+  border-color: var(--control-line);
 }
 
 /* Subtle Context Ring */
@@ -1299,23 +1299,19 @@
   border-radius: 999px;
   background: transparent;
   color: var(--muted);
-  opacity: 0.45;
-  transition: opacity 120ms ease, background-color 120ms ease;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .chat-context-ring:hover,
 .chat-context-ring:focus-visible {
-  opacity: 1;
   background: var(--paper-raised);
 }
 
 .chat-context-ring.is-mid {
-  opacity: 0.8;
   color: var(--caution);
 }
 
 .chat-context-ring.is-high {
-  opacity: 1;
   color: var(--danger);
 }
 
@@ -1622,7 +1618,7 @@
 }
 
 .chat-effort-chip:hover {
-  border-color: var(--line-strong);
+  border-color: var(--control-line);
 }
 
 .chat-effort-chip.is-selected {
