@@ -26,7 +26,7 @@ type Props = {
 
 export function CourseWorkspace({ customOnly, course, format, view, documents, objectives, versions, versionActivity, open, expired, activityUnavailable, calculationTopics, attempt, question, practiceTool }: Props) {
   if (view === "materials") return <Materials course={course} documents={documents} />;
-  if (view === "review") return <Review customOnly={customOnly} hasPreset={versions.length > 0} course={course} objectives={objectives} />;
+  if (view === "review") return <Review customOnly={customOnly} hasPreset={versions.length > 0} course={course} documents={documents} objectives={objectives} />;
   return attempt
     ? <Exam customOnly={customOnly} course={course} id={attempt} initialQuestion={question} formulaPages={format.formulaPages} pointsPerQuestion={format.pointsPerQuestion} />
     : <Practice customOnly={customOnly} documents={documents} course={course} objectives={objectives} versions={versions} versionActivity={versionActivity} open={open} expired={expired}

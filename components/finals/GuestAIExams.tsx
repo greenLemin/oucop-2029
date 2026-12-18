@@ -419,14 +419,19 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
           <label className="field">Question count<select value={boundedTotal} onChange={(event) => { const value = Number(event.target.value); setTotal(value); setCalculations((before) => Math.min(before, value)); }}>{countChoices.map((count) => <option key={count} value={count}>{count} {count === 1 ? "question" : "questions"}</option>)}</select></label>
           {canCalculate && <label className="field">Calculation questions<select value={effectiveCalculations} onChange={(event) => setCalculations(Number(event.target.value))}>{Array.from({ length: boundedTotal + 1 }, (_, value) => value).map((count) => <option key={count} value={count}>{count}</option>)}</select></label>}
         </div>
-        {scope !== "all" && <fieldset className="focus-picker"><legend>{scope === "lectures" ? "Lecture topics" : "Learning objectives"}</legend>
+        {scope !== "all" && (() => {
+          const query = focusSearch.trim().toLowerCase();
+          const matchesObjective = (objective: Objective) =>
+            !query || `${objective.id} ${objective.title} ${objective.topic}`.toLowerCase().includes(query);
+          return <fieldset className="focus-picker"><legend>{scope === "lectures" ? "Lecture topics" : "Learning objectives"}</legend>
           <input placeholder="Search lectures or objectives" aria-label="Search lectures or objectives" value={focusSearch} onChange={(event) => setFocusSearch(event.target.value)} />
-          <div className="custom-options">{topics.filter((topic) => scope === "lectures" ? topic.toLowerCase().includes(focusSearch.toLowerCase()) : objectives.some((objective) => objective.topic === topic && (objective.title + " " + topic).toLowerCase().includes(focusSearch.toLowerCase()))).map((topic) => scope === "lectures"
+          <div className="custom-options">{topics.filter((topic) => scope === "lectures" ? (!query || topic.toLowerCase().includes(query)) : objectives.some((objective) => objective.topic === topic && matchesObjective(objective))).map((topic) => scope === "lectures"
             ? <label key={topic}><input type="checkbox" checked={focusIds.includes(topic)} onChange={() => toggleFocus(topic)} />{topic}</label>
-            : <fieldset key={topic}><legend>{topic}</legend>{objectives.filter(({ topic: group }) => group === topic && (objectives.find((objective) => objective.topic === group && (objective.title + " " + topic).toLowerCase().includes(focusSearch.toLowerCase())) !== undefined)).map(({ id, title: label }) =>
+            : <fieldset key={topic}><legend>{topic}</legend>{objectives.filter((objective) => objective.topic === topic && matchesObjective(objective)).map(({ id, title: label }) =>
               <label key={id}><input type="checkbox" checked={focusIds.includes(id)} onChange={() => toggleFocus(id)} />{label}</label>)}</fieldset>)}</div>
           <p className="muted">{focusIds.length ? `${focusIds.length} selected` : "Select at least one item to generate an exam."}</p>
-        </fieldset>}
+        </fieldset>;
+        })()}
         <details className="builder-options">
           <summary>
             <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />

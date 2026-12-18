@@ -131,9 +131,15 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const revisions = guestPractice ? await guestRevisions(course, catalog.data, versions).catch(() => null) : null;
   const drillableIds = guestPractice && !attemptId && revisions
     ? [...new Set(guestDrillPool(catalog.data, versions).flatMap(q => q.objectiveIds))] : [];
-  // Evidence page lists are used server-side. The picker and local grader
-  // need only the objective labels, including those on historical attempts.
-  const guestObjectives = catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic }));
+  // Preserve verified evidencePages and coveragePriority so guest Objectives
+  // can link directly to cited PDF pages and filter prioritized objectives.
+  const guestObjectives = catalog.data.objectives.map(({ id, title, topic, coveragePriority, evidencePages }) => ({
+    id,
+    title,
+    topic,
+    ...(coveragePriority ? { coveragePriority } : {}),
+    ...(evidencePages?.length ? { evidencePages } : {}),
+  }));
   const activeIds = new Set(objectives.map(o => o.id));
 
   const courseList = activeCourses.map(({ id, title, code }) => ({ id, title, code }));
