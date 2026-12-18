@@ -468,6 +468,7 @@
   flex-wrap: wrap;
   gap: 1rem .75rem;
   padding: .1rem .2rem 0;
+  margin-bottom: .6rem;
 }
 .activePill {
   display: inline-flex;

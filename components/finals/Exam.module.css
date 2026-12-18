@@ -62,7 +62,7 @@
   letter-spacing: 0;
   overflow-wrap: anywhere;
 }
-.exam :global(.question-numbers) { grid-template-columns: repeat(auto-fill, minmax(var(--target-min, 2.75rem), 1fr)); }
+.exam :global(.question-numbers) { grid-template-columns: repeat(5, minmax(var(--target-min, 2.75rem), 1fr)); }
 .exam :global(.question-numbers button) { min-height: var(--target-min, 2.75rem); min-width: var(--target-min, 2.75rem); font-size: .875rem; padding: 0; }
 .exam :global(.question-numbers button .question-state-icon) { position: absolute; bottom: .1rem; right: .15rem; stroke-width: 3; }
 .exam :global(.question-numbers button .question-flag-icon) { position: absolute; top: .14rem; right: .14rem; stroke-width: 2.2; fill: currentColor; color: var(--caution); }

@@ -3348,7 +3348,7 @@
 
   .question-numbers {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(var(--target-min), 1fr));
+    grid-template-columns: repeat(5, minmax(var(--target-min), 1fr));
     gap: .25rem;
   }
 

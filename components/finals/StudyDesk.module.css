@@ -344,19 +344,31 @@
 .checks li {
   display: flex;
   align-items: center;
-  gap: .6rem;
+  gap: .75rem;
   min-height: var(--target-min, 2.75rem);
 }
 
 .checks label {
-  display: inline;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
   margin: 0;
   cursor: pointer;
+}
+
+.checks .checkControl {
+  flex: none;
+  width: var(--target-min, 2.75rem);
+  height: var(--target-min, 2.75rem);
+  margin-inline: -0.625rem;
 }
 
 .checks input {
   width: var(--target-wcag, 1.5rem);
   height: var(--target-wcag, 1.5rem);
+  margin: 0;
   flex-shrink: 0;
   cursor: pointer;
 }
