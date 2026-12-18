@@ -2,17 +2,17 @@
 import StudyDesk from "./StudyDesk";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertCircle, Bookmark, ChevronDown, MessageCircle, RotateCcw } from "lucide-react";
+import { AlertCircle, Bookmark, ChevronDown, MessageCircle } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
 import { DEFAULT_DAILY_REVIEW_CAP } from "@/lib/finals/study-plan";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
-import { Empty, Notice, PracticeChoices, type PracticeTool } from "./Shared";
+import { Empty, Notice, type PracticeTool } from "./Shared";
 import { AsyncLoadingState, RecoverableErrorBanner } from "@/components/ui/async-state";
 import { CustomExams } from "./CustomExams";
+import { PracticeWorkspace, type PracticeAdapter } from "./PracticeWorkspace";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
-import { ExamSettings, PremadePicker } from "./PremadePicker";
 
 function useStart(course: string) {
   const request = useRef<{ key: string; id: string } | undefined>(undefined);
@@ -44,104 +44,69 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   open: AttemptSummary | null; expired: AttemptSummary | null; activityUnavailable: boolean; calculationTopics: string[]; format: PracticeFormat;
   initialTool?: PracticeTool;
 }) {
-  const hasPreset = versions.length > 0;
-  const hasDrills = hasPreset || calculationTopics.length > 0;
-  const [tool, setTool] = useState<PracticeTool>(initialTool ?? (hasPreset ? "premade" : "ai"));
-  const [version, setVersion] = useState(versions[0]);
-  const [mode, setMode] = useState<"exam" | "study">("exam");
-  const [minutes, setMinutes] = useState("");
-  const [focus, setFocus] = useState("mixed");
-  useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
-  const [calculationFocus, setCalculationFocus] = useState("mixed");
-  const { start, busy, error } = useStart(course);
+  const { start, error } = useStart(course);
+  const [history, setHistory] = useState<AttemptSummary[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(true);
 
   useEffect(() => {
-    const restore = () => {
-      const tool = new URLSearchParams(location.search).get("tool");
-      setTool(tool === "drills" && hasDrills ? "drills" : tool === "ai" || !hasPreset ? "ai" : "premade");
-    };
-    window.addEventListener("popstate", restore);
-    return () => window.removeEventListener("popstate", restore);
-  }, [hasDrills, hasPreset]);
+    const controller = new AbortController();
+    void getData<AttemptsData>(course, { view: "attempts" }, controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setHistory(data.attempts);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted) setLoadingHistory(false);
+      });
+    return () => controller.abort();
+  }, [course]);
 
-  function selectTool(next: PracticeTool) {
-    const url = new URL(location.href);
-    url.searchParams.set("tool", next);
-    window.history.pushState(window.history.state, "", url);
-    setTool(next);
-  }
+  const adapter: PracticeAdapter = {
+    data: {
+      open,
+      expired,
+      versionActivity,
+      history,
+      loadingHistory,
+      activityUnavailable,
+    },
+    error,
+    startPremade: async ({ version, mode, minutes }) => {
+      await start({ version, mode, ...(minutes ? { minutes } : {}) });
+    },
+    startQuickDrill: async (focus) => {
+      await start({ mode: "study", focus });
+    },
+    startCalculationDrill: async (calculationFocus) => {
+      await start({ mode: "study", calculationFocus });
+    },
+    openAttempt: (id) => {
+      location.assign(attemptLink(course, id));
+    },
+    aiWorkspace: ({ onPremade }) => (
+      <CustomExams
+        course={course}
+        objectives={objectives}
+        documents={documents}
+        customOnly={customOnly}
+        onPremade={onPremade}
+      />
+    ),
+  };
 
-  return <div className="workspace">
-    <PracticeChoices selected={tool} onSelect={selectTool} hasPremade={hasPreset} hasDrills={hasDrills} />
-    {activityUnavailable && <Notice error>Couldn’t check for unfinished or timed practice.{" "}
-      <a className="text-link" href={courseLink(course) + "?view=practice"}>Try again</a></Notice>}
-    {expired && <div className="resume">
-      <div><strong>Time ended</strong><p>{expired.title}</p></div>
-      <a className="button secondary" href={attemptLink(course, expired.id)}>View results</a>
-    </div>}
-    {open && <div className="resume">
-      <div><strong>{open.title} in progress</strong><p>{open.answered} of {open.total} answered</p></div>
-      <a className="button secondary" href={attemptLink(course, open.id)}>Resume {open.version || open.customExamId ? "exam" : "practice"}</a>
-    </div>}
-    {error && <Notice error>{error}</Notice>}
-    {tool === "premade" && hasPreset &&
-      <section className="panel practice-panel practice-primary" aria-labelledby="exam-launch-title">
-        <h2 id="exam-launch-title">Choose an exam</h2>
-        <form className="form-stack" onSubmit={(event) => {
-          event.preventDefault();
-          void start({ version, mode, ...(minutes ? { minutes: Number(minutes) } : {}) });
-        }}>
-          <PremadePicker activity={versionActivity} course={course} versions={versions} details={format.versions} minutes={format.suggestedMinutes} points={format.pointsPerQuestion}
-            value={version} onSelect={setVersion} documents={documents} name="version" />
-
-          <ExamSettings version={version} mode={mode} minutes={minutes}
-            setMode={setMode} setMinutes={setMinutes} busy={busy} />
-        </form>
-      </section>}
-
-    {tool === "drills" && hasPreset &&
-      <section className="panel practice-panel" aria-labelledby="drill-launch-title">
-        <div className="panel-heading"><RotateCcw aria-hidden="true" size={20} /><h2 id="drill-launch-title">Quick drills</h2></div>
-        <p>Practice up to 10 questions with immediate feedback.</p>
-        <form className="form-stack" onSubmit={(event) => {
-          event.preventDefault();
-          void start({ mode: "study", focus });
-        }}>
-          <label className="field">What to practice
-            <select value={focus} onChange={(event) => setFocus(event.target.value)}>
-              <option value="mixed">Mixed practice</option>
-              {[...new Set(objectives.map(({ topic }) => topic))].map((topic) => <optgroup key={topic} label={topic}>
-                <option value={topic}>All {topic}</option>
-                {objectives.filter((item) => item.topic === topic).map((item) => <option key={item.id} value={item.id}>{item.id} · {item.title}</option>)}
-              </optgroup>)}
-            </select>
-          </label>
-          <button type="submit" className="button primary" disabled={busy}>Start drill</button>
-        </form>
-      </section>}
-
-    {tool === "drills" && calculationTopics.length > 0 && <section className="panel" aria-labelledby="calculation-drill">
-      <div className="panel-heading"><h2 id="calculation-drill">Practice calculations</h2></div>
-      <p>Three written problems with fresh values and immediate feedback.</p>
-      <form className="form-stack" onSubmit={(event) => {
-        event.preventDefault();
-        void start({ mode: "study", calculationFocus });
-      }}>
-        <label className="field narrow">Calculation topic
-          <select value={calculationFocus} onChange={(event) => setCalculationFocus(event.target.value)}>
-            <option value="mixed">Mixed calculations</option>
-            {calculationTopics.map((topic) => <option key={topic} value={topic}>{topic}</option>)}
-          </select>
-        </label>
-        <button type="submit" className="button secondary" disabled={busy}>Start calculation drill</button>
-      </form>
-    </section>}
-
-    <div className="ai-workspace" hidden={tool !== "ai"}>
-      <CustomExams course={course} objectives={objectives} documents={documents} customOnly={customOnly}
-        onPremade={hasPreset ? () => selectTool("premade") : undefined} />
-    </div>
-  </div>;
+  return (
+    <PracticeWorkspace
+      course={course}
+      documents={documents}
+      objectives={objectives}
+      versions={versions}
+      format={format}
+      calculationTopics={calculationTopics}
+      initialTool={initialTool}
+      premadeName="version"
+      adapter={adapter}
+    />
+  );
 }
 
 type ReviewData = {

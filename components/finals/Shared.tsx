@@ -5,8 +5,9 @@ import { ClipboardList, FileText, Sparkles, Zap } from "lucide-react";
 import { useAnnounce, type AnnouncePoliteness } from "@/components/a11y/LiveAnnouncer";
 import { sourceLink } from "@/lib/finals/links";
 import type { Source } from "@/lib/finals/types";
+import type { PracticeTool } from "@/lib/finals/practice-tools";
 
-export type PracticeTool = "premade" | "ai" | "drills";
+export type { PracticeTool };
 
 const puaSymbolMap: Record<string, string> = {
   "\uF0E9": "↑",
