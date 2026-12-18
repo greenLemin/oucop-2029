@@ -1,6 +1,75 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { allQuestions, drillQuestions, findCourse, objectiveScores, publicQuestion, reviewQuestion, validateCourse } from "../lib/finals/catalog";
 import { findEvidence } from "../lib/finals/evidence";
+
+const SQL_CLAUSE_KEYWORDS = new Set([
+  "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "NATURAL",
+  "ON", "USING", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "UNION",
+  "INTERSECT", "EXCEPT", "FETCH", "FOR", "WINDOW", "SET", "VALUES",
+  "SELECT", "RETURNING", "AND", "OR", "INTO", "FROM",
+]);
+
+function walkTsFiles(dir: string): string[] {
+  const files: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) files.push(...walkTsFiles(full));
+    else if (/\.(ts|tsx)$/.test(entry.name)) files.push(full);
+  }
+  return files;
+}
+
+function findUnaliasedFromSubqueries(source: string): string[] {
+  const violations: string[] = [];
+  for (const match of source.matchAll(/(?<![.\w$])\bFROM\s*\(\s*(?:SELECT|WITH)\b/gi)) {
+    const openIndex = source.indexOf("(", match.index);
+    let depth = 0;
+    let inSingleQuote = false;
+    let closeIndex = -1;
+    for (let i = openIndex; i < source.length; i++) {
+      const ch = source[i];
+      if (inSingleQuote) {
+        if (ch === "'") {
+          if (source[i + 1] === "'") i++;
+          else inSingleQuote = false;
+        }
+        continue;
+      }
+      if (ch === "'") inSingleQuote = true;
+      else if (ch === "(") depth++;
+      else if (ch === ")") {
+        depth--;
+        if (depth === 0) {
+          closeIndex = i;
+          break;
+        }
+      }
+    }
+    if (closeIndex === -1) continue;
+    const after = source.slice(closeIndex + 1);
+    const aliasMatch = /^\s*(AS\s+)?([a-zA-Z_][a-zA-Z0-9_]*|"[a-zA-Z_][a-zA-Z0-9_]*")/i.exec(after);
+    const hasAlias = Boolean(
+      aliasMatch &&
+        (aliasMatch[1] || !SQL_CLAUSE_KEYWORDS.has(aliasMatch[2].toUpperCase())),
+    );
+    if (!hasAlias) {
+      violations.push(source.slice(match.index, Math.min(source.length, closeIndex + 40)).replace(/\s+/g, " "));
+    }
+  }
+  return violations;
+}
+
+const libDir = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../lib");
+for (const file of walkTsFiles(libDir)) {
+  const violations = findUnaliasedFromSubqueries(fs.readFileSync(file, "utf8"));
+  assert.deepEqual(
+    violations,
+    [],
+    `Unaliased SQL FROM subquery in ${path.relative(process.cwd(), file)}: ${violations.join("; ")}`,
+  );
+}
 
 const course = findCourse("pharmacy-practice-iii");
 assert.ok(course);

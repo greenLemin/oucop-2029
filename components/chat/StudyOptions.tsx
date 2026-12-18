@@ -1,8 +1,12 @@
+"use client";
+
 import type { ReactNode } from "react";
+import { useEffect, useRef } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import {modes, type Preferences} from "@/lib/chat/study";
 import { remarkCitationLinks } from "./citations";
 import type {Message} from "./types";
@@ -28,7 +32,7 @@ export function ChatMarkdownLink({ href, children }: { href?: string; children?:
   );
 }
 
-export function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:(value:Preferences)=>void;ocr:boolean;setOcr:(v:boolean)=>void;busy:boolean}) {
+export function StudyOptions({value,set,ocr,setOcr,busy,allowOcr=true}:{value:Preferences;set:(value:Preferences)=>void;ocr:boolean;setOcr:(v:boolean)=>void;busy:boolean;allowOcr?:boolean}) {
   const practice=value.mode==="quiz"||value.mode==="cards";
   return <div className={styles.tools} aria-label="Study settings">
     <select aria-label="Study mode" disabled={busy} value={value.mode} onChange={e=>set({...value,mode:e.target.value as Preferences["mode"]})}>
@@ -37,7 +41,7 @@ export function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:
     {practice?<><select disabled={busy} aria-label="Number of items" value={value.count} onChange={e=>set({...value,count:Number(e.target.value)})}>
       {[1,3,5,8,10,12].map(n=><option key={n} value={n}>{n} {value.mode==="quiz"?"Q":n===1?"card":"cards"}</option>)}
     </select><select disabled={busy} aria-label="Difficulty" value={value.difficulty} onChange={e=>set({...value,difficulty:e.target.value as Preferences["difficulty"]})}><option value="foundational">Foundational</option><option value="exam">Exam level</option><option value="challenge">Challenge</option></select></>:<select aria-label="Answer length" disabled={busy} value={value.depth} onChange={e=>set({...value,depth:e.target.value as Preferences["depth"]})}><option value="brief">Brief</option><option value="standard">Standard</option><option value="detailed">Detailed</option></select>}
-    <label title="Read scanned pages on this device when attaching a PDF"><input type="checkbox" checked={ocr} disabled={busy} onChange={e=>setOcr(e.target.checked)}/> Scan PDFs</label>
+    {allowOcr && <label title="Read scanned pages on this device when attaching a PDF"><input type="checkbox" checked={ocr} disabled={busy} onChange={e=>setOcr(e.target.checked)}/> Scan PDFs</label>}
   </div>
 }
 export type Library=ReturnType<typeof useStudy> & {href:string; review:string};
@@ -46,6 +50,14 @@ export const cardLines=(m:Message)=>m.text.split("\n").flatMap(line=>{
   return match?[{title:match[1],body:match[2]}]:[];
 });
 export function SaveResponse({m,library,follow}:{m:Message;library?:Library;follow:(prompt:string)=>void}){
+  const announce = useAnnounce();
+  const prevStatus = useRef(library?.status);
+  useEffect(() => {
+    const status = library?.status;
+    if (prevStatus.current === status) return;
+    prevStatus.current = status;
+    if (status && status !== "Loading…") announce(status, "polite");
+  }, [library?.status, announce]);
   const cards=cardLines(m);
   const id="answer-"+m.id;
   const saved=library?.items.some(i=>i.id===id)||(cards.length>0&&cards.every(c=>library?.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase())));

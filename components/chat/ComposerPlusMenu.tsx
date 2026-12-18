@@ -2,15 +2,24 @@
 
 import {
   BookOpen,
+  Check,
+  ClipboardCheck,
   FolderOpen,
+  GraduationCap,
   Paperclip,
   Plus,
   Sparkles,
 } from "lucide-react";
-import { useAnchoredPopover } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 
 type Props = {
   courseTitle?: string;
+  uploadsAllowed?: boolean;
+  signInHref?: string;
+  study: boolean;
+  onToggleStudy: () => void;
+  quiz: boolean;
+  onToggleQuiz: () => void;
   activeSkillCount: number;
   focusedSourceCount: number;
   evidenceOnly: boolean;
@@ -24,6 +33,12 @@ type Props = {
 
 export function ComposerPlusMenu({
   courseTitle,
+  uploadsAllowed = true,
+  signInHref,
+  study,
+  onToggleStudy,
+  quiz,
+  onToggleQuiz,
   activeSkillCount,
   focusedSourceCount,
   evidenceOnly,
@@ -34,8 +49,8 @@ export function ComposerPlusMenu({
   onOpenFiles,
   disabled,
 }: Props) {
-  const { id, triggerRef, popoverRef, open, close } =
-    useAnchoredPopover("start");
+  const { id, triggerRef, popoverRef, open, close, onKeyDown } =
+    useAnchoredMenu("top", "start");
 
   return (
     <div className="chat-plus-wrap">
@@ -44,7 +59,7 @@ export function ComposerPlusMenu({
         type="button"
         className="chat-plus-btn"
         popoverTarget={id}
-        aria-label="Add files, sources, or skills"
+        aria-label="Add files, study modes, or skills"
         aria-expanded={open}
         disabled={disabled}
       >
@@ -57,28 +72,79 @@ export function ComposerPlusMenu({
         popover="auto"
         className="chat-popover chat-plus-popover"
         data-align="start"
+        role="dialog"
         aria-label="Composer options"
+        onKeyDown={onKeyDown}
       >
+        {uploadsAllowed ? (
+          <button
+            type="button"
+            className="chat-menu-item"
+            onClick={() => {
+              close({ restoreFocus: false });
+              onAttachClick();
+            }}
+          >
+            <Paperclip size={16} aria-hidden="true" />
+            <span className="chat-menu-text">
+              <strong>Attach files or media</strong>
+              <small>PDFs, slides, docs, images, or video</small>
+            </span>
+          </button>
+        ) : signInHref ? (
+          <a
+            className="chat-menu-item"
+            href={signInHref}
+            target="_top"
+            onClick={() => close({ restoreFocus: false })}
+          >
+            <Paperclip size={16} aria-hidden="true" />
+            <span className="chat-menu-text">
+              <strong>Sign in to attach files</strong>
+              <small>Upload PDFs, slides, docs, images, or video</small>
+            </span>
+          </a>
+        ) : null}
+
         <button
           type="button"
-          className="chat-menu-item"
+          className={"chat-menu-item" + (study ? " is-active" : "")}
+          aria-pressed={study}
           onClick={() => {
+            onToggleStudy();
             close();
-            onAttachClick();
           }}
         >
-          <Paperclip size={16} aria-hidden="true" />
+          <GraduationCap size={16} aria-hidden="true" />
           <span className="chat-menu-text">
-            <strong>Attach files or media</strong>
-            <small>PDFs, slides, docs, images, or video</small>
+            <strong>Study mode</strong>
+            <small>Guides you step by step with hints</small>
           </span>
+          {study && <Check size={15} className="chat-menu-check" aria-hidden="true" />}
+        </button>
+
+        <button
+          type="button"
+          className={"chat-menu-item" + (quiz ? " is-active" : "")}
+          aria-pressed={quiz}
+          onClick={() => {
+            onToggleQuiz();
+            close();
+          }}
+        >
+          <ClipboardCheck size={16} aria-hidden="true" />
+          <span className="chat-menu-text">
+            <strong>Quiz mode</strong>
+            <small>Builds an interactive practice quiz</small>
+          </span>
+          {quiz && <Check size={15} className="chat-menu-check" aria-hidden="true" />}
         </button>
 
         <button
           type="button"
           className="chat-menu-item"
           onClick={() => {
-            close();
+            close({ restoreFocus: false });
             onOpenSkills();
           }}
         >
@@ -98,7 +164,7 @@ export function ComposerPlusMenu({
           type="button"
           className="chat-menu-item is-secondary"
           onClick={() => {
-            close();
+            close({ restoreFocus: false });
             onOpenSources();
           }}
         >
@@ -119,7 +185,7 @@ export function ComposerPlusMenu({
             type="button"
             className="chat-menu-item is-secondary"
             onClick={() => {
-              close();
+              close({ restoreFocus: false });
               onOpenFiles();
             }}
           >

@@ -164,14 +164,12 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
         id="main-content"
       >
         {!attemptId && (
-          <>
-            <div className="course-header-band" data-course={course}>
-              <div className="course-heading">
-                <CourseGlyph course={course} />
-                <div className="course-heading-copy">
-                  <h1>{catalog.title}</h1>
-                  {catalog.code && <span className="course-code">{catalog.code}</span>}
-                </div>
+          <div className="course-header-band" data-course={course}>
+            <div className="course-heading">
+              <CourseGlyph course={course} />
+              <div className="course-heading-copy">
+                <h1>{catalog.title}</h1>
+                {catalog.code && <span className="course-code">{catalog.code}</span>}
               </div>
             </div>
             <nav aria-label="Course navigation" className="course-nav">
@@ -181,7 +179,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                 </a>
               ))}
             </nav>
-          </>
+          </div>
         )}
 
         {user ? (
