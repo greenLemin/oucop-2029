@@ -28,6 +28,7 @@ export type ProviderProgress = {
   lastKind?: string;
   serviceCode?: string;
 };
+export type LeaseOwner = "self" | "other";
 export type CustomSummary = {
   stage?: "drafting"|"verifying"|"ready";
   id: string;
@@ -41,6 +42,7 @@ export type CustomSummary = {
   pause?: BuildPause;
   providerProgress?: ProviderProgress;
   leaseBusy?: boolean;
+  leaseOwner?: LeaseOwner;
   retryAfterMs?: number;
   revision: number;
   updatedAt: number;
