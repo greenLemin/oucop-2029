@@ -86,9 +86,10 @@ function cookie(request: Request) {
   return found?.slice(cookieName.length + 1);
 }
 
-export async function guestSession(request: Request): Promise<GuestSession> {
+export async function readGuestSession(request: Request): Promise<GuestSession | null> {
   const value = cookie(request);
-  const parts = value?.split(".") ?? [];
+  if (!value) return null;
+  const parts = value.split(".");
   const modern = parts[0] === "v2";
   const [issued, nonce, signature, extra] = modern ? parts.slice(1) : parts;
   const issuedAt = Number(issued);
@@ -98,7 +99,13 @@ export async function guestSession(request: Request): Promise<GuestSession> {
   const ttl = modern ? GUEST_TTL_MS : LEGACY_GUEST_TTL_MS;
   const valid = !extra && Number.isSafeInteger(issuedAt) && issuedAt <= now + 60_000 && now < issuedAt + ttl &&
     /^[A-Za-z0-9_-]{43}$/.test(nonce ?? "") && await verified(domain, body, signature ?? "");
-  const id = valid ? nonce! : base64url(crypto.getRandomValues(new Uint8Array(32)));
+  return valid ? { id: nonce!, expiresAt: issuedAt + ttl } : null;
+}
+
+export async function guestSession(request: Request): Promise<GuestSession> {
+  const existing = await readGuestSession(request);
+  const now = Date.now();
+  const id = existing ? existing.id : base64url(crypto.getRandomValues(new Uint8Array(32)));
   const freshIssued = String(now);
   const freshBody = `p2-finals-guest-session-v2:${freshIssued}.${id}`;
   const freshSignature = base64url(await mac("guest-session-v2", freshBody));
