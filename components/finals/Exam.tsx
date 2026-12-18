@@ -1,7 +1,7 @@
 "use client";
 import {useStudy} from "./useStudy";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
@@ -12,7 +12,9 @@ import {
   ChevronDown,
   Clock3,
   FileText,
+  Keyboard,
   MessageCircle,
+  Strikethrough,
   X,
   XCircle,
 } from "lucide-react";
@@ -20,7 +22,7 @@ import { courseLink, sourceLink } from "@/lib/finals/links";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
-import type { Answer, Attempt, QuestionReview } from "@/lib/finals/types";
+import type { Answer, Attempt, Choice, QuestionReview } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
@@ -116,7 +118,40 @@ export function resultGroups(attempt: Attempt, flagSet: ReadonlySet<string> = ne
 }
 
 type Draft = { qid: string; values: Record<string, string> };
-type Changes = { finalSync?: boolean; qid?: string; answer?: Answer; cursor?: number; flagged?: boolean; check?: boolean };
+type Changes = { finalSync?: boolean; qid?: string; answer?: Answer; cursor?: number; flagged?: boolean; eliminated?: Choice[]; check?: boolean };
+
+const shiftedDigits = ["!", "@", "#", "$", "%"] as const;
+
+function sameChoices(a: readonly Choice[] | undefined, b: readonly Choice[] | undefined) {
+  const left = a ?? [];
+  const right = b ?? [];
+  return left.length === right.length && left.every((value, i) => value === right[i]);
+}
+
+function isEditableTarget(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  if (tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (tag === "INPUT") {
+    const type = (target as HTMLInputElement).type.toLowerCase();
+    return !["radio", "checkbox", "button", "submit", "reset"].includes(type);
+  }
+  return false;
+}
+
+function shiftDigitIndex(event: KeyboardEvent) {
+  if (!event.shiftKey) return -1;
+  if (event.code >= "Digit1" && event.code <= "Digit5") return Number(event.code.slice(5)) - 1;
+  if (event.key >= "1" && event.key <= "5") return Number(event.key) - 1;
+  return shiftedDigits.indexOf(event.key as typeof shiftedDigits[number]);
+}
+
+function choiceKeyIndex(event: KeyboardEvent) {
+  if (event.shiftKey) return -1;
+  if (event.key >= "1" && event.key <= "5") return Number(event.key) - 1;
+  return choices.indexOf(event.key.toUpperCase() as Choice);
+}
 export type GuestExamTransport = {
   retryMissed?: () => Promise<void>;
   load: (signal?: AbortSignal) => Promise<Attempt>;
@@ -167,9 +202,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   }), []);
   const summaryHeading = useRef<HTMLHeadingElement>(null);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const shortcutsDialog = useRef<HTMLDialogElement>(null);
   const navigator = useRef<HTMLDetailsElement>(null);
   const navigatorScroll = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<Draft>();
+  const [optimisticEliminated, setOptimisticEliminated] = useState<Record<string, Choice[]>>({});
+  const queuedEliminated = useRef<{ qid: string; eliminated: Choice[] } | undefined>(undefined);
   const triedDraft = useRef<Draft | undefined>(undefined);
   const deadline = attempt?.deadline;
   const submittedAt = attempt?.submittedAt;
@@ -280,6 +318,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       const qid = typeof changes.qid === "string" ? changes.qid : "";
       const mismatch = changes.answer !== undefined && !sameAnswer(next.answers[qid], changes.answer) ||
         changes.flagged !== undefined && next.flags.includes(qid) !== changes.flagged ||
+        changes.eliminated !== undefined && !sameChoices(next.eliminated?.[qid], changes.eliminated) ||
         changes.check && !next.feedback[qid] ||
         changes.cursor !== undefined && next.cursor !== changes.cursor;
       if (next.submittedAt && mismatch && changes.answer !== undefined) {
@@ -291,6 +330,14 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         : "This attempt changed on another device. Your latest saved progress is shown. Try your action again.");
       if (changes.answer !== undefined) {
         setDraft((current) => current?.qid === qid && sameAnswer(next.answers[qid], writtenValues(current.values)) ? undefined : current);
+      }
+      if (changes.eliminated !== undefined && queuedEliminated.current?.qid !== qid) {
+        setOptimisticEliminated((current) => {
+          if (!(qid in current)) return current;
+          const updated = { ...current };
+          delete updated[qid];
+          return updated;
+        });
       }
       if (!next.submittedAt && activeFilterRef.current === "unanswered" && next.questions.every(q => hasResponse(next.answers[q.id]))) {
         setActiveFilter("all");
@@ -310,6 +357,15 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       setSaveStatus("Saved");
       return !mismatch;
     } catch (cause) {
+      if (changes.eliminated !== undefined && typeof changes.qid === "string" && queuedEliminated.current?.qid !== changes.qid) {
+        const failedQid = changes.qid;
+        setOptimisticEliminated((current) => {
+          if (!(failedQid in current)) return current;
+          const updated = { ...current };
+          delete updated[failedQid];
+          return updated;
+        });
+      }
       setSaveStatus("Not saved");
       setError(messageFrom(cause));
       return false;
@@ -443,6 +499,42 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     });
   }, [destination, pending, dirty, draft, expired, deadline, save]);
 
+  useEffect(() => {
+    const queued = queuedEliminated.current;
+    if (!queued || pending || lock.current || !attempt || attempt.submittedAt || expired) return;
+    queuedEliminated.current = undefined;
+    if (!sameChoices(attempt.eliminated?.[queued.qid], queued.eliminated)) {
+      void save({ qid: queued.qid, eliminated: queued.eliminated });
+    }
+  }, [pending, attempt, expired, save]);
+
+  const toggleEliminated = useCallback((qid: string, letter: Choice) => {
+    if (!attempt || attempt.submittedAt !== null || expired || attempt.feedback[qid]) return;
+    const currentList = optimisticEliminated[qid] ?? attempt.eliminated?.[qid] ?? [];
+    const nextList = currentList.includes(letter)
+      ? currentList.filter((item) => item !== letter)
+      : choices.filter((item) => item === letter || currentList.includes(item));
+    setOptimisticEliminated((current) => ({ ...current, [qid]: nextList }));
+    if (lock.current) {
+      queuedEliminated.current = { qid, eliminated: nextList };
+      return;
+    }
+    void save({ qid, eliminated: nextList });
+  }, [attempt, expired, optimisticEliminated, save]);
+
+  const selectChoice = useCallback((qid: string, letter: Choice) => {
+    if (!attempt || attempt.submittedAt !== null || expired || pending || attempt.feedback[qid]) return;
+    const currentList = optimisticEliminated[qid] ?? attempt.eliminated?.[qid] ?? [];
+    if (currentList.includes(letter)) {
+      const nextList = currentList.filter((item) => item !== letter);
+      setOptimisticEliminated((current) => ({ ...current, [qid]: nextList }));
+      if (queuedEliminated.current?.qid === qid) queuedEliminated.current = undefined;
+      void save({ qid, answer: letter, eliminated: nextList });
+      return;
+    }
+    void save({ qid, answer: letter });
+  }, [attempt, expired, optimisticEliminated, pending, save]);
+
   const attemptQuestions = attempt?.questions;
   const attemptFlags = attempt?.flags;
 
@@ -480,7 +572,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     };
   }, [attempt, draft, draftAnswer, groups.unanswered]);
 
-  async function updateReviewFlag(questionId: string, flagged: boolean) {
+  const updateReviewFlag = useCallback(async (questionId: string, flagged: boolean) => {
     if (flagBusy) return;
     setFlagBusy(true);
     setFlagError("");
@@ -494,17 +586,130 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             ? [...new Set([...current.flags, questionId])] : current.flags.filter((value) => value !== questionId),
         }));
       }
-      if (resultFilter === "flagged" && !flagged) {
-        const next = attempt?.questions.findIndex(q => q.id !== questionId && flagSet.has(q.id)) ?? -1;
-        if (next >= 0) jump(next);
-        else selectFilter("all");
+      if (resultFilter === "flagged" && !flagged && attempt) {
+        const nextIdx = attempt.questions.findIndex((q) => q.id !== questionId && flagSet.has(q.id));
+        if (nextIdx >= 0) {
+          const url = new URL(location.href);
+          url.searchParams.set("result", resultFilter);
+          url.searchParams.set("question", attempt.questions[nextIdx].id);
+          history.replaceState(history.state, "", url);
+          setIndex(nextIdx);
+          focusQuestion();
+        } else {
+          setResultFilter("all");
+        }
       }
     } catch (cause) {
       setFlagError(messageFrom(cause));
     } finally {
       setFlagBusy(false);
     }
-  }
+  }, [attempt, course, flagBusy, flagSet, focusQuestion, guestTransport, id, resultFilter]);
+
+  useLayoutEffect(() => {
+    if (!attempt) return;
+    const isSubmitted = attempt.submittedAt !== null;
+    const question = attempt.questions[index];
+    if (!question) return;
+    const review = attempt.feedback[question.id];
+    const savedAnswer = attempt.answers[question.id];
+    const writtenVals = draft?.qid === question.id ? draft.values : typeof savedAnswer === "object" ? savedAnswer : {};
+    const currentDraftChanges: Changes = draft?.qid === question.id ? { qid: question.id, answer: writtenValues(writtenVals) } : {};
+    const inProgressShown = activeFilter === "unanswered" ? unanswered
+      : activeFilter === "flagged" ? groups.flagged
+      : attempt.questions;
+    const shownList = isSubmitted
+      ? groups[resultFilter]
+      : (activeFilter !== "all" && inProgressShown.length === 0 ? attempt.questions : inProgressShown);
+    const activeIdx = shownList.findIndex((q) => q.id === question.id);
+    const isCurrentFlagged = flagSet.has(question.id);
+    const navigateBy = (offset: number) => {
+      const target = shownList[activeIdx + offset];
+      if (!target) return;
+      const at = questionIndexById.get(target.id);
+      if (at === undefined) return;
+      if (navigator.current && window.matchMedia("(max-width: 54rem)").matches) navigator.current.open = false;
+      if (!isSubmitted) void save({ ...currentDraftChanges, cursor: at });
+      else {
+        const url = new URL(location.href);
+        url.searchParams.set("result", resultFilter);
+        url.searchParams.set("question", attempt.questions[at].id);
+        history.replaceState(history.state, "", url);
+        setIndex(at);
+        focusQuestion();
+      }
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (shortcutsDialog.current?.open) {
+        if (event.key === "?") {
+          event.preventDefault();
+          shortcutsDialog.current.close();
+        }
+        return;
+      }
+      if (isEditableTarget(event.target)) return;
+
+      if (event.key === "?") {
+        event.preventDefault();
+        shortcutsDialog.current?.showModal();
+        return;
+      }
+      if (reviewOpen) return;
+
+      const lower = event.key.toLowerCase();
+      if (!event.shiftKey && (event.key === "ArrowLeft" || lower === "p")) {
+        if (activeIdx > 0 && !pending && !expired) {
+          event.preventDefault();
+          navigateBy(-1);
+        }
+        return;
+      }
+      if (!event.shiftKey && (event.key === "ArrowRight" || lower === "n")) {
+        if (activeIdx < shownList.length - 1 && !pending && !expired) {
+          event.preventDefault();
+          navigateBy(1);
+        }
+        return;
+      }
+      if (!event.shiftKey && lower === "f") {
+        event.preventDefault();
+        if (!isSubmitted) {
+          if (!pending && !expired) void save({ qid: question.id, ...currentDraftChanges, flagged: !isCurrentFlagged });
+        } else if (!flagBusy) {
+          void updateReviewFlag(question.id, !isCurrentFlagged);
+        }
+        return;
+      }
+      if (!event.shiftKey && lower === "c") {
+        if (!isSubmitted && attempt.mode === "study" && !review && !pending && !expired && !gradingDeferred &&
+            answerComplete(question, currentDraftChanges.answer ?? savedAnswer)) {
+          event.preventDefault();
+          void save({ qid: question.id, ...currentDraftChanges, check: true });
+        }
+        return;
+      }
+
+      if (question.fields?.length || isSubmitted || expired || review) return;
+
+      const strikeIdx = shiftDigitIndex(event);
+      if (strikeIdx >= 0 && strikeIdx < question.options.length) {
+        event.preventDefault();
+        toggleEliminated(question.id, choices[strikeIdx]);
+        return;
+      }
+
+      const selectIdx = choiceKeyIndex(event);
+      if (selectIdx >= 0 && selectIdx < question.options.length) {
+        event.preventDefault();
+        selectChoice(question.id, choices[selectIdx]);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeFilter, attempt, draft, expired, flagBusy, flagSet, focusQuestion, gradingDeferred, groups, index, pending, questionIndexById, resultFilter, reviewOpen, save, selectChoice, toggleEliminated, unanswered, updateReviewFlag]);
 
   async function retryMisses() {
     if (guestTransport && !guestTransport.retryMissed) return;
@@ -727,6 +932,15 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                 <span className={"save-dot" + (pending || dirty ? " is-saving" : "")} aria-hidden="true" />}
               {saveLabel}
             </span>
+            <button
+              className={`button secondary small ${styles.shortcutsButton}`}
+              type="button"
+              onClick={() => shortcutsDialog.current?.showModal()}
+              aria-label="Keyboard shortcuts"
+            >
+              <Keyboard size={14} aria-hidden="true" />
+              <span>? Shortcuts</span>
+            </button>
             {deadline && <ExamTimer deadline={deadline} serverClock={serverClock} />}
             {formulaPage && attempt.version && (
               <a className="citation-pill" target="_blank" rel="noreferrer"
@@ -893,12 +1107,14 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               onClick={() => void save({ qid: current.id, ...draftChanges, flagged: !isFlagged })}>
               <Bookmark size={14} aria-hidden="true" />
               {isFlagged ? "Flagged" : "Flag"}
+              <kbd className={styles.kbd} aria-hidden="true">F</kbd>
             </button>
           ) : (
             <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={flagBusy}
               onClick={() => void updateReviewFlag(current.id, !isFlagged)}>
               <Bookmark size={14} aria-hidden="true" />
               {isFlagged ? "Flagged" : "Flag"}
+              <kbd className={styles.kbd} aria-hidden="true">F</kbd>
             </button>
           )}
         </div>
@@ -922,40 +1138,65 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           {current.options.map((option, i) => {
             const letter = choices[i];
             const selected = attempt.answers[current.id] === letter;
+            const eliminatedList = optimisticEliminated[current.id] ?? attempt.eliminated?.[current.id] ?? [];
+            const isEliminated = eliminatedList.includes(letter);
             const isCorrectChoice = review?.answer === letter;
             const isWrongSelected = Boolean(review && selected && review.answer !== letter);
             const stateClass = isCorrectChoice ? " correct" : isWrongSelected ? " wrong" : selected && !review ? " selected" : "";
-            return <label key={letter} className={"answer" + stateClass}>
-              <input type="radio" name={"answer-" + current.id} value={letter} checked={selected}
-                disabled={submitted || expired || pending || Boolean(review)} onChange={() => void save({ qid: current.id, answer: letter })} />
-              <span className="answer-badge" aria-hidden="true">
-                {letter}
-              </span>
-              <span
-                className="answer-body"
-                style={{
-                  display: "flex",
-                  alignItems: "baseline",
-                  justifyContent: "space-between",
-                  flexWrap: "wrap",
-                  gap: ".35rem .75rem",
-                }}
-              >
-                <span style={{ flex: "1 1 14rem", minWidth: 0 }}>{option}</span>
-                {isCorrectChoice && (
-                  <span className="answer-note" style={{ marginTop: 0, flex: "none" }}>
-                    <CheckCircle2 size={14} aria-hidden="true" />
-                    {selected ? "Your answer · Correct" : "Correct answer"}
-                  </span>
-                )}
-                {isWrongSelected && (
-                  <span className="answer-note" style={{ marginTop: 0, flex: "none" }}>
-                    <XCircle size={14} aria-hidden="true" />
-                    Your answer
-                  </span>
-                )}
-              </span>
-            </label>;
+            const canEliminate = !submitted && !expired && !review;
+            return <div
+              key={letter}
+              className={"answer" + stateClass + (isEliminated && !review ? ` ${styles.eliminated}` : "")}
+              onContextMenu={canEliminate ? (event) => {
+                event.preventDefault();
+                toggleEliminated(current.id, letter);
+              } : undefined}
+            >
+              <label className={styles.answerSelect}>
+                <input type="radio" name={"answer-" + current.id} value={letter} checked={selected}
+                  disabled={submitted || expired || pending || Boolean(review)} onChange={() => selectChoice(current.id, letter)} />
+                <span className="answer-badge" aria-hidden="true">
+                  {letter}
+                </span>
+                <span
+                  className="answer-body"
+                  style={{
+                    display: "flex",
+                    alignItems: "baseline",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: ".35rem .75rem",
+                  }}
+                >
+                  <span className={isEliminated && !review ? styles.eliminatedText : undefined} style={{ flex: "1 1 14rem", minWidth: 0 }}>{option}</span>
+                  {isCorrectChoice && (
+                    <span className="answer-note" style={{ marginTop: 0, flex: "none" }}>
+                      <CheckCircle2 size={14} aria-hidden="true" />
+                      {selected ? "Your answer · Correct" : "Correct answer"}
+                    </span>
+                  )}
+                  {isWrongSelected && (
+                    <span className="answer-note" style={{ marginTop: 0, flex: "none" }}>
+                      <XCircle size={14} aria-hidden="true" />
+                      Your answer
+                    </span>
+                  )}
+                </span>
+              </label>
+              {!submitted && !review && (
+                <button
+                  type="button"
+                  className={styles.strikeButton}
+                  aria-pressed={isEliminated}
+                  aria-label={isEliminated ? `Remove strikethrough from option ${letter}` : `Strikethrough option ${letter}`}
+                  title={isEliminated ? `Remove strikethrough (Shift+${i + 1})` : `Strike out option ${letter} (Shift+${i + 1})`}
+                  disabled={expired}
+                  onClick={() => toggleEliminated(current.id, letter)}
+                >
+                  <Strikethrough size={15} aria-hidden="true" />
+                </button>
+              )}
+            </div>;
           })}
         </fieldset>}
 
@@ -973,12 +1214,14 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
         <div className="question-controls">
           <button className="button secondary" type="button" disabled={!prevQuestion || pending || expired} onClick={() => jumpToQuestion(prevQuestion)}>
+            <kbd className={styles.kbd} aria-hidden="true">←</kbd>
             Previous
           </button>
           <div className="question-controls-right">
             {nextQuestion && (
               <button className="button primary" type="button" disabled={pending || expired} onClick={() => jumpToQuestion(nextQuestion)}>
                 Next question
+                <kbd className={`${styles.kbd} ${styles.kbdPrimary}`} aria-hidden="true">→</kbd>
               </button>
             )}
             {submitted && !nextQuestion &&
@@ -1037,6 +1280,56 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       </details>;
     })()}
 
+    <dialog ref={shortcutsDialog} className="app-dialog" aria-labelledby="shortcuts-title" closedby="any"
+      onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
+      <div className="app-dialog-head">
+        <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+        <button
+          type="button"
+          className="icon-button ghost"
+          aria-label="Close shortcuts dialog"
+          onClick={() => shortcutsDialog.current?.close()}
+        >
+          <X size={18} aria-hidden="true" />
+        </button>
+      </div>
+      <div className="app-dialog-body">
+        <p className="app-dialog-copy">Shortcuts pause automatically while typing in calculation fields.</p>
+        <dl className={styles.shortcutList}>
+          <div className={styles.shortcutRow}>
+            <dt>Select choice A–E</dt>
+            <dd><kbd className={styles.dialogKbd}>1</kbd>–<kbd className={styles.dialogKbd}>5</kbd> or <kbd className={styles.dialogKbd}>A</kbd>–<kbd className={styles.dialogKbd}>E</kbd></dd>
+          </div>
+          <div className={styles.shortcutRow}>
+            <dt>Cross out choice</dt>
+            <dd><kbd className={styles.dialogKbd}>Shift</kbd>+<kbd className={styles.dialogKbd}>1</kbd>–<kbd className={styles.dialogKbd}>5</kbd> or right-click</dd>
+          </div>
+          <div className={styles.shortcutRow}>
+            <dt>Previous question</dt>
+            <dd><kbd className={styles.dialogKbd}>←</kbd> or <kbd className={styles.dialogKbd}>P</kbd></dd>
+          </div>
+          <div className={styles.shortcutRow}>
+            <dt>Next question</dt>
+            <dd><kbd className={styles.dialogKbd}>→</kbd> or <kbd className={styles.dialogKbd}>N</kbd></dd>
+          </div>
+          <div className={styles.shortcutRow}>
+            <dt>Flag / unflag question</dt>
+            <dd><kbd className={styles.dialogKbd}>F</kbd></dd>
+          </div>
+          <div className={styles.shortcutRow}>
+            <dt>Check answer (study mode)</dt>
+            <dd><kbd className={styles.dialogKbd}>C</kbd></dd>
+          </div>
+          <div className={styles.shortcutRow}>
+            <dt>Shortcuts dialog</dt>
+            <dd><kbd className={styles.dialogKbd}>?</kbd> or <kbd className={styles.dialogKbd}>Esc</kbd></dd>
+          </div>
+        </dl>
+        <div className="app-dialog-actions">
+          <form method="dialog"><button className="button secondary" autoFocus>Close</button></form>
+        </div>
+      </div>
+    </dialog>
     </div>;
 }
 
