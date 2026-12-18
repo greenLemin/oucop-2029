@@ -14,10 +14,10 @@ import type { AttemptState, CourseData, CourseSummary, Objective, Question, Ques
 export const courses: CourseSummary[] = [
   { id: "pharmacy-practice-iii", code: "PHAR 7214", title: "Pharmacy Practice III", term: "Fall final" },
   { id: "pharmacokinetics", code: "PHAR 7834", title: "Pharmacokinetics", term: "Fall final", suggestedMinutes: 120 },
-  { id: "pharmaceutical-biotechnology", title: "Pharmaceutical Biotechnology", term: "Fall final", customOnly: true },
+  { id: "pharmaceutical-biotechnology", code: "Biotech", title: "Pharmaceutical Biotechnology", term: "Fall final", customOnly: true },
   { id: "pharmaceutical-care-i-health-module", code: "PHAR 7813", title: "Pharmaceutical Care I - Health Module", term: "Fall final", customOnly: true },
   { id: "public-health-policy", title: "Public Health & Policy", term: "Fall final" },
-  { id: "principles-of-drug-action-ii", title: "Principles of Drug Action II", term: "Fall final", suggestedMinutes: 100, customOnly: true },
+  { id: "principles-of-drug-action-ii", code: "PHAR 7422", title: "Principles of Drug Action II", term: "Fall final", suggestedMinutes: 100, customOnly: true },
 ];
 
 export const activeCourses = courses.filter((course) => course.id !== "public-health-policy");
@@ -46,6 +46,12 @@ export function questionBank(data: CourseData) {
   return [...allQuestions(data), ...(data.drills ?? [])];
 }
 
+export function questionBankMap(data: CourseData): ReadonlyMap<string, Question> {
+  const bank = new Map<string, Question>();
+  for (const question of questionBank(data)) bank.set(question.id, question);
+  return bank;
+}
+
 export function drillPool(data: CourseData) {
   if (data.finalScope) {
     const active = new Set(finalObjectives(data).map(({ id }) => id));
@@ -56,10 +62,10 @@ export function drillPool(data: CourseData) {
   return questionBank(data).filter((question) => !question.archived);
 }
 
-export function resolveQuestions(data: CourseData, ids: string[]) {
-  const bank = new Map(questionBank(data).map((question) => [question.id, question]));
+export function resolveQuestions(data: CourseData, ids: string[], bank?: ReadonlyMap<string, Question>) {
+  const questionMap = bank ?? questionBankMap(data);
   return ids.map((id) => {
-    const question = bank.get(id);
+    const question = questionMap.get(id);
     if (!question) throw new Error("A saved question is unavailable.");
     return question;
   });
@@ -94,13 +100,22 @@ export function reviewQuestion(question: Question, state: AttemptState): Questio
   };
 }
 export function objectiveScores(objectives: Objective[], reviews: QuestionReview[]) {
+  const counts = new Map<string, { total: number; correct: number }>();
+  for (const review of reviews) {
+    const objectiveIds = review.objectiveIds.length > 1 ? new Set(review.objectiveIds) : review.objectiveIds;
+    for (const id of objectiveIds) {
+      const entry = counts.get(id);
+      if (entry) {
+        entry.total++;
+        if (review.correct) entry.correct++;
+      } else {
+        counts.set(id, { total: 1, correct: review.correct ? 1 : 0 });
+      }
+    }
+  }
   return objectives.flatMap((objective) => {
-    const matching = reviews.filter((item) => item.objectiveIds.includes(objective.id));
-    return matching.length ? [{
-      ...objective,
-      total: matching.length,
-      correct: matching.filter((item) => item.correct).length,
-    }] : [];
+    const entry = counts.get(objective.id);
+    return entry ? [{ ...objective, total: entry.total, correct: entry.correct }] : [];
   });
 }
 

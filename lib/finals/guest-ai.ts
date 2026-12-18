@@ -1,4 +1,4 @@
-import { config, FinalsError, isFinalsError } from "./db";
+import { config, FinalsError, isFinalsError, requireSameOrigin } from "./db";
 import type { BuildState } from "./custom-store";
 import type { CustomSettings } from "./custom-types";
 import type { Question } from "./types";
@@ -10,7 +10,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const keyCache = new Map<string, Promise<CryptoKey>>();
 
-export type GuestSession = { id: string; expiresAt: number; setCookie?: string };
+export type GuestSession = { id: string; expiresAt: number; reused: boolean; setCookie?: string };
 export type GuestBuild = {
   version: 1;
   id: string;
@@ -102,17 +102,20 @@ export async function guestSession(request: Request): Promise<GuestSession> {
   const freshIssued = String(now);
   const freshBody = `p2-finals-guest-session-v2:${freshIssued}.${id}`;
   const freshSignature = base64url(await mac("guest-session-v2", freshBody));
-  return { id, expiresAt: now + GUEST_TTL_MS,
+  return { id, expiresAt: now + GUEST_TTL_MS, reused: valid,
     setCookie: `${cookieName}=v2.${freshIssued}.${id}.${freshSignature}; Path=/api/finals/; Max-Age=${GUEST_TTL_MS / 1000}; HttpOnly; Secure; SameSite=Strict` };
 }
 
 export function requireGuestSameOrigin(request: Request) {
+  const method = request.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD") {
+    requireSameOrigin(request);
+    return;
+  }
   const url = new URL(request.url);
   const origin = request.headers.get("Origin");
   const fetchSite = request.headers.get("Sec-Fetch-Site");
-  if ((origin && origin !== url.origin) || fetchSite === "cross-site")
-    throw new FinalsError("Open this action from P2 Finals Launcher.", 403);
-  if (request.method === "POST" && !origin && fetchSite && fetchSite !== "same-origin")
+  if ((origin !== null && origin.trim() !== url.origin) || fetchSite?.trim().toLowerCase() === "cross-site")
     throw new FinalsError("Open this action from P2 Finals Launcher.", 403);
 }
 

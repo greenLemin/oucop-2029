@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import {
   skillSlug,
   type AttachmentItem,
@@ -206,6 +207,8 @@ export function ConfirmDialog({
 export function SkillsDialog({
   open,
   onClose,
+  readOnly = false,
+  signInHref,
   skills,
   skillIds,
   threadSkillIds,
@@ -216,6 +219,8 @@ export function SkillsDialog({
 }: {
   open: boolean;
   onClose: () => void;
+  readOnly?: boolean;
+  signInHref?: string;
   skills: Skill[];
   skillIds: string[];
   threadSkillIds: string[];
@@ -227,6 +232,7 @@ export function SkillsDialog({
   ) => Promise<void>;
   onDeleteSkill: (skill: Skill) => void;
 }) {
+  const announce = useAnnounce();
   const [editing, setEditing] = useState<Skill | "new" | null>(null);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
@@ -234,6 +240,19 @@ export function SkillsDialog({
   const [instructions, setInstructions] = useState("");
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
+  const errorId = "skills-form-error";
+
+  const reportFormError = (message: string) => {
+    setFormError(message);
+    if (message) announce(message, "assertive");
+  };
+
+  const nameInvalid = Boolean(formError) && !name.trim();
+  const instructionsInvalid = Boolean(formError) && !instructions.trim();
+  const slugInvalid =
+    Boolean(formError) &&
+    Boolean(name.trim() && instructions.trim()) &&
+    !/^[a-z0-9][a-z0-9-]{0,39}$/.test((slug.trim() || skillSlug(name)).toLowerCase());
 
   const openEditor = (target: Skill | "new") => {
     setFormError("");
@@ -259,12 +278,12 @@ export function SkillsDialog({
           onSubmit={async (e) => {
             e.preventDefault();
             if (!name.trim() || !instructions.trim()) {
-              setFormError("Enter a name and instructions.");
+              reportFormError("Enter a name and instructions.");
               return;
             }
             const cleanSlug = (slug.trim() || skillSlug(name)).toLowerCase();
             if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(cleanSlug)) {
-              setFormError(
+              reportFormError(
                 "Shortcut must use lowercase letters, numbers, and hyphens.",
               );
               return;
@@ -283,7 +302,7 @@ export function SkillsDialog({
               );
               setEditing(null);
             } catch (err) {
-              setFormError((err as Error).message);
+              reportFormError((err as Error).message);
             } finally {
               setSaving(false);
             }
@@ -294,6 +313,8 @@ export function SkillsDialog({
             <input
               type="text"
               value={name}
+              aria-invalid={nameInvalid ? true : undefined}
+              aria-describedby={nameInvalid ? errorId : undefined}
               onChange={(e) => {
                 setName(e.target.value);
                 if (editing === "new") setSlug(skillSlug(e.target.value));
@@ -306,6 +327,8 @@ export function SkillsDialog({
             <input
               type="text"
               value={slug}
+              aria-invalid={slugInvalid ? true : undefined}
+              aria-describedby={slugInvalid ? errorId : undefined}
               onChange={(e) => setSlug(e.target.value.toLowerCase())}
               placeholder="mechanism-breakdown"
             />
@@ -324,11 +347,13 @@ export function SkillsDialog({
             <textarea
               rows={4}
               value={instructions}
+              aria-invalid={instructionsInvalid ? true : undefined}
+              aria-describedby={instructionsInvalid ? errorId : undefined}
               onChange={(e) => setInstructions(e.target.value)}
               placeholder="Explain the drug mechanism step-by-step, then summarize key side effects."
             />
           </label>
-          {formError && <p className="chat-dialog-error">{formError}</p>}
+          {formError && <p id={errorId} className="chat-dialog-error">{formError}</p>}
           <div className="chat-dialog-actions">
             <button
               type="button"
@@ -354,14 +379,22 @@ export function SkillsDialog({
               whole chat. You can also type <code>@</code> or <code>/</code> in
               the message box.
             </p>
-            <button
-              type="button"
-              className="chat-btn-primary"
-              onClick={() => openEditor("new")}
-            >
-              <Plus size={15} aria-hidden="true" />
-              <span>New skill</span>
-            </button>
+            {readOnly ? (
+              signInHref ? (
+                <a className="chat-btn-primary" href={signInHref} target="_top">
+                  Sign in to create skills
+                </a>
+              ) : null
+            ) : (
+              <button
+                type="button"
+                className="chat-btn-primary"
+                onClick={() => openEditor("new")}
+              >
+                <Plus size={15} aria-hidden="true" />
+                <span>New skill</span>
+              </button>
+            )}
           </div>
 
           {skills.length === 0 ? (
@@ -552,6 +585,18 @@ export function FilesDialog({
   onRetryExtraction: (attachment: AttachmentItem) => Promise<void>;
   onDeleteAttachment: (attachment: AttachmentItem) => void;
 }) {
+  const [retryingId, setRetryingId] = useState<string | null>(null);
+
+  const retry = async (attachment: AttachmentItem) => {
+    if (retryingId) return;
+    setRetryingId(attachment.id);
+    try {
+      await onRetryExtraction(attachment);
+    } finally {
+      setRetryingId((current) => (current === attachment.id ? null : current));
+    }
+  };
+
   return (
     <ModalDialog open={open} title="Chat files" onClose={onClose} wide>
       <div className="chat-dialog-stack">
@@ -563,43 +608,60 @@ export function FilesDialog({
           <p className="chat-dialog-empty">No files uploaded to this chat yet.</p>
         ) : (
           <div className="chat-file-rows">
-            {attachments.map((a) => (
-              <div className="chat-file-row" key={a.id}>
-                <label className="chat-file-check">
-                  <input
-                    type="checkbox"
-                    checked={selectedAttachments.includes(a.id)}
-                    onChange={() => onToggleAttachment(a.id)}
-                  />
-                  <span>
-                    <strong>{a.name}</strong>
-                    <small>
-                      {a.status === "ready" ? "Ready" : "Processing…"}
-                    </small>
-                  </span>
-                </label>
-                <div className="chat-file-actions">
-                  {a.status !== "ready" && (
+            {attachments.map((a) => {
+              const isReady = a.status === "ready";
+              const isProcessing =
+                retryingId === a.id ||
+                a.status === "processing" ||
+                a.status === "uploading";
+              const isFailed = !isReady && !isProcessing;
+              const statusLabel = isReady
+                ? "Ready"
+                : isProcessing
+                  ? "Processing…"
+                  : a.status === "failed" || a.status === "error"
+                    ? "Extraction failed"
+                    : "Extraction incomplete";
+
+              return (
+                <div className="chat-file-row" key={a.id}>
+                  <label className="chat-file-check">
+                    <input
+                      type="checkbox"
+                      checked={selectedAttachments.includes(a.id)}
+                      onChange={() => onToggleAttachment(a.id)}
+                    />
+                    <span>
+                      <strong>{a.name}</strong>
+                      <small className={isFailed ? "chat-file-status-error" : undefined}>
+                        {statusLabel}
+                      </small>
+                    </span>
+                  </label>
+                  <div className="chat-file-actions">
+                    {isFailed && (
+                      <button
+                        type="button"
+                        className="chat-btn-secondary"
+                        disabled={Boolean(retryingId)}
+                        onClick={() => void retry(a)}
+                      >
+                        <RefreshCw size={14} aria-hidden="true" />
+                        <span>Retry</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="chat-btn-secondary"
-                      onClick={() => void onRetryExtraction(a)}
+                      className="chat-icon-btn is-danger"
+                      aria-label={"Delete " + a.name}
+                      onClick={() => onDeleteAttachment(a)}
                     >
-                      <RefreshCw size={14} aria-hidden="true" />
-                      <span>Retry</span>
+                      <Trash2 size={15} aria-hidden="true" />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className="chat-icon-btn is-danger"
-                    aria-label={"Delete " + a.name}
-                    onClick={() => onDeleteAttachment(a)}
-                  >
-                    <Trash2 size={15} aria-hidden="true" />
-                  </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
         <div className="chat-dialog-actions">
@@ -680,6 +742,35 @@ export function ModelStatusDialog({
   probingKey: string | null;
   onProbe: (key: string) => Promise<void>;
 }) {
+  const announce = useAnnounce();
+  const lastProbedKey = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (probingKey) {
+      lastProbedKey.current = probingKey;
+      return;
+    }
+    const key = lastProbedKey.current;
+    if (!key || !open) return;
+    lastProbedKey.current = null;
+    if (key === "embeddings") {
+      const status = embedding?.alias
+        ? `Semantic search available (${embedding.alias})`
+        : "Semantic search using keyword fallback";
+      announce(embedding?.reason ? `${status}. ${embedding.reason}` : `${status}.`, "polite");
+      return;
+    }
+    const model = models.find((item) => item.key === key);
+    if (!model) return;
+    const status =
+      model.status === "verified"
+        ? "Available"
+        : model.status === "unavailable"
+          ? "Unavailable"
+          : "Unchecked";
+    announce(model.reason ? `${model.label}: ${status}. ${model.reason}` : `${model.label}: ${status}.`, "polite");
+  }, [probingKey, models, embedding, open, announce]);
+
   return (
     <ModalDialog open={open} title="Model status" onClose={onClose} wide>
       <div className="chat-dialog-stack">
