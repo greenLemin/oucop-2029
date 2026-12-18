@@ -418,8 +418,8 @@
 }
 
 .stemMark {
-  background: light-dark(#FEF08A, #5C4304);
-  color: light-dark(#1C302F, #FEF9C3);
+  background: color-mix(in srgb, var(--caution-bg) 92%, transparent);
+  color: var(--ink);
   border-radius: 3px;
   padding: 0 2px;
   cursor: pointer;
