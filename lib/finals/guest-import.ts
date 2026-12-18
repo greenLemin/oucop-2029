@@ -117,9 +117,11 @@ export async function importGuestRecords(userId: string, value: unknown) {
   }).map((row) => [row.id, row]));
 
   const reviewWrites = [];
-  for (const row of compatible.values()) {
-    if (row.submitted_at === null || row.review_synced === 1) continue;
-    const source = prepared.find(({ record }) => record.id === row.id)!;
+  const ordered = [...compatible.values()]
+    .filter((row): row is StoredAttempt & { submitted_at: number } => row.submitted_at !== null && row.review_synced !== 1)
+    .sort((a, b) => a.submitted_at - b.submitted_at || a.id.localeCompare(b.id));
+  for (const row of ordered) {
+    const source = preparedById.get(row.id)!;
     const state = JSON.parse(row.state) as AttemptState;
     const corrected = await applyQuestionCorrections({ user: userId, course: row.course }, source.questions as Question[]);
     const score = corrected.questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
