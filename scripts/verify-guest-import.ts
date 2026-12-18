@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { isSameGuestAttempt } from "../lib/finals/guest-import-contract";
+import { guestAttemptId, isSameGuestAttempt } from "../lib/finals/guest-import-contract";
 import type { AttemptState } from "../lib/finals/types";
 
 const record = {
@@ -16,8 +16,17 @@ const state: AttemptState = {
   questionIds: ["q1"], answers: { q1: "B" }, flags: [], checked: [], cursor: 0,
   requiredFields: { q1: [] },
 };
+const aliceId = await guestAttemptId("alice", record.id);
+const aliceRepeatId = await guestAttemptId("alice", record.id);
+const bobId = await guestAttemptId("bob", record.id);
+assert.equal(aliceId, aliceRepeatId, "guestAttemptId must be deterministic for the same user and source ID");
+assert.notEqual(aliceId, bobId, "guestAttemptId must isolate different users sharing a browser UUID");
+assert.notEqual(aliceId, record.id, "guestAttemptId must not reuse the raw browser UUID");
+assert.match(aliceId, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  "guestAttemptId must format a version-5-style UUID");
+
 const row = {
-  id: record.id,
+  id: aliceId,
   course: record.course,
   version: record.version,
   mode: record.mode,
@@ -28,11 +37,15 @@ const row = {
   state: JSON.stringify(state),
 };
 
-assert.equal(isSameGuestAttempt(row, record, state), true, "identical retries should be acknowledged");
-assert.equal(isSameGuestAttempt({ ...row, deadline: 10_000 }, record, state), false,
+assert.equal(isSameGuestAttempt(row, record, state, aliceId), true, "identical retries should be acknowledged");
+assert.equal(isSameGuestAttempt({ ...row, id: record.id }, record, state, aliceId), false,
+  "mismatched targetId must not be acknowledged");
+assert.equal(isSameGuestAttempt({ ...row, id: record.id }, record, state), true,
+  "omitting targetId preserves default comparison against record.id");
+assert.equal(isSameGuestAttempt({ ...row, deadline: 10_000 }, record, state, aliceId), false,
   "an existing deadline must not be replaced or acknowledged as an identical import");
-assert.equal(isSameGuestAttempt({ ...row, state: JSON.stringify({ ...state, answers: { q1: "A" } }) }, record, state), false,
+assert.equal(isSameGuestAttempt({ ...row, state: JSON.stringify({ ...state, answers: { q1: "A" } }) }, record, state, aliceId), false,
   "changed answers must remain unacknowledged");
-assert.equal(isSameGuestAttempt({ ...row, submitted_at: 3_000 }, record, state), false,
+assert.equal(isSameGuestAttempt({ ...row, submitted_at: 3_000 }, record, state, aliceId), false,
   "submitted status must match exactly and cannot be inferred from client score");
 console.log("Guest import idempotency checks passed.");

@@ -2,9 +2,9 @@ import { z } from "zod";
 import { findCourse, versionTitle } from "./catalog";
 import { gradeAnswer, sanitizeAnswer } from "./answers";
 import { db, FinalsError } from "./db";
-import { applyQuestionCorrections } from "./question-grading";
+import { applyQuestionCorrections, loadQuestionCorrections } from "./question-grading";
 import { reviewSubmissionStatements } from "./review-state";
-import { isSameGuestAttempt } from "./guest-import-contract";
+import { guestAttemptId, isSameGuestAttempt } from "./guest-import-contract";
 import type { AttemptState, Question } from "./types";
 
 const uuid = z.string().uuid();
@@ -80,7 +80,7 @@ function validRecord(record: ImportRecord) {
 
 export async function importGuestRecords(userId: string, value: unknown) {
   const records = parseBody(value);
-  const prepared = records.map(validRecord);
+  const validated = records.map(validRecord);
   const database = db();
   const now = Date.now();
 
@@ -89,7 +89,29 @@ export async function importGuestRecords(userId: string, value: unknown) {
     throw new FinalsError("A guest record contains an invalid timestamp.", 422);
   }
 
-  await database.batch(prepared.map(({ record, state }) => {
+  const submittedCourses = [...new Set(validated.filter(({ record }) => record.submittedAt !== null).map(({ record }) => record.course))];
+  const correctionsByCourse = new Map(await Promise.all(
+    submittedCourses.map(async (course) => [course, await loadQuestionCorrections({ user: userId, course })] as const),
+  ));
+
+  const prepared = await Promise.all(validated.map(async ({ record, questions, state }) => {
+    const targetId = await guestAttemptId(userId, record.id);
+    if (record.submittedAt === null) {
+      return { targetId, record, questions: questions as Question[], state, score: null as number | null };
+    }
+    const corrected = await applyQuestionCorrections(
+      { user: userId, course: record.course },
+      questions as Question[],
+      correctionsByCourse.get(record.course),
+    );
+    const score = corrected.questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
+    const nextState: AttemptState = Object.keys(corrected.revisions).length
+      ? { ...state, gradingRevisions: corrected.revisions }
+      : state;
+    return { targetId, record, questions: corrected.questions, state: nextState, score };
+  }));
+
+  await database.batch(prepared.map(({ targetId, record, state, score }) => {
     const created = record.createdAt;
     const updated = record.updatedAt;
     const deadline = record.deadline;
@@ -98,40 +120,36 @@ export async function importGuestRecords(userId: string, value: unknown) {
     return database.prepare(`INSERT INTO finals_attempts
       (id,user_id,course,version,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-      .bind(record.id, userId, record.course, record.version, title,
-        record.mode, created, updated, deadline, submittedAt, null, 0, JSON.stringify(state), submittedAt === null ? 0 : 2);
+      .bind(targetId, userId, record.course, record.version, title,
+        record.mode, created, updated, deadline, submittedAt, score, 0, JSON.stringify(state), submittedAt === null ? 0 : 2);
   }));
 
   const owned: StoredAttempt[] = [];
-  for (let offset = 0; offset < records.length; offset += 50) {
-    const ids = records.slice(offset, offset + 50).map(({ id }) => id);
+  for (let offset = 0; offset < prepared.length; offset += 50) {
+    const ids = prepared.slice(offset, offset + 50).map(({ targetId }) => targetId);
     const result = await database.prepare(`SELECT id,course,version,mode,created_at,updated_at,deadline,submitted_at,state,review_synced
       FROM finals_attempts WHERE user_id=? AND id IN (${ids.map(() => "?").join(",")})`)
       .bind(userId, ...ids).all<StoredAttempt>();
     owned.push(...result.results);
   }
-  const preparedById = new Map(prepared.map((entry) => [entry.record.id, entry]));
+  const preparedByTargetId = new Map(prepared.map((entry) => [entry.targetId, entry]));
   const compatible = new Map(owned.filter((row) => {
-    const source = preparedById.get(row.id);
-    return source && isSameGuestAttempt(row, source.record, source.state);
+    const source = preparedByTargetId.get(row.id);
+    return source && isSameGuestAttempt(row, source.record, source.state, source.targetId);
   }).map((row) => [row.id, row]));
 
   const reviewWrites = [];
   for (const row of compatible.values()) {
     if (row.submitted_at === null || row.review_synced === 1) continue;
-    const source = prepared.find(({ record }) => record.id === row.id)!;
+    const source = preparedByTargetId.get(row.id)!;
     const state = JSON.parse(row.state) as AttemptState;
-    const corrected = await applyQuestionCorrections({ user: userId, course: row.course }, source.questions as Question[]);
-    const score = corrected.questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
-    await database.prepare(`UPDATE finals_attempts SET score=?,review_synced=2 WHERE id=? AND user_id=? AND course=? AND submitted_at=?`)
-      .bind(score, row.id, userId, row.course, row.submitted_at).run();
     reviewWrites.push(...reviewSubmissionStatements({ user: userId, course: row.course }, {
-      id: row.id, submittedAt: row.submitted_at, isDueDrill: false, state, questions: corrected.questions,
+      id: row.id, submittedAt: row.submitted_at, isDueDrill: false, state, questions: source.questions,
     }));
   }
   if (reviewWrites.length) await database.batch(reviewWrites);
 
-  return { acknowledgedIds: records.map(({ id }) => id).filter((id) => compatible.has(id)) };
+  return { acknowledgedIds: prepared.filter(({ targetId }) => compatible.has(targetId)).map(({ record }) => record.id) };
 }
 
 export function validateGuestImportBodySize(bytes: number) {
