@@ -16,7 +16,10 @@ function limitFor(pool: string) {
 }
 
 async function digest(namespace: string, value: string) {
-  const secret = config.FINALS_RATE_LIMIT_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim();
+  const secret =
+    config.FINALS_RATE_LIMIT_KEY?.trim() ||
+    config.OU_LITELLM_API_KEY?.trim() ||
+    config.STUDY_AI_API_KEY?.trim();
   if (!secret) throw new FinalsError("Rate limiting unavailable.",503);
   const body = namespace + "\0" + value;
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
@@ -81,6 +84,48 @@ export async function admitProviderCall(input: AdmissionInput) {
     throw new FinalsError("AI capacity is busy. Try again in a moment.", 429, { "Retry-After": String(retryAfter) });
   }
   return callId;
+}
+
+export async function admitGuestThreadWrite(input: { user: string; clientIp?: string }) {
+  const now = Date.now();
+  const callId = crypto.randomUUID();
+  const windowStart = Math.floor(now / windowMs) * windowMs;
+  const expiresAt = windowStart + windowMs * 2;
+  const userKey = await digest("guest-thread-user", input.user);
+  const ipKey = input.clientIp ? await digest("guest-thread-ip", input.clientIp) : undefined;
+  const scopes = [
+    {
+      key: "guest-thread:user:" + userKey,
+      callsPerMinute: Number(config.FINALS_GUEST_THREAD_USER_PER_MINUTE) || 6,
+    },
+    ...(ipKey ? [{
+      key: "guest-thread:ip:" + ipKey,
+      callsPerMinute: Number(config.FINALS_GUEST_THREAD_IP_PER_MINUTE) || 12,
+    }] : []),
+    {
+      key: "guest-thread:global",
+      callsPerMinute: Number(config.FINALS_GUEST_THREAD_GLOBAL_PER_MINUTE) || 120,
+    },
+  ];
+  await db().prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(now).run();
+  const statements = scopes.map((scope) =>
+    db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
+      SELECT ?,?,?,? WHERE (
+        SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?
+      )<?`).bind(callId, scope.key, windowStart, expiresAt, scope.key, windowStart, now, scope.callsPerMinute),
+  );
+  const results = await db().batch(statements);
+  if (results.some((result) => Number(result.meta.changes ?? 0) !== 1)) {
+    const failed = results.findIndex((result) => Number(result.meta.changes ?? 0) !== 1);
+    console.warn("finals_guest_thread_admission_denied", {
+      scope: scopes[failed]?.key.split(":")[1] ?? "unknown",
+    });
+    await db().prepare("DELETE FROM finals_ai_admissions WHERE call_id=?").bind(callId).run();
+    const retryAfter = Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000));
+    throw new FinalsError("Too many guest chats started. Try again in a moment or sign in.", 429, {
+      "Retry-After": String(retryAfter),
+    });
+  }
 }
 
 export async function releaseProviderCall(callId: string) {
