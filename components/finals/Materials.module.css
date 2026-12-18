@@ -41,10 +41,6 @@
   overflow-wrap: anywhere;
 }
 
-.materials :global(.excerpt-card) {
-  border-radius: 12px;
-}
-
 .materials mark {
   background: #fff0ae;
   color: #30280c;

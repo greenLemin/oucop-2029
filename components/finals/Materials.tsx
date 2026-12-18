@@ -136,16 +136,16 @@ export function Materials({ course, documents }: { course: string; documents: Do
             ) : active.error ? (
               <Notice error>{active.error}</Notice>
             ) : active.matches.length ? (
-              <div className="excerpt-cards">
+              <ul className="excerpt-cards">
                 {active.matches.map((match) => (
-                  <article className="excerpt-card" key={match.id}>
+                  <li className="excerpt-card" key={match.id}>
                     <SourceLinks course={course} sources={[match.source]} />
                     <p className="excerpt">
                       <HighlightText text={sanitizeDisplaySnippet(match.text)} query={normalized} />
                     </p>
-                  </article>
+                  </li>
                 ))}
-              </div>
+              </ul>
             ) : docs.length === 0 ? (
               <Empty title="No matching materials">
                 <p>Try another phrase or topic.</p>
