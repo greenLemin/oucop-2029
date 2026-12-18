@@ -28,7 +28,7 @@ export const profiles: readonly Profile[] = [
     label: "DeepSeek V4.1 Flash 1017",
     context: 1_048_576,
     efforts: ["off", "low", "high", "max"],
-    defaultEffort: "max",
+    defaultEffort: "low",
     media: ["image"],
   },
   {
@@ -37,7 +37,7 @@ export const profiles: readonly Profile[] = [
     label: "Qwen3.8 Flash Next",
     context: 1_000_000,
     efforts: ["off", "low", "medium", "xhigh"],
-    defaultEffort: "xhigh",
+    defaultEffort: "medium",
     media: ["image", "video"],
   },
   {
@@ -46,7 +46,7 @@ export const profiles: readonly Profile[] = [
     label: "MiniMax M3.1 Flash",
     context: 1_048_576,
     efforts: ["low", "medium", "high", "xhigh", "max"],
-    defaultEffort: "max",
+    defaultEffort: "medium",
     media: ["image", "video"],
   },
   {
@@ -55,7 +55,7 @@ export const profiles: readonly Profile[] = [
     label: "GLM 5.3",
     context: 1_048_576,
     efforts: ["low", "high", "max"],
-    defaultEffort: "max",
+    defaultEffort: "low",
     media: [],
   },
   {
@@ -64,7 +64,7 @@ export const profiles: readonly Profile[] = [
     label: "Qwen3.8 27B",
     context: 1_000_000,
     efforts: ["off", "low", "medium", "xhigh"],
-    defaultEffort: "xhigh",
+    defaultEffort: "medium",
     media: ["image", "video"],
   },
 ];
@@ -95,6 +95,73 @@ export class ProviderError extends Error {
     readonly responseFormat?: "HTML" | "JSON",
   ) {
     super(code);
+  }
+}
+
+const retryBaseMs = 250;
+const retryMaxMs = 2_000;
+const maxRetries = 3;
+
+function isRetryableStatus(status: number) {
+  return status === 429 || (status >= 500 && status <= 599);
+}
+
+function retryAfterMs(response: Response) {
+  const header = response.headers.get("retry-after")?.trim();
+  if (!header) return undefined;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(retryMaxMs, Math.round(seconds * 1000));
+  }
+  return undefined;
+}
+
+function retryDelayMs(attempt: number, response: Response) {
+  const hinted = retryAfterMs(response);
+  if (hinted !== undefined) return hinted;
+  const ceiling = Math.min(retryMaxMs, retryBaseMs * 2 ** attempt);
+  return Math.floor(ceiling * (0.5 + Math.random() * 0.5));
+}
+
+function waitForRetry(ms: number, signal: AbortSignal) {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+async function fetchWithRetry(
+  url: string,
+  code: string,
+  buildInit: () => RequestInit,
+  signal: AbortSignal,
+): Promise<Response & { body: NonNullable<Response["body"]> }> {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    const response = await fetch(url, { ...buildInit(), signal });
+    if (response.ok && response.body) {
+      return response as Response & { body: NonNullable<Response["body"]> };
+    }
+    if (
+      attempt < maxRetries &&
+      isRetryableStatus(response.status) &&
+      !signal.aborted
+    ) {
+      const delay = retryDelayMs(attempt, response);
+      await response.body?.cancel().catch(() => {});
+      await waitForRetry(delay, signal);
+      continue;
+    }
+    throw await failedResponse(code, response);
   }
 }
 
@@ -239,9 +306,22 @@ async function streamCompletionRaw(input: {
   includeUsage?: boolean;
   callbacks?: StreamCallbacks;
 }) {
-  const response = await fetch(
+  const body = JSON.stringify({
+    model: input.alias,
+    messages: input.messages,
+    stream: true,
+    max_tokens: input.maxTokens ?? 8192,
+    ...(input.includeUsage !== false && {
+      stream_options: { include_usage: true },
+    }),
+    ...(input.effort === "off"
+      ? { chat_template_kwargs: { thinking: false, enable_thinking: false } }
+      : { reasoning_effort: input.effort }),
+  });
+  const response = await fetchWithRetry(
     env.OU_LITELLM_BASE_URL?.replace(/\/$/, "") + "/chat/completions",
-    {
+    "chat_http",
+    () => ({
       method: "POST",
       redirect: "manual",
       headers: {
@@ -251,24 +331,10 @@ async function streamCompletionRaw(input: {
         "Content-Type": "application/json",
         Accept: "text/event-stream",
       },
-      body: JSON.stringify({
-        model: input.alias,
-        messages: input.messages,
-        stream: true,
-        max_tokens: input.maxTokens ?? 8192,
-        ...(input.includeUsage !== false && {
-          stream_options: { include_usage: true },
-        }),
-        ...(input.effort === "off"
-          ? { chat_template_kwargs: { thinking: false, enable_thinking: false } }
-          : { reasoning_effort: input.effort }),
-      }),
-      signal: input.signal,
-    },
+      body,
+    }),
+    input.signal,
   );
-  if (!response.ok || !response.body) {
-    throw await failedResponse("chat_http", response);
-  }
   if (!response.headers.get("content-type")?.includes("text/event-stream")) {
     await response.body.cancel().catch(() => {});
     throw new ProviderError("stream_unavailable");
@@ -372,21 +438,23 @@ async function embedContentRaw(
   input: string[] | ChatContent[][],
   signal: AbortSignal,
 ) {
-  const response = await fetch(env.FINALS_EMBEDDING_ENDPOINT, {
-    method: "POST",
-    redirect: "manual",
-    headers: {
-      Authorization: "Bearer " + key,
-      "User-Agent": "P2-Finals-Launcher/1.0",
-      "X-Request-Id": crypto.randomUUID().replaceAll("-", ""),
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ model: alias, input }),
+  const payload = JSON.stringify({ model: alias, input });
+  const response = await fetchWithRetry(
+    env.FINALS_EMBEDDING_ENDPOINT,
+    "embeddings_http",
+    () => ({
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        Authorization: "Bearer " + key,
+        "User-Agent": "P2-Finals-Launcher/1.0",
+        "X-Request-Id": crypto.randomUUID().replaceAll("-", ""),
+        "Content-Type": "application/json",
+      },
+      body: payload,
+    }),
     signal,
-  });
-  if (!response.ok || !response.body) {
-    throw await failedResponse("embeddings_http", response);
-  }
+  );
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let text = "";
