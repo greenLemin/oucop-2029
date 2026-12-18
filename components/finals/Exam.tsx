@@ -145,6 +145,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     setNow(received);
   }, []);
   const heading = useRef<HTMLHeadingElement>(null);
+  const statusBar = useRef<HTMLDivElement>(null);
   const focusQuestion = useCallback(() => requestAnimationFrame(() => {
     heading.current?.focus({ preventScroll: true });
     if (!heading.current) return;
@@ -160,6 +161,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const queueRef = useRef<ExamSaveQueue | null>(null);
   const deadline = attempt?.deadline;
   const submittedAt = attempt?.submittedAt;
+  const examFocusActive = Boolean(attempt && submittedAt === null);
   const gradingDeferred = Boolean(attempt?.gradingDeferred);
   const serverNow = serverClock.time + Math.max(0, now - serverClock.received);
   const seconds = deadline ? Math.max(0, Math.ceil((deadline - serverNow) / 1000)) : undefined;
@@ -220,6 +222,43 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     const timer = window.setInterval(() => setNow(performance.now()), 250);
     return () => window.clearInterval(timer);
   }, [attempt?.deadline, attempt?.submittedAt]);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    if (!examFocusActive) {
+      root.style.removeProperty("--sticky-header-offset");
+      return;
+    }
+
+    const syncStickyOffset = () => {
+      const headerHeight = document.querySelector(".site-header")?.getBoundingClientRect().height ?? 0;
+      const statusHeight = statusBar.current?.getBoundingClientRect().height
+        ?? document.querySelector(".exam-status-bar")?.getBoundingClientRect().height
+        ?? 0;
+      const totalHeight = Math.ceil(headerHeight + statusHeight);
+      if (totalHeight > 0) {
+        root.style.setProperty("--sticky-header-offset", `calc(${totalHeight}px + 1rem)`);
+      } else {
+        root.style.removeProperty("--sticky-header-offset");
+      }
+    };
+
+    syncStickyOffset();
+
+    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(syncStickyOffset) : undefined;
+    const header = document.querySelector(".site-header");
+    if (observer) {
+      if (header) observer.observe(header);
+      if (statusBar.current) observer.observe(statusBar.current);
+    }
+    window.addEventListener("resize", syncStickyOffset);
+
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", syncStickyOffset);
+      root.style.removeProperty("--sticky-header-offset");
+    };
+  }, [examFocusActive]);
 
   useEffect(() => {
     const compact = window.matchMedia("(max-width: 54rem)");
@@ -785,7 +824,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     )}
 
     {!submitted && !hasUnifiedHeader ? (
-      <div className="exam-status-bar" aria-label="Exam status">
+      <div className="exam-status-bar" ref={statusBar} aria-label="Exam status">
         <div className="exam-status-row">
           <div className="exam-status-left">
             <h1 className={styles.attemptTitle}>{attempt.title}</h1>

@@ -10,7 +10,7 @@ import {
   Plus,
   Sparkles,
 } from "lucide-react";
-import { useAnchoredPopover } from "./popover";
+import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 
 type Props = {
   courseTitle?: string;
@@ -45,8 +45,11 @@ export function ComposerPlusMenu({
   onOpenFiles,
   disabled,
 }: Props) {
-  const { id, triggerRef, popoverRef, open, close } =
-    useAnchoredPopover("start");
+  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({
+    placement: "top",
+    align: "start",
+    itemSelector: "button.chat-menu-item:not(:disabled)",
+  });
 
   return (
     <div className="chat-plus-wrap">
