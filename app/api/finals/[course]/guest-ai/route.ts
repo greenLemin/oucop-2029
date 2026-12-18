@@ -1,7 +1,7 @@
 import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
 import { getAccount } from "@/app/account";
-import { saveGuestReportItem } from "@/lib/finals/question-reports";
+import { admitGuestQuestionReport, saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
 import { drillPool, findCourse, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
 import { calculationObjectives } from "@/lib/finals/custom-capabilities";
@@ -171,17 +171,25 @@ export async function POST(request: Request, context: Context) {
     }
 
     if (action.action === "report-question") {
-      const question = action.source.kind === "premade"
-        ? catalog.data.exams[action.source.version]?.find(({ id }) => id === action.source.qid)
-        : action.source.kind === "drill"
-          ? drillPool(catalog.data).find(({ id }) => id === action.source.qid)
-          : (await verifyGuestExamArtifact(action.source.artifact, course)).questions.find(({ id }) => id === action.source.qid);
+      let question;
+      let identity = "";
+      if (action.source.kind === "premade") {
+        question = catalog.data.exams[action.source.version]?.find(({ id }) => id === action.source.qid);
+      } else if (action.source.kind === "drill") {
+        question = drillPool(catalog.data).find(({ id }) => id === action.source.qid);
+      } else {
+        const verifiedArtifact = await verifyGuestExamArtifact(action.source.artifact, course);
+        if (verifiedArtifact.id !== action.source.artifactId)
+          throw new FinalsError("This generated exam does not match the selected attempt.", 422);
+        identity = "ai:" + verifiedArtifact.id;
+        question = verifiedArtifact.questions.find(({ id }) => id === action.source.qid);
+      }
       if (!question) throw new FinalsError("This question is not available in the current course.", 404);
       const reporterId = guestQuotaId(session);
       const recent = await db().prepare(`SELECT COUNT(*) AS total FROM finals_question_reports
         WHERE reporter_id=? AND created_at>?`).bind(reporterId, Date.now() - 24 * 60 * 60 * 1000).first<{ total: number }>();
       if ((recent?.total ?? 0) >= 20) throw new FinalsError("Too many question reports were submitted from this browser. Try again tomorrow.", 429);
-      const identity = action.source.kind==="ai" ? "ai:"+action.source.artifactId : "";
+      await admitGuestQuestionReport({ clientIp: scope.clientIp });
       const effective=await applyQuestionCorrections(scope,[question]);
       const item=effective.questions[0];
       const revision=effective.revisions[item.id]??originalRevision(course,item.id);

@@ -15,9 +15,10 @@ function limitFor(pool: string) {
   };
 }
 
-async function digest(namespace: string, value: string) {
-  const secret = config.FINALS_RATE_LIMIT_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim();
-  if (!secret) throw new FinalsError("Rate limiting unavailable.",503);
+export async function rateLimitDigest(namespace: string, value: string, allowGuestSigningKey = false) {
+  const secret = config.FINALS_RATE_LIMIT_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim() ||
+    (allowGuestSigningKey ? config.FINALS_GUEST_SIGNING_KEY?.trim() : undefined);
+  if (!secret) throw new FinalsError("Rate limiting unavailable.", 503);
   const body = namespace + "\0" + value;
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(body)));
@@ -27,8 +28,8 @@ async function digest(namespace: string, value: string) {
 async function scopesFor(input: AdmissionInput) {
   const userLimit = limitFor(input.pool);
   return {
-    userKey: await digest("user", input.user),
-    ipKey: input.clientIp ? await digest("ip", input.clientIp) : undefined,
+    userKey: await rateLimitDigest("user", input.user),
+    ipKey: input.clientIp ? await rateLimitDigest("ip", input.clientIp) : undefined,
     userLimit,
   };
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { rateLimitDigest } from "./ai-admission";
 import { gradedQuestion } from "./attempts";
 import { drillPool, findCourse } from "./catalog";
 import { questionTeachingPages, retrieveEvidence, verifyTeachingQuote } from "./corpus";
@@ -48,6 +49,44 @@ const judgmentSchema: OuRequest["schema"] = {
 
 type Item = { question: QuestionView; feedback: QuestionReview };
 type Proposal = { prior: CorrectionValue; revision: CorrectionValue; proofs: Proof[]; basedOn: string };
+
+const GUEST_REPORT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_GUEST_REPORT_IP_PER_DAY = 20;
+const DEFAULT_GUEST_REPORT_GLOBAL_PER_DAY = 200;
+
+function positiveLimit(raw: string | undefined, fallback: number) {
+  const parsed = Number.parseInt(raw ?? "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export async function admitGuestQuestionReport(input: { clientIp?: string }) {
+  const now = Date.now();
+  const callId = crypto.randomUUID();
+  const expiresAt = now + GUEST_REPORT_WINDOW_MS;
+  const ipLimit = positiveLimit(config.FINALS_GUEST_REPORT_IP_PER_DAY, DEFAULT_GUEST_REPORT_IP_PER_DAY);
+  const globalLimit = positiveLimit(config.FINALS_GUEST_REPORT_GLOBAL_PER_DAY, DEFAULT_GUEST_REPORT_GLOBAL_PER_DAY);
+  const trimmedIp = input.clientIp?.trim();
+  const ipKey = trimmedIp ? await rateLimitDigest("guest-report-ip", trimmedIp, true) : undefined;
+  const scopes = [
+    ...(ipKey ? [{ key: "guest-report-ip:" + ipKey, limit: ipLimit }] : []),
+    { key: "guest-report-global", limit: globalLimit },
+  ];
+  const results = await db().batch([
+    db().prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(now),
+    ...scopes.map((scope) =>
+      db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
+        SELECT ?,?,0,? WHERE (
+          SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=0 AND expires_at>?
+        )<?`).bind(callId, scope.key, expiresAt, scope.key, now, scope.limit),
+    ),
+  ]);
+  if (results.slice(1).some((result) => Number(result.meta.changes ?? 0) !== 1)) {
+    await db().prepare("DELETE FROM finals_ai_admissions WHERE call_id=?").bind(callId).run();
+    throw new FinalsError("Too many question reports were submitted recently. Try again tomorrow.", 429, {
+      "Retry-After": String(Math.ceil(GUEST_REPORT_WINDOW_MS / 1000)),
+    });
+  }
+}
 
 export async function saveGuestReportItem(reportId: string, item: Item) {
   await db().prepare(`INSERT INTO finals_report_snapshots (report_id,item) VALUES (?,?) ON CONFLICT(report_id) DO NOTHING`)
@@ -247,7 +286,11 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
 export async function listQuestionReports() {
   const rows = await db().prepare(`SELECT id,course,question_id,category,status,detail,updated_at,
     CASE WHEN subject='' THEN 1 ELSE 0 END AS shared
-    FROM finals_question_reports ORDER BY status IN ('pending','needs_owner','reviewing') DESC, updated_at DESC LIMIT 100`).all();
+    FROM finals_question_reports
+    ORDER BY status IN ('pending','needs_owner','reviewing') DESC,
+      CASE WHEN subject='' THEN 0 WHEN subject LIKE 'ai:%' THEN 2 ELSE 1 END ASC,
+      updated_at DESC
+    LIMIT 100`).all();
   return { autoPublish: config.FINALS_QUESTION_REPORT_AUTO === "true", reports: rows.results };
 }
 
