@@ -1,14 +1,202 @@
-.tools,.saved>div{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
-.tools{width:min(100%,820px);margin:0 auto;padding:5px 14px;font-size:13px}
-.tools select,.saved button{background:transparent;border:1px solid color-mix(in srgb,currentColor 20%,transparent);color:inherit;border-radius:9px;min-height:34px;padding:4px 9px;font:inherit;cursor:pointer}
-.tools option{color:CanvasText;background:Canvas}
-.tools label{display:flex;align-items:center;gap:5px;margin-left:auto;font-size:12px}
-.saved{font-size:14px;margin-block:12px;overflow-wrap:anywhere}
-.saved small{display:block;margin:5px 0;opacity:.8}
-.saved details{border-bottom:1px solid #87929b44;padding:8px 2px}
-.saved summary{cursor:pointer;font-weight:550}
-.saved button:hover,.tools select:hover{background:#839ba121}
-.saved button:disabled{opacity:.6;cursor:default}
-.saved blockquote{margin:10px 0;padding-left:12px;border-left:3px solid #728b97}
-.saved a{color:inherit;text-decoration:underline}
-@media(max-width:520px){.tools{padding:3px 8px;gap:4px;font-size:12px}.tools select{padding-inline:3px}.tools label{margin:0}}
+.tools,
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tools {
+  width: min(100%, 820px);
+  margin: 0 auto;
+  padding: 5px 14px;
+  font-size: 13px;
+}
+
+.tools select,
+.actions button {
+  background: var(--surface, transparent);
+  border: 1px solid var(--line-strong, color-mix(in srgb, currentColor 20%, transparent));
+  color: var(--ink, inherit);
+  border-radius: 10px;
+  min-height: 36px;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 0.84rem;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.tools option {
+  color: CanvasText;
+  background: Canvas;
+}
+
+.tools label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  font-size: 12px;
+}
+
+.saved {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  font-size: 0.94rem;
+  margin-block: 4px;
+  overflow-wrap: anywhere;
+}
+
+.saved small {
+  display: block;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.cardList {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius, 14px);
+  padding: 0 1.25rem;
+  box-shadow: var(--shadow-card);
+}
+
+.card {
+  border-bottom: 1px solid var(--line);
+}
+
+.card:last-child {
+  border-bottom: 0;
+}
+
+.cardSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  list-style: none;
+  padding: 0.9rem 0;
+  min-height: 44px;
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 600;
+  font-size: 0.94rem;
+  line-height: 1.4;
+}
+
+.cardSummary::-webkit-details-marker {
+  display: none;
+}
+
+.cardSummary:hover .cardTitle {
+  color: var(--accent-ink);
+}
+
+.cardTitle {
+  min-width: 0;
+  flex: 1;
+}
+
+.cardChevron {
+  flex: none;
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .cardChevron {
+    transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
+  }
+}
+
+.card[open] .cardChevron {
+  transform: rotate(180deg);
+}
+
+.cardBody {
+  padding: 0 0 1rem;
+  color: var(--ink);
+  font-size: 0.93rem;
+  line-height: 1.6;
+}
+
+.cardBody p {
+  margin: 0.45rem 0;
+}
+
+.cardBody > :first-child {
+  margin-top: 0;
+}
+
+.cardBody > :last-child {
+  margin-bottom: 0;
+}
+
+.passages {
+  border-top: 1px solid var(--line);
+  padding: 8px 2px 2px;
+}
+
+.passages summary {
+  cursor: pointer;
+  font-weight: 550;
+  color: var(--muted);
+  font-size: 0.85rem;
+  padding: 4px 0;
+}
+
+.actions button:hover,
+.tools select:hover {
+  background: var(--surface-subtle, #839ba121);
+  border-color: var(--control-line, currentColor);
+}
+
+.actions button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.saved blockquote {
+  margin: 10px 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--accent-line, #728b97);
+}
+
+.passages a,
+.actions a {
+  color: var(--accent-ink, inherit);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (pointer: coarse) {
+  .tools select,
+  .actions button,
+  .actions a,
+  .passages summary {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
+@media (max-width: 520px) {
+  .tools {
+    padding: 3px 8px;
+    gap: 4px;
+    font-size: 12px;
+  }
+  .tools select {
+    padding-inline: 3px;
+  }
+  .tools label {
+    margin: 0;
+  }
+  .cardList {
+    padding: 0 0.9rem;
+  }
+}

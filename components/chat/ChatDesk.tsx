@@ -3,7 +3,7 @@
 import {useStudy} from "../finals/useStudy";
 import {initialPreferences} from "@/lib/chat/study";
 import {StudyOptions} from "./StudyOptions";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
 import { accountSignInPath } from "@/lib/account-links";
 import { courseApi, courseLink } from "@/lib/finals/links";
@@ -110,6 +110,57 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [focusSignal, setFocusSignal] = useState(0);
   const thinkingStartRef = useRef<number | null>(null);
   const thinkingSecondsMap = useRef<Map<string, number>>(new Map());
+  const deltaBufferRef = useRef("");
+  const reasoningBufferRef = useRef("");
+  const summaryBufferRef = useRef("");
+  const streamFrameRef = useRef<number | null>(null);
+  const activeAssistantIdRef = useRef("");
+  const deskRef = useRef(desk);
+  useEffect(() => {
+    deskRef.current = desk;
+  });
+
+  const flushStreamBuffers = () => {
+    if (streamFrameRef.current !== null) {
+      cancelAnimationFrame(streamFrameRef.current);
+      streamFrameRef.current = null;
+    }
+    const delta = deltaBufferRef.current;
+    const reasoning = reasoningBufferRef.current;
+    const summary = summaryBufferRef.current;
+    deltaBufferRef.current = "";
+    reasoningBufferRef.current = "";
+    summaryBufferRef.current = "";
+    if (delta) {
+      const targetId = activeAssistantIdRef.current;
+      setMessages((m) => {
+        const idx = targetId ? m.findIndex((x) => x.id === targetId) : m.length - 1;
+        const target = idx >= 0 ? idx : m.length - 1;
+        if (target < 0) return m;
+        return m.map((x, j) => (j === target ? { ...x, text: x.text + delta } : x));
+      });
+    }
+    if (summary) setLiveSummary((x) => x + summary);
+    if (reasoning) setLiveReasoning((x) => x + reasoning);
+  };
+
+  const scheduleStreamFlush = () => {
+    if (streamFrameRef.current === null) {
+      streamFrameRef.current = requestAnimationFrame(() => {
+        streamFrameRef.current = null;
+        flushStreamBuffers();
+      });
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (streamFrameRef.current !== null) {
+        cancelAnimationFrame(streamFrameRef.current);
+        streamFrameRef.current = null;
+      }
+    };
+  }, []);
 
   const api = async (path: string, options?: RequestInit) => {
     if (tutor?.signedIn && (path.startsWith("/threads?") || path === "/skills"))
@@ -367,6 +418,15 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       let buffer = "";
       let activeAssistantId = "";
       let ended = false;
+      let receivedDone = false;
+      activeAssistantIdRef.current = "";
+      deltaBufferRef.current = "";
+      reasoningBufferRef.current = "";
+      summaryBufferRef.current = "";
+      if (streamFrameRef.current !== null) {
+        cancelAnimationFrame(streamFrameRef.current);
+        streamFrameRef.current = null;
+      }
       while (true) {
         const packet = await reader.read().catch((error) => {
           if (controller.signal.aborted || !activeAssistantId) throw error;
@@ -385,6 +445,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           if (event === "start") {
             runRef.current = d.runId;
             activeAssistantId = d.assistantId;
+            activeAssistantIdRef.current = d.assistantId;
             if (direct) {
               setText("");
               setEditing(null);
@@ -402,7 +463,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             }
           }
           if (event === "delta") {
-            setStatus("");
+            setStatus((s) => (s ? "" : s));
             if (
               thinkingStartRef.current &&
               activeAssistantId &&
@@ -416,11 +477,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
                 ),
               );
             }
-            setMessages((m) =>
-              m.map((x, j) =>
-                j === m.length - 1 ? { ...x, text: x.text + d.text } : x,
-              ),
-            );
+            deltaBufferRef.current += d.text;
+            scheduleStreamFlush();
           }
           if (event === "status") {
             const label =
@@ -434,34 +492,81 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             if (!thinkingStartRef.current) {
               thinkingStartRef.current = Date.now();
             }
-            if (d.summary) setLiveSummary((x) => x + d.text);
-            else setLiveReasoning((x) => x + d.text);
+            if (d.summary) summaryBufferRef.current += d.text;
+            else reasoningBufferRef.current += d.text;
+            scheduleStreamFlush();
+          }
+          if (event === "citations") {
+            flushStreamBuffers();
+            if (Array.isArray(d.citations)) {
+              const targetId = activeAssistantId;
+              setMessages((m) => {
+                const idx = targetId ? m.findIndex((x) => x.id === targetId) : m.length - 1;
+                const target = idx >= 0 ? idx : m.length - 1;
+                if (target < 0) return m;
+                return m.map((x, j) =>
+                  j === target ? { ...x, citations: d.citations } : x,
+                );
+              });
+            }
           }
           if (event === "usage") setLiveUsage(d);
-          if (event === "error" || event === "done") ended = true;
+          if (event === "error" || event === "done") {
+            flushStreamBuffers();
+            ended = true;
+          }
           if (event === "error") setError(d.error);
           if (event === "done") {
+            receivedDone = true;
             const secs = thinkingSecondsMap.current.get(d.message.id);
-            setMessages((m) =>
-              m.map((x, j) =>
-                j === m.length - 1
-                  ? { ...d.message, ...(secs ? { thinkingSeconds: secs } : {}) }
+            const targetId = activeAssistantId;
+            setMessages((m) => {
+              const idx = targetId ? m.findIndex((x) => x.id === targetId) : m.length - 1;
+              const target = idx >= 0 ? idx : m.length - 1;
+              if (target < 0) return m;
+              return m.map((x, j) =>
+                j === target
+                  ? {
+                      ...d.message,
+                      citations: d.message.citations ?? x.citations,
+                      ...(secs ? { thinkingSeconds: secs } : {}),
+                    }
                   : x,
-              ),
-            );
+              );
+            });
+            setLiveReasoning("");
+            setLiveSummary("");
+            setLiveUsage(null);
           }
         }
       }
+      flushStreamBuffers();
       // The host can close a stream after the final save but before delivering
       // the done event. Reconcile this exact reply before suggesting a retry.
-      const saved = await open(thread.id);
-      if (!ended && saved && !saved.some((message) =>
-        message.id === activeAssistantId && message.status === "complete"
-      )) setError("The stream ended early. Regenerate to try again.");
+      if (!receivedDone) {
+        const saved = await open(thread.id);
+        if (
+          !ended &&
+          saved &&
+          !saved.some(
+            (message) =>
+              message.id === activeAssistantId && message.status === "complete",
+          )
+        )
+          setError("The stream ended early. Regenerate to try again.");
+      }
       await refresh();
     } catch (e) {
       if ((e as Error).name !== "AbortError") setError((e as Error).message);
     } finally {
+      if (streamFrameRef.current !== null) {
+        cancelAnimationFrame(streamFrameRef.current);
+        streamFrameRef.current = null;
+      }
+      deltaBufferRef.current = "";
+      reasoningBufferRef.current = "";
+      summaryBufferRef.current = "";
+      activeAssistantIdRef.current = "";
       setBusy(false);
       setStatus("");
       abortRef.current = null;
@@ -507,6 +612,21 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   const hasVerifiedModel = models.some((m) => m.status === "verified");
   const mobileOpen = isMobile && mobileHistoryOpen;
+  const library = useMemo(
+    () =>
+      tutor && current && courseHref
+        ? {
+            items: desk.items,
+            status: desk.status,
+            save: (item: Parameters<typeof desk.save>[0]) =>
+              deskRef.current.save(item),
+            remove: (id: string) => deskRef.current.remove(id),
+            href: courseHref + "?view=tutor&thread=" + encodeURIComponent(current.id),
+            review: courseHref + "?view=review",
+          }
+        : undefined,
+    [tutor, current, courseHref, desk.items, desk.status],
+  );
 
   return (
     <main
@@ -631,7 +751,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         )}
 
         <ChatMessageList
-          library={tutor&&current?{...desk,href:courseHref+"?view=tutor&thread="+encodeURIComponent(current.id),review:courseHref+"?view=review"}:undefined}
+          library={library}
           onFollow={prompt=>{setPreferences(initialPreferences());setText(prompt);}}
           tutor={tutor}
           contextLabel={studyContext?.label}

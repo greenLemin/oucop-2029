@@ -1,0 +1,368 @@
+"use client";
+
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import rehypeHighlight from "rehype-highlight";
+import { ExternalLink } from "lucide-react";
+import { cleanSourceLabel } from "../finals/Shared";
+import { remarkCitationLinks } from "./citations";
+import type { Message } from "./types";
+
+export type CitationItem = NonNullable<Message["citations"]>[number];
+
+const CITATION_HREF_RE = /^\/(?:api\/(?:finals|chat)\/|chat\/source\/)/;
+const PDF_HREF_RE = /\.pdf(?:[?#]|$)/i;
+
+function CopyableCodeBlock({ children }: { children?: ReactNode }) {
+  const block = useRef<HTMLPreElement>(null);
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="chat-code">
+      <button
+        type="button"
+        onClick={() => {
+          if (!block.current) return;
+          void navigator.clipboard.writeText(block.current.innerText);
+          setCopied(true);
+          setTimeout(() => setCopied(false), 1600);
+        }}
+      >
+        {copied ? "Copied" : "Copy"}
+      </button>
+      <pre ref={block}>{children}</pre>
+    </div>
+  );
+}
+
+function extractText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractText).join("");
+  if (node && typeof node === "object" && "props" in node) {
+    const props = (node as { props?: { children?: ReactNode } }).props;
+    return extractText(props?.children);
+  }
+  return "";
+}
+
+function InlineCitationPopover({
+  citation,
+  children,
+}: {
+  citation: CitationItem;
+  children: ReactNode;
+}) {
+  const popoverId = useId();
+  const wrapperRef = useRef<HTMLSpanElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLSpanElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const pointerDownRef = useRef(false);
+  const dismissedRef = useRef(false);
+  const [pinned, setPinned] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const open = pinned || hovered || focused;
+  const [position, setPosition] = useState<{
+    top: number;
+    left: number;
+    placement: "bottom" | "top";
+  } | null>(null);
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const closeAll = useCallback(() => {
+    clearCloseTimer();
+    setPinned(false);
+    setHovered(false);
+    setFocused(false);
+  }, [clearCloseTimer]);
+
+  const updatePosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const panel = popoverRef.current;
+    const panelWidth = Math.min(panel?.offsetWidth || 304, window.innerWidth - 24);
+    const panelHeight = panel?.offsetHeight || 168;
+    const gap = 8;
+    const margin = 12;
+
+    const fitsBelow = rect.bottom + gap + panelHeight <= window.innerHeight - margin;
+    const placement: "bottom" | "top" = fitsBelow ? "bottom" : "top";
+    const top = fitsBelow
+      ? rect.bottom + gap
+      : Math.max(margin, rect.top - gap - panelHeight);
+    const left = Math.max(
+      margin,
+      Math.min(rect.left, window.innerWidth - panelWidth - margin),
+    );
+    setPosition({ top, left, placement });
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const frame = requestAnimationFrame(updatePosition);
+    const onOutsidePointer = (event: PointerEvent) => {
+      if (!wrapperRef.current?.contains(event.target as Node)) {
+        closeAll();
+      }
+    };
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      dismissedRef.current = true;
+      closeAll();
+      triggerRef.current?.focus();
+    };
+    window.addEventListener("resize", updatePosition, { passive: true });
+    window.addEventListener("scroll", updatePosition, {
+      passive: true,
+      capture: true,
+    });
+    document.addEventListener("pointerdown", onOutsidePointer);
+    document.addEventListener("keydown", onEscape, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+      document.removeEventListener("pointerdown", onOutsidePointer);
+      document.removeEventListener("keydown", onEscape, true);
+    };
+  }, [open, updatePosition, closeAll]);
+
+  useEffect(() => () => clearCloseTimer(), [clearCloseTimer]);
+
+  const handleClick = (event: ReactMouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    clearCloseTimer();
+    pointerDownRef.current = false;
+    dismissedRef.current = false;
+    if (pinned) {
+      closeAll();
+    } else {
+      setPinned(true);
+    }
+  };
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === " " || event.key === "Enter") {
+      event.stopPropagation();
+    }
+  };
+
+  const handleFocus = () => {
+    clearCloseTimer();
+    if (pointerDownRef.current) return;
+    if (dismissedRef.current) {
+      dismissedRef.current = false;
+      return;
+    }
+    setFocused(true);
+  };
+
+  const handleMouseEnter = () => {
+    clearCloseTimer();
+    if (!dismissedRef.current) setHovered(true);
+  };
+
+  const handleMouseLeave = () => {
+    clearCloseTimer();
+    dismissedRef.current = false;
+    closeTimerRef.current = window.setTimeout(() => {
+      setHovered(false);
+    }, 150);
+  };
+
+  const handleBlur = (event: React.FocusEvent<HTMLSpanElement>) => {
+    const nextTarget = event.relatedTarget as Node | null;
+    if (nextTarget && wrapperRef.current?.contains(nextTarget)) return;
+    closeAll();
+  };
+
+  const label = cleanSourceLabel(citation.label) || citation.label || "Source";
+  const isPdf = PDF_HREF_RE.test(citation.href);
+  const excerpt = citation.excerpt?.trim();
+
+  return (
+    <span
+      ref={wrapperRef}
+      className="chat-cite-anchor"
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      onBlur={handleBlur}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        className="chat-inline-cite"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        aria-controls={open ? popoverId : undefined}
+        aria-label={`Citation ${citation.id}: ${label}`}
+        onPointerDown={() => {
+          pointerDownRef.current = true;
+        }}
+        onClick={handleClick}
+        onKeyDown={handleKeyDown}
+        onFocus={handleFocus}
+      >
+        {children}
+      </button>
+
+      {open && (
+        <span
+          ref={popoverRef}
+          id={popoverId}
+          role="dialog"
+          aria-label={`Citation preview ${citation.id}`}
+          className="chat-cite-popover"
+          data-placement={position?.placement ?? "bottom"}
+          style={
+            position
+              ? { top: `${position.top}px`, left: `${position.left}px` }
+              : { visibility: "hidden" }
+          }
+          onClick={(event) => event.stopPropagation()}
+        >
+          <span className="chat-cite-popover-head">
+            {citation.id} · {label}
+          </span>
+          {excerpt ? (
+            <span className="chat-cite-popover-excerpt">“{excerpt}”</span>
+          ) : null}
+          <span className="chat-cite-popover-foot">
+            <a
+              href={citation.href}
+              className="chat-cite-popover-link"
+              target="_blank"
+              rel="noreferrer"
+            >
+              <span>{isPdf ? "Open PDF" : "Open source"}</span>
+              <ExternalLink size={13} aria-hidden="true" />
+            </a>
+          </span>
+        </span>
+      )}
+    </span>
+  );
+}
+
+type ChatMarkdownProps = {
+  text: string;
+  citations?: Message["citations"];
+  inline?: boolean;
+  highlight?: boolean;
+  className?: string;
+};
+
+export const ChatMarkdown = memo(function ChatMarkdown({
+  text,
+  citations,
+  inline = false,
+  highlight = false,
+  className,
+}: ChatMarkdownProps) {
+  const remarkPlugins = useMemo(
+    () => [
+      remarkGfm,
+      remarkMath,
+      [remarkCitationLinks, citations ?? []] as [
+        typeof remarkCitationLinks,
+        NonNullable<Message["citations"]>,
+      ],
+    ],
+    [citations],
+  );
+
+  const rehypePlugins = useMemo(
+    () => (highlight ? [rehypeKatex, rehypeHighlight] : [rehypeKatex]),
+    [highlight],
+  );
+
+  const components = useMemo<Components>(() => {
+    const byId = new Map<string, CitationItem>();
+    const byHref = new Map<string, CitationItem>();
+    for (const c of citations ?? []) {
+      byId.set(c.id.toUpperCase(), c);
+      byHref.set(c.href, c);
+    }
+
+    const mapped: Components = {
+      a: ({ href, children }) => {
+        const isCitation = Boolean(href && CITATION_HREF_RE.test(href));
+        if (isCitation && href) {
+          const textId = /^\[(S\d+)\]$/i.exec(extractText(children).trim())?.[1];
+          const match =
+            (textId ? byId.get(textId.toUpperCase()) : undefined) ??
+            byHref.get(href);
+          if (match) {
+            return (
+              <InlineCitationPopover citation={match}>
+                {children}
+              </InlineCitationPopover>
+            );
+          }
+        }
+        return (
+          <a
+            href={href}
+            className={isCitation ? "chat-inline-cite" : undefined}
+            target={
+              isCitation || PDF_HREF_RE.test(href ?? "") ? "_blank" : undefined
+            }
+            rel="noreferrer"
+          >
+            {children}
+          </a>
+        );
+      },
+    };
+
+    if (inline) {
+      mapped.p = ({ children }) => <span>{children}</span>;
+    } else {
+      mapped.pre = ({ children }) => (
+        <CopyableCodeBlock>{children}</CopyableCodeBlock>
+      );
+    }
+
+    return mapped;
+  }, [citations, inline]);
+
+  const rendered = (
+    <ReactMarkdown
+      remarkPlugins={remarkPlugins}
+      rehypePlugins={rehypePlugins}
+      components={components}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+
+  if (!className) return rendered;
+  return inline ? (
+    <span className={className}>{rendered}</span>
+  ) : (
+    <div className={className}>{rendered}</div>
+  );
+});
