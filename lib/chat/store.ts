@@ -3,6 +3,7 @@ import {
   abortMultipartUploadIfExists,
   UPLOAD_LEASE_MS,
 } from "@/lib/chat/multipart";
+import { ftsQuery, ftsWordPattern, normalizeFtsText } from "../fts-query";
 
 export type Citation = { id: string; label: string; href: string; excerpt?:string };
 export type Usage = {
@@ -127,17 +128,26 @@ export async function createThread(owner: string, title = "New chat") {
 }
 
 export function fullTextQuery(query: string) {
-  return (query.normalize("NFKC").match(/[\p{L}\p{N}]{2,}/gu) ?? [])
-    .slice(0, 18)
-    .map((word) => '"' + word + '"*')
-    .join(" OR ");
+  const normalized = normalizeFtsText(query);
+  const matches = normalized.match(ftsWordPattern) ?? [];
+  const seen = new Set<string>();
+  const words: string[] = [];
+  for (const raw of matches) {
+    const word = raw.toLowerCase();
+    if (word !== "t1/2" && word.length < 2) continue;
+    if (seen.has(word)) continue;
+    seen.add(word);
+    words.push(word);
+    if (words.length === 18) break;
+  }
+  return ftsQuery(words);
 }
 
 export async function listThreads(owner: string, q = "") {
   const match = fullTextQuery(q);
   const like = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
   const where = match
-    ? " AND (title ILIKE ? ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_search WHERE to_tsvector('simple',content) @@ websearch_to_tsquery('simple',?) AND kind='message'))"
+    ? " AND (title ILIKE ? ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_search WHERE (to_tsvector('english',translate(replace(content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',translate(replace(content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('simple',?)) AND kind='message'))"
     : q
       ? " AND title ILIKE ? ESCAPE '\\'"
       : "";
@@ -146,7 +156,7 @@ export async function listThreads(owner: string, q = "") {
       `SELECT ${threadColumns} FROM chat_threads WHERE owner_id=?${where}
     ORDER BY pinned DESC,updated_at DESC LIMIT 200`,
     )
-    .bind(owner, ...(match ? [like, match] : q ? [like] : []))
+    .bind(owner, ...(match ? [like, match, match] : q ? [like] : []))
     .all<ThreadRow>();
   return results.map(threadView);
 }

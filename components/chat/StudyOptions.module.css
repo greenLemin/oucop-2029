@@ -19,7 +19,8 @@
   border: 1px solid var(--control-line);
   color: var(--ink, inherit);
   border-radius: 10px;
-  min-height: 36px;
+  min-height: var(--target-min, 2.75rem);
+  min-width: var(--target-min, 2.75rem);
   padding: 6px 12px;
   font: inherit;
   font-size: 0.84rem;
@@ -36,9 +37,18 @@
 .tools label {
   display: flex;
   align-items: center;
-  gap: 5px;
+  min-height: var(--target-min, 2.75rem);
+  gap: 6px;
   margin-left: auto;
   font-size: 12px;
+  cursor: pointer;
+}
+
+.tools input[type="checkbox"] {
+  width: var(--target-wcag, 1.5rem);
+  height: var(--target-wcag, 1.5rem);
+  flex: none;
+  cursor: pointer;
 }
 
 .saved {
@@ -80,7 +90,7 @@
   gap: 0.75rem;
   list-style: none;
   padding: 0.9rem 0;
-  min-height: 44px;
+  min-height: var(--target-min, 2.75rem);
   cursor: pointer;
   color: var(--ink);
   font-weight: 600;
@@ -141,11 +151,14 @@
 }
 
 .passages summary {
+  display: list-item;
+  min-height: var(--target-min, 2.75rem);
   cursor: pointer;
   font-weight: 500;
   color: var(--muted);
   font-size: 0.85rem;
-  padding: 4px 0;
+  line-height: 1.5;
+  padding: 0.5rem 0;
 }
 
 .actions button:hover,
@@ -173,15 +186,10 @@
   text-underline-offset: 2px;
 }
 
-@media (pointer: coarse) {
-  .tools select,
-  .actions button,
-  .actions a,
-  .passages summary {
-    min-height: 44px;
-    display: inline-flex;
-    align-items: center;
-  }
+.actions a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-min, 2.75rem);
 }
 
 @media (max-width: 520px) {
