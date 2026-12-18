@@ -68,7 +68,7 @@ const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("pause"), continuation: z.string().min(1).max(1_850_000) }),
   z.object({ action: z.literal("delete"), continuation: z.string().min(1).max(1_850_000) }),
   z.object({ action: z.literal("report-question"), category: z.enum(reportCategories), attemptId: z.string().uuid(),
-    source: reportSource, comment: z.string().trim().max(600).optional() }),
+    source: reportSource, note: z.string().trim().max(500).optional(), comment: z.string().trim().max(600).optional() }),
   z.object({ action: z.literal("tutor"), mode: z.enum(tutorModes), text: z.string().trim().max(1100), topic: z.string().trim().min(1).max(115).optional(),
     history: tutorHistory.optional(), explanation: guestExplanation.optional(), objectiveResults: objectiveResults.optional() }),
 ]);
@@ -191,11 +191,12 @@ export async function POST(request: Request, context: Context) {
       const revision=effective.revisions[item.id]??originalRevision(course,item.id);
       const id = crypto.randomUUID();
       const now = Date.now();
-      const comment = action.comment?.trim() || null;
+      const note = action.note?.trim().slice(0, 500) || null;
+      const comment = action.comment?.trim().slice(0, 600) || null;
       await db().prepare(`INSERT INTO finals_question_reports
-        (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,comment,status,lease,lease_until,detail,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
-        .bind(id, course, identity, question.id, reporterId, action.attemptId, revision, action.category, comment,
+        (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,note,comment,status,lease,lease_until,detail,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
+        .bind(id, course, identity, question.id, reporterId, action.attemptId, revision, action.category, note, comment,
           "needs_owner", null, 0, "Guest report · " + question.stem.slice(0, 500), now, now).run();
       const saved = await db().prepare(`SELECT id,status,detail FROM finals_question_reports
         WHERE course=? AND subject=? AND question_id=? AND based_on=?`)

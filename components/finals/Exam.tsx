@@ -174,7 +174,7 @@ export type GuestExamTransport = {
   retryMissed?: () => Promise<void>;
   load: (signal?: AbortSignal) => Promise<Attempt>;
   mutate: (body: Record<string, unknown>) => Promise<Attempt>;
-  reportQuestion: (body: { qid: string; category: string; comment?: string }) => Promise<{ id: string; status: string; detail: string | null }>;
+  reportQuestion: (body: { qid: string; category: string; note?: string; comment?: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
 function formatCountdown(seconds: number) {
@@ -1969,6 +1969,11 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, guest
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
   const {items,save,status}=useStudy(course);
   const confidenceId="confidence:"+question;
+  const isStudyError =
+    status === "Study storage unavailable. Reload to retry." ||
+    status === "Could not save. Check device storage." ||
+    status === "Still loading. Try again shortly." ||
+    status === "Saved locally · retry when online";
   const noteId="clip:note:"+question;
   const cardId="clip:card:"+question;
   const noteSaved=items.some(i=>i.id===noteId&&!i.deleted);
@@ -2027,6 +2032,11 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, guest
         <a className="button secondary small" href={tutor+"&mode=quiz"}>Similar questions</a>
         <a className="button secondary small" href={tutor+"&mode=cards"}>Make flashcards</a>
       </div>
+      <div className="button-row" role="group" aria-label="Confidence"><span>Confidence</span>
+        {["Unsure","Getting there","Confident"].map((label,index)=><button key={label} className="filter-chip" disabled={status==="Loading…"} aria-pressed={items.some(i=>i.id===confidenceId&&i.confidence===index+1)} onClick={()=>save({kind:"note",id:confidenceId,confidence:index+1,title:label,body:"",objectiveIds:review.objectiveIds,updatedAt:Date.now()})}>{label}</button>)}
+        {!isStudyError && status && <span className="muted" role="status" aria-live="polite" style={{ fontSize: ".85rem" }}>{status}</span>}
+      </div>
+      {isStudyError && <div style={{ marginTop: ".5rem" }}><Notice error>{status}</Notice></div>}
     </details>
     <div className="feedback-footer">
       <button
@@ -2059,7 +2069,9 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, guest
         </a>
       )}
       {guest && guestReport
-        ? <GuestQuestionReport key={question} questionId={question} send={(qid, category, comment) => guestReport({ qid, category, comment })} />
+        ? <GuestQuestionReport key={question} questionId={question} send={(qid, category, comment) => guestReport({
+          qid, category, comment, ...(comment ? { note: comment.slice(0, 500) } : {}),
+        })} />
         : <QuestionReport key={question} course={course} attemptId={attempt} questionId={question} />}
     </div>
   </div>;
