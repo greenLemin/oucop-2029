@@ -1,12 +1,25 @@
+import type { LeaseOwner } from "@/lib/finals/custom-types";
 import { courseApi, courseLink } from "@/lib/finals/links";
 
-export type RetryableRequestError = Error & { status?: number; retryable?: boolean; retryAfterMs?: number };
+export type RetryableRequestError = Error & {
+  status?: number;
+  retryable?: boolean;
+  retryAfterMs?: number;
+  leaseOwner?: LeaseOwner;
+};
 
-export function requestError(message: string, status?: number, retryable = false, retryAfterMs?: number): RetryableRequestError {
+export function requestError(
+  message: string,
+  status?: number,
+  retryable = false,
+  retryAfterMs?: number,
+  leaseOwner?: LeaseOwner,
+): RetryableRequestError {
   const error = new Error(message) as RetryableRequestError;
   error.status = status;
   error.retryable = retryable;
   error.retryAfterMs = retryAfterMs;
+  error.leaseOwner = leaseOwner;
   return error;
 }
 

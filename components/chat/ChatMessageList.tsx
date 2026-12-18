@@ -16,6 +16,7 @@ import {
   HelpCircle,
   Pencil,
   RotateCcw,
+  X,
 } from "lucide-react";
 import {SaveResponse,cardLines,type Library} from "./StudyOptions";
 import { cleanSourceLabel } from "../finals/Shared";
@@ -395,7 +396,7 @@ export function ChatMessageList(props: Props) {
                 {m.quiz && (
                   <div className="chat-quiz-card">
                     <div className="chat-quiz-head">
-                      <h3>{m.quiz.title}</h3>
+                      <h2>{m.quiz.title}</h2>
                       {m.quiz.attempt && (
                         <span className="chat-quiz-score">
                           Score: {m.quiz.attempt.score} / {m.quiz.attempt.total}
@@ -442,8 +443,22 @@ export function ChatMessageList(props: Props) {
                                       props.onAnswerChange(q.id, i)
                                     }
                                   />
-                                  <span>
-                                    <QuizText text={c} />
+                                  <span className="chat-quiz-choice-body">
+                                    <span className="chat-quiz-choice-text">
+                                      <QuizText text={c} />
+                                    </span>
+                                    {isCorrect && (
+                                      <span className="chat-quiz-choice-badge is-correct">
+                                        <Check size={13} aria-hidden="true" />
+                                        Correct
+                                      </span>
+                                    )}
+                                    {isWrong && (
+                                      <span className="chat-quiz-choice-badge is-wrong">
+                                        <X size={13} aria-hidden="true" />
+                                        Incorrect
+                                      </span>
+                                    )}
                                   </span>
                                 </label>
                               );
