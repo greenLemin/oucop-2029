@@ -13,7 +13,6 @@ export type VerifiedEmbedding = {
   media: MediaKind[];
   reason?: string;
 };
-type Scope = { key: string; fingerprint: string };
 const embeddingKey = "embeddings";
 
 function embeddingAliases() {
@@ -35,18 +34,17 @@ async function fingerprint(parts: string[]) {
   ).join("");
 }
 
-async function lookup<T>(scope: Scope) {
-  const result = await db()
-    .prepare(
-      "SELECT payload FROM chat_capabilities WHERE key=? AND fingerprint=?",
-    )
-    .bind(scope.key, scope.fingerprint)
-    .first<string>("payload");
-  return result ? (JSON.parse(result) as T) : undefined;
-}
-
 export async function chatConfiguration() {
   const profiles = configuredProfiles(config.FINALS_CHAT_MODEL_ALIASES);
+  const { results } = await db()
+    .prepare("SELECT key,fingerprint,payload FROM chat_capabilities")
+    .all<{ key: string; fingerprint: string; payload: string }>();
+  async function lookup<T>(scope: { key: string; fingerprint: string }) {
+    const record = results.find(
+      (r) => r.key === scope.key && r.fingerprint === scope.fingerprint,
+    );
+    return record ? (JSON.parse(record.payload) as T) : undefined;
+  }
   const models = await Promise.all(
     profiles.map(async (profile) => {
       const verified = await lookup<VerifiedModel>({
@@ -59,7 +57,7 @@ export async function chatConfiguration() {
       return {
         key: profile.key,
         alias: profile.alias,
-        label: profile.label,
+        label: profile.alias,
         context: profile.context,
         efforts,
         defaultEffort: efforts.includes(profile.defaultEffort)
@@ -105,8 +103,7 @@ export async function runProbe(key: string, signal: AbortSignal) {
   const profile = configuredProfiles(config.FINALS_CHAT_MODEL_ALIASES).find(
     (model) => model.key === key,
   );
-  if (key !== embeddingKey && !profile)
-    throw new FinalsError("Unknown model.", 404);
+  if (key !== embeddingKey && !profile) throw new FinalsError("Unknown model.", 404);
   const timestamp = Date.now();
   const digest = await fingerprint(profile ? [profile.alias] : aliases);
   const result = profile

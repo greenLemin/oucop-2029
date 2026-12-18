@@ -47,7 +47,7 @@ export async function fitContext(options: {
   const overhead = estimateTokens(options.system) + mediaTokens + 12;
   const threshold = Math.min(800_000, model.context - 24_576);
   const positions = new Map(history.map(({ id }, i) => [id, i]));
-  const prior = (await checkpoints(owner, thread))
+  const prior = (history.length>1 ? await checkpoints(owner, thread) : [])
     .filter(({ messageId }) => positions.has(messageId))
     .sort(
       (a, b) => positions.get(b.messageId)! - positions.get(a.messageId)!,

@@ -1,8 +1,10 @@
+import { countRequest } from "../lib/chat/runtime";
 import { env } from "cloudflare:workers";
 import { createClient } from "@supabase/supabase-js";
 
 export function database() {
   return createClient(env.SUPABASE_URL, env.SUPABASE_SECRET_KEY, {
+    global: { fetch: (url, init) => { countRequest(); return fetch(url, init); } },
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -69,7 +71,7 @@ async function batch<T = Record<string, unknown>>(
     statements: items.map((item) => item.compile()),
   });
   if (error) {
-    console.error("study_batch", error.code);
+    console.error("study_batch", error.code || (error.message.includes("subrequests") ? "subrequest_limit" : "transport"));
     throw Error(error.message);
   }
   return data;

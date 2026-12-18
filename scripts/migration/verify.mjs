@@ -53,7 +53,61 @@ try {
     .map((x) => x.split(";")[0])
     .join("; ");
   assert.equal((await call("/api/session")).userId, user.id);
-  await call("/api/finals-admin?view=question-reports", null, 404);
+  await call("/api/finals-admin?view=question-reports", null, 403);
+  if (process.argv.includes("--chat")) {
+    await call("/api/chat/models/probe", { key: "deepseek" }, 403);
+    for (const prefix of ["/api/chat", endpoint + "/tutor-chat"]) {
+      const { thread } = await call(prefix + "/threads", { title: "Signed-in Chat verification" }, 201);
+      const path = prefix + "/threads/" + thread.id;
+      try {
+        const ask = { id: crypto.randomUUID(), text: "yooooooo!", model: "deepseek", effort: "auto" };
+        const answer = await call(path + "/runs", ask);
+        assert.match(answer, /event: done/);
+        const saved = await call(path);
+        assert.equal(saved.messages.at(-1).status, "complete");
+        assert.ok(!saved.thread.activeRunId);
+        await call(path + "/runs", ask, 409);
+        const fail = await call(path + "/runs", {
+          ...ask,
+          id: crypto.randomUUID(),
+          attachmentIds: [crypto.randomUUID()],
+        });
+        assert.match(fail, /event: error/);
+        const recovered = await call(path);
+        assert.ok(!recovered.thread.activeRunId);
+        assert.equal(recovered.messages.at(-1).status, "interrupted");
+        const retry = await call(path + "/runs", {
+          ...ask,
+          id: crypto.randomUUID(),
+          regenerateId: recovered.messages.at(-1).id,
+          attachmentIds: [],
+        });
+        assert.match(retry, /event: done/);
+        const id = crypto.randomUUID();
+        const stream = await fetch(base + path + "/runs", {
+          method: "POST",
+          headers: { cookie, origin: base, "content-type": "application/json" },
+          body: JSON.stringify({ ...ask, id, text: "Explain vancomycin dosing from lecture 1." }),
+        });
+        assert.ok(stream.ok);
+        const reader = stream.body.getReader();
+        await reader.read();
+        const stop = await fetch(base + path + "/runs/" + id, {
+          method: "DELETE",
+          headers: { cookie, origin: base },
+        });
+        assert.equal(stop.status, 204);
+        await reader.cancel();
+        const stopped = await call(path);
+        assert.ok(!stopped.thread.activeRunId);
+        assert.equal(stopped.messages.at(-1).status, "cancelled");
+        console.log(prefix, "signed-in retry, duplicate protection, cancellation passed");
+      } finally {
+        const response = await fetch(base + path, { method: "DELETE", headers: { cookie, origin: base } });
+        assert.ok(response.ok);
+      }
+    }
+  }
   await call("/");
   await call("/courses/pharmacokinetics");
   const id = crypto.randomUUID();

@@ -1,13 +1,23 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
+import {
+  BookOpen,
+  ArrowUp,
+  FileText,
+  Image as ImageIcon,
+  Square,
+  Video,
+  X,
+} from "lucide-react";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
 import { useAnchoredPopover } from "./popover";
 import type { AttachmentItem, Model, Skill } from "./types";
 
 type Props = {
+  settings: React.ReactNode;
+  sourceLabel?: string;
   courseTitle?: string;
   text: string;
   onTextChange: (value: string) => void;
@@ -25,8 +35,6 @@ type Props = {
   onSelectModel: (modelKey: string, effort: string) => void;
   study: boolean;
   onToggleStudy: () => void;
-  quiz: boolean;
-  onToggleQuiz: () => void;
   skills: Skill[];
   skillIds: string[];
   threadSkillIds: string[];
@@ -52,8 +60,7 @@ type Props = {
 function fileIcon(name: string) {
   if (/\.(png|jpe?g|webp|gif)$/i.test(name))
     return <ImageIcon size={13} aria-hidden="true" />;
-  if (/\.(mp4|webm|mov)$/i.test(name))
-    return <Video size={13} aria-hidden="true" />;
+  if (/\.(mp4|webm|mov)$/i.test(name)) return <Video size={13} aria-hidden="true" />;
   return <FileText size={13} aria-hidden="true" />;
 }
 
@@ -70,9 +77,7 @@ export function ChatComposer(props: Props) {
 
   const triggerMatch = /(?:^|\s)[@/]([a-z0-9-]*)$/i.exec(props.text);
   const matchingSkills = triggerMatch
-    ? props.skills.filter((s) =>
-        s.slug.startsWith(triggerMatch[1].toLowerCase()),
-      )
+    ? props.skills.filter((s) => s.slug.startsWith(triggerMatch[1].toLowerCase()))
     : [];
   const activeSkillIndex = matchingSkills.length
     ? skillIndex % matchingSkills.length
@@ -104,8 +109,7 @@ export function ChatComposer(props: Props) {
   };
 
   const activeSkills = props.skills.filter(
-    (s) =>
-      props.skillIds.includes(s.id) || props.threadSkillIds.includes(s.id),
+    (s) => props.skillIds.includes(s.id) || props.threadSkillIds.includes(s.id),
   );
   const selectedSavedFiles = props.attachments.filter((a) =>
     props.selectedAttachments.includes(a.id),
@@ -113,7 +117,6 @@ export function ChatComposer(props: Props) {
   const hasPills =
     props.editing ||
     props.study ||
-    props.quiz ||
     activeSkills.length > 0 ||
     props.sourceIds.length > 0 ||
     props.evidenceOnly ||
@@ -173,9 +176,7 @@ export function ChatComposer(props: Props) {
                 onClick={() => applySkill(s)}
               >
                 <span className="chat-skill-slug">@{s.slug}</span>
-                <span className="chat-skill-desc">
-                  {s.description || s.name}
-                </span>
+                <span className="chat-skill-desc">{s.description || s.name}</span>
               </button>
             ))}
           </div>
@@ -207,18 +208,6 @@ export function ChatComposer(props: Props) {
                 </button>
               </span>
             )}
-            {props.quiz && (
-              <span className="chat-pill is-mode">
-                <span>Quiz mode</span>
-                <button
-                  type="button"
-                  aria-label="Turn off Quiz mode"
-                  onClick={props.onToggleQuiz}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              </span>
-            )}
             {activeSkills.map((s) => (
               <span className="chat-pill is-skill" key={s.id}>
                 <span>@{s.slug}</span>
@@ -238,9 +227,11 @@ export function ChatComposer(props: Props) {
                   className="chat-pill-label-btn"
                   onClick={props.onOpenSources}
                 >
-                  {props.sourceIds.length > 0
-                    ? `${props.sourceIds.length} source${props.sourceIds.length === 1 ? "" : "s"}`
-                    : "Sources only"}
+                  {props.evidenceOnly
+                    ? "Sources only"
+                    : props.sourceIds.length > 0
+                      ? `${props.sourceIds.length} source${props.sourceIds.length === 1 ? "" : "s"}`
+                      : "Sources only"}
                 </button>
                 <button
                   type="button"
@@ -304,9 +295,7 @@ export function ChatComposer(props: Props) {
               }
               if (e.key === "Enter" || e.key === "Tab") {
                 e.preventDefault();
-                applySkill(
-                  matchingSkills[activeSkillIndex] ?? matchingSkills[0],
-                );
+                applySkill(matchingSkills[activeSkillIndex] ?? matchingSkills[0]);
                 return;
               }
             }
@@ -320,7 +309,11 @@ export function ChatComposer(props: Props) {
               props.onAddFiles(Array.from(e.clipboardData.files));
             }
           }}
-          placeholder={props.courseTitle ? "Ask about " + props.courseTitle + "…" : "Ask anything about your courses…"}
+          placeholder={
+            props.courseTitle
+              ? "Ask about this course…"
+              : "Ask a question or drop a file here…"
+          }
           aria-label="Message"
         />
 
@@ -336,115 +329,137 @@ export function ChatComposer(props: Props) {
           }}
         />
 
-        <div className="chat-composer-bar">
-          <div className="chat-composer-left">
-            <ComposerPlusMenu
-              courseTitle={props.courseTitle}
-              study={props.study}
-              onToggleStudy={props.onToggleStudy}
-              quiz={props.quiz}
-              onToggleQuiz={props.onToggleQuiz}
-              activeSkillCount={activeSkills.length}
-              focusedSourceCount={props.sourceIds.length}
-              evidenceOnly={props.evidenceOnly}
-              threadFileCount={props.attachments.length}
-              onAttachClick={() => fileInputRef.current?.click()}
-              onOpenSkills={props.onOpenSkills}
-              onOpenSources={props.onOpenSources}
-              onOpenFiles={props.onOpenFiles}
+        <div className="chat-toolbar">
+          <div className="chat-settings-row">
+            {props.settings}
+            <button
+              type="button"
+              className="chat-source-trigger"
               disabled={props.busy}
-            />
+              onClick={props.onOpenSources}
+            >
+              <BookOpen size={16} aria-hidden="true" />
+              <span>
+                {props.sourceIds.length === 1
+                  ? (props.sourceLabel ?? "1 source")
+                  : props.sourceIds.length
+                    ? props.sourceIds.length + " sources"
+                    : props.courseTitle
+                      ? "Course materials"
+                      : "All courses"}
+              </span>
+            </button>
           </div>
-
-          <div className="chat-composer-right">
-            <div className="chat-ring-wrap">
-              <button
-                ref={ringTriggerRef}
-                type="button"
-                className={"chat-context-ring " + ringTone}
-                popoverTarget={ringPopoverId}
-                aria-label={`Memory used: ${Math.round(clampedPct)}%`}
-                title={`Memory: ${Math.round(clampedPct)}% used`}
-              >
-                <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
-                  <circle
-                    cx="9"
-                    cy="9"
-                    r={ringRadius}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeOpacity="0.2"
-                    strokeWidth="2"
-                  />
-                  <circle
-                    cx="9"
-                    cy="9"
-                    r={ringRadius}
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeDasharray={ringCircumference}
-                    strokeDashoffset={ringDashOffset}
-                    strokeLinecap="round"
-                    transform="rotate(-90 9 9)"
-                  />
-                </svg>
-              </button>
-              <div
-                id={ringPopoverId}
-                ref={ringPopoverRef}
-                popover="auto"
-                className="chat-popover chat-ring-popover"
-                data-align="end"
-              >
-                <strong>Conversation memory</strong>
-                <p>
-                  {Math.round(clampedPct)}% of this chat’s memory window is in
-                  use.{" "}
-                  {props.hasCompacted
-                    ? "Earlier messages were automatically summarized so you can keep going."
-                    : "Older turns are summarized automatically when needed."}
-                </p>
-              </div>
+          <div className="chat-composer-bar">
+            <div className="chat-composer-left">
+              <ComposerPlusMenu
+                study={props.study}
+                onToggleStudy={props.onToggleStudy}
+                activeSkillCount={activeSkills.length}
+                threadFileCount={props.attachments.length}
+                onAttachClick={() => fileInputRef.current?.click()}
+                onOpenSkills={props.onOpenSkills}
+                onOpenFiles={props.onOpenFiles}
+                disabled={props.busy}
+              />
             </div>
 
-            <ModelThinkingPicker
-              models={props.models}
-              modelKey={props.model}
-              effort={props.effort}
-              onSelect={props.onSelectModel}
-              disabled={props.busy}
-            />
+            <div className="chat-composer-right">
+              {clampedPct >= 1 && (
+                <div className="chat-ring-wrap">
+                  <button
+                    ref={ringTriggerRef}
+                    type="button"
+                    className={"chat-context-ring " + ringTone}
+                    popoverTarget={ringPopoverId}
+                    aria-label={`Memory used: ${Math.round(clampedPct)}%`}
+                    title={`Memory: ${Math.round(clampedPct)}% used`}
+                  >
+                    <svg
+                      viewBox="0 0 18 18"
+                      width="18"
+                      height="18"
+                      aria-hidden="true"
+                    >
+                      <circle
+                        cx="9"
+                        cy="9"
+                        r={ringRadius}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeOpacity="0.2"
+                        strokeWidth="2"
+                      />
+                      <circle
+                        cx="9"
+                        cy="9"
+                        r={ringRadius}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeDasharray={ringCircumference}
+                        strokeDashoffset={ringDashOffset}
+                        strokeLinecap="round"
+                        transform="rotate(-90 9 9)"
+                      />
+                    </svg>
+                  </button>
+                  <div
+                    id={ringPopoverId}
+                    ref={ringPopoverRef}
+                    popover="auto"
+                    className="chat-popover chat-ring-popover"
+                    data-align="end"
+                  >
+                    <strong>Conversation memory</strong>
+                    <p>
+                      {Math.round(clampedPct)}% of this chat’s memory window is in
+                      use.{" "}
+                      {props.hasCompacted
+                        ? "Earlier messages were automatically summarized so you can keep going."
+                        : "Older turns are summarized automatically when needed."}
+                    </p>
+                  </div>
+                </div>
+              )}
 
-            {props.busy ? (
-              <button
-                type="button"
-                className="chat-send-circle is-stop"
-                aria-label="Stop generating"
-                title="Stop generating"
-                onClick={props.onStop}
-              >
-                <Square size={14} fill="currentColor" aria-hidden="true" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="chat-send-circle"
-                aria-label="Send message"
-                title="Send message"
-                onClick={props.onSend}
-                disabled={!props.canSend}
-              >
-                <ArrowUp size={18} strokeWidth={2.25} aria-hidden="true" />
-              </button>
-            )}
+              <ModelThinkingPicker
+                models={props.models}
+                modelKey={props.model}
+                effort={props.effort}
+                onSelect={props.onSelectModel}
+                disabled={props.busy}
+              />
+
+              {props.busy ? (
+                <button
+                  type="button"
+                  className="chat-send-circle is-stop"
+                  aria-label="Stop generating"
+                  title="Stop generating"
+                  onClick={props.onStop}
+                >
+                  <Square size={14} fill="currentColor" aria-hidden="true" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="chat-send-circle"
+                  aria-label="Send message"
+                  title="Send message"
+                  onClick={props.onSend}
+                  disabled={!props.canSend}
+                >
+                  <ArrowUp size={18} strokeWidth={2.25} aria-hidden="true" />
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>
 
       <p className="chat-disclaimer">
-        AI can make mistakes. Check important details against your course
-        materials.
+        AI can make mistakes. Check important details against your course materials.
       </p>
     </div>
   );
