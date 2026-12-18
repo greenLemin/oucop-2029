@@ -15,7 +15,7 @@ const worker = new Miniflare({
   modules: ["index.js", ...chunks].map((file) => ({ type: "ESModule", path: resolve(server, file) })),
   modulesRoot: server, compatibilityDate: "2026-05-15", compatibilityFlags: ["nodejs_compat"],
   d1Databases: { DB: "question-reports" }, r2Buckets: ["BUCKET"], bindings: {
-    GUIDED_LEARNING_OWNER_ID: "owner", FINALS_PRIVATE_CHAT: "true", STUDY_AI_API_KEY: "test", FINALS_QUESTION_REPORT_AUTO: "true",
+    GUIDED_LEARNING_OWNER_ID: "owner", FINALS_PRIVATE_CHAT: "false", STUDY_AI_API_KEY: "test", FINALS_QUESTION_REPORT_AUTO: "true",
   },
   async outboundService(request) {
     assert.equal(request.url, "https://litellm.lib.ou.edu/v1/chat/completions");
@@ -35,14 +35,26 @@ const worker = new Miniflare({
 });
 const api = "/api/finals/pharmacokinetics";
 const admin = "/api/finals-admin";
-function http(user, path, body) {
+function http(user, path, body, extraHeaders = {}) {
+  const headers = {
+    "Content-Type": "application/json",
+    ...(body === undefined ? {} : { Origin: "http://localhost", "Sec-Fetch-Site": "same-origin" }),
+  };
+  if (user) {
+    headers["oai-authenticated-user-id"] = user;
+    headers["oai-authenticated-user-email"] = user + "@sites.test";
+  }
+  for (const [name, value] of Object.entries(extraHeaders)) {
+    if (value === null) delete headers[name];
+    else headers[name] = value;
+  }
   return worker.dispatchFetch("http://localhost" + path, {
     method: body === undefined ? "GET" : "POST", body: body === undefined ? undefined : JSON.stringify(body),
-    headers: { "Content-Type": "application/json", "oai-authenticated-user-id": user, "oai-authenticated-user-email": user + "@sites.test" },
+    headers,
   });
 }
-async function call(user, path, body, status = 200) {
-  const res = await http(user, path, body);
+async function call(user, path, body, status = 200, extraHeaders = {}) {
+  const res = await http(user, path, body, extraHeaders);
   const data = await res.json();
   assert.equal(res.status, status, JSON.stringify(data));
   return data;
@@ -72,6 +84,15 @@ try {
   expected = shared.answer === "A" ? "B" : "A";
   const attempt = await seed(learner, shared, expected);
   const duplicateAttempt = await seed(other, shared, expected);
+  const rejectedCsrf = [
+    { Origin: "https://evil.example" },
+    { "Sec-Fetch-Site": "same-site" },
+    { "Sec-Fetch-Site": "cross-site" },
+    { Origin: null, "Sec-Fetch-Site": null },
+  ];
+  for (const headers of rejectedCsrf) {
+    await call(learner, api, report(attempt, shared.id), 403, headers);
+  }
   await call(other, api, report(attempt, shared.id), 404);
   const [fixed, duplicate] = await Promise.all([
     call(learner, api, report(attempt, shared.id)), call(other, api, report(duplicateAttempt, shared.id)),
@@ -82,10 +103,28 @@ try {
   assert.equal(confirmed.status, "needs_owner");
   assert.equal((await result(learner, attempt)).score, 0);
   assert.equal((await result(other, duplicateAttempt)).score, 0);
-  await call(learner, admin + "?view=question-reports", undefined, 404);
-  await call(learner, admin + "?view=question-report&id=" + fixed.id, undefined, 404);
-  for (const action of ["approve-question-report", "reject-question-report", "retry-question-report", "rollback-question-report"]) {
-    await call(learner, admin + "?action=" + action + "&id=" + fixed.id, {}, 404);
+  assert.equal((await http("owner", "/chat")).status, 404);
+  assert.equal((await http("owner", "/api/chat/models")).status, 404);
+  assert.equal((await http("owner", "/settings/question-reports")).status, 200);
+  assert.equal((await http(learner, "/settings/question-reports")).status, 404);
+  assert.equal((await http(null, "/settings/question-reports")).status, 404);
+  assert.match(await (await http("owner", "/")).text(), /Question maintenance/);
+  assert.doesNotMatch(await (await http(learner, "/")).text(), /Question maintenance/);
+  assert.doesNotMatch(await (await http(null, "/")).text(), /Question maintenance/);
+  await call(null, admin + "?view=question-reports", undefined, 401);
+  await call(null, admin + "?view=question-report&id=" + fixed.id, undefined, 401);
+  await call(learner, admin + "?view=question-reports", undefined, 403);
+  await call(learner, admin + "?view=question-report&id=" + fixed.id, undefined, 403);
+  for (const action of ["question-report-probe", "approve-question-report", "reject-question-report", "retry-question-report", "rollback-question-report"]) {
+    const suffix = action === "question-report-probe" ? "" : "&id=" + fixed.id;
+    await call(null, admin + "?action=" + action + suffix, {}, 401);
+    await call(learner, admin + "?action=" + action + suffix, {}, 403);
+    for (const headers of rejectedCsrf) {
+      await call("owner", admin + "?action=" + action + suffix, {}, 403, headers);
+    }
+  }
+  for (const headers of rejectedCsrf) {
+    await call("owner", admin + "?action=regrade-php-q11", {}, 403, headers);
   }
   const detail = await call("owner", admin + "?view=question-report&id=" + fixed.id);
   assert.equal(detail.proposal.prior.answer, shared.answer);

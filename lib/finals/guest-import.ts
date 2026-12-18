@@ -139,8 +139,10 @@ export async function importGuestRecords(userId: string, value: unknown) {
   }).map((row) => [row.id, row]));
 
   const reviewWrites = [];
-  for (const row of compatible.values()) {
-    if (row.submitted_at === null || row.review_synced === 1) continue;
+  const ordered = [...compatible.values()]
+    .filter((row): row is StoredAttempt & { submitted_at: number } => row.submitted_at !== null && row.review_synced !== 1)
+    .sort((a, b) => a.submitted_at - b.submitted_at || a.id.localeCompare(b.id));
+  for (const row of ordered) {
     const source = preparedByTargetId.get(row.id)!;
     const state = JSON.parse(row.state) as AttemptState;
     reviewWrites.push(...reviewSubmissionStatements({ user: userId, course: row.course }, {

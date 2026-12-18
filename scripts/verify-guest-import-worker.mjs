@@ -23,7 +23,7 @@ try {
  const aliceRecordId=await guestAttemptId('alice',record.id);
  const bobRecordId=await guestAttemptId('bob',record.id);
  assert.notEqual(aliceRecordId,bobRecordId);
- const request=(path,user,body)=>worker.dispatchFetch('http://localhost'+path,{method:body?'POST':'GET',headers:{...(user?{'oai-authenticated-user-id':user,'oai-authenticated-user-email':user+'@sites.test'}:{}),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})});
+ const request=(path,user,body)=>worker.dispatchFetch('http://localhost'+path,{method:body?'POST':'GET',headers:{...(user?{'oai-authenticated-user-id':user,'oai-authenticated-user-email':user+'@sites.test'}:{}),...(body?{'Content-Type':'application/json','Origin':'http://localhost'}:{})},...(body?{body:JSON.stringify(body)}:{})});
  const payload={version:1,records:[record]};
  assert.equal((await request('/api/guest/import',null,payload)).status,401);
  const imported=await request('/api/guest/import','alice',payload); assert.equal(imported.status,200,await imported.clone().text()); assert.deepEqual((await imported.json()).acknowledgedIds,[record.id]);

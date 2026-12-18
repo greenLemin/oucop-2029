@@ -20,7 +20,7 @@ try {
   const now = Date.now();
   const headers = (user) => ({ 'oai-authenticated-user-id': user, 'oai-authenticated-user-email': user + '@sites.test' });
   const request = (body, user = 'alice') => worker.dispatchFetch('http://localhost/api/guest/import-drill', {
-    method: 'POST', headers: { ...(user ? headers(user) : {}), 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    method: 'POST', headers: { ...(user ? headers(user) : {}), 'Content-Type': 'application/json', 'Origin': 'http://localhost' }, body: JSON.stringify(body),
   });
   const guestAttemptId = async (userId, sourceId) => {
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${userId}\0guest-attempt-v1\0${sourceId}`)));
@@ -114,5 +114,49 @@ try {
   assert.equal(legacyReviewRes.status, 200, await legacyReviewRes.clone().text());
   assert.deepEqual((await legacyReviewRes.json()).acknowledgedIds, [legacyReview.id]);
 
-  console.log('Guest drill import worker: auth, user-scoped IDs, atomic scoring, shared-device isolation, legacy review fallback, and retries passed.');
+  // Guest due-drill parity through import mapping: explicit marker and legacy title.
+  const day = 86_400_000;
+  const [dueCorrectQuestion, dueWrongQuestion] = courseData.exams.V6.filter((q) => q.answer);
+  const wrongChoice = (q) => q.answer === 'A' ? 'B' : 'A';
+  const dueUser = 'carol';
+  const dueT0 = now - 3 * day, dueT1 = now - 2 * day, dueT2 = now - day;
+  const dueSource = {
+    id: crypto.randomUUID(), course: 'pharmacokinetics', kind: 'catalog', title: 'Quick drill', mode: 'study',
+    createdAt: dueT0 - 1000, updatedAt: dueT0, deadline: null, submittedAt: dueT0,
+    questionIds: [dueCorrectQuestion.id, dueWrongQuestion.id],
+    answers: { [dueCorrectQuestion.id]: dueCorrectQuestion.answer, [dueWrongQuestion.id]: dueWrongQuestion.answer },
+    flags: [dueCorrectQuestion.id], checked: [dueCorrectQuestion.id, dueWrongQuestion.id], cursor: 0,
+  };
+  const dueSourceResponse = await request({ version: 1, records: [dueSource] }, dueUser);
+  assert.equal(dueSourceResponse.status, 200, await dueSourceResponse.clone().text());
+  const dueCorrectRecord = {
+    id: crypto.randomUUID(), course: 'pharmacokinetics', kind: 'review', title: 'Review drill', dueDrill: true, mode: 'study',
+    createdAt: dueT1 - 1000, updatedAt: dueT1, deadline: null, submittedAt: dueT1,
+    questionIds: [dueCorrectQuestion.id], reviewSources: [dueSource.id],
+    answers: { [dueCorrectQuestion.id]: dueCorrectQuestion.answer }, flags: [], checked: [dueCorrectQuestion.id], cursor: 0,
+  };
+  const dueCorrectResponse = await request({ version: 1, records: [dueCorrectRecord] }, dueUser);
+  assert.equal(dueCorrectResponse.status, 200, await dueCorrectResponse.clone().text());
+  const reviewRow = (qid) => database.prepare(`SELECT missed, flagged, due_at, due_from_flag, streak
+    FROM finals_review_state WHERE user_id=? AND course=? AND question_id=?`).bind(dueUser, 'pharmacokinetics', qid).first();
+  const dueCorrectRow = await reviewRow(dueCorrectQuestion.id);
+  assert.equal(dueCorrectRow.missed, 0);
+  assert.equal(dueCorrectRow.flagged, 1);
+  assert.equal(dueCorrectRow.due_at, dueT1 + 3 * day, 'correct flag-only due drill import advances +3d');
+  assert.equal(dueCorrectRow.due_from_flag, 0);
+  assert.equal(dueCorrectRow.streak, 1);
+  const dueWrongRecord = {
+    id: crypto.randomUUID(), course: 'pharmacokinetics', kind: 'review', title: 'Due review drill', mode: 'study',
+    createdAt: dueT2 - 1000, updatedAt: dueT2, deadline: null, submittedAt: dueT2,
+    questionIds: [dueWrongQuestion.id], reviewSources: [dueSource.id],
+    answers: { [dueWrongQuestion.id]: wrongChoice(dueWrongQuestion) }, flags: [], checked: [dueWrongQuestion.id], cursor: 0,
+  };
+  const dueWrongResponse = await request({ version: 1, records: [dueWrongRecord] }, dueUser);
+  assert.equal(dueWrongResponse.status, 200, await dueWrongResponse.clone().text());
+  const dueWrongRow = await reviewRow(dueWrongQuestion.id);
+  assert.equal(dueWrongRow.missed, 1);
+  assert.equal(dueWrongRow.due_at, dueT2 + day, 'wrong due drill import schedules +1d');
+  assert.equal(dueWrongRow.streak, 0);
+
+  console.log('Guest drill import worker: auth, user-scoped IDs, atomic scoring, shared-device isolation, legacy review fallback, due-drill parity, and retries passed.');
 } finally { await worker.dispose(); }

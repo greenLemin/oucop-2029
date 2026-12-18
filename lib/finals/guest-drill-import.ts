@@ -7,6 +7,7 @@ import { calculationImportItemSchema } from "./guest-drill-contract";
 import { reconstructCalculationQuestion } from "./calculation-templates";
 import { db, FinalsError, isFinalsError } from "./db";
 import { guestAttemptId } from "./guest-import-contract";
+import { dueDrillTitle } from "./review-constants";
 import { reviewSubmissionStatements } from "./review-state";
 import type { AttemptState, CourseData, Question } from "./types";
 
@@ -16,7 +17,7 @@ const answerSchema = z.union([
 ]);
 const common = z.object({
   id: z.string().uuid(), course: z.string().min(1).max(100), kind: z.enum(["catalog", "calculation"]),
-  title: z.string().min(1).max(100), mode: z.enum(["exam", "study"]),
+  title: z.string().min(1).max(100), dueDrill: z.boolean().optional(), mode: z.enum(["exam", "study"]),
   createdAt: z.number().int().positive(), updatedAt: z.number().int().positive(), deadline: z.number().int().positive().nullable(),
   submittedAt: z.number().int().positive().nullable(), answers: z.record(z.string().min(1).max(100), answerSchema),
   flags: z.array(z.string().min(1).max(100)).max(20), checked: z.array(z.string().min(1).max(100)).max(20),
@@ -150,7 +151,7 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
   }));
 
   const acknowledgedIds: string[] = [];
-  const reviewWrites: import("@/db").Statement[] = [];
+  const pendingReview: Array<{ course: string; id: string; submittedAt: number; isDueDrill: boolean; state: AttemptState; questions: Question[] }> = [];
   for (const entry of prepared) {
     const { targetId, record, catalog, state, questions } = entry;
     const stored = await database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,
@@ -160,12 +161,16 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
       stored.mode !== record.mode || stored.created_at !== record.createdAt || stored.updated_at !== record.updatedAt || stored.deadline !== record.deadline ||
       stored.submitted_at !== record.submittedAt || comparableState(JSON.parse(stored.state) as AttemptState) !== comparableState(state)) continue;
     if (record.submittedAt !== null && stored.review_synced !== 1) {
-      reviewWrites.push(...reviewSubmissionStatements({ user: userId, course: catalog.id }, {
-        id: targetId, submittedAt: record.submittedAt, isDueDrill: false, state, questions,
-      }));
+      pendingReview.push({
+        course: catalog.id, id: targetId, submittedAt: record.submittedAt,
+        isDueDrill: record.dueDrill === true || record.title === dueDrillTitle, state, questions,
+      });
     }
     acknowledgedIds.push(record.id);
   }
+  pendingReview.sort((a, b) => a.submittedAt - b.submittedAt || a.id.localeCompare(b.id));
+  const reviewWrites = pendingReview.flatMap(({ course, id, submittedAt, isDueDrill, state, questions }) =>
+    reviewSubmissionStatements({ user: userId, course }, { id, submittedAt, isDueDrill, state, questions }));
   if (reviewWrites.length) await database.batch(reviewWrites);
   return { acknowledgedIds };
 }
