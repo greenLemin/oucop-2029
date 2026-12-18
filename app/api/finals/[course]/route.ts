@@ -1,37 +1,15 @@
-import { z } from "zod";
+import { drillCounts, getAttempt, listAttempts, reviewQueue, saveAttempt, setPersistentReviewFlag, startAttempt, submitAttempt } from "@/lib/finals/attempts";
+import { finalsActionSchema, qidSchema, topicSchema, uuidSchema } from "@/lib/finals/api-schema";
 import { findCourse } from "@/lib/finals/catalog";
-import { getAttempt, listAttempts, reviewQueue, saveAttempt, setPersistentReviewFlag, startAttempt, submitAttempt } from "@/lib/finals/attempts";
 import { errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { generationCorpusReady, retrieveEvidence } from "@/lib/finals/corpus";
 import { dropChat, getChat, gradeTutorQuestion, listChats, sendTurn, stopChat } from "@/lib/finals/tutor";
-import { questionReportStatus, reportCategories, reportQuestion } from "@/lib/finals/question-reports";
+import { questionReportStatus, reportQuestion } from "@/lib/finals/question-reports";
 import { providerAvailable } from "@/lib/finals/tutor-ai";
-import { choices, tutorModes } from "@/lib/finals/types";
 import type { TutorTurn } from "@/lib/finals/tutor";
 
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ course: string }> };
-const uuid = z.string().uuid();
-const version = z.string().regex(/^V[1-9][0-9]?$/);
-const topic = z.string().trim().min(1).max(115);
-const qid = z.string().min(1).max(100);
-const revision = z.number().int().nonnegative();
-const actions = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("start"), id: uuid, mode: z.enum(["exam", "study"]), version: version.optional(),
-    focus: topic.optional(), customExamId: uuid.optional(), sourceAttemptId: uuid.optional(),
-    reviewFilter: z.enum(["all", "missed", "flagged"]).optional(), calculationFocus: topic.optional(), minutes: z.number().int().min(1).max(240).optional() }),
-  z.object({ action: z.literal("save"), id: uuid, revision, finalSync: z.boolean().optional(), qid: qid.optional(), answer: z.union([z.enum(choices), z.record(z.string().min(1).max(40), z.string().max(140))]).optional(),
-    flagged: z.boolean().optional(), check: z.boolean().optional(), cursor: z.number().int().min(0).max(999).optional() }),
-  z.object({ action: z.literal("submit"), id: uuid, revision }),
-  z.object({ action: z.literal("review-flag"), attemptId: uuid, qid, flagged: z.boolean() }),
-  z.object({ action: z.literal("report-question"), attemptId: uuid, qid, category: z.enum(reportCategories) }),
-  z.object({ action: z.literal("send"), chatId: uuid, turnId: uuid, runId: uuid,
-    mode: z.enum(tutorModes), text: z.string().trim().max(1100), topic: topic.optional(), attemptId: uuid.optional(), qid: qid.optional() }),
-  z.object({ action: z.literal("stop"), chatId: uuid, runId: uuid }),
-  z.object({ action: z.literal("deleteChat"), chatId: uuid }),
-  z.object({ action: z.literal("gradeTutor"), chatId: uuid, messageId: uuid,
-    index: z.number().int().min(0).max(5), choice: z.number().int().min(0).max(4) }),
-]);
 
 async function scopeFor(request: Request, context: Context) {
   const person = await requireApiUser(request);
@@ -45,7 +23,7 @@ async function scopeFor(request: Request, context: Context) {
 }
 
 function requiredId(value: string | null) {
-  const id = uuid.safeParse(value);
+  const id = uuidSchema.safeParse(value);
   if (!id.success) throw new FinalsError("That item is unavailable.", 404);
   return id.data;
 }
@@ -73,8 +51,13 @@ export async function GET(request: Request, context: Context) {
         return json(await listAttempts(scope, offset));
       }
       case "review": return json(await reviewQueue(scope));
+      case "drill-counts": {
+        const requestedFocus = topicSchema.safeParse(search.get("focus") ?? "mixed");
+        if (!requestedFocus.success) throw new FinalsError("Choose a valid practice topic.", 400);
+        return json(await drillCounts(scope, requestedFocus.data));
+      }
       case "question-report": {
-        const questionId = qid.safeParse(search.get("qid"));
+        const questionId = qidSchema.safeParse(search.get("qid"));
         if (!questionId.success) throw new FinalsError("That question is unavailable.", 404);
         return json(await questionReportStatus(scope, requiredId(id), requiredId(search.get("attemptId")), questionId.data));
       }
@@ -153,7 +136,7 @@ function tutorStream(scope: Awaited<ReturnType<typeof scopeFor>>, turn: TutorTur
 export async function POST(request: Request, context: Context) {
   try {
     const scope = await scopeFor(request, context);
-    const parsed = actions.safeParse(await boundedJson(request));
+    const parsed = finalsActionSchema.safeParse(await boundedJson(request));
     if (!parsed.success) throw new FinalsError("This study action is invalid.");
     const action = parsed.data;
     if (scope.customOnly && action.action === "gradeTutor") throw new FinalsError("This study view is unavailable.", 404);

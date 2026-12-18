@@ -1,18 +1,86 @@
-import type { Objective, Question } from "./types";
+import type { DrillStatus, DrillStatusCounts, Objective, Question } from "./types";
 import type { GuestReviewItem } from "./guest-store";
 
-export function selectGuestDrillQuestions(exams: Record<string, Question[]>, drills: Question[], objectives: Objective[], focus: string, reviewItems: GuestReviewItem[]) {
+export type GuestDrillOptions = {
+  status?: DrillStatus;
+  count?: number;
+  answeredIds?: ReadonlySet<string>;
+  flaggedIds?: ReadonlySet<string>;
+};
+
+function deduplicatedGuestDrillPool(
+  exams: Record<string, Question[]>,
+  drills: Question[],
+  objectives: Objective[],
+  focus: string,
+  reviewItems: GuestReviewItem[],
+  options?: Pick<GuestDrillOptions, "answeredIds" | "flaggedIds">,
+) {
   const relevant = new Set(objectives.filter(({ id, topic }) => focus === "mixed" || focus === id || focus === topic).map(({ id }) => id));
-  const reviewMap = new Map(reviewItems.map(({ question, missed }) => [question.id, missed]));
-  const unique = new Map<string, Question>();
+  const reviewMap = new Map(reviewItems.map(({ question, missed, flagged }) => [question.id, { missed, flagged }]));
+  const unique = new Map<string, { question: Question; priority: number; unused: boolean; missed: boolean; flagged: boolean }>();
   for (const question of [...Object.values(exams).flat(), ...drills]) {
     if (!question.objectiveIds.some((id) => relevant.has(id))) continue;
     const key = question.stem.toLowerCase().replace(/\s+/g, " ").trim();
+    const reviewEntry = reviewMap.get(question.id);
+    const missed = reviewEntry?.missed === true;
+    const flagged = Boolean(reviewEntry?.flagged || options?.flaggedIds?.has(question.id));
+    const answered = Boolean(options?.answeredIds?.has(question.id) || reviewEntry !== undefined);
+    const unused = !answered;
+    const priority = missed ? 2 : answered ? 1 : 0;
     const prior = unique.get(key);
-    if (!prior || (reviewMap.get(question.id) ?? false) && !reviewMap.get(prior.id)) unique.set(key, question);
+    if (!prior) {
+      unique.set(key, { question, priority, unused, missed, flagged });
+    } else if (priority > prior.priority || (priority === prior.priority && flagged && !prior.flagged)) {
+      unique.set(key, { question, priority, unused, missed, flagged: flagged || prior.flagged });
+    } else if (flagged && !prior.flagged) {
+      unique.set(key, { ...prior, flagged: true });
+    }
   }
-  return [...unique.values()].map((question) => ({ question, rank: reviewMap.get(question.id) === true ? 0 : reviewMap.has(question.id) ? 2 : 1, tie: Math.random() }))
-    .sort((a, b) => a.rank - b.rank || a.tie - b.tie).slice(0, 10).map(({ question }) => question);
+  return [...unique.values()];
+}
+
+export function countGuestDrillQuestions(
+  exams: Record<string, Question[]>,
+  drills: Question[],
+  objectives: Objective[],
+  focus: string,
+  reviewItems: GuestReviewItem[],
+  options?: Pick<GuestDrillOptions, "answeredIds" | "flaggedIds">,
+): DrillStatusCounts {
+  const pool = deduplicatedGuestDrillPool(exams, drills, objectives, focus, reviewItems, options);
+  let unused = 0;
+  let incorrect = 0;
+  let flagged = 0;
+  for (const item of pool) {
+    if (item.unused) unused++;
+    if (item.missed) incorrect++;
+    if (item.flagged) flagged++;
+  }
+  return { all: pool.length, unused, incorrect, flagged };
+}
+
+export function selectGuestDrillQuestions(
+  exams: Record<string, Question[]>,
+  drills: Question[],
+  objectives: Objective[],
+  focus: string,
+  reviewItems: GuestReviewItem[],
+  options?: GuestDrillOptions,
+) {
+  const status = options?.status ?? "all";
+  const count = Math.max(1, Math.min(40, options?.count ?? 10));
+  const pool = deduplicatedGuestDrillPool(exams, drills, objectives, focus, reviewItems, options).filter((item) => {
+    if (status === "unused") return item.unused;
+    if (status === "incorrect") return item.missed;
+    if (status === "flagged") return item.flagged;
+    return true;
+  });
+  return pool
+    .map((item) => ({ question: item.question, rank: item.missed ? 0 : item.unused ? 1 : 2, tie: Math.random() }))
+    .sort((a, b) => a.rank - b.rank || a.tie - b.tie)
+    .slice(0, count)
+    .map(({ question }) => question);
 }
 
 export type GuestBank = { version: string; revision: string; questions: Question[] };

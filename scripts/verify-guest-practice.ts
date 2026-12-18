@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { findCourse, reviewQuestion } from "../lib/finals/catalog";
 import { calculationDrill } from "../lib/finals/calculation-templates";
-import { selectGuestDrillQuestions } from "../lib/finals/guest-practice";
+import { countGuestDrillQuestions, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
 import { reconcileGuestPreset } from "../lib/finals/guest-store";
 import type { GuestReviewItem } from "../lib/finals/guest-store";
 
@@ -22,6 +22,65 @@ const focused = selectGuestDrillQuestions({ V1: all }, [], course.data.objective
 assert.ok(focused.length <= 10, "quick drills are capped at ten questions");
 assert.ok(focused.length > 0 && focused.every((question) => question.objectiveIds.includes(focus)), "objective drill is filtered to its objective");
 assert.equal(new Set(focused.map((question) => question.stem.toLowerCase().replace(/\s+/g, " ").trim())).size, focused.length, "quick drill avoids repeated stems");
+
+// Status filtering, live counts, custom lengths, and answered/flagged sets in guest mode.
+const sampleFour = all.filter((q, idx, list) =>
+  list.findIndex((other) => other.stem.toLowerCase().replace(/\s+/g, " ").trim() === q.stem.toLowerCase().replace(/\s+/g, " ").trim()) === idx
+).slice(0, 4);
+assert.equal(sampleFour.length, 4, "four unique-stem sample questions exist");
+const [qUnused, qMissed, qCorrect, qFlagged] = sampleFour;
+const qDuplicateOfCorrect = { ...qCorrect, id: "guest-duplicate-correct", number: 999 };
+const guestReviews: GuestReviewItem[] = [
+  {
+    question: qMissed,
+    review: reviewQuestion(qMissed, { questionIds: [qMissed.id], answers: {}, flags: [], checked: [], cursor: 0 }),
+    attemptId: "a1", flagged: false, missed: true, updatedAt: Date.now(),
+  },
+  {
+    question: qFlagged,
+    review: reviewQuestion(qFlagged, { questionIds: [qFlagged.id], answers: qFlagged.answer ? { [qFlagged.id]: qFlagged.answer } : {}, flags: [qFlagged.id], checked: [], cursor: 0 }),
+    attemptId: "a2", flagged: true, missed: false, updatedAt: Date.now(),
+  },
+];
+const answeredIds = new Set([qMissed.id, qCorrect.id, qFlagged.id]);
+const flaggedIds = new Set([qFlagged.id]);
+const counts = countGuestDrillQuestions({ V1: sampleFour }, [qDuplicateOfCorrect], course.data.objectives, "mixed", guestReviews, { answeredIds, flaggedIds });
+assert.deepEqual(counts, { all: 4, unused: 1, incorrect: 1, flagged: 1 }, "guest status counts deduplicate stems before counting");
+assert.deepEqual(
+  selectGuestDrillQuestions({ V1: sampleFour }, [qDuplicateOfCorrect], course.data.objectives, "mixed", guestReviews, { status: "unused", count: 10, answeredIds, flaggedIds }).map(({ id }) => id),
+  [qUnused.id],
+  "unused status returns only unattempted questions",
+);
+assert.deepEqual(
+  selectGuestDrillQuestions({ V1: sampleFour }, [qDuplicateOfCorrect], course.data.objectives, "mixed", guestReviews, { status: "incorrect", count: 10, answeredIds, flaggedIds }).map(({ id }) => id),
+  [qMissed.id],
+  "incorrect status returns only missed questions",
+);
+assert.deepEqual(
+  selectGuestDrillQuestions({ V1: sampleFour }, [qDuplicateOfCorrect], course.data.objectives, "mixed", guestReviews, { status: "flagged", count: 10, answeredIds, flaggedIds }).map(({ id }) => id),
+  [qFlagged.id],
+  "flagged status returns only flagged questions",
+);
+assert.equal(
+  selectGuestDrillQuestions({ V1: all }, [], course.data.objectives, "mixed", [], { status: "all", count: 20 }).length,
+  20,
+  "guest quick drill supports 20-question length",
+);
+assert.equal(
+  selectGuestDrillQuestions({ V1: all }, [], course.data.objectives, "mixed", [], { status: "all", count: 40 }).length,
+  40,
+  "guest quick drill supports 40-question length",
+);
+assert.equal(
+  selectGuestDrillQuestions({ V1: all }, [], course.data.objectives, "mixed", [], { status: "all", count: 5 }).length,
+  5,
+  "guest quick drill supports 5-question length",
+);
+assert.equal(
+  selectGuestDrillQuestions({ V1: sampleFour }, [], course.data.objectives, "mixed", [], { status: "flagged", count: 10 }).length,
+  0,
+  "guest quick drill returns 0 when no questions match status",
+);
 
 const calculations = calculationDrill(course.id, { documents: course.data.documents, objectives: course.data.objectives }, "mixed", []);
 assert.equal(calculations.length, 3, "calculation drill has three generated questions");

@@ -144,6 +144,13 @@ export type Attempt = AttemptSummary & {
 };
 export type ReviewItem = { dueAt?:number; response?:string; rationale?:string; sourceLabel?:string; sourceHref?:string; id: string; stem: string; missed: boolean; flagged: boolean; objectiveIds: string[]; attemptId: string };
 
+export const reportCategories = ["answer_key", "rationale", "wording", "citation"] as const;
+export const drillStatuses = ["all", "unused", "incorrect", "flagged"] as const;
+export type DrillStatus = typeof drillStatuses[number];
+export type DrillStatusCounts = Record<DrillStatus, number>;
+export const drillLengths = [5, 10, 20, 40] as const;
+export type DrillQuestionState = { missed?: boolean; flagged?: boolean };
+
 export const tutorModes = ["ask", "hint", "summary", "flashcards", "case", "quiz", "plan", "explain"] as const;
 export type TutorMode = typeof tutorModes[number];
 export type TutorCitation = { id: string; text: string; source: Source; quote?: string };

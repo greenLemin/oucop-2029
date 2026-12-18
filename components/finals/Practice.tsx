@@ -4,13 +4,14 @@ import StudyDesk from "./StudyDesk";
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Bookmark, ChevronDown, MessageCircle, RotateCcw } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
-import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
+import type { Attempt, DrillStatus, DrillStatusCounts, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { Empty, Notice, PracticeChoices, type PracticeTool } from "./Shared";
 import { CustomExams } from "./CustomExams";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 import { ExamSettings, PremadePicker } from "./PremadePicker";
+import { QuickDrillControls } from "./QuickDrillControls";
 
 function useStart(course: string) {
   const request = useRef<{ key: string; id: string } | undefined>(undefined);
@@ -49,7 +50,24 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
   const [focus, setFocus] = useState("mixed");
+  const [drillStatus, setDrillStatus] = useState<DrillStatus>("all");
+  const [drillCount, setDrillCount] = useState(10);
+  const [drillCountsState, setDrillCountsState] = useState<{ key: string; counts: DrillStatusCounts | null; error: string } | null>(null);
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
+  const countsKey = `${course}:${focus}`;
+  useEffect(() => {
+    if (tool !== "drills" || !hasPreset) return;
+    const controller = new AbortController();
+    void getData<DrillStatusCounts>(course, { view: "drill-counts", focus }, controller.signal).then((counts) => {
+      if (!controller.signal.aborted) setDrillCountsState({ key: countsKey, counts, error: "" });
+    }).catch((cause) => {
+      if (!controller.signal.aborted) setDrillCountsState({ key: countsKey, counts: null, error: messageFrom(cause) });
+    });
+    return () => controller.abort();
+  }, [countsKey, course, focus, hasPreset, tool]);
+  const drillCounts = drillCountsState?.key === countsKey ? drillCountsState.counts : null;
+  const drillCountsError = drillCountsState?.key === countsKey ? drillCountsState.error : "";
+  const drillCountsLoading = tool === "drills" && hasPreset && drillCountsState?.key !== countsKey;
   const [calculationFocus, setCalculationFocus] = useState("mixed");
   const { start, busy, error } = useStart(course);
 
@@ -100,21 +118,25 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
     {tool === "drills" && hasPreset &&
       <section className="panel practice-panel" aria-labelledby="drill-launch-title">
         <div className="panel-heading"><RotateCcw aria-hidden="true" size={20} /><h2 id="drill-launch-title">Quick drills</h2></div>
-        <p>Practice up to 10 questions with immediate feedback.</p>
+        <p>Filter by question pool and session length for immediate-feedback practice.</p>
         <form className="form-stack" onSubmit={(event) => {
           event.preventDefault();
-          void start({ mode: "study", focus });
+          void start({ mode: "study", focus, drillStatus, drillCount });
         }}>
-          <label className="field">What to practice
-            <select value={focus} onChange={(event) => setFocus(event.target.value)}>
-              <option value="mixed">Mixed practice</option>
-              {[...new Set(objectives.map(({ topic }) => topic))].map((topic) => <optgroup key={topic} label={topic}>
-                <option value={topic}>All {topic}</option>
-                {objectives.filter((item) => item.topic === topic).map((item) => <option key={item.id} value={item.id}>{item.id} · {item.title}</option>)}
-              </optgroup>)}
-            </select>
-          </label>
-          <button type="submit" className="button primary" disabled={busy}>Start drill</button>
+          <QuickDrillControls
+            objectives={objectives}
+            focus={focus}
+            onFocusChange={setFocus}
+            status={drillStatus}
+            onStatusChange={setDrillStatus}
+            count={drillCount}
+            onCountChange={setDrillCount}
+            counts={drillCounts}
+            countsLoading={drillCountsLoading}
+            countsError={drillCountsError}
+            busy={busy}
+            startLabel="Start drill"
+          />
         </form>
       </section>}
 

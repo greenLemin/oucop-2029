@@ -9,7 +9,9 @@ import { choices } from "./types";
 import { featuredVersions } from "./premade";
 import { finalObjectives } from "./final-scope";
 export { versionTitle } from "./premade";
-import type { AttemptState, CourseData, CourseSummary, Objective, Question, QuestionReview, QuestionView } from "./types";
+import type {
+  AttemptState, CourseData, CourseSummary, DrillQuestionState, DrillStatus, DrillStatusCounts, Objective, Question, QuestionReview, QuestionView,
+} from "./types";
 
 export const courses: CourseSummary[] = [
   { id: "pharmacy-practice-iii", code: "PHAR 7214", title: "Pharmacy Practice III", term: "Fall final" },
@@ -104,18 +106,59 @@ export function objectiveScores(objectives: Objective[], reviews: QuestionReview
   });
 }
 
-export function drillQuestions(data: CourseData, objective: string, count = 10, progress?: ReadonlyMap<string, boolean>) {
+type DrillProgressInput = ReadonlyMap<string, boolean | DrillQuestionState>;
+
+function deduplicatedDrillPool(data: CourseData, objective: string, progress?: DrillProgressInput) {
   const objectives = new Set(data.objectives.filter((item) => item.id === objective || item.topic === objective).map((item) => item.id));
   const bank = drillPool(data).filter((question) => objective === "mixed" || question.objectiveIds.some((id) => objectives.has(id)));
-  const byStem = new Map<string, { question: Question; rank: number }>();
+  const byStem = new Map<string, { question: Question; rank: number; unused: boolean; incorrect: boolean; flagged: boolean }>();
   for (const question of bank) {
     const key = question.stem.toLowerCase().replace(/\s+/g, " ").trim();
-    const missed = progress?.get(question.id);
+    const state = progress?.get(question.id);
+    const missed = typeof state === "boolean" ? state : state?.missed;
+    const flagged = typeof state === "object" && state !== null ? Boolean(state.flagged) : false;
     const rank = missed === undefined ? 0 : missed ? 1 : 2;
+    const unused = missed === undefined;
+    const incorrect = missed === true;
     const existing = byStem.get(key);
-    if (!existing || rank >= existing.rank) byStem.set(key, { question, rank });
+    if (!existing) {
+      byStem.set(key, { question, rank, unused, incorrect, flagged });
+    } else if (rank > existing.rank || (rank === existing.rank && (flagged || !existing.flagged))) {
+      byStem.set(key, { question, rank, unused, incorrect, flagged: flagged || existing.flagged });
+    } else if (flagged && !existing.flagged) {
+      byStem.set(key, { ...existing, flagged: true });
+    }
   }
-  const sample = [...byStem.values()].map((item) => ({ ...item, tie: Math.random() }));
+  return [...byStem.values()];
+}
+
+export function drillStatusCounts(data: CourseData, objective: string, progress?: DrillProgressInput): DrillStatusCounts {
+  const pool = deduplicatedDrillPool(data, objective, progress);
+  let unused = 0;
+  let incorrect = 0;
+  let flagged = 0;
+  for (const item of pool) {
+    if (item.unused) unused++;
+    if (item.incorrect) incorrect++;
+    if (item.flagged) flagged++;
+  }
+  return { all: pool.length, unused, incorrect, flagged };
+}
+
+export function drillQuestions(
+  data: CourseData,
+  objective: string,
+  count = 10,
+  progress?: DrillProgressInput,
+  status: DrillStatus = "all",
+) {
+  const pool = deduplicatedDrillPool(data, objective, progress).filter((item) => {
+    if (status === "unused") return item.unused;
+    if (status === "incorrect") return item.incorrect;
+    if (status === "flagged") return item.flagged;
+    return true;
+  });
+  const sample = pool.map((item) => ({ ...item, tie: Math.random() }));
   return sample.sort((a, b) => a.rank - b.rank || a.tie - b.tie).slice(0, count).map(({ question }) => question);
 }
 

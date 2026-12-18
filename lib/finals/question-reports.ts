@@ -8,10 +8,10 @@ import type { OuRequest } from "./ou-provider";
 import { loadQuestionCorrections, originalRevision, publicHealthRepair } from "./question-grading";
 import type { CorrectionValue } from "./question-grading";
 import { modelProfiles, providerAvailable, recordCall } from "./tutor-ai";
-import { choices } from "./types";
+import { choices, reportCategories } from "./types";
 import type { CourseData, Question, QuestionReview, QuestionView, Source } from "./types";
 
-export const reportCategories = ["answer_key", "rationale", "wording", "citation"] as const;
+export { reportCategories };
 type Category = typeof reportCategories[number];
 type Status = "pending" | "reviewing" | "corrected" | "no_change" | "needs_owner" | "rolled_back";
 type Scope = { course: string; user: string; data: CourseData; customOnly?: boolean };

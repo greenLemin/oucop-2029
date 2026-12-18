@@ -18,11 +18,15 @@ const common = z.object({
   title: z.string().min(1).max(100), mode: z.enum(["exam", "study"]),
   createdAt: z.number().int().positive(), updatedAt: z.number().int().positive(), deadline: z.number().int().positive().nullable(),
   submittedAt: z.number().int().positive().nullable(), answers: z.record(z.string().min(1).max(100), answerSchema),
-  flags: z.array(z.string().min(1).max(100)).max(20), checked: z.array(z.string().min(1).max(100)).max(20),
+  flags: z.array(z.string().min(1).max(100)).max(40), checked: z.array(z.string().min(1).max(100)).max(40),
+  cursor: z.number().int().nonnegative().max(39),
+}).strict();
+const catalogRecordSchema = common.extend({ kind: z.literal("catalog"), questionIds: z.array(z.string().min(1).max(100)).min(1).max(40) }).strict();
+const calculationRecordSchema = common.extend({
+  kind: z.literal("calculation"),
+  calculations: z.array(calculationImportItemSchema).min(1).max(10),
   cursor: z.number().int().nonnegative().max(9),
 }).strict();
-const catalogRecordSchema = common.extend({ kind: z.literal("catalog"), questionIds: z.array(z.string().min(1).max(100)).min(1).max(10) }).strict();
-const calculationRecordSchema = common.extend({ kind: z.literal("calculation"), calculations: z.array(calculationImportItemSchema).min(1).max(10) }).strict();
 const reviewRecordSchema = common.extend({
   kind: z.literal("review"), mode: z.literal("study"), deadline: z.null(),
   questionIds: z.array(z.string().min(1).max(100)).min(1).max(200),

@@ -483,7 +483,7 @@ function toGuestDrillExport(row: GuestRecord): GuestDrillExportRecord | undefine
     createdAt: row.createdAt, updatedAt: row.updatedAt, deadline: row.deadline, submittedAt: row.submittedAt,
     answers: row.answers, flags: row.flags, checked: row.checked, cursor: row.cursor };
   if (row.reviewSources) return { ...common, kind: "review", questionIds: row.questions.map(q => q.id), reviewSources: row.reviewSources };
-  if (row.questions.length > 10) return;
+  if (row.questions.length > (row.drillType === "calculation" ? 10 : 40)) return;
   if (row.drillType === "calculation") {
     const calculations = row.questions.map((question) => question.calculationSource && ({
       id: question.id, templateId: question.calculationSource.templateId, inputs: question.calculationSource.inputs,

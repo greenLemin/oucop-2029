@@ -4,11 +4,11 @@ import StudyDesk from "./StudyDesk";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, Bookmark, CheckCircle2, ChevronDown, MessageCircle, RotateCcw } from "lucide-react";
-import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
+import type { Attempt, DrillStatus, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemptContext } from "@/lib/finals/guest-store";
 import { calculationDrill, eligibleTemplates } from "@/lib/finals/calculation-templates";
-import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
+import { countGuestDrillQuestions, selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
 import { courseApi, courseLink } from "@/lib/finals/links";
 import {
@@ -18,6 +18,7 @@ import {
 import { messageFrom, readData } from "./client";
 import { GuestAIExams } from "./GuestAIExams";
 import { ExamSettings, PremadePicker } from "./PremadePicker";
+import { QuickDrillControls } from "./QuickDrillControls";
 import { Notice, PracticeChoices, type PracticeTool } from "./Shared";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
@@ -62,6 +63,9 @@ export function GuestPractice({
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
   const [focus, setFocus] = useState("mixed");
+  const [drillStatus, setDrillStatus] = useState<DrillStatus>("all");
+  const [drillCount, setDrillCount] = useState(10);
+  const [drillBankState, setDrillBankState] = useState<{ course: string; questions: Question[] | null; error: string } | null>(null);
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
   const { section: reviewSection, filter, navigate } = useReviewNavigation();
@@ -185,14 +189,58 @@ export function GuestPractice({
     } catch (cause) { setError("Could not start this drill. Try again. " + messageFrom(cause)); }
     finally { setBusy(false); }
   };
-  const startQuickDrill = (topic: string) => {
+  const currentDrillBank = drillBankState?.course === course ? drillBankState.questions : null;
+  const drillBankError = drillBankState?.course === course ? drillBankState.error : "";
+  const drillBankLoading = !selectedId && section === "drills" && drillBankState?.course !== course;
+  useEffect(() => {
+    if (selectedId || section !== "drills" || currentDrillBank) return;
+    const controller = new AbortController();
+    void fetch(courseApi(course) + "/guest-bank?pool=drills", {
+      cache: "no-store", signal: controller.signal,
+    }).then(readData<{ questions: Question[] }>).then(({ questions }) => {
+      if (!controller.signal.aborted) setDrillBankState({ course, questions, error: "" });
+    }).catch((cause) => {
+      if (!controller.signal.aborted) setDrillBankState({ course, questions: null, error: messageFrom(cause) });
+    });
+    return () => controller.abort();
+  }, [course, currentDrillBank, section, selectedId]);
+
+  const answeredIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const ctx of contexts) {
+      if (ctx.submittedAt === null) continue;
+      for (const question of ctx.questions) ids.add(question.id);
+    }
+    for (const item of reviewItems) ids.add(item.question.id);
+    return ids;
+  }, [contexts, reviewItems]);
+  const flaggedIds = useMemo(
+    () => new Set(reviewItems.filter((item) => item.flagged).map((item) => item.question.id)),
+    [reviewItems],
+  );
+  const drillCounts = useMemo(
+    () => currentDrillBank
+      ? countGuestDrillQuestions({}, currentDrillBank, objectives, focus, reviewItems, { answeredIds, flaggedIds })
+      : null,
+    [answeredIds, currentDrillBank, flaggedIds, focus, objectives, reviewItems],
+  );
+
+  const startQuickDrill = (topic: string, options?: { status?: DrillStatus; count?: number }) => {
     const title = topic === "mixed" ? "Mixed practice" : objectives.find(o => o.id === topic)?.title ?? topic;
+    const status = options?.status ?? "all";
+    const count = options?.count ?? 10;
     void makeDrill("Quick drill · " + title, "catalog", async () => {
-      const response = await fetch(courseApi(course) + "/guest-bank?pool=drills", {
-        cache: "no-store", signal: AbortSignal.timeout(15000),
+      let questions = currentDrillBank;
+      if (!questions) {
+        const response = await fetch(courseApi(course) + "/guest-bank?pool=drills", {
+          cache: "no-store", signal: AbortSignal.timeout(15000),
+        });
+        ({ questions } = await readData<{ questions: Question[] }>(response));
+        setDrillBankState({ course, questions, error: "" });
+      }
+      return selectGuestDrillQuestions({}, questions, objectives, topic, reviewItems, {
+        status, count, answeredIds, flaggedIds,
       });
-      const { questions } = await readData<{ questions: Question[] }>(response);
-      return selectGuestDrillQuestions({}, questions, objectives, topic, reviewItems);
     });
   };
   const startCalculationDrill = () => {
@@ -307,16 +355,24 @@ export function GuestPractice({
     {section === "drills" && <>
       <section className="panel" aria-labelledby="guest-drill-title">
         <div className="panel-heading"><RotateCcw size={20} aria-hidden="true" /><h2 id="guest-drill-title">Quick drills</h2></div>
-        <p>Practice up to 10 questions with immediate feedback. Recently missed questions appear first.</p>
+        <p>Filter by question pool and session length for immediate-feedback practice. Recently missed questions appear first.</p>
         <div className="form-stack">
-          <label className="field">What to practice<select value={focus} onChange={(event) => setFocus(event.target.value)}>
-            <option value="mixed">Mixed practice</option>
-            {[...new Set(objectives.map(({ topic }) => topic))].map((topic) => <optgroup key={topic} label={topic}>
-              <option value={topic}>All {topic}</option>
-              {objectives.filter((item) => item.topic === topic).map((item) => <option key={item.id} value={item.id}>{item.id} · {item.title}</option>)}
-            </optgroup>)}
-          </select></label>
-          <button className="button primary" type="button" disabled={busy} onClick={() => startQuickDrill(focus)}>{busy ? "Starting…" : "Start quick drill"}</button>
+          <QuickDrillControls
+            objectives={objectives}
+            focus={focus}
+            onFocusChange={setFocus}
+            status={drillStatus}
+            onStatusChange={setDrillStatus}
+            count={drillCount}
+            onCountChange={setDrillCount}
+            counts={drillCounts}
+            countsLoading={drillBankLoading || loadingHistory}
+            countsError={drillBankError}
+            busy={busy}
+            startLabel="Start quick drill"
+            submitType="button"
+            onStart={() => startQuickDrill(focus, { status: drillStatus, count: drillCount })}
+          />
         </div>
         {hasCalculationDrills && <div className="calculation-drill" aria-labelledby="guest-calculation-title">
           <h3 id="guest-calculation-title">Practice calculations</h3>
