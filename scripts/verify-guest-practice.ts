@@ -5,15 +5,29 @@ import { calculationObjectives } from "../lib/finals/custom-capabilities";
 import { finalObjectives } from "../lib/finals/final-scope";
 import { guestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
 import {
+  acknowledgeGuestAIImports,
+  acknowledgeGuestAIArtifact,
+  acknowledgeGuestAttempts,
+  acknowledgeUnchangedGuestAttempts,
+  acknowledgeUnchangedGuestDrills,
   clearGuestBrowserData,
   computeGuestCourseReadiness,
   computeGuestReviewItems,
+  exportGuestAIImports,
+  exportGuestAttempts,
+  exportGuestDrillAttempts,
   guestCourseReadiness,
+  guestDashboard,
+  guestReadinessProjection,
+  putGuestAI,
   reconcileGuestPreset,
+  startGuestAIExam,
+  startGuestAttempt,
   startGuestDrill,
   updateGuestAttempt,
 } from "../lib/finals/guest-store";
 import type { GuestReadinessProjection, GuestRecord, GuestReviewItem } from "../lib/finals/guest-store";
+import type { Question } from "../lib/finals/types";
 import { dueDrillTitle } from "../lib/finals/review-constants";
 
 const course = findCourse("pharmacokinetics");
@@ -199,18 +213,7 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
     "unflagging does not change the advanced due time");
 
   // Readiness due count aligns with server launcherReadiness: only due_at <= now.
-  const projection = (record: GuestRecord): GuestReadinessProjection => ({
-    id: record.id,
-    course: record.course,
-    submittedAt: record.submittedAt,
-    updatedAt: record.updatedAt,
-    dueDrill: (record.dueDrill === true || record.title === dueDrillTitle) && !record.version && record.kind !== "ai",
-    flags: record.flags,
-    questions: record.questions.map((question) => ({
-      id: question.id,
-      correct: record.answers[question.id] === question.answer,
-    })),
-  });
+  const projection = guestReadinessProjection;
   const assertDueParity = (records: GuestRecord[], flags: Set<string>, now: number) => {
     const reviewDue = computeGuestReviewItems(records, flags, now)
       .filter((item) => item.dueAt !== undefined && item.dueAt <= now).length;
@@ -253,175 +256,620 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   const tieB = makeRecord("g-tie-b", t0 + 10, false);
   assert.equal(computeGuestCourseReadiness([projection(tieA), projection(tieB)], t0 + 20)?.latestPercent, 0,
     "latest attempts with equal submittedAt break ties by descending id");
+
+  // Written-question grading flows through production field/correctness logic.
+  const writtenQuestion: Question = {
+    id: "g-written", number: 1, stem: "Dose?", options: [],
+    fields: [{ id: "dose", label: "Dose", unit: "mg", expected: "50", decimals: 0 }],
+    answerText: "50", rationale: "Written dose.", objectiveIds: [], sources: [],
+  };
+  const makeWritten = (id: string, dose: string): GuestRecord => ({
+    id, course: course.id, version: null, kind: "drill", title: "Quick drill", mode: "study",
+    createdAt: t0 - 1000, updatedAt: t0, deadline: null, submittedAt: t0,
+    answers: { [writtenQuestion.id]: { dose } }, flags: [], checked: [writtenQuestion.id], cursor: 0,
+    questions: [writtenQuestion],
+  });
+  const writtenCorrect = makeWritten("g-written-correct", "50");
+  const writtenWrong = makeWritten("g-written-wrong", "40");
+  assert.equal(guestReadinessProjection(writtenCorrect).questions[0].correct, true,
+    "readiness projection uses production written field grading for correct answers");
+  assert.equal(guestReadinessProjection(writtenWrong).questions[0].correct, false,
+    "readiness projection uses production written field grading for wrong answers");
+  assert.deepEqual(computeGuestCourseReadiness([projection(writtenCorrect)], t0 + 1000), { due: 0, latestPercent: 100 });
+  assert.deepEqual(computeGuestCourseReadiness([projection(writtenWrong)], t0 + 1000), { due: 1, latestPercent: 0 });
+  assertDueParity([writtenCorrect], new Set(), t0 + 1000);
+  assertDueParity([writtenWrong], new Set(), t0 + 1000);
 }
 
-// Guest readiness reads a compact IndexedDB projection instead of full attempt snapshots.
-{
-  class FakeRequest<T = unknown> {
-    result!: T;
-    error: Error | null = null;
-    onsuccess: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    onupgradeneeded: (() => void) | null = null;
-    onblocked: (() => void) | null = null;
-    transaction: FakeTransaction | null = null;
+// Schema-versioned IndexedDB test double with cursor/error injection for readiness tests.
+type FakeEvent = { preventDefault: () => void; stopPropagation: () => void };
+const fakeEvent = (): FakeEvent => ({ preventDefault() {}, stopPropagation() {} });
+type FakeHandler = ((event: FakeEvent) => void) | null;
+
+class FakeRequest<T = unknown> {
+  result!: T;
+  error: Error | null = null;
+  onsuccess: FakeHandler = null;
+  onerror: FakeHandler = null;
+  onupgradeneeded: (() => void) | null = null;
+  onblocked: (() => void) | null = null;
+  transaction: FakeTransaction | null = null;
+}
+
+type FakeControls = {
+  openCursorErrors: number;
+  openCursorRequestErrors: number;
+  getAllErrors: number;
+};
+type FakeKeyPath = string | string[];
+
+function fakeKeys(row: Record<string, unknown>, keyPath: FakeKeyPath): unknown {
+  return Array.isArray(keyPath) ? keyPath.map((key) => row[key]) : row[keyPath];
+}
+function fakeKeyString(row: Record<string, unknown>, keyPath: FakeKeyPath): string {
+  const value = fakeKeys(row, keyPath);
+  return Array.isArray(value) ? value.map(String).join("\u0000") : String(value);
+}
+function fakeCompareKeys(a: unknown, b: unknown): number {
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  return String(a).localeCompare(String(b));
+}
+
+class FakeStore {
+  readonly data = new Map<string, Record<string, unknown>>();
+  readonly indexes = new Map<string, FakeKeyPath>();
+  readonly indexNames: { contains: (name: string) => boolean };
+  readonly keyPath: string;
+  constructor(keyPath = "id") {
+    this.keyPath = keyPath;
+    this.indexNames = { contains: (name: string) => this.indexes.has(name) };
   }
-  class FakeStore {
-    readonly data = new Map<string, Record<string, unknown>>();
-    readonly indexes = new Map<string, string>();
-    readonly indexNames = { contains: (name: string) => this.indexes.has(name) };
-    createIndex(name: string, keyPath: string) { this.indexes.set(name, keyPath); }
+  createIndex(name: string, keyPath: FakeKeyPath) {
+    this.indexes.set(name, keyPath);
   }
-  class FakeObjectStoreView {
-    constructor(private readonly store: FakeStore, private readonly tx: FakeTransaction) {}
-    get indexNames() { return this.store.indexNames; }
-    createIndex(name: string, keyPath: string) { this.store.createIndex(name, keyPath); }
-    get(key: string) {
-      return this.tx.enqueue(() => {
-        const value = this.store.data.get(key);
-        return value === undefined ? undefined : structuredClone(value);
-      });
-    }
-    getAll() {
-      return this.tx.enqueue(() => [...this.store.data.values()].map((value) => structuredClone(value)));
-    }
-    add(value: Record<string, unknown>) {
-      return this.tx.enqueue(() => {
-        const key = String(value.id);
-        if (this.store.data.has(key)) throw new Error(`Key ${key} already exists`);
-        this.store.data.set(key, structuredClone(value));
-        return key;
-      });
-    }
-    put(value: Record<string, unknown>) {
-      return this.tx.enqueue(() => {
-        const key = String(value.id);
-        this.store.data.set(key, structuredClone(value));
-        return key;
-      });
-    }
-    delete(key: string) {
-      return this.tx.enqueue(() => {
-        this.store.data.delete(key);
-        return undefined;
-      });
-    }
-    clear() {
-      return this.tx.enqueue(() => {
-        this.store.data.clear();
-        return undefined;
-      });
-    }
-    index(name: string) {
-      const keyPath = this.store.indexes.get(name);
-      if (!keyPath) throw new Error(`Missing index ${name}`);
-      return {
-        getAll: (query?: unknown) =>
-          this.tx.enqueue(() =>
-            [...this.store.data.values()]
-              .filter((row) => query === undefined || row[keyPath] === query)
-              .map((row) => structuredClone(row)),
-          ),
-      };
-    }
+}
+
+class FakeTransaction {
+  error: Error | null = null;
+  oncomplete: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onabort: (() => void) | null = null;
+  private pending = 0;
+  private scheduled = false;
+  private completed = false;
+  constructor(
+    private readonly stores: Map<string, FakeStore>,
+    private readonly controls: FakeControls,
+  ) {}
+
+  objectStore(name: string) {
+    const store = this.stores.get(name);
+    if (!store) throw new Error(`Missing store ${name}`);
+    return new FakeObjectStoreView(store, this, this.controls);
   }
-  class FakeTransaction {
-    error: Error | null = null;
-    oncomplete: (() => void) | null = null;
-    onerror: (() => void) | null = null;
-    onabort: (() => void) | null = null;
-    private pending = 0;
-    private scheduled = false;
-    constructor(private readonly stores: Map<string, FakeStore>) {}
-    objectStore(name: string) {
-      const store = this.stores.get(name);
-      if (!store) throw new Error(`Missing store ${name}`);
-      return new FakeObjectStoreView(store, this);
+  begin() {
+    this.pending += 1;
+    this.scheduled = false;
+  }
+  finish() {
+    this.pending -= 1;
+    if (this.pending <= 0) this.scheduleComplete();
+  }
+  private scheduleComplete() {
+    if (this.pending > 0 || this.scheduled || this.completed) return;
+    this.scheduled = true;
+    queueMicrotask(() => {
+      if (this.pending > 0) {
+        this.scheduled = false;
+        return;
+      }
+      this.completed = true;
+      if (!this.error) this.oncomplete?.();
+    });
+  }
+  arm() {
+    this.scheduleComplete();
+  }
+  enqueue<T>(fn: () => T): FakeRequest<T> {
+    const req = new FakeRequest<T>();
+    this.begin();
+    queueMicrotask(() => {
+      try {
+        req.result = fn();
+        req.onsuccess?.(fakeEvent());
+      } catch (err) {
+        req.error = err instanceof Error ? err : new Error(String(err));
+        this.error = req.error;
+        req.onerror?.(fakeEvent());
+      } finally {
+        this.finish();
+      }
+    });
+    return req;
+  }
+  failedRequest<T>(error: Error): FakeRequest<T> {
+    const req = new FakeRequest<T>();
+    this.begin();
+    queueMicrotask(() => {
+      req.error = error;
+      req.onerror?.(fakeEvent());
+      this.finish();
+    });
+    return req;
+  }
+}
+
+class FakeObjectStoreView {
+  constructor(
+    private readonly store: FakeStore,
+    private readonly tx: FakeTransaction,
+    private readonly controls: FakeControls,
+  ) {}
+  get indexNames() { return this.store.indexNames; }
+  createIndex(name: string, keyPath: FakeKeyPath) { this.store.createIndex(name, keyPath); }
+  get(key: string | number) {
+    return this.tx.enqueue(() => {
+      const value = this.store.data.get(String(key));
+      return value === undefined ? undefined : structuredClone(value);
+    });
+  }
+  getAll() {
+    if (this.controls.getAllErrors > 0) {
+      this.controls.getAllErrors -= 1;
+      return this.tx.failedRequest<Record<string, unknown>[]>(new DOMException("getAll failed", "UnknownError"));
     }
-    enqueue<T>(fn: () => T): FakeRequest<T> {
-      const req = new FakeRequest<T>();
-      this.pending++;
-      queueMicrotask(() => {
-        try {
-          req.result = fn();
-          req.onsuccess?.();
-        } catch (err) {
-          req.error = err instanceof Error ? err : new Error(String(err));
-          this.error = req.error;
-          req.onerror?.();
-          this.onerror?.();
-        } finally {
-          this.pending--;
-          if (this.pending === 0 && !this.scheduled) {
-            this.scheduled = true;
-            queueMicrotask(() => {
-              if (!this.error) this.oncomplete?.();
-            });
-          }
+    return this.tx.enqueue(() => [...this.store.data.values()].map((value) => structuredClone(value)));
+  }
+  add(value: Record<string, unknown>) {
+    return this.tx.enqueue(() => {
+      const key = fakeKeyString(value, this.store.keyPath);
+      if (this.store.data.has(key)) throw new Error(`Key ${key} already exists`);
+      this.store.data.set(key, structuredClone(value));
+      return key;
+    });
+  }
+  put(value: Record<string, unknown>) {
+    return this.tx.enqueue(() => {
+      const key = fakeKeyString(value, this.store.keyPath);
+      this.store.data.set(key, structuredClone(value));
+      return key;
+    });
+  }
+  delete(key: string | number) {
+    return this.tx.enqueue(() => {
+      this.store.data.delete(String(key));
+      return undefined;
+    });
+  }
+  clear() {
+    return this.tx.enqueue(() => {
+      this.store.data.clear();
+      return undefined;
+    });
+  }
+  openCursor(query?: unknown, direction: "next" | "prev" = "next") {
+    if (this.controls.openCursorErrors > 0) {
+      this.controls.openCursorErrors -= 1;
+      throw new DOMException("Cursor failed", "UnknownError");
+    }
+    if (this.controls.openCursorRequestErrors > 0) {
+      this.controls.openCursorRequestErrors -= 1;
+      return this.tx.failedRequest<FakeCursor | null>(new DOMException("Cursor request failed", "UnknownError"));
+    }
+    const entries = [...this.store.data.entries()]
+      .filter(([, value]) => query === undefined || query === null || fakeKeyString(value, this.store.keyPath) === String(query))
+      .sort(([, a], [, b]) => fakeCompareKeys(fakeKeys(a, this.store.keyPath), fakeKeys(b, this.store.keyPath)));
+    return this.cursorRequest(entries.map(([key, value]) => ({ key, value })), direction);
+  }
+  cursorRequest(entries: Array<{ key: unknown; value: Record<string, unknown> }>, direction: "next" | "prev") {
+    const req = new FakeRequest<FakeCursor | null>();
+    this.tx.begin();
+    let index = direction === "prev" ? entries.length - 1 : 0;
+    const step = () => {
+      try {
+        if (index < 0 || index >= entries.length) {
+          req.result = null;
+          req.onsuccess?.(fakeEvent());
+          this.tx.finish();
+          return;
         }
-      });
-      return req;
-    }
+        const entry = entries[index]!;
+        let continued = false;
+        const cursor: FakeCursor = {
+          key: entry.key,
+          value: structuredClone(entry.value),
+          continue: () => {
+            if (continued) return;
+            continued = true;
+            index += direction === "prev" ? -1 : 1;
+            queueMicrotask(step);
+          },
+        };
+        req.result = cursor;
+        req.onsuccess?.(fakeEvent());
+        if (!continued) this.tx.finish();
+      } catch (error) {
+        req.error = error instanceof Error ? error : new Error(String(error));
+        req.onerror?.(fakeEvent());
+        this.tx.finish();
+      }
+    };
+    queueMicrotask(step);
+    return req;
   }
-  class FakeDatabase {
-    readonly stores = new Map<string, FakeStore>();
-    readonly objectStoreNames = { contains: (name: string) => this.stores.has(name) };
-    createObjectStore(name: string) {
-      const store = new FakeStore();
-      this.stores.set(name, store);
-      return store;
-    }
-    transaction() { return new FakeTransaction(this.stores); }
-    close() {}
+  index(name: string) {
+    const keyPath = this.store.indexes.get(name);
+    if (!keyPath) throw new Error(`Missing index ${name}`);
+    const rows = () => [...this.store.data.values()];
+    return {
+      getAll: (query?: unknown) =>
+        this.tx.enqueue(() =>
+          rows()
+            .filter((row) => {
+              if (query === undefined || query === null) return true;
+              const value = fakeKeys(row, keyPath);
+              if (Array.isArray(value)) return value.map(String).join("\u0000") === String(query);
+              return value === query;
+            })
+            .map((row) => structuredClone(row)),
+        ),
+      openCursor: (query?: unknown, direction: "next" | "prev" = "next") => {
+        if (this.controls.openCursorErrors > 0) {
+          this.controls.openCursorErrors -= 1;
+          throw new DOMException("Cursor failed", "UnknownError");
+        }
+        if (this.controls.openCursorRequestErrors > 0) {
+          this.controls.openCursorRequestErrors -= 1;
+          return this.tx.failedRequest<FakeCursor | null>(new DOMException("Cursor request failed", "UnknownError"));
+        }
+        const entries = rows()
+          .filter((row) => {
+            if (query === undefined || query === null) return true;
+            const value = fakeKeys(row, keyPath);
+            if (Array.isArray(value)) return value.map(String).join("\u0000") === String(query);
+            return value === query;
+          })
+          .map((row) => ({ key: Array.isArray(fakeKeys(row, keyPath)) ? fakeKeyString(row, keyPath) : fakeKeys(row, keyPath), value: row }))
+          .sort((a, b) => fakeCompareKeys(a.key, b.key));
+        return this.cursorRequest(entries, direction);
+      },
+    };
   }
+}
+
+type FakeCursor = {
+  key: unknown;
+  value: Record<string, unknown>;
+  continue: () => void;
+};
+
+class FakeDatabase {
+  version = 0;
+  readonly stores = new Map<string, FakeStore>();
+  readonly objectStoreNames: { contains: (name: string) => boolean };
+  constructor(private readonly controls: FakeControls) {
+    this.objectStoreNames = { contains: (name: string) => this.stores.has(name) };
+  }
+  createObjectStore(name: string, options: { keyPath?: string } = {}) {
+    const store = new FakeStore(options.keyPath ?? "id");
+    this.stores.set(name, store);
+    return store;
+  }
+  transaction() {
+    return new FakeTransaction(this.stores, this.controls);
+  }
+  close() {}
+}
+
+function createFakeIndexedDB() {
   const databases = new Map<string, FakeDatabase>();
-  const fakeIndexedDB = {
-    open(name: string) {
+  const controls: FakeControls = { openCursorErrors: 0, openCursorRequestErrors: 0, getAllErrors: 0 };
+  const indexedDB = {
+    open(name: string, requestedVersion = 1) {
       const req = new FakeRequest<FakeDatabase>();
       queueMicrotask(() => {
         let db = databases.get(name);
+        const version = requestedVersion;
+        if (db && version < db.version) {
+          req.error = new Error(`Version ${version} is lower than existing ${db.version}`);
+          req.onerror?.(fakeEvent());
+          return;
+        }
+        const isNew = !db;
         if (!db) {
-          db = new FakeDatabase();
+          db = new FakeDatabase(controls);
           databases.set(name, db);
-          req.result = db;
-          req.transaction = new FakeTransaction(db.stores);
+        }
+        const needsUpgrade = isNew || version > db.version;
+        req.result = db;
+        if (!needsUpgrade) {
+          req.onsuccess?.(fakeEvent());
+          return;
+        }
+        db.version = version;
+        const tx = new FakeTransaction(db.stores, controls);
+        req.transaction = tx;
+        try {
           req.onupgradeneeded?.();
-        } else req.result = db;
-        req.onsuccess?.();
+        } catch (error) {
+          req.error = error instanceof Error ? error : new Error(String(error));
+          req.onerror?.(fakeEvent());
+          return;
+        }
+        tx.oncomplete = () => req.onsuccess?.(fakeEvent());
+        tx.onerror = () => {
+          req.error = tx.error ?? new Error("Upgrade failed");
+          req.onerror?.(fakeEvent());
+        };
+        tx.onabort = tx.onerror;
+        tx.arm();
       });
       return req;
     },
   };
-  const previousIndexedDB = (globalThis as unknown as { indexedDB?: unknown }).indexedDB;
-  (globalThis as unknown as { indexedDB: unknown }).indexedDB = fakeIndexedDB;
+  return { indexedDB, databases, controls };
+}
+
+const previousIndexedDB = (globalThis as unknown as { indexedDB?: unknown }).indexedDB;
+function installFakeIndexedDB(fake: ReturnType<typeof createFakeIndexedDB>) {
+  (globalThis as unknown as { indexedDB: unknown }).indexedDB = fake.indexedDB;
+  return fake;
+}
+function restoreIndexedDB() {
+  (globalThis as unknown as { indexedDB?: unknown }).indexedDB = previousIndexedDB;
+}
+
+function prepareV4Database(fake: ReturnType<typeof createFakeIndexedDB>): Promise<FakeDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = fake.indexedDB.open("p2-finals-guest-v1", 4);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      const attempts = db.createObjectStore("attempts", { keyPath: "id" });
+      attempts.createIndex("course", "course");
+      attempts.createIndex("updatedAt", "updatedAt");
+      attempts.createIndex("guestAIId", "guestAIId");
+      for (const name of ["guest-ai", "guest-tutor"]) {
+        const store = db.createObjectStore(name, { keyPath: "id" });
+        store.createIndex("course", "course");
+        store.createIndex("updatedAt", "updatedAt");
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+function putRaw(fake: ReturnType<typeof createFakeIndexedDB>, storeName: string, values: Record<string, unknown>[]) {
+  return new Promise<void>((resolve, reject) => {
+    const db = fake.databases.get("p2-finals-guest-v1");
+    if (!db) return reject(new Error("missing fake database"));
+    const tx = db.transaction();
+    const store = tx.objectStore(storeName);
+    for (const value of values) store.put(value);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.arm();
+  });
+}
+function pause() {
+  return new Promise<void>((resolve) => queueMicrotask(resolve));
+}
+
+// 1. Real v4 -> v5 upgrade backfills legacy projections including written grading, idempotently.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
   try {
-    const readinessQuestion = all.find((item) => Boolean(item.answer))!;
-    const wrong = readinessQuestion.answer === "A" ? "B" : "A";
-    const attempt = await startGuestDrill(course.id, "Readiness drill", [readinessQuestion]);
-    await updateGuestAttempt(course.id, attempt.id, { qid: readinessQuestion.id, answer: wrong }, course.data.objectives);
-    await updateGuestAttempt(course.id, attempt.id, { submit: true }, course.data.objectives);
-    const expected = { due: 1, latestPercent: 0 };
-    assert.deepEqual(await guestCourseReadiness([course.id, "unused-course"]), { [course.id]: expected });
-
-    const db = databases.get("p2-finals-guest-v1")!;
-    const attemptsStore = db.stores.get("attempts")!;
-    const readinessStore = db.stores.get("guest-readiness")!;
-    assert.equal(readinessStore.data.size, 1, "submitting an attempt writes one compact readiness projection");
-    const savedProjection = JSON.stringify([...readinessStore.data.values()][0]);
-    assert.ok(!savedProjection.includes("stem") && !savedProjection.includes("rationale"),
-      "readiness projection omits question snapshot payloads");
-    assert.ok(savedProjection.length < JSON.stringify([...attemptsStore.data.values()][0]).length / 4,
-      "readiness projection is much smaller than the attempt snapshot");
-
-    // Even with the attempts store emptied (simulating bulky snapshots not being
-    // loaded), readiness still resolves purely from the compact projection store.
-    attemptsStore.data.clear();
+    await prepareV4Database(fake);
+    const choiceQuestion = all.find((item) => Boolean(item.answer))!;
+    const wrongChoice = choiceQuestion.answer === "A" ? "B" : "A";
+    const writtenQuestion: Question = {
+      id: "legacy-written", number: 2, stem: "Dose?", options: [],
+      fields: [{ id: "dose", label: "Dose", unit: "mg", expected: "50", decimals: 0 }],
+      answerText: "50", rationale: "Written dose.", objectiveIds: [], sources: [],
+    };
+    const legacySubmitted: GuestRecord = {
+      id: "v4-submitted", course: course.id, version: null, kind: "drill", title: "Legacy drill", mode: "study",
+      createdAt: 900, updatedAt: 1_000, deadline: null, submittedAt: 1_000,
+      answers: { [choiceQuestion.id]: wrongChoice, [writtenQuestion.id]: { dose: "50" } },
+      flags: [], checked: [choiceQuestion.id, writtenQuestion.id], cursor: 0,
+      questions: [choiceQuestion, writtenQuestion],
+    };
+    const legacyDraft: GuestRecord = {
+      id: "v4-draft", course: course.id, version: null, kind: "drill", title: "Draft", mode: "study",
+      createdAt: 500, updatedAt: 500, deadline: null, submittedAt: null,
+      answers: {}, flags: [], checked: [], cursor: 0, questions: [choiceQuestion],
+    };
+    await putRaw(fake, "attempts", [legacySubmitted as unknown as Record<string, unknown>, legacyDraft as unknown as Record<string, unknown>]);
+    const expected = { due: 1, latestPercent: 50 };
     assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: expected },
-      "guestCourseReadiness does not scan or load attempt snapshots");
-    await clearGuestBrowserData();
-    assert.deepEqual(await guestCourseReadiness([course.id]), {}, "clearing browser data clears readiness projections");
+      "v4 to v5 upgrade backfills readiness from legacy attempts");
+    const upgraded = fake.databases.get("p2-finals-guest-v1")!;
+    assert.equal(upgraded.version, 5, "readiness migration upgrades to schema v5");
+    const readinessStore = upgraded.stores.get("guest-readiness")!;
+    assert.equal(readinessStore.data.size, 1, "only submitted legacy attempts are projected");
+    const saved = [...readinessStore.data.values()][0] as unknown as GuestReadinessProjection;
+    assert.deepEqual(saved.questions.map(({ correct }) => correct), [false, true],
+      "legacy backfill uses production written-question grading");
+    assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: expected },
+      "repeated readiness reads are idempotent");
+    assert.equal(readinessStore.data.size, 1, "backfill does not duplicate projections");
+    assert.equal(upgraded.stores.get("guest-readiness-meta")!.data.get("backfill")?.complete, true,
+      "successful backfill records completion marker");
   } finally {
-    (globalThis as unknown as { indexedDB?: unknown }).indexedDB = previousIndexedDB;
+    restoreIndexedDB();
+  }
+}
+
+// 2. Submitted + global flag updates keep projections synchronized.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const q = all.find((item) => Boolean(item.answer))!;
+    const wrong = q.answer === "A" ? "B" : "A";
+    const a = await startGuestDrill(course.id, "Flag A", [q]);
+    await updateGuestAttempt(course.id, a.id, { qid: q.id, answer: q.answer! }, course.data.objectives);
+    await updateGuestAttempt(course.id, a.id, { submit: true }, course.data.objectives);
+    const b = await startGuestDrill(course.id, "Flag B", [q]);
+    await updateGuestAttempt(course.id, b.id, { qid: q.id, answer: wrong }, course.data.objectives);
+    await updateGuestAttempt(course.id, b.id, { submit: true }, course.data.objectives);
+    const readinessStore = fake.databases.get("p2-finals-guest-v1")!.stores.get("guest-readiness")!;
+    const flagsOf = (id: string) => (readinessStore.data.get(id) as unknown as GuestReadinessProjection).flags;
+    assert.deepEqual(flagsOf(a.id), []);
+    assert.deepEqual(flagsOf(b.id), []);
+    await updateGuestAttempt(course.id, a.id, { qid: q.id, flagged: true }, course.data.objectives);
+    assert.deepEqual(flagsOf(a.id), [q.id], "flagging a submitted attempt updates its own projection");
+    assert.deepEqual(flagsOf(b.id), [q.id], "global flag sync updates other submitted projections");
+    await updateGuestAttempt(course.id, a.id, { qid: q.id, flagged: false }, course.data.objectives);
+    assert.deepEqual(flagsOf(a.id), [], "unflagging clears the source projection");
+    assert.deepEqual(flagsOf(b.id), [], "unflagging clears globally synced projections");
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 3. persistBank reconciliation refreshes the readiness projection.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const bankQuestion = all.find((item) => Boolean(item.answer))!;
+    const newAnswer = bankQuestion.answer === "A" ? "B" : "A";
+    const attempt = await startGuestAttempt(course.id, "V1", [bankQuestion], "exam");
+    await updateGuestAttempt(course.id, attempt.id, { qid: bankQuestion.id, answer: bankQuestion.answer! }, course.data.objectives);
+    await updateGuestAttempt(course.id, attempt.id, { submit: true }, course.data.objectives);
+    assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: { due: 0, latestPercent: 100 } });
+    await guestDashboard(course.id, course.data.objectives, {
+      revisions: { V1: "bank-revision-new" },
+      load: async () => ({
+        version: "V1",
+        revision: "bank-revision-new",
+        questions: [{ ...bankQuestion, answer: newAnswer }],
+      }),
+    });
+    const readinessStore = fake.databases.get("p2-finals-guest-v1")!.stores.get("guest-readiness")!;
+    const projection = readinessStore.data.get(attempt.id) as unknown as GuestReadinessProjection;
+    assert.equal(projection.questions[0]!.correct, false, "persistBank refreshes projection correctness");
+    assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: { due: 1, latestPercent: 0 } },
+      "readiness reflects reconciled answer bank after persistBank");
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 4. Acknowledge/delete and merge/import deletion paths remove projections.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const q = all.find((item) => Boolean(item.answer))!;
+    const readinessStore = () => fake.databases.get("p2-finals-guest-v1")!.stores.get("guest-readiness")!;
+    const submitDrill = async (title: string) => {
+      const item = await startGuestDrill(course.id, title, [q]);
+      await updateGuestAttempt(course.id, item.id, { submit: true }, course.data.objectives);
+      return item.id;
+    };
+
+    const directId = await submitDrill("Direct delete");
+    assert.ok(readinessStore().data.has(directId));
+    await acknowledgeGuestAttempts([directId]);
+    assert.equal(readinessStore().data.has(directId), false, "acknowledgeGuestAttempts removes projection");
+
+    const premadeId = (await startGuestAttempt(course.id, "V1", [q], "exam")).id;
+    await updateGuestAttempt(course.id, premadeId, { submit: true }, course.data.objectives);
+    const exportedAttempt = (await exportGuestAttempts(course.id)).find(({ id }) => id === premadeId)!;
+    assert.deepEqual(await acknowledgeUnchangedGuestAttempts([{ ...exportedAttempt, updatedAt: exportedAttempt.updatedAt + 1 }]), [],
+      "stale merge acknowledgement must not delete the projection");
+    assert.ok(readinessStore().data.has(premadeId));
+    assert.deepEqual(await acknowledgeUnchangedGuestAttempts([exportedAttempt]), [premadeId]);
+    assert.equal(readinessStore().data.has(premadeId), false, "merge acknowledge removes exam projection");
+
+    const drillId = await submitDrill("Exported drill");
+    const exportedDrill = (await exportGuestDrillAttempts(course.id)).find(({ id }) => id === drillId)!;
+    assert.deepEqual(await acknowledgeUnchangedGuestDrills([{ ...exportedDrill, title: "Stale title" }]), [],
+      "stale drill merge acknowledgement must not delete the projection");
+    assert.ok(readinessStore().data.has(drillId));
+    assert.deepEqual(await acknowledgeUnchangedGuestDrills([exportedDrill]), [drillId]);
+    assert.equal(readinessStore().data.has(drillId), false, "merge acknowledge removes drill projection");
+
+    const aiId = crypto.randomUUID();
+    const artifact = "signed.artifact.token";
+    await putGuestAI({
+      id: aiId, course: course.id, title: "AI exam", createdAt: Date.now() - 1000,
+      updatedAt: Date.now() - 500, status: "ready", artifact,
+    });
+    const aiAttempt = await startGuestAIExam(course.id, "AI exam", [q], "exam", 30, aiId);
+    await updateGuestAttempt(course.id, aiAttempt.id, { submit: true }, course.data.objectives);
+    assert.ok(readinessStore().data.has(aiAttempt.id));
+    const batches = await exportGuestAIImports();
+    assert.deepEqual(await acknowledgeGuestAIImports(batches[0]!.attempts), [aiAttempt.id]);
+    assert.equal(readinessStore().data.has(aiAttempt.id), false, "AI import acknowledge removes projection");
+    assert.equal(await acknowledgeGuestAIArtifact(aiId, artifact), true);
+
+    const clearId = await submitDrill("Clear all");
+    assert.ok(readinessStore().data.has(clearId));
+    await clearGuestBrowserData();
+    assert.equal(readinessStore().data.size, 0, "clearGuestBrowserData clears projections");
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 5. Cursor/getAll failures during v5 upgrade and lazy rebuild degrade safely and retry.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    await prepareV4Database(fake);
+    const q = all.find((item) => Boolean(item.answer))!;
+    const wrong = q.answer === "A" ? "B" : "A";
+    const valid: GuestRecord = {
+      id: "fallback-valid", course: course.id, version: null, kind: "drill", title: "Fallback", mode: "study",
+      createdAt: 900, updatedAt: 1_000, deadline: null, submittedAt: 1_000,
+      answers: { [q.id]: wrong }, flags: [], checked: [q.id], cursor: 0, questions: [q],
+    };
+    const malformed = {
+      id: "fallback-malformed", course: course.id, version: null, kind: "drill", title: "Bad", mode: "study",
+      createdAt: 900, updatedAt: 1_000, deadline: null, submittedAt: 1_000,
+      answers: {}, flags: [], checked: [], cursor: 0,
+    };
+    await putRaw(fake, "attempts", [
+      valid as unknown as Record<string, unknown>,
+      malformed as unknown as Record<string, unknown>,
+    ]);
+    const expected = { due: 1, latestPercent: 0 };
+    // Fail the upgrade cursor and its getAll fallback, plus the first lazy rebuild
+    // cursor/getAll pass; readiness must stay safe and then retry successfully.
+    fake.controls.openCursorErrors = 2;
+    fake.controls.getAllErrors = 2;
+    assert.deepEqual(await guestCourseReadiness([course.id]), {},
+      "failed migration and rebuild return an empty fallback without rejecting");
+    assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: expected },
+      "later readiness call retries incomplete backfill and skips malformed records");
+    const readinessStore = fake.databases.get("p2-finals-guest-v1")!.stores.get("guest-readiness")!;
+    assert.equal(readinessStore.data.size, 1, "only valid submitted legacy rows are projected");
+    assert.equal(fake.databases.get("p2-finals-guest-v1")!.stores.get("guest-readiness-meta")!.data.get("backfill")?.complete, true,
+      "retry completion marks backfill complete");
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 6. Cursor request DOMException during upgrade falls back to getAll without aborting open.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    await prepareV4Database(fake);
+    const q = all.find((item) => Boolean(item.answer))!;
+    const valid: GuestRecord = {
+      id: "request-error-valid", course: course.id, version: null, kind: "drill", title: "Fallback", mode: "study",
+      createdAt: 900, updatedAt: 1_000, deadline: null, submittedAt: 1_000,
+      answers: { [q.id]: q.answer! }, flags: [], checked: [q.id], cursor: 0, questions: [q],
+    };
+    await putRaw(fake, "attempts", [valid as unknown as Record<string, unknown>]);
+    fake.controls.openCursorRequestErrors = 1;
+    assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: { due: 0, latestPercent: 100 } },
+      "cursor request error falls back to getAll during upgrade");
+    await pause();
+    assert.equal(fake.databases.get("p2-finals-guest-v1")!.stores.get("guest-readiness-meta")!.data.get("backfill")?.complete, true,
+      "fallback backfill still completes the marker");
+  } finally {
+    restoreIndexedDB();
   }
 }
 

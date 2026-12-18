@@ -131,12 +131,60 @@
   width: 100%;
   min-width: 0;
   min-height: var(--target-min, 2.75rem);
+  padding: .5rem .75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
   font-size: .875rem;
+  font-weight: 400;
   font-variant-numeric: tabular-nums;
+}
+.studyForm select {
+  appearance: none;
+  padding-inline: .75rem 2.25rem;
+  background-image: url("/finals/chevron-down.svg");
+  background-repeat: no-repeat;
+  background-position: right .8rem center;
+  background-size: 1rem;
+}
+@media (forced-colors: active) {
+  .studyForm select {
+    appearance: auto;
+    background-image: none;
+  }
+}
+.studyForm input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+.studyForm input:focus,
+.studyForm select:focus {
+  border-color: var(--accent-line);
+}
+.studyForm input:focus-visible,
+.studyForm select:focus-visible,
+.studyForm button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
 }
 .studyForm button {
   width: 100%;
   min-height: var(--target-min, 2.75rem);
+  padding: .5rem .75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: .875rem;
+  font-weight: 600;
+}
+.studyForm button:hover {
+  border-color: var(--accent-line);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
 }
 
 @media (max-width: 640px) {

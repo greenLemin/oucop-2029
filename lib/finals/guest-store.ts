@@ -10,9 +10,12 @@ import { dueDrillTitle } from "./review-constants";
 const dbName = "p2-finals-guest-v1";
 const storeName = "attempts";
 const readinessStoreName = "guest-readiness";
+const readinessMetaStoreName = "guest-readiness-meta";
+const readinessBackfillKey = "backfill";
 const aiStoreName = "guest-ai";
 const tutorStoreName = "guest-tutor";
 const writtenSyncGraceMs = 2_000;
+type ReadinessMetaRecord = { key: string; complete: boolean };
 export type GuestRecord = {
   id: string; course: string; version: string | null; kind?: "premade" | "drill" | "ai"; drillType?: "catalog" | "calculation"; title?: string; dueDrill?: boolean; guestAIId?: string;
   mode: "exam" | "study"; createdAt: number; updatedAt: number;
@@ -63,20 +66,24 @@ function openDb(): Promise<IDBDatabase> {
         store.createIndex("course", "course", { unique: false });
         store.createIndex("updatedAt", "updatedAt", { unique: false });
       }
-      if (!db.objectStoreNames.contains(readinessStoreName)) {
+      const createdReadiness = !db.objectStoreNames.contains(readinessStoreName);
+      if (createdReadiness) {
         const readiness = db.createObjectStore(readinessStoreName, { keyPath: "id" });
         readiness.createIndex("course", "course", { unique: false });
+      }
+      if (!db.objectStoreNames.contains(readinessMetaStoreName)) {
+        db.createObjectStore(readinessMetaStoreName, { keyPath: "key" });
+      }
+      if (createdReadiness) {
+        const readiness = request.transaction!.objectStore(readinessStoreName);
+        const meta = request.transaction!.objectStore(readinessMetaStoreName);
         // One-time projection backfill for existing guest attempts. Readiness
-        // queries afterwards read only the compact projection store.
-        if (typeof attemptStore.openCursor === "function") {
-          const cursorRequest = attemptStore.openCursor();
-          cursorRequest.onsuccess = () => {
-            const cursor = cursorRequest.result;
-            if (!cursor) return;
-            const record = cursor.value as GuestRecord;
-            if (record.submittedAt !== null) readiness.put(readinessProjection(record));
-            cursor.continue();
-          };
+        // queries afterwards read only the compact projection store; failures
+        // leave the complete marker unset so guestCourseReadiness can retry.
+        try {
+          backfillReadinessRecords(attemptStore, readiness, meta);
+        } catch {
+          // Keep the upgrade successful; readiness falls back safely later.
         }
       }
     };
@@ -134,7 +141,7 @@ export type GuestReadinessProjection = {
   flags: string[];
   questions: { id: string; correct: boolean }[];
 };
-function readinessProjection(item: GuestRecord): GuestReadinessProjection {
+export function guestReadinessProjection(item: GuestRecord): GuestReadinessProjection {
   return {
     id: item.id,
     course: item.course,
@@ -150,7 +157,195 @@ function readinessProjection(item: GuestRecord): GuestReadinessProjection {
 }
 function syncReadiness(store: IDBObjectStore, item: GuestRecord) {
   if (item.submittedAt === null) return;
-  store.put(readinessProjection(item));
+  store.put(guestReadinessProjection(item));
+}
+function preventStorageError(event: Event | undefined): void {
+  try {
+    event?.preventDefault?.();
+    event?.stopPropagation?.();
+  } catch {
+    // Older/partial IndexedDB implementations may not expose callable guards.
+  }
+}
+function backfillReadinessRecords(
+  attemptStore: IDBObjectStore,
+  readinessStore: IDBObjectStore,
+  metaStore: IDBObjectStore | null,
+  byCourse = new Map<string, GuestReadinessProjection[]>(),
+): Map<string, GuestReadinessProjection[]> {
+  let pendingWrites = 0;
+  let scanDone = false;
+  let failed = false;
+  let fallbackStarted = false;
+  const maybeComplete = () => {
+    if (!scanDone || pendingWrites > 0 || failed || !metaStore) return;
+    try {
+      const request = metaStore.put({ key: readinessBackfillKey, complete: true } satisfies ReadinessMetaRecord);
+      request.onerror = (event) => preventStorageError(event);
+    } catch {
+      // Marker is optional; a later startup retries backfill.
+    }
+  };
+  const addRecord = (record: GuestRecord) => {
+    if (!record || typeof record !== "object" || record.submittedAt === null || typeof record.submittedAt !== "number") return;
+    let projection: GuestReadinessProjection;
+    try {
+      projection = guestReadinessProjection(record);
+    } catch {
+      return;
+    }
+    const courseRows = byCourse.get(projection.course);
+    if (courseRows) courseRows.push(projection);
+    else byCourse.set(projection.course, [projection]);
+    try {
+      pendingWrites += 1;
+      const request = readinessStore.put(projection);
+      request.onsuccess = () => {
+        pendingWrites -= 1;
+        maybeComplete();
+      };
+      request.onerror = (event) => {
+        preventStorageError(event);
+        failed = true;
+        pendingWrites -= 1;
+        maybeComplete();
+      };
+    } catch {
+      failed = true;
+    }
+  };
+  const finishScan = (records: GuestRecord[]) => {
+    for (const record of records ?? []) addRecord(record);
+    scanDone = true;
+    maybeComplete();
+  };
+  const fallbackGetAll = () => {
+    if (fallbackStarted) return;
+    fallbackStarted = true;
+    failed = false;
+    byCourse.clear();
+    try {
+      const request = attemptStore.getAll();
+      request.onsuccess = () => finishScan(request.result as GuestRecord[]);
+      request.onerror = (event) => {
+        preventStorageError(event);
+        failed = true;
+        finishScan([]);
+      };
+    } catch {
+      failed = true;
+      finishScan([]);
+    }
+  };
+  try {
+    if (typeof attemptStore.openCursor !== "function") {
+      fallbackGetAll();
+      return byCourse;
+    }
+    const request = attemptStore.openCursor();
+    request.onerror = (event) => {
+      preventStorageError(event);
+      if (!scanDone) fallbackGetAll();
+    };
+    request.onsuccess = (event) => {
+      try {
+        const cursor = request.result;
+        if (!cursor) {
+          scanDone = true;
+          maybeComplete();
+          return;
+        }
+        addRecord(cursor.value as GuestRecord);
+        cursor.continue();
+      } catch {
+        preventStorageError(event);
+        if (!scanDone) fallbackGetAll();
+      }
+    };
+  } catch {
+    fallbackGetAll();
+  }
+  return byCourse;
+}
+async function readReadinessSnapshot(database: IDBDatabase, ids: string[]) {
+  const hasMeta = database.objectStoreNames.contains(readinessMetaStoreName);
+  const storeNames = hasMeta ? [readinessStoreName, readinessMetaStoreName] : [readinessStoreName];
+  return new Promise<{ complete: boolean; byCourse: Map<string, GuestReadinessProjection[]> }>((resolve, reject) => {
+    let tx: IDBTransaction;
+    try {
+      tx = database.transaction(storeNames, "readonly");
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    const store = tx.objectStore(readinessStoreName);
+    const results = new Map<string, GuestReadinessProjection[]>();
+    let complete = !hasMeta;
+    let failed: DOMException | null = null;
+    if (hasMeta) {
+      const metaRequest = tx.objectStore(readinessMetaStoreName).get(readinessBackfillKey);
+      metaRequest.onsuccess = () => {
+        complete = (metaRequest.result as ReadinessMetaRecord | undefined)?.complete === true;
+      };
+      metaRequest.onerror = () => {
+        failed = metaRequest.error;
+      };
+    }
+    for (const course of ids) {
+      const request = store.index("course").getAll(course);
+      request.onsuccess = () => {
+        const rows = (request.result ?? []) as GuestReadinessProjection[];
+        results.set(course, rows.filter((row) => row && typeof row.id === "string" && row.course === course));
+      };
+      request.onerror = () => {
+        failed = request.error;
+      };
+    }
+    tx.oncomplete = () => {
+      if (failed) {
+        reject(failed);
+        return;
+      }
+      const byCourse = new Map<string, GuestReadinessProjection[]>();
+      for (const id of ids) byCourse.set(id, results.get(id) ?? []);
+      resolve({ complete, byCourse });
+    };
+    tx.onerror = () => reject(tx.error ?? failed ?? new Error("Could not read guest readiness."));
+    tx.onabort = () => reject(tx.error ?? failed ?? new Error("Guest readiness was interrupted."));
+  });
+}
+async function rebuildReadiness(database: IDBDatabase): Promise<Map<string, GuestReadinessProjection[]>> {
+  const hasMeta = database.objectStoreNames.contains(readinessMetaStoreName);
+  const storeNames = hasMeta
+    ? [storeName, readinessStoreName, readinessMetaStoreName]
+    : [storeName, readinessStoreName];
+  return new Promise((resolve) => {
+    let tx: IDBTransaction;
+    try {
+      tx = database.transaction(storeNames, "readwrite");
+    } catch {
+      resolve(new Map());
+      return;
+    }
+    const byCourse = new Map<string, GuestReadinessProjection[]>();
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve(byCourse);
+    };
+    tx.oncomplete = finish;
+    tx.onerror = finish;
+    tx.onabort = finish;
+    try {
+      const attemptStore = tx.objectStore(storeName);
+      const readinessStore = tx.objectStore(readinessStoreName);
+      const metaStore = hasMeta ? tx.objectStore(readinessMetaStoreName) : null;
+      backfillReadinessRecords(attemptStore, readinessStore, metaStore, byCourse);
+    } catch {
+      finish();
+    }
+  });
 }
 function toAttempt(item: GuestRecord, objectives: Objective[], gradingDeferred = false): Attempt {
   const shown = new Set(item.submittedAt !== null ? item.questions.map(({ id }) => id) : item.checked);
@@ -237,36 +432,24 @@ export async function guestCourseReadiness(courses: string[]): Promise<Record<st
   if (!ids.length) return {};
   const database = await openDb();
   try {
-    return await new Promise<Record<string, CourseReadiness>>((resolve, reject) => {
-      const tx = database.transaction(readinessStoreName, "readonly");
-      const store = tx.objectStore(readinessStoreName);
-      const byCourse = new Map<string, GuestReadinessProjection[]>();
-      let failed: DOMException | null = null;
-      for (const course of ids) {
-        const request = store.index("course").getAll(course);
-        request.onsuccess = () => {
-          byCourse.set(course, (request.result ?? []) as GuestReadinessProjection[]);
-        };
-        request.onerror = () => {
-          failed = request.error;
-        };
+    const snapshot = await readReadinessSnapshot(database, ids);
+    let byCourse = snapshot.byCourse;
+    if (!snapshot.complete) {
+      const rebuilt = await rebuildReadiness(database);
+      const merged = new Map<string, GuestReadinessProjection[]>();
+      for (const id of ids) {
+        const rows = rebuilt.get(id);
+        merged.set(id, rows && rows.length ? rows : snapshot.byCourse.get(id) ?? []);
       }
-      tx.oncomplete = () => {
-        if (failed) {
-          reject(failed);
-          return;
-        }
-        const now = Date.now();
-        const readiness: Record<string, CourseReadiness> = {};
-        for (const course of ids) {
-          const entry = computeGuestCourseReadiness(byCourse.get(course) ?? [], now);
-          if (entry) readiness[course] = entry;
-        }
-        resolve(readiness);
-      };
-      tx.onerror = () => reject(tx.error ?? failed ?? new Error("Could not read guest readiness."));
-      tx.onabort = () => reject(tx.error ?? failed ?? new Error("Guest readiness was interrupted."));
-    });
+      byCourse = merged;
+    }
+    const now = Date.now();
+    const readiness: Record<string, CourseReadiness> = {};
+    for (const course of ids) {
+      const entry = computeGuestCourseReadiness(byCourse.get(course) ?? [], now);
+      if (entry) readiness[course] = entry;
+    }
+    return readiness;
   } finally {
     database.close();
   }
@@ -562,7 +745,7 @@ export function computeGuestReviewItems(rows: GuestRecord[], globalFlags: Set<st
   for (const item of submittedRows) {
     for (const question of item.questions) latest.set(question.id, { question, item });
   }
-  const { schedule } = computeGuestReviewSchedule(rows.map(readinessProjection), globalFlags);
+  const { schedule } = computeGuestReviewSchedule(rows.map(guestReadinessProjection), globalFlags);
   return [...latest.entries()].flatMap(([qid, { question, item }]) => {
     const result = review(question, item.answers[qid]);
     const entry = schedule.get(qid)!;

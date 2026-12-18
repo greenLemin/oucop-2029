@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
+import { useRouter } from "next/navigation";
 import { ChevronDown, Download, FileText, Search, X, Sparkles } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
 import type { DocumentSummary, Source } from "@/lib/finals/types";
@@ -50,6 +51,7 @@ function StudyMenu({
   doc: DocumentSummary;
   documents: DocumentSummary[];
 }) {
+  const router = useRouter();
   const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({ placement: "bottom", align: "end" });
   const [page, setPage] = useState("");
   const [compare, setCompare] = useState("");
@@ -68,7 +70,7 @@ function StudyMenu({
     if (trimmedPage) params.set("page", trimmedPage);
     if (compare) params.append("document", compare);
     close();
-    window.location.assign(`/courses/${encodeURIComponent(course)}?${params.toString()}`);
+    router.push(`/courses/${encodeURIComponent(course)}?${params.toString()}`);
   }
 
   return (

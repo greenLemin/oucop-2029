@@ -199,7 +199,7 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {} }:
               )}
               <span className={list ? "book-description" : "sr-only"}>
                 <strong>{book.title}</strong>{" "}
-                <span>{stats}</span>
+                <span className="book-description-stats">{stats}</span>
                 {list && <ReadinessLine entry={entry} inline />}
               </span>
             </a>

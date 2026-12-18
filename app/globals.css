@@ -2027,8 +2027,8 @@
   }
 
   .book-readiness-inline {
-    display: block;
-    margin-top: .25rem;
+    display: inline;
+    margin: 0;
     padding-inline: 0;
   }
 
@@ -2051,7 +2051,7 @@
   .book-list .book-link:hover { background: var(--surface-subtle); }
   .book-list img { width: 3rem; }
   .book-description strong { font-weight: 600; }
-  .book-description span { display: block; font-size: .875rem; color: var(--muted); margin-top: .3rem; }
+  .book-description .book-description-stats { display: block; font-size: .875rem; color: var(--muted); margin-top: .3rem; }
   .course-code { color: var(--muted); font-size: .82rem; }
 
   .course-glyph {
