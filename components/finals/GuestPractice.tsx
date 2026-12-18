@@ -8,7 +8,8 @@ import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemptContext } from "@/lib/finals/guest-store";
 import { calculationDrill, eligibleTemplates } from "@/lib/finals/calculation-templates";
-import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
+import type { GuestBank } from "@/lib/finals/guest-practice";
+import { clampDueToExamDate, DEFAULT_DAILY_REVIEW_CAP } from "@/lib/finals/study-plan";
 import { Exam, type GuestExamTransport } from "./Exam";
 import { courseApi, courseLink } from "@/lib/finals/links";
 import {
@@ -191,11 +192,22 @@ export function GuestPractice({
   const startQuickDrill = (topic: string) => {
     const title = topic === "mixed" ? "Mixed practice" : objectives.find(o => o.id === topic)?.title ?? topic;
     void makeDrill("Quick drill · " + title, "catalog", async () => {
-      const response = await fetch(courseApi(course) + "/guest-bank?pool=drills", {
-        cache: "no-store", signal: AbortSignal.timeout(15000),
+      const reviewMap = new Map(reviewItems.map(({ question, missed }) => [question.id, missed]));
+      const missedIds: string[] = [];
+      const reviewedIds: string[] = [];
+      for (const [id, missed] of reviewMap) {
+        if (missed) { if (missedIds.length < 1000) missedIds.push(id); }
+        else if (reviewedIds.length < 1000) reviewedIds.push(id);
+      }
+      const response = await fetch(courseApi(course) + "/guest-bank", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ focus: topic, missedIds, reviewedIds }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
       });
       const { questions } = await readData<{ questions: Question[] }>(response);
-      return selectGuestDrillQuestions({}, questions, objectives, topic, reviewItems);
+      return questions;
     });
   };
   const startCalculationDrill = () => {
@@ -227,7 +239,7 @@ export function GuestPractice({
     setError("");
     try {
       const sources = due.map((item) => ({ attemptId: item.attemptId, qid: item.question.id }));
-      openAttempt((await startGuestReview(course, sources, currentBanks)).id);
+      openAttempt((await startGuestReview(course, sources, currentBanks, "Due review drill")).id);
     } catch (cause) {
       setError(messageFrom(cause));
     } finally {
@@ -272,8 +284,18 @@ export function GuestPractice({
     });
   }, [contexts, drillableIds, objectives]);
   const [reviewClock, setReviewClock] = useState(0);
+  const [dailyReviewCap, setDailyReviewCap] = useState(DEFAULT_DAILY_REVIEW_CAP);
+  const [examDate, setExamDate] = useState<string | undefined>();
+  const handlePlanChange = useCallback((next: { dailyReviewCap: number; examDate?: string }) => {
+    setDailyReviewCap(next.dailyReviewCap);
+    setExamDate(next.examDate);
+  }, []);
   useEffect(() => { const refresh = () => setReviewClock(Date.now()); const timer = window.setInterval(refresh, 60000); const initial = window.setTimeout(refresh, 0); return () => { window.clearTimeout(initial); window.clearInterval(timer); }; }, []);
-  const due=reviewItems.filter(i=>i.dueAt!==undefined&&i.dueAt<=reviewClock).sort((a,b)=>(a.dueAt??0)-(b.dueAt??0)).slice(0,5);
+  const due = reviewItems
+    .map(i => (i.dueAt !== undefined && examDate ? { ...i, dueAt: clampDueToExamDate(i.dueAt, examDate, i.updatedAt) } : i))
+    .filter(i => i.dueAt !== undefined && i.dueAt <= reviewClock)
+    .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0))
+    .slice(0, dailyReviewCap);
   const objectivesShown = objectiveCoverage.filter((item) => !onlyUnpracticed || item.answered === 0);
   const practicedObjectives = objectiveCoverage.filter((item) => item.answered > 0).length;
   const objectiveTopics = [...new Set(objectivesShown.map((item) => item.topic))];
@@ -515,6 +537,9 @@ export function GuestPractice({
           canDrill={hasDrills}
           customOnly={customOnly}
           filter={filter}
+          dueCount={due.length}
+          onPlanChange={handlePlanChange}
+          onDue={() => void startSpacedReview()}
           onOpenQueue={() => navigate("queue", filter)}
           misses={reviewItems.map(({ question: q, review: r, attemptId, flagged, missed, dueAt }) => ({
             id: q.id,

@@ -1,9 +1,10 @@
 "use client";
 import StudyDesk from "./StudyDesk";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Bookmark, ChevronDown, MessageCircle, RotateCcw } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
+import { DEFAULT_DAILY_REVIEW_CAP } from "@/lib/finals/study-plan";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { Empty, Notice, PracticeChoices, type PracticeTool } from "./Shared";
@@ -168,6 +169,10 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   const flagLock = useRef(false);
   const [historyRetry, setHistoryRetry] = useState(0);
   const [paging, setPaging] = useState(false);
+  const [dailyReviewCap, setDailyReviewCap] = useState(DEFAULT_DAILY_REVIEW_CAP);
+  const handlePlanChange = useCallback(({ dailyReviewCap: cap }: { dailyReviewCap: number }) => {
+    setDailyReviewCap(cap);
+  }, []);
   const start = useStart(course);
   useEffect(() => {
     const controller = new AbortController();
@@ -260,8 +265,8 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                   </button>
                 )}
                 <button className="button primary" type="button" disabled={start.busy}
-                  onClick={() => void start.start({ mode: "study", focus: "due" })}>
-                  Spaced review ({Math.min(5, review.dueCount)})
+                  onClick={() => void start.start({ mode: "study", focus: "due", dailyReviewCap })}>
+                  Spaced review ({Math.min(dailyReviewCap, review.dueCount)})
                 </button>
               </>
             ) : (
@@ -387,7 +392,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
 
       {section === "tools" && (!review
         ? (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button className="button secondary small" type="button" onClick={refreshReview}>Retry study tools</button></section> : <Notice>Loading study tools…</Notice>)
-        : <StudyDesk course={course} coverage={coverage} misses={review.items} canDrill={!customOnly && hasPreset} customOnly={customOnly} filter={filter} onOpenQueue={() => navigate("queue", filter)} />)}
+        : <StudyDesk course={course} coverage={coverage} misses={review.items} canDrill={!customOnly && hasPreset} customOnly={customOnly} filter={filter} onOpenQueue={() => navigate("queue", filter)} dueCount={Math.min(dailyReviewCap, review.dueCount)} onPlanChange={handlePlanChange} onDue={() => { if (!start.busy) void start.start({ mode: "study", focus: "due", dailyReviewCap }); }} />)}
     </div>
   </div>;
 }
