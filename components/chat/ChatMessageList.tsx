@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import ReactMarkdown, { type Components } from "react-markdown";
 import type { Element, Root as HastRoot } from "hast";
 import remarkGfm from "remark-gfm";
@@ -105,6 +106,7 @@ const STATIC_REHYPE_PLUGINS = [rehypeKatex, rehypeHighlight];
 const STREAMING_REHYPE_PLUGINS = [rehypeKatex, rehypeHighlight, rehypeStreamingCaret];
 
 function CopyableCodeBlock({ children }: { children?: ReactNode }) {
+  const announce = useAnnounce();
   const block = useRef<HTMLPreElement>(null);
   const [copied, setCopied] = useState(false);
   return (
@@ -115,6 +117,7 @@ function CopyableCodeBlock({ children }: { children?: ReactNode }) {
           if (!block.current) return;
           void navigator.clipboard.writeText(block.current.innerText);
           setCopied(true);
+          announce("Copied", "polite");
           setTimeout(() => setCopied(false), 1600);
         }}
       >
@@ -198,6 +201,7 @@ const AssistantMarkdown = memo(function AssistantMarkdown({
 });
 
 function CopyButton({ text }: { text: string }) {
+  const announce = useAnnounce();
   const [copied, setCopied] = useState(false);
   return (
     <button
@@ -208,6 +212,7 @@ function CopyButton({ text }: { text: string }) {
       onClick={() => {
         void navigator.clipboard.writeText(text);
         setCopied(true);
+        announce("Copied", "polite");
         setTimeout(() => setCopied(false), 1600);
       }}
     >
@@ -584,10 +589,14 @@ const STARTERS = [
 ];
 
 export const ChatMessageList = memo(function ChatMessageList(props: Props) {
+  const announce = useAnnounce();
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const jumpingRef = useRef(false);
   const jumpTimerRef = useRef<number | null>(null);
+  const prevStatuses = useRef<Map<string, string | undefined>>(new Map());
+  const prevQuizGraded = useRef<Map<string, boolean>>(new Map());
+  const statusInitialized = useRef(false);
   const [scrolledUp, setScrolledUp] = useState(false);
   const callbacksRef = useRef(props);
   useEffect(() => {
@@ -649,6 +658,34 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
     const el = pane.current;
     if (el && following.current) el.scrollTop = el.scrollHeight;
   }, [lastId, props.messages, props.liveReasoning, props.liveSummary, props.status]);
+  useEffect(() => {
+    const nextStatuses = new Map<string, string | undefined>();
+    const nextQuizGraded = new Map<string, boolean>();
+
+    for (const m of props.messages) {
+      nextStatuses.set(m.id, m.status);
+      if (m.quiz) {
+        const hasAttempt = Boolean(m.quiz.attempt);
+        nextQuizGraded.set(m.id, hasAttempt);
+        if (statusInitialized.current) {
+          const hadAttempt = prevQuizGraded.current.get(m.id);
+          if (hadAttempt === false && hasAttempt && m.quiz.attempt) {
+            announce(`Score: ${m.quiz.attempt.score} of ${m.quiz.attempt.total}.`, "polite");
+          }
+        }
+      }
+      if (statusInitialized.current && m.role === "assistant" && m.status === "complete") {
+        const prevStatus = prevStatuses.current.get(m.id);
+        if (prevStatus !== undefined && prevStatus !== "complete") {
+          announce("Reply complete.", "polite");
+        }
+      }
+    }
+
+    prevStatuses.current = nextStatuses;
+    prevQuizGraded.current = nextQuizGraded;
+    statusInitialized.current = true;
+  }, [props.messages, announce]);
 
   const siblingMap = useMemo(
     () => buildSiblingMap(props.branches),
@@ -724,7 +761,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
           setScrolledUp(away);
         }}
       >
-        <div className="chat-column">
+        <div className="chat-column" role="log" aria-label="Chat messages" aria-busy={props.busy}>
           {props.older && props.messages.length > 0 && (
             <div className="chat-older-wrap">
               <button

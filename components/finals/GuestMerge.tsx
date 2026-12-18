@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import { AlertCircle, AlertTriangle, CheckCircle2, X } from "lucide-react";
 import { clearPendingGuestTutorSync, hasPendingGuestTutorSync, syncGuestTutor } from "@/components/chat/tutorSync";
 import { useRouter } from "next/navigation";
@@ -41,6 +42,7 @@ function httpErrorMessage(status: number, subject: string): GuestSyncError {
 
 export function GuestMerge() {
   useEffect(()=>{void import("./useStudy").then(m=>m.importStudy()).catch(()=>{/* Keep local entries for the next sync. */});},[]);
+  const announce = useAnnounce();
   const router = useRouter();
   const [status, setStatus] = useState("");
   const [warning, setWarning] = useState("");
@@ -49,6 +51,16 @@ export function GuestMerge() {
   const [syncing, setSyncing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const running = useRef(false);
+
+  useEffect(() => {
+    if (status) announce(status, "polite");
+  }, [status, announce]);
+  useEffect(() => {
+    if (error) announce(error, "assertive");
+  }, [error, announce]);
+  useEffect(() => {
+    if (warning) announce(warning, "polite");
+  }, [warning, announce]);
   const run = useCallback(async (force = false) => {
     if (running.current) return;
     running.current = true;
@@ -83,7 +95,10 @@ export function GuestMerge() {
         setError("Some study progress on this device could not be moved to your account. Your local copy is still here — retry sync, export a backup, or remove device data.");
         return;
       }
-      if (pendingCount > 0) setSyncing(true);
+      if (pendingCount > 0) {
+        setSyncing(true);
+        announce(`Syncing ${pendingCount} guest ${pendingCount === 1 ? "record" : "records"} to your account…`, "polite");
+      }
       let rejected = false;
       let transientNote = "";
       let tutorSynced = false;
@@ -268,7 +283,7 @@ export function GuestMerge() {
       setSyncing(false);
       running.current = false;
     }
-  }, [router]);
+  }, [router, announce]);
   useEffect(() => { const timer = window.setTimeout(() => void run(), 0); return () => window.clearTimeout(timer); }, [run]);
 
   async function download() {
@@ -303,14 +318,14 @@ export function GuestMerge() {
   );
 
   return <>
-    <section className="import-status" aria-live="polite" aria-label="Study progress sync">
+    <section className="import-status" aria-label="Study progress sync">
       {syncing && pending > 0 && (
-        <div className="import-banner is-syncing" role="status">
+        <div className="import-banner is-syncing">
           <p>Syncing {pending} saved study {pending === 1 ? "item" : "items"} to your account…</p>
         </div>
       )}
       {!syncing && status && (
-        <div className="import-banner is-success" role="status">
+        <div className="import-banner is-success">
           <div className="import-banner-head">
             <span className="import-banner-icon" aria-hidden="true"><CheckCircle2 size={18} /></span>
             <p className="import-banner-copy">{status}</p>
@@ -327,7 +342,7 @@ export function GuestMerge() {
         </div>
       )}
       {!syncing && error && (
-        <div className="import-banner is-error" role="alert">
+        <div className="import-banner is-error">
           <div className="import-banner-head">
             <span className="import-banner-icon" aria-hidden="true"><AlertCircle size={18} /></span>
             <div className="import-banner-body">
@@ -340,7 +355,7 @@ export function GuestMerge() {
         </div>
       )}
       {!syncing && !error && warning && (
-        <div className="import-banner is-warning" role="status">
+        <div className="import-banner is-warning">
           <div className="import-banner-head">
             <span className="import-banner-icon" aria-hidden="true"><AlertTriangle size={18} /></span>
             <div className="import-banner-body">
