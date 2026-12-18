@@ -1,7 +1,10 @@
 import handler from "vinext/server/fetch-handler";
 import { createClient, type Session } from "@supabase/supabase-js";
 import { safeRelativeReturnPath } from "../lib/account-links";
+import { parseMediaType, readBoundedText } from "../lib/bounded-body";
 import { runWithExecutionContext } from "../lib/worker-context";
+
+const MAX_SIGNIN_BODY_BYTES = 8_192;
 
 function sessionCookies(headers: Headers, session?: Session) {
   for (const [key, value, ttl] of [
@@ -52,12 +55,19 @@ const worker = {
         ),
         "Cache-Control": "no-store",
       });
-      if (
-        request.headers.get("sec-fetch-site") === "cross-site" &&
-        url.pathname === "/signout"
-      )
-        return new Response(null, { status: 403 });
       if (url.pathname === "/signout") {
+        const method = request.method.toUpperCase();
+        const origin = request.headers.get("origin");
+        const fetchSite = request.headers.get("sec-fetch-site");
+        if (
+          (method !== "GET" && method !== "POST") ||
+          (origin !== null && origin !== url.origin) ||
+          (fetchSite !== null &&
+            fetchSite !== "same-origin" &&
+            fetchSite !== "none") ||
+          (method === "POST" && origin === null && fetchSite === null)
+        )
+          return new Response(null, { status: 403 });
         const access = cookie.match(/(?:^|;\s*)oucop_access=([^;]+)/)?.[1];
         if (access) await auth().admin.signOut(access, "local");
         sessionCookies(headers);
@@ -68,10 +78,18 @@ const worker = {
           request.headers.get("origin") !== url.origin
         )
           return new Response(null, { status: 403 });
-        const form = await request.formData();
+        if (
+          parseMediaType(request.headers.get("content-type")) !==
+          "application/x-www-form-urlencoded"
+        )
+          return new Response(null, { status: 415 });
+        const body = await readBoundedText(request, MAX_SIGNIN_BODY_BYTES);
+        if (!body.ok) return new Response(null, { status: body.status });
+        if (!body.text) return new Response(null, { status: 400 });
+        const form = new URLSearchParams(body.text);
         const credentials = {
-          email: String(form.get("email")).trim(),
-          password: String(form.get("password")),
+          email: (form.get("email") ?? "").trim(),
+          password: form.get("password") ?? "",
         };
         const client = auth();
         const { data, error } =

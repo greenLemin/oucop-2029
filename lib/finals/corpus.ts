@@ -8,7 +8,7 @@ import { askTerms, tokens, excerpt, overlappingPassages } from "./evidence";
 import { fileAvailable } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
-import { normalizedQuote, quoteMatchesSource } from "./source-quote";
+import { canonicalQuote, normalizedQuote, quoteMatchesSource } from "./source-quote";
 import type { Evidence } from "./evidence";
 import type { CourseData, Source } from "./types";
 
@@ -514,9 +514,19 @@ export async function verifiedPracticeKeySource(
   if (!normalized?.question) return;
   const document = scope.data.documents.find(({ id, kind }) => id === examDocumentId(normalized.version, true) && kind === "exam-key");
   if (!document) return;
-  const proof = (text: string) => normalizedQuote(text.replace(/-\s*\n\s*/gu, "")).toLowerCase().replace(/\s+/gu, "");
-  const expected = proof(rationale);
-  if (!expected) return;
+  const compactProof = (text: string) => canonicalQuote(text).toLowerCase().replace(/\s+/gu, "");
+  const proofVariants = (text: string) => {
+    const variants = [compactProof(text)];
+    if (/[-\u2010-\u2015\u2212]\s*\n\s*/u.test(text)) {
+      variants.push(
+        compactProof(text.replace(/[-\u2010-\u2015\u2212]\s*\n\s*/gu, "")),
+        compactProof(text.replace(/[-\u2010-\u2015\u2212]\s*\n\s*/gu, "-")),
+      );
+    }
+    return variants;
+  };
+  const expectedVariants = proofVariants(rationale).filter(Boolean);
+  if (!expectedVariants.length) return;
   const index = await waitForRead(getIndex(scope.course), signal).catch(() => null);
   signal?.throwIfAborted();
   if (!index) return;
@@ -531,7 +541,9 @@ export async function verifiedPracticeKeySource(
     inQuestion = true;
     const section = page.text.slice(start);
     const boundary = section.search(next);
-    if (proof(boundary < 0 ? section : section.slice(0, boundary)).includes(expected)) {
+    const slice = boundary < 0 ? section : section.slice(0, boundary);
+    const sectionVariants = proofVariants(slice);
+    if (expectedVariants.some((expected) => sectionVariants.some((candidate) => candidate.includes(expected)))) {
       return { documentId: document.id, page: page.page, label: document.title + " · p. " + page.page };
     }
     if (boundary >= 0) break;

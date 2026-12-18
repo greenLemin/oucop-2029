@@ -7,11 +7,16 @@ const windowMs = 60_000;
 const activeMs = 135_000;
 const encoder = new TextEncoder();
 
+function positiveLimit(raw: string | undefined, fallback: number) {
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
 function limitFor(pool: string) {
   const anonymous = pool === "anonymous";
   return {
-    callsPerMinute: Number(config[anonymous ? "FINALS_AI_ANON_PER_MINUTE" : "FINALS_AI_USER_PER_MINUTE"]) || (anonymous ? 120 : 180),
-    concurrent: Number(config[anonymous ? "FINALS_AI_ANON_CONCURRENT" : "FINALS_AI_USER_CONCURRENT"]) || (anonymous ? 1 : 2),
+    callsPerMinute: positiveLimit(config[anonymous ? "FINALS_AI_ANON_PER_MINUTE" : "FINALS_AI_USER_PER_MINUTE"], anonymous ? 120 : 180),
+    concurrent: positiveLimit(config[anonymous ? "FINALS_AI_ANON_CONCURRENT" : "FINALS_AI_USER_CONCURRENT"], anonymous ? 1 : 2),
   };
 }
 
@@ -26,9 +31,10 @@ async function digest(namespace: string, value: string) {
 
 async function scopesFor(input: AdmissionInput) {
   const userLimit = limitFor(input.pool);
+  const clientIp = input.clientIp?.trim();
   return {
     userKey: await digest("user", input.user),
-    ipKey: input.clientIp ? await digest("ip", input.clientIp) : undefined,
+    ipKey: clientIp ? await digest("ip", clientIp) : undefined,
     userLimit,
   };
 }
@@ -38,18 +44,35 @@ export async function admitProviderCall(input: AdmissionInput) {
   const callId = crypto.randomUUID();
   const windowStart = Math.floor(now / windowMs) * windowMs;
   const expiresAt = windowStart + windowMs * 2;
+  const anonymous = input.pool === "anonymous";
   const { userKey, ipKey, userLimit } = await scopesFor(input);
+  const anonIpPerMinute = positiveLimit(config.FINALS_AI_ANON_IP_PER_MINUTE, 30);
+  const anonIpConcurrent = positiveLimit(config.FINALS_AI_ANON_IP_CONCURRENT, 2);
   const scopes: Scope[] = [
     { key: "user:" + userKey, callsPerMinute: userLimit.callsPerMinute, concurrent: userLimit.concurrent },
+    ...(anonymous ? [ipKey ? {
+      key: "anon-ip:" + ipKey,
+      callsPerMinute: anonIpPerMinute,
+      concurrent: anonIpConcurrent,
+    } : {
+      key: "anon-ip:missing",
+      callsPerMinute: Math.min(10, anonIpPerMinute),
+      concurrent: Math.min(1, anonIpConcurrent),
+    }] : []),
     ...(ipKey ? [{
       key: "ip:" + ipKey,
-      callsPerMinute: Number(config.FINALS_AI_IP_PER_MINUTE) || 600,
-      concurrent: Number(config.FINALS_AI_IP_CONCURRENT) || 48,
+      callsPerMinute: positiveLimit(config.FINALS_AI_IP_PER_MINUTE, 600),
+      concurrent: positiveLimit(config.FINALS_AI_IP_CONCURRENT, 48),
+    }] : []),
+    ...(anonymous ? [{
+      key: "anon-global",
+      callsPerMinute: positiveLimit(config.FINALS_AI_ANON_GLOBAL_PER_MINUTE, 240),
+      concurrent: positiveLimit(config.FINALS_AI_ANON_GLOBAL_CONCURRENT, 16),
     }] : []),
     {
       key: "global",
-      callsPerMinute: Number(config.FINALS_AI_GLOBAL_PER_MINUTE) || 1_200,
-      concurrent: Number(config.FINALS_AI_GLOBAL_CONCURRENT) || 96,
+      callsPerMinute: positiveLimit(config.FINALS_AI_GLOBAL_PER_MINUTE, 1_200),
+      concurrent: positiveLimit(config.FINALS_AI_GLOBAL_CONCURRENT, 96),
     },
   ];
   await db().batch([
