@@ -3,15 +3,84 @@ import { registerHooks } from "node:module";
 import { excerpt, overlappingPassages } from "../lib/finals/evidence";
 import { normalizedQuote, quoteMatchesSource, quoteQualityIssue } from "../lib/finals/source-quote";
 
+const mockKeyPages = [
+  {
+    documentId: "practice-v1-key",
+    page: 2,
+    purpose: "key",
+    text: "1. Answer and rationale:\nGive vancomycin as a 1-\nhour infusion — don’t administer as a rapid bolus of ½-strength solution.\n\n2. Answer and rationale:\nReview vancomycin-mechanism-of-\naction before dosing.",
+  },
+];
+
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "cloudflare:workers") return { url: "data:text/javascript,export const env = {};", shortCircuit: true };
     return nextResolve(specifier, context);
   },
+  load(url, context, nextLoad) {
+    if (url.endsWith("/db/index.ts")) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `
+          export const study = () => { throw new Error("stub"); };
+          export const database = () => ({
+            from(table) {
+              return {
+                select() {
+                  if (table === "courses") {
+                    return {
+                      eq() {
+                        return { maybeSingle: async () => ({ data: { manifest: "m1", revision: "r1" }, error: null }) };
+                      },
+                    };
+                  }
+                  if (table === "documents") {
+                    return {
+                      eq: async () => ({ data: [{ id: "practice-v1-key", sha256: "abc", pages: 1 }], error: null }),
+                    };
+                  }
+                  const filters = [];
+                  const query = {
+                    eq(column, value) {
+                      filters.push([column, value]);
+                      return query;
+                    },
+                    order() {
+                      return query;
+                    },
+                    range() {
+                      return query;
+                    },
+                    then(resolve, reject) {
+                      const rows = (globalThis.__mockKeyPages || []).filter((row) =>
+                        filters.every(([column, value]) => {
+                          if (column === "document_id") return row.documentId === value;
+                          if (column === "purpose") return row.purpose === value;
+                          return true;
+                        }),
+                      );
+                      return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
+                    },
+                  };
+                  return query;
+                },
+              };
+            },
+          });
+        `,
+      };
+    }
+    return nextLoad(url, context);
+  },
 });
+
+(globalThis as Record<string, unknown>).__mockKeyPages = mockKeyPages;
 
 const { validateTutorCitations } = await import("../lib/finals/tutor-output");
 const { verifyQuiz } = await import("../lib/chat/quiz-check");
+const { verifiedPracticeKeySource } = await import("../lib/finals/corpus");
+const { extractSavedQuote } = await import("../lib/finals/tutor");
 
 assert.equal(quoteQualityIssue(normalizedQuote("reversed acute kidney1986-transplant rejection")), "glued-metadata");
 assert.equal(quoteQualityIssue(normalizedQuote("causing cytokine storm | followed by T-cell depletion")), undefined);
@@ -128,5 +197,87 @@ await assert.rejects(
   ),
   (error: unknown) => error instanceof Error && "status" in error && (error as { status: number }).status === 422,
 );
+
+// Allowlisted 4-digit pharmacy dosages, plural decades, and uppercase course codes
+assert.equal(quoteQualityIssue("Acetaminophen 1000mg every 8 hours may be used."), undefined);
+assert.equal(quoteQualityIssue("Do not exceed 3000mg per day in elderly patients."), undefined);
+assert.equal(quoteQualityIssue("Loading dose of 1320mg IV over 60 minutes."), undefined);
+assert.equal(quoteQualityIssue("Maintenance regimen of 2086mg/day in clinical study."), undefined);
+assert.equal(quoteQualityIssue("Guidelines updated in the 1990s and 1980s for dosing."), undefined);
+assert.equal(quoteQualityIssue("PHAR7834 covers pharmacokinetics and pharmacodynamics."), undefined);
+assert.equal(quoteQualityIssue("See PHARM7422 notes on renal clearance."), undefined);
+
+// Genuine glued metadata still rejected (including when paired with valid clinical tokens)
+assert.equal(quoteQualityIssue("Administer 1000mg after kidney1986-transplant rejection."), "glued-metadata");
+assert.equal(quoteQualityIssue("See reference 1998https for the original slide."), "glued-metadata");
+assert.equal(quoteQualityIssue("Plans6324 summary of formulary tiers."), "glued-metadata");
+
+// Canonical punctuation folding (ASCII vs curly quotes, dashes, Unicode minus, fraction slash / ½)
+const typographicSource =
+  "Patient’s “first-line” regimen – dose 500–1000mg — change −25% with ½-strength saline (pH ≤ 7.4, 10 µL).";
+assert.equal(
+  quoteMatchesSource(
+    typographicSource,
+    'Patient\'s "first-line" regimen - dose 500-1000mg - change -25% with 1/2-strength saline (pH ≤ 7.4, 10 µL).',
+  ),
+  true,
+);
+assert.equal(quoteMatchesSource("‘Single’ and “Double” quotes", "'Single' and \"Double\" quotes"), true);
+assert.equal(quoteMatchesSource("Temperature −5 °C to 10 °C", "Temperature -5 °C to 10 °C"), true);
+assert.equal(quoteMatchesSource("Administer ½ tablet daily", "Administer 1/2 tablet daily"), true);
+
+// Display normalization preserves typographic punctuation
+assert.equal(normalizedQuote("Patient’s “first-line” — 500–1000mg"), "Patient’s “first-line” — 500–1000mg");
+
+// Distinct semantic symbols are NOT folded
+assert.equal(quoteMatchesSource("Administer 10 µL of solution.", "Administer 10 mL of solution."), false);
+assert.equal(quoteMatchesSource("Maintain pH ≤ 7.4 during infusion.", "Maintain pH < 7.4 during infusion."), false);
+
+// Practice-key verification with wrapped hyphens (kept-hyphen and stripped-hyphen) and typographic punctuation
+const mockScope = {
+  course: "test-course",
+  data: {
+    documents: [{ id: "practice-v1-key", title: "Practice Exam V1 Key", kind: "exam-key", sha256: "abc", pages: 1 }],
+  },
+} as Parameters<typeof verifiedPracticeKeySource>[0];
+
+const keptHyphenSource = await verifiedPracticeKeySource(
+  mockScope,
+  { version: "V1", question: "1", wantsKey: true },
+  "Give vancomycin as a 1-hour infusion - don't administer as a rapid bolus of 1/2-strength solution.",
+);
+assert.deepEqual(keptHyphenSource, {
+  documentId: "practice-v1-key",
+  page: 2,
+  label: "Practice Exam V1 Key · p. 2",
+});
+
+const strippedHyphenSource = await verifiedPracticeKeySource(
+  mockScope,
+  { version: "V1", question: "2", wantsKey: true },
+  "Review vancomycin-mechanism-ofaction before dosing.",
+);
+assert.deepEqual(strippedHyphenSource, {
+  documentId: "practice-v1-key",
+  page: 2,
+  label: "Practice Exam V1 Key · p. 2",
+});
+
+const mismatchedDoseSource = await verifiedPracticeKeySource(
+  mockScope,
+  { version: "V1", question: "1", wantsKey: true },
+  "Give vancomycin as a 2-hour infusion.",
+);
+assert.equal(mismatchedDoseSource, undefined);
+
+// Tutor saved-quote extraction with embedded closing typographic quotes
+const embeddedQuote = "The guideline states “first-line” therapy is 1000mg daily.";
+assert.equal(
+  extractSavedQuote(`Reasoning text.\n\nA. Option A.\n\nCommon pitfall: Mistake.\n\nCourse evidence: “${embeddedQuote}”`),
+  embeddedQuote,
+);
+assert.equal(extractSavedQuote(`“${embeddedQuote}”`), embeddedQuote);
+assert.equal(extractSavedQuote(`Course evidence: “${embeddedQuote}”`), embeddedQuote);
+assert.equal(extractSavedQuote("Plain rationale without outer quotes."), "Plain rationale without outer quotes.");
 
 console.log("Quote quality checks passed.");
