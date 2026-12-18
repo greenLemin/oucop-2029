@@ -31,6 +31,7 @@ Cloudflare binds `COURSE_PDFS` to the private bucket `course-pdfs`. Preserve das
 | FINALS_MAINTENANCE | false |
 | FINALS_PRIVATE_CHAT | true |
 | FINALS_QUESTION_REPORT_AUTO | true |
+| FINALS_STORAGE_GC_DRY_RUN | Optional; set `true` to log storage GC candidate counts without mutating R2 or Postgres |
 
 The preview includes the five new Supabase and signing settings. For an authorized production rollout, promote the tested Worker version with its bindings, or supply the same settings before an independent deployment. Cloudflare Builds follows main. Set the Supabase Auth site URL and exact allowed sign-in redirect to the production origin and its `/signin` path at cutover. Keep the preview redirect only while in use.
 

@@ -51,7 +51,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   const [tool, setTool] = useState<PracticeTool>(initialTool ?? (hasPreset ? "premade" : "ai"));
   const [version, setVersion] = useState(versions[0]);
   const [mode, setMode] = useState<"exam" | "study">("exam");
-  const [minutes, setMinutes] = useState("");
+  const [minutes, setMinutes] = useState(() => (format.suggestedMinutes ? String(format.suggestedMinutes) : ""));
   const [focus, setFocus] = useState("mixed");
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
@@ -96,7 +96,8 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
           <PremadePicker activity={versionActivity} course={course} versions={versions} details={format.versions} minutes={format.suggestedMinutes} points={format.pointsPerQuestion}
             value={version} onSelect={setVersion} documents={documents} name="version" />
 
-          <ExamSettings version={version} mode={mode} minutes={minutes}
+          <ExamSettings course={course} version={version} previous={versionActivity.find(item => item.version === version)}
+            mode={mode} minutes={minutes} suggestedMinutes={format.suggestedMinutes}
             setMode={setMode} setMinutes={setMinutes} busy={busy} />
         </form>
       </section>}
@@ -323,10 +324,11 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
           </Empty>}
           <ul className="content-list">
             {visibleItems.map((item, index) => {
+              const canNote = item.missed || item.flagged;
               const noteId = `mistake:${item.attemptId}:${item.id}`;
               const noteItem = study.items.find((entry) => entry.id === noteId);
               const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
-              const noteOpen = Boolean(openNotes[noteId]);
+              const noteOpen = canNote && Boolean(openNotes[noteId]);
               return <li className="review-row" key={item.id} data-review-index={index} tabIndex={-1}>
                 <div className="review-row-main">
                   <div className="review-meta">
@@ -352,10 +354,10 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                     href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.id)}>
                     <MessageCircle size={16} aria-hidden="true" />
                   </a>}
-                  <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.stem}
-                    onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />
+                  {canNote && <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.stem}
+                    onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />}
                 </div>
-                {noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.id} stem={item.stem} study={study} />}
+                {canNote && noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.id} stem={item.stem} study={study} />}
               </li>;
             })}
           </ul>

@@ -2,7 +2,7 @@
 import StudyDesk, { MistakeNoteButton, MistakeNoteDrawer, NextFocusRibbon } from "./StudyDesk";
 import { useStudy } from "./useStudy";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, Bookmark, CheckCircle2, Clock, MessageCircle, RotateCcw } from "lucide-react";
 import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
@@ -24,6 +24,18 @@ import { ReviewHistory } from "./ReviewHistory";
 import { ObjectivesMatrix } from "./ObjectivesMatrix";
 
 type Section = PracticeTool | "review";
+
+type RetryAction =
+  | { kind: "dashboard" }
+  | { kind: "exam" }
+  | { kind: "ai"; title: string; questions: Question[]; settings: CustomSettings; guestAIId: string }
+  | { kind: "quick-drill"; topic: string }
+  | { kind: "calculation-drill" }
+  | { kind: "spaced" }
+  | { kind: "queued" }
+  | { kind: "flag"; item: GuestReviewItem; flagged: boolean };
+
+type PracticeError = { message: string; retry: RetryAction };
 
 function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestBanks {
   // Only share concurrent reads. A later start should see newly published corrections.
@@ -61,7 +73,7 @@ export function GuestPractice({
   const currentBanks = useMemo(() => courseBanks(course, revisions), [course, revisions]);
   const [version, setVersion] = useState(versions[0] ?? "");
   const [mode, setMode] = useState<"exam" | "study">("exam");
-  const [minutes, setMinutes] = useState("");
+  const [minutes, setMinutes] = useState(() => (suggestedMinutes ? String(suggestedMinutes) : ""));
   const [focus, setFocus] = useState("mixed");
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
@@ -76,10 +88,21 @@ export function GuestPractice({
   const [reviewItems, setReviewItems] = useState<GuestReviewItem[]>([]);
   const [contexts, setContexts] = useState<GuestTutorAttemptContext[]>([]);
   const [staleReviewCount, setStaleReviewCount] = useState(0);
-  const [error, setError] = useState("");
+  const [staleDismissed, setStaleDismissed] = useState(false);
+  const [dashboardRetry, setDashboardRetry] = useState(0);
+  const [flaggingId, setFlaggingId] = useState<string>();
+  const flagLock = useRef(false);
+  const [error, setError] = useState<PracticeError>();
   const [busy, setBusy] = useState(false);
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
   const study = useStudy(section === "review" ? course : "");
+
+  const refreshDashboard = useCallback(() => {
+    setError(undefined);
+    setStaleDismissed(false);
+    setLoadingHistory(true);
+    setDashboardRetry((count) => count + 1);
+  }, []);
 
   const updateLocation = useCallback((nextSection: Section, attemptId?: string, questionId?: string) => {
     const url = new URL(window.location.href);
@@ -141,8 +164,12 @@ export function GuestPractice({
         setReviewItems(review);
         setStaleReviewCount(staleCount);
         setContexts(contexts);
+        setError((current) => current?.retry.kind === "dashboard" ? undefined : current);
       }).catch(() => {
-        if (active) setError("Browser storage is unavailable. Guest practice cannot be saved in this browser.");
+        if (active) setError({
+          message: "Browser storage is unavailable. Guest practice cannot be saved in this browser.",
+          retry: { kind: "dashboard" },
+        });
       }).finally(() => { if (active) setLoadingHistory(false); });
     };
     const restore = (event: PageTransitionEvent) => { if (event.persisted) refresh(); };
@@ -153,39 +180,48 @@ export function GuestPractice({
       window.clearTimeout(timer);
       window.removeEventListener("pageshow", restore);
     };
-  }, [course, currentBanks, objectives, selectedId]);
+  }, [course, currentBanks, dashboardRetry, objectives, selectedId]);
 
   const openExam = async () => {
     if (!version || busy || correctionsUnavailable) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(undefined);
     try {
       const bank = await currentBanks.load(version);
       const item = await startGuestAttempt(course, version, bank.questions, mode, minutes ? Number(minutes) : undefined, bank.revision);
+      setError(undefined);
       openAttempt(item.id);
-    } catch (cause) { setError("Could not start this exam. Try again. " + messageFrom(cause)); }
-    finally { setBusy(false); }
+    } catch (cause) {
+      setError({ message: "Could not start this exam. Try again. " + messageFrom(cause), retry: { kind: "exam" } });
+    } finally { setBusy(false); }
   };
 
   const launchAIExam = useCallback(async (title: string, questions: Question[], settings: CustomSettings, guestAIId: string) => {
     if (busy) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(undefined);
     try {
       const item = await startGuestAIExam(course, title, questions, settings.mode, settings.minutes, guestAIId);
+      setError(undefined);
       openAttempt(item.id);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "The generated exam could not be started in this browser."); }
-    finally { setBusy(false); }
+    } catch (cause) {
+      setError({
+        message: cause instanceof Error ? cause.message : "The generated exam could not be started in this browser.",
+        retry: { kind: "ai", title, questions, settings, guestAIId },
+      });
+    } finally { setBusy(false); }
   }, [busy, course, openAttempt]);
 
-  const makeDrill = async (title: string, drillType: "catalog" | "calculation", loadQuestions: () => Question[] | Promise<Question[]>) => {
+  const makeDrill = async (title: string, drillType: "catalog" | "calculation", loadQuestions: () => Question[] | Promise<Question[]>, retry: RetryAction) => {
     if (busy) return;
-    setBusy(true); setError("");
+    setBusy(true); setError(undefined);
     try {
       const questions = await loadQuestions();
       if (!questions.length) throw new Error("No questions are available for this topic.");
       const item = await startGuestDrill(course, title, questions, drillType);
+      setError(undefined);
       openAttempt(item.id);
-    } catch (cause) { setError("Could not start this drill. Try again. " + messageFrom(cause)); }
-    finally { setBusy(false); }
+    } catch (cause) {
+      setError({ message: "Could not start this drill. Try again. " + messageFrom(cause), retry });
+    } finally { setBusy(false); }
   };
   const startQuickDrill = (topic: string) => {
     const title = topic === "mixed" ? "Mixed practice" : objectives.find(o => o.id === topic)?.title ?? topic;
@@ -195,11 +231,12 @@ export function GuestPractice({
       });
       const { questions } = await readData<{ questions: Question[] }>(response);
       return selectGuestDrillQuestions({}, questions, objectives, topic, reviewItems);
-    });
+    }, { kind: "quick-drill", topic });
   };
   const startCalculationDrill = () => {
     void makeDrill("Calculation drill · " + (calculationFocus === "mixed" ? "Mixed calculations" : calculationFocus),
-      "calculation", () => calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []));
+      "calculation", () => calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []),
+      { kind: "calculation-drill" });
   };
   const hasCalculationDrills = eligibleTemplates(course, objectives).length > 0;
   const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));
@@ -236,6 +273,82 @@ export function GuestPractice({
     })),
     [reviewItems],
   );
+
+  const startSpacedReview = async () => {
+    if (busy || !dueItems.length) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const sources = dueBatch.map(i => ({ attemptId: i.attemptId, qid: i.question.id }));
+      const item = await startGuestReview(course, sources, currentBanks, { dueDrill: true });
+      setError(undefined);
+      openAttempt(item.id);
+    } catch (cause) {
+      setError({ message: messageFrom(cause), retry: { kind: "spaced" } });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startQueuedReview = async () => {
+    if (busy || !filteredReview.length) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      const sources = filteredReview.slice(0, 15).map(item => ({ attemptId: item.attemptId, qid: item.question.id }));
+      const item = await startGuestReview(course, sources, currentBanks);
+      setError(undefined);
+      openAttempt(item.id);
+    } catch {
+      setError({
+        message: "Unable to open these questions. Your original results are still saved.",
+        retry: { kind: "queued" },
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const applyGuestFlag = async (item: GuestReviewItem, flagged: boolean) => {
+    if (flagLock.current || loadingHistory) return;
+    flagLock.current = true;
+    setError(undefined);
+    setFlaggingId(item.question.id);
+    try {
+      const updated = await updateGuestAttempt(course, item.attemptId, { qid: item.question.id, flagged }, historicalObjectives);
+      if (!updated) throw new Error("Could not update this review flag. Try again.");
+      setReviewItems((current) => current.flatMap((row) => row.question.id === item.question.id
+        ? flagged || row.missed || (row.dueAt !== undefined && row.dueAt <= reviewClock)
+          ? [{ ...row, flagged }]
+          : []
+        : [row]));
+      setError(undefined);
+      setDashboardRetry((count) => count + 1);
+    } catch (cause) {
+      setError({ message: messageFrom(cause), retry: { kind: "flag", item, flagged } });
+    } finally {
+      flagLock.current = false;
+      setFlaggingId(undefined);
+    }
+  };
+  const toggleGuestFlag = (item: GuestReviewItem) => applyGuestFlag(item, !item.flagged);
+
+  const retryFailedAction = () => {
+    const retry = error?.retry;
+    setError(undefined);
+    if (!retry) return;
+    if (retry.kind === "dashboard") refreshDashboard();
+    else if (retry.kind === "exam") void openExam();
+    else if (retry.kind === "ai") void launchAIExam(retry.title, retry.questions, retry.settings, retry.guestAIId);
+    else if (retry.kind === "quick-drill") startQuickDrill(retry.topic);
+    else if (retry.kind === "calculation-drill") startCalculationDrill();
+    else if (retry.kind === "spaced") void startSpacedReview();
+    else if (retry.kind === "queued") void startQueuedReview();
+    else {
+      const current = reviewItems.find((row) => row.attemptId === retry.item.attemptId && row.question.id === retry.item.question.id) ?? retry.item;
+      void applyGuestFlag(current, retry.flagged);
+    }
+  };
 
   const transport = useMemo<GuestExamTransport | undefined>(() => {
     if (!selectedId) return;
@@ -286,9 +399,26 @@ export function GuestPractice({
     .sort((a, b) => Number(Boolean(a.submittedAt)) - Number(Boolean(b.submittedAt)) ||
       (b.submittedAt ?? b.updatedAt) - (a.submittedAt ?? a.updatedAt));
 
+  const selectedActivity = versionActivity.find(item => item.version === version);
+
   return <div className="workspace">
     {section !== "review" && <PracticeChoices selected={section} onSelect={chooseSection} hasPremade={hasPremade} hasDrills />}
-    {error && <Notice error>{error}</Notice>}
+    {error && (
+      <Notice error>
+        <span className="notice-layout">
+          <span>{error.message}</span>
+          <span className="notice-actions">
+            <button className="inline-action" type="button"
+              disabled={loadingHistory || busy || Boolean(flaggingId)} onClick={retryFailedAction}>
+              {loadingHistory || busy || Boolean(flaggingId) ? "Retrying…" : "Retry"}
+            </button>
+            <button className="inline-action notice-dismiss" type="button" onClick={() => setError(undefined)}>
+              Dismiss
+            </button>
+          </span>
+        </span>
+      </Notice>
+    )}
     {section !== "review" && unfinished && <div className="resume">
       <div><strong>{unfinished.title}</strong><p>{unfinished.answered} of {unfinished.total} answered</p></div>
       <button className="button secondary" type="button" onClick={() => openAttempt(unfinished.id)}>Resume</button>
@@ -303,8 +433,8 @@ export function GuestPractice({
           <PremadePicker activity={versionActivity} course={course} versions={versions} details={examDetails}
             minutes={suggestedMinutes} points={pointsPerQuestion}
             value={version} onSelect={setVersion} documents={calculationDocuments} name="guest-version" />
-          <ExamSettings version={version} mode={mode} minutes={minutes}
-            setMode={setMode} setMinutes={setMinutes} busy={busy} onStart={() => void openExam()} />
+          <ExamSettings course={course} version={version} previous={selectedActivity} mode={mode} minutes={minutes}
+            suggestedMinutes={suggestedMinutes} setMode={setMode} setMinutes={setMinutes} busy={busy} onStart={() => void openExam()} />
         </div>}
       </section>}
 
@@ -361,48 +491,43 @@ export function GuestPractice({
                 <>
                   {filteredReview.length > 0 && (
                     <button className="button secondary" type="button" disabled={busy}
-                      onClick={async () => {
-                        if (busy) return;
-                        setBusy(true);
-                        try {
-                          const sources = filteredReview.slice(0, 15).map(item => ({ attemptId: item.attemptId, qid: item.question.id }));
-                          openAttempt((await startGuestReview(course, sources, currentBanks)).id);
-                        } catch { setError("Unable to open these questions. Your original results are still saved."); }
-                        finally { setBusy(false); }
-                      }}>
-                      Practice queue ({Math.min(15, filteredReview.length)})
+                      onClick={() => void startQueuedReview()}>
+                      {busy ? "Starting…" : `Practice queue (${Math.min(15, filteredReview.length)})`}
                     </button>
                   )}
                   <button className="button primary" type="button" disabled={busy}
-                    onClick={async () => {
-                      if (busy) return;
-                      setBusy(true);
-                      try {
-                        openAttempt((await startGuestReview(course, dueBatch.map(i => ({ attemptId: i.attemptId, qid: i.question.id })), currentBanks, { dueDrill: true })).id);
-                      } catch (e) { setError(messageFrom(e)); }
-                      finally { setBusy(false); }
-                    }}>
+                    onClick={() => void startSpacedReview()}>
                     {busy ? "Starting…" : `Spaced review (${dueItems.length > dueBatch.length ? `${dueBatch.length} of ${dueItems.length}` : dueBatch.length})`}
                   </button>
                 </>
               ) : (
                 <button className="button primary" type="button" disabled={busy}
-                  onClick={async () => {
-                    if (busy) return;
-                    setBusy(true);
-                    try {
-                      const sources = filteredReview.slice(0, 15).map(item => ({ attemptId: item.attemptId, qid: item.question.id }));
-                      openAttempt((await startGuestReview(course, sources, currentBanks)).id);
-                    } catch { setError("Unable to open these questions. Your original results are still saved."); }
-                    finally { setBusy(false); }
-                  }}>
+                  onClick={() => void startQueuedReview()}>
                   {busy ? "Starting…" : `Start review drill (${Math.min(15, filteredReview.length)})`}
                 </button>
               )}
             </div>
           )}
         </div>
-        {staleReviewCount > 0 && <div style={{ marginTop: ".75rem" }}><Notice>{staleReviewCount} saved attempt{staleReviewCount === 1 ? " is" : "s are"} awaiting answer key verification. Refresh to retry.</Notice></div>}
+        {staleReviewCount > 0 && !staleDismissed && (
+          <div style={{ marginTop: ".75rem" }}>
+            <Notice>
+              <span className="notice-layout">
+                <span>
+                  {staleReviewCount} saved attempt{staleReviewCount === 1 ? " is" : "s are"} awaiting answer key verification.
+                </span>
+                <span className="notice-actions">
+                  <button className="inline-action" type="button" disabled={loadingHistory} onClick={refreshDashboard}>
+                    {loadingHistory ? "Retrying…" : "Retry"}
+                  </button>
+                  <button className="inline-action notice-dismiss" type="button" onClick={() => setStaleDismissed(true)}>
+                    Dismiss
+                  </button>
+                </span>
+              </span>
+            </Notice>
+          </div>
+        )}
         <div className="filter-chips" role="group" aria-label="Filter guest review questions">
           {([["all", "All"], ["missed", "Missed"], ["flagged", "Flagged"]] as const).map(([value, label]) =>
             <button type="button" className="filter-chip" key={value} aria-pressed={filter === value} onClick={() => { navigate("queue", value); setVisibleReviewCount(10); }}>
@@ -411,10 +536,11 @@ export function GuestPractice({
         </div>
         {visibleReview.length ? <>
           <ul className="content-list">{visibleReview.map((item, index) => {
+            const canNote = item.missed || item.flagged;
             const noteId = `mistake:${item.attemptId}:${item.question.id}`;
             const noteItem = study.items.find((entry) => entry.id === noteId);
             const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
-            const noteOpen = Boolean(openNotes[noteId]);
+            const noteOpen = canNote && Boolean(openNotes[noteId]);
             return <li className="review-row" key={item.question.id} data-review-index={index} tabIndex={-1}>
               <div className="review-row-main">
                 <div className="review-meta">
@@ -429,15 +555,20 @@ export function GuestPractice({
               </div>
               <div className="review-row-actions">
                 <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id) + "&section=queue&filter=" + filter)}>Review answer</button>
+                <button className="icon-button" type="button" aria-pressed={item.flagged} title={item.flagged ? "Remove review flag" : "Flag for review"}
+                  aria-label={(item.flagged ? "Remove flag from " : "Flag for review: ") + item.question.stem.slice(0, 100)}
+                  disabled={loadingHistory || Boolean(flaggingId)} onClick={() => void toggleGuestFlag(item)}>
+                  <Bookmark size={16} aria-hidden="true" fill={item.flagged ? "currentColor" : "none"} />
+                </button>
                 {item.missed && <a className="icon-button" title="Explain this miss"
                   aria-label={"Explain this miss: " + item.question.stem.slice(0, 100)}
                   href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id)}>
                   <MessageCircle size={16} aria-hidden="true" />
                 </a>}
-                <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.question.stem}
-                  onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />
+                {canNote && <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.question.stem}
+                  onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />}
               </div>
-              {noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.question.id} stem={item.question.stem} study={study} />}
+              {canNote && noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.question.id} stem={item.question.stem} study={study} />}
             </li>;
           })}</ul>
           {filteredReview.length > visibleReviewCount && <button className="button secondary small" style={{ marginTop: ".75rem" }} type="button" onClick={() => {
