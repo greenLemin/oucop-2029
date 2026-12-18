@@ -10,13 +10,14 @@
     "build": "vite build",
     "start": "wrangler dev --config dist/server/wrangler.json --local --env-file .dev.vars",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
+    "verify:clarity-desk": "npx tsx scripts/verify-clarity-desk.ts",
     "verify:classmate": "node scripts/verify-classmate-ready.mjs",
     "verify:final-sync": "npx tsx scripts/verify-final-exam-sync.ts",
     "verify:pda": "npx tsx scripts/verify-pda.ts data/principles-of-drug-action-ii.json",
     "verify:guest-practice": "npx tsx scripts/verify-guest-practice.ts",
     "verify:chat": "node --env-file=.dev.vars scripts/migration/verify.mjs https://migration-oucop-2029.jacobalmeida200211.workers.dev --embedding",
     "verify:worker-size": "node scripts/verify-worker-size.mjs",
-    "verify:ai-exam": "npm run build && npm run verify:final-sync && npm run verify:pda && npm run verify:guest-practice && npm run verify:worker-size && tsx scripts/verify-quote-quality.ts && tsc --noEmit && npm run lint && wrangler deploy --dry-run",
+    "verify:ai-exam": "npm run build && npm run verify:clarity-desk && npm run verify:final-sync && npm run verify:pda && npm run verify:guest-practice && npm run verify:worker-size && tsx scripts/verify-quote-quality.ts && tsc --noEmit && npm run lint && wrangler deploy --dry-run",
     "verify:preview": "npm run verify:classmate && npm run verify:chat && node scripts/migration/guest.mjs https://migration-oucop-2029.jacobalmeida200211.workers.dev"
   },
   "dependencies": {
