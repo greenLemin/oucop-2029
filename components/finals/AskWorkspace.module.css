@@ -122,9 +122,12 @@
 }
 .search input::placeholder { color: var(--muted); }
 .search input:focus {
-  outline: none;
   border-color: var(--accent-line);
   background: var(--surface);
+}
+.search input:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .historyScroll {
@@ -504,12 +507,16 @@
   field-sizing: content;
   padding: .25rem .35rem;
   border: 0;
-  outline: none;
+  border-radius: var(--radius-xs);
   resize: none;
   background: transparent;
   color: var(--ink);
   font-size: .98rem;
   line-height: 1.5;
+}
+.composer textarea:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
 }
 .composer textarea::placeholder { color: var(--muted); }
 .composerActions {
