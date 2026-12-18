@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import {measured} from "./meter";
+import { trackedFetch } from "@/lib/subrequest-budget";
 export type MediaKind = "image" | "video";
 export type ChatContent =
   | { type: "text"; text: string }
@@ -147,7 +148,7 @@ async function fetchWithRetry(
 ): Promise<Response & { body: NonNullable<Response["body"]> }> {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
-    const response = await fetch(url, { ...buildInit(), signal });
+    const response = await trackedFetch(url, { ...buildInit(), signal });
     if (response.ok && response.body) {
       return response as Response & { body: NonNullable<Response["body"]> };
     }

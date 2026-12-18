@@ -1,5 +1,6 @@
 import { env } from "cloudflare:workers";
 import { createClient } from "@supabase/supabase-js";
+import { trackedFetch } from "../lib/subrequest-budget";
 
 export function database() {
   return createClient(env.SUPABASE_URL, env.SUPABASE_SECRET_KEY, {
@@ -7,6 +8,9 @@ export function database() {
       persistSession: false,
       autoRefreshToken: false,
       detectSessionInUrl: false,
+    },
+    global: {
+      fetch: trackedFetch,
     },
   });
 }

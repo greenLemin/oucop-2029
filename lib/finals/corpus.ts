@@ -4,6 +4,7 @@ import { database } from "@/db";
 
 import { z } from "zod";
 import { config, bucket, FinalsError } from "./db";
+import { trackedFetch } from "../subrequest-budget";
 import { askTerms, ftsTerms, tokens, excerpt, overlappingPassages } from "./evidence";
 import { ftsQuery } from "../fts-query";
 import { selectedSearchPurposes } from "./search-purposes";
@@ -52,7 +53,7 @@ type Index = {
 };
 const maxCacheEntries = 6;
 const maxCacheBytes = 64 * 1024 * 1024;
-const cacheTtlMs = 300_000;
+const cacheTtlMs = 30_000;
 const cache = new Map<string, { index: Index; until: number }>();
 let cacheBytes = 0;
 let queryEmbeddingCooldownUntil = 0;
@@ -131,6 +132,28 @@ async function fetchCorpusFromDatabase(course: string): Promise<Corpus> {
   return { course, documents, pages };
 }
 
+function validateSnapshot(raw: unknown, course: string): Corpus | null {
+  const parsed = schema.safeParse(raw);
+  if (!parsed.success || parsed.data.course !== course) return null;
+  const corpus = parsed.data;
+  const documents = new Map<string, { pages: number }>();
+  for (const document of corpus.documents) {
+    if (documents.has(document.id)) return null;
+    documents.set(document.id, document);
+  }
+  const seen = new Set<string>();
+  for (const page of corpus.pages) {
+    const document = documents.get(page.documentId);
+    if (!document || page.page < 1 || page.page > document.pages) return null;
+    const key = page.documentId + ":" + page.page;
+    if (seen.has(key)) return null;
+    seen.add(key);
+  }
+  const expectedPages = [...documents.values()].reduce((sum, document) => sum + document.pages, 0);
+  if (seen.size !== expectedPages) return null;
+  return corpus;
+}
+
 async function readCorpus(course: string, head = false, known?: { manifest?: string; revision: string }) {
   let metadata = known;
   if (!metadata) {
@@ -138,7 +161,7 @@ async function readCorpus(course: string, head = false, known?: { manifest?: str
     const { data, error } = await client.from("courses").select("manifest,revision").eq("id", course).maybeSingle();
     if (error) throw new FinalsError("Course index unavailable.", 503);
     if (!data) return null;
-    metadata = { manifest: String(data.manifest), revision: String(data.revision) };
+    metadata = { manifest: data.manifest == null ? undefined : String(data.manifest), revision: String(data.revision) };
   }
   const revision = metadata.revision;
   return {
@@ -148,12 +171,39 @@ async function readCorpus(course: string, head = false, known?: { manifest?: str
       if (head) throw Error("Metadata only");
       const r2 = bucket();
       if (r2) {
-        const snapshot = await r2.get(snapshotKey(course, revision));
-        if (snapshot) {
-          if (snapshot.size > maxCorpusBytes) throw new FinalsError("Course index unavailable.", 503);
-          return snapshot.json<Corpus>();
+        let snapshot: Awaited<ReturnType<typeof r2.get>> = null;
+        try {
+          snapshot = await r2.get(snapshotKey(course, revision));
+        } catch (error) {
+          console.warn("corpus_snapshot_read_failed", {
+            course,
+            revision,
+            reason: error instanceof Error ? error.name : "unknown",
+          });
         }
-        console.warn("corpus_snapshot_missing", { course, revision });
+        if (snapshot) {
+          try {
+            if (typeof snapshot.size === "number" && snapshot.size > maxCorpusBytes)
+              throw new Error("snapshot_too_large");
+            const snapshotRevision = snapshot.customMetadata?.revision;
+            if (snapshotRevision !== undefined && snapshotRevision !== revision)
+              throw new Error("snapshot_revision_mismatch");
+            const snapshotManifest = snapshot.customMetadata?.manifest;
+            if (snapshotManifest !== undefined && metadata.manifest !== undefined && snapshotManifest !== metadata.manifest)
+              throw new Error("snapshot_manifest_mismatch");
+            const corpus = validateSnapshot(await snapshot.json(), course);
+            if (!corpus) throw new Error("snapshot_invalid_structure");
+            return corpus;
+          } catch (error) {
+            console.warn("corpus_snapshot_invalid", {
+              course,
+              revision,
+              reason: error instanceof Error ? error.message.slice(0, 120) : "invalid",
+            });
+          }
+        } else {
+          console.warn("corpus_snapshot_missing", { course, revision });
+        }
       }
       return fetchCorpusFromDatabase(course);
     },
@@ -283,10 +333,21 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   const revision = await hashBytes(bytes);
   const manifest = await manifestDigest(scope.data);
   const key = snapshotKey(scope.course, revision);
-  await bucket().put(key, bytes, {
-    httpMetadata: { contentType: "application/json" },
-    customMetadata: { manifest, revision },
-  });
+  const r2 = bucket();
+  let createdSnapshot = false;
+  if (r2) {
+    let existed = true;
+    try {
+      existed = Boolean(await r2.head(key));
+    } catch {
+      existed = true;
+    }
+    await r2.put(key, bytes, {
+      httpMetadata: { contentType: "application/json" },
+      customMetadata: { manifest, revision },
+    });
+    createdSnapshot = !existed;
+  }
   let replaceError: unknown;
   try {
     const { error } = await database().rpc("replace_corpus", {
@@ -300,7 +361,7 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
     replaceError = error;
   }
   if (replaceError) {
-    await bucket().delete(key).catch(() => {});
+    if (r2 && createdSnapshot) await r2.delete(key).catch(() => {});
     throw new FinalsError("Course update failed.", 503);
   }
   evictCacheKey(scope.course);
@@ -308,9 +369,20 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
 }
 
 async function getIndex(course: string, manifest?: string, currentRevision?: string): Promise<Index | null> {
+  let revision = currentRevision;
+  let expectedManifest = manifest;
+  if (!revision) {
+    const metadata = await readCorpus(course, true);
+    if (!metadata) return null;
+    const current = metadata.customMetadata;
+    if (manifest && current?.manifest !== manifest) return null;
+    expectedManifest = expectedManifest ?? current?.manifest;
+    revision = current?.revision;
+    if (!revision) return null;
+  }
   const prior = cache.get(course);
-  if (prior && prior.until > Date.now() && (!manifest || prior.index.manifest === manifest) &&
-    (!currentRevision || prior.index.revision === currentRevision)) {
+  if (prior && prior.until > Date.now() && (!expectedManifest || prior.index.manifest === expectedManifest) &&
+    prior.index.revision === revision) {
     cache.delete(course);
     cache.set(course, prior);
     return prior.index;
@@ -318,11 +390,12 @@ async function getIndex(course: string, manifest?: string, currentRevision?: str
   const object = await readCorpus(
     course,
     false,
-    currentRevision ? { manifest, revision: currentRevision } : undefined,
+    { manifest: expectedManifest, revision },
   );
-  const revision = object?.customMetadata?.revision;
-  if (!object || !revision || object.size > maxCorpusBytes || (manifest && object.customMetadata?.manifest !== manifest) ||
-    (currentRevision && revision !== currentRevision)) return null;
+  const objectRevision = object?.customMetadata?.revision;
+  if (!object || !objectRevision || object.size > maxCorpusBytes ||
+    (expectedManifest && object.customMetadata?.manifest !== expectedManifest) ||
+    objectRevision !== revision) return null;
   const corpus = await object.json();
   if (corpus.course !== course) return null;
   const termIds = new Map<string, number>();
@@ -500,7 +573,7 @@ async function discoverEmbeddingModel(): Promise<ModelDiscovery> {
   const unavailable = { endpoint, listed: null, status: null, contentType: null, providerCode: null, messageCategory: null };
   if (!endpoint || !config.OU_LITELLM_API_KEY?.trim()) return unavailable;
   try {
-    const response = await fetch(endpoint, {
+    const response = await trackedFetch(endpoint, {
       method: "GET",
       headers: { "User-Agent": "P2-Finals-Launcher/1.0", "X-Request-Id": crypto.randomUUID(), Authorization: "Bearer " + config.OU_LITELLM_API_KEY.trim(), Accept: "application/json" },
       signal: AbortSignal.timeout(6_000),
@@ -533,7 +606,7 @@ async function requestEmbeddings(input: string[], signal: AbortSignal|undefined,
   const timeout = AbortSignal.timeout(timeoutMs);
   let response: Response;
   try {
-    response = await fetch(embeddingEndpoint, {
+    response = await trackedFetch(embeddingEndpoint, {
       method: "POST", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { "User-Agent": "P2-Finals-Launcher/1.0", "X-Request-Id": crypto.randomUUID(), Authorization: "Bearer " + config.OU_LITELLM_API_KEY.trim(), "Content-Type": "application/json" },
       body: JSON.stringify({ model, input }),

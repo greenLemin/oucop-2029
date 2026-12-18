@@ -48,6 +48,8 @@ type Candidate = {
 export type ContextSource = Citation & { text: string };
 const nativeBudget = 10 * 1024 * 1024;
 const vectorWidth = 256;
+const maxVectorShardReads = 8;
+const chunkLookupLimit = 240;
 
 export function courseSources(course?: string) {
   return courses.filter(({ id }) => !course || id === course).flatMap(({ id, title }) =>
@@ -286,11 +288,10 @@ export async function indexAttachment(
 }
 
 async function privateSearch(
-  thread: string,
-  owner: string,
   files: Attachment[],
   initialChunks: Chunk[],
   shards: { object_key: string }[],
+  extraChunks: Chunk[],
   semantic: { alias: string; values: number[] } | undefined,
   signal: AbortSignal,
 ) {
@@ -299,10 +300,11 @@ async function privateSearch(
   if (!semantic || !files.length)
     return { chunks: results, hits, matchedMedia: [] as string[] };
   const query = vector(semantic.values);
-  for (let i = 0; i < shards.length; i += 4) {
+  const cappedShards = shards.slice(0, maxVectorShardReads);
+  for (let i = 0; i < cappedShards.length; i += 4) {
     signal.throwIfAborted();
     const records = await Promise.all(
-      shards.slice(i, i + 4).map(async ({ object_key }) => {
+      cappedShards.slice(i, i + 4).map(async ({ object_key }) => {
         const stored = await bucket().get(object_key);
         return stored && stored.size < 100_000
           ? stored.json<{ id: string; values: number[] }[]>()
@@ -328,14 +330,14 @@ async function privateSearch(
     .sort((a, b) => hits.get(b)! - hits.get(a)!)
     .slice(0, 20);
   if (missing.length) {
-    const { results: extra } = await db()
-      .prepare(
-        `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c
-      JOIN chat_attachments a ON a.id=c.attachment_id WHERE a.user_id=? AND a.thread_id=? AND c.id IN (${missing.map(() => "?").join(",")})`,
-      )
-      .bind(owner, thread, ...missing)
-      .all<Chunk>();
-    results.push(...extra);
+    const byId = new Map(extraChunks.map((chunk) => [chunk.id, chunk]));
+    for (const id of missing) {
+      const chunk = byId.get(id);
+      if (chunk && !returned.has(chunk.id)) {
+        results.push(chunk);
+        returned.add(chunk.id);
+      }
+    }
   }
   return { chunks: results, hits, matchedMedia };
 }
@@ -491,9 +493,21 @@ export async function retrieveContext(input: {
           db()
             .prepare(
               `SELECT object_key FROM chat_vector_shards
-            WHERE model=? AND attachment_id IN (${fileIds.map(() => "?").join(",")}) ORDER BY ordinal LIMIT 48`,
+            WHERE model=? AND attachment_id IN (${fileIds.map(() => "?").join(",")}) ORDER BY ordinal LIMIT ${maxVectorShardReads}`,
             )
             .bind(semantic.alias, ...fileIds),
+        ) - 1
+      : -1;
+  const chunkLookupIdx =
+    semantic && fileIds.length
+      ? sqlStatements.push(
+          db()
+            .prepare(
+              `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c
+            JOIN chat_attachments a ON a.id=c.attachment_id WHERE a.thread_id=? AND a.user_id=? AND a.id IN (${fileIds.map(() => "?").join(",")})
+            ORDER BY c.ordinal LIMIT ${chunkLookupLimit}`,
+            )
+            .bind(thread, owner, ...fileIds),
         ) - 1
       : -1;
   const forcedChunksIdx = forcedIds.length
@@ -573,6 +587,10 @@ export async function retrieveContext(input: {
       shardsIdx >= 0
         ? (sqlResults[shardsIdx]?.results as { object_key: string }[])
         : [];
+    const extraChunks =
+      chunkLookupIdx >= 0
+        ? (sqlResults[chunkLookupIdx]?.results as Chunk[])
+        : [];
     const forcedResults =
       forcedChunksIdx >= 0
         ? (sqlResults[forcedChunksIdx]?.results as Chunk[])
@@ -589,11 +607,10 @@ export async function retrieveContext(input: {
           }[])
         : [];
     const privateResult = await privateSearch(
-      thread,
-      owner,
       files,
       initialChunks,
       shards,
+      extraChunks,
       semantic,
       signal,
     );

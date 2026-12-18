@@ -3,7 +3,12 @@ import type { TutorScope } from "./tutor";
 import {directions} from "./study";
 import {verifyQuiz} from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
+import { admitGuestChatWrite } from "@/lib/finals/ai-admission";
 import { settleCleanup, waitUntil } from "@/lib/worker-context";
+import {
+  GUEST_MAX_ANSWER_CHARS,
+  GUEST_MAX_REASONING_CHARS,
+} from "./guest-limits";
 import { fitContext, jsonOutput } from "./context";
 import { auxiliaryEffort, chatConfiguration, type ChatModel } from "./models";
 import {
@@ -14,17 +19,23 @@ import {
 } from "./provider";
 import { indexHistory, retrieveContext } from "./retrieval";
 import {
+  heartbeatDelayMs,
+  remainingSubrequests,
+  withOrCreateSubrequestBudget,
+} from "@/lib/subrequest-budget";
+import {
   beginRun,
   getMessage,
   saveQuiz,
   saveRun,
+  snapshotRunSkills,
   type Citation,
   type RunInput,
   type Usage,
 } from "./store";
 
-const answerLimit = 140_000;
-const reasoningLimit = 180_000;
+const defaultAnswerLimit = 140_000;
+const defaultReasoningLimit = 180_000;
 const quizIntent =
   /^\s*\/quiz\b|\b(?:quiz me|test (?:my knowledge|me)|(?:make|create|generate|start|give me) (?:an? |(?:another|short|practice) )?quiz)\b/i;
 const quizOutput = z.object({
@@ -171,6 +182,18 @@ export async function startRun(
   options: RunInput,
   tutor?: TutorScope,
 ) {
+  return withOrCreateSubrequestBudget(() =>
+    startRunWithinBudget(request, owner, threadId, options, tutor),
+  );
+}
+
+async function startRunWithinBudget(
+  request: Request,
+  owner: string,
+  threadId: string,
+  options: RunInput,
+  tutor?: TutorScope,
+) {
   const registry = await chatConfiguration();
   const model = registry.models.find(({ key }) => key === options.model);
   if (
@@ -185,9 +208,29 @@ export async function startRun(
     );
   }
   const timing = AbortSignal.timeout(120_000);
+  const timingStartedAt = Date.now();
   const stopper = new AbortController();
   const signal = AbortSignal.any([request.signal, timing, stopper.signal]);
-  const run = await beginRun(owner, threadId, options);
+  const guest = Boolean(tutor?.guest);
+  const answerLimit = guest ? GUEST_MAX_ANSWER_CHARS : defaultAnswerLimit;
+  const reasoningLimit = guest
+    ? GUEST_MAX_REASONING_CHARS
+    : defaultReasoningLimit;
+  const run = await beginRun(
+    owner,
+    threadId,
+    options,
+    undefined,
+    guest,
+    guest
+      ? async () => {
+          await admitGuestChatWrite({
+            user: tutor!.user,
+            clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+          });
+        }
+      : undefined,
+  );
   const { precursor, missed, skillSnapshot } = run;
 
   const flow = new TransformStream<Uint8Array, Uint8Array>();
@@ -196,13 +239,64 @@ export async function startRun(
   let cancelled = false;
   let finalized = false;
   let cleanupAttempted = false;
-  let heartbeat: ReturnType<typeof setInterval> | undefined;
+  let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
+  let heartbeatStopped = false;
+  let heartbeatTicks = 0;
   let saving = false;
+  let heartbeatFailure: FinalsError | undefined;
+  const postStreamReserve = guest ? 6 : 4;
   const stopHeartbeat = () => {
-    if (heartbeat !== undefined) {
-      clearInterval(heartbeat);
-      heartbeat = undefined;
+    heartbeatStopped = true;
+    if (heartbeatTimer !== undefined) {
+      clearTimeout(heartbeatTimer);
+      heartbeatTimer = undefined;
     }
+  };
+  const heartbeatDelay = (): number | undefined =>
+    heartbeatDelayMs({
+      elapsedMs: Date.now() - timingStartedAt,
+      available: remainingSubrequests(postStreamReserve),
+      ticks: heartbeatTicks,
+    });
+  const scheduleHeartbeat = () => {
+    if (heartbeatStopped || signal.aborted) return;
+    const delay = heartbeatDelay();
+    if (delay === undefined) return;
+    heartbeatTimer = setTimeout(runHeartbeat, delay);
+  };
+  const runHeartbeat = () => {
+    heartbeatTimer = undefined;
+    if (heartbeatStopped || signal.aborted) return;
+    if (saving) {
+      scheduleHeartbeat();
+      return;
+    }
+    if (heartbeatDelay() === undefined) return;
+    saving = true;
+    heartbeatTicks++;
+    void save("pending")
+      .then((result) => {
+        if (!result.saved && guest) {
+          heartbeatFailure = new FinalsError(
+            "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
+            429,
+          );
+          if (result.rejected) finalized = true;
+          stopper.abort();
+          stopHeartbeat();
+          return;
+        }
+        if (result.cancelled) {
+          cancelled = true;
+          stopper.abort();
+          stopHeartbeat();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        saving = false;
+        scheduleHeartbeat();
+      });
   };
   const isStopped = () =>
     cancelled || request.signal.aborted || stopper.signal.aborted;
@@ -228,15 +322,22 @@ export async function startRun(
     if (statusEvents.at(-1) !== value) statusEvents.push(value);
   };
   const save = (status: string, quizEligible = false) =>
-    saveRun(owner, threadId, options.id, run.assistantId, {
-      status,
-      text,
-      reasoning,
-      reasoningSummary,
-      usage,
-      citations,
-      quizEligible,
-    });
+    saveRun(
+      owner,
+      threadId,
+      options.id,
+      run.assistantId,
+      {
+        status,
+        text,
+        reasoning,
+        reasoningSummary,
+        usage,
+        citations,
+        quizEligible,
+      },
+      guest,
+    );
   void writer.closed.catch(() => {
     cancelled = true;
     stopper.abort();
@@ -244,22 +345,7 @@ export async function startRun(
 
   const streamTask = (async () => {
     try {
-      heartbeat = setInterval(() => {
-        if (saving || cancelled || signal.aborted) return;
-        saving = true;
-        void save("pending")
-          .then((result) => {
-            if (result.cancelled) {
-              cancelled = true;
-              stopper.abort();
-              stopHeartbeat();
-            }
-          })
-          .catch(() => {})
-          .finally(() => {
-            saving = false;
-          });
-      }, 15_000);
+      scheduleHeartbeat();
       await emit("start", {
         runId: options.id,
         userId: run.userId,
@@ -296,30 +382,42 @@ export async function startRun(
             turn.text = turn.text.replace(/ *\[S\d+(?:,\s*S\d+)*\]/gi, "");
         }
       }
-      const context = await retrieveContext({
-        course: tutor?.course,
-        tutorPrompt: run.input.preferences?.mode==="hint"?"Hint only. "+run.text:tutor && !precursor ? run.text : undefined,
-        owner,
-        thread: threadId,
-        query,
-        history: rawHistory.slice(0, -2),
-        attachments: attachmentIds,
-        preloadedAttachments: run.attachments,
-        sourceIds: run.input.sourceIds?.length
-          ? run.input.sourceIds
-          : selectedSources(precursor?.citations ?? []),
-        evidenceOnly: Boolean(run.input.evidenceOnly),
-        credential: registry.key,
-        embedding: registry.embedding,
-        model,
-        models: registry.models,
-        signal,
-        onStatus(message) {
-          onStatus(message);
-          // Provider stages can take seconds before retrieval returns.
-          void emitStatus().catch(() => {});
-        },
-      });
+      const [context] = await Promise.all([
+        retrieveContext({
+          course: tutor?.course,
+          tutorPrompt: run.input.preferences?.mode==="hint"?"Hint only. "+run.text:tutor && !precursor ? run.text : undefined,
+          owner,
+          thread: threadId,
+          query,
+          history: rawHistory.slice(0, -2),
+          attachments: attachmentIds,
+          preloadedAttachments: run.attachments,
+          sourceIds: run.input.sourceIds?.length
+            ? run.input.sourceIds
+            : selectedSources(precursor?.citations ?? []),
+          evidenceOnly: Boolean(run.input.evidenceOnly),
+          credential: registry.key,
+          embedding: registry.embedding,
+          model,
+          models: registry.models,
+          signal,
+          onStatus(message) {
+            onStatus(message);
+            // Provider stages can take seconds before retrieval returns.
+            void emitStatus().catch(() => {});
+          },
+        }),
+        guest
+          ? snapshotRunSkills(
+              owner,
+              threadId,
+              options.id,
+              skillSnapshot,
+              run.assistantId,
+              guest,
+            )
+          : Promise.resolve(true),
+      ]);
       await emitStatus();
       const evidence = context.evidence;
       const preference=run.input.preferences;
@@ -425,9 +523,17 @@ export async function startRun(
           messages,key:registry.key,alias:model.alias,effort:auxiliaryEffort(model),signal,includeUsage:model.includeUsage,maxTokens:5200
         }));
         // Keep all quotes and supporting links sealed with the answer key until grading.
-        createdQuiz = await saveQuiz(owner, threadId, run.assistantId, {
-          ...parsed.data,questions,citations:[],
-        });
+        createdQuiz = await saveQuiz(
+          owner,
+          threadId,
+          run.assistantId,
+          {
+            ...parsed.data,
+            questions,
+            citations: [],
+          },
+          guest,
+        );
         text = parsed.data.title;
         await emit("delta", { text });
       } else {
@@ -487,11 +593,17 @@ export async function startRun(
         : false;
       const quizEligible = !createdQuiz && eligible;
       signal.throwIfAborted();
-      const saved = await save("complete", quizEligible);
-      finalized = true;
+      const completed = await save("complete", quizEligible);
+      finalized = completed.saved || completed.rejected || !guest;
       stopHeartbeat();
+      if (!completed.saved && guest) {
+        throw new FinalsError(
+          "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
+          429,
+        );
+      }
       const message =
-        saved.message ?? (await getMessage(threadId, run.assistantId));
+        completed.message ?? (await getMessage(threadId, run.assistantId));
       await emit("done", { message });
       if (registry.embedding?.alias && context.semantic) {
         await indexHistory({
@@ -507,7 +619,8 @@ export async function startRun(
       }
     } catch (error) {
       stopHeartbeat();
-      const stopped = isStopped();
+      const failure = heartbeatFailure ?? error;
+      const stopped = isStopped() && !heartbeatFailure;
       if (!finalized && !cleanupAttempted) {
         cleanupAttempted = true;
         const saved = await settleCleanup(
@@ -517,14 +630,14 @@ export async function startRun(
       }
       if (!stopped) {
         console.warn(tutor ? "course_tutor_run" : "private_chat_run", {
-          status: error instanceof ProviderError ? error.status : undefined,
-          kind: error instanceof ProviderError ? error.code : "interrupted",
+          status: failure instanceof ProviderError ? failure.status : undefined,
+          kind: failure instanceof ProviderError ? failure.code : "interrupted",
         });
         await settleCleanup(
           writer.write(
             encoder.encode(
               "event: error\ndata: " +
-                JSON.stringify({ error: shownError(error) }) +
+                JSON.stringify({ error: shownError(failure) }) +
                 "\n\n",
             ),
           ),
@@ -532,7 +645,7 @@ export async function startRun(
       }
     } finally {
       stopHeartbeat();
-      const stopped = isStopped();
+      const stopped = isStopped() && !heartbeatFailure;
       if (!finalized && !cleanupAttempted) {
         cleanupAttempted = true;
         const saved = await settleCleanup(
