@@ -15,7 +15,7 @@
 .entry { padding:.9rem 0; border-top:1px solid var(--line); }
 .checks { list-style:none; padding:0; margin:.5rem 0; }
 .checkRow { display:flex; align-items:center; gap:.5rem; min-height:var(--target-min, 2.75rem); }
-.checkControl { display:inline-flex; align-items:center; justify-content:center; min-width:var(--target-min, 2.75rem); min-height:var(--target-min, 2.75rem); margin:0; flex:none; cursor:pointer; }
+.panel label.checkControl { display:inline-flex; align-items:center; justify-content:center; min-width:var(--target-min, 2.75rem); min-height:var(--target-min, 2.75rem); margin:0; flex:none; cursor:pointer; }
 .checks input { width:var(--target-wcag, 1.5rem); height:var(--target-wcag, 1.5rem); cursor:pointer; }
 .checkText { display:inline-flex; align-items:center; flex-wrap:wrap; gap:.25rem; }
 .checkText a { display:inline-flex; align-items:center; min-height:var(--target-min, 2.75rem); }
