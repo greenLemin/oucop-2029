@@ -68,6 +68,8 @@
 }
 
 .cardList {
+  display: block;
+  width: 100%;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius, 14px);
@@ -231,11 +233,4 @@
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
-}
-
-.saved > div {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
 }

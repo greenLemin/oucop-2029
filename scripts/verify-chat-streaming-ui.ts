@@ -3,15 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   directSendTitle,
+  isCompactionStatus,
   mergeAttachments,
   mergeFinalizedMessage,
   patchThreadAfterDirect,
+  shouldReconcileDirectLocally,
   shouldReconcileWithOpen,
   upsertBranches,
 } from "../components/chat/reconciliation";
 import {
   shouldCaptureCitationEscape,
   shouldKeepCitationPopoverOpenOnBlur,
+  shouldOpenCitationPopoverOnFocus,
 } from "../components/chat/citation-interaction";
 import {
   cardCitationSources,
@@ -122,6 +125,33 @@ assert.equal(
   "edit/regenerate/quiz-from always reconcile with open",
 );
 
+// Compaction creates server checkpoints/path truncation, so direct sends must open.
+assert.equal(isCompactionStatus("Compacting older turns"), true);
+assert.equal(isCompactionStatus("Older turns compacted"), true);
+assert.equal(isCompactionStatus("Searching your courses…"), false);
+assert.equal(
+  shouldReconcileDirectLocally({ direct: true, editing: false, compacted: false }),
+  true,
+);
+assert.equal(
+  shouldReconcileDirectLocally({ direct: true, editing: true, compacted: false }),
+  false,
+);
+assert.equal(
+  shouldReconcileDirectLocally({ direct: true, editing: false, compacted: true }),
+  false,
+  "compaction disables local-only direct reconciliation",
+);
+assert.equal(
+  shouldReconcileWithOpen(
+    shouldReconcileDirectLocally({ direct: true, editing: false, compacted: true }),
+    true,
+    "assistant-1",
+  ),
+  true,
+  "compacted direct send refreshes checkpoints/older via open",
+);
+
 const beforeBranches: BranchRef[] = [
   { id: "a0", parentId: "u0", role: "assistant", text: "old answer" },
   { id: "u0", parentId: null, role: "user", text: "old prompt" },
@@ -220,6 +250,20 @@ assert.equal(
   shouldKeepCitationPopoverOpenOnBlur({ relatedTargetInside: false, pointerInside: false }),
   false,
 );
+assert.equal(
+  shouldOpenCitationPopoverOnFocus({ pointerDown: false, restoringFocus: false }),
+  true,
+  "next focus after Escape reopens on first Tab-away/back",
+);
+assert.equal(
+  shouldOpenCitationPopoverOnFocus({ pointerDown: true, restoringFocus: false }),
+  false,
+);
+assert.equal(
+  shouldOpenCitationPopoverOnFocus({ pointerDown: false, restoringFocus: true }),
+  false,
+  "programmatic focus restore after Escape does not immediately reopen",
+);
 
 // 5. Flashcards preserve markdown/KaTeX and filter linked citation sources.
 const flashMessage: Message = {
@@ -267,9 +311,44 @@ assert.deepEqual(cardCitationSources(cards[0], undefined), undefined);
 
 // 6. Static ordering/invariant guards for ChatDesk and ChatMarkdown.
 const desk = read("components/chat/ChatDesk.tsx");
+const composer = read("components/chat/ChatComposer.tsx");
 const markdown = read("components/chat/ChatMarkdown.tsx");
 const messageList = read("components/chat/ChatMessageList.tsx");
 const studyOptions = read("components/chat/StudyOptions.tsx");
+const studyCss = read("components/chat/StudyOptions.module.css");
+const pkg = JSON.parse(read("package.json")) as {
+  scripts: Record<string, string>;
+};
+
+// Flashcard layout/CSS invariants.
+assert.doesNotMatch(
+  studyCss,
+  /\.saved\s*>\s*div\s*\{/,
+  "broad .saved > div rule must not override .cardList layout",
+);
+assert.match(
+  studyCss,
+  /\.cardList\s*\{[^}]*display:\s*block;[^}]*width:\s*100%;/,
+  ".cardList stays a full-width stacked block container",
+);
+assert.match(studyCss, /\.saved\s*\{[^}]*flex-direction:\s*column;/);
+assert.match(studyCss, /\.tools,\s*\.actions\s*\{[^}]*display:\s*flex;/);
+assert.match(studyCss, /\.modeGroup\s*\{/);
+assert.match(studyCss, /\.modeLabel\s*\{/);
+assert.match(studyCss, /\.ocrLabel\s*\{/);
+assert.match(
+  studyCss,
+  /@media \(max-width: 767px\)\s*\{[^}]*\.tools select,[^}]*\.ocrLabel\s*\{[^}]*min-height:\s*44px;/,
+  "mobile 44px targets remain",
+);
+assert.match(
+  pkg.scripts["verify:ai-exam"],
+  /npm run verify:chat-ui/,
+  "verify:ai-exam runs verify:chat-ui",
+);
+assert.match(pkg.scripts["verify:ai-exam"], /npm run verify:chat-runs/);
+assert.match(pkg.scripts["verify:ai-exam"], /npm run verify:citation-drawer/);
+assert.match(pkg.scripts["verify:ai-exam"], /npm run verify:guest-practice/);
 
 assert.match(desk, /deltaBufferRef\.current \+= d\.text;\s*scheduleStreamFlush\(\);/);
 assert.match(desk, /summaryBufferRef\.current \+= d\.text;\s*else reasoningBufferRef\.current \+= d\.text;\s*scheduleStreamFlush\(\);/);
@@ -290,8 +369,34 @@ assert.match(desk, /mergeFinalizedMessage/);
 assert.match(desk, /patchThreadAfterDirect/);
 assert.match(desk, /upsertBranches/);
 assert.match(desk, /const isEdit = Boolean\(pending\.editing \|\| pending\.extra\.editId\);/);
-assert.match(desk, /const canReconcileLocally = pending\.direct && !isEdit;/);
-assert.match(desk, /shouldReconcileWithOpen\(\s*canReconcileLocally,/);
+assert.match(desk, /let compacted = false;/);
+assert.match(desk, /const localReconcile = \(\) =>\s*shouldReconcileDirectLocally\(/);
+assert.match(desk, /if \(isCompactionStatus\(d\.text\)\) compacted = true;/);
+assert.match(desk, /if \(localReconcile\(\)\) \{/);
+assert.match(desk, /shouldReconcileWithOpen\(\s*localReconcile\(\),/);
+assert.match(
+  desk,
+  /setCheckpoints\(d\.checkpoints \|\| \[\]\)/,
+  "thread open refreshes checkpoints",
+);
+assert.match(
+  desk,
+  /setOlder\(Boolean\(d\.older\)\)/,
+  "thread open refreshes older/truncation state",
+);
+assert.match(desk, /hasCompacted=\{checkpoints\.length > 0\}/);
+assert.match(composer, /props\.hasCompacted/);
+assert.match(
+  composer,
+  /Earlier messages were automatically summarized so you can keep going\./,
+  "hasCompacted updates the memory popover copy",
+);
+assert.match(messageList, /msgCheckpoints\?\.map/);
+assert.match(
+  messageList,
+  /Earlier messages summarized/,
+  "refreshed checkpoints render the compaction divider",
+);
 assert.match(desk, /mergeAttachments/);
 assert.match(desk, /cancelAnimationFrame\(streamFrameRef\.current\)/);
 assert.match(desk, /activeAssistantIdRef\.current = d\.assistantId/);
@@ -307,6 +412,21 @@ assert.ok(escapeHandler > 0);
 assert.ok(escapeHelper > escapeHandler && preventDefault > escapeHelper && stopPropagation > escapeHelper);
 assert.match(markdown, /pointerInsideRef/);
 assert.match(markdown, /shouldKeepCitationPopoverOpenOnBlur/);
+assert.match(
+  markdown,
+  /dismissedRef\.current = false;[\s\S]*?closeAll\(\);[\s\S]*?restoringFocusRef\.current = true;[\s\S]*?triggerRef\.current\?\.focus\(\);[\s\S]*?restoringFocusRef\.current = false;/,
+  "captured Escape clears dismissal around focus restore",
+);
+assert.match(
+  markdown,
+  /!shouldOpenCitationPopoverOnFocus\(\{[\s\S]*?pointerDown: pointerDownRef\.current,[\s\S]*?restoringFocus: restoringFocusRef\.current,/,
+  "focus handler allows first Tab-away/back after Escape",
+);
+assert.doesNotMatch(
+  markdown,
+  /if \(dismissedRef\.current\) \{\s*dismissedRef\.current = false;\s*return;/,
+  "focus handler no longer consumes dismissed state",
+);
 assert.match(markdown, /remarkGfm,\s*remarkMath,\s*\[remarkCitationLinks/);
 assert.match(markdown, /rehypeKatex/);
 assert.match(markdown, /rehypeHighlight/);

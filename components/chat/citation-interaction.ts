@@ -19,3 +19,13 @@ export function shouldKeepCitationPopoverOpenOnBlur({
 }) {
   return relatedTargetInside || pointerInside;
 }
+
+export function shouldOpenCitationPopoverOnFocus({
+  pointerDown,
+  restoringFocus,
+}: {
+  pointerDown: boolean;
+  restoringFocus: boolean;
+}) {
+  return !pointerDown && !restoringFocus;
+}

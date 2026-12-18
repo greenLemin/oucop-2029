@@ -7,6 +7,27 @@ export function directSendTitle(prompt: string, quiz: boolean): string {
   return text.slice(0, 75) || "Attachment chat";
 }
 
+/** Server status events that mean the thread's checkpoint/path state changed. */
+export function isCompactionStatus(text: string) {
+  return text === "Older turns compacted" || text === "Compacting older turns";
+}
+
+/**
+ * Direct sends can reconcile locally unless they edit a branch or compact older
+ * turns, which creates server checkpoints and may change the loaded path.
+ */
+export function shouldReconcileDirectLocally({
+  direct,
+  editing,
+  compacted,
+}: {
+  direct: boolean;
+  editing: boolean;
+  compacted: boolean;
+}) {
+  return direct && !editing && !compacted;
+}
+
 /** Open the thread detail after non-direct flows or when the done event was lost. */
 export function shouldReconcileWithOpen(
   direct: boolean,

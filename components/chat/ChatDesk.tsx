@@ -40,9 +40,11 @@ import type {
 } from "./types";
 import {
   directSendTitle,
+  isCompactionStatus,
   mergeAttachments,
   mergeFinalizedMessage,
   patchThreadAfterDirect,
+  shouldReconcileDirectLocally,
   shouldReconcileWithOpen,
   upsertBranches,
 } from "./reconciliation";
@@ -858,7 +860,13 @@ export function ChatDesk({
     abortRef.current = controller;
     const priorHeadId = currentRef.current?.headId ?? null;
     const isEdit = Boolean(pending.editing || pending.extra.editId);
-    const canReconcileLocally = pending.direct && !isEdit;
+    let compacted = false;
+    const localReconcile = () =>
+      shouldReconcileDirectLocally({
+        direct: pending.direct,
+        editing: isEdit,
+        compacted,
+      });
     let activeAssistantId = "";
     let activeUserId = "";
     let ended = false;
@@ -1171,11 +1179,10 @@ export function ChatDesk({
             scheduleStreamFlush();
           }
           if (event === "status") {
-            const label =
-              d.text === "Older turns compacted" ||
-              d.text === "Compacting older turns"
-                ? "Summarizing earlier messages…"
-                : d.text;
+            if (isCompactionStatus(d.text)) compacted = true;
+            const label = isCompactionStatus(d.text)
+              ? "Summarizing earlier messages…"
+              : d.text;
             setStatus(label);
           }
           if (event === "reasoning") {
@@ -1236,7 +1243,7 @@ export function ChatDesk({
             setLiveReasoning("");
             setLiveSummary("");
             setLiveUsage(null);
-            if (canReconcileLocally) {
+            if (localReconcile()) {
               const title = pending.firstTurn
                 ? directSendTitle(pending.prompt, pending.quiz)
                 : undefined;
@@ -1292,7 +1299,7 @@ export function ChatDesk({
       // detail so branches, canonical message path, title, and attachments agree.
       if (
         shouldReconcileWithOpen(
-          canReconcileLocally,
+          localReconcile(),
           receivedDone,
           activeAssistantId,
         )

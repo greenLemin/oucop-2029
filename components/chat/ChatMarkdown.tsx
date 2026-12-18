@@ -25,6 +25,7 @@ import { remarkCitationLinks } from "./citations";
 import {
   shouldCaptureCitationEscape,
   shouldKeepCitationPopoverOpenOnBlur,
+  shouldOpenCitationPopoverOnFocus,
 } from "./citation-interaction";
 import type { Message } from "./types";
 
@@ -111,6 +112,7 @@ function InlineCitationPopover({
   const closeTimerRef = useRef<number | null>(null);
   const pointerDownRef = useRef(false);
   const pointerInsideRef = useRef(false);
+  const restoringFocusRef = useRef(false);
   const dismissedRef = useRef(false);
   const [pinned, setPinned] = useState(false);
   const [hovered, setHovered] = useState(false);
@@ -185,9 +187,11 @@ function InlineCitationPopover({
       }
       event.preventDefault();
       event.stopPropagation();
-      dismissedRef.current = true;
+      dismissedRef.current = false;
       closeAll();
+      restoringFocusRef.current = true;
       triggerRef.current?.focus();
+      restoringFocusRef.current = false;
     };
     window.addEventListener("resize", updatePosition, { passive: true });
     window.addEventListener("scroll", updatePosition, {
@@ -227,11 +231,14 @@ function InlineCitationPopover({
 
   const handleFocus = () => {
     clearCloseTimer();
-    if (pointerDownRef.current) return;
-    if (dismissedRef.current) {
-      dismissedRef.current = false;
+    if (
+      !shouldOpenCitationPopoverOnFocus({
+        pointerDown: pointerDownRef.current,
+        restoringFocus: restoringFocusRef.current,
+      })
+    )
       return;
-    }
+    dismissedRef.current = false;
     setFocused(true);
   };
 
