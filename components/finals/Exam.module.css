@@ -124,9 +124,48 @@
   line-height: 1;
 }
 
+.shortcutControls {
+  display: inline-flex;
+  align-items: center;
+  gap: .5rem;
+  flex-wrap: wrap;
+}
+
 .shortcutHint {
   color: var(--muted);
   font-size: .8rem;
+}
+
+.shortcutToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  min-height: var(--target-min, 2.75rem);
+  padding: .25rem .55rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: .78rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.shortcutToggle:hover {
+  color: var(--ink);
+  border-color: var(--line-strong);
+  background: var(--surface-subtle);
+}
+
+.shortcutToggle[aria-pressed="true"] {
+  color: var(--accent-ink);
+  border-color: var(--line-strong);
+}
+
+.shortcutToggle span:last-child {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: .72rem;
+  font-variant-numeric: tabular-nums;
 }
 
 @media (max-width: 54rem) {
@@ -206,5 +245,5 @@
 
 @media (min-width: 54.01rem) {
   .exam :global(.navigator summary .accordion-chevron) { display: none; }
-  .exam:has(:global(.navigator:not([open]))) :global(.exam-mobile-submit) { display: inline-flex; }
+  :global(.exam-mobile-submit[data-navigator-collapsed="true"]) { display: inline-flex; }
 }

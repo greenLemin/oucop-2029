@@ -12,6 +12,7 @@
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "verify:classmate": "node scripts/verify-classmate-ready.mjs",
     "verify:final-sync": "npx tsx scripts/verify-final-exam-sync.ts",
+    "verify:exam-queue": "npx tsx scripts/verify-exam-queue.ts",
     "verify:pda": "npx tsx scripts/verify-pda.ts data/principles-of-drug-action-ii.json",
     "verify:guest-practice": "npx tsx scripts/verify-guest-practice.ts",
     "verify:guest-chat-quotas": "node scripts/verify-guest-chat-quotas.mjs",
@@ -24,7 +25,7 @@
     "verify:contrast": "node scripts/verify-contrast-tokens.mjs",
     "verify:citation-drawer": "npx tsx scripts/verify-citation-drawer.ts",
     "verify:dual-fts": "npx tsx scripts/verify-dual-fts.ts",
-    "verify:ai-exam": "npm run build && npm run verify:contrast && npm run verify:citation-drawer && npm run verify:final-sync && npm run verify:pda && npm run verify:guest-practice && npm run verify:storage-gc && npm run verify:waituntil-cleanup && npm run verify:worker-size && npm run verify:body-caps && npm run verify:guest-chat-quotas && npm run verify:ai-admission-sql && tsx scripts/verify-dual-fts.ts && tsx scripts/verify-quote-quality.ts && tsc --noEmit && npm run lint && wrangler deploy --dry-run",
+    "verify:ai-exam": "npm run build && npm run verify:contrast && npm run verify:citation-drawer && npm run verify:final-sync && npm run verify:exam-queue && npm run verify:pda && npm run verify:guest-practice && npm run verify:storage-gc && npm run verify:waituntil-cleanup && npm run verify:worker-size && npm run verify:body-caps && npm run verify:guest-chat-quotas && npm run verify:ai-admission-sql && tsx scripts/verify-dual-fts.ts && tsx scripts/verify-quote-quality.ts && tsc --noEmit && npm run lint && wrangler deploy --dry-run",
     "verify:preview": "npm run verify:classmate && npm run verify:chat && node scripts/migration/guest.mjs https://migration-oucop-2029.jacobalmeida200211.workers.dev"
   },
   "dependencies": {

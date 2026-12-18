@@ -1,7 +1,7 @@
 "use client";
 import { useStudy } from "./useStudy";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import {
   AlertCircle,
@@ -28,6 +28,12 @@ import { attemptLink, getData, messageFrom, postData } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ExamSaveQueue, type ExamQueueSnapshot } from "./exam-save-queue";
 import { useCitationDrawer } from "./citation-drawer-context";
+import {
+  EXAM_SHORTCUTS_CHANGE_EVENT,
+  EXAM_SHORTCUTS_STORAGE_KEY,
+  isExamShortcutBlockedTarget,
+  parseShortcutPreference,
+} from "@/lib/finals/exam-shortcuts";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
 import styles from "./Exam.module.css";
@@ -64,17 +70,42 @@ function resultGroups(attempt: Attempt) {
   };
 }
 
-function isTextEntryElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  if (target.closest("dialog[open]")) return true;
-  const tag = target.tagName;
-  if (tag === "TEXTAREA" || tag === "SELECT") return true;
-  if (tag === "INPUT") {
-    const type = (target as HTMLInputElement).type.toLowerCase();
-    return type !== "radio" && type !== "checkbox" && type !== "button" && type !== "submit";
+let shortcutPreferenceFallback: boolean | null = null;
+
+function readShortcutPreference(): boolean {
+  if (shortcutPreferenceFallback !== null) return shortcutPreferenceFallback;
+  try {
+    return parseShortcutPreference(window.localStorage.getItem(EXAM_SHORTCUTS_STORAGE_KEY));
+  } catch {
+    return true;
   }
-  return false;
+}
+
+function writeShortcutPreference(enabled: boolean) {
+  try {
+    if (enabled) window.localStorage.removeItem(EXAM_SHORTCUTS_STORAGE_KEY);
+    else window.localStorage.setItem(EXAM_SHORTCUTS_STORAGE_KEY, "off");
+    shortcutPreferenceFallback = null;
+  } catch {
+    shortcutPreferenceFallback = enabled;
+  }
+  window.dispatchEvent(new Event(EXAM_SHORTCUTS_CHANGE_EVENT));
+}
+
+function subscribeShortcutPreference(onChange: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === EXAM_SHORTCUTS_STORAGE_KEY) onChange();
+  };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(EXAM_SHORTCUTS_CHANGE_EVENT, onChange);
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(EXAM_SHORTCUTS_CHANGE_EVENT, onChange);
+  };
+}
+
+function getDefaultShortcutPreference(): boolean {
+  return true;
 }
 
 function readStruckStorage(attemptId: string): Record<string, Choice[]> {
@@ -129,9 +160,14 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const [resultFilter, setResultFilter] = useState<ResultFilter>("all");
   const [activeFilter, setActiveFilter] = useState<ActiveFilter>("all");
   const [queueState, setQueueState] = useState<ExamQueueSnapshot>(emptyQueueSnapshot);
-  const [struckOptions, setStruckOptions] = useState<Record<string, Choice[]>>(() =>
-    typeof window === "undefined" ? {} : readStruckStorage(id),
+  const [struckOptions, setStruckOptions] = useState<Record<string, Choice[]>>({});
+  const [struckLoadedId, setStruckLoadedId] = useState<string | null>(null);
+  const shortcutsEnabled = useSyncExternalStore(
+    subscribeShortcutPreference,
+    readShortcutPreference,
+    getDefaultShortcutPreference,
   );
+  const [navigatorOpen, setNavigatorOpen] = useState(true);
   const [timedExitDestination, setTimedExitDestination] = useState<string | null>(null);
   const leaving = useRef(false);
   const retryId = useRef<string | undefined>(undefined);
@@ -152,7 +188,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     heading.current?.focus({ preventScroll: true });
     if (!heading.current) return;
     const offset = [".site-header", ".exam-status-bar"].reduce((height, selector) =>
-      height + (document.querySelector(selector)?.getBoundingClientRect().height ?? 0), 20);
+      height + (document.querySelector(selector)?.getBoundingClientRect().height ?? 0), 24);
     window.scrollBy({ top: heading.current.getBoundingClientRect().top - offset, behavior: "instant" });
   }), []);
   const summaryHeading = useRef<HTMLHeadingElement>(null);
@@ -205,6 +241,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       setAttempt(data);
       queueRef.current?.syncAttempt(data, { reset: true });
       setStruckOptions(readStruckStorage(id));
+      setStruckLoadedId(id);
       setLoadError("");
       setDraft(undefined);
       const requested = new URLSearchParams(location.search).get("result");
@@ -263,9 +300,16 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   }, [examFocusActive]);
 
   useEffect(() => {
+    if (struckLoadedId !== id) return;
+    writeStruckStorage(id, struckOptions);
+  }, [id, struckLoadedId, struckOptions]);
+
+  useEffect(() => {
     const compact = window.matchMedia("(max-width: 54rem)");
     const syncNavigator = () => {
-      if (navigator.current) navigator.current.open = !compact.matches;
+      const open = !compact.matches;
+      if (navigator.current) navigator.current.open = open;
+      setNavigatorOpen(open);
     };
     syncNavigator();
     compact.addEventListener("change", syncNavigator);
@@ -446,13 +490,17 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const confirmTimedExit = useCallback(async () => {
     if (!timedExitDestination) return;
     const targetUrl = timedExitDestination;
-    if (!expired && (dirty || queueState.hasPending)) {
+    if (!expired) {
       flushDraftToQueue({ finalSync: Boolean(deadline) });
-      await queueRef.current?.drain();
+    }
+    const drained = queueRef.current ? await queueRef.current.drain() : true;
+    if (!drained) {
+      const reason = queueRef.current?.getSnapshot().error;
+      throw new Error(reason || "Your pending answers could not be saved. Check your connection and try again.");
     }
     leaving.current = true;
     location.assign(targetUrl);
-  }, [timedExitDestination, expired, dirty, queueState.hasPending, flushDraftToQueue, deadline]);
+  }, [timedExitDestination, expired, deadline, flushDraftToQueue]);
 
   const toggleStrike = useCallback((qid: string, letter: Choice) => {
     setStruckOptions((prev) => {
@@ -463,10 +511,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       const nextState = { ...prev };
       if (nextList.length) nextState[qid] = nextList;
       else delete nextState[qid];
-      writeStruckStorage(id, nextState);
       return nextState;
     });
-  }, [id]);
+  }, []);
+
+  const toggleShortcuts = useCallback(() => {
+    writeShortcutPreference(!shortcutsEnabled);
+  }, [shortcutsEnabled]);
 
   async function updateReviewFlag(questionId: string, flagged: boolean) {
     if (flagBusy) return;
@@ -602,9 +653,9 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   useEffect(() => {
     keyHandlerRef.current = (event: KeyboardEvent) => {
       if (!attempt || !current || submitted || expired || submitting) return;
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
       if (document.querySelector("dialog[open]")) return;
-      if (isTextEntryElement(event.target)) return;
+      if (isExamShortcutBlockedTarget(event.target)) return;
 
       if (event.key === "ArrowLeft") {
         if (activeIndex > 0 || (activeIndex === -1 && shown.length > 0)) {
@@ -621,6 +672,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         return;
       }
 
+      if (!shortcutsEnabled || event.repeat) return;
       const key = event.key.toUpperCase();
       if (key === "F") {
         event.preventDefault();
@@ -712,7 +764,8 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     { key: "flagged", label: "Flagged", count: flagged.length },
   ];
 
-  const navigatorPanel = <details className="panel navigator" ref={navigator}>
+  const navigatorPanel = <details className="panel navigator" ref={navigator}
+    onToggle={(event) => setNavigatorOpen(event.currentTarget.open)}>
     <summary>
       <span>{submitted ? `Questions · ${shown.length} shown` : "Questions"}</span>
       <span className={styles.navSummaryRight}>
@@ -777,11 +830,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     {!submitted && <button className="button secondary full" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => dialog.current?.showModal()}>Submit {isExam ? "exam" : "drill"}</button>}
   </details>;
 
-  return <div className={`workspace ${styles.exam}`} style={{ marginTop: 0 }}>
+  return <div className={`workspace ${styles.exam}`} style={{ marginTop: 0 }} data-shortcuts={shortcutsEnabled ? "on" : "off"}>
     {!submitted && hasUnifiedHeader && createPortal(
       <>
         <span className="focus-sep" aria-hidden="true">/</span>
-        <span className="focus-exam-title">{attempt.title}</span>
+        <h1 className="focus-exam-title">{attempt.title}</h1>
         <span className="focus-answered-pill">{answered}/{attempt.total} answered</span>
       </>,
       metaSlot!,
@@ -824,6 +877,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         <button
           className="button secondary small exam-mobile-submit"
           type="button"
+          data-navigator-collapsed={navigatorOpen ? undefined : "true"}
           disabled={expired || gradingDeferred || submitting}
           onClick={() => dialog.current?.showModal()}
         >
@@ -882,6 +936,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             <button
               className="button secondary small exam-mobile-submit"
               type="button"
+              data-navigator-collapsed={navigatorOpen ? undefined : "true"}
               disabled={expired || gradingDeferred || submitting}
               onClick={() => dialog.current?.showModal()}
             >
@@ -967,7 +1022,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               onClick={toggleFlagCurrent}>
               <Bookmark size={14} aria-hidden="true" fill={isFlagged ? "currentColor" : "none"} />
               <span>{isFlagged ? "Flagged" : "Flag"}</span>
-              <kbd className={styles.keycap} aria-hidden="true">F</kbd>
+              {shortcutsEnabled && <kbd className={styles.keycap} aria-hidden="true">F</kbd>}
             </button>
           ) : (
             <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={flagBusy}
@@ -1073,9 +1128,23 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             Previous
           </button>
           {!submitted && (
-            <span className={styles.shortcutHint} aria-hidden="true">
-              {current.fields?.length ? "Keys: arrows navigate, F flag" : "Keys: A–E select, arrows navigate, F flag"}
-            </span>
+            <div className={styles.shortcutControls}>
+              <span className={styles.shortcutHint} aria-hidden="true">
+                {shortcutsEnabled
+                  ? current.fields?.length ? "Keys: arrows navigate, F flag" : "Keys: A–E select, arrows navigate, F flag"
+                  : "Single-key shortcuts off"}
+              </span>
+              <button
+                type="button"
+                className={styles.shortcutToggle}
+                aria-pressed={shortcutsEnabled}
+                title={shortcutsEnabled ? "Turn off single-key shortcuts" : "Turn on single-key shortcuts"}
+                onClick={toggleShortcuts}
+              >
+                <span>Shortcuts</span>
+                <span aria-hidden="true">{shortcutsEnabled ? "On" : "Off"}</span>
+              </button>
+            </div>
           )}
           <div className="question-controls-right">
             {canGoNext && (

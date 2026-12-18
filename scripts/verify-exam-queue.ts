@@ -239,7 +239,165 @@ async function testFinalSyncIsolationAndDrainBeforeSubmit() {
   assert.equal(server.revision, 2);
 }
 
+async function testRevisionConflictRetainsPendingAndRetriesOnLatestRevision() {
+  const server: Attempt = makeAttempt({ revision: 2 });
+  const sentRevisions: number[] = [];
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: server.id,
+    mutate: async (body) => {
+      sentRevisions.push(Number(body.revision));
+      if (body.revision !== server.revision) {
+        // Match lib/finals/attempts.ts: stale revision returns the latest stored attempt unchanged.
+        return { ...server };
+      }
+      const next: Attempt = {
+        ...server,
+        revision: server.revision + 1,
+        answers:
+          typeof body.qid === "string" && body.answer !== undefined
+            ? { ...server.answers, [body.qid]: body.answer as Answer }
+            : server.answers,
+      };
+      Object.assign(server, next);
+      return next;
+    },
+    onAttempt: (next) => {
+      Object.assign(server, next);
+    },
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(makeAttempt({ revision: 0 }), { reset: true });
+  queue.enqueue({ qid: "q1", answer: "C" });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(latestSnapshot?.saveStatus, "Not saved");
+  assert.equal(latestSnapshot?.paused, true);
+  assert.equal(latestSnapshot?.hasPending, true);
+  assert.equal(latestSnapshot?.optimisticAnswers.q1, "C");
+  assert.match(latestSnapshot?.error ?? "", /changed on another device/);
+
+  const ok = await queue.retry();
+  assert.equal(ok, true);
+  assert.deepEqual(sentRevisions, [0, 2], "retry replays the pending change on the latest server revision");
+  assert.equal(server.answers.q1, "C");
+  assert.equal(server.revision, 3);
+  assert.equal(latestSnapshot?.saveStatus, "Saved");
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+}
+
+async function testExpiryMismatchClearsPendingAndReportsExpired() {
+  const now = Date.now();
+  const expiredServer = makeAttempt({
+    revision: 2,
+    deadline: now,
+    serverTime: now,
+  });
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: expiredServer.id,
+    mutate: async () => ({ ...expiredServer }),
+    onAttempt: () => {},
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(makeAttempt({ revision: 0, deadline: now + 60_000 }), { reset: true });
+  queue.enqueue({ qid: "q1", answer: "B" });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(latestSnapshot?.paused, true);
+  assert.equal(latestSnapshot?.saveStatus, "Not saved");
+  assert.equal(latestSnapshot?.hasPending, false, "expired pending changes are not retried forever");
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+  assert.equal(latestSnapshot?.error, "Time ended before this change could be saved.");
+}
+
+async function testFinalSubmittedMismatchReportsLastAnswerNotSynced() {
+  const submittedServer = makeAttempt({ revision: 2, submittedAt: Date.now() });
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: submittedServer.id,
+    mutate: async () => ({ ...submittedServer }),
+    onAttempt: () => {},
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(makeAttempt({ revision: 0 }), { reset: true });
+  queue.enqueue({ qid: "q1", answer: "D" });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(latestSnapshot?.saveStatus, "");
+  assert.equal(latestSnapshot?.hasPending, false);
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+  assert.equal(
+    latestSnapshot?.error,
+    "Your last answer did not sync before time ended. The result uses your saved answers.",
+  );
+}
+
+async function testDrainFailureRetainsPendingUntilRetryable() {
+  let server = makeAttempt();
+  let shouldFail = true;
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: server.id,
+    mutate: async (body) => {
+      if (shouldFail) throw new Error("Save failed");
+      assert.equal(body.revision, server.revision);
+      const next: Attempt = {
+        ...server,
+        revision: server.revision + 1,
+        answers:
+          typeof body.qid === "string" && body.answer !== undefined
+            ? { ...server.answers, [body.qid]: body.answer as Answer }
+            : server.answers,
+      };
+      server = next;
+      return next;
+    },
+    onAttempt: (next) => {
+      server = next;
+    },
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(server, { reset: true });
+  queue.enqueue({ qid: "q1", answer: "C" });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(await queue.drain(), false, "drain reports failure instead of discarding the queued answer");
+  assert.equal(latestSnapshot?.hasPending, true);
+  assert.equal(latestSnapshot?.optimisticAnswers.q1, "C");
+  assert.equal(latestSnapshot?.error, "Save failed");
+
+  shouldFail = false;
+  assert.equal(await queue.drain(), true);
+  assert.equal(server.answers.q1, "C");
+  assert.equal(latestSnapshot?.saveStatus, "Saved");
+}
+
 await testSequentialCoalescingAndNoParallelSaves();
 await testFailureRetainsSelectionAndRecoversOnRetry();
 await testFinalSyncIsolationAndDrainBeforeSubmit();
+await testRevisionConflictRetainsPendingAndRetriesOnLatestRevision();
+await testExpiryMismatchClearsPendingAndReportsExpired();
+await testFinalSubmittedMismatchReportsLastAnswerNotSynced();
+await testDrainFailureRetainsPendingUntilRetryable();
 console.log("ExamSaveQueue verification passed.");
