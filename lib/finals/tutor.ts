@@ -124,6 +124,7 @@ async function explainQuestion(scope: Scope, { attemptId, qid }: TutorTurn, ques
     });
     return { ...reply, graded };
   } catch (error) {
+    if (isFinalsError(error) && error.status === 429) throw error;
     return { ...unavailable("explain", [], error), graded };
   }
 }
@@ -197,6 +198,7 @@ async function studyReply(
       clientIp: scope.clientIp,
     });
   } catch (error) {
+    if (isFinalsError(error) && error.status === 429) throw error;
     if (scope.customOnly && isFinalsError(error) && error.status === 503 && !evidence.length)
       return { status: "unavailable", title: "Course materials are being prepared", text: error.message };
     return unavailable(mode, evidence, error, scope.customOnly);
