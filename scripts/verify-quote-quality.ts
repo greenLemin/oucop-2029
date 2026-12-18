@@ -65,7 +65,6 @@ registerHooks({
 const { validateTutorCitations } = await import("../lib/finals/tutor-output");
 const { verifyQuiz } = await import("../lib/chat/quiz-check");
 const { verifiedPracticeKeySource } = await import("../lib/finals/corpus");
-const { extractSavedQuote } = await import("../lib/finals/tutor");
 
 assert.equal(quoteQualityIssue(normalizedQuote("reversed acute kidney1986-transplant rejection")), "glued-metadata");
 assert.equal(quoteQualityIssue(normalizedQuote("causing cytokine storm | followed by T-cell depletion")), undefined);
@@ -254,15 +253,5 @@ const mismatchedDoseSource = await verifiedPracticeKeySource(
   "Give vancomycin as a 2-hour infusion.",
 );
 assert.equal(mismatchedDoseSource, undefined);
-
-// Tutor saved-quote extraction with embedded closing typographic quotes
-const embeddedQuote = "The guideline states “first-line” therapy is 1000mg daily.";
-assert.equal(
-  extractSavedQuote(`Reasoning text.\n\nA. Option A.\n\nCommon pitfall: Mistake.\n\nCourse evidence: “${embeddedQuote}”`),
-  embeddedQuote,
-);
-assert.equal(extractSavedQuote(`“${embeddedQuote}”`), embeddedQuote);
-assert.equal(extractSavedQuote(`Course evidence: “${embeddedQuote}”`), embeddedQuote);
-assert.equal(extractSavedQuote("Plain rationale without outer quotes."), "Plain rationale without outer quotes.");
 
 console.log("Quote quality checks passed.");

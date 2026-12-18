@@ -10,7 +10,7 @@ type Props = {
   customOnly?: boolean;
   course: string;
   format: PracticeFormat;
-  view: "practice" | "review" | "tutor" | "materials" | "ask";
+  view: "practice" | "review" | "materials";
   documents: DocumentSummary[];
   objectives: Objective[];
   versions: string[];

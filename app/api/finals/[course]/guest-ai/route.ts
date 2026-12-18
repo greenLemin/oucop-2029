@@ -18,9 +18,7 @@ import {
 } from "@/lib/finals/guest-ai";
 import { claimGuestStep, completeGuestStep, deleteGuestStepResults, releaseGuestStep } from "@/lib/finals/guest-step-store";
 import type { GuestStepClaim } from "@/lib/finals/guest-step-store";
-import { guestTutorTurn } from "@/lib/finals/tutor";
 import { providerAvailable } from "@/lib/finals/tutor-ai";
-import { tutorModes } from "@/lib/finals/types";
 
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ course: string }> };
@@ -49,17 +47,6 @@ const settings = z.object({
     z.object({ kind: z.literal("objectives"), ids }),
   ]),
 }) satisfies z.ZodType<CustomSettings>;
-const tutorHistory = z.array(z.object({
-  role: z.enum(["student", "tutor"]), mode: z.enum(["ask", "hint", "summary", "flashcards", "case", "quiz", "plan", "explain"]),
-  text: z.string().max(2200), topic: z.string().trim().min(1).max(115).optional(),
-}).strict()).max(12);
-const guestAnswer = z.union([z.enum(["A", "B", "C", "D", "E"]), z.record(z.string().min(1).max(40), z.string().max(140))]);
-const guestExplanation = z.object({
-  qid: z.string().min(1).max(100), mode: z.enum(["exam", "study"]), submitted: z.boolean(), checked: z.boolean(), answer: guestAnswer.nullable(),
-  version: z.string().regex(/^V[1-9][0-9]?$/).optional(), drill: z.literal(true).optional(),
-  artifact: z.string().min(1).max(1_400_000).optional(), artifactId: z.string().uuid().optional(),
-}).strict().refine((value) => [Boolean(value.version), Boolean(value.drill), Boolean(value.artifact && value.artifactId)].filter(Boolean).length === 1);
-const objectiveResults = z.array(z.object({ id: z.string().min(1).max(115), correct: z.number().int().nonnegative().max(1000), total: z.number().int().positive().max(1000) }).strict()).max(90);
 const clientTabId = z.string().trim().regex(CLIENT_TAB_ID_PATTERN).optional();
 const actions = z.discriminatedUnion("action", [
   z.object({action:z.literal("shorten"),continuation:z.string().min(1).max(1850000)}),
@@ -71,8 +58,6 @@ const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("delete"), continuation: z.string().min(1).max(1_850_000) }),
   z.object({ action: z.literal("report-question"), category: z.enum(reportCategories), attemptId: z.string().uuid(),
     source: reportSource }),
-  z.object({ action: z.literal("tutor"), mode: z.enum(tutorModes), text: z.string().trim().max(1100), topic: z.string().trim().min(1).max(115).optional(),
-    history: tutorHistory.optional(), explanation: guestExplanation.optional(), objectiveResults: objectiveResults.optional() }),
 ]);
 
 async function readJson(request: Request) {
@@ -168,11 +153,6 @@ export async function POST(request: Request, context: Context) {
       customOnly: catalog.customOnly, anonymous: true as const,
       clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
     };
-
-    if (action.action === "tutor") {
-      const reply = await guestTutorTurn(scope, action, AbortSignal.any([request.signal, AbortSignal.timeout(38_000)]));
-      return withCookie(json({ reply }), session.setCookie);
-    }
 
     if (action.action === "report-question") {
       let question;
