@@ -1,10 +1,36 @@
 "use client";
+
+import type { ReactNode } from "react";
 import { useEffect, useRef } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
 import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import {modes, type Preferences} from "@/lib/chat/study";
+import { remarkCitationLinks } from "./citations";
 import type {Message} from "./types";
 import type {useStudy} from "../finals/useStudy";
 import styles from "./StudyOptions.module.css";
+
+export function ChatMarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
+  const isCitation =
+    href && /^\/(?:api\/(?:finals|chat)\/|chat\/source\/)/.test(href);
+  return (
+    <a
+      href={href}
+      className={isCitation ? "chat-inline-cite" : undefined}
+      target={
+        isCitation || /\.pdf(?:[?#]|$)/i.test(href ?? "")
+          ? "_blank"
+          : undefined
+      }
+      rel="noreferrer"
+    >
+      {children}
+    </a>
+  );
+}
 
 export function StudyOptions({value,set,ocr,setOcr,busy,allowOcr=true}:{value:Preferences;set:(value:Preferences)=>void;ocr:boolean;setOcr:(v:boolean)=>void;busy:boolean;allowOcr?:boolean}) {
   const practice=value.mode==="quiz"||value.mode==="cards";
@@ -41,7 +67,32 @@ export function SaveResponse({m,library,follow}:{m:Message;library?:Library;foll
     return [String(i+1)+". "+q.prompt,...q.choices,result?"Correct answer: "+q.choices[result.answer]+" — "+result.rationale:""].join("\n");
   }).join("\n\n"):m.text;
   return <section className={styles.saved}>
-    {cards.map((c,i)=><details key={i}><summary>{c.title}</summary><p>{c.body}</p></details>)}
+    {cards.map((c,i)=><details key={i}>
+      <summary>
+        <ReactMarkdown
+          remarkPlugins={[remarkMath]}
+          rehypePlugins={[rehypeKatex]}
+          components={{ p: ({ children }) => <>{children}</> }}
+        >
+          {c.title}
+        </ReactMarkdown>
+      </summary>
+      <div className="chat-markdown">
+        <ReactMarkdown
+          remarkPlugins={[
+            remarkGfm,
+            remarkMath,
+            [remarkCitationLinks, m.citations ?? []],
+          ]}
+          rehypePlugins={[rehypeKatex]}
+          components={{
+            a: ChatMarkdownLink,
+          }}
+        >
+          {c.body}
+        </ReactMarkdown>
+      </div>
+    </details>)}
     <div>{library&&(saved?<a href={library.review}>Saved in Review</a>:cards.length?<button onClick={()=>{
       const seen=new Set(library.items.filter(i=>i.kind==="card").map(i=>i.title.trim().toLowerCase()));
       cards.forEach((c,i)=>{const key=c.title.trim().toLowerCase();if(!seen.has(key)){

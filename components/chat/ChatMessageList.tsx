@@ -31,6 +31,7 @@ import {
 import {SaveResponse,cardLines,type Library} from "./StudyOptions";
 import { cleanSourceLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
+import type { TutorCourse } from "./tutorContext";
 import {
   buildSiblingMap,
   findBranchLeaf,
@@ -41,7 +42,7 @@ import {
 
 type Props = {
   library?:Library;onFollow:(p:string)=>void;
-  tutor?: { title: string; signedIn: boolean };
+  tutor?: { title: string; signedIn: boolean; objectives?: TutorCourse["objectives"] };
   contextLabel?: string;
   messages: Message[];
   branches: BranchRef[];
@@ -588,6 +589,46 @@ const STARTERS = [
   "Quiz me on a topic",
 ];
 
+const STARTER_TEMPLATES = [
+  (topic: string) => `Explain ${topic}`,
+  (topic: string) => `Walk me through ${topic}`,
+  (topic: string) => `Quiz me on ${topic}`,
+];
+
+function objectiveStarters(objectives?: TutorCourse["objectives"]): string[] {
+  if (!objectives?.length) return STARTERS;
+  const ordered = [
+    ...objectives.filter((o) => o.coveragePriority),
+    ...objectives.filter((o) => !o.coveragePriority),
+  ];
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  for (const o of ordered) {
+    const topic = o.topic?.trim();
+    if (!topic) continue;
+    const key = topic.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    labels.push(topic);
+    if (labels.length === 3) break;
+  }
+  if (labels.length < 3) {
+    for (const o of ordered) {
+      const title = o.title?.trim().replace(/\.$/, "");
+      if (!title) continue;
+      const short =
+        title.length > 72 ? title.slice(0, 71).trimEnd() + "…" : title;
+      const key = short.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      labels.push(short);
+      if (labels.length === 3) break;
+    }
+  }
+  if (!labels.length) return STARTERS;
+  return labels.map((label, i) => STARTER_TEMPLATES[i](label));
+}
+
 export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const announce = useAnnounce();
   const pane = useRef<HTMLDivElement>(null);
@@ -690,6 +731,10 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const siblingMap = useMemo(
     () => buildSiblingMap(props.branches),
     [props.branches],
+  );
+  const starters = useMemo(
+    () => objectiveStarters(props.tutor?.objectives),
+    [props.tutor?.objectives],
   );
   const checkpointsByMessage = useMemo(() => {
     const map = new Map<string, Checkpoint[]>();
@@ -795,7 +840,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
                       "Give me a hint",
                       "Quiz me on this",
                     ]
-                  : STARTERS
+                  : starters
                 ).map((prompt) => (
                   <button
                     key={prompt}

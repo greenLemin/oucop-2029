@@ -78,12 +78,26 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
-  const [study, setStudy] = useState(false);
   const desk=useStudy(tutor?.id??"");
   const [preferences,setPreferences]=useState(()=>initialPreferences(tutor?.mode));
   const [ocr,setOcr]=useState(false);
-  const quiz=preferences.mode==="quiz";
-  const setQuiz=(fn:(v:boolean)=>boolean)=>setPreferences(p=>({...p,mode:fn(p.mode==="quiz")?"quiz":"ask"}));
+  const study = preferences.mode === "teach" || preferences.mode === "hint";
+  const quiz = preferences.mode === "quiz";
+  const toggleStudyMode = () =>
+    setPreferences((p) => ({
+      ...p,
+      mode:
+        p.mode === "teach" || p.mode === "hint"
+          ? "ask"
+          : p.mode === "quiz"
+            ? "teach"
+            : "teach",
+    }));
+  const toggleQuizMode = () =>
+    setPreferences((p) => ({
+      ...p,
+      mode: p.mode === "quiz" ? "ask" : "quiz",
+    }));
   const [sources, setSources] = useState<CourseSource[]>([]);
   const [sourceIds, setSourceIds] = useState<string[]>(()=>tutor?.documents?.map(d=>tutor.id+":"+d.id)??[]);
   const [evidenceOnly, setEvidenceOnly] = useState(Boolean(tutor?.documents?.length));
@@ -822,6 +836,20 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   const hasVerifiedModel = models.some((m) => m.status === "verified");
   const mobileOpen = isMobile && mobileHistoryOpen;
+  const selectedSources = sourceIds.map((id) => {
+    const found = sources.find((s) => s.id === id);
+    const tutorDocIndex =
+      tutor?.documents?.findIndex((d) => `${tutor.id}:${d.id}` === id) ?? -1;
+    const tutorDoc =
+      tutorDocIndex >= 0 ? tutor?.documents?.[tutorDocIndex] : undefined;
+    const raw = id.includes(":") ? id.slice(id.indexOf(":") + 1) : id;
+    const fallback =
+      raw.length > 28 ? raw.slice(0, 27) + "…" : raw || "Source";
+    const base = found?.label || tutorDoc?.title || fallback;
+    const label =
+      tutor?.page && tutorDocIndex === 0 ? `${base} · p. ${tutor.page}` : base;
+    return { id, label };
+  });
 
   return (
     <main
@@ -1018,9 +1046,9 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             setEffort(nextEffort);
           }}
           study={study}
-          onToggleStudy={() => setStudy((s) => !s)}
+          onToggleStudy={toggleStudyMode}
           quiz={quiz}
-          onToggleQuiz={() => setQuiz((q) => !q)}
+          onToggleQuiz={toggleQuizMode}
           skills={skills}
           skillIds={skillIds}
           threadSkillIds={threadSkillIds}
@@ -1031,8 +1059,11 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           onActivateSkill={(id) => {
             if (!skillIds.includes(id)) setSkillIds((prev) => [...prev, id]);
           }}
-          sourceIds={sourceIds}
+          selectedSources={selectedSources}
           evidenceOnly={evidenceOnly}
+          onRemoveSource={(id) =>
+            setSourceIds((prev) => prev.filter((x) => x !== id))
+          }
           onClearSources={() => {
             setSourceIds([]);
             setEvidenceOnly(false);
