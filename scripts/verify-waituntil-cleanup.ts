@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import http from "node:http";
-import { readdir } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
 import {
@@ -729,6 +729,19 @@ export default {
         if (url.pathname === "/rest/v1/rpc/admit_ai_call") {
           const body = (await request.json()) as Record<string, unknown>;
           return Response.json(store.admitAiCall(body));
+        }
+        if (url.pathname === "/rest/v1/rpc/course_question_bank") {
+          const body = (await request.json()) as { course_id?: string; exam_version?: string | null };
+          let data: { exams?: Record<string, unknown>; drills?: unknown[] } = {};
+          try {
+            data = JSON.parse(await readFile(new URL(`../data/${body.course_id ?? ""}.json`, import.meta.url), "utf8"));
+          } catch {
+            /* unknown fixture course returns empty catalog */
+          }
+          const version = body.exam_version ?? null;
+          return Response.json(version
+            ? { exams: data.exams?.[version] ? { [version]: data.exams[version] } : {}, drills: [] }
+            : { exams: data.exams ?? {}, drills: data.drills ?? [] });
         }
         return Response.json([]);
       }

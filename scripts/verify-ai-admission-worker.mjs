@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { Miniflare } from "miniflare";
+import { courseQuestionBank } from "./fixture-course-bank.mjs";
 
 async function verifyMigrationContracts() {
   const migrationDir = new URL("../supabase/migrations/", import.meta.url);
@@ -340,6 +341,13 @@ const server = createServer(async (req, res) => {
     const body = JSON.parse(Buffer.concat(requestChunks).toString("utf8"));
     admitRpcCalls++;
     sendJson(200, admitAiCall(body));
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/course_question_bank" && req.method === "POST") {
+    const requestChunks = [];
+    for await (const chunk of req) requestChunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(requestChunks).toString("utf8"));
+    sendJson(200, await courseQuestionBank(body.course_id, body.exam_version ?? null));
     return;
   }
   if (url.pathname === "/embeddings" && req.method === "POST") {

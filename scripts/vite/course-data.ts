@@ -7,7 +7,7 @@ export interface CourseDataPluginOptions {
 }
 
 const emptyCourseDataModule =
-  "export default { documents: [], pages: [], objectives: [], exams: {}, drills: [], examMeta: {} };";
+  "export default { documents: [], pages: [], objectives: [], exams: {}, drills: [], examMeta: {}, inactive: true };";
 
 const emptyEditionsModule = "export default {};";
 

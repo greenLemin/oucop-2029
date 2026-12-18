@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { rateLimitDigest } from "./ai-admission";
 import { gradedQuestion } from "./attempts";
-import { findCourse, loadAllQuestions, loadDrillPool } from "./catalog";
+import { findCourse, loadAllQuestions, loadDrillPool, runWithCatalogRequestScope } from "./catalog";
 import { isSharedQuestion } from "./question-subject";
 import { questionTeachingPages, retrieveEvidence, verifyTeachingQuote } from "./corpus";
 import { config, db, FinalsError, isFinalsError } from "./db";
@@ -338,10 +338,10 @@ async function processReport(report: Report, admission?: { user?: string; client
 
 export async function reportQuestion(scope: Scope, input: { attemptId: string; qid: string; category: Category }) {
   await gradedQuestion(scope, input.attemptId, input.qid);
-  const [drills, examBank] = await Promise.all([
+  const [drills, examBank] = await runWithCatalogRequestScope(() => Promise.all([
     loadDrillPool(scope.course, scope.data),
     loadAllQuestions(scope.course, scope.data),
-  ]);
+  ]));
   const subject = isSharedQuestion(drills, examBank, input.qid) ? "" : scope.user;
   const current = await loadQuestionCorrections(scope);
   const basedOn = current.get(input.qid)?.id ?? originalRevision(scope.course, input.qid);

@@ -264,12 +264,11 @@ function focusIssue(scope: Scope, settings: CustomSettings) {
   return settingsIssue(scope, settings);
 }
 
-async function buildInvariantIssue(scope: Scope, state: BuildState) {
+function buildInvariantIssue(scope: Scope, state: BuildState, bankIds?: ReadonlySet<string>) {
   const calculations = state.questions.filter(({ fields }) => fields?.length).length;
   const multipleChoice = state.questions.length - calculations;
   const ids = new Set(state.questions.map(({ id }) => id));
   const validObjectives = new Set(scope.data.objectives.map(({ id }) => id));
-  const bankIds = new Set((await loadQuestionBank(scope.course, scope.data)).map(({ id }) => id));
   if (state.questions.length > state.settings.total ||
       multipleChoice > state.settings.multipleChoice ||
       calculations > state.settings.calculations)
@@ -279,7 +278,7 @@ async function buildInvariantIssue(scope: Scope, state: BuildState) {
     return "The generated question counts do not match the requested exam.";
   if (ids.size !== state.questions.length)
     return "The generated exam contains duplicate question IDs.";
-  if (state.questions.some(({ id }) => bankIds.has(id)))
+  if (bankIds && state.questions.some(({ id }) => bankIds.has(id)))
     return "The generated exam contains a question from the existing course bank.";
   if (state.questions.some(({ objectiveIds }) => objectiveIds.some((id) => !validObjectives.has(id))))
     return "The generated exam refers to objectives that are no longer in this course.";
@@ -1124,7 +1123,9 @@ async function runBuildStep(
   let activeObjectiveId = state.pending?.items[0]?.objectiveIds[0];
   let activeStage: BuilderStage | undefined;
   let pause: BuildPause | undefined;
+  let questionBank: Question[] | undefined;
   try {
+    questionBank = await loadQuestionBank(scope.course, scope.data);
     const pending = state.pending;
     if (pending) {
       activeObjectiveId = pending.items[0]?.objectiveIds[0];
@@ -1137,10 +1138,10 @@ async function runBuildStep(
       activeObjectiveId = fallback.objectiveId;
       const objective = allowed.find(({ id }) => id === fallback.objectiveId);
       if (objective) await proposeKnowledge(scope, state, objective, fallback.count,
-        [...(await loadQuestionBank(scope.course, scope.data)), ...priorQuestions, ...(state.excluded??[]), ...state.questions], signal, budget);
+        [...questionBank, ...priorQuestions, ...(state.excluded??[]), ...state.questions], signal, budget);
       advancedPending = Boolean(state.pending || state.knowledgeFallback);
     } else {
-      const seen = [...(await loadQuestionBank(scope.course, scope.data)), ...priorQuestions, ...(state.excluded??[]), ...state.questions];
+      const seen = [...questionBank, ...priorQuestions, ...(state.excluded??[]), ...state.questions];
       const calculated = state.questions.filter(({ fields }) => fields?.length).length;
       const mcRemaining = settings.multipleChoice - (state.questions.length - calculated);
       if (mcRemaining > 0 && (settings.calculations === calculated || state.questions.length % 10 < 5)) {
@@ -1199,7 +1200,8 @@ async function runBuildStep(
     delete state.replacement;
     delete state.excluded;
   }
-  const invariantIssue = await buildInvariantIssue(scope, state);
+  const bankIds = questionBank ? new Set(questionBank.map(({ id }) => id)) : undefined;
+  const invariantIssue = buildInvariantIssue(scope, state, bankIds);
   if (invariantIssue) {
     hardPause = true;
     pause = { kind: "focus-changed" };

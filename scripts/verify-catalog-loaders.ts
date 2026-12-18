@@ -18,6 +18,8 @@ type SelectSpec = {
   range: [number, number] | null;
 };
 type RpcResult = { data: unknown; error: { code?: string; message?: string } | null };
+type StudyStatement = { sql: string; values: unknown[] };
+type StudyResult = { results: Record<string, unknown>[]; meta: { changes: number }; success: boolean };
 type Fixture = {
   databaseCalls: number;
   studyDbCalls: number;
@@ -25,7 +27,18 @@ type Fixture = {
   selectCalls: SelectSpec[];
   rpc: (name: string, args: Record<string, unknown>) => Promise<RpcResult>;
   select: (spec: SelectSpec) => Promise<RpcResult>;
+  studyRows: Map<string, Record<string, unknown>>;
+  studyAll: (sql: string, values: unknown[]) => StudyResult;
+  studyBatch: (statements: StudyStatement[]) => StudyResult[];
 };
+
+function defaultStudyAll(): StudyResult {
+  return { results: [], meta: { changes: 0 }, success: true };
+}
+
+function defaultStudyBatch(statements: StudyStatement[]): StudyResult[] {
+  return statements.map(() => ({ results: [], meta: { changes: 0 }, success: true }));
+}
 
 const fixture: Fixture = {
   databaseCalls: 0,
@@ -34,16 +47,22 @@ const fixture: Fixture = {
   selectCalls: [],
   rpc: async () => { throw new Error("Unexpected catalog RPC call"); },
   select: async () => { throw new Error("Unexpected catalog PostgREST call"); },
+  studyRows: new Map(),
+  studyAll: defaultStudyAll,
+  studyBatch: defaultStudyBatch,
 };
 (globalThis as typeof globalThis & { __catalogFixture: Fixture }).__catalogFixture = fixture;
 
-function reset(next: Partial<Pick<Fixture, "rpc" | "select">> = {}) {
+function reset(next: Partial<Pick<Fixture, "rpc" | "select" | "studyAll" | "studyBatch">> = {}) {
   fixture.databaseCalls = 0;
   fixture.studyDbCalls = 0;
   fixture.rpcCalls = [];
   fixture.selectCalls = [];
+  fixture.studyRows = new Map();
   fixture.rpc = next.rpc ?? (async () => { throw new Error("Unexpected catalog RPC call"); });
   fixture.select = next.select ?? (async () => { throw new Error("Unexpected catalog PostgREST call"); });
+  fixture.studyAll = next.studyAll ?? defaultStudyAll;
+  fixture.studyBatch = next.studyBatch ?? defaultStudyBatch;
 }
 
 const dataFiles: Record<string, string> = {
@@ -85,6 +104,7 @@ const bundled = await build({
       export { GET as guestBankGET } from "./app/api/finals/[course]/guest-bank/route";
       export { guestDrillPool, guestRevisions } from "./lib/finals/guest-bank";
       export { isSharedQuestion } from "./lib/finals/question-subject";
+      export { importGuestRecords } from "./lib/finals/guest-import";
     `,
     resolveDir: root,
     loader: "ts",
@@ -114,6 +134,14 @@ const bundled = await build({
         }));
         builder.onLoad({ filter: /.*/, namespace: "catalog-data" }, (args) => {
           if (args.path.endsWith("edition-pages.json")) return { contents: "export default {};", loader: "js" };
+          if (args.path.endsWith("public-health-policy.json")) {
+            return {
+              contents: JSON.stringify({
+                documents: [], pages: [], objectives: [], exams: {}, drills: [], examMeta: {}, inactive: true,
+              }),
+              loader: "json",
+            };
+          }
           const raw = JSON.parse(readFileSync(args.path, "utf8")) as CourseData;
           return { contents: JSON.stringify(slimOf(raw)), loader: "json" };
         });
@@ -168,18 +196,24 @@ const bundled = await build({
               return isFinalsError(error) ? json({ error: error.message }, error.status) : json({ error: "Server error" }, 503);
             }
             export function db() {
-              fixture().studyDbCalls++;
+              const current = fixture();
+              current.studyDbCalls++;
               return {
-                prepare() {
+                prepare(sql) {
                   const statement = {
-                    bind() { return statement; },
-                    all: async () => ({ results: [] }),
-                    first: async () => null,
-                    run: async () => ({ results: [], meta: { changes: 0 } }),
+                    sql,
+                    values: [],
+                    bind(...args) { statement.values = args; return statement; },
+                    all: async () => current.studyAll(sql, statement.values),
+                    first: async (column) => {
+                      const row = (await current.studyAll(sql, statement.values)).results[0] ?? null;
+                      return column ? (row?.[column] ?? null) : row;
+                    },
+                    run: async () => ({ results: [], meta: { changes: 1 }, success: true }),
                   };
                   return statement;
                 },
-                batch: async () => [],
+                batch: async (items) => current.studyBatch(items.map((item) => ({ sql: item.sql, values: item.values }))),
               };
             }
           `,
@@ -210,6 +244,8 @@ type CatalogModule = {
   loadDrillQuestions(course: string, data: CourseData, objective: string, count?: number, progress?: ReadonlyMap<string, boolean>): Promise<Question[]>;
   courseExamMeta(data: Pick<CourseData, "exams" | "examMeta">): Record<string, { total: number; written: number }>;
   courseExamVersions(data: Pick<CourseData, "exams" | "examMeta">): string[];
+  isInactiveCourseStub(data?: Partial<CourseData>): boolean;
+  runWithCatalogRequestScope<T>(fn: () => T): T;
   findCourse(id: string): { id: string; data: CourseData } | undefined;
   drillPool(data: CourseData): Question[];
   allQuestions(data: CourseData): Question[];
@@ -217,6 +253,7 @@ type CatalogModule = {
   guestDrillPool(data: CourseData, versions: string[]): Question[];
   guestRevisions(course: string, data: CourseData, versions: string[]): Promise<Record<string, string>>;
   isSharedQuestion(drills: Question[], exams: Question[], questionId: string): boolean;
+  importGuestRecords(userId: string, value: unknown): Promise<{ acknowledgedIds: string[] }>;
 };
 
 const directory = await mkdtemp(path.join(tmpdir(), "verify-catalog-"));
@@ -235,6 +272,8 @@ const {
   loadDrillQuestions,
   courseExamMeta,
   courseExamVersions,
+  isInactiveCourseStub,
+  runWithCatalogRequestScope,
   findCourse,
   drillPool,
   allQuestions,
@@ -242,6 +281,7 @@ const {
   guestDrillPool,
   guestRevisions,
   isSharedQuestion,
+  importGuestRecords,
 } = catalog;
 
 function makeQuestion(id: string, extra: Partial<Question> = {}): Question {
@@ -275,6 +315,41 @@ function makeData(versions: Record<string, number>, drills: Question[] = [], fin
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function installGuestImportStudyDb() {
+  fixture.studyBatch = (statements) => {
+    for (const { sql, values } of statements) {
+      if (/^\s*INSERT INTO finals_attempts\b/i.test(sql)) {
+        const [
+          id, user_id, course, version, title, mode, created_at, updated_at,
+          deadline, submitted_at, score, revision, state, review_synced,
+        ] = values;
+        const key = String(id);
+        if (!fixture.studyRows.has(key)) {
+          fixture.studyRows.set(key, {
+            id, user_id, course, version, title, mode, created_at, updated_at,
+            deadline, submitted_at, score, revision, state, review_synced,
+          });
+        }
+      }
+    }
+    return statements.map(() => ({ results: [], meta: { changes: 1 }, success: true }));
+  };
+  fixture.studyAll = (sql, values) => {
+    if (/FROM finals_attempts\b/i.test(sql) && /WHERE user_id=\? AND id IN/i.test(sql)) {
+      const [userId, ...ids] = values;
+      const results = ids.flatMap((id) => {
+        const row = fixture.studyRows.get(String(id));
+        if (!row || row.user_id !== userId) return [];
+        const rest = { ...row };
+        delete rest.user_id;
+        return [rest];
+      });
+      return { results, meta: { changes: 0 }, success: true };
+    }
+    return { results: [], meta: { changes: 0 }, success: true };
+  };
+}
+
 try {
   // 1. Slim Worker payload generator matches the expected metadata-only shape.
   {
@@ -300,6 +375,7 @@ try {
     assert.equal(editions.code, "export default {};", "Worker build stubs edition pages");
     const inactive = load.call({ environment: { name: "rsc" } }, path.join(root, "data", "public-health-policy.json") + "?course-data") as { code: string };
     assert.match(inactive.code, /documents: \[\]/, "default Worker build stubs inactive course");
+    assert.match(inactive.code, /inactive:\s*true/, "default Worker stub carries explicit inactive marker");
     const activePlugin = courseData({ includeInactiveCourses: true });
     const activeLoad = activePlugin.load as (this: { environment: { name: string } }, id: string) => unknown;
     const active = activeLoad.call({ environment: { name: "rsc" } }, path.join(root, "data", "public-health-policy.json") + "?course-data") as { code: string };
@@ -510,8 +586,9 @@ try {
         return { data: { exams: { V1: [q1] }, drills: [d1] }, error: null };
       },
     });
-    const results = await Promise.all(Array.from({ length: 20 }, () => loadCourseExam(course, "V1", slim)));
-    assert.equal(calls, 1, "20 parallel loadCourseExam calls issue one RPC");
+    const results = await runWithCatalogRequestScope(() =>
+      Promise.all(Array.from({ length: 20 }, () => loadCourseExam(course, "V1", slim))));
+    assert.equal(calls, 1, "20 parallel loadCourseExam calls in one request issue one RPC");
     assert.ok(results.every((result: Question[] | undefined) => result?.[0]?.id === q1.id));
 
     const bankCourse = "fixture-parallel-bank";
@@ -523,8 +600,9 @@ try {
         return { data: { exams: { V1: [q1] }, drills: [d1] }, error: null };
       },
     });
-    const banks = await Promise.all(Array.from({ length: 20 }, () => loadCourseBank(bankCourse, makeData({ V1: 1 }))));
-    assert.equal(calls, 1, "20 parallel loadCourseBank calls issue one RPC");
+    const banks = await runWithCatalogRequestScope(() =>
+      Promise.all(Array.from({ length: 20 }, () => loadCourseBank(bankCourse, makeData({ V1: 1 })))));
+    assert.equal(calls, 1, "20 parallel loadCourseBank calls in one request issue one RPC");
     assert.equal(new Set(banks).size, 1, "parallel bank loads share the same resolved bank");
     assert.ok(fixture.selectCalls.length === 0);
 
@@ -537,13 +615,49 @@ try {
         return { data: { exams: { V1: [q1] }, drills: [d1] }, error: null };
       },
     });
-    const [drills, bank] = await Promise.all([
+    const [drills, bank] = await runWithCatalogRequestScope(() => Promise.all([
       loadDrillPool(reportCourse, makeData({ V1: 1 })),
       loadAllQuestions(reportCourse, makeData({ V1: 1 })),
-    ]);
-    assert.equal(calls, 1, "question report loaders share one in-flight bank RPC");
+    ]));
+    assert.equal(calls, 1, "question report loaders share one in-flight bank RPC per request");
     assert.deepEqual(drills.map(({ id }: Question) => id), ["parallel-q1", "parallel-drill"]);
     assert.deepEqual(bank.map(({ id }: Question) => id), ["parallel-q1"]);
+
+    // Two concurrent request scopes must not share pending promises or failures.
+    const isolatedCourse = "fixture-concurrent-requests";
+    let isolatedCalls = 0;
+    reset({
+      rpc: async () => {
+        const call = ++isolatedCalls;
+        await sleep(25);
+        if (call === 1) throw new Error("request A failure");
+        return { data: { exams: { V1: [q1] }, drills: [] }, error: null };
+      },
+    });
+    const requestA = runWithCatalogRequestScope(() => loadCourseBank(isolatedCourse, makeData({ V1: 1 })));
+    const requestB = runWithCatalogRequestScope(() => loadCourseBank(isolatedCourse, makeData({ V1: 1 })));
+    const [settledA, settledB] = await Promise.allSettled([requestA, requestB]);
+    assert.equal(isolatedCalls, 2, "concurrent requests issue separate in-flight RPCs");
+    assert.equal(settledA.status, "rejected", "request A keeps its own failure");
+    assert.equal(settledB.status, "fulfilled", "request B is not affected by request A's failure");
+    assert.equal(settledB.status === "fulfilled" ? settledB.value.exams.V1[0].id : "", q1.id);
+
+    // Two successful concurrent request scopes also stay isolated (no cross-request promise sharing).
+    const separateCourse = "fixture-separate-requests";
+    let separateCalls = 0;
+    reset({
+      rpc: async () => {
+        separateCalls++;
+        await sleep(25);
+        return { data: { exams: { V1: [q1] }, drills: [] }, error: null };
+      },
+    });
+    const [separateA, separateB] = await Promise.all([
+      runWithCatalogRequestScope(() => loadCourseBank(separateCourse, makeData({ V1: 1 }))),
+      runWithCatalogRequestScope(() => loadCourseBank(separateCourse, makeData({ V1: 1 }))),
+    ]);
+    assert.equal(separateCalls, 2, "two concurrent request scopes do not share a pending promise");
+    assert.notEqual(separateA, separateB, "each request receives its own bank resolution");
 
     // Cache TTL: expired entries fetch again; pending promises are cleared after rejection.
     const retryCourse = "fixture-retry";
@@ -557,19 +671,52 @@ try {
         return { data: { exams: { V1: [q1] }, drills: [] }, error: null };
       },
     });
-    await assert.rejects(() => loadCourseBank(retryCourse, makeData({ V1: 1 })), /temporary catalog failure/);
+    await assert.rejects(() => runWithCatalogRequestScope(() => loadCourseBank(retryCourse, makeData({ V1: 1 }))), /temporary catalog failure/);
     shouldFail = false;
-    const recovered = await loadCourseBank(retryCourse, makeData({ V1: 1 }));
+    const recovered = await runWithCatalogRequestScope(() => loadCourseBank(retryCourse, makeData({ V1: 1 })));
     assert.equal(calls, 2, "failed in-flight request is cleared and retried");
     assert.equal(recovered.exams.V1[0].id, q1.id);
     const realNow = Date.now;
     try {
       Date.now = () => realNow() + 61_000;
-      await loadCourseBank(retryCourse, makeData({ V1: 1 }));
+      await runWithCatalogRequestScope(() => loadCourseBank(retryCourse, makeData({ V1: 1 })));
     } finally {
       Date.now = realNow;
     }
     assert.equal(calls, 3, "expired bank cache refetches after TTL");
+  }
+
+  // 5b. Guest import preloads one course bank per unique course for a 20-record batch.
+  {
+    const biotech = localCourse("pharmaceutical-biotechnology");
+    const versions = Object.keys(biotech.exams);
+    const now = Date.now();
+    reset({
+      rpc: async (name, args) => {
+        assert.equal(name, "course_question_bank");
+        assert.equal(args.course_id, "pharmaceutical-biotechnology");
+        assert.equal(args.exam_version, null, "guest import preloads full course bank");
+        return { data: { exams: biotech.exams, drills: biotech.drills ?? [] }, error: null };
+      },
+    });
+    installGuestImportStudyDb();
+    const records = Array.from({ length: 20 }, (_, index) => ({
+      id: crypto.randomUUID(),
+      course: "pharmaceutical-biotechnology",
+      version: versions[index % versions.length],
+      mode: index % 2 ? "study" : "exam",
+      createdAt: now - 5_000,
+      updatedAt: now - 1_000,
+      deadline: null,
+      submittedAt: null,
+      answers: {},
+      flags: [],
+      checked: [],
+      cursor: 0,
+    }));
+    const imported = await importGuestRecords("alice", { version: 1, records });
+    assert.equal(fixture.rpcCalls.length, 1, "guest import preloads one bank RPC for a 20-record batch");
+    assert.deepEqual(imported.acknowledgedIds, records.map(({ id }) => id));
   }
 
   // 6. Partial/missing banks never throw undefined and stay consistent across loaders.
@@ -694,6 +841,61 @@ try {
     assert.equal(fixture.rpcCalls.length, 2, "invalid guest bank queries stop before RPCs");
   }
 
+  // 8b. Default Worker inactive-course stub stays unavailable without catalog RPCs.
+  {
+    const phpFull = localCourse("public-health-policy");
+    const phpStub = findCourse("public-health-policy")?.data;
+    assert.ok(phpStub, "fixture catalog contains public-health-policy");
+    assert.equal(isInactiveCourseStub(phpStub), true, "default Worker fixture marks public-health-policy inactive");
+    assert.deepEqual(phpStub.documents, [], "default Worker stub has empty metadata");
+    const legacyEmptyStub: CourseData = {
+      documents: [], pages: [], objectives: [], exams: {}, drills: [], examMeta: {},
+    };
+    assert.equal(isInactiveCourseStub(legacyEmptyStub), true, "empty metadata stub shape is guarded without flag");
+    reset();
+    assert.deepEqual(await loadCourseBank("public-health-policy", phpStub), { exams: {}, drills: [] });
+    assert.deepEqual(await loadCourseBank("public-health-policy", legacyEmptyStub), { exams: {}, drills: [] });
+    assert.equal(await loadCourseExam("public-health-policy", "V1", phpStub), undefined);
+    assert.equal(await hydrateCourseData("public-health-policy", phpStub), phpStub);
+    assert.deepEqual(await loadAllQuestions("public-health-policy", phpStub), []);
+    assert.deepEqual(await loadQuestionBank("public-health-policy", phpStub), []);
+    assert.deepEqual(await loadDrillPool("public-health-policy", phpStub), []);
+    assert.deepEqual(await loadDrillQuestions("public-health-policy", phpStub, "mixed", 10), []);
+    assert.deepEqual(await guestRevisions("public-health-policy", phpStub, []), {});
+    const inactiveRevisions = await guestRevisions("public-health-policy", phpStub, ["V1"]);
+    assert.ok(inactiveRevisions.V1 && inactiveRevisions.V1.length === 64, "inactive revisions use empty digest without study db");
+    assert.equal(fixture.databaseCalls, 0, "inactive stub loads no Supabase data");
+    assert.equal(fixture.studyDbCalls, 0, "inactive stub guest revisions skip study db");
+    const inactivePool = await guestBankGET(
+      new Request("http://localhost/api/finals/public-health-policy/guest-bank?pool=drills"),
+      { params: Promise.resolve({ course: "public-health-policy" }) },
+    );
+    assert.equal(inactivePool.status, 404, "default Worker guest-bank rejects stripped inactive course");
+    assert.equal(fixture.databaseCalls, 0, "inactive guest-bank rejects before catalog RPC");
+    assert.equal(fixture.studyDbCalls, 0, "inactive guest-bank rejects before study db");
+
+    // Active slim metadata (INCLUDE_INACTIVE_COURSES build) and full Node data still work.
+    const activeSlim = slimOf(phpFull);
+    reset({
+      rpc: async (name, args) => {
+        assert.equal(name, "course_question_bank");
+        assert.equal(args.course_id, "public-health-policy");
+        assert.equal(args.exam_version, null);
+        return { data: { exams: phpFull.exams, drills: phpFull.drills ?? [] }, error: null };
+      },
+    });
+    const activeBank = await runWithCatalogRequestScope(() => loadCourseBank("public-health-policy", activeSlim));
+    assert.deepEqual(Object.keys(activeBank.exams), Object.keys(phpFull.exams), "active slim metadata loads full bank");
+    assert.equal(fixture.rpcCalls.length, 1);
+    const stillInactive = await loadCourseBank("public-health-policy", phpStub);
+    assert.deepEqual(stillInactive, { exams: {}, drills: [] }, "inactive stub guard wins over cached bank");
+    assert.equal(fixture.rpcCalls.length, 1, "inactive stub does not issue RPC even after active cache");
+    reset();
+    const nodeExam = await loadCourseExam("public-health-policy", "V1", phpFull);
+    assert.deepEqual(nodeExam, phpFull.exams.V1, "full local Node data remains hydrated");
+    assert.equal(fixture.databaseCalls, 0);
+  }
+
   // 9. Hydrate preserves metadata on partial banks while guest flows tolerate missing versions.
   {
     const partialCourse = "fixture-partial-route-less";
@@ -717,7 +919,40 @@ try {
     assert.equal(fixture.databaseCalls, 0);
   }
 
-  console.log("Catalog loader checks passed: RPC, PostgREST fallback, dedupe, hydrated shortcuts, partial banks, slim Worker flows, report classification.");
+  // 10b. Default Worker stripped-course guest import returns the unavailable-exam path.
+  {
+    reset();
+    const now = Date.now();
+    const phpRecord = {
+      id: crypto.randomUUID(), course: "public-health-policy", version: "V1", mode: "exam",
+      createdAt: now - 1_000, updatedAt: now, deadline: null, submittedAt: null,
+      answers: {}, flags: [], checked: [], cursor: 0,
+    };
+    await assert.rejects(
+      () => importGuestRecords("alice", { version: 1, records: [phpRecord] }),
+      (error: unknown) => error instanceof Error && "status" in error &&
+        (error as { status?: number }).status === 422 && /unavailable exam/.test(error.message),
+    );
+    assert.equal(fixture.databaseCalls, 0, "stripped inactive guest import skips catalog RPC");
+    assert.equal(fixture.studyDbCalls, 0, "stripped inactive guest import rejects before study db");
+  }
+
+  // 11. Migration 0009 shape and service_role-only grants.
+  {
+    const migration = readFileSync(path.join(root, "supabase/migrations/202612180009_catalog_read_rpc.sql"), "utf8");
+    assert.match(migration, /create or replace function public\.course_question_bank\s*\(\s*course_id text,\s*exam_version text default null\s*\)/i);
+    assert.match(migration, /returns jsonb/i);
+    assert.match(migration, /language sql/i);
+    assert.match(migration, /stable/i);
+    assert.match(migration, /from public\.practice_exams e/i);
+    assert.match(migration, /select jsonb_agg\(pq\.payload order by pq\.ordinal\)[\s\S]*from public\.practice_questions pq/i);
+    assert.match(migration, /select jsonb_agg\(d\.payload order by d\.ordinal\)[\s\S]*from public\.drills d/i);
+    assert.match(migration, /revoke all on function public\.course_question_bank\(text, text\) from public, anon, authenticated/i);
+    assert.match(migration, /grant execute on function public\.course_question_bank\(text, text\) to service_role/i);
+    assert.doesNotMatch(migration, /grant execute[^;]*(?:to|,)\s*(?:public|anon|authenticated)\b/i);
+  }
+
+  console.log("Catalog loader checks passed: RPC, PostgREST fallback, per-request dedupe, guest-import preload, hydrated shortcuts, inactive stub guard, partial banks, slim Worker flows, report classification, migration shape.");
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

@@ -4,6 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
+import { courseQuestionBank } from "./fixture-course-bank.mjs";
 
 const server = new URL("../dist/server/", import.meta.url);
 const chunks = (await readdir(server, { recursive: true })).filter(
@@ -14,6 +15,7 @@ const rateLimitSecret = "guest-report-regression-rate-limit-secret";
 const supabaseUrl = "https://supabase.test.local";
 const signedInToken = "signed-in-token";
 const signedInUser = "signed-in-student";
+let courseQuestionBankCalls = 0;
 
 function canonical(value) {
   if (value === null || typeof value === "string" || typeof value === "boolean")
@@ -173,6 +175,11 @@ function createWorker(extraBindings = {}) {
       if (url.pathname === "/rest/v1/rpc/study_batch") {
         const { statements } = await request.json();
         return Response.json(runStudyBatch(statements));
+      }
+      if (url.pathname === "/rest/v1/rpc/course_question_bank") {
+        const { course_id: course, exam_version: version } = await request.json();
+        courseQuestionBankCalls++;
+        return Response.json(await courseQuestionBank(course, version));
       }
       if (url.pathname === "/auth/v1/user") {
         const auth = request.headers.get("authorization") ?? "";
@@ -802,6 +809,7 @@ try {
   assert.equal(publishGuestAi.status, 409, "Guest AI report must never be publishable");
   assert.match((await publishGuestAi.json()).error, /Guest AI questions cannot be published/);
 
+  assert.ok(courseQuestionBankCalls > 0, "guest question reports exercise course_question_bank RPC");
   console.log(
     "Guest question report identity binding, deduplication without quota burn, atomic IP/global rate limiting, local-dev fallback, owner queue prioritization, signed-in promotion, and guest AI non-publishability verified.",
   );

@@ -1,5 +1,6 @@
 import { readFile, readdir } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
+import { courseQuestionBank } from "./fixture-course-bank.mjs";
 
 const sqlite = new DatabaseSync(":memory:");
 
@@ -100,13 +101,7 @@ export async function createGuestStudyFixture() {
       }
       if (url.pathname === "/rest/v1/rpc/course_question_bank") {
         const { course_id: course, exam_version: version } = await request.json();
-        try {
-          const data = JSON.parse(await readFile(new URL("../data/" + course + ".json", import.meta.url), "utf8"));
-          if (version) return Response.json({ exams: data.exams?.[version] ? { [version]: data.exams[version] } : {}, drills: [] });
-          return Response.json({ exams: data.exams ?? {}, drills: data.drills ?? [] });
-        } catch {
-          return Response.json({ exams: {}, drills: [] });
-        }
+        return Response.json(await courseQuestionBank(course, version));
       }
       if (url.pathname === "/auth/v1/user") {
         const auth = request.headers.get("authorization") ?? "";

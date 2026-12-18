@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import pharmacyPractice from "../../data/pharmacy-practice-iii.json";
 import pharmacokinetics from "../../data/pharmacokinetics.json";
 import biotechnology from "../../data/pharmaceutical-biotechnology.json";
@@ -49,13 +50,41 @@ export function hasCourseExams(data: Pick<CourseData, "exams" | "examMeta">): bo
 }
 
 type CourseBank = { exams: Record<string, Question[]>; drills: Question[] };
+type PendingCatalog = {
+  banks: Map<string, Promise<CourseBank>>;
+  exams: Map<string, Promise<Question[] | undefined>>;
+};
 const BANK_TTL_MS = 60_000;
 const MAX_CACHED_BANKS = 2;
 const MAX_CACHED_EXAMS = 6;
 const bankCache = new Map<string, { bank: CourseBank; until: number }>();
 const examCache = new Map<string, { questions: Question[]; until: number }>();
-const pendingBanks = new Map<string, Promise<CourseBank>>();
-const pendingExams = new Map<string, Promise<Question[] | undefined>>();
+const CATALOG_PENDING_SYMBOL = Symbol.for("oucop.catalogPendingStore");
+type CatalogGlobal = typeof globalThis & {
+  [CATALOG_PENDING_SYMBOL]?: AsyncLocalStorage<PendingCatalog>;
+};
+const catalogPending = ((globalThis as CatalogGlobal)[CATALOG_PENDING_SYMBOL] ??=
+  new AsyncLocalStorage<PendingCatalog>());
+
+/** Run catalog work in one request-scoped pending dedupe context. */
+export function runWithCatalogRequestScope<T>(fn: () => T): T {
+  return catalogPending.getStore() ? fn() : catalogPending.run({ banks: new Map(), exams: new Map() }, fn);
+}
+
+function pendingForCall(): PendingCatalog {
+  // Outside a Worker request or an explicit request scope, keep pending promises
+  // to this single loader call so no cross-request state is shared.
+  return catalogPending.getStore() ?? { banks: new Map(), exams: new Map() };
+}
+
+export function isInactiveCourseStub(data?: Partial<CourseData>): boolean {
+  if (!data) return false;
+  if (data.inactive === true) return true;
+  // Also recognize the historical empty metadata stub shape even without the flag.
+  return (data.documents?.length ?? 0) === 0 && (data.objectives?.length ?? 0) === 0 &&
+    Object.keys(data.exams ?? {}).length === 0 && (data.drills?.length ?? 0) === 0 &&
+    Object.keys(data.examMeta ?? {}).length === 0;
+}
 
 function isHydratedCourseData(data?: CourseData): boolean {
   return Boolean(data && (Object.keys(data.exams).length > 0 || (data.drills?.length ?? 0) > 0));
@@ -178,25 +207,30 @@ async function fetchCourseBankFromSupabase(course: string, version?: string): Pr
 }
 
 export async function loadCourseBank(course: string, data?: CourseData): Promise<CourseBank> {
-  if (data && isHydratedCourseData(data)) return { exams: data.exams, drills: data.drills ?? [] };
+  const courseData = data ?? findCourse(course)?.data;
+  if (isInactiveCourseStub(courseData)) return { exams: {}, drills: [] };
+  if (courseData && isHydratedCourseData(courseData)) return { exams: courseData.exams, drills: courseData.drills ?? [] };
   const now = Date.now();
   const cached = bankCache.get(course);
   if (cached && cached.until > now) return cached.bank;
-  const pending = pendingBanks.get(course);
+  const pendingState = pendingForCall();
+  const pending = pendingState.banks.get(course);
   if (pending) return pending;
-  return trackPending(pendingBanks, course, (async () => {
+  return trackPending(pendingState.banks, course, (async () => {
     const fetched = await fetchCourseBankFromSupabase(course);
-    const bank: CourseBank = { exams: orderExams(fetched.exams, data), drills: fetched.drills };
+    const bank: CourseBank = { exams: orderExams(fetched.exams, courseData), drills: fetched.drills };
     pruneAndSet(bankCache, course, { bank, until: Date.now() + BANK_TTL_MS }, MAX_CACHED_BANKS);
     return bank;
   })());
 }
 
 export async function loadCourseExam(course: string, version: string, data?: CourseData): Promise<Question[] | undefined> {
-  if (data && isHydratedCourseData(data)) {
-    return Object.hasOwn(data.exams, version) ? data.exams[version] : undefined;
+  const courseData = data ?? findCourse(course)?.data;
+  if (isInactiveCourseStub(courseData)) return undefined;
+  if (courseData && isHydratedCourseData(courseData)) {
+    return Object.hasOwn(courseData.exams, version) ? courseData.exams[version] : undefined;
   }
-  if (data?.examMeta && (!Object.hasOwn(data.examMeta, version) || data.examMeta[version]?.total === 0)) return undefined;
+  if (courseData?.examMeta && (!Object.hasOwn(courseData.examMeta, version) || courseData.examMeta[version]?.total === 0)) return undefined;
   const now = Date.now();
   const cachedBank = bankCache.get(course);
   if (cachedBank && cachedBank.until > now) {
@@ -205,9 +239,10 @@ export async function loadCourseExam(course: string, version: string, data?: Cou
   const cacheKey = course + ":" + version;
   const cachedExam = examCache.get(cacheKey);
   if (cachedExam && cachedExam.until > now) return cachedExam.questions;
-  const pending = pendingExams.get(cacheKey);
+  const pendingState = pendingForCall();
+  const pending = pendingState.exams.get(cacheKey);
   if (pending) return pending;
-  return trackPending(pendingExams, cacheKey, (async () => {
+  return trackPending(pendingState.exams, cacheKey, (async () => {
     const fetched = await fetchCourseBankFromSupabase(course, version);
     const questions = Object.hasOwn(fetched.exams, version) ? fetched.exams[version] : undefined;
     if (!questions?.length) return undefined;
@@ -217,20 +252,24 @@ export async function loadCourseExam(course: string, version: string, data?: Cou
 }
 
 export async function hydrateCourseData(course: string, data: CourseData): Promise<CourseData> {
-  if (isHydratedCourseData(data)) return data;
+  if (isInactiveCourseStub(data) || isHydratedCourseData(data)) return data;
   const bank = await loadCourseBank(course, data);
   return { ...data, exams: bank.exams, drills: bank.drills };
 }
 
 export async function loadAllQuestions(course: string, data?: CourseData): Promise<Question[]> {
-  if (data && isHydratedCourseData(data)) return allQuestions(data);
-  const bank = await loadCourseBank(course, data);
+  const courseData = data ?? findCourse(course)?.data;
+  if (isInactiveCourseStub(courseData)) return [];
+  if (courseData && isHydratedCourseData(courseData)) return allQuestions(courseData);
+  const bank = await loadCourseBank(course, courseData);
   return Object.values(bank.exams).flat();
 }
 
 export async function loadQuestionBank(course: string, data?: CourseData): Promise<Question[]> {
-  if (data && isHydratedCourseData(data)) return questionBank(data);
-  const bank = await loadCourseBank(course, data);
+  const courseData = data ?? findCourse(course)?.data;
+  if (isInactiveCourseStub(courseData)) return [];
+  if (courseData && isHydratedCourseData(courseData)) return questionBank(courseData);
+  const bank = await loadCourseBank(course, courseData);
   return [...Object.values(bank.exams).flat(), ...bank.drills];
 }
 
@@ -244,7 +283,8 @@ export async function loadResolveQuestions(
   ids: string[],
   version?: string | null,
 ): Promise<Question[]> {
-  if (data && isHydratedCourseData(data)) return resolveQuestions(data, ids);
+  if (isInactiveCourseStub(data)) return resolveQuestions(data, ids);
+  if (isHydratedCourseData(data)) return resolveQuestions(data, ids);
   if (version) {
     const exam = await loadCourseExam(course, version, data);
     if (exam?.length) {

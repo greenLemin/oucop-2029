@@ -1,4 +1,4 @@
-import { courseExamVersions, hydrateCourseData } from "./catalog";
+import { courseExamVersions, hydrateCourseData, isInactiveCourseStub } from "./catalog";
 import { fileAvailable } from "./files";
 import { applyQuestionCorrections, loadQuestionCorrections } from "./question-grading";
 import type { CourseData, Question } from "./types";
@@ -28,6 +28,11 @@ const revisions = new WeakMap<Question[], { corrections: string; digest: string 
 const noQuestions: Question[] = [];
 
 export async function guestRevisions(course: string, data: CourseData, versions: string[]) {
+  if (!versions.length) return {};
+  if (isInactiveCourseStub(data)) {
+    const digest = await guestBankDigest([]);
+    return Object.fromEntries(versions.map((version) => [version, digest]));
+  }
   const [active, hydrated] = await Promise.all([
     loadQuestionCorrections({ course, user: "" }),
     versions.length ? hydrateCourseData(course, data) : Promise.resolve(data),

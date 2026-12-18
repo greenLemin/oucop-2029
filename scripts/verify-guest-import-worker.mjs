@@ -7,6 +7,16 @@ const server = new URL('../dist/server/', import.meta.url);
 const chunks = (await readdir(server, {recursive:true})).filter(f=>f !== 'index.js' && /\.[cm]?js$/.test(f));
 const fixture = await createGuestStudyFixture();
 const db = fixture.database;
+let strippedPhpCatalogCalls = 0;
+const fixtureOutbound = fixture.outboundService;
+fixture.outboundService = async (request) => {
+  const url = new URL(request.url);
+  if (url.pathname === '/rest/v1/rpc/course_question_bank') {
+    const body = await request.clone().json();
+    if (body.course_id === 'public-health-policy') strippedPhpCatalogCalls++;
+  }
+  return fixtureOutbound(request);
+};
 const worker = new Miniflare({modules:['index.js',...chunks].map(file=>({type:'ESModule',path:fileURLToPath(new URL(file,server))})), modulesRoot:fileURLToPath(server), compatibilityDate:'2026-05-15', compatibilityFlags:['nodejs_compat'], r2Buckets:['BUCKET'], bindings: fixture.bindings, outboundService: fixture.outboundService});
 try {
  const data=JSON.parse(await readFile(new URL('../data/pharmacokinetics.json',import.meta.url),'utf8'));
@@ -89,6 +99,11 @@ try {
   assert.equal(phpRow.score,1);
   assert.equal(JSON.parse(phpRow.state).gradingRevisions['php-v1-q11'],'php-v1-q11-key-c');
  }
+ const phpPool = await worker.dispatchFetch('http://localhost/api/finals/public-health-policy/guest-bank?pool=drills');
+ assert.equal(phpPool.status, 404, 'stripped inactive course guest bank stays unavailable');
+ const phpPage = await worker.dispatchFetch('http://localhost/courses/public-health-policy');
+ assert.equal(phpPage.status, 200, 'stripped inactive course page renders stub');
+ assert.equal(strippedPhpCatalogCalls, 0, 'stripped inactive course performs no catalog RPC');
 
  // Legacy raw-ID row from an interrupted pre-rollout import is migrated and repaired instead of duplicated.
  const premadeState=(record)=>{

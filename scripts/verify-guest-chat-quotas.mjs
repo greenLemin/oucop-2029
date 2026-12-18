@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Miniflare } from "miniflare";
+import { courseQuestionBank } from "./fixture-course-bank.mjs";
 
 const schemaSql = `
 CREATE TABLE finals_ai_active (
@@ -357,6 +358,14 @@ const server = createServer(async (req, res) => {
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify(admitAiCall(body)));
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/course_question_bank" && req.method === "POST") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(await courseQuestionBank(body.course_id, body.exam_version ?? null)));
     return;
   }
   if (url.pathname === "/chat/completions" && req.method === "POST") {

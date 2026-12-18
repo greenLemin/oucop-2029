@@ -1,4 +1,4 @@
-import { courseExamVersions, findCourse, hydrateCourseData, loadCourseExam } from "@/lib/finals/catalog";
+import { courseExamVersions, findCourse, hydrateCourseData, isInactiveCourseStub, loadCourseExam } from "@/lib/finals/catalog";
 import { errorResponse, FinalsError, json } from "@/lib/finals/db";
 import { guestDrillPool, guestQuestions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
 import { guestBankDigest } from "@/lib/finals/guest-practice";
@@ -12,6 +12,7 @@ export async function GET(request: Request, context: { params: Promise<{ course:
     const catalog = findCourse(course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
     const { data } = catalog;
+    if (isInactiveCourseStub(data)) throw new FinalsError("This course is unavailable.", 404);
     const versions = courseExamVersions(data);
     const query = new URL(request.url).searchParams;
     const version = query.get("version");

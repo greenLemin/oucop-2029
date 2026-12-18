@@ -1,6 +1,6 @@
 import { submittedQuestions } from "./attempts";
 import { z } from "zod";
-import { findCourse, loadDrillPool } from "./catalog";
+import { findCourse, loadDrillPool, runWithCatalogRequestScope } from "./catalog";
 import { applyQuestionCorrections } from "./question-grading";
 import { gradeAnswer, sanitizeAnswer } from "./answers";
 import { calculationImportItemSchema } from "./guest-drill-contract";
@@ -148,7 +148,7 @@ async function prepareRecord(record: RecordInput, userId: string) {
 
 export async function importGuestDrillRecords(userId: string, value: unknown) {
   const records = parseBody(value);
-  const prepared = await Promise.all(records.map((record) => prepareRecord(record, userId)));
+  const prepared = await runWithCatalogRequestScope(() => Promise.all(records.map((record) => prepareRecord(record, userId))));
   const database = db();
   const now = Date.now();
   if (records.some(({ createdAt, updatedAt }) => createdAt > now + 5 * 60_000 || updatedAt > now + 5 * 60_000))

@@ -101,6 +101,8 @@ export type CourseData = {
   exams: Record<string, Question[]>;
   drills?: Question[];
   examMeta?: Record<string, { total: number; written: number }>;
+  /** Explicit marker for inactive courses stripped from the default Worker bundle. */
+  inactive?: boolean;
   finalScope?: {
     teaching: Record<string, true | number[]>;
     excludedObjectiveIds: string[];

@@ -8,7 +8,7 @@ import { GuestPractice } from "@/components/finals/GuestPractice";
 import { GuestMerge } from "@/components/finals/GuestMerge";
 import { ChatDesk } from "@/components/chat/ChatDesk";
 import { Materials } from "@/components/finals/Materials";
-import { activeCourses, courseExamMeta, courseExamVersions, findCourse, hydrateCourseData } from "@/lib/finals/catalog";
+import { activeCourses, courseExamMeta, courseExamVersions, findCourse, hydrateCourseData, isInactiveCourseStub } from "@/lib/finals/catalog";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestCoursePractice } from "@/lib/finals/attempts";
@@ -191,7 +191,8 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const tool = get("tool");
   const practiceTool =
     tool === "ai" || tool === "drills" || tool === "premade" ? tool : undefined;
-  const guestPractice = !user && (current === "practice" || current === "review");
+  const inactiveCourse = isInactiveCourseStub(catalog.data);
+  const guestPractice = !user && !inactiveCourse && (current === "practice" || current === "review");
   const guestData = guestPractice ? await hydrateCourseData(course, catalog.data).catch(() => null) : null;
   const guestBankReady = Boolean(guestData && versions.every((version) => Boolean(guestData.exams[version]?.length)));
   const revisions = guestData && guestBankReady ? await guestRevisions(course, guestData, versions).catch(() => null) : null;
