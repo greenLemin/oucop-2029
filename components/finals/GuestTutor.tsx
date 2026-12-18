@@ -383,6 +383,7 @@ export function GuestTutor({
               ref={optionsPopoverRef}
               id={optionsId}
               popover="auto"
+              role="group"
               className={"app-popover " + askStyles.optionsPopover}
               data-placement="top"
               data-align="start"
@@ -516,7 +517,7 @@ export function GuestTutor({
                 </div>
                 <h2>What are you studying?</h2>
                 <p>Ask a question, quiz yourself, or build a study plan using {title} materials.</p>
-                <div className={askStyles.starters} aria-label="Suggested tutor actions">
+                <div className={askStyles.starters} role="group" aria-label="Suggested tutor actions">
                   <button
                     type="button"
                     onClick={() => {

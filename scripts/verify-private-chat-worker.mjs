@@ -407,9 +407,27 @@ try {
   }
 
 
-  assert.equal((await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+  const missingSession = await result(await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+    method: "POST", headers: other,
+  }));
+  assert.equal(missingSession.status, "missing_session");
+  assert.equal(missingSession.threads, 0);
+  assert.equal(missingSession.skills, 0);
+  assert.equal(missingSession.imported, 0);
+  const transfer = await result(await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
     method: "POST", headers: { ...other, Cookie: guestWithCookie.Cookie },
-  })).status, 204);
+  }), 200);
+  assert.equal(transfer.status, "imported");
+  assert.equal(transfer.threads, 1);
+  assert.equal(transfer.skills, 0);
+  assert.ok(transfer.imported >= transfer.threads);
+  const emptyTransfer = await result(await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+    method: "POST", headers: { ...other, Cookie: guestWithCookie.Cookie },
+  }), 200);
+  assert.equal(emptyTransfer.status, "empty");
+  assert.equal(emptyTransfer.threads, 0);
+  assert.equal(emptyTransfer.skills, 0);
+  assert.equal(emptyTransfer.imported, 0);
   assert.equal((await tutor(`/threads/${guestThread.id}`, "GET", guestWithCookie)).status, 404);
   const imported = await result(await tutor(`/threads/${guestThread.id}`, "GET", other));
   assert.equal(imported.attachments[0].id, tutorFile.attachment.id);

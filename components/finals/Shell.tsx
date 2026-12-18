@@ -46,7 +46,7 @@ function CourseSwitcher({
         <ChevronDown size={14} aria-hidden="true" />
       </button>
 
-      <div
+      <nav
         ref={popoverRef}
         id={id}
         popover="auto"
@@ -83,7 +83,7 @@ function CourseSwitcher({
             <strong>All courses</strong>
           </span>
         </a>
-      </div>
+      </nav>
     </>
   );
 }
