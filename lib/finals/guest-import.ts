@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { findCourse, versionTitle } from "./catalog";
+import { findCourse, loadCourseExam, versionTitle } from "./catalog";
 import { gradeAnswer, sanitizeAnswer } from "./answers";
 import { db, FinalsError } from "./db";
 import { applyQuestionCorrections } from "./question-grading";
@@ -51,9 +51,9 @@ function parseBody(value: unknown) {
   return parsed.data.records;
 }
 
-function validRecord(record: ImportRecord) {
+async function validRecord(record: ImportRecord) {
   const catalog = findCourse(record.course);
-  const questions = catalog?.data.exams[record.version];
+  const questions = catalog ? await loadCourseExam(record.course, record.version, catalog.data) : undefined;
   if (!catalog || !questions?.length) throw new FinalsError("A guest record refers to an unavailable exam.", 422);
   const allowed = new Set(questions.map(({ id }) => id));
   if (Object.keys(record.answers).some((id) => !allowed.has(id)) ||
@@ -80,7 +80,7 @@ function validRecord(record: ImportRecord) {
 
 export async function importGuestRecords(userId: string, value: unknown) {
   const records = parseBody(value);
-  const prepared = records.map(validRecord);
+  const prepared = await Promise.all(records.map(validRecord));
   const database = db();
   const now = Date.now();
 

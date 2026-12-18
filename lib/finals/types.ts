@@ -95,6 +95,7 @@ export type CourseData = {
   objectives: Objective[];
   exams: Record<string, Question[]>;
   drills?: Question[];
+  examMeta?: Record<string, { total: number; written: number }>;
   finalScope?: {
     teaching: Record<string, true | number[]>;
     excludedObjectiveIds: string[];

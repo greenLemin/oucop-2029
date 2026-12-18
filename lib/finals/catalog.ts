@@ -38,6 +38,210 @@ export function findCourse(id: string) {
   return { ...summary, data };
 }
 
+export function courseExamMeta(data: Pick<CourseData, "exams" | "examMeta">): Record<string, { total: number; written: number }> {
+  if (data.examMeta) return data.examMeta;
+  return Object.fromEntries(
+    Object.entries(data.exams).map(([version, questions]) => [
+      version,
+      { total: questions.length, written: questions.filter((question) => Boolean(question.fields?.length)).length },
+    ]),
+  );
+}
+
+export function courseExamVersions(data: Pick<CourseData, "exams" | "examMeta">): string[] {
+  return Object.keys(courseExamMeta(data));
+}
+
+export function hasCourseExams(data: Pick<CourseData, "exams" | "examMeta">): boolean {
+  return Object.values(courseExamMeta(data)).some(({ total }) => total > 0);
+}
+
+type CourseBank = { exams: Record<string, Question[]>; drills: Question[] };
+const BANK_TTL_MS = 60_000;
+const MAX_CACHED_BANKS = 2;
+const MAX_CACHED_EXAMS = 6;
+const bankCache = new Map<string, { bank: CourseBank; until: number }>();
+const examCache = new Map<string, { questions: Question[]; until: number }>();
+
+function pruneAndSet<T>(cache: Map<string, { until: number } & T>, key: string, entry: { until: number } & T, max: number) {
+  const now = Date.now();
+  for (const [existingKey, existing] of cache) {
+    if (existing.until <= now) cache.delete(existingKey);
+  }
+  if (!cache.has(key)) {
+    while (cache.size >= max) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  }
+  cache.set(key, entry);
+}
+
+function orderExams(exams: Record<string, Question[]>, data?: CourseData): Record<string, Question[]> {
+  const orderedKeys = data?.examMeta
+    ? [...Object.keys(data.examMeta).filter((version) => Object.hasOwn(exams, version)),
+       ...Object.keys(exams).filter((version) => !Object.hasOwn(data.examMeta!, version))]
+    : Object.keys(exams).sort((a, b) => {
+        const na = Number(/^V(\d+)$/.exec(a)?.[1]);
+        const nb = Number(/^V(\d+)$/.exec(b)?.[1]);
+        return Number.isFinite(na) && Number.isFinite(nb) ? na - nb : a.localeCompare(b);
+      });
+  return Object.fromEntries(orderedKeys.map((version) => [version, exams[version]]));
+}
+
+async function fetchCourseBankFromSupabase(course: string, version?: string): Promise<CourseBank> {
+  const [{ database }, { FinalsError }] = await Promise.all([import("@/db"), import("./db")]);
+  const client = database();
+  const rpc = await client.rpc("course_question_bank", {
+    course_id: course,
+    exam_version: version ?? null,
+  });
+  if (!rpc.error && rpc.data && typeof rpc.data === "object") {
+    const payload = rpc.data as { exams?: Record<string, Question[]>; drills?: Question[] };
+    return {
+      exams: payload.exams && typeof payload.exams === "object" ? payload.exams : {},
+      drills: Array.isArray(payload.drills) ? payload.drills : [],
+    };
+  }
+
+  // Fallback to direct PostgREST queries on primary-key-indexed tables if the
+  // read RPC has not been applied yet.
+  if (version) {
+    const { data: rows, error } = await client
+      .from("practice_questions")
+      .select("payload")
+      .eq("course", course)
+      .eq("version", version)
+      .order("ordinal");
+    if (error || !rows) throw new FinalsError("Course questions are temporarily unavailable.", 503);
+    const questions = rows.map((row) => row.payload as Question);
+    return { exams: questions.length ? { [version]: questions } : {}, drills: [] };
+  }
+
+  const fetchAllPractice = async () => {
+    const all: { version: string; payload: Question }[] = [];
+    for (let offset = 0; ; offset += 1000) {
+      const { data: rows, error } = await client
+        .from("practice_questions")
+        .select("version,payload")
+        .eq("course", course)
+        .order("version")
+        .order("ordinal")
+        .range(offset, offset + 999);
+      if (error || !rows) throw new FinalsError("Course questions are temporarily unavailable.", 503);
+      for (const row of rows) all.push({ version: String(row.version), payload: row.payload as Question });
+      if (rows.length < 1000) break;
+    }
+    return all;
+  };
+  const fetchAllDrills = async () => {
+    const all: Question[] = [];
+    for (let offset = 0; ; offset += 1000) {
+      const { data: rows, error } = await client
+        .from("drills")
+        .select("payload")
+        .eq("course", course)
+        .order("ordinal")
+        .range(offset, offset + 999);
+      if (error || !rows) throw new FinalsError("Course drills are temporarily unavailable.", 503);
+      for (const row of rows) all.push(row.payload as Question);
+      if (rows.length < 1000) break;
+    }
+    return all;
+  };
+  const [practiceRows, drills] = await Promise.all([fetchAllPractice(), fetchAllDrills()]);
+  const exams: Record<string, Question[]> = {};
+  for (const row of practiceRows) {
+    (exams[row.version] ??= []).push(row.payload);
+  }
+  return { exams, drills };
+}
+
+export async function loadCourseBank(course: string, data?: CourseData): Promise<CourseBank> {
+  if (data && (Object.keys(data.exams).length > 0 || (data.drills?.length ?? 0) > 0)) {
+    return { exams: data.exams, drills: data.drills ?? [] };
+  }
+  const now = Date.now();
+  const cached = bankCache.get(course);
+  if (cached && cached.until > now) return cached.bank;
+  const fetched = await fetchCourseBankFromSupabase(course);
+  const bank: CourseBank = { exams: orderExams(fetched.exams, data), drills: fetched.drills };
+  pruneAndSet(bankCache, course, { bank, until: Date.now() + BANK_TTL_MS }, MAX_CACHED_BANKS);
+  return bank;
+}
+
+export async function loadCourseExam(course: string, version: string, data?: CourseData): Promise<Question[] | undefined> {
+  if (data && Object.hasOwn(data.exams, version)) return data.exams[version];
+  if (data?.examMeta && !Object.hasOwn(data.examMeta, version)) return undefined;
+  const now = Date.now();
+  const cachedBank = bankCache.get(course);
+  if (cachedBank && cachedBank.until > now) {
+    return Object.hasOwn(cachedBank.bank.exams, version) ? cachedBank.bank.exams[version] : undefined;
+  }
+  const cacheKey = course + ":" + version;
+  const cachedExam = examCache.get(cacheKey);
+  if (cachedExam && cachedExam.until > now) return cachedExam.questions;
+  const fetched = await fetchCourseBankFromSupabase(course, version);
+  const questions = Object.hasOwn(fetched.exams, version) ? fetched.exams[version] : undefined;
+  if (!questions?.length) return undefined;
+  pruneAndSet(examCache, cacheKey, { questions, until: Date.now() + BANK_TTL_MS }, MAX_CACHED_EXAMS);
+  return questions;
+}
+
+export async function hydrateCourseData(course: string, data: CourseData): Promise<CourseData> {
+  if (Object.keys(data.exams).length > 0 || (data.drills?.length ?? 0) > 0) return data;
+  const bank = await loadCourseBank(course, data);
+  return { ...data, exams: bank.exams, drills: bank.drills };
+}
+
+export async function loadAllQuestions(course: string, data?: CourseData): Promise<Question[]> {
+  if (data && Object.keys(data.exams).length > 0) return allQuestions(data);
+  const bank = await loadCourseBank(course, data);
+  return Object.values(bank.exams).flat();
+}
+
+export async function loadQuestionBank(course: string, data?: CourseData): Promise<Question[]> {
+  if (data && (Object.keys(data.exams).length > 0 || (data.drills?.length ?? 0) > 0)) return questionBank(data);
+  const bank = await loadCourseBank(course, data);
+  return [...Object.values(bank.exams).flat(), ...bank.drills];
+}
+
+export async function loadDrillPool(course: string, data: CourseData): Promise<Question[]> {
+  return drillPool(await hydrateCourseData(course, data));
+}
+
+export async function loadResolveQuestions(
+  course: string,
+  data: CourseData,
+  ids: string[],
+  version?: string | null,
+): Promise<Question[]> {
+  if (Object.keys(data.exams).length > 0 || (data.drills?.length ?? 0) > 0) {
+    return resolveQuestions(data, ids);
+  }
+  if (version) {
+    const exam = await loadCourseExam(course, version, data);
+    if (exam?.length) {
+      const byId = new Map(exam.map((question) => [question.id, question]));
+      if (ids.every((id) => byId.has(id))) {
+        return ids.map((id) => byId.get(id)!);
+      }
+    }
+  }
+  return resolveQuestions(await hydrateCourseData(course, data), ids);
+}
+
+export async function loadDrillQuestions(
+  course: string,
+  data: CourseData,
+  objective: string,
+  count = 10,
+  progress?: ReadonlyMap<string, boolean>,
+): Promise<Question[]> {
+  return drillQuestions(await hydrateCourseData(course, data), objective, count, progress);
+}
+
 export function allQuestions(data: CourseData) {
   return Object.values(data.exams).flat();
 }

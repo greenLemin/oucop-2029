@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { gradedQuestion } from "./attempts";
-import { drillPool, findCourse } from "./catalog";
+import { findCourse, loadDrillPool, loadQuestionBank } from "./catalog";
 import { questionTeachingPages, retrieveEvidence, verifyTeachingQuote } from "./corpus";
 import { config, db, FinalsError, isFinalsError } from "./db";
 import { completeWithOu, OuError, parseOuJson } from "./ou-provider";
@@ -124,9 +124,7 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category) {
       if (citation.quote.length < 24) return null;
       const match = evidence.find(({ id }) => id === citation.id);
       if (!match || !quoteMatchesSource(match.text, citation.quote)) return null;
-      const bundled = !scope.customOnly && scope.data.pages.some((page) => page.documentId === match.source.documentId &&
-        page.page === match.source.page && quoteMatchesSource(page.text, citation.quote));
-      if (!bundled && !await verifyTeachingQuote(scope, match.source, citation.quote, signal)) return null;
+      if (!await verifyTeachingQuote(scope, match.source, citation.quote, signal)) return null;
       proofs.push({ source: match.source, quote: citation.quote });
     }
     return { choice: value.choice, rationale: value.rationale, existingRationaleSupported: value.existingRationaleSupported, proofs };
@@ -225,7 +223,8 @@ async function processReport(report: Report) {
 
 export async function reportQuestion(scope: Scope, input: { attemptId: string; qid: string; category: Category }) {
   await gradedQuestion(scope, input.attemptId, input.qid);
-  const subject = drillPool(scope.data).some(({ id }) => id === input.qid) || Object.values(scope.data.exams).some(exam => exam.some(({ id }) => id === input.qid)) ? "" : scope.user;
+  const bank = await loadQuestionBank(scope.course, scope.data);
+  const subject = bank.some(({ id }) => id === input.qid) ? "" : scope.user;
   const current = await loadQuestionCorrections(scope);
   const basedOn = current.get(input.qid)?.id ?? originalRevision(scope.course, input.qid);
   const now = Date.now();
@@ -306,7 +305,7 @@ export async function rollbackQuestionReport(id: string) {
 
 export async function probeQuestionReport(user: string) {
   const course = findCourse(publicHealthRepair.course);
-  const question: Question | undefined = course && drillPool(course.data).find(({ id }) => id === publicHealthRepair.questionId);
+  const question: Question | undefined = course && (await loadDrillPool(course.id, course.data)).find(({ id }) => id === publicHealthRepair.questionId);
   if (!course || !question || !providerAvailable()) throw new FinalsError("Question review is unavailable.", 503);
   const scope = { course: course.id, data: course.data, customOnly: course.customOnly, user };
   try {

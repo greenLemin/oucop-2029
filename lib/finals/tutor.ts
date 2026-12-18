@@ -1,5 +1,5 @@
 import { gradedQuestion, quizProgress, resultBrief } from "./attempts";
-import { drillPool, findCourse, publicQuestion, reviewQuestion } from "./catalog";
+import { hydrateCourseData, loadCourseExam, loadDrillPool, publicQuestion, reviewQuestion } from "./catalog";
 import { sanitizeAnswer } from "./answers";
 import { db, FinalsError, isFinalsError, ownerAskEnabled } from "./db";
 import { questionTeachingPages, retrieveEvidence, verifiedPracticeKeySource, verifyTeachingQuote } from "./corpus";
@@ -130,7 +130,7 @@ async function explainQuestion(scope: Scope, { attemptId, qid }: TutorTurn, ques
 
 async function explanationEvidence(scope: Scope, graded: Awaited<ReturnType<typeof gradedQuestion>>, signal: AbortSignal) {
   const { question, feedback } = graded;
-  if (scope.customOnly && drillPool(scope.data).some(({ id }) => id === question.id)) {
+  if (scope.customOnly && (await loadDrillPool(scope.course, scope.data)).some(({ id }) => id === question.id)) {
     const query = [question.stem, ...question.options].join(" ");
     const pages = await questionTeachingPages(scope, feedback.sources, query, signal);
     signal.throwIfAborted();
@@ -158,7 +158,8 @@ async function studyReply(
     text: "Course materials cannot provide live patient, insurance, or pharmacy records. You can ask about the underlying course concept.",
   };
   if (mode === "quiz") {
-    const items = bankQuiz(scope.data, topic, history, await quizProgress(scope));
+    const [hydrated, progress] = await Promise.all([hydrateCourseData(scope.course, scope.data), quizProgress(scope)]);
+    const items = bankQuiz(hydrated, topic, history, progress);
     return items.length
       ? { title: "Quick practice quiz", text: "Answer each practice question, then check the reasoning and sources.", items }
       : { title: "No quick quiz for this focus", text: "Choose a broader focus or start a practice drill for this objective." };
@@ -247,11 +248,11 @@ export async function guestTutorTurn(
       throw new FinalsError("Only a submitted exam or checked study question can be explained.", 403);
     let sourceQuestion: Question | undefined;
     if (supplied.version) {
-      sourceQuestion = findCourse(scope.course)?.data.exams[supplied.version]?.find(({ id }) => id === supplied.qid);
+      sourceQuestion = (await loadCourseExam(scope.course, supplied.version, scope.data))?.find(({ id }) => id === supplied.qid);
       if (!sourceQuestion) throw new FinalsError("This question is not in the current course exam.", 422);
       sourceQuestion = (await applyQuestionCorrections({ course: scope.course, user: "" }, [sourceQuestion])).questions[0];
     } else if (supplied.drill) {
-      sourceQuestion = drillPool(scope.data).find(({ id }) => id === supplied.qid);
+      sourceQuestion = (await loadDrillPool(scope.course, scope.data)).find(({ id }) => id === supplied.qid);
       if (!sourceQuestion) throw new FinalsError("This question is not in the current course drill bank.", 422);
     } else {
       if (!supplied.artifact || !supplied.artifactId) throw new FinalsError("This generated exam could not be verified.", 422);
@@ -279,7 +280,7 @@ export async function guestTutorTurn(
     tutorScope = { ...scope, guestObjectiveResults: values.map((value) => ({ ...value, title: objectiveById.get(value.id)!.title })) };
   }
   if (input.mode === "quiz") {
-    const items = bankQuiz(scope.data, input.topic, history, []);
+    const items = bankQuiz(await hydrateCourseData(scope.course, scope.data), input.topic, history, []);
     return items.length
       ? { title: "Quick practice quiz", text: "Answer each practice question, then check the reasoning and sources.", items }
       : { title: "No quick quiz for this focus", text: "Choose a broader focus or start a practice drill for this objective." };

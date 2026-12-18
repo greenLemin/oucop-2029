@@ -1,6 +1,6 @@
 import { submittedQuestions } from "./attempts";
 import { z } from "zod";
-import { drillPool, findCourse } from "./catalog";
+import { findCourse, loadDrillPool } from "./catalog";
 import { applyQuestionCorrections } from "./question-grading";
 import { gradeAnswer, sanitizeAnswer } from "./answers";
 import { calculationImportItemSchema } from "./guest-drill-contract";
@@ -70,7 +70,7 @@ async function prepareRecord(record: RecordInput, userId: string) {
     });
   } else if (record.kind === "catalog") {
     if (new Set(record.questionIds).size !== record.questionIds.length) throw new FinalsError("A guest drill contains duplicate questions.", 422);
-    const bank = new Map(drillPool(catalog.data).map((question) => [question.id, question]));
+    const bank = new Map((await loadDrillPool(catalog.id, catalog.data)).map((question) => [question.id, question]));
     const originals = record.questionIds.map((id) => bank.get(id));
     if (originals.some((question) => !question)) throw new FinalsError("A guest drill contains an unavailable question.", 422);
     questions = originals as Question[];

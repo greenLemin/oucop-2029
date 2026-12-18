@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getAccount } from "@/app/account";
 import { saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
-import { drillPool, findCourse, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
+import { findCourse, loadCourseExam, loadDrillPool, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
 import { calculationObjectives } from "@/lib/finals/custom-capabilities";
 import { advanceGuestBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
@@ -172,9 +172,9 @@ export async function POST(request: Request, context: Context) {
 
     if (action.action === "report-question") {
       const question = action.source.kind === "premade"
-        ? catalog.data.exams[action.source.version]?.find(({ id }) => id === action.source.qid)
+        ? (await loadCourseExam(course, action.source.version, catalog.data))?.find(({ id }) => id === action.source.qid)
         : action.source.kind === "drill"
-          ? drillPool(catalog.data).find(({ id }) => id === action.source.qid)
+          ? (await loadDrillPool(course, catalog.data)).find(({ id }) => id === action.source.qid)
           : (await verifyGuestExamArtifact(action.source.artifact, course)).questions.find(({ id }) => id === action.source.qid);
       if (!question) throw new FinalsError("This question is not available in the current course.", 404);
       const reporterId = guestQuotaId(session);

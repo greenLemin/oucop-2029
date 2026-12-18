@@ -1,3 +1,4 @@
+import { courseExamVersions, hydrateCourseData } from "./catalog";
 import { fileAvailable } from "./files";
 import { applyQuestionCorrections, loadQuestionCorrections } from "./question-grading";
 import type { CourseData, Question } from "./types";
@@ -9,7 +10,7 @@ type Corrections = Awaited<ReturnType<typeof loadQuestionCorrections>>;
 export async function healthExamsUnavailable(course: string, data: CourseData) {
   if (course !== "pharmaceutical-care-i-health-module") return false;
   const files = data.documents.filter(doc => doc.kind === "exam" || doc.kind === "exam-key");
-  return files.length !== Object.keys(data.exams).length * 2 || !await Promise.all(files.map(doc => fileAvailable(course, doc)))
+  return files.length !== courseExamVersions(data).length * 2 || !await Promise.all(files.map(doc => fileAvailable(course, doc)))
     .then(found => found.every(Boolean)).catch(() => false);
 }
 
@@ -26,9 +27,12 @@ export async function guestQuestions(course: string, questions: Question[], corr
 const revisions = new WeakMap<Question[], { corrections: string; digest: string }>();
 
 export async function guestRevisions(course: string, data: CourseData, versions: string[]) {
-  const active = await loadQuestionCorrections({ course, user: "" });
+  const [active, hydrated] = await Promise.all([
+    loadQuestionCorrections({ course, user: "" }),
+    versions.length ? hydrateCourseData(course, data) : Promise.resolve(data),
+  ]);
   return Object.fromEntries(await Promise.all(versions.map(async version => {
-    const questions = data.exams[version];
+    const questions = hydrated.exams[version] ?? [];
     const key = active.size ? JSON.stringify(questions.map(q => active.get(q.id)?.revision)) : "";
     const cached = revisions.get(questions);
     if (cached?.corrections === key) return [version, cached.digest] as const;
