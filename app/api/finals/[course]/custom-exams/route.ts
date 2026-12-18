@@ -1,7 +1,7 @@
 import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
 import { findCourse } from "@/lib/finals/catalog";
-import { calculationObjectives } from "@/lib/finals/custom-capabilities";
+import { calculationCapabilities, calculationObjectives } from "@/lib/finals/custom-capabilities";
 import { generationCorpusReady } from "@/lib/finals/corpus";
 import { advanceBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
 import { buildState, createSaved, deleteSaved, customSummary, findSaved, listSaved, renameSaved, setSavedStatus } from "@/lib/finals/custom-store";
@@ -104,6 +104,7 @@ export async function GET(request: Request, context: Context) {
       corpusReady(scope),
     ]);
     return json({ ...library, calculationObjectives: calculationObjectives(scope.course),
+      calculationTemplates: calculationCapabilities(scope.course),
       generationReady: generationAvailable, corpusReady: indexed,
       generationMode: indexed ? "grounded" : "hybrid",
       generationIssue: !generationAvailable ? "AI exam generation is currently unavailable." : undefined,

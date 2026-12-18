@@ -177,6 +177,9 @@ export const finalsReviewState = sqliteTable("finals_review_state", {
   dueAt: integer("due_at"),
   dueFromFlag: integer("due_from_flag").notNull().default(0),
   streak: integer("streak").notNull().default(0),
+  easeX100: integer("ease_x100").notNull().default(250),
+  intervalMinutes: integer("interval_minutes").notNull().default(0),
+  lapses: integer("lapses").notNull().default(0),
   lastSubmissionAt: integer("last_submission_at").notNull().default(0),
   lastSubmissionId: text("last_submission_id").notNull().default(""),
 }, (table) => [
