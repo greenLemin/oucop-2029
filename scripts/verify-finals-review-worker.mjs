@@ -22,7 +22,8 @@ const api = "http://localhost/api/finals/" + course;
 const data = JSON.parse(await readFile(new URL("../data/" + course + ".json", import.meta.url), "utf8"));
 const [question] = data.exams.V1;
 const day = 86_400_000;
-const old = Date.now() - 10 * day;
+const now = Date.now();
+const old = now - 10 * day;
 
 async function call(user, query = "", payload, status = 200) {
   const response = await worker.dispatchFetch(api + query, {
@@ -138,7 +139,7 @@ try {
   await seed({
     user: learner, questions: [futureQuestion], submittedAt: Date.now(), correct: false, reviewSynced: 2, title: "Due review drill",
   }).statement.run();
-  assert.equal((await review(learner)).dueCount, 5);
+  assert.equal((await review(learner)).dueCount, 7, "dueCount reports the uncapped overdue total");
   assert.equal((await rowFor(learner, batch.at(-1).id)).missed, 0, "large question sets span D1 statements");
   assert.equal((await rowFor(learner, futureQuestion.id)).missed, 1);
   assert.ok((await rowFor(learner, futureQuestion.id)).due_at > Date.now(), "a miss from a due drill is scheduled for tomorrow");
@@ -173,6 +174,10 @@ try {
   assert.equal((await rowFor(learner, flagged)).due_at, drill.submittedAt + day, "unflagging does not change the schedule");
 
   await forceDue(scheduled);
+  const dueOnlyQueue = await review(learner);
+  const scheduledItem = dueOnlyQueue.items.find((item) => item.id === scheduled);
+  assert.ok(scheduledItem && !scheduledItem.missed && !scheduledItem.flagged && scheduledItem.dueAt <= Date.now(),
+    "due-only spaced-repetition items appear in reviewQueue.items");
   const forcedScheduled = await rowFor(learner, scheduled);
   assert.equal(forcedScheduled.due_at, old - day);
   assert.ok(forcedScheduled.due_at > forcedScheduled.last_submission_at,
@@ -225,6 +230,42 @@ try {
   await review(learner);
   assert.equal((await rowFor(learner, pendingFlagQuestion.id)).flagged, 0, "explicit unflag blocks pending-sync flag backfill");
   assert.equal((await database.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(evenOlderPendingFlag.id).first()).review_synced, 1);
+
+  const backlogUser = "review-backlog";
+  const backlogQuestions = Array.from({ length: 8 }, (_, index) => ({ ...question, id: "backlog-due-" + index }));
+  await database.batch(backlogQuestions.map((item, index) => seed({
+    user: backlogUser, questions: [item], submittedAt: old + index * 1000, correct: false,
+  }).statement));
+  const backlogQueue = await review(backlogUser);
+  assert.equal(backlogQueue.dueCount, 8, "dueCount is uncapped when 8 questions are overdue");
+  const backlogDrill = await startDue(backlogUser);
+  assert.equal(backlogDrill.questions.length, 5, "due drill remains capped at 5 questions");
+  assert.deepEqual(backlogDrill.questions.map(({ id }) => id), backlogQuestions.slice(0, 5).map(({ id }) => id),
+    "due drill selects the 5 earliest due questions");
+
+  const dueOnlyUser = "review-due-only";
+  const dueOnlyQuestions = Array.from({ length: 3 }, (_, index) => ({ ...question, id: "due-only-" + index }));
+  await database.batch(dueOnlyQuestions.map((item, index) => seed({
+    user: dueOnlyUser, questions: [item], submittedAt: old - 5 * day + index * 1000,
+    correct: true, title: "Due review drill",
+  }).statement));
+  const dueOnlyResult = await review(dueOnlyUser);
+  assert.equal(dueOnlyResult.dueCount, 3, "due-only user sees all 3 overdue items in dueCount");
+  assert.equal(dueOnlyResult.items.length, 3, "due-only items are included in reviewQueue.items");
+  assert.ok(dueOnlyResult.items.every((item) => !item.missed && !item.flagged && typeof item.dueAt === "number" && item.dueAt <= Date.now()),
+    "all 3 items are due-only");
+  const dueOnlyReview = await call(dueOnlyUser, "", {
+    action: "start", id: crypto.randomUUID(), mode: "study", focus: "review",
+  });
+  assert.equal(dueOnlyReview.title, "Review drill");
+  assert.deepEqual(dueOnlyReview.questions.map(({ id }) => id).sort(), dueOnlyQuestions.map(({ id }) => id).sort(),
+    "general review all includes due-only items");
+  await call(dueOnlyUser, "", {
+    action: "start", id: crypto.randomUUID(), mode: "study", focus: "review", reviewFilter: "missed",
+  }, 404);
+  await call(dueOnlyUser, "", {
+    action: "start", id: crypto.randomUUID(), mode: "study", focus: "review", reviewFilter: "flagged",
+  }, 404);
 
   const flagDueUser = "review-flag-due";
   const flagDueQuestion = { ...question, id: "due-flag-only-question" };
@@ -308,7 +349,14 @@ try {
     action: "start", id: crypto.randomUUID(), mode: "study", focus: "review",
   });
   assert.equal(staleReviewDrill.title, "Review drill");
-  assert.deepEqual(staleReviewDrill.questions.map(({ id }) => id), [activeMissQuestion.id]);
+  assert.deepEqual(staleReviewDrill.questions.map(({ id }) => id).sort(),
+    [activeMissQuestion.id, staleReviewQuestion.id].sort(),
+    "startAttempt review path reconciles stale row and includes it as due-only");
+  const staleMissOnlyDrill = await call(staleReviewUser, "", {
+    action: "start", id: crypto.randomUUID(), mode: "study", focus: "review", reviewFilter: "missed",
+  });
+  assert.deepEqual(staleMissOnlyDrill.questions.map(({ id }) => id), [activeMissQuestion.id],
+    "missed filter excludes due-only reconciled rows");
   const staleReviewRow = await rowFor(staleReviewUser, staleReviewQuestion.id);
   assert.equal(staleReviewRow.due_at, old + 3 * day, "startAttempt review path reconciles stale row +3d");
   assert.equal(staleReviewRow.streak, 1);
