@@ -12,7 +12,6 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { AppearanceControl } from "@/components/finals/Appearance";
 import { useModalFocusTrap } from "@/hooks/use-modal-focus-trap";
 import type { Model, Thread } from "./types";
 
@@ -20,8 +19,10 @@ const MOBILE_DRAWER_INERT_SELECTORS = [".skip-link"] as const;
 
 type Props = {
   children?: React.ReactNode;
+  embedded?: boolean;
   backHref?: string;
   busy?: boolean;
+  loadingThreads?: boolean;
   open: boolean;
   mobileOpen: boolean;
   returnFocusRef?: RefObject<HTMLElement | null>;
@@ -41,7 +42,7 @@ type Props = {
 };
 
 export function ChatSidebar({
-  children, backHref, busy,
+  children, embedded = false, backHref, busy, loadingThreads = false,
   open,
   mobileOpen,
   returnFocusRef,
@@ -93,11 +94,15 @@ export function ChatSidebar({
         aria-label="Chats"
       >
         <div className="chat-sidebar-top">
-          {/* Plain <a> avoids Vinext 1.0.0-beta.5 <Link href="/"> RSC prefetch TypeError */}
-          <a href={backHref ?? "/"} className="chat-back">
-            <ArrowLeft size={16} aria-hidden="true" />
-            <span>{backHref ? "Back to course" : "Study desk"}</span>
-          </a>
+          {embedded ? (
+            <h2 className="chat-sidebar-heading">Chats</h2>
+          ) : (
+            /* Plain <a> avoids Vinext 1.0.0-beta.5 <Link href="/"> RSC prefetch TypeError */
+            <a href={backHref ?? "/"} className="chat-back">
+              <ArrowLeft size={16} aria-hidden="true" />
+              <span>{backHref ? "Back to course" : "Study desk"}</span>
+            </a>
+          )}
           <button
             type="button"
             className="chat-icon-btn chat-sidebar-close-mobile"
@@ -135,7 +140,14 @@ export function ChatSidebar({
         </div>
 
         <nav className="chat-thread-list" aria-label="Chat history">
-          {threads.length === 0 ? (
+          {loadingThreads ? (
+            <div className="chat-sidebar-skeleton" role="status" aria-label="Loading saved chats">
+              <span className="chat-skeleton-row" style={{ width: "100%" }} aria-hidden="true" />
+              <span className="chat-skeleton-row" style={{ width: "84%" }} aria-hidden="true" />
+              <span className="chat-skeleton-row" style={{ width: "76%" }} aria-hidden="true" />
+              <span className="sr-only">Loading saved chats…</span>
+            </div>
+          ) : threads.length === 0 ? (
             <p className="chat-sidebar-empty">
               {search.trim() ? "No matching chats." : "No saved chats yet."}
             </p>
@@ -191,35 +203,36 @@ export function ChatSidebar({
           )}
         </nav>
 
-        <div className="chat-sidebar-footer">
-          {children}
-          <AppearanceControl placement="top" align="start" variant="sidebar" />
-          {owner && (
-            <button
-              type="button"
-              className="chat-status-btn"
-              onClick={onOpenModelStatus}
-            >
-              <Activity size={15} aria-hidden="true" />
-              <span>Model status</span>
-              <span
-                className={
-                  "chat-status-state " +
-                  (verifiedCount > 0 ? "is-ready" : "is-warn")
-                }
+        {(children || owner) && (
+          <div className="chat-sidebar-footer">
+            {children}
+            {owner && (
+              <button
+                type="button"
+                className="chat-status-btn"
+                onClick={onOpenModelStatus}
               >
+                <Activity size={15} aria-hidden="true" />
+                <span>Model status</span>
                 <span
                   className={
-                    "chat-status-dot " +
+                    "chat-status-state " +
                     (verifiedCount > 0 ? "is-ready" : "is-warn")
                   }
-                  aria-hidden="true"
-                />
-                <span>{verifiedCount > 0 ? "Ready" : "Check"}</span>
-              </span>
-            </button>
-          )}
-        </div>
+                >
+                  <span
+                    className={
+                      "chat-status-dot " +
+                      (verifiedCount > 0 ? "is-ready" : "is-warn")
+                    }
+                    aria-hidden="true"
+                  />
+                  <span>{verifiedCount > 0 ? "Ready" : "Check"}</span>
+                </span>
+              </button>
+            )}
+          </div>
+        )}
       </aside>
     </>
   );
