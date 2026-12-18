@@ -10,7 +10,8 @@ import { dueDrillTitle, listDueReview, listDueReviewStatement, listReviewState, 
 import type { ReviewFilter, ReviewStateRow } from "./review-state";
 import { DEFAULT_DAILY_REVIEW_CAP, examDateCutoff, MAX_DAILY_REVIEW_CAP, normalizeDailyReviewCap } from "./study-plan";
 import { practiceKeySource } from "./tutor-study";
-import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, Question, ReviewItem, VersionActivity } from "./types";
+import { choices } from "./types";
+import type { Answer, Attempt, AttemptState, AttemptSummary, Choice, CourseData, Question, ReviewItem, VersionActivity } from "./types";
 
 type Scope = { user: string; course: string; data: CourseData; customOnly?: boolean };
 type AttemptRow = {
@@ -43,7 +44,7 @@ type Start = {
 const FINAL_SYNC_MS = 2000;
 const calculationTitle = "PK calculation drill";
 
-type Save = { finalSync?: boolean; id: string; revision: number; qid?: string; answer?: Answer; flagged?: boolean; cursor?: number; check?: boolean };
+type Save = { finalSync?: boolean; id: string; revision: number; qid?: string; answer?: Answer; flagged?: boolean; eliminated?: Choice[]; cursor?: number; check?: boolean };
 
 function parse(row: AttemptRow): AttemptState {
   return JSON.parse(row.state) as AttemptState;
@@ -114,7 +115,7 @@ async function view(row: AttemptRow, scope: Scope, cache?: ReviewRequestCache): 
   }
   return {
     ...summary(row, data), serverTime: Date.now(), revision: row.revision, questions: questions.map(publicQuestion), answers: state.answers,
-    flags: [...flags], cursor: state.cursor, feedback: Object.fromEntries(reviews.map((review) => [review.id, review])),
+    flags: [...flags], ...(state.eliminated && Object.keys(state.eliminated).length ? { eliminated: state.eliminated } : {}), cursor: state.cursor, feedback: Object.fromEntries(reviews.map((review) => [review.id, review])),
     objectives: row.submitted_at === null ? [] : objectiveScores(data.objectives, reviews),
   };
 }
@@ -560,7 +561,7 @@ export async function saveAttempt(scope: Scope, input: Save) {
   if (row.submitted_at !== null) return view(row, scope);
   const now = Date.now();
   const finalSync = Boolean(input.finalSync && input.qid && typeof input.answer === "object" &&
-    input.cursor === undefined && input.flagged === undefined && !input.check);
+    input.cursor === undefined && input.flagged === undefined && input.eliminated === undefined && !input.check);
   if (input.finalSync && !finalSync) return view(row, scope);
   const grace = finalSync ? FINAL_SYNC_MS : 0;
   if (row.deadline !== null && now >= row.deadline + grace) return getAttempt(scope, input.id);
@@ -574,9 +575,21 @@ export async function saveAttempt(scope: Scope, input: Save) {
     if (!state.questionIds.includes(input.qid)) throw new FinalsError("That question is unavailable.", 404);
     const qid = input.qid;
     const checked = state.checked.includes(qid);
-    const question = !checked && (input.answer !== undefined || input.check)
+    const question = !checked && (input.answer !== undefined || input.check || input.eliminated !== undefined)
       ? (await questionsFor(scope, row, state)).questions.find(({ id }) => id === qid)
       : undefined;
+    if (input.eliminated !== undefined && !checked) {
+      if (!question) throw new FinalsError("That question is unavailable.", 404);
+      if (!question.fields?.length) {
+        const valid = choices.slice(0, question.options.length);
+        const nextEliminated = valid.filter((choice) => input.eliminated!.includes(choice));
+        const map = { ...state.eliminated };
+        if (nextEliminated.length) map[qid] = nextEliminated;
+        else delete map[qid];
+        if (Object.keys(map).length) state.eliminated = map;
+        else delete state.eliminated;
+      }
+    }
     if (input.answer !== undefined && !checked) {
       if (!question) throw new FinalsError("That question is unavailable.", 404);
       if (finalSync && !question.fields?.length) return view(row, scope);
@@ -584,6 +597,14 @@ export async function saveAttempt(scope: Scope, input: Save) {
       if (answer === undefined) throw new FinalsError("That response does not match the question.");
       if (typeof answer === "object" && !Object.keys(answer).length) delete state.answers[qid];
       else state.answers[qid] = answer;
+      if (typeof answer === "string" && state.eliminated?.[qid]?.includes(answer)) {
+        const remaining = state.eliminated[qid].filter((choice) => choice !== answer);
+        const map = { ...state.eliminated };
+        if (remaining.length) map[qid] = remaining;
+        else delete map[qid];
+        if (Object.keys(map).length) state.eliminated = map;
+        else delete state.eliminated;
+      }
     }
     if (input.flagged === true && !state.flags.includes(qid)) state.flags.push(qid);
     if (input.flagged === false) state.flags = state.flags.filter((flag) => flag !== qid);

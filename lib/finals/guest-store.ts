@@ -1,5 +1,6 @@
 import { answerComplete, fieldCorrect, gradeAnswer, sanitizeAnswer, writtenValues } from "@/lib/finals/answers";
-import type { Answer, Attempt, AttemptSummary, Objective, Question, QuestionReview, QuestionView } from "@/lib/finals/types";
+import { choices } from "@/lib/finals/types";
+import type { Answer, Attempt, AttemptSummary, Choice, Objective, Question, QuestionReview, QuestionView } from "@/lib/finals/types";
 import type { CalculationImportItem } from "./calculation-templates";
 import type { GuestDrillExportRecord } from "./guest-drill-contract";
 import { guestBankDigest, type GuestBank } from "./guest-practice";
@@ -14,7 +15,7 @@ const writtenSyncGraceMs = 2_000;
 export type GuestRecord = {
   id: string; course: string; version: string | null; kind?: "premade" | "drill" | "ai"; drillType?: "catalog" | "calculation"; title?: string; guestAIId?: string;
   mode: "exam" | "study"; createdAt: number; updatedAt: number;
-  deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
+  deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; eliminated?: Record<string, Choice[]>; checked: string[]; cursor: number;
   questions: Question[];
   bankRevision?: string;
   reviewSources?: string[];
@@ -128,7 +129,7 @@ function toAttempt(item: GuestRecord, objectives: Objective[], gradingDeferred =
     return matching.length ? [{ ...objective, total: matching.length, correct: matching.filter((r) => r.correct).length }] : [];
   });
   return { ...summary(item), ...(gradingDeferred ? { gradingDeferred: true } : {}), serverTime: Date.now(), revision: 0, questions: item.questions.map(viewQuestion), answers: item.answers,
-    flags: item.flags, cursor: item.cursor, feedback, objectives: objectiveScores };
+    flags: item.flags, ...(item.eliminated && Object.keys(item.eliminated).length ? { eliminated: item.eliminated } : {}), cursor: item.cursor, feedback, objectives: objectiveScores };
 }
 
 function preset(item: GuestRecord) { return item.kind === "premade" || item.kind === undefined && typeof item.version === "string"; }
@@ -357,7 +358,7 @@ function newGuestRecord(course: string, version: string | null, kind: "premade" 
   return { id: crypto.randomUUID(), course, version, kind, ...(drillType ? { drillType } : {}), title, ...(guestAIId ? { guestAIId } : {}), mode, createdAt: now, updatedAt: now,
     deadline: minutes ? now + minutes * 60_000 : null, submittedAt: null, answers: {}, flags: [], checked: [], cursor: 0, questions: compactQuestions };
 }
-export async function updateGuestAttempt(course: string, id: string, changes: { qid?: string; answer?: Answer; flagged?: boolean; cursor?: number; check?: boolean; submit?: boolean; finalSync?: boolean }, objectives: Objective[], correctionsUnavailable = false): Promise<Attempt | undefined> {
+export async function updateGuestAttempt(course: string, id: string, changes: { qid?: string; answer?: Answer; flagged?: boolean; eliminated?: Choice[]; cursor?: number; check?: boolean; submit?: boolean; finalSync?: boolean }, objectives: Objective[], correctionsUnavailable = false): Promise<Attempt | undefined> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, "readwrite");
@@ -385,12 +386,41 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
         result = toAttempt(item, objectives, true);
         return;
       }
-      const next: GuestRecord = { ...item, answers: { ...item.answers }, flags: [...item.flags], checked: [...item.checked], updatedAt: now };
+      const next: GuestRecord = {
+        ...item,
+        answers: { ...item.answers },
+        flags: [...item.flags],
+        ...(item.eliminated ? { eliminated: { ...item.eliminated } } : {}),
+        checked: [...item.checked],
+        updatedAt: now,
+      };
+      const expiredNow = next.deadline !== null && next.deadline <= now;
+      if (!expiredNow && changes.qid && changes.eliminated !== undefined && next.questions.some((q) => q.id === changes.qid) &&
+          !(next.mode === "study" && next.checked.includes(changes.qid))) {
+        const q = next.questions.find(({ id: qid }) => qid === changes.qid)!;
+        if (!q.fields?.length) {
+          const valid = choices.slice(0, q.options.length);
+          const nextEliminated = valid.filter((choice) => changes.eliminated!.includes(choice));
+          const map = { ...next.eliminated };
+          if (nextEliminated.length) map[changes.qid] = nextEliminated;
+          else delete map[changes.qid];
+          if (Object.keys(map).length) next.eliminated = map;
+          else delete next.eliminated;
+        }
+      }
       if (changes.qid && changes.answer !== undefined && next.questions.some((q) => q.id === changes.qid) &&
           !(next.mode === "study" && next.checked.includes(changes.qid))) {
         const q = next.questions.find(({ id: qid }) => qid === changes.qid)!;
         const answer = sanitizeAnswer(q, typeof changes.answer === "object" ? writtenValues(changes.answer) : changes.answer);
         if (answer === undefined) delete next.answers[changes.qid]; else next.answers[changes.qid] = answer;
+        if (typeof answer === "string" && next.eliminated?.[changes.qid]?.includes(answer)) {
+          const remaining = next.eliminated[changes.qid].filter((choice) => choice !== answer);
+          const map = { ...next.eliminated };
+          if (remaining.length) map[changes.qid] = remaining;
+          else delete map[changes.qid];
+          if (Object.keys(map).length) next.eliminated = map;
+          else delete next.eliminated;
+        }
       }
       if (changes.qid && changes.flagged !== undefined) next.flags = changes.flagged ? [...new Set([...next.flags, changes.qid])] : next.flags.filter((qid) => qid !== changes.qid);
       if (changes.qid && changes.flagged !== undefined) queueGlobalFlagSync(store, course, id, changes.qid, changes.flagged, next.updatedAt);
