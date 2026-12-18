@@ -31,6 +31,7 @@ import {
 import {SaveResponse,cardLines,type Library} from "./StudyOptions";
 import { cleanSourceLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
+import type { TutorCourse } from "./tutorContext";
 import {
   buildSiblingMap,
   findBranchLeaf,
