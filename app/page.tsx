@@ -22,7 +22,7 @@ const courses = activeCourses.map(({ id, title, code, customOnly }) => {
 
 export default async function Launcher() {
   const user = await getAccount();
-  const canChat = chatAllowed(user);
+  const canChat = chatAllowed();
   const [resume, recent] = user ? await Promise.all([
     latestLauncherPractice(user.userId).catch(() => null),
     latestLauncherResult(user.userId).catch(() => null),
@@ -39,7 +39,7 @@ export default async function Launcher() {
       <main className="frame launcher" id="main-content">
         {user && <GuestMerge />}
         <Bookshelf courses={courses} signedIn={Boolean(user)} resume={resume} recent={recent} />
-        {canChat && (
+        {user && isOwner(user) && (
           <div className="owner-tools">
             <a className="text-link" href={"/settings/question-reports"} rel="noreferrer">Question maintenance</a>
           </div>

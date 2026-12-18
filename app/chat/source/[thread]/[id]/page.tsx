@@ -1,8 +1,7 @@
 import { notFound } from "next/navigation";
 import { ArrowLeft, Download, FileText } from "lucide-react";
-import { getAccount } from "@/app/account";
+import { chatIdentityFromHeaders } from "@/lib/chat/access";
 import { AppearanceControl } from "@/components/finals/Appearance";
-import { chatAllowed } from "@/lib/chat/access";
 import { db } from "@/lib/finals/db";
 
 export const dynamic = "force-dynamic";
@@ -12,8 +11,8 @@ type Props = {
 };
 
 export default async function SourcePage({ params, searchParams }: Props) {
-  const user = await getAccount();
-  if (!user || !chatAllowed(user)) notFound();
+  const user = await chatIdentityFromHeaders();
+  if (!user) notFound();
   const { thread, id } = await params;
   const { chunk, t } = await searchParams;
   const file = await db()
