@@ -1,9 +1,11 @@
 import { answerComplete, fieldCorrect, gradeAnswer, sanitizeAnswer, writtenValues } from "@/lib/finals/answers";
-import type { Answer, Attempt, AttemptSummary, Objective, Question, QuestionReview, QuestionView } from "@/lib/finals/types";
+import { choices } from "@/lib/finals/types";
+import type { Answer, Attempt, AttemptSummary, Choice, Objective, Question, QuestionReview, QuestionView } from "@/lib/finals/types";
 import type { CalculationImportItem } from "./calculation-templates";
 import type { GuestDrillExportRecord } from "./guest-drill-contract";
 import { guestBankDigest, type GuestBank } from "./guest-practice";
 import { versionTitle } from "./premade";
+import { scheduleQuestionReview } from "./study-plan";
 
 const dbName = "p2-finals-guest-v1";
 const storeName = "attempts";
@@ -13,7 +15,7 @@ const writtenSyncGraceMs = 2_000;
 export type GuestRecord = {
   id: string; course: string; version: string | null; kind?: "premade" | "drill" | "ai"; drillType?: "catalog" | "calculation"; title?: string; guestAIId?: string;
   mode: "exam" | "study"; createdAt: number; updatedAt: number;
-  deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
+  deadline: number | null; pausedAt?: number; pausedRemainingMs?: number; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; eliminated?: Record<string, Choice[]>; checked: string[]; cursor: number;
   questions: Question[];
   bankRevision?: string;
   reviewSources?: string[];
@@ -24,6 +26,12 @@ export type GuestAIRecord = {
   continuation?: string; artifact?: string; status: string; build?: unknown; settings?: unknown; lastError?: string; manualPause?: boolean; lease?: { owner: string; until: number };
   pendingStep?: { id: string; action: "advance" | "resume"; createdAt: number };
 };
+export type GuestAIAttemptLinks = {
+  openAttemptId: string | null;
+  latestSubmittedAttemptId: string | null;
+  hasAttempts: boolean;
+};
+export type GuestAISummary = GuestAIRecord & GuestAIAttemptLinks;
 export type GuestAIImportAttempt = {
   id: string; guestAIId: string; mode: "exam" | "study"; createdAt: number; updatedAt: number;
   deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
@@ -34,7 +42,19 @@ export type GuestTutorChat = { id: string; course: string; title: string; create
 export type GuestTutorAttemptContext = { id: string; title: string; mode: "exam" | "study"; version: string | null; guestAIId?: string;
   submittedAt: number | null; questions: { id: string; stem: string; correct: boolean; answered: Answer | null }[];
   objectives: { id: string; correct: number; total: number }[] };
-export type GuestReviewItem = { dueAt?:number; question: Question; review: QuestionReview; attemptId: string; flagged: boolean; missed: boolean; updatedAt: number };
+export type GuestReviewItem = {
+  dueAt?: number;
+  streak?: number;
+  ease?: number;
+  intervalMinutes?: number;
+  lapses?: number;
+  question: Question;
+  review: QuestionReview;
+  attemptId: string;
+  flagged: boolean;
+  missed: boolean;
+  updatedAt: number;
+};
 export type GuestAttemptSummary = AttemptSummary & { needsRefresh?: boolean };
 
 function openDb(): Promise<IDBDatabase> {
@@ -86,7 +106,10 @@ async function transact<T>(mode: IDBTransactionMode, operation: (store: IDBObjec
 function summary(item: GuestRecord, needsRefresh = false): GuestAttemptSummary {
   return { id: item.id, version: item.version, kind: item.kind ?? (item.version ? "premade" : "drill"),
     title: item.title ?? (item.version ? versionTitle(item.version) : "Quick drill"), mode: item.mode, createdAt: item.createdAt,
-    updatedAt: item.updatedAt, deadline: item.deadline, submittedAt: item.submittedAt, score: item.submittedAt === null ? null : item.questions.filter((q) => review(q, item.answers[q.id]).correct).length,
+    updatedAt: item.updatedAt, deadline: item.deadline,
+    ...(typeof item.pausedAt === "number" && typeof item.pausedRemainingMs === "number"
+      ? { pausedAt: item.pausedAt, pausedRemainingMs: item.pausedRemainingMs } : {}),
+    submittedAt: item.submittedAt, score: item.submittedAt === null ? null : item.questions.filter((q) => review(q, item.answers[q.id]).correct).length,
     total: item.questions.length, answered: item.questions.filter((q) => answerComplete(q, item.answers[q.id])).length, ...(needsRefresh ? { needsRefresh: true } : {}) };
 }
 function viewQuestion(question: Question): QuestionView {
@@ -115,7 +138,7 @@ function toAttempt(item: GuestRecord, objectives: Objective[], gradingDeferred =
     return matching.length ? [{ ...objective, total: matching.length, correct: matching.filter((r) => r.correct).length }] : [];
   });
   return { ...summary(item), ...(gradingDeferred ? { gradingDeferred: true } : {}), serverTime: Date.now(), revision: 0, questions: item.questions.map(viewQuestion), answers: item.answers,
-    flags: item.flags, cursor: item.cursor, feedback, objectives: objectiveScores };
+    flags: item.flags, ...(item.eliminated && Object.keys(item.eliminated).length ? { eliminated: item.eliminated } : {}), cursor: item.cursor, feedback, objectives: objectiveScores };
 }
 
 function preset(item: GuestRecord) { return item.kind === "premade" || item.kind === undefined && typeof item.version === "string"; }
@@ -260,7 +283,7 @@ export async function getGuestAttempt(course: string, id: string, objectives: Ob
   if (!current && saved.submittedAt !== null)
     throw new Error("Could not verify the current answer key. Your results are saved. Refresh to try again.");
   const item = current ?? saved;
-  if (current && item.submittedAt === null && item.deadline !== null && item.deadline <= Date.now())
+  if (current && item.submittedAt === null && !(typeof item.pausedAt === "number" && typeof item.pausedRemainingMs === "number") && item.deadline !== null && item.deadline <= Date.now())
     return updateGuestAttempt(course, id, { submit: true }, objectives);
   return toAttempt(item, objectives, !current);
 }
@@ -288,7 +311,7 @@ export async function startGuestDrill(course: string, title: string, questions: 
 }
 // Rebuild a study set from the original submissions, including AI and written questions.
 export async function startGuestReview(course: string, sources: { attemptId: string; qid?: string }[],
-  banks: GuestBanks) {
+  banks: GuestBanks, title?: string) {
   const records = new Map<string, GuestRecord>();
   const questions: Question[] = [];
   const reviewSources: string[] = [];
@@ -308,7 +331,7 @@ export async function startGuestReview(course: string, sources: { attemptId: str
     }
   }
   if (!questions.length) throw new Error("There are no missed questions to retry.");
-  const item = newGuestRecord(course, null, "drill", sources[0].qid ? "Review drill" : "Retry missed questions", questions, "study");
+  const item = newGuestRecord(course, null, "drill", title ?? (sources[0].qid ? "Review drill" : "Retry missed questions"), questions, "study");
   item.reviewSources = reviewSources;
   await transact("readwrite", store => store.add(item));
   return summary(item);
@@ -344,7 +367,7 @@ function newGuestRecord(course: string, version: string | null, kind: "premade" 
   return { id: crypto.randomUUID(), course, version, kind, ...(drillType ? { drillType } : {}), title, ...(guestAIId ? { guestAIId } : {}), mode, createdAt: now, updatedAt: now,
     deadline: minutes ? now + minutes * 60_000 : null, submittedAt: null, answers: {}, flags: [], checked: [], cursor: 0, questions: compactQuestions };
 }
-export async function updateGuestAttempt(course: string, id: string, changes: { qid?: string; answer?: Answer; flagged?: boolean; cursor?: number; check?: boolean; submit?: boolean; finalSync?: boolean }, objectives: Objective[], correctionsUnavailable = false): Promise<Attempt | undefined> {
+export async function updateGuestAttempt(course: string, id: string, changes: { qid?: string; answer?: Answer; flagged?: boolean; eliminated?: Choice[]; cursor?: number; check?: boolean; submit?: boolean; finalSync?: boolean; pause?: boolean; resume?: boolean }, objectives: Objective[], correctionsUnavailable = false): Promise<Attempt | undefined> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, "readwrite");
@@ -372,21 +395,67 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
         result = toAttempt(item, objectives, true);
         return;
       }
-      const next: GuestRecord = { ...item, answers: { ...item.answers }, flags: [...item.flags], checked: [...item.checked], updatedAt: now };
-      if (changes.qid && changes.answer !== undefined && next.questions.some((q) => q.id === changes.qid) &&
+      const next: GuestRecord = {
+        ...item,
+        answers: { ...item.answers },
+        flags: [...item.flags],
+        ...(item.eliminated ? { eliminated: { ...item.eliminated } } : {}),
+        checked: [...item.checked],
+        updatedAt: now,
+      };
+      const currentlyPaused = typeof next.pausedAt === "number" && typeof next.pausedRemainingMs === "number";
+      if (changes.pause && !currentlyPaused && next.deadline !== null && next.deadline > now) {
+        next.pausedAt = now;
+        next.pausedRemainingMs = Math.max(1000, next.deadline - now);
+        next.deadline = null;
+      } else if (changes.resume && currentlyPaused) {
+        next.deadline = now + Math.max(1000, next.pausedRemainingMs ?? 1000);
+        delete next.pausedAt;
+        delete next.pausedRemainingMs;
+      }
+      const nowPaused = typeof next.pausedAt === "number" && typeof next.pausedRemainingMs === "number";
+      const expiredNow = next.deadline !== null && next.deadline <= now;
+      if (!nowPaused && !expiredNow && changes.qid && changes.eliminated !== undefined && next.questions.some((q) => q.id === changes.qid) &&
           !(next.mode === "study" && next.checked.includes(changes.qid))) {
         const q = next.questions.find(({ id: qid }) => qid === changes.qid)!;
-        const answer = sanitizeAnswer(q, typeof changes.answer === "object" ? writtenValues(changes.answer) : changes.answer);
-        if (answer === undefined) delete next.answers[changes.qid]; else next.answers[changes.qid] = answer;
+        if (!q.fields?.length) {
+          const valid = choices.slice(0, q.options.length);
+          const nextEliminated = valid.filter((choice) => changes.eliminated!.includes(choice));
+          const map = { ...next.eliminated };
+          if (nextEliminated.length) map[changes.qid] = nextEliminated;
+          else delete map[changes.qid];
+          if (Object.keys(map).length) next.eliminated = map;
+          else delete next.eliminated;
+        }
       }
-      if (changes.qid && changes.flagged !== undefined) next.flags = changes.flagged ? [...new Set([...next.flags, changes.qid])] : next.flags.filter((qid) => qid !== changes.qid);
-      if (changes.qid && changes.flagged !== undefined) queueGlobalFlagSync(store, course, id, changes.qid, changes.flagged, next.updatedAt);
-      if (!gradingDeferred && changes.qid && changes.check && next.mode === "study") {
-        const question = next.questions.find(({ id: qid }) => qid === changes.qid);
-        if (question && answerComplete(question, next.answers[question.id])) next.checked = [...new Set([...next.checked, changes.qid])];
+      if (!nowPaused) {
+        if (changes.qid && changes.answer !== undefined && next.questions.some((q) => q.id === changes.qid) &&
+            !(next.mode === "study" && next.checked.includes(changes.qid))) {
+          const q = next.questions.find(({ id: qid }) => qid === changes.qid)!;
+          const answer = sanitizeAnswer(q, typeof changes.answer === "object" ? writtenValues(changes.answer) : changes.answer);
+          if (answer === undefined) delete next.answers[changes.qid]; else next.answers[changes.qid] = answer;
+          if (typeof answer === "string" && next.eliminated?.[changes.qid]?.includes(answer)) {
+            const remaining = next.eliminated[changes.qid].filter((choice) => choice !== answer);
+            const map = { ...next.eliminated };
+            if (remaining.length) map[changes.qid] = remaining;
+            else delete map[changes.qid];
+            if (Object.keys(map).length) next.eliminated = map;
+            else delete next.eliminated;
+          }
+        }
+        if (changes.qid && changes.flagged !== undefined) next.flags = changes.flagged ? [...new Set([...next.flags, changes.qid])] : next.flags.filter((qid) => qid !== changes.qid);
+        if (changes.qid && changes.flagged !== undefined) queueGlobalFlagSync(store, course, id, changes.qid, changes.flagged, next.updatedAt);
+        if (!gradingDeferred && changes.qid && changes.check && next.mode === "study") {
+          const question = next.questions.find(({ id: qid }) => qid === changes.qid);
+          if (question && answerComplete(question, next.answers[question.id])) next.checked = [...new Set([...next.checked, changes.qid])];
+        }
+        if (typeof changes.cursor === "number") next.cursor = Math.max(0, Math.min(next.questions.length - 1, changes.cursor));
       }
-      if (typeof changes.cursor === "number") next.cursor = Math.max(0, Math.min(next.questions.length - 1, changes.cursor));
-      if (!gradingDeferred && (changes.submit || (next.deadline !== null && next.deadline <= now))) next.submittedAt = now;
+      if (!gradingDeferred && (changes.submit || (!nowPaused && next.deadline !== null && next.deadline <= now))) {
+        delete next.pausedAt;
+        delete next.pausedRemainingMs;
+        next.submittedAt = now;
+      }
       result = toAttempt(next, objectives, gradingDeferred);
       store.put(next);
     };
@@ -408,24 +477,96 @@ function queueGlobalFlagSync(store: IDBObjectStore, course: string, sourceId: st
   };
 }
 
-function reviewItems(rows: GuestRecord[], globalFlags: Set<string>): GuestReviewItem[] {
-  const latest = new Map<string, { question: Question; item: GuestRecord }>();
+export function reviewItems(rows: GuestRecord[], globalFlags: Set<string>, examDate?: string, now = Date.now()): GuestReviewItem[] {
   const submitted = rows.filter(({ submittedAt }) => submittedAt !== null)
-    .sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0) || b.updatedAt - a.updatedAt);
+    .sort((a, b) => (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.updatedAt - b.updatedAt);
+  const latestQuestion = new Map<string, Question>();
   for (const item of submitted) {
-    for (const question of item.questions) if (!latest.has(question.id)) latest.set(question.id, { question, item });
+    const seen = new Set<string>();
+    for (const question of item.questions) {
+      if (seen.has(question.id)) continue;
+      seen.add(question.id);
+      latestQuestion.set(question.id, question);
+    }
   }
-  const items = [...latest.entries()].flatMap(([qid, { question, item }]) => {
-    const result = review(question, item.answers[qid]);
+  const tracked = new Map<string, {
+    question: Question;
+    item: GuestRecord;
+    review: QuestionReview;
+    missed: boolean;
+    streak: number;
+    ease?: number;
+    intervalMinutes?: number;
+    lapses: number;
+    dueAt?: number;
+    hadSchedule: boolean;
+  }>();
+
+  for (const item of submitted) {
+    const submittedAt = item.submittedAt ?? item.updatedAt;
+    const isDueDrill = item.kind === "drill" && (item.title === "Due review drill" || Boolean(item.reviewSources?.length));
+    const seen = new Set<string>();
+    for (const question of item.questions) {
+      if (seen.has(question.id)) continue;
+      seen.add(question.id);
+      const snapshot = latestQuestion.get(question.id) ?? question;
+      const result = review(snapshot, item.answers[question.id]);
+      const prev = tracked.get(question.id);
+      const missed = !result.correct;
+      const flagged = globalFlags.has(question.id);
+      if (missed) {
+        const next = scheduleQuestionReview(
+          prev ? { streak: prev.streak, ease: prev.ease, intervalMinutes: prev.intervalMinutes, lapses: prev.lapses } : {},
+          false,
+          { now: submittedAt, isDueDrill, examDate },
+        );
+        tracked.set(question.id, {
+          question: snapshot, item, review: result, missed: true,
+          streak: next.streak, ease: next.ease, intervalMinutes: next.intervalMinutes, lapses: next.lapses,
+          dueAt: next.dueAt, hadSchedule: true,
+        });
+      } else if (prev?.hadSchedule || isDueDrill) {
+        const next = scheduleQuestionReview(
+          prev ? { streak: prev.streak, ease: prev.ease, intervalMinutes: prev.intervalMinutes, lapses: prev.lapses } : {},
+          true,
+          { now: submittedAt, isDueDrill: true, examDate },
+        );
+        tracked.set(question.id, {
+          question: snapshot, item, review: result, missed: false,
+          streak: next.streak, ease: next.ease, intervalMinutes: next.intervalMinutes, lapses: next.lapses,
+          dueAt: next.dueAt, hadSchedule: true,
+        });
+      } else {
+        tracked.set(question.id, {
+          question: snapshot, item, review: result, missed: false,
+          streak: prev?.streak ?? 0, ease: prev?.ease, intervalMinutes: prev?.intervalMinutes, lapses: prev?.lapses ?? 0,
+          dueAt: flagged ? submittedAt : prev?.dueAt, hadSchedule: flagged,
+        });
+      }
+    }
+  }
+
+  return [...tracked.entries()].flatMap(([qid, state]) => {
     const flagged = globalFlags.has(qid);
-    const missed = !result.correct;
-    const history=submitted.filter(row=>row.questions.some(q=>q.id===qid));
-    const streak=history.findIndex(row=>!review(question,row.answers[qid]).correct);
-    const interval=missed?0:streak===1?3:streak>1?7:0;
-    const dueAt=(item.submittedAt??item.updatedAt)+interval*86400000;
-    return missed || flagged || (interval>0 && dueAt<=Date.now()) ? [{ question, dueAt, review: result, attemptId: item.id, flagged, missed, updatedAt: item.submittedAt ?? item.updatedAt }] : [];
+    const updatedAt = state.item.submittedAt ?? state.item.updatedAt;
+    const dueAt = state.dueAt ?? (flagged ? updatedAt : undefined);
+    const isDue = dueAt !== undefined && dueAt <= now;
+    return state.missed || flagged || isDue
+      ? [{
+        question: state.question,
+        dueAt,
+        streak: state.streak,
+        ease: state.ease,
+        intervalMinutes: state.intervalMinutes,
+        lapses: state.lapses,
+        review: state.review,
+        attemptId: state.item.id,
+        flagged,
+        missed: state.missed,
+        updatedAt,
+      }]
+      : [];
   }).sort((a, b) => Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt);
-  return items;
 }
 export async function acknowledgeGuestAttempts(ids: string[]): Promise<void> {
   if (!ids.length) return;
@@ -550,9 +691,100 @@ function aiTransact<T>(mode: IDBTransactionMode, operation: (store: IDBObjectSto
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest study data could not be saved.")); };
   }));
 }
+export function summarizeGuestAIAttempts(
+  attempts: readonly Pick<GuestRecord, "id" | "submittedAt" | "deadline" | "updatedAt">[],
+  now = Date.now(),
+): GuestAIAttemptLinks {
+  let openAttempt: Pick<GuestRecord, "id" | "updatedAt"> | undefined;
+  let latestSubmitted: Pick<GuestRecord, "id" | "submittedAt"> | undefined;
+  for (const attempt of attempts) {
+    if (attempt.submittedAt === null) {
+      if (attempt.deadline === null || attempt.deadline > now) {
+        if (
+          !openAttempt ||
+          attempt.updatedAt > openAttempt.updatedAt ||
+          (attempt.updatedAt === openAttempt.updatedAt && attempt.id > openAttempt.id)
+        ) {
+          openAttempt = attempt;
+        }
+      }
+    } else if (
+      !latestSubmitted ||
+      attempt.submittedAt > (latestSubmitted.submittedAt ?? 0) ||
+      (attempt.submittedAt === latestSubmitted.submittedAt && attempt.id > latestSubmitted.id)
+    ) {
+      latestSubmitted = attempt;
+    }
+  }
+  return {
+    openAttemptId: openAttempt?.id ?? null,
+    latestSubmittedAttemptId: latestSubmitted?.id ?? null,
+    hasAttempts: attempts.length > 0,
+  };
+}
+
 export async function listGuestAI(course: string): Promise<GuestAIRecord[]> {
   const rows = await aiTransact("readonly", (store) => store.index("course").getAll(course));
   return (rows as GuestAIRecord[]).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function listGuestAISummaries(course: string): Promise<GuestAISummary[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([aiStoreName, storeName], "readonly");
+    const aiStore = tx.objectStore(aiStoreName);
+    const attemptStore = tx.objectStore(storeName);
+    const guestAIIndex = attemptStore.index("guestAIId");
+    const summaries: GuestAISummary[] = [];
+    const now = Date.now();
+    const request = aiStore.index("course").getAll(course);
+    request.onsuccess = () => {
+      const records = (request.result as GuestAIRecord[]).sort((a, b) => b.updatedAt - a.updatedAt);
+      for (const record of records) {
+        const entry: GuestAISummary = {
+          ...record,
+          openAttemptId: null,
+          latestSubmittedAttemptId: null,
+          hasAttempts: false,
+        };
+        summaries.push(entry);
+        const attemptsRequest = guestAIIndex.getAll(record.id);
+        attemptsRequest.onsuccess = () => {
+          const linked = (attemptsRequest.result as GuestRecord[]).filter((item) => item.course === course);
+          Object.assign(entry, summarizeGuestAIAttempts(linked, now));
+        };
+      }
+    };
+    request.onerror = () => reject(request.error ?? new Error("Could not load saved guest AI exams."));
+    tx.oncomplete = () => { db.close(); resolve(summaries); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not load saved guest AI exams.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest AI exam read was interrupted.")); };
+  });
+}
+
+export async function renameGuestAI(id: string, title: string): Promise<GuestAIRecord | undefined> {
+  const trimmed = title.trim().slice(0, 80);
+  if (!trimmed) throw new Error("Enter an exam title.");
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(aiStoreName, "readwrite");
+    const store = tx.objectStore(aiStoreName);
+    let saved: GuestAIRecord | undefined;
+    const request = store.get(id);
+    request.onsuccess = () => {
+      const current = request.result as GuestAIRecord | undefined;
+      if (!current) return;
+      const build = current.build && typeof current.build === "object"
+        ? { ...(current.build as Record<string, unknown>), title: trimmed }
+        : current.build;
+      saved = { ...current, title: trimmed, build, updatedAt: Date.now() };
+      store.put(saved);
+    };
+    request.onerror = () => reject(request.error ?? new Error("Could not rename this AI exam."));
+    tx.oncomplete = () => { db.close(); resolve(saved); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not rename this AI exam.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Rename was interrupted.")); };
+  });
 }
 export async function listAllGuestAI(): Promise<GuestAIRecord[]> {
   const rows = await aiTransact("readonly", (store) => store.getAll());
