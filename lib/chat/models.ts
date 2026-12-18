@@ -83,18 +83,18 @@ export async function chatConfiguration() {
   }
 
   const profiles = configuredProfiles(config.FINALS_CHAT_MODEL_ALIASES);
-  const [profileFingerprints, embeddingFingerprint] = await Promise.all([
+  const keys = [...profiles.map((profile) => profile.key), embeddingKey];
+  const placeholders = keys.map(() => "?").join(",");
+  const [{ results }, profileFingerprints, embeddingFingerprint] = await Promise.all([
+    db()
+      .prepare(
+        `SELECT key,fingerprint,payload FROM chat_capabilities WHERE key IN (${placeholders})`,
+      )
+      .bind(...keys)
+      .all<CapabilityRow>(),
     Promise.all(profiles.map((profile) => fingerprint([profile.alias]))),
     fingerprint(aliases),
   ]);
-  const keys = [...profiles.map((profile) => profile.key), embeddingKey];
-  const placeholders = keys.map(() => "?").join(",");
-  const { results } = await db()
-    .prepare(
-      `SELECT key,fingerprint,payload FROM chat_capabilities WHERE key IN (${placeholders})`,
-    )
-    .bind(...keys)
-    .all<CapabilityRow>();
   const rows = new Map(results.map((row) => [row.key, row]));
 
   const parseCapability = <T>(key: string, expectedFingerprint: string) => {

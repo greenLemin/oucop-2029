@@ -13,11 +13,13 @@ import {
   streamCompletion,
   type ProviderMessage,
 } from "./provider";
-import { indexHistory, retrieveContext } from "./retrieval";
+import { attachmentRows, indexHistory, retrieveContext } from "./retrieval";
 import {
   beginRun,
+  checkpoints,
   getMessage,
   getThread,
+  markQuizEligible,
   missedQuestions,
   runCancelled,
   saveQuiz,
@@ -175,7 +177,36 @@ export async function startRun(
   options: RunInput,
   tutor?: TutorScope,
 ) {
-  const registry = await chatConfiguration();
+  const [
+    registry,
+    threadResult,
+    prefetchedAttachments,
+    prefetchedCheckpoints,
+    precursorResult,
+    missedResult,
+  ] = await Promise.all([
+    chatConfiguration(),
+    (options.quizFromId || options.drillQuizId)
+      ? getThread(owner, threadId).then(
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
+        )
+      : Promise.resolve(undefined),
+    attachmentRows(owner, threadId),
+    checkpoints(owner, threadId),
+    options.quizFromId
+      ? getMessage(threadId, options.quizFromId).then(
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
+        )
+      : Promise.resolve(undefined),
+    options.drillQuizId
+      ? missedQuestions(owner, threadId, options.drillQuizId).then(
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
+        )
+      : Promise.resolve(undefined),
+  ]);
   const model = registry.models.find(({ key }) => key === options.model);
   if (
     !registry.key ||
@@ -188,16 +219,13 @@ export async function startRun(
       409,
     );
   }
-  if (options.quizFromId || options.drillQuizId)
-    await getThread(owner, threadId);
-  const precursor = options.quizFromId
-    ? await getMessage(threadId, options.quizFromId)
-    : undefined;
+  if (threadResult && !threadResult.ok) throw threadResult.error;
+  if (precursorResult && !precursorResult.ok) throw precursorResult.error;
+  const precursor = precursorResult?.value;
   if (precursor && !precursor.quizEligible)
     throw new FinalsError("This response is not available for a quiz.", 400);
-  const missed = options.drillQuizId
-    ? await missedQuestions(owner, threadId, options.drillQuizId)
-    : undefined;
+  if (missedResult && !missedResult.ok) throw missedResult.error;
+  const missed = missedResult?.value;
   const timing = AbortSignal.timeout(120_000);
   const stopper = new AbortController();
   const signal = AbortSignal.any([request.signal, timing, stopper.signal]);
@@ -208,6 +236,8 @@ export async function startRun(
   const writer = flow.writable.getWriter();
   const encoder = new TextEncoder();
   let cancelled = false;
+  let poll: ReturnType<typeof setInterval> | undefined;
+  let polling = false;
   let text = "";
   let reasoning = "";
   let reasoningSummary = "";
@@ -254,6 +284,21 @@ export async function startRun(
 
   const task = (async () => {
     try {
+      poll = setInterval(() => {
+        if (polling) return;
+        polling = true;
+        void runCancelled(owner, threadId, options.id)
+          .then((result) => {
+            if (result) {
+              cancelled = true;
+              stopper.abort();
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            polling = false;
+          });
+      }, 5000);
       await emit("start", {
         runId: options.id,
         userId: run.userId,
@@ -299,6 +344,7 @@ export async function startRun(
         query,
         history: rawHistory.slice(0, -2),
         attachments: attachmentIds,
+        prefetchedAttachments,
         sourceIds: run.input.sourceIds?.length
           ? run.input.sourceIds
           : selectedSources(precursor?.citations ?? []),
@@ -341,6 +387,7 @@ export async function startRun(
         model,
         mediaBytes: context.mediaBytes,
         signal,
+        prefetchedCheckpoints,
         onStatus(message) {
           void emit("status", { text: message }).catch(() => {});
         },
@@ -370,7 +417,6 @@ export async function startRun(
       await emit("usage", usage);
       await checkCancelled();
 
-      let eligible = false;
       let quiz = false;
       const wantsQuiz=!run.input.drillQuizId&&(run.input.quiz||run.input.quizFromId||quizIntent.test(run.text));
       const comparisonMissing=preference?.mode==="compare"&&run.input.sourceIds?.some(id=>!selectedSources(evidence).includes(id));
@@ -476,26 +522,41 @@ export async function startRun(
             502,
           );
         await checkCancelled();
-        eligible = await quizEligibility(model, registry.key, text, signal);
       }
       signal.throwIfAborted();
       const message =
-        (await save("complete", !quiz && eligible)) ??
+        (await save("complete", false)) ??
         (await getMessage(threadId, run.assistantId));
       await emit("done", { message });
       await writer.close().catch(() => {});
-      if (registry.embedding?.alias && context.semantic) {
-        await indexHistory({
-          thread: threadId,
-          credential: registry.key,
-          alias: registry.embedding.alias,
-          turns: [
-            { id: run.userId, text: run.text },
-            { id: run.assistantId, text },
-          ],
-          signal: AbortSignal.any([stopper.signal, AbortSignal.timeout(3500)]),
-        }).catch(() => {});
+      const deferred: Promise<unknown>[] = [];
+      if (!quiz && text.trim().length >= 90) {
+        deferred.push(
+          quizEligibility(
+            model,
+            registry.key,
+            text,
+            AbortSignal.timeout(9000),
+          ).then((isEligible) =>
+            isEligible ? markQuizEligible(threadId, run.assistantId) : undefined,
+          ),
+        );
       }
+      if (registry.embedding?.alias && context.semantic) {
+        deferred.push(
+          indexHistory({
+            thread: threadId,
+            credential: registry.key,
+            alias: registry.embedding.alias,
+            turns: [
+              { id: run.userId, text: run.text },
+              { id: run.assistantId, text },
+            ],
+            signal: AbortSignal.timeout(3500),
+          }),
+        );
+      }
+      if (deferred.length) waitUntil(Promise.allSettled(deferred));
     } catch (error) {
       const stopped =
         cancelled || request.signal.aborted || stopper.signal.aborted;
@@ -516,6 +577,7 @@ export async function startRun(
           .catch(() => {});
       }
     } finally {
+      if (poll !== undefined) clearInterval(poll);
       await writer.close().catch(() => {});
       await releaseLease();
     }

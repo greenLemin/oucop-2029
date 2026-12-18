@@ -20,7 +20,7 @@ import {
 } from "./provider";
 import { fullTextQuery, type Citation, type Turn } from "./store";
 
-type Attachment = {
+export type Attachment = {
   id: string;
   name: string;
   mime_type: string;
@@ -62,7 +62,7 @@ export function courseSources(course?: string) {
   );
 }
 
-async function attachmentRows(owner: string, thread: string) {
+export async function attachmentRows(owner: string, thread: string) {
   const { results } = await db()
     .prepare(
       `SELECT id,name,mime_type,object_key,size,status FROM chat_attachments
@@ -449,6 +449,7 @@ export async function retrieveContext(input: {
   query: string;
   history: Turn[];
   attachments: string[];
+  prefetchedAttachments?: Attachment[];
   sourceIds: string[];
   evidenceOnly: boolean;
   credential: string;
@@ -463,7 +464,7 @@ export async function retrieveContext(input: {
   const fts = fullTextQuery(searchTerms(query).join(" "));
   const chosen = new Set(input.sourceIds);
   const selected = new Set(input.attachments);
-  const all = await attachmentRows(owner, thread);
+  const all = input.prefetchedAttachments ?? (await attachmentRows(owner, thread));
   if ([...selected].some((id) => !all.some((file) => file.id === id)))
     throw new FinalsError("An attachment is unavailable in this thread.", 404);
   const restrict = chosen.size > 0 || (input.evidenceOnly && selected.size > 0);
@@ -505,79 +506,80 @@ export async function retrieveContext(input: {
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);
 
-  if (targets.length > 1 && !restrict) {
-    signal.throwIfAborted();
-    try {
-      const matches = await retrieveWorkspaceMultiCourseEvidence(
-        targets.map(({ id, scope }) => ({ course: id, ...scope })),
-        query,
-        semantic,
-        signal,
-        input.tutorPrompt,
-        () => input.onStatus("Some course materials are temporarily unavailable."),
-      );
-      for (const match of matches) {
-        candidates.push({
-          score: match.score,
-          sourceId: match.course + ":" + match.source.documentId,
-          label: match.source.label,
-          href: sourceLink(match.course, match.source),
-          text: match.text,
-        });
-      }
-    } catch {
-      signal.throwIfAborted();
-      input.onStatus("Some course materials are temporarily unavailable.");
-    }
-  } else {
-    let unavailable = false;
-    const perCourse = await Promise.all(
-      targets.map(async ({ id, scope, include }) => {
+  const forcedIds = files
+    .filter(({ id }) => selected.has(id) || chosen.has(id))
+    .map(({ id }) => id);
+
+  const [courseCandidates, privateResult, forced, history] = await Promise.all([
+    (async () => {
+      const items: Candidate[] = [];
+      if (targets.length > 1 && !restrict) {
         signal.throwIfAborted();
         try {
-          const matches = await retrieveWorkspaceCourseEvidence(
-            { course: id, ...scope },
+          const matches = await retrieveWorkspaceMultiCourseEvidence(
+            targets.map(({ id, scope }) => ({ course: id, ...scope })),
             query,
-            include,
             semantic,
             signal,
             input.tutorPrompt,
+            () => input.onStatus("Some course materials are temporarily unavailable."),
           );
-          return matches.map((match) => ({
-            score: match.score,
-            sourceId: id + ":" + match.source.documentId,
-            label: match.source.label,
-            href: sourceLink(id, match.source),
-            text: match.text,
-          }));
+          for (const match of matches) {
+            items.push({
+              score: match.score,
+              sourceId: match.course + ":" + match.source.documentId,
+              label: match.source.label,
+              href: sourceLink(match.course, match.source),
+              text: match.text,
+            });
+          }
         } catch {
           signal.throwIfAborted();
-          unavailable = true;
-          return [];
+          input.onStatus("Some course materials are temporarily unavailable.");
         }
-      }),
-    );
-    if (unavailable)
-      input.onStatus("Some course materials are temporarily unavailable.");
-    for (const items of perCourse) candidates.push(...items);
-  }
+      } else {
+        let unavailable = false;
+        const perCourse = await Promise.all(
+          targets.map(async ({ id, scope, include }) => {
+            signal.throwIfAborted();
+            try {
+              const matches = await retrieveWorkspaceCourseEvidence(
+                { course: id, ...scope },
+                query,
+                include,
+                semantic,
+                signal,
+                input.tutorPrompt,
+              );
+              return matches.map((match) => ({
+                score: match.score,
+                sourceId: id + ":" + match.source.documentId,
+                label: match.source.label,
+                href: sourceLink(id, match.source),
+                text: match.text,
+              }));
+            } catch {
+              signal.throwIfAborted();
+              unavailable = true;
+              return [];
+            }
+          }),
+        );
+        if (unavailable)
+          input.onStatus("Some course materials are temporarily unavailable.");
+        for (const courseItems of perCourse) items.push(...courseItems);
+      }
+      return items;
+    })(),
+    privateSearch(thread, owner, files, fts, semantic, signal),
+    chunksAt(thread, owner, forcedIds, ""),
+    !input.evidenceOnly
+      ? searchHistory(thread, input.history, fts, semantic)
+      : Promise.resolve([] as string[]),
+  ]);
+  candidates.push(...courseCandidates);
 
-  const { chunks, hits, matchedMedia } = await privateSearch(
-    thread,
-    owner,
-    files,
-    fts,
-    semantic,
-    signal,
-  );
-  const forced = await chunksAt(
-    thread,
-    owner,
-    files
-      .filter(({ id }) => selected.has(id) || chosen.has(id))
-      .map(({ id }) => id),
-    "",
-  );
+  const { chunks, hits, matchedMedia } = privateResult;
   const existing = new Set(chunks.map(({ id }) => id));
   chunks.push(...forced.results.filter(({ id }) => !existing.has(id)));
   for (const chunk of chunks) {
@@ -735,9 +737,6 @@ export async function retrieveContext(input: {
       href,
       text,
     }));
-  const history = !input.evidenceOnly
-    ? await searchHistory(thread, input.history, fts, semantic)
-    : [];
   return {
     evidence,
     mediaParts,

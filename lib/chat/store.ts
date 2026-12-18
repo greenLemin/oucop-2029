@@ -726,6 +726,15 @@ export async function saveRun(
   return messageView(row, reasoning, quizRow);
 }
 
+export async function markQuizEligible(threadId: string, assistantId: string) {
+  await db()
+    .prepare(
+      "UPDATE chat_messages SET quiz_eligible=1 WHERE id=? AND thread_id=? AND status='complete'",
+    )
+    .bind(assistantId, threadId)
+    .run();
+}
+
 export async function listSkills(owner: string) {
   const { results } = await db()
     .prepare(
