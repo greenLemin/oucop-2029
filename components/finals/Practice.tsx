@@ -1,5 +1,6 @@
 "use client";
-import StudyDesk from "./StudyDesk";
+import StudyDesk, { MistakeNoteButton, MistakeNoteDrawer, NextFocusRibbon } from "./StudyDesk";
+import { useStudy } from "./useStudy";
 
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Bookmark, MessageCircle, RotateCcw } from "lucide-react";
@@ -168,6 +169,8 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   const flagLock = useRef(false);
   const [historyRetry, setHistoryRetry] = useState(0);
   const [paging, setPaging] = useState(false);
+  const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
+  const study = useStudy(course);
   const start = useStart(course);
   useEffect(() => {
     const controller = new AbortController();
@@ -240,7 +243,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
     <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
-    {section==="queue" && review && <StudyDesk course={course} coverage={coverage} misses={review.items} dueCount={review.dueCount} onDue={()=>{if(!start.busy)void start.start({mode:"study",focus:"due"})}}/>}
+    {section === "queue" && review && <NextFocusRibbon coverage={coverage} misses={review.items} study={study} />}
     {section === "queue" && <section className="panel" aria-labelledby="review-title">
       <div className="panel-split">
         <div>
@@ -251,8 +254,8 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
           <div className="button-row">
             {review.dueCount > 0 ? (
               <>
-                {review.items.length > 0 && (
-                  <button className="button secondary" type="button" disabled={start.busy || items.length === 0}
+                {items.length > 0 && (
+                  <button className="button secondary" type="button" disabled={start.busy}
                     onClick={() => void start.start({ mode: "study", focus: "review", reviewFilter: filter })}>
                     Practice queue ({Math.min(15, items.length)})
                   </button>
@@ -296,32 +299,41 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
             <button type="button" className="button secondary" onClick={() => navigate("queue", "all")}>Show all questions</button>
           </Empty>}
           <ul className="content-list">
-            {visibleItems.map((item, index) => <li className="review-row" key={item.id} data-review-index={index} tabIndex={-1}>
-              <div className="review-row-main">
-                <div className="review-meta">
-                  {item.missed && <span className="status-tag missed"><AlertCircle size={12} aria-hidden="true" />Missed</span>}
-                  {item.flagged && <span className="status-tag flagged"><Bookmark size={12} aria-hidden="true" />Flagged</span>}
-                  <span>{item.objectiveIds.map((id) => objectives.find((objective) => objective.id === id)?.topic ?? id).filter((topic, idx, list) => list.indexOf(topic) === idx).join(" · ")}</span>
+            {visibleItems.map((item, index) => {
+              const noteId = `mistake:${item.attemptId}:${item.id}`;
+              const noteItem = study.items.find((entry) => entry.id === noteId);
+              const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
+              const noteOpen = Boolean(openNotes[noteId]);
+              return <li className="review-row" key={item.id} data-review-index={index} tabIndex={-1}>
+                <div className="review-row-main">
+                  <div className="review-meta">
+                    {item.missed && <span className="status-tag missed"><AlertCircle size={12} aria-hidden="true" />Missed</span>}
+                    {item.flagged && <span className="status-tag flagged"><Bookmark size={12} aria-hidden="true" />Flagged</span>}
+                    <span>{item.objectiveIds.map((id) => objectives.find((objective) => objective.id === id)?.topic ?? id).filter((topic, idx, list) => list.indexOf(topic) === idx).join(" · ")}</span>
+                  </div>
+                  <strong className="review-stem">{item.stem}</strong>
                 </div>
-                <strong className="review-stem">{item.stem}</strong>
-              </div>
-              <div className="review-row-actions">
-                <a className="button secondary small" href={attemptLink(course, item.attemptId) + "&section=queue&filter=" + filter + "&question=" + encodeURIComponent(item.id)}>
-                  Review answer
-                  <span className="sr-only"> for {item.stem.slice(0, 100)}</span>
-                </a>
-                <button className="icon-button" type="button" aria-pressed={item.flagged} title={item.flagged ? "Remove review flag" : "Flag for review"}
-                  aria-label={(item.flagged ? "Remove flag from " : "Flag for review: ") + item.stem.slice(0, 100)}
-                  disabled={reviewLoading || Boolean(flaggingId)} onClick={() => void toggleFlag(item)}>
-                  <Bookmark size={16} aria-hidden="true" />
-                </button>
-                {item.missed && <a className="icon-button" title="Explain this miss"
-                  aria-label={"Explain this miss: " + item.stem.slice(0, 100)}
-                  href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.id)}>
-                  <MessageCircle size={16} aria-hidden="true" />
-                </a>}
-              </div>
-            </li>)}
+                <div className="review-row-actions">
+                  <a className="button secondary small" href={attemptLink(course, item.attemptId) + "&section=queue&filter=" + filter + "&question=" + encodeURIComponent(item.id)}>
+                    Review answer
+                    <span className="sr-only"> for {item.stem.slice(0, 100)}</span>
+                  </a>
+                  <button className="icon-button" type="button" aria-pressed={item.flagged} title={item.flagged ? "Remove review flag" : "Flag for review"}
+                    aria-label={(item.flagged ? "Remove flag from " : "Flag for review: ") + item.stem.slice(0, 100)}
+                    disabled={reviewLoading || Boolean(flaggingId)} onClick={() => void toggleFlag(item)}>
+                    <Bookmark size={16} aria-hidden="true" />
+                  </button>
+                  {item.missed && <a className="icon-button" title="Explain this miss"
+                    aria-label={"Explain this miss: " + item.stem.slice(0, 100)}
+                    href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.id)}>
+                    <MessageCircle size={16} aria-hidden="true" />
+                  </a>}
+                  <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.stem}
+                    onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />
+                </div>
+                {noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.id} stem={item.stem} study={study} />}
+              </li>;
+            })}
           </ul>
           {items.length > visibleCount && <button className="button secondary small" style={{ marginTop: ".75rem" }} type="button" onClick={() => {
             const next = visibleCount;
@@ -330,9 +342,8 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
           }}>Show {Math.min(10, items.length - visibleCount)} more questions</button>}
         </>}
       </>}
-    </section>
-
-    }
+    </section>}
+    {section === "queue" && review && <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} />}
     <div>
       {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}
       {section === "objectives" && review && (
