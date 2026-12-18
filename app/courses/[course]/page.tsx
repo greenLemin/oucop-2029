@@ -12,7 +12,7 @@ import { activeCourses, courseExamMeta, courseExamVersions, findCourse, hydrateC
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestCoursePractice } from "@/lib/finals/attempts";
-import { eligibleTemplates } from "@/lib/finals/calculation-templates";
+import { calculationDrillCapabilities } from "@/lib/finals/calculation-templates";
 import { config, isOwner } from "@/lib/finals/db";
 import { guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
 import { courseLink, sourceLink } from "@/lib/finals/links";
@@ -74,17 +74,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
       ? await latestCoursePractice({ user: user.userId, course, data: catalog.data }).catch(() => undefined)
       : null;
   const objectives = finalObjectives(catalog.data);
-  const topics = [...new Set(objectives.map(({ topic }) => topic))];
-  const calculationTopics =
-    course === "pharmacokinetics"
-      ? topics.filter(
-          (topic) =>
-            eligibleTemplates(
-              course,
-              objectives.filter((item) => item.topic === topic),
-            ).length > 0,
-        )
-      : [];
+  const calculationTopics = calculationDrillCapabilities(course, objectives).topics;
   const examMeta = courseExamMeta(catalog.data);
   const examVersions = courseExamVersions(catalog.data);
   const offlineHealthExams = current === "practice" && !attemptId && await healthExamsUnavailable(course, catalog.data);

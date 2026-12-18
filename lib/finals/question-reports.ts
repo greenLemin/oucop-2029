@@ -69,6 +69,17 @@ async function findReport(id: string) {
   return row;
 }
 
+async function latestQuestionRevision(report: Pick<Report, "course" | "subject" | "question_id">) {
+  const row = await db().prepare(`SELECT id,revision FROM finals_question_corrections
+    WHERE course=? AND subject=? AND question_id=? ORDER BY seq DESC LIMIT 1`)
+    .bind(report.course, report.subject, report.question_id)
+    .first<{ id: string; revision: string }>();
+  return {
+    id: row?.id ?? originalRevision(report.course, report.question_id),
+    correction: row ? JSON.parse(row.revision) as CorrectionValue : null,
+  };
+}
+
 async function reviewEvidence(scope: Scope, item: Item, category: Category) {
   const { question, feedback } = item;
   const signal = AbortSignal.timeout(26_000);
@@ -156,10 +167,48 @@ async function processReport(report: Report) {
   }
 
   try {
+    let basedOn = report.based_on;
+    const latest = await latestQuestionRevision(report);
+    if (latest.id !== basedOn) {
+      const findCollision = () => db().prepare(`SELECT id FROM finals_question_reports
+        WHERE course=? AND subject=? AND question_id=? AND based_on=? AND id<>?`)
+        .bind(report.course, report.subject, report.question_id, latest.id, report.id)
+        .first<{ id: string }>();
+      if (await findCollision()) {
+        return finish("no_change", "Superseded by a newer report on the latest question revision.");
+      }
+      let rebased: { based_on: string } | null = null;
+      try {
+        rebased = await db().prepare(`UPDATE finals_question_reports SET based_on=?,updated_at=?
+          WHERE id=? AND lease=? AND NOT EXISTS (
+            SELECT 1 FROM finals_question_reports o
+            WHERE o.course=? AND o.subject=? AND o.question_id=? AND o.based_on=? AND o.id<>?
+          ) RETURNING based_on`)
+          .bind(latest.id, Date.now(), report.id, lease,
+            report.course, report.subject, report.question_id, latest.id, report.id)
+          .first<{ based_on: string }>();
+      } catch (cause) {
+        if (await findCollision()) {
+          return finish("no_change", "Superseded by a newer report on the latest question revision.");
+        }
+        throw cause;
+      }
+      if (!rebased) {
+        if (await findCollision()) {
+          return finish("no_change", "Superseded by a newer report on the latest question revision.");
+        }
+        return publicReport(await findReport(report.id));
+      }
+      basedOn = rebased.based_on;
+      await db().prepare("DELETE FROM finals_report_proposals WHERE report_id=?").bind(report.id).run();
+    }
     const catalog = findCourse(report.course);
     if (!catalog) return finish("needs_owner", "Course material is unavailable.");
     const scope = { course: catalog.id, user: report.reporter_id, data: catalog.data, customOnly: catalog.customOnly };
-    const item = await reportItem(scope, report);
+    const loadedItem = await reportItem(scope, report);
+    const item: Item = latest.correction && !loadedItem.question.fields?.length
+      ? { question: loadedItem.question, feedback: { ...loadedItem.feedback, ...latest.correction } }
+      : loadedItem;
     if (!providerAvailable()) return finish("needs_owner", "The AI reviewer is unavailable. The owner can retry.");
     if (item.question.fields?.length || !item.feedback.answer || report.category === "wording") {
       const signal = AbortSignal.timeout(23_000);
@@ -189,7 +238,7 @@ async function processReport(report: Report) {
     if (!decision) return finish("needs_owner", "The course evidence did not support an automatic correction.");
     if (!decision.correction) return finish("no_change", "The AI review found course evidence supporting the current answer.");
     const prior: CorrectionValue = { answer: item.feedback.answer, rationale: item.feedback.rationale, sources: item.feedback.sources };
-    const proposal: Proposal = { prior, revision: decision.correction, proofs: decision.proofs, basedOn: report.based_on };
+    const proposal: Proposal = { prior, revision: decision.correction, proofs: decision.proofs, basedOn };
     await db().prepare(`INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)
       ON CONFLICT(report_id) DO UPDATE SET proposal=excluded.proposal,created_at=excluded.created_at`)
       .bind(report.id, JSON.stringify(proposal), Date.now()).run();
@@ -245,7 +294,8 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
 
 export async function listQuestionReports() {
   const rows = await db().prepare(`SELECT id,course,question_id,category,status,detail,updated_at,
-    CASE WHEN subject='' THEN 1 ELSE 0 END AS shared
+    CASE WHEN subject='' THEN 1 ELSE 0 END AS shared,
+    CASE WHEN subject LIKE 'ai:%' THEN 1 ELSE 0 END AS guest_ai
     FROM finals_question_reports ORDER BY status IN ('pending','needs_owner','reviewing') DESC, updated_at DESC LIMIT 100`).all();
   return { autoPublish: config.FINALS_QUESTION_REPORT_AUTO === "true", reports: rows.results };
 }
@@ -259,12 +309,15 @@ export async function decideQuestionReport(id: string, approve: boolean) {
   const report = await findReport(id);
   if (report.status !== "needs_owner") throw new FinalsError("This report is no longer awaiting a decision.", 409);
   const row = await db().prepare("SELECT proposal FROM finals_report_proposals WHERE report_id=?").bind(id).first<{proposal:string}>();
-  if (!row) throw new FinalsError("No correction proposal is available.", 409);
   if (!approve) {
-    const result = await db().prepare("UPDATE finals_question_reports SET status='no_change',detail='The owner rejected the proposed correction.',updated_at=? WHERE id=? AND status='needs_owner' RETURNING id").bind(Date.now(), id).first();
+    const detail = row
+      ? "The owner rejected the proposed correction."
+      : "The owner dismissed the report with no change.";
+    const result = await db().prepare("UPDATE finals_question_reports SET status='no_change',detail=?,updated_at=? WHERE id=? AND status='needs_owner' RETURNING id").bind(detail, Date.now(), id).first();
     if (!result) throw new FinalsError("This report changed while it was being reviewed.", 409);
     return publicReport(await findReport(id));
   }
+  if (!row) throw new FinalsError("No correction proposal is available.", 409);
   if (report.subject.startsWith("ai:")) throw new FinalsError("Guest AI questions cannot be published as shared corrections.", 409);
   const proposal = JSON.parse(row.proposal) as Proposal;
   const correctionId = crypto.randomUUID(); const now = Date.now();
