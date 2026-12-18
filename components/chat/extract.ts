@@ -5,7 +5,7 @@ type Page = {
   content: string;
   locator: { page?: number; slide?: number; section?: string };
 };
-export type ExtractionOptions = { ocr?: boolean; progress?: (message: string) => void };
+export type ExtractionOptions = { ocr?: boolean; progress?: (message: string) => void; signal?: AbortSignal };
 const LIMIT = 25 * 1024 * 1024;
 const MAX_EXPANDED = 100 * 1024 * 1024;
 function xmlText(xml: string): string {
@@ -21,6 +21,7 @@ function xmlText(xml: string): string {
     .join("\n");
 }
 export async function extractDocument(file: File, options: ExtractionOptions = {}): Promise<Page[] | null> {
+  options.signal?.throwIfAborted();
   if (file.size > LIMIT) throw new Error("File exceeds the 25 MB limit");
   const name = file.name.toLowerCase();
   if (name.endsWith(".pdf") || file.type === "application/pdf") {
@@ -36,6 +37,7 @@ export async function extractDocument(file: File, options: ExtractionOptions = {
     const pages: Page[] = [];
     const emptyPages: { number: number; page: Awaited<ReturnType<typeof pdf.getPage>> }[] = [];
     for (let i = 1; i <= pdf.numPages; i++) {
+      options.signal?.throwIfAborted();
       const page = await pdf.getPage(i);
       const text = await page.getTextContent();
       const content = text.items.map((x) => ("str" in x ? x.str : "")).join(" ").trim();
@@ -57,6 +59,7 @@ export async function extractDocument(file: File, options: ExtractionOptions = {
           const context = canvas.getContext("2d");
           if (!context) continue;
           await target.page.render({ canvas, canvasContext: context, viewport }).promise;
+          options.signal?.throwIfAborted();
           const result = await worker.recognize(canvas);
           pages[target.number - 1].content = result.data.text.trim();
           canvas.width = 0; canvas.height = 0;
@@ -151,7 +154,9 @@ export async function uploadExtraction(
   apiBase = "/api/chat",
   options: ExtractionOptions = {},
 ) {
+  options.signal?.throwIfAborted();
   const extracted = await extractDocument(file, options);
+  options.signal?.throwIfAborted();
   if (!extracted) return;
   const pages = extracted.flatMap((page) => {
     const pieces: Page[] = [];
@@ -164,6 +169,7 @@ export async function uploadExtraction(
   });
   const batch = 20;
   for (let offset = 0; offset < pages.length || offset === 0; offset += batch) {
+    options.signal?.throwIfAborted();
     const res = await fetch(
       `${apiBase}/threads/${threadId}/attachments/${id}/extract`,
       {
@@ -174,6 +180,7 @@ export async function uploadExtraction(
           offset,
           done: offset + batch >= pages.length,
         }),
+        signal: options.signal,
       },
     );
     if (!res.ok) {

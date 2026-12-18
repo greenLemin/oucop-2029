@@ -1,30 +1,33 @@
 "use client";
 
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { modes, type Preferences } from "@/lib/chat/study";
 import type { Message } from "./types";
 import type { useStudy } from "../finals/useStudy";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { cardCitationSources, cardLines } from "./flashcards";
 import styles from "./StudyOptions.module.css";
 
+export { cardLines };
+
 export function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:(value:Preferences)=>void;ocr:boolean;setOcr:(v:boolean)=>void;busy:boolean}) {
+  const modeId = useId();
   const practice=value.mode==="quiz"||value.mode==="cards";
   return <div className={styles.tools} role="group" aria-label="Study settings">
-    <select aria-label="Study mode" disabled={busy} value={value.mode} onChange={e=>set({...value,mode:e.target.value as Preferences["mode"]})}>
-      {Object.entries(modes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
-    </select>
+    <div className={styles.modeGroup}>
+      <label className={styles.modeLabel} htmlFor={modeId}>Study mode</label>
+      <select id={modeId} disabled={busy} value={value.mode} onChange={e=>set({...value,mode:e.target.value as Preferences["mode"]})}>
+        {Object.entries(modes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+      </select>
+    </div>
     {practice?<><select disabled={busy} aria-label="Number of items" value={value.count} onChange={e=>set({...value,count:Number(e.target.value)})}>
       {[1,3,5,8,10,12].map(n=><option key={n} value={n}>{n} {value.mode==="quiz"?"Q":n===1?"card":"cards"}</option>)}
     </select><select disabled={busy} aria-label="Difficulty" value={value.difficulty} onChange={e=>set({...value,difficulty:e.target.value as Preferences["difficulty"]})}><option value="foundational">Foundational</option><option value="exam">Exam level</option><option value="challenge">Challenge</option></select></>:<select aria-label="Answer length" disabled={busy} value={value.depth} onChange={e=>set({...value,depth:e.target.value as Preferences["depth"]})}><option value="brief">Brief</option><option value="standard">Standard</option><option value="detailed">Detailed</option></select>}
-    <label title="Read scanned pages on this device when attaching a PDF"><input type="checkbox" checked={ocr} disabled={busy} onChange={e=>setOcr(e.target.checked)}/> Scan PDFs</label>
+    <label className={styles.ocrLabel} title="Read scanned pages on this device when attaching a PDF"><input type="checkbox" checked={ocr} disabled={busy} onChange={e=>setOcr(e.target.checked)}/> Scan PDFs</label>
   </div>
 }
 export type Library=ReturnType<typeof useStudy> & {href:string; review:string};
-export const cardLines=(m:Message)=>m.text.split("\n").flatMap(line=>{
-  const match=/^(?:[-*•]|\d+[.)])?\s*(.{2,500}?)\s*::\s*(.{1,1500})$/.exec(line);
-  return match?[{title:match[1],body:match[2]}]:[];
-});
 
 function FlashcardItem({
   title,
@@ -87,7 +90,7 @@ export function SaveResponse({m,library,follow}:{m:Message;library?:Library;foll
     <div className={styles.actions}>{library&&(saved?<a href={library.review}>Saved in Review</a>:cards.length?<button type="button" onClick={()=>{
       const seen=new Set(library.items.filter(i=>i.kind==="card").map(i=>i.title.trim().toLowerCase()));
       cards.forEach((c,i)=>{const key=c.title.trim().toLowerCase();if(!seen.has(key)){
-        library.save({...c,kind:"card",id:id+"-"+i,href:library.href,sources:m.citations?.filter(s=>c.body.includes("["+s.id+"]")).map(({label,href})=>({label,href})),dueAt:Date.now(),updatedAt:Date.now()});seen.add(key);
+        library.save({...c,kind:"card",id:id+"-"+i,href:library.href,sources:cardCitationSources(c,m.citations),dueAt:Date.now(),updatedAt:Date.now()});seen.add(key);
       }});
     }} disabled={cards.every(c=>library.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase()))}>Save cards to Review</button>:<button type="button" disabled={body.length>65000} onClick={()=>library.save({kind:m.quiz?"quiz":"guide",id,href:library.href,title:m.quiz?.title||m.text.replace(/[#*]/g,"").trim().split("\n")[0].slice(0,100),body,sources,updatedAt:Date.now()})}>Save {m.quiz?"quiz":"guide"}</button>)}
     {!m.quiz&&<><button type="button" onClick={()=>follow("Show me a worked example using the same concept.")}>Show example</button><button type="button" onClick={()=>follow("Check my understanding with one question. Wait for my answer.")}>Check understanding</button></>}

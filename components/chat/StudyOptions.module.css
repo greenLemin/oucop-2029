@@ -34,7 +34,7 @@
   background: Canvas;
 }
 
-.tools label {
+.ocrLabel {
   display: flex;
   align-items: center;
   min-height: var(--target-min, 2.75rem);
@@ -192,6 +192,17 @@
   min-height: var(--target-min, 2.75rem);
 }
 
+@media (max-width: 767px) {
+  .tools select,
+  .actions button,
+  .ocrLabel {
+    min-height: 44px;
+  }
+  .ocrLabel {
+    margin-left: 0;
+  }
+}
+
 @media (max-width: 520px) {
   .tools {
     padding: 3px 8px;
@@ -201,10 +212,30 @@
   .tools select {
     padding-inline: 3px;
   }
-  .tools label {
+  .ocrLabel {
     margin: 0;
   }
   .cardList {
     padding: 0 0.9rem;
   }
+}
+
+.modeGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.modeLabel {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.saved > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }

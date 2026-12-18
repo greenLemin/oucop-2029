@@ -22,6 +22,10 @@ import { parseCoursePdfHref, type ParsedCoursePdfHref } from "@/lib/finals/links
 import { useCitationDrawer } from "../finals/citation-drawer-context";
 import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
+import {
+  shouldCaptureCitationEscape,
+  shouldKeepCitationPopoverOpenOnBlur,
+} from "./citation-interaction";
 import type { Message } from "./types";
 
 export type CitationItem = NonNullable<Message["citations"]>[number];
@@ -106,6 +110,7 @@ function InlineCitationPopover({
   const popoverRef = useRef<HTMLSpanElement>(null);
   const closeTimerRef = useRef<number | null>(null);
   const pointerDownRef = useRef(false);
+  const pointerInsideRef = useRef(false);
   const dismissedRef = useRef(false);
   const [pinned, setPinned] = useState(false);
   const [hovered, setHovered] = useState(false);
@@ -158,11 +163,26 @@ function InlineCitationPopover({
     const frame = requestAnimationFrame(updatePosition);
     const onOutsidePointer = (event: PointerEvent) => {
       if (!wrapperRef.current?.contains(event.target as Node)) {
+        pointerInsideRef.current = false;
         closeAll();
       }
     };
     const onEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      const wrapper = wrapperRef.current;
+      const active = document.activeElement;
+      const target = event.target as Node | null;
+      const focusInside = Boolean(
+        wrapper &&
+          ((active && wrapper.contains(active)) ||
+            (target && wrapper.contains(target))),
+      );
+      if (!shouldCaptureCitationEscape({ key: event.key, focusInside, pinned })) {
+        // Hover-only preview: dismiss it without hijacking Escape from other UI.
+        dismissedRef.current = true;
+        closeAll();
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       dismissedRef.current = true;
@@ -183,7 +203,7 @@ function InlineCitationPopover({
       document.removeEventListener("pointerdown", onOutsidePointer);
       document.removeEventListener("keydown", onEscape, true);
     };
-  }, [open, updatePosition, closeAll]);
+  }, [open, pinned, updatePosition, closeAll]);
 
   useEffect(() => () => clearCloseTimer(), [clearCloseTimer]);
 
@@ -216,11 +236,13 @@ function InlineCitationPopover({
   };
 
   const handleMouseEnter = () => {
+    pointerInsideRef.current = true;
     clearCloseTimer();
     if (!dismissedRef.current) setHovered(true);
   };
 
   const handleMouseLeave = () => {
+    pointerInsideRef.current = false;
     clearCloseTimer();
     dismissedRef.current = false;
     closeTimerRef.current = window.setTimeout(() => {
@@ -230,7 +252,18 @@ function InlineCitationPopover({
 
   const handleBlur = (event: React.FocusEvent<HTMLSpanElement>) => {
     const nextTarget = event.relatedTarget as Node | null;
-    if (nextTarget && wrapperRef.current?.contains(nextTarget)) return;
+    const relatedTargetInside = Boolean(
+      nextTarget && wrapperRef.current?.contains(nextTarget),
+    );
+    if (relatedTargetInside) return;
+    setFocused(false);
+    if (
+      shouldKeepCitationPopoverOpenOnBlur({
+        relatedTargetInside,
+        pointerInside: pointerInsideRef.current,
+      })
+    )
+      return;
     closeAll();
   };
 
@@ -246,6 +279,15 @@ function InlineCitationPopover({
     <span
       ref={wrapperRef}
       className="chat-cite-anchor"
+      onPointerEnter={() => {
+        pointerInsideRef.current = true;
+      }}
+      onPointerLeave={() => {
+        pointerInsideRef.current = false;
+      }}
+      onPointerDown={() => {
+        pointerInsideRef.current = true;
+      }}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
       onBlur={handleBlur}

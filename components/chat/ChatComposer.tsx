@@ -16,17 +16,17 @@ type Props = {
   busy: boolean;
   status: string;
   error: string;
+  retryAvailable?: boolean;
+  onRetryError: () => void;
+  onDismissError: () => void;
   canSend: boolean;
   editing: boolean;
   onCancelEdit: () => void;
   models: Model[];
+  loadingModels?: boolean;
   model: string;
   effort: string;
   onSelectModel: (modelKey: string, effort: string) => void;
-  study: boolean;
-  onToggleStudy: () => void;
-  quiz: boolean;
-  onToggleQuiz: () => void;
   skills: Skill[];
   skillIds: string[];
   threadSkillIds: string[];
@@ -123,8 +123,6 @@ export function ChatComposer(props: Props) {
   );
   const hasPills =
     props.editing ||
-    props.study ||
-    props.quiz ||
     activeSkills.length > 0 ||
     props.sourceIds.length > 0 ||
     props.evidenceOnly ||
@@ -142,7 +140,26 @@ export function ChatComposer(props: Props) {
     <div className="chat-compose-shell">
       {props.error && (
         <div role="alert" className="chat-error-banner">
-          {props.error}
+          <span className="chat-error-text">{props.error}</span>
+          <div className="chat-error-actions">
+            {props.retryAvailable !== false && (
+              <button
+                type="button"
+                className="chat-error-retry"
+                disabled={props.busy}
+                onClick={props.onRetryError}
+              >
+                Retry
+              </button>
+            )}
+            <button
+              type="button"
+              className="chat-error-dismiss"
+              onClick={props.onDismissError}
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       )}
 
@@ -204,30 +221,6 @@ export function ChatComposer(props: Props) {
                   type="button"
                   aria-label="Cancel editing"
                   onClick={props.onCancelEdit}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              </span>
-            )}
-            {props.study && (
-              <span className="chat-pill is-mode">
-                <span>Study mode</span>
-                <button
-                  type="button"
-                  aria-label="Turn off Study mode"
-                  onClick={props.onToggleStudy}
-                >
-                  <X size={13} aria-hidden="true" />
-                </button>
-              </span>
-            )}
-            {props.quiz && (
-              <span className="chat-pill is-mode">
-                <span>Quiz mode</span>
-                <button
-                  type="button"
-                  aria-label="Turn off Quiz mode"
-                  onClick={props.onToggleQuiz}
                 >
                   <X size={13} aria-hidden="true" />
                 </button>
@@ -367,10 +360,6 @@ export function ChatComposer(props: Props) {
           <div className="chat-composer-left">
             <ComposerPlusMenu
               courseTitle={props.courseTitle}
-              study={props.study}
-              onToggleStudy={props.onToggleStudy}
-              quiz={props.quiz}
-              onToggleQuiz={props.onToggleQuiz}
               activeSkillCount={activeSkills.length}
               focusedSourceCount={props.sourceIds.length}
               evidenceOnly={props.evidenceOnly}
@@ -440,6 +429,7 @@ export function ChatComposer(props: Props) {
 
             <ModelThinkingPicker
               models={props.models}
+              loading={props.loadingModels}
               modelKey={props.model}
               effort={props.effort}
               onSelect={props.onSelectModel}
