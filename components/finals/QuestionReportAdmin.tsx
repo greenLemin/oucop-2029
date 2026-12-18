@@ -2,12 +2,12 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { messageFrom, readData } from "./client";
-import type { QuestionView, Source } from "@/lib/finals/types";
+import type { QuestionView, Source, WrittenFieldResult } from "@/lib/finals/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Notice, SourceLinks } from "./Shared";
 
-type Report = { id: string; course: string; question_id: string; category: string; status: string; detail: string | null; shared: number };
-type ReportDetail = { proposal?: { prior: { answer: string; rationale: string }; revision: { answer: string; rationale: string }; proofs: { source: Source; quote: string }[] }; question: QuestionView; rationale: string; answer?: string; sources: Source[]; proof?: {
+type Report = { id: string; course: string; question_id: string; category: string; status: string; detail: string | null; shared: number; guest_ai: number; has_proposal: number };
+type ReportDetail = { proposal?: { prior: { answer: string; rationale: string }; revision: { answer: string; rationale: string }; proofs: { source: Source; quote: string }[] }; question: QuestionView; rationale: string; answer?: string; answerText?: string; fieldResults?: WrittenFieldResult[]; canApprove: boolean; sources: Source[]; proof?: {
   prior: { answer: string }; revision: { answer: string }; sources: Source[];
 } };
 
@@ -113,21 +113,28 @@ export function QuestionReportAdmin() {
         return <li className="content-row" key={report.id}>
           <div>
             <strong>{report.question_id}</strong>
-            <p>{report.course} · {report.shared ? "Shared bank" : "Private question"} · {report.status.replaceAll("_", " ")}</p>
+            <p>{report.course} · {report.shared ? "Shared bank" : report.guest_ai ? "Guest AI question" : "Private question"} · {report.status.replaceAll("_", " ")}</p>
             {report.detail && <p>{report.detail}</p>}
             {detail && <div>
               <p><strong>{detail.question.stem}</strong></p>
               {detail.question.options.map((option, index) => <p key={option}>{"ABCDE"[index]}. {option}</p>)}
               {detail.answer && <p>Current key {detail.answer}</p>}
+              {detail.answerText && <p>Expected answer: {detail.answerText}</p>}
+              {detail.fieldResults && detail.fieldResults.length > 0 && <div>
+                <p><strong>Expected calculation fields</strong></p>
+                {detail.fieldResults.map((field) => <p key={field.id}>{field.label}: {field.expected}{field.unit ? ` ${field.unit}` : ""}</p>)}
+              </div>}
               <p>{detail.rationale}</p>
               <SourceLinks course={report.course} sources={detail.sources} />
-              {detail.proposal && <div><h4>Proposed correction</h4><p>Before: {detail.proposal.prior.answer} — {detail.proposal.prior.rationale}</p><p>After: {detail.proposal.revision.answer} — {detail.proposal.revision.rationale}</p>{detail.proposal.proofs.map((proof, index) => <blockquote key={index}><p>“{proof.quote}”</p><SourceLinks course={report.course} sources={[proof.source]} /></blockquote>)}{report.status === "needs_owner" && <div className="button-row"><button type="button" className="button small" disabled={busy} onClick={() => void reportAction("approve-question-report", report.id)}>Approve correction</button><button type="button" className="button secondary small" disabled={busy} onClick={() => void reportAction("reject-question-report", report.id)}>Reject correction</button></div>}</div>}
+              {detail.proposal && <div><h4>Proposed correction</h4><p>Before: {detail.proposal.prior.answer} — {detail.proposal.prior.rationale}</p><p>After: {detail.proposal.revision.answer} — {detail.proposal.revision.rationale}</p>{detail.proposal.proofs.map((proof, index) => <blockquote key={index}><p>“{proof.quote}”</p><SourceLinks course={report.course} sources={[proof.source]} /></blockquote>)}{report.status === "needs_owner" && <div className="button-row">{detail.canApprove && <button type="button" className="button small" disabled={busy} onClick={() => void reportAction("approve-question-report", report.id)}>Approve correction</button>}<button type="button" className="button secondary small" disabled={busy} onClick={() => void reportAction("reject-question-report", report.id)}>Reject correction</button></div>}</div>}
               {detail.proof && <p>Recorded key change {detail.proof.prior.answer} → {detail.proof.revision.answer}</p>}
             </div>}
           </div>
           <div className="button-row">
             <button type="button" className="button secondary small" disabled={busy} onClick={() =>
               detail ? setOpenReport(undefined) : void inspect(report.id)}>{detail ? "Hide question" : "Inspect question"}</button>
+            {report.status === "needs_owner" && !report.has_proposal && <button type="button"
+              className="button secondary small" disabled={busy} onClick={() => void reportAction("reject-question-report", report.id)}>Dismiss report</button>}
             {["pending", "needs_owner", "reviewing"].includes(report.status) && <button type="button"
               className="button secondary small" disabled={busy} onClick={() => void reportAction("retry-question-report", report.id)}>Retry AI review</button>}
             {report.status === "corrected" && <button type="button" className="button secondary small" disabled={busy}

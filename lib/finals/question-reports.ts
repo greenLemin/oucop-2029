@@ -246,7 +246,9 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
 
 export async function listQuestionReports() {
   const rows = await db().prepare(`SELECT id,course,question_id,category,status,detail,updated_at,
-    CASE WHEN subject='' THEN 1 ELSE 0 END AS shared
+    CASE WHEN subject='' THEN 1 ELSE 0 END AS shared,
+    CASE WHEN substr(subject,1,3)='ai:' THEN 1 ELSE 0 END AS guest_ai,
+    CASE WHEN EXISTS (SELECT 1 FROM finals_report_proposals p WHERE p.report_id=finals_question_reports.id) THEN 1 ELSE 0 END AS has_proposal
     FROM finals_question_reports ORDER BY status IN ('pending','needs_owner','reviewing') DESC, updated_at DESC LIMIT 100`).all();
   return { autoPublish: config.FINALS_QUESTION_REPORT_AUTO === "true", reports: rows.results };
 }
@@ -260,12 +262,15 @@ export async function decideQuestionReport(id: string, approve: boolean) {
   const report = await findReport(id);
   if (report.status !== "needs_owner") throw new FinalsError("This report is no longer awaiting a decision.", 409);
   const row = await db().prepare("SELECT proposal FROM finals_report_proposals WHERE report_id=?").bind(id).first<{proposal:string}>();
-  if (!row) throw new FinalsError("No correction proposal is available.", 409);
   if (!approve) {
-    const result = await db().prepare("UPDATE finals_question_reports SET status='no_change',detail='The owner rejected the proposed correction.',updated_at=? WHERE id=? AND status='needs_owner' RETURNING id").bind(Date.now(), id).first();
+    const detail = row
+      ? "The owner rejected the proposed correction."
+      : "The owner dismissed the report with no change.";
+    const result = await db().prepare("UPDATE finals_question_reports SET status='no_change',detail=?,updated_at=? WHERE id=? AND status='needs_owner' RETURNING id").bind(detail, Date.now(), id).first();
     if (!result) throw new FinalsError("This report changed while it was being reviewed.", 409);
     return publicReport(await findReport(id));
   }
+  if (!row) throw new FinalsError("No correction proposal is available.", 409);
   if (report.subject.startsWith("ai:")) throw new FinalsError("Guest AI questions cannot be published as shared corrections.", 409);
   const proposal = JSON.parse(row.proposal) as Proposal;
   const correctionId = crypto.randomUUID(); const now = Date.now();
@@ -342,7 +347,8 @@ export async function inspectQuestionReport(id: string) {
   const proposalRow = await db().prepare("SELECT proposal FROM finals_report_proposals WHERE report_id=?").bind(id).first<{proposal:string}>();
   const correction = await db().prepare("SELECT prior,revision,proofs FROM finals_question_corrections WHERE report_id=?")
     .bind(id).first<{ prior: string; revision: string; proofs: string }>();
-  return { question, rationale: feedback.rationale, answer: feedback.answer, sources: feedback.sources,
+  return { question, rationale: feedback.rationale, answer: feedback.answer, answerText: feedback.answerText,
+    fieldResults: feedback.fieldResults, canApprove: !row.subject.startsWith("ai:"), sources: feedback.sources,
     proposal: proposalRow ? JSON.parse(proposalRow.proposal) as Proposal : undefined,
     proof: correction ? { prior: JSON.parse(correction.prior) as CorrectionValue, revision: JSON.parse(correction.revision) as CorrectionValue,
       sources: (JSON.parse(correction.proofs) as Proof[]).map(({ source }) => source) } : undefined };
