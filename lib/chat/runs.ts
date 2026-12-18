@@ -3,8 +3,9 @@ import type { TutorScope } from "./tutor";
 import {directions} from "./study";
 import {verifyQuiz} from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
-import { waitUntil } from "@/lib/execution-context";
+import { waitUntil } from "@/lib/worker-context";
 import { fitContext, jsonOutput } from "./context";
+import { retainProviderLease } from "./meter";
 import { auxiliaryEffort, chatConfiguration, type ChatModel } from "./models";
 import {
   collectCompletion,
@@ -15,11 +16,9 @@ import {
 import { attachmentRows, indexHistory, retrieveContext } from "./retrieval";
 import {
   beginRun,
-  branchHistory,
   checkpoints,
   getMessage,
   getThread,
-  listSkills,
   markQuizEligible,
   missedQuestions,
   runCancelled,
@@ -181,18 +180,18 @@ export async function startRun(
   const [
     registry,
     threadResult,
-    skills,
     prefetchedAttachments,
     prefetchedCheckpoints,
     precursorResult,
     missedResult,
   ] = await Promise.all([
     chatConfiguration(),
-    getThread(owner, threadId).then(
-      (value) => ({ ok: true as const, value }),
-      (error) => ({ ok: false as const, error }),
-    ),
-    listSkills(owner),
+    (options.quizFromId || options.drillQuizId)
+      ? getThread(owner, threadId).then(
+          (value) => ({ ok: true as const, value }),
+          (error) => ({ ok: false as const, error }),
+        )
+      : Promise.resolve(undefined),
     attachmentRows(owner, threadId),
     checkpoints(owner, threadId),
     options.quizFromId
@@ -220,8 +219,7 @@ export async function startRun(
       409,
     );
   }
-  if (!threadResult.ok) throw threadResult.error;
-  const thread = threadResult.value;
+  if (threadResult && !threadResult.ok) throw threadResult.error;
   if (precursorResult && !precursorResult.ok) throw precursorResult.error;
   const precursor = precursorResult?.value;
   if (precursor && !precursor.quizEligible)
@@ -231,8 +229,8 @@ export async function startRun(
   const timing = AbortSignal.timeout(120_000);
   const stopper = new AbortController();
   const signal = AbortSignal.any([request.signal, timing, stopper.signal]);
-  const run = await beginRun(owner, threadId, options, { thread, skills });
-
+  const run = await beginRun(owner, threadId, options);
+  const releaseLease = retainProviderLease();
 
   const flow = new TransformStream<Uint8Array, Uint8Array>();
   const writer = flow.writable.getWriter();
@@ -261,6 +259,14 @@ export async function startRun(
   const onStatus = (value: string) => {
     if (statusEvents.at(-1) !== value) statusEvents.push(value);
   };
+  const checkCancelled = async () => {
+    signal.throwIfAborted();
+    if (await runCancelled(owner, threadId, options.id)) {
+      cancelled = true;
+      stopper.abort();
+      signal.throwIfAborted();
+    }
+  };
   const save = (status: string, quizEligible = false) =>
     saveRun(owner, threadId, options.id, run.assistantId, {
       status,
@@ -276,7 +282,7 @@ export async function startRun(
     stopper.abort();
   });
 
-  const runWork = (async () => {
+  const task = (async () => {
     try {
       poll = setInterval(() => {
         if (polling) return;
@@ -302,9 +308,9 @@ export async function startRun(
         text: tutor ? "Searching " + tutor.title + "…" : "Searching your courses…",
       });
 
-      const skillSnapshot = run.skillSnapshot ?? [];
+      const skillSnapshot = run.skills;
       const attachmentIds = run.input.attachmentIds ?? [];
-      const rawHistory = (await branchHistory(threadId, run.userId)).filter(
+      const rawHistory = run.history.filter(
         ({ role, status }) =>
           role === "user" || status === "complete" || status === "cancelled",
       );
@@ -409,9 +415,9 @@ export async function startRun(
         estimated: true,
       };
       await emit("usage", usage);
+      await checkCancelled();
 
       let quiz = false;
-      let savedQuiz: Awaited<ReturnType<typeof saveQuiz>> | undefined;
       const wantsQuiz=!run.input.drillQuizId&&(run.input.quiz||run.input.quizFromId||quizIntent.test(run.text));
       const comparisonMissing=preference?.mode==="compare"&&run.input.sourceIds?.some(id=>!selectedSources(evidence).includes(id));
       if (comparisonMissing){
@@ -459,14 +465,13 @@ export async function startRun(
           messages,key:registry.key,alias:model.alias,effort:auxiliaryEffort(model),signal,includeUsage:model.includeUsage,maxTokens:5200
         }));
         // Keep all quotes and supporting links sealed with the answer key until grading.
-        savedQuiz = await saveQuiz(owner, threadId, run.assistantId, {
+        await saveQuiz(owner, threadId, run.assistantId, {
           ...parsed.data,questions,citations:[],
         });
         quiz = true;
         text = parsed.data.title;
         await emit("delta", { text });
       } else {
-        let lastSave = Date.now();
         const result = await streamCompletion({
           key: registry.key,
           alias: model.alias,
@@ -480,10 +485,6 @@ export async function startRun(
                 throw new ProviderError("output_limit");
               text += delta;
               await emit("delta", { text: delta });
-              if (Date.now() - lastSave >= 7500) {
-                lastSave = Date.now();
-                await save("pending");
-              }
             },
             async reasoning(delta, summary) {
               const buffer = summary ? reasoningSummary : reasoning;
@@ -520,24 +521,14 @@ export async function startRun(
             "The model stopped before finishing. The partial answer was saved.",
             502,
           );
+        await checkCancelled();
       }
       signal.throwIfAborted();
-      await save("complete", false);
-      const message = {
-        id: run.assistantId,
-        parentId: run.userId,
-        role: "assistant" as const,
-        text,
-        status: "complete",
-        studyContext: undefined,
-        reasoning: reasoning || reasoningSummary || undefined,
-        reasoningSummary: reasoningSummary || undefined,
-        citations,
-        usage,
-        quizEligible: false,
-        quiz: savedQuiz ? { ...savedQuiz, attempt: null } : undefined,
-      };
+      const message =
+        (await save("complete", false)) ??
+        (await getMessage(threadId, run.assistantId));
       await emit("done", { message });
+      await writer.close().catch(() => {});
       const deferred: Promise<unknown>[] = [];
       if (!quiz && text.trim().length >= 90) {
         deferred.push(
@@ -547,9 +538,7 @@ export async function startRun(
             text,
             AbortSignal.timeout(9000),
           ).then((isEligible) =>
-            isEligible
-              ? markQuizEligible(threadId, run.assistantId)
-              : undefined,
+            isEligible ? markQuizEligible(threadId, run.assistantId) : undefined,
           ),
         );
       }
@@ -567,9 +556,7 @@ export async function startRun(
           }),
         );
       }
-      if (deferred.length) {
-        waitUntil(Promise.allSettled(deferred));
-      }
+      if (deferred.length) waitUntil(Promise.allSettled(deferred));
     } catch (error) {
       const stopped =
         cancelled || request.signal.aborted || stopper.signal.aborted;
@@ -591,11 +578,11 @@ export async function startRun(
       }
     } finally {
       if (poll !== undefined) clearInterval(poll);
-
       await writer.close().catch(() => {});
+      await releaseLease();
     }
   })();
-  waitUntil(runWork);
+  waitUntil(task);
 
   return new Response(flow.readable, {
     headers: {

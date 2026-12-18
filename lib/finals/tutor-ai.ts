@@ -140,7 +140,7 @@ const exactAnswerInstruction = "This is a direct course lookup. Use one verbatim
 
 export async function generateTutorReply(input: TutorPrompt & {
   user: string; signal?: AbortSignal; pool?: "learner" | "diagnostic" | "anonymous";
-  diagnosticProfile?: "primary" | "alternate"; clientIp?: string;
+  diagnosticProfile?: "primary" | "alternate"; clientIp?: string; unseededGuest?: boolean;
 }): Promise<TutorReply> {
   const diagnostic = input.pool === "diagnostic";
   if (!config.OU_LITELLM_API_KEY?.trim() || (!diagnostic && !providerAvailable()))
@@ -165,7 +165,7 @@ export async function generateTutorReply(input: TutorPrompt & {
       attempts++;
       const answer = await completeWithOu(request, config.OU_LITELLM_API_KEY, activity ? 19500 : 14500, {
         signal: input.signal,
-        admission: { user: input.user, pool: input.pool ?? "learner", clientIp: input.clientIp },
+        admission: { user: input.user, pool: input.pool ?? "learner", clientIp: input.clientIp, unseededGuest: input.unseededGuest },
         onAdmitted: () => recordCall(input.user, input.pool ?? "learner"),
       });
       const reply = parseTutorReply(answer.text, evidence, input.mode, exactLookup);

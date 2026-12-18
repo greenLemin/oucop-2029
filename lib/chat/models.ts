@@ -1,3 +1,4 @@
+import { DEFAULT_EMBEDDING_MODEL } from "@/lib/finals/corpus";
 import { config, db, FinalsError } from "@/lib/finals/db";
 import { configuredProfiles, type MediaKind } from "./provider";
 import { probeEmbedding, probeModel } from "./probe";
@@ -13,15 +14,45 @@ export type VerifiedEmbedding = {
   media: MediaKind[];
   reason?: string;
 };
+type CapabilityRow = { key: string; fingerprint: string; payload: string };
 const embeddingKey = "embeddings";
+const configCacheTtlMs = 5 * 60_000;
 
-function embeddingAliases() {
-  return [
-    ...new Set([
-      config.FINALS_CHAT_EMBEDDING_MODEL?.trim() || "Qwen3.8 VL Embedding 8B",
-      config.FINALS_CHAT_EMBEDDING_FALLBACK?.trim() || "Qwen3 VL Embedding 8B",
-    ]),
-  ];
+let cachedConfig:
+  | {
+      cacheKey: string;
+      expiresAt: number;
+      value: {
+        models: readonly {
+          readonly key: string;
+          readonly alias: string;
+          readonly label: string;
+          readonly context: number;
+          readonly efforts: string[];
+          readonly defaultEffort: string;
+          readonly status: "verified" | "unavailable" | "unverified";
+          readonly reason: string | undefined;
+          readonly media: MediaKind[];
+          readonly includeUsage: boolean;
+        }[];
+        embedding: VerifiedEmbedding | undefined;
+        key: string;
+      };
+    }
+  | undefined;
+
+export function invalidateChatConfiguration() {
+  cachedConfig = undefined;
+}
+
+export function embeddingAliases() {
+  const primary =
+    config.FINALS_CHAT_EMBEDDING_MODEL?.trim() ||
+    config.FINALS_EMBEDDING_MODEL?.trim() ||
+    DEFAULT_EMBEDDING_MODEL;
+  const fallback =
+    config.FINALS_CHAT_EMBEDDING_FALLBACK?.trim() || DEFAULT_EMBEDDING_MODEL;
+  return [...new Set([primary, fallback].filter(Boolean))];
 }
 
 async function fingerprint(parts: string[]) {
@@ -35,27 +66,48 @@ async function fingerprint(parts: string[]) {
 }
 
 export async function chatConfiguration() {
+  const credential = config.OU_LITELLM_API_KEY?.trim() ?? "";
+  const aliases = embeddingAliases();
+  const cacheKey = JSON.stringify([
+    credential,
+    config.FINALS_CHAT_MODEL_ALIASES ?? "",
+    ...aliases,
+  ]);
+  const now = Date.now();
+  if (
+    cachedConfig &&
+    cachedConfig.cacheKey === cacheKey &&
+    cachedConfig.expiresAt > now
+  ) {
+    return cachedConfig.value;
+  }
+
   const profiles = configuredProfiles(config.FINALS_CHAT_MODEL_ALIASES);
   const keys = [...profiles.map((profile) => profile.key), embeddingKey];
   const placeholders = keys.map(() => "?").join(",");
-  const [{ results }, ...fingerprints] = await Promise.all([
+  const [{ results }, profileFingerprints, embeddingFingerprint] = await Promise.all([
     db()
       .prepare(
         `SELECT key,fingerprint,payload FROM chat_capabilities WHERE key IN (${placeholders})`,
       )
       .bind(...keys)
-      .all<{ key: string; fingerprint: string; payload: string }>(),
-    ...profiles.map((profile) => fingerprint([profile.alias])),
-    fingerprint(embeddingAliases()),
+      .all<CapabilityRow>(),
+    Promise.all(profiles.map((profile) => fingerprint([profile.alias]))),
+    fingerprint(aliases),
   ]);
   const rows = new Map(results.map((row) => [row.key, row]));
-  const read = <T>(key: string, expectedFingerprint: string) => {
+
+  const parseCapability = <T>(key: string, expectedFingerprint: string) => {
     const row = rows.get(key);
     if (!row || row.fingerprint !== expectedFingerprint) return undefined;
     return JSON.parse(row.payload) as T;
   };
+
   const models = profiles.map((profile, index) => {
-    const verified = read<VerifiedModel>(profile.key, fingerprints[index]);
+    const verified = parseCapability<VerifiedModel>(
+      profile.key,
+      profileFingerprints[index],
+    );
     const efforts = profile.efforts.filter((effort) =>
       verified?.efforts.includes(effort),
     );
@@ -82,11 +134,17 @@ export async function chatConfiguration() {
       includeUsage: Boolean(verified?.usage),
     } as const;
   });
-  const embedding = read<VerifiedEmbedding>(
+  const embedding = parseCapability<VerifiedEmbedding>(
     embeddingKey,
-    fingerprints[profiles.length],
+    embeddingFingerprint,
   );
-  return { models, embedding, key: config.OU_LITELLM_API_KEY?.trim() ?? "" };
+  const value = { models, embedding, key: credential };
+  cachedConfig = {
+    cacheKey,
+    expiresAt: Date.now() + configCacheTtlMs,
+    value,
+  };
+  return value;
 }
 
 export type ChatModel = Awaited<
@@ -131,5 +189,6 @@ export async function runProbe(key: string, signal: AbortSignal) {
     )
     .bind(key, digest, JSON.stringify(result), timestamp)
     .run();
+  invalidateChatConfiguration();
   return result;
 }
