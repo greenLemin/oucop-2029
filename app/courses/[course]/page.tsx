@@ -24,8 +24,18 @@ type PageProps = {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 };
 
-export async function generateMetadata({ params }: PageProps): Promise<Metadata> {
-  return { title: findCourse((await params).course)?.title ?? "Course" };
+export async function generateMetadata({ params, searchParams }: PageProps): Promise<Metadata> {
+  const catalog = findCourse((await params).course);
+  if (!catalog) return { title: "Course" };
+  const search = await searchParams;
+  const get = (name: string) => (typeof search[name] === "string" ? search[name] : undefined);
+  const view = get("view");
+  const attempt = get("attempt");
+  if (view === "ask" || view === "tutor") return { title: `${catalog.title} · Tutor` };
+  if (attempt) return { title: `${catalog.title} · Exam focus` };
+  if (view === "review") return { title: `${catalog.title} · Review` };
+  if (view === "materials") return { title: `${catalog.title} · Materials` };
+  return { title: `${catalog.title} · Practice` };
 }
 
 export default async function CoursePage({ params, searchParams }: PageProps) {
@@ -76,7 +86,8 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const objectives = finalObjectives(catalog.data);
   const calculationTopics = calculationDrillCapabilities(course, objectives).topics;
   const examVersions = Object.keys(catalog.data.exams);
-  const offlineHealthExams = current === "practice" && !attemptId && await healthExamsUnavailable(course, catalog.data);
+  const offlineHealthExams = current === "practice" && !attemptId
+    && await healthExamsUnavailable(course, catalog.data).catch(() => true);
   const versions = offlineHealthExams ? [] : examVersions;
   const hasMocks = versions.some(isMockVersion);
   const format = {

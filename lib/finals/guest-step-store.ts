@@ -1,3 +1,5 @@
+import { encodeLeaseToken, leaseOwnerFromToken } from "./build-progress";
+import type { LeaseOwner } from "./custom-types";
 import { bucket, config, db, FinalsError } from "./db";
 
 const stepLeaseMs = 110_000;
@@ -46,11 +48,12 @@ async function prune(sessionHash: string, buildId: string, now: number) {
 export type GuestStepClaim =
   | { kind: "cached"; body: string }
   | { kind: "claimed"; leaseToken: string; resultKey: string }
-  | { kind: "running"; retryAfterMs: number }
+  | { kind: "running"; retryAfterMs: number; leaseOwner: LeaseOwner }
   | { kind: "conflict" };
 
 export async function claimGuestStep(input: {
   sessionId: string; buildId: string; stepId: string; operation: "advance" | "resume"; continuation: string;
+  clientTabId?: string;
 }): Promise<GuestStepClaim> {
   const now = Date.now();
   const sessionHash = await digest("guest-step-session", input.sessionId);
@@ -70,15 +73,29 @@ export async function claimGuestStep(input: {
     const object = await bucket().get(row.result_key);
     return object ? { kind: "cached", body: await object.text() } : { kind: "conflict" };
   }
-  if (row.lease_token && row.lease_until > now)
-    return { kind: "running", retryAfterMs: Math.max(250, row.lease_until - now) };
-  const leaseToken = crypto.randomUUID();
+  if (row.lease_token && row.lease_until > now) {
+    return {
+      kind: "running",
+      retryAfterMs: Math.max(250, row.lease_until - now),
+      leaseOwner: leaseOwnerFromToken(row.lease_token, input.clientTabId),
+    };
+  }
+  const leaseToken = encodeLeaseToken(input.clientTabId);
   const claimed = await db().prepare(`UPDATE finals_guest_steps
     SET lease_token=?,lease_until=?,updated_at=?
     WHERE session_hash=? AND build_id=? AND step_id=? AND result_key IS NULL
       AND (lease_token IS NULL OR lease_until<=?)`)
     .bind(leaseToken, now + stepLeaseMs, now, sessionHash, input.buildId, input.stepId, now).run();
-  if (Number(claimed.meta.changes ?? 0) !== 1) return { kind: "running", retryAfterMs: 750 };
+  if (Number(claimed.meta.changes ?? 0) !== 1) {
+    const current = await db().prepare(`SELECT lease_token,lease_until FROM finals_guest_steps
+      WHERE session_hash=? AND build_id=? AND step_id=?`)
+      .bind(sessionHash, input.buildId, input.stepId).first<{ lease_token: string | null; lease_until: number }>();
+    return {
+      kind: "running",
+      retryAfterMs: current?.lease_until && current.lease_until > now ? Math.max(250, current.lease_until - now) : 750,
+      leaseOwner: leaseOwnerFromToken(current?.lease_token, input.clientTabId),
+    };
+  }
   return { kind: "claimed", leaseToken, resultKey: resultKey(sessionHash, input.buildId, input.stepId) };
 }
 

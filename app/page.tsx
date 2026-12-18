@@ -23,6 +23,7 @@ const courses = activeCourses.map(({ id, title, code, customOnly }) => {
 export default async function Launcher() {
   const user = await getAccount();
   const canChat = chatAllowed(user);
+  const owner = Boolean(user && isOwner(user));
   const [resume, recent, readiness] = user ? await Promise.all([
     latestLauncherPractice(user.userId).catch(() => null),
     latestLauncherResult(user.userId).catch(() => null),
@@ -35,12 +36,12 @@ export default async function Launcher() {
         library
         signedIn={Boolean(user)}
         showChat={canChat}
-        owner={Boolean(user && config.FINALS_MAINTENANCE === "true" && isOwner(user))}
+        owner={Boolean(owner && config.FINALS_MAINTENANCE === "true")}
       />
       <main className="frame launcher" id="main-content">
         {user && <GuestMerge />}
         <Bookshelf courses={courses} signedIn={Boolean(user)} resume={resume} recent={recent} readiness={readiness} />
-        {canChat && (
+        {owner && (
           <div className="owner-tools">
             <a className="text-link" href={"/settings/question-reports"} rel="noreferrer">Question maintenance</a>
           </div>
