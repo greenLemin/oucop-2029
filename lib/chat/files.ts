@@ -1,5 +1,6 @@
 import { stripNulBytes } from "@/db";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
+import { LEASE_MS } from "@/lib/chat/multipart";
 
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 50;
@@ -289,7 +290,7 @@ export async function deleteAttachment(
       .prepare(
         "UPDATE chat_upload_sessions SET state='deleting', lease_token=?, lease_at=? WHERE attachment_id=? AND (state IN ('open','complete') OR (state IN ('part','completing','deleting') AND lease_at < ?))",
       )
-      .bind(token, now, id, now - 60 * 60 * 1000)
+      .bind(token, now, id, now - LEASE_MS)
       .run();
     if (!lock.meta.changes)
       throw new FinalsError("Upload operation is in progress.", 409);
