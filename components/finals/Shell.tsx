@@ -55,9 +55,9 @@ function CourseSwitcher({
         className="course-switcher-trigger"
         popoverTarget={id}
         aria-expanded={open}
-        aria-label={`Switch course, current: ${currentCourse.title}`}
       >
         <span className="course-switcher-label">Courses</span>
+        <span className="sr-only">, current: {currentCourse.title}</span>
         <ChevronDown size={14} aria-hidden="true" />
       </button>
 
