@@ -3,7 +3,7 @@ import {sourceLink as reviewSourceLink} from "@/lib/finals/links";
 import StudyDesk from "./StudyDesk";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, Bookmark, CheckCircle2, ChevronDown, MessageCircle, RotateCcw } from "lucide-react";
+import { AlertCircle, Bookmark, CheckCircle2, ChevronDown, Clock, MessageCircle, RotateCcw } from "lucide-react";
 import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemptContext } from "@/lib/finals/guest-store";
@@ -219,7 +219,10 @@ export function GuestPractice({
   }, [contexts, drillableIds, objectives]);
   const [reviewClock, setReviewClock] = useState(0);
   useEffect(() => { const refresh = () => setReviewClock(Date.now()); const timer = window.setInterval(refresh, 60000); const initial = window.setTimeout(refresh, 0); return () => { window.clearTimeout(initial); window.clearInterval(timer); }; }, []);
-  const due=reviewItems.filter(i=>i.dueAt!==undefined&&i.dueAt<=reviewClock).sort((a,b)=>(a.dueAt??0)-(b.dueAt??0)).slice(0,5);
+  const dueItems = reviewItems
+    .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
+    .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.question.id.localeCompare(b.question.id));
+  const dueBatch = dueItems.slice(0, 5);
   const objectivesShown = objectiveCoverage.filter((item) => !onlyUnpracticed || item.answered === 0);
   const practicedObjectives = objectiveCoverage.filter((item) => item.answered > 0).length;
   const objectiveTopics = [...new Set(objectivesShown.map((item) => item.topic))];
@@ -335,8 +338,8 @@ export function GuestPractice({
     {section === "review" && <>
       <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} historyCount={history.length} objectives={objectiveCoverage.length} />
       {reviewSection === "queue" && <>
-      {!loadingHistory && <StudyDesk course={course} coverage={objectiveCoverage} dueCount={due.length}
-        onDue={async()=>{if(busy)return;setBusy(true);try{openAttempt((await startGuestReview(course,due.map(i=>({attemptId:i.attemptId,qid:i.question.id})),currentBanks)).id)}catch(e){setError(messageFrom(e))}finally{setBusy(false)}}}
+      {!loadingHistory && <StudyDesk course={course} coverage={objectiveCoverage} dueCount={dueItems.length}
+        onDue={async()=>{if(busy)return;setBusy(true);try{openAttempt((await startGuestReview(course,dueBatch.map(i=>({attemptId:i.attemptId,qid:i.question.id})),currentBanks)).id)}catch(e){setError(messageFrom(e))}finally{setBusy(false)}}}
         misses={reviewItems.map(({question:q,review:r,attemptId,flagged,missed,dueAt})=>({id:q.id,stem:q.stem,objectiveIds:q.objectiveIds,attemptId,flagged,missed,dueAt,
           response:typeof r.response==="string"?r.response:r.response?Object.values(r.response).join(", "):"Unanswered",
           rationale:r.rationale,sourceLabel:q.sources[0]?.label,sourceHref:q.sources[0]?reviewSourceLink(course,q.sources[0]):undefined}))}/>}
@@ -376,6 +379,7 @@ export function GuestPractice({
                   ? <span className="status-tag missed"><AlertCircle size={12} aria-hidden="true" />Missed</span>
                   : <span className="status-tag correct"><CheckCircle2 size={12} aria-hidden="true" />Correct</span>}
                 {item.flagged && <span className="status-tag flagged"><Bookmark size={12} aria-hidden="true" />Flagged</span>}
+                {item.dueAt !== undefined && item.dueAt <= reviewClock && <span className="status-tag due"><Clock size={12} aria-hidden="true" />Due</span>}
                 <span>Question {item.question.number}</span>
               </div>
               <strong className="review-stem">{item.question.stem}</strong>

@@ -2,7 +2,7 @@
 import StudyDesk from "./StudyDesk";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Bookmark, ChevronDown, MessageCircle, RotateCcw } from "lucide-react";
+import { AlertCircle, Bookmark, ChevronDown, Clock, MessageCircle, RotateCcw } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
@@ -11,6 +11,8 @@ import { CustomExams } from "./CustomExams";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 import { ExamSettings, PremadePicker } from "./PremadePicker";
+
+const currentTime = () => Date.now();
 
 function useStart(course: string) {
   const request = useRef<{ key: string; id: string } | undefined>(undefined);
@@ -168,7 +170,14 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   const flagLock = useRef(false);
   const [historyRetry, setHistoryRetry] = useState(0);
   const [paging, setPaging] = useState(false);
+  const [reviewClock, setReviewClock] = useState(0);
   const start = useStart(course);
+  useEffect(() => {
+    const refresh = () => setReviewClock(Date.now());
+    const initial = window.setTimeout(refresh, 0);
+    const timer = window.setInterval(refresh, 60000);
+    return () => { window.clearTimeout(initial); window.clearInterval(timer); };
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     void getData<AttemptsData>(course, { view: "attempts" }, controller.signal).then(setHistory).catch((cause) => {
@@ -208,10 +217,11 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
     try {
       const flagged = !item.flagged;
       await postData(course, { action: "review-flag", attemptId: item.attemptId, qid: item.id, flagged });
+      const now = currentTime();
       setReview((current) => current && {
         ...current,
         items: current.items.flatMap((row) => row.id === item.id
-          ? flagged || row.missed ? [{ ...row, flagged }] : []
+          ? flagged || row.missed || (row.dueAt !== undefined && row.dueAt <= now) ? [{ ...row, flagged }] : []
           : [row]),
       });
       refreshReview();
@@ -248,7 +258,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
       <div className="panel-split">
         <div>
           <h2 id="review-title">Review queue</h2>
-          <p>Missed and flagged questions from submitted practice.</p>
+          <p>Missed, flagged, and due questions from submitted practice.</p>
         </div>
         {review && (review.dueCount > 0 || review.items.length > 0) && (
           <div className="button-row">
@@ -283,7 +293,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
             {reviewLoading ? "Importing…" : "Refresh queue"}
           </button>
         </div>}
-        {review.items.length === 0 ? <Empty title="No missed or flagged questions">
+        {review.items.length === 0 && review.dueCount === 0 ? <Empty title="No missed, flagged, or due questions">
           {!review.hasSubmissions ? <><p>Submit a practice session to add questions to your queue.</p>
             <a href={courseLink(course) + "?view=practice"} className="text-link">Go to practice</a></>
             : <p>You’re caught up. <a className="text-link" href={courseLink(course) + "?tool=drills"}>Start a quick drill</a></p>}
@@ -304,6 +314,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                 <div className="review-meta">
                   {item.missed && <span className="status-tag missed"><AlertCircle size={12} aria-hidden="true" />Missed</span>}
                   {item.flagged && <span className="status-tag flagged"><Bookmark size={12} aria-hidden="true" />Flagged</span>}
+                  {item.dueAt !== undefined && item.dueAt <= reviewClock && <span className="status-tag due"><Clock size={12} aria-hidden="true" />Due</span>}
                   <span>{item.objectiveIds.map((id) => objectives.find((objective) => objective.id === id)?.topic ?? id).filter((topic, idx, list) => list.indexOf(topic) === idx).join(" · ")}</span>
                 </div>
                 <strong className="review-stem">{item.stem}</strong>

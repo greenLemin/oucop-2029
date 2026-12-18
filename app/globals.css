@@ -2295,6 +2295,11 @@
     color: var(--accent-ink);
   }
 
+  .status-tag.due {
+    background: var(--accent-tint);
+    color: var(--accent-ink);
+  }
+
   .status-tag.correct {
     background: var(--good-bg);
     color: var(--good);
