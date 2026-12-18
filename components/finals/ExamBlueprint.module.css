@@ -32,7 +32,8 @@
 }
 
 .presetButton {
-  min-height: 2.25rem;
+  min-width: var(--touch-target, 44px);
+  min-height: var(--touch-target, 44px);
   border: 1px solid var(--line-strong);
   border-radius: 9999px;
   padding: .42rem .9rem;
@@ -203,10 +204,11 @@
 .docToolbar input {
   flex: 1 1 14rem;
   min-width: 0;
+  min-height: var(--touch-target, 44px);
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--control-line);
-  padding: .5rem .65rem;
+  padding: .5rem .75rem;
   border-radius: var(--radius-sm);
   font-size: .86rem;
 }
@@ -219,13 +221,14 @@
 .documents > div,
 .documents label {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: .6rem;
   font-size: .86rem;
 }
 
 .documents > div {
-  padding: .48rem .25rem;
+  min-height: var(--touch-target, 44px);
+  padding: .25rem;
   justify-content: space-between;
   border-bottom: 1px solid var(--line);
 }
@@ -235,8 +238,18 @@
 }
 
 .documents label {
+  flex: 1;
+  min-height: var(--touch-target, 44px);
+  padding-block: .25rem;
   overflow-wrap: anywhere;
   cursor: pointer;
+}
+
+.documents input[type="checkbox"] {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  accent-color: var(--accent-fill);
 }
 
 .documents small {
@@ -245,6 +258,12 @@
 }
 
 .documents a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--touch-target, 44px);
+  min-height: var(--touch-target, 44px);
+  padding-inline: .5rem;
   color: var(--accent-ink);
   flex: none;
   font-size: .82rem;
