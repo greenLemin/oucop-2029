@@ -233,7 +233,8 @@ registerHooks({
     if (url === "mock:db") {
       return {
         format: "module",
-        source: "export const study = globalThis.__MOCK_STUDY__;",
+        source:
+          'export const study = globalThis.__MOCK_STUDY__;\nexport function stripNulBytes(text, replacement = "") { return text.replaceAll("\\u0000", replacement); }',
         shortCircuit: true,
       };
     }
