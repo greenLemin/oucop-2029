@@ -16,8 +16,8 @@ async function digest(namespace: string, value: string) {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function resultKey(sessionHash: string, buildId: string, stepId: string) {
-  return `guest-ai-steps/${sessionHash}/${buildId}/${stepId}.json`;
+function resultKey(sessionHash: string, buildId: string, stepId: string, generation: string) {
+  return `guest-ai-steps/${sessionHash}/${buildId}/${stepId}-${generation}.json`;
 }
 
 async function deleteResults(keys: string[]) {
@@ -96,7 +96,11 @@ export async function claimGuestStep(input: {
       leaseOwner: leaseOwnerFromToken(current?.lease_token, input.clientTabId),
     };
   }
-  return { kind: "claimed", leaseToken, resultKey: resultKey(sessionHash, input.buildId, input.stepId) };
+  return {
+    kind: "claimed",
+    leaseToken,
+    resultKey: resultKey(sessionHash, input.buildId, input.stepId, crypto.randomUUID()),
+  };
 }
 
 export async function completeGuestStep(input: {

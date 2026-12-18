@@ -1,7 +1,9 @@
 import handler from "vinext/server/fetch-handler";
 import { createClient, type Session } from "@supabase/supabase-js";
+import { database, study } from "../db";
 import { safeRelativeReturnPath } from "../lib/account-links";
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
+import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
 import { runWithExecutionContext } from "../lib/worker-context";
 
 const MAX_SIGNIN_BODY_BYTES = 8_192;
@@ -133,6 +135,55 @@ const worker = {
     sessionCookies(updated.headers, session);
     return updated;
     });
+  },
+  async scheduled(
+    controller: ScheduledController,
+    env: Cloudflare.Env,
+    ctx: ExecutionContext,
+  ) {
+    const task = runStorageGc(
+      {
+        db: study,
+        bucket: env.COURSE_PDFS,
+        loadCatalogDocumentKeys: async (courseIds) => {
+          if (!courseIds.length) return { documents: [], manifests: {} };
+          const client = database();
+          const [documentsResult, coursesResult] = await Promise.all([
+            client
+              .from("documents")
+              .select("course,id,sha256,pages,r2_key")
+              .in("course", courseIds),
+            client
+              .from("courses")
+              .select("id,manifest")
+              .in("id", courseIds),
+          ]);
+          if (documentsResult.error) throw new Error(documentsResult.error.message);
+          if (coursesResult.error) throw new Error(coursesResult.error.message);
+          return {
+            documents: (documentsResult.data ?? []).map((row: Record<string, unknown>) => ({
+              course: typeof row.course === "string" ? row.course : "",
+              id: typeof row.id === "string" ? row.id : "",
+              sha256: typeof row.sha256 === "string" ? row.sha256 : "",
+              pages: typeof row.pages === "number" ? row.pages : Number(row.pages),
+              r2_key: typeof row.r2_key === "string" ? row.r2_key : "",
+            })),
+            manifests: Object.fromEntries(
+              (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
+                typeof row.id === "string" ? row.id : "",
+                typeof row.manifest === "string" ? row.manifest : "",
+              ]),
+            ),
+          };
+        },
+      },
+      {
+        cron: controller.cron,
+        dryRun: isDryRunEnabled(env.FINALS_STORAGE_GC_DRY_RUN),
+      },
+    );
+    ctx.waitUntil(task);
+    await task;
   },
 };
 export default worker;
