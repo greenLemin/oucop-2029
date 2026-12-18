@@ -23,7 +23,12 @@ create or replace function public.admit_ai_call(
   p_now bigint,
   p_window_start bigint,
   p_admission_expires_at bigint,
-  p_active_expires_at bigint
+  p_active_expires_at bigint,
+  p_anon_ip_scope text default null,
+  p_anon_ip_per_minute integer default null,
+  p_anon_ip_concurrent integer default null,
+  p_anon_global_per_minute integer default null,
+  p_anon_global_concurrent integer default null
 ) returns jsonb
 language plpgsql
 security invoker
@@ -33,6 +38,7 @@ declare
   v_lock_scope text;
   v_stripe integer;
   v_global_scope text;
+  v_anon_global_scope text;
   v_prune_scopes text[];
   v_global_scopes constant text[] := array[
     'global',
@@ -40,6 +46,13 @@ declare
     'global:4', 'global:5', 'global:6', 'global:7',
     'global:8', 'global:9', 'global:10', 'global:11',
     'global:12', 'global:13', 'global:14', 'global:15'
+  ];
+  v_anon_global_scopes constant text[] := array[
+    'anon-global',
+    'anon-global:0', 'anon-global:1', 'anon-global:2', 'anon-global:3',
+    'anon-global:4', 'anon-global:5', 'anon-global:6', 'anon-global:7',
+    'anon-global:8', 'anon-global:9', 'anon-global:10', 'anon-global:11',
+    'anon-global:12', 'anon-global:13', 'anon-global:14', 'anon-global:15'
   ];
   v_count bigint;
   v_denied_scope text;
@@ -51,21 +64,34 @@ begin
   if p_ip_scope is not null and (p_ip_per_minute is null or p_ip_concurrent is null) then
     raise exception 'Invalid IP admission limits';
   end if;
+  if p_anon_ip_scope is not null and (p_anon_ip_per_minute is null or p_anon_ip_concurrent is null) then
+    raise exception 'Invalid anonymous IP admission limits';
+  end if;
+  if (p_anon_global_per_minute is null) <> (p_anon_global_concurrent is null) then
+    raise exception 'Invalid anonymous global admission limits';
+  end if;
 
-  -- Lock only the request's user: and optional ip: scope keys in deterministic sorted order.
+  -- Lock only the request's user:, optional anon-ip:, and optional ip: scope keys in deterministic sorted order.
   for v_lock_scope in
     select distinct s
-    from unnest(array[p_user_scope, p_ip_scope]) as s
+    from unnest(array[p_user_scope, p_anon_ip_scope, p_ip_scope]) as s
     where s is not null
     order by s
   loop
     perform pg_advisory_xact_lock(hashtextextended(v_lock_scope, 0));
   end loop;
 
-  -- Deterministic 16-way stripe for global accounting without a global advisory lock.
+  -- Deterministic 16-way stripe for global and anon-global accounting without a global advisory lock.
   v_stripe := (hashtextextended(p_call_id, 0) & 15)::integer;
   v_global_scope := 'global:' || v_stripe::text;
-  v_prune_scopes := array_remove(array[p_user_scope, p_ip_scope, v_global_scope], null);
+  v_anon_global_scope := case
+    when p_anon_global_per_minute is not null then 'anon-global:' || v_stripe::text
+    else null
+  end;
+  v_prune_scopes := array_remove(
+    array[p_user_scope, p_anon_ip_scope, p_ip_scope, v_anon_global_scope, v_global_scope],
+    null
+  );
 
   -- Scoped expired-row pruning for this request's active scopes.
   delete from finals_ai_admissions
@@ -131,7 +157,39 @@ begin
     insert into finals_ai_active(call_id, scope_key, expires_at)
     values (p_call_id, p_user_scope, p_active_expires_at);
 
-    -- 2. Optional IP scope rate + concurrency
+    -- 2. Optional anonymous IP scope rate + concurrency
+    if p_anon_ip_scope is not null then
+      select count(*) into v_count
+      from finals_ai_admissions
+      where scope_key = p_anon_ip_scope
+        and window_start = p_window_start
+        and expires_at > p_now;
+
+      if v_count >= p_anon_ip_per_minute then
+        v_denied_scope := 'anon-ip';
+        v_denied_kind := 'rate';
+        raise exception using errcode = 'P0001';
+      end if;
+
+      insert into finals_ai_admissions(call_id, scope_key, window_start, expires_at)
+      values (p_call_id, p_anon_ip_scope, p_window_start, p_admission_expires_at);
+
+      select count(*) into v_count
+      from finals_ai_active
+      where scope_key = p_anon_ip_scope
+        and expires_at > p_now;
+
+      if v_count >= p_anon_ip_concurrent then
+        v_denied_scope := 'anon-ip';
+        v_denied_kind := 'concurrency';
+        raise exception using errcode = 'P0001';
+      end if;
+
+      insert into finals_ai_active(call_id, scope_key, expires_at)
+      values (p_call_id, p_anon_ip_scope, p_active_expires_at);
+    end if;
+
+    -- 3. Optional IP scope rate + concurrency
     if p_ip_scope is not null then
       select count(*) into v_count
       from finals_ai_admissions
@@ -163,7 +221,39 @@ begin
       values (p_call_id, p_ip_scope, p_active_expires_at);
     end if;
 
-    -- 3. Global scope rate + concurrency across all 16 stripes (plus legacy 'global')
+    -- 4. Optional anonymous global scope rate + concurrency across all 16 stripes (plus legacy 'anon-global')
+    if p_anon_global_per_minute is not null then
+      select count(*) into v_count
+      from finals_ai_admissions
+      where scope_key = any(v_anon_global_scopes)
+        and window_start = p_window_start
+        and expires_at > p_now;
+
+      if v_count >= p_anon_global_per_minute then
+        v_denied_scope := 'anon-global';
+        v_denied_kind := 'rate';
+        raise exception using errcode = 'P0001';
+      end if;
+
+      insert into finals_ai_admissions(call_id, scope_key, window_start, expires_at)
+      values (p_call_id, v_anon_global_scope, p_window_start, p_admission_expires_at);
+
+      select count(*) into v_count
+      from finals_ai_active
+      where scope_key = any(v_anon_global_scopes)
+        and expires_at > p_now;
+
+      if v_count >= p_anon_global_concurrent then
+        v_denied_scope := 'anon-global';
+        v_denied_kind := 'concurrency';
+        raise exception using errcode = 'P0001';
+      end if;
+
+      insert into finals_ai_active(call_id, scope_key, expires_at)
+      values (p_call_id, v_anon_global_scope, p_active_expires_at);
+    end if;
+
+    -- 5. Global scope rate + concurrency across all 16 stripes (plus legacy 'global')
     select count(*) into v_count
     from finals_ai_admissions
     where scope_key = any(v_global_scopes)
@@ -206,10 +296,12 @@ end
 $$;
 
 revoke all on function public.admit_ai_call(
-  text, text, integer, integer, text, integer, integer, integer, integer, bigint, bigint, bigint, bigint
+  text, text, integer, integer, text, integer, integer, integer, integer, bigint, bigint, bigint, bigint,
+  text, integer, integer, integer, integer
 ) from public, anon, authenticated;
 grant execute on function public.admit_ai_call(
-  text, text, integer, integer, text, integer, integer, integer, integer, bigint, bigint, bigint, bigint
+  text, text, integer, integer, text, integer, integer, integer, integer, bigint, bigint, bigint, bigint,
+  text, integer, integer, integer, integer
 ) to service_role;
 
 -- Lean public.study_batch: remove global advisory lock, use linear jsonb[] accumulation,

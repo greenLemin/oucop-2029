@@ -7,11 +7,16 @@ const windowMs = 60_000;
 const activeMs = 135_000;
 const encoder = new TextEncoder();
 
+function positiveLimit(raw: string | undefined, fallback: number) {
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : fallback;
+}
+
 function limitFor(pool: string) {
   const anonymous = pool === "anonymous";
   return {
-    callsPerMinute: Number(config[anonymous ? "FINALS_AI_ANON_PER_MINUTE" : "FINALS_AI_USER_PER_MINUTE"]) || (anonymous ? 120 : 180),
-    concurrent: Number(config[anonymous ? "FINALS_AI_ANON_CONCURRENT" : "FINALS_AI_USER_CONCURRENT"]) || (anonymous ? 1 : 2),
+    callsPerMinute: positiveLimit(config[anonymous ? "FINALS_AI_ANON_PER_MINUTE" : "FINALS_AI_USER_PER_MINUTE"], anonymous ? 120 : 180),
+    concurrent: positiveLimit(config[anonymous ? "FINALS_AI_ANON_CONCURRENT" : "FINALS_AI_USER_CONCURRENT"], anonymous ? 1 : 2),
   };
 }
 
@@ -26,9 +31,10 @@ async function digest(namespace: string, value: string) {
 
 async function scopesFor(input: AdmissionInput) {
   const userLimit = limitFor(input.pool);
+  const clientIp = input.clientIp?.trim();
   return {
     userKey: await digest("user", input.user),
-    ipKey: input.clientIp ? await digest("ip", input.clientIp) : undefined,
+    ipKey: clientIp ? await digest("ip", clientIp) : undefined,
     userLimit,
   };
 }
@@ -39,11 +45,19 @@ export async function admitProviderCall(input: AdmissionInput) {
   const windowStart = Math.floor(now / windowMs) * windowMs;
   const expiresAt = windowStart + windowMs * 2;
   const activeExpiresAt = now + activeMs;
+  const anonymous = input.pool === "anonymous";
   const { userKey, ipKey, userLimit } = await scopesFor(input);
-  const ipPerMinute = ipKey ? Number(config.FINALS_AI_IP_PER_MINUTE) || 600 : null;
-  const ipConcurrent = ipKey ? Number(config.FINALS_AI_IP_CONCURRENT) || 48 : null;
-  const globalPerMinute = Number(config.FINALS_AI_GLOBAL_PER_MINUTE) || 1_200;
-  const globalConcurrent = Number(config.FINALS_AI_GLOBAL_CONCURRENT) || 96;
+  const anonIpBasePerMinute = positiveLimit(config.FINALS_AI_ANON_IP_PER_MINUTE, 30);
+  const anonIpBaseConcurrent = positiveLimit(config.FINALS_AI_ANON_IP_CONCURRENT, 2);
+  const anonIpScope = anonymous ? (ipKey ? "anon-ip:" + ipKey : "anon-ip:missing") : null;
+  const anonIpPerMinute = anonymous ? (ipKey ? anonIpBasePerMinute : Math.min(10, anonIpBasePerMinute)) : null;
+  const anonIpConcurrent = anonymous ? (ipKey ? anonIpBaseConcurrent : Math.min(1, anonIpBaseConcurrent)) : null;
+  const anonGlobalPerMinute = anonymous ? positiveLimit(config.FINALS_AI_ANON_GLOBAL_PER_MINUTE, 240) : null;
+  const anonGlobalConcurrent = anonymous ? positiveLimit(config.FINALS_AI_ANON_GLOBAL_CONCURRENT, 16) : null;
+  const ipPerMinute = ipKey ? positiveLimit(config.FINALS_AI_IP_PER_MINUTE, 600) : null;
+  const ipConcurrent = ipKey ? positiveLimit(config.FINALS_AI_IP_CONCURRENT, 48) : null;
+  const globalPerMinute = positiveLimit(config.FINALS_AI_GLOBAL_PER_MINUTE, 1_200);
+  const globalConcurrent = positiveLimit(config.FINALS_AI_GLOBAL_CONCURRENT, 96);
 
   const { data, error } = await database().rpc("admit_ai_call", {
     p_call_id: callId,
@@ -59,6 +73,11 @@ export async function admitProviderCall(input: AdmissionInput) {
     p_window_start: windowStart,
     p_admission_expires_at: expiresAt,
     p_active_expires_at: activeExpiresAt,
+    p_anon_ip_scope: anonIpScope,
+    p_anon_ip_per_minute: anonIpPerMinute,
+    p_anon_ip_concurrent: anonIpConcurrent,
+    p_anon_global_per_minute: anonGlobalPerMinute,
+    p_anon_global_concurrent: anonGlobalConcurrent,
   });
   if (error) {
     console.error("admit_ai_call", error.code);
