@@ -10,7 +10,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const keyCache = new Map<string, Promise<CryptoKey>>();
 
-export type GuestSession = { id: string; expiresAt: number; setCookie?: string };
+export type GuestSession = { id: string; expiresAt: number; reused: boolean; setCookie?: string };
 export type GuestBuild = {
   version: 1;
   id: string;
@@ -102,7 +102,7 @@ export async function guestSession(request: Request): Promise<GuestSession> {
   const freshIssued = String(now);
   const freshBody = `p2-finals-guest-session-v2:${freshIssued}.${id}`;
   const freshSignature = base64url(await mac("guest-session-v2", freshBody));
-  return { id, expiresAt: now + GUEST_TTL_MS,
+  return { id, expiresAt: now + GUEST_TTL_MS, reused: valid,
     setCookie: `${cookieName}=v2.${freshIssued}.${id}.${freshSignature}; Path=/api/finals/; Max-Age=${GUEST_TTL_MS / 1000}; HttpOnly; Secure; SameSite=Strict` };
 }
 
