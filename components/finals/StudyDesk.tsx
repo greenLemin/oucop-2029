@@ -2,7 +2,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useAnnounce } from '@/components/a11y/LiveAnnouncer';
 import { handoffFocus } from '@/hooks/focus-handoff';
-import type { StudyItem } from '@/lib/finals/study-items';
+import { isNotebookItem, studyCourseTitle, type StudyItem } from '@/lib/finals/study-items';
+import { downloadTextFile, exportAnkiCsv, exportStudyMarkdown } from '@/lib/finals/study-export';
 import {
   DAILY_REVIEW_CAP_PRESETS,
   formatInterval,
@@ -123,9 +124,20 @@ export default function StudyDesk({ course, coverage, misses, onDue, dueCount = 
   const saved = items.filter(i => i.kind === 'guide' || i.kind === 'quiz');
   const examDays = plan?.examDate && clock ? Math.ceil((new Date(`${plan.examDate}T23:59:59`).getTime() - clock) / 86400000) : null;
   const printGuide = (id:string) => { setPrintId(id); window.setTimeout(() => { window.print(); setPrintId(null); }, 50); };
+  const exportable = items.filter(isNotebookItem).map(i => ({ ...i, course, courseTitle: studyCourseTitle(course) }));
+  const exportMarkdown = () => {
+    if (!exportable.length) return;
+    const md = exportStudyMarkdown(exportable, { heading: `${studyCourseTitle(course)} — Study Notebook`, origin: window.location.origin });
+    downloadTextFile(`${course}-study-notebook.md`, md, 'text/markdown;charset=utf-8');
+  };
+  const exportCsv = () => {
+    if (!exportable.length) return;
+    const csv = exportAnkiCsv(exportable);
+    downloadTextFile(`${course}-anki-cards.csv`, csv, 'text/csv;charset=utf-8');
+  };
   const sources = (item:StudyItem) => item.sources?.map((source,index) => <a key={index} href={source.href} target="_blank" rel="noreferrer">{source.label}</a>);
   return <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study tools">
-    <div className={styles.heading}><div><h2>Study tools</h2><p>Study plans, mistake notes, flashcards, and saved guides in one place.</p></div><small>{status}</small></div>
+    <div className={styles.heading}><div><h2>Study tools</h2><p>Study plans, mistake notes, flashcards, and saved guides in one place.</p></div><div className={styles.actions}><button type="button" disabled={!exportable.length} onClick={exportMarkdown}>Export Markdown</button><button type="button" disabled={!exportable.length} onClick={exportCsv}>Export Anki CSV</button><a href="/notebooks">Study Notebook</a><small>{status}</small></div></div>
     <div className={styles.grid}>
       <article className={styles.panel}><h3>What to study next</h3>{focus ? <><strong>{focus.title}</strong><p>{focus.reason} · {focus.topic}</p><div className={styles.links}>{allowDrills && <a href={`?tool=drills&objective=${encodeURIComponent(focus.id)}`}>Practice</a>}<a href={`?view=${tutorView}&objective=${encodeURIComponent(focus.id)}&mode=teach`}>Learn</a><a href={`?tool=ai&objective=${encodeURIComponent(focus.id)}`}>AI exam builder</a></div></> : <p>Answer questions to see personalized recommendations.</p>}{dueCount > 0 && onDue && <button type="button" onClick={onDue}>Review {dueCount} due question{dueCount === 1 ? '' : 's'}</button>}</article>
       <article className={styles.panel}><h3>Make a study plan</h3><label>Exam date <input type="date" value={plan?.examDate || ''} onChange={e => setPlan({ examDate:e.target.value })}/></label>{examDays !== null && <p>{examDays < 0 ? 'Exam date has passed. Choose a new date for your next exam.' : examDays === 0 ? 'Exam day is here. Focus on recall and a short review.' : `${examDays} day${examDays === 1 ? '' : 's'} until your exam. ${examDays <= 2 ? 'Prioritize missed questions and recall.' : 'Make time for practice and review.'}`}</p>}<label>Time available <select value={minutes} onChange={e => setPlan({ minutes:Number(e.target.value), completed:[] })}>{[10,20,30,60].map(n => <option key={n} value={n}>{n} minutes</option>)}</select></label><label>Daily review cap <select value={dailyReviewCap} onChange={e => setPlan({ dailyReviewCap:Number(e.target.value) })}>{DAILY_REVIEW_CAP_PRESETS.map(n => <option key={n} value={n}>{n === 100 ? 'All (up to 100)' : `${n} questions`}</option>)}</select></label><p>{remaining} minutes remaining</p><ul className={styles.checks}>{steps.map((step,index) => <li key={step.label}><label><input type="checkbox" checked={(plan?.completed || []).includes(stepId(index))} onChange={e => setPlan({ completed:e.target.checked ? [...(plan?.completed || []), stepId(index)] : (plan?.completed || []).filter(x => x !== stepId(index)) })}/><span><a href={step.href}>{step.label}</a> · {step.minutes} min</span></label></li>)}</ul><button onClick={() => setPlan({ completed:[] })}>Reset plan</button></article>

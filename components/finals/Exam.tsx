@@ -15,6 +15,7 @@ import {
   Clock3,
   FileText,
   Keyboard,
+  Layers,
   MessageCircle,
   Pause,
   Play,
@@ -23,6 +24,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { courseLink, sourceLink } from "@/lib/finals/links";
+import { safeStudyLink } from "@/lib/finals/study-items";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
 import { effectiveQuestionAnswer, reconcilePendingChoice, resolvePendingAnswer, type PendingChoice } from "@/lib/finals/exam-recovery";
 import { choices } from "@/lib/finals/types";
@@ -40,7 +42,7 @@ import {
   type StemHighlight,
 } from "./exam-annotations";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
-import { Notice, SourceLinks } from "./Shared";
+import { Notice, SourceLinks, cleanSourceLabel } from "./Shared";
 import styles from "./Exam.module.css";
 
 const resultFilters = ["all", "missed", "flagged", "correct", "incorrect", "unanswered"] as const;
@@ -1428,7 +1430,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           })}
         </div>
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
-        {review && <Feedback guest={guest} course={course} review={review} question={current.id}
+        {review && <Feedback guest={guest} course={course} review={review} question={current.id} stem={current.stem}
           attempt={attempt.id} tutor={tutor + "&question=" + encodeURIComponent(current.id)}
           guestReport={guestTransport?.reportQuestion} />}
 
@@ -1667,11 +1669,45 @@ function QuestionStem({
   })}</div>;
 }
 
-function Feedback({ guest, course, review, question, attempt, tutor, guestReport }: {
-  guest?: boolean; course: string; review: QuestionReview; question: string; attempt: string; tutor: string;
+function Feedback({ guest, course, review, question, stem, attempt, tutor, guestReport }: {
+  guest?: boolean; course: string; review: QuestionReview; question: string; stem: string; attempt: string; tutor: string;
   guestReport?: GuestExamTransport["reportQuestion"];
 }) {
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
+  const {items,save,status}=useStudy(course);
+  const confidenceId="confidence:"+question;
+  const noteId="clip:note:"+question;
+  const cardId="clip:card:"+question;
+  const noteSaved=items.some(i=>i.id===noteId&&!i.deleted);
+  const cardSaved=items.some(i=>i.id===cardId&&!i.deleted);
+  const clippedSources=review.sources
+    .map((source)=>({
+      label:cleanSourceLabel(source.label)||(source.page&&source.page>0?`p. ${source.page}`:"Source"),
+      href:sourceLink(course,source),
+    }))
+    .filter((source)=>safeStudyLink(source.href))
+    .slice(0,25);
+  const questionHref=courseLink(course)+"?attempt="+encodeURIComponent(attempt)+"&question="+encodeURIComponent(question);
+  const safeHref=safeStudyLink(questionHref)?questionHref:undefined;
+  const clippedTitle=stem.replace(/\s+/g," ").trim().slice(0,4000)||"Exam rationale";
+  const answerSummary=review.answerText?review.answerText:review.answer?"Answer "+review.answer:"";
+  const clippedBody=[answerSummary,rationale].filter(Boolean).join("\n\n").slice(0,65000);
+  const clipToNotebook=()=>{
+    if(noteSaved)return;
+    save({
+      id:noteId,kind:"note",title:clippedTitle,body:clippedBody,href:safeHref,
+      objectiveIds:review.objectiveIds,sources:clippedSources.length?clippedSources:undefined,
+      updatedAt:Date.now(),
+    });
+  };
+  const saveAsFlashcard=()=>{
+    if(cardSaved)return;
+    save({
+      id:cardId,kind:"card",title:clippedTitle,body:clippedBody,href:safeHref,
+      objectiveIds:review.objectiveIds,sources:clippedSources.length?clippedSources:undefined,
+      dueAt:Date.now(),updatedAt:Date.now(),
+    });
+  };
   const tone = review.correct ? "good" : review.response ? "wrong" : "caution";
   const Icon = review.correct ? CheckCircle2 : review.response ? XCircle : AlertCircle;
 
@@ -1700,6 +1736,29 @@ function Feedback({ guest, course, review, question, attempt, tutor, guestReport
       </div>
     </details>
     <div className="feedback-footer">
+      <button
+        type="button"
+        className="button secondary small"
+        disabled={status==="Loading…"||noteSaved}
+        aria-pressed={noteSaved}
+        onClick={clipToNotebook}
+      >
+        {noteSaved ? <Check size={14} aria-hidden="true" /> : <BookOpen size={14} aria-hidden="true" />}
+        {noteSaved ? "Saved to Notebook" : "Clip to Notebook"}
+      </button>
+      <button
+        type="button"
+        className="button secondary small"
+        disabled={status==="Loading…"||cardSaved}
+        aria-pressed={cardSaved}
+        onClick={saveAsFlashcard}
+      >
+        {cardSaved ? <Check size={14} aria-hidden="true" /> : <Layers size={14} aria-hidden="true" />}
+        {cardSaved ? "Saved as Flashcard" : "Save as Flashcard"}
+      </button>
+      {(noteSaved || cardSaved) && (
+        <a className="text-link" href="/notebooks">Open Study Notebook</a>
+      )}
       {(
         <a className="button secondary small" href={tutor} rel="noreferrer">
           <MessageCircle size={14} aria-hidden="true" />

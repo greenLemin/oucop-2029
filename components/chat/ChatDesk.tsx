@@ -9,6 +9,7 @@ import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
 import { accountSignInPath } from "@/lib/account-links";
 import { readChatJson, type ChatRequestError } from "@/lib/chat/errors";
 import { courseApi, courseLink } from "@/lib/finals/links";
+import { GENERAL_STUDY_COURSE, STUDY_COURSE_TITLES } from "@/lib/finals/study-items";
 import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
 import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
@@ -57,7 +58,26 @@ const jsonReq = (body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse }) {
+const DEFAULT_STUDY_COURSES = [
+  GENERAL_STUDY_COURSE,
+  "pharmacy-practice-iii",
+  "pharmacokinetics",
+  "pharmaceutical-biotechnology",
+  "pharmaceutical-care-i-health-module",
+  "principles-of-drug-action-ii",
+].map((id) => ({ id, title: STUDY_COURSE_TITLES[id] ?? id }));
+
+export function ChatDesk({
+  owner,
+  tutor,
+  initialThread,
+  studyCourses,
+}: {
+  owner: boolean;
+  tutor?: TutorCourse;
+  initialThread?: string;
+  studyCourses?: { id: string; title: string }[];
+}) {
   const apiBase = tutor ? courseApi(tutor.id) + "/tutor-chat" : "/api/chat";
   const isGuest = Boolean(tutor && !tutor.signedIn);
   const courseHref = tutor ? courseLink(tutor.id) : undefined;
@@ -105,7 +125,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   >(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
-  const desk=useStudy(tutor?.id??"");
+  const [saveCourse, setSaveCourse] = useState<string>(tutor?.id ?? GENERAL_STUDY_COURSE);
+  const desk=useStudy(tutor?.id ?? saveCourse);
   const [preferences,setPreferences]=useState(()=>initialPreferences(tutor?.mode));
   const [ocr,setOcr]=useState(false);
   const study = preferences.mode === "teach" || preferences.mode === "hint";
@@ -414,7 +435,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   useEffect(() => {
     let active = true;
-    const thread=tutor?.thread;
+    const thread=tutor?.thread??initialThread;
     if(thread&&/^[a-zA-Z0-9_-]{1,100}$/.test(thread))queueMicrotask(()=>{if(active)void openSaved(thread)});
     void readInitial("/models")
       .then((d) => {
@@ -446,7 +467,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     return () => {
       active = false;
     };
-  }, [tutor]);
+  }, [tutor, initialThread]);
 
   const create = (archived?: string) => {
     if (busy) return;
@@ -836,20 +857,30 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     latestRef.current.deskRemove(id);
   }, []);
   const currentId = current?.id;
-  const library = useMemo(
-    () =>
-      tutor && currentId && courseHref
-        ? {
-            items: desk.items,
-            status: desk.status,
-            save: saveStudyItem,
-            remove: removeStudyItem,
-            href: courseHref + "?view=tutor&thread=" + encodeURIComponent(currentId),
-            review: courseHref + "?view=review",
-          }
-        : undefined,
-    [tutor, currentId, courseHref, desk.items, desk.status, saveStudyItem, removeStudyItem],
-  );
+  const library = useMemo(() => {
+    if (!currentId) return undefined;
+    const base = {
+      items: desk.items,
+      status: desk.status,
+      save: saveStudyItem,
+      remove: removeStudyItem,
+    };
+    if (tutor && courseHref) {
+      return {
+        ...base,
+        href: courseHref + "?view=tutor&thread=" + encodeURIComponent(currentId),
+        review: courseHref + "?view=review",
+      };
+    }
+    return {
+      ...base,
+      href: "/chat?thread=" + encodeURIComponent(currentId),
+      review: "/notebooks",
+      course: saveCourse,
+      onCourseChange: setSaveCourse,
+      courses: studyCourses ?? DEFAULT_STUDY_COURSES,
+    };
+  }, [tutor, currentId, courseHref, desk.items, desk.status, saveStudyItem, removeStudyItem, saveCourse, studyCourses]);
 
   const handleFollow = useCallback((prompt: string) => {
     setPreferences(initialPreferences());

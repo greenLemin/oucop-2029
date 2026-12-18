@@ -2,9 +2,10 @@ import {z} from "zod";
 import {getAccount} from "@/app/account";
 import {findCourse} from "@/lib/finals/catalog";
 import {db, json, FinalsError, errorResponse, requireApiUser} from "@/lib/finals/db";
-import {safeStudyLink} from "@/lib/finals/study-items";
+import {GENERAL_STUDY_COURSE, safeStudyLink} from "@/lib/finals/study-items";
 export const dynamic="force-dynamic";
 type Context={params:Promise<{course:string}>};
+const validCourse=(course:string)=>course===GENERAL_STUDY_COURSE||Boolean(findCourse(course));
 const link=z.string().max(1900).refine(safeStudyLink);
 const stamp=z.number().int().nonnegative().safe();
 const item=z.object({
@@ -22,7 +23,7 @@ const item=z.object({
 export async function GET(request:Request,{params}:Context) {
   try {
     const {course}=await params;
-    if(!findCourse(course))throw new FinalsError("Unknown course.",404);
+    if(!validCourse(course))throw new FinalsError("Unknown course.",404);
     const user=await getAccount();
     if(!user)return json({account:null,items:[]});
     const after=new URL(request.url).searchParams.get("after")||"";
@@ -77,7 +78,7 @@ export async function POST(request:Request,{params}:Context) {
   try {
     const {userId}=await requireApiUser(request);
     const {course}=await params;
-    if(!findCourse(course))throw new FinalsError("Unknown course.",404);
+    if(!validCourse(course))throw new FinalsError("Unknown course.",404);
     const payload=await boundedJson(request);
     const result=z.object({account:z.literal(userId),items:z.array(item).min(1).max(20)}).safeParse(payload);
     if(!result.success||result.data.items.some(i=>i.updatedAt>Date.now()+300000))throw new FinalsError("Refresh to sync these study items.",409);
