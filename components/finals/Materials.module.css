@@ -4,7 +4,7 @@
 
 .materials :global(.search-bar-wrap) {
   border-radius: 14px;
-  border-color: color-mix(in srgb, var(--material-accent) 24%, var(--line-strong));
+  border-color: var(--control-line);
   box-shadow: 0 2px 10px rgb(26 54 45 / 5%);
 }
 
@@ -46,8 +46,8 @@
 }
 
 .materials mark {
-  background: #fff0ae;
-  color: #30280c;
+  background: var(--caution-bg);
+  color: var(--caution);
   border-radius: 2px;
   padding: 0 1px;
 }
