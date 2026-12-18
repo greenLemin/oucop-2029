@@ -5,12 +5,15 @@ import {
   buildActiveFinalsPdfAllowlist,
   CHAT_UPLOAD_LEASE_MS,
   DAILY_CRON,
+  DEFAULT_STORAGE_GC_LIMITS,
   HOURLY_CRON,
   isDryRunEnabled,
+  SAFE_SUBREQUEST_BUDGET,
   reconcileFinalsR2,
   REPORT_RETENTION_GRACE_MS,
   resolveGcMode,
   runStorageGc,
+  type CatalogDocumentLoader,
   type StorageGcBucket,
   type StorageGcDb,
   type StorageGcLogger,
@@ -33,10 +36,11 @@ type ChatAttachmentRow = {
   id: string;
   thread_id: string;
   user_id: string;
-  object_key: string;
+  object_key: string | null;
   status: string;
   created_at: number;
 };
+type ChatAttachmentChunkRow = { id: string; attachment_id: string; ordinal: number; content: string };
 type ChatUploadSessionRow = {
   attachment_id: string;
   upload_id: string;
@@ -60,7 +64,6 @@ const PROTECTED_TABLES = [
   "finals_ai_calls",
   "finals_question_corrections",
   "chat_history_vectors",
-  "chat_vector_shards",
   "public.courses",
   "public.pages",
   "public.chunks",
@@ -98,6 +101,7 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
   chatAttachments: ChatAttachmentRow[] = [];
   chatUploadSessions: ChatUploadSessionRow[] = [];
   chatUploadParts: ChatUploadPartRow[] = [];
+  chatAttachmentChunks: ChatAttachmentChunkRow[] = [];
   chatVectorShards: ChatVectorShardRow[] = [];
   finalsQuestionReports: QuestionReportRow[] = [];
   finalsReportSnapshots: ReportSnapshotRow[] = [];
@@ -105,6 +109,8 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
   finalsAttempts: Array<{ id: string }> = [{ id: "active-attempt-1" }];
   events: string[] = [];
   mutations = 0;
+  requests = 0;
+  onGuestActiveCheck?: () => void;
 
   prepare(sql: string): FakeStatement {
     return new FakeStatement(this, sql);
@@ -112,6 +118,7 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
 
   async batch<T = Record<string, unknown>>(items: FakeStatement[]): Promise<StudyStatementResult<T>[]> {
     assert.ok(items.length <= 500, "study_batch limit <= 500 statements");
+    this.requests += 1;
     return items.map((stmt) => this.execute(stmt) as StudyStatementResult<T>);
   }
 
@@ -195,11 +202,18 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
         .map((r) => ({ ...r }));
       return { results: rows, meta: { changes: rows.length }, success: true };
     }
-    if (sql === "DELETE FROM finals_guest_steps WHERE session_hash = ? AND build_id = ? AND step_id = ? AND expires_at <= ?") {
-      const [sessionHash, buildId, stepId, now] = args as [string, string, string, number];
+    if (sql.startsWith("DELETE FROM finals_guest_steps WHERE session_hash = ? AND build_id = ? AND step_id = ? AND expires_at <= ? AND COALESCE(result_key, '') = ?")) {
+      const [sessionHash, buildId, stepId, now, expectedKey] = args as [string, string, string, number, string];
       const before = this.finalsGuestSteps.length;
       this.finalsGuestSteps = this.finalsGuestSteps.filter(
-        (r) => !(r.session_hash === sessionHash && r.build_id === buildId && r.step_id === stepId && r.expires_at <= now),
+        (r) =>
+          !(
+            r.session_hash === sessionHash &&
+            r.build_id === buildId &&
+            r.step_id === stepId &&
+            r.expires_at <= now &&
+            (r.result_key ?? "") === expectedKey
+          ),
       );
       const changes = before - this.finalsGuestSteps.length;
       if (changes > 0) {
@@ -209,6 +223,7 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       return { results: [], meta: { changes }, success: true };
     }
     if (sql.startsWith("SELECT result_key FROM finals_guest_steps WHERE result_key IN (")) {
+      this.onGuestActiveCheck?.();
       const now = args[args.length - 1] as number;
       const keys = new Set(args.slice(0, -1) as string[]);
       const rows = this.finalsGuestSteps
@@ -227,8 +242,7 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
           const sessionOk =
             (s.state === "open" && s.created_at < c2) ||
             (["part", "completing", "deleting"].includes(s.state) &&
-              s.lease_at !== null &&
-              s.lease_at < c3 &&
+              (s.lease_at === null || s.lease_at < c3) &&
               s.created_at < c4);
           return attOk && sessionOk;
         })
@@ -246,24 +260,28 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       return { results: rows, meta: { changes: rows.length }, success: true };
     }
     if (sql.startsWith("UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ?")) {
-      const [token, now, attachmentId, c1, c2, c3] = args as [string, number, string, number, number, number];
-      const row = this.chatUploadSessions.find((s) => s.attachment_id === attachmentId);
-      if (
-        row &&
-        ((row.state === "open" && row.created_at < c1) ||
+      const [token, now] = args as [string, number];
+      const tail = args.slice(2);
+      assert.ok(tail.length >= 4, "batch lock requires ids and cutoffs");
+      const cutoffs = tail.slice(tail.length - 3) as [number, number, number];
+      const ids = new Set(tail.slice(0, -3) as string[]);
+      const locked: Array<{ attachment_id: string }> = [];
+      for (const row of this.chatUploadSessions) {
+        if (!ids.has(row.attachment_id)) continue;
+        const eligible =
+          (row.state === "open" && row.created_at < cutoffs[0]) ||
           (["part", "completing", "deleting"].includes(row.state) &&
-            row.lease_at !== null &&
-            row.lease_at < c2 &&
-            row.created_at < c3))
-      ) {
+            (row.lease_at === null || row.lease_at < cutoffs[1]) &&
+            row.created_at < cutoffs[2]);
+        if (!eligible) continue;
         row.state = "deleting";
         row.lease_token = token;
         row.lease_at = now;
         this.mutations += 1;
-        this.events.push(`db:lease:deleting:${attachmentId}`);
-        return { results: [], meta: { changes: 1 }, success: true };
+        this.events.push(`db:lease:deleting:${row.attachment_id}`);
+        locked.push({ attachment_id: row.attachment_id });
       }
-      return { results: [], meta: { changes: 0 }, success: true };
+      return { results: locked, meta: { changes: locked.length }, success: true };
     }
     if (sql === "UPDATE chat_upload_sessions SET state = 'open', lease_token = NULL, lease_at = NULL WHERE attachment_id = ? AND lease_token = ?") {
       const [attachmentId, token] = args as [string, string];
@@ -295,6 +313,14 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
+    if (sql === "DELETE FROM chat_upload_sessions WHERE attachment_id = ?") {
+      const [attachmentId] = args as [string];
+      const before = this.chatUploadSessions.length;
+      this.chatUploadSessions = this.chatUploadSessions.filter((s) => s.attachment_id !== attachmentId);
+      const changes = before - this.chatUploadSessions.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
     if (sql === "DELETE FROM chat_attachments WHERE id = ? AND status = 'uploading' AND created_at < ?") {
       const [id, cutoff] = args as [string, number];
       const before = this.chatAttachments.length;
@@ -302,6 +328,22 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
         (a) => !(a.id === id && a.status === "uploading" && a.created_at < cutoff),
       );
       const changes = before - this.chatAttachments.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql === "DELETE FROM chat_attachment_chunks WHERE attachment_id = ?") {
+      const [attachmentId] = args as [string];
+      const before = this.chatAttachmentChunks.length;
+      this.chatAttachmentChunks = this.chatAttachmentChunks.filter((c) => c.attachment_id !== attachmentId);
+      const changes = before - this.chatAttachmentChunks.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql === "DELETE FROM chat_vector_shards WHERE attachment_id = ?") {
+      const [attachmentId] = args as [string];
+      const before = this.chatVectorShards.length;
+      this.chatVectorShards = this.chatVectorShards.filter((v) => v.attachment_id !== attachmentId);
+      const changes = before - this.chatVectorShards.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
@@ -397,7 +439,11 @@ class FakeR2Bucket implements StorageGcBucket {
   objects = new Map<string, FakeR2Entry>();
   abortedUploads: Array<{ key: string; uploadId: string }> = [];
   deletedKeys: string[] = [];
+  deleteCalls: string[][] = [];
   failDeleteKeys = new Set<string>();
+  abortErrors = new Map<string, unknown>();
+  failList = false;
+  requests = 0;
   events: string[];
 
   constructor(events: string[]) {
@@ -409,16 +455,22 @@ class FakeR2Bucket implements StorageGcBucket {
   }
 
   async list(options?: StorageGcR2ListOptions): Promise<R2Objects> {
+    this.requests += 1;
+    if (this.failList) throw new Error("Simulated R2 list failure");
     const prefix = options?.prefix ?? "";
     const limit = options?.limit ?? 1000;
-    const startIndex = options?.cursor ? Number(options.cursor) : 0;
     const includeCustom = options?.include?.includes("customMetadata") ?? false;
     const matching = [...this.objects.values()]
-      .filter((entry) => entry.key.startsWith(prefix))
+      .filter((entry) => entry.key.startsWith(prefix) && (!options?.startAfter || entry.key > options.startAfter))
       .sort((a, b) => a.key.localeCompare(b.key));
-    const slice = matching.slice(startIndex, startIndex + limit);
-    const nextIndex = startIndex + slice.length;
-    const truncated = nextIndex < matching.length;
+    let filtered = matching;
+    if (options?.cursor) {
+      assert.ok(options.cursor.startsWith("after:"), `unexpected fake cursor ${options.cursor}`);
+      const afterKey = options.cursor.slice("after:".length);
+      filtered = filtered.filter((entry) => entry.key > afterKey);
+    }
+    const slice = filtered.slice(0, limit);
+    const truncated = slice.length < filtered.length;
     const objects = slice.map(
       (entry) =>
         ({
@@ -426,24 +478,30 @@ class FakeR2Bucket implements StorageGcBucket {
           ...(includeCustom && entry.customMetadata ? { customMetadata: entry.customMetadata } : {}),
         }) as R2Object,
     );
+    const lastKey = slice[slice.length - 1]?.key;
     return (
-      truncated
-        ? { objects, truncated: true, cursor: String(nextIndex), delimitedPrefixes: [] }
+      truncated && lastKey
+        ? { objects, truncated: true, cursor: `after:${lastKey}`, delimitedPrefixes: [] }
         : { objects, truncated: false, delimitedPrefixes: [] }
     ) as R2Objects;
   }
 
   async head(key: string): Promise<R2Object | null> {
+    this.requests += 1;
     const entry = this.objects.get(key);
     return entry ? ({ key: entry.key } as R2Object) : null;
   }
 
   async delete(keys: string | string[]): Promise<void> {
+    this.requests += 1;
     const list = Array.isArray(keys) ? keys : [keys];
+    assert.ok(list.length > 0, "bucket.delete should not be called empty");
+    assert.ok(list.length <= 1000, `bucket.delete batch ${list.length} exceeds 1,000-key R2 limit`);
+    this.deleteCalls.push([...list]);
+    if (list.some((key) => this.failDeleteKeys.has(key))) {
+      throw new Error(`Simulated R2 delete failure for ${list.find((key) => this.failDeleteKeys.has(key))}`);
+    }
     for (const key of list) {
-      if (this.failDeleteKeys.has(key)) {
-        throw new Error(`Simulated R2 delete failure for ${key}`);
-      }
       this.objects.delete(key);
       this.deletedKeys.push(key);
       this.events.push(`r2:delete:${key}`);
@@ -453,6 +511,9 @@ class FakeR2Bucket implements StorageGcBucket {
   resumeMultipartUpload(key: string, uploadId: string): Pick<R2MultipartUpload, "abort"> {
     return {
       abort: async () => {
+        this.requests += 1;
+        const error = this.abortErrors.get(`${key}:${uploadId}`) ?? this.abortErrors.get(key);
+        if (error !== undefined) throw error;
         this.abortedUploads.push({ key, uploadId });
         this.events.push(`r2:abort:${key}:${uploadId}`);
       },
@@ -661,6 +722,20 @@ function populateTestState(now: number) {
   };
 }
 
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function catalogManifest(
+  rows: Array<{ id: string; sha256: string; pages: number }>,
+): Promise<string> {
+  const identity = [...rows]
+    .sort((left, right) => left.id.localeCompare(right.id))
+    .map((row) => [row.id, row.sha256, row.pages]);
+  return sha256Hex(JSON.stringify(identity));
+}
+
 async function main() {
   // 1. Verify wrangler.jsonc triggers.crons configuration
   const wranglerConfig = JSON.parse(readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
@@ -672,6 +747,18 @@ async function main() {
   const workerSource = readFileSync(new URL("../worker/index.ts", import.meta.url), "utf8");
   assert.match(workerSource, /async\s+scheduled\s*\(/, "worker/index.ts exports scheduled() handler");
   assert.match(workerSource, /runStorageGc/, "worker/index.ts invokes runStorageGc");
+
+  // 2b. Verify global guest-step expiry sweep migration is idempotent and indexed.
+  const migrationSource = readFileSync(
+    new URL("../supabase/migrations/202612180008_storage_gc_index.sql", import.meta.url),
+    "utf8",
+  );
+  assert.match(migrationSource, /create\s+index\s+if\s+not\s+exists/i, "GC migration uses idempotent index creation");
+  assert.match(
+    migrationSource,
+    /finals_guest_steps\s*\(\s*expires_at\s*\)/i,
+    "GC migration indexes finals_guest_steps(expires_at)",
+  );
 
   // 3. Verify cron mode resolution & dry-run parsing
   assert.equal(resolveGcMode(HOURLY_CRON), "hourly");
@@ -758,6 +845,15 @@ async function main() {
         db.events.indexOf("r2:abort:private-chat/x/att-abandoned-open:up-open"),
       "deleting lease is acquired before multipart abort",
     );
+
+    // Verify R2 deletions are batched rather than one subrequest per row/key
+    assert.ok(
+      bucket.deleteCalls.some(
+        (call) => call.includes(keys.expKey1) && call.includes(keys.expKey2),
+      ),
+      "expired guest-step result keys are deleted in a batched R2 call",
+    );
+    assert.ok(first.subrequests <= SAFE_SUBREQUEST_BUDGET, "first sweep stays within subrequest budget");
 
     // Verify unexpired rows survived
     assert.deepEqual(db.finalsAiAdmissions.map((r) => r.call_id), ["live-adm-1"]);
@@ -878,6 +974,584 @@ async function main() {
     assert.equal(summary.errors, 1, "R2 delete error recorded");
     assert.equal(summary.counts.finalsGuestStepsRows, 0, "DB row not deleted when R2 delete fails");
     assert.equal(db.finalsGuestSteps.length, 1, "DB row retained for retry");
+  }
+
+  // 9. Guest-step sweep race: active replacement row/key must be preserved
+  {
+    const raceNow = 1_800_200_000_000;
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    const key = "guest-ai-steps/race/build/step.json";
+    db.finalsGuestSteps.push({
+      session_hash: "race",
+      build_id: "build",
+      step_id: "step",
+      result_key: key,
+      expires_at: raceNow - 1_000,
+    });
+    bucket.put(key, { expiresAt: String(raceNow - 1_000) });
+    db.onGuestActiveCheck = () => {
+      db.onGuestActiveCheck = undefined;
+      db.finalsGuestSteps = [
+        {
+          session_hash: "race",
+          build_id: "build",
+          step_id: "step",
+          result_key: key,
+          expires_at: raceNow + 60_000,
+        },
+      ];
+      bucket.put(key, { expiresAt: String(raceNow + 60_000) });
+    };
+    const { logger } = makeSilentLogger();
+    const summary = await runStorageGc(
+      { db, bucket },
+      { cron: HOURLY_CRON, dryRun: false, now: raceNow, logger },
+    );
+    assert.equal(summary.errors, 0);
+    assert.equal(summary.counts.finalsGuestStepsRows, 0, "active replacement row not deleted");
+    assert.equal(summary.counts.finalsGuestStepsObjects, 0, "active replacement object not deleted");
+    assert.ok(bucket.objects.has(key), "freshly recreated result object preserved");
+    assert.equal(
+      bucket.objects.get(key)?.customMetadata?.expiresAt,
+      String(raceNow + 60_000),
+      "fresh object generation preserved",
+    );
+    assert.equal(db.finalsGuestSteps.length, 1);
+    assert.equal(db.finalsGuestSteps[0]?.expires_at, raceNow + 60_000);
+    assert.ok(!bucket.events.includes(`r2:delete:${key}`), "no R2 delete issued for active replacement key");
+  }
+
+  // 9b. Guest-step sweep race with a new generation key deletes only the old generation
+  {
+    const raceNow = 1_800_200_100_000;
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    const oldKey = "guest-ai-steps/race2/build/step-old.json";
+    const freshKey = "guest-ai-steps/race2/build/step-new.json";
+    db.finalsGuestSteps.push({
+      session_hash: "race2",
+      build_id: "build",
+      step_id: "step",
+      result_key: oldKey,
+      expires_at: raceNow - 1_000,
+    });
+    bucket.put(oldKey, { expiresAt: String(raceNow - 1_000) });
+    db.onGuestActiveCheck = () => {
+      db.onGuestActiveCheck = undefined;
+      db.finalsGuestSteps = [
+        {
+          session_hash: "race2",
+          build_id: "build",
+          step_id: "step",
+          result_key: freshKey,
+          expires_at: raceNow + 60_000,
+        },
+      ];
+      bucket.put(freshKey, { expiresAt: String(raceNow + 60_000) });
+    };
+    const { logger } = makeSilentLogger();
+    const summary = await runStorageGc(
+      { db, bucket },
+      { cron: HOURLY_CRON, dryRun: false, now: raceNow, logger },
+    );
+    assert.equal(summary.errors, 0);
+    assert.equal(summary.counts.finalsGuestStepsRows, 0);
+    assert.equal(summary.counts.finalsGuestStepsObjects, 1, "only old generation object deleted");
+    assert.ok(!bucket.objects.has(oldKey), "expired old generation object deleted");
+    assert.ok(bucket.objects.has(freshKey), "new generation result object preserved");
+    assert.equal(db.finalsGuestSteps.length, 1);
+    assert.equal(db.finalsGuestSteps[0]?.result_key, freshKey);
+  }
+
+  // 10. Abandoned upload edge cases: missing attachment/null keys/dependents/idempotent abort
+  {
+    const edgeNow = 1_800_250_000_000;
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    const oldTime = edgeNow - CHAT_UPLOAD_LEASE_MS - 1_000;
+
+    // Missing attachment row (object_key null from LEFT JOIN), with dependent rows.
+    db.chatUploadSessions.push({
+      attachment_id: "att-missing",
+      upload_id: "up-missing",
+      state: "open",
+      created_at: oldTime,
+      lease_token: null,
+      lease_at: null,
+    });
+    db.chatUploadParts.push(
+      { attachment_id: "att-missing", part_number: 1, etag: "e1" },
+      { attachment_id: "att-missing", part_number: 2, etag: "e2" },
+    );
+    db.chatAttachmentChunks.push({ id: "chunk-missing", attachment_id: "att-missing", ordinal: 0, content: "x" });
+    db.chatVectorShards.push({ attachment_id: "att-missing", model: "qwen", ordinal: 0, object_key: "shard-missing" });
+
+    // Existing attachment with null object_key.
+    db.chatAttachments.push({
+      id: "att-null-key",
+      thread_id: "t1",
+      user_id: "u1",
+      object_key: null,
+      status: "uploading",
+      created_at: oldTime,
+    });
+    db.chatUploadSessions.push({
+      attachment_id: "att-null-key",
+      upload_id: "up-null-key",
+      state: "open",
+      created_at: oldTime,
+      lease_token: null,
+      lease_at: null,
+    });
+    db.chatUploadParts.push({ attachment_id: "att-null-key", part_number: 1, etag: "e1" });
+    db.chatAttachmentChunks.push({ id: "chunk-null", attachment_id: "att-null-key", ordinal: 0, content: "y" });
+
+    // Missing multipart upload error (NoSuchUpload) is idempotent and cleanup completes.
+    const missingUploadKey = "private-chat/edge/att-missing-upload";
+    db.chatAttachments.push({
+      id: "att-missing-upload",
+      thread_id: "t1",
+      user_id: "u1",
+      object_key: missingUploadKey,
+      status: "uploading",
+      created_at: oldTime,
+    });
+    db.chatUploadSessions.push({
+      attachment_id: "att-missing-upload",
+      upload_id: "up-missing-upload",
+      state: "part",
+      created_at: oldTime,
+      lease_token: "stale",
+      lease_at: oldTime,
+    });
+    db.chatUploadParts.push({ attachment_id: "att-missing-upload", part_number: 1, etag: "e1" });
+    bucket.put(missingUploadKey);
+    bucket.abortErrors.set(
+      `${missingUploadKey}:up-missing-upload`,
+      Object.assign(new Error("NoSuchUpload"), { name: "NoSuchUpload" }),
+    );
+
+    // Transient abort error rolls back the deleting lock and preserves upload state.
+    const transientKey = "private-chat/edge/att-transient";
+    db.chatAttachments.push({
+      id: "att-transient",
+      thread_id: "t1",
+      user_id: "u1",
+      object_key: transientKey,
+      status: "uploading",
+      created_at: oldTime,
+    });
+    db.chatUploadSessions.push({
+      attachment_id: "att-transient",
+      upload_id: "up-transient",
+      state: "part",
+      created_at: oldTime,
+      lease_token: "stale",
+      lease_at: oldTime,
+    });
+    db.chatUploadParts.push({ attachment_id: "att-transient", part_number: 1, etag: "e1" });
+    bucket.put(transientKey);
+    bucket.abortErrors.set(
+      `${transientKey}:up-transient`,
+      Object.assign(new Error("Service Unavailable"), { status: 503 }),
+    );
+
+    // Orphan uploading attachments with null key and keyed object + dependents.
+    db.chatAttachments.push({
+      id: "orphan-null",
+      thread_id: "t1",
+      user_id: "u1",
+      object_key: null,
+      status: "uploading",
+      created_at: oldTime,
+    });
+    db.chatAttachmentChunks.push({ id: "chunk-orphan-null", attachment_id: "orphan-null", ordinal: 0, content: "z" });
+    const orphanKey = "private-chat/edge/orphan-key";
+    db.chatAttachments.push({
+      id: "orphan-key",
+      thread_id: "t1",
+      user_id: "u1",
+      object_key: orphanKey,
+      status: "uploading",
+      created_at: oldTime,
+    });
+    db.chatAttachmentChunks.push({ id: "chunk-orphan-key", attachment_id: "orphan-key", ordinal: 0, content: "w" });
+    db.chatVectorShards.push({ attachment_id: "orphan-key", model: "qwen", ordinal: 0, object_key: "shard-orphan" });
+    bucket.put(orphanKey);
+
+    const { logger } = makeSilentLogger();
+    const summary = await runStorageGc(
+      { db, bucket },
+      { cron: HOURLY_CRON, dryRun: false, now: edgeNow, logger },
+    );
+    assert.equal(summary.errors, 1, "transient abort error recorded");
+    assert.equal(summary.counts.chatUploadSessionsAborted, 1, "only idempotent abort counted");
+    assert.equal(summary.counts.chatUploadSessionsDeleted, 3, "missing/null/idempotent sessions cleaned");
+    assert.equal(summary.counts.chatUploadPartsDeleted, 4, "dependent upload parts cleaned");
+    assert.equal(summary.counts.chatAttachmentsDeleted, 4, "session + orphan attachments cleaned");
+    assert.deepEqual(
+      db.chatUploadSessions.map((row) => ({ id: row.attachment_id, state: row.state, token: row.lease_token, lease: row.lease_at })),
+      [{ id: "att-transient", state: "open", token: null, lease: null }],
+      "transient abort failure restores session lock",
+    );
+    assert.deepEqual(db.chatAttachments.map((row) => row.id), ["att-transient"]);
+    assert.deepEqual(db.chatUploadParts.map((row) => row.attachment_id), ["att-transient"]);
+    assert.equal(db.chatAttachmentChunks.length, 0, "dependent attachment chunks cleaned");
+    assert.equal(db.chatVectorShards.length, 0, "dependent vector shards cleaned");
+    assert.ok(!bucket.objects.has(missingUploadKey), "idempotent abort still deletes stored object");
+    assert.ok(bucket.objects.has(transientKey), "transient abort failure preserves stored object");
+    assert.ok(!bucket.objects.has(orphanKey), "orphan keyed object deleted");
+    assert.ok(!bucket.abortedUploads.some((entry) => entry.key === transientKey), "failed abort not recorded as aborted");
+    assert.ok(bucket.abortedUploads.length === 0, "NoSuchUpload abort is treated as already aborted");
+  }
+
+  // 11. Catalog allowlist fail-closed protections
+  {
+    const docA = { id: "doc-a", sha256: "a".repeat(64), pages: 10 };
+    const docB = { id: "doc-b", sha256: "b".repeat(64), pages: 20 };
+    const keyA = "finals/ok/doc-a/" + docA.sha256 + ".pdf";
+
+    const missingMeta = buildActiveFinalsPdfAllowlist({
+      courses: [{ id: "ok" }, { id: "missing-id" }, { id: "missing-sha" }, { id: "empty" }],
+      findCourse: (id) => {
+        if (id === "ok") return { data: { documents: [docA] } };
+        if (id === "missing-id") return { data: { documents: [{ sha256: docB.sha256 }] } };
+        if (id === "missing-sha") return { data: { documents: [{ id: docB.id }] } };
+        return undefined;
+      },
+    });
+    assert.ok(missingMeta.allowlist.has(keyA), "complete bundled course remains allowlisted");
+    assert.equal(missingMeta.incompleteCourses.size, 2, "courses with missing id/sha256 marked incomplete");
+    assert.equal(missingMeta.emptyCourses.size, 1, "missing course marked empty");
+    assert.ok(missingMeta.protectedPrefixes.has("finals/missing-id/"));
+    assert.ok(missingMeta.protectedPrefixes.has("finals/missing-sha/"));
+    assert.ok(missingMeta.protectedPrefixes.has("finals/empty/"));
+    assert.ok(![...missingMeta.allowlist].some((key) => key.startsWith("finals/missing-id/")));
+    assert.ok(![...missingMeta.allowlist].some((key) => key.startsWith("finals/missing-sha/")));
+
+    const catalog: {
+      courses: Array<{ id: string }>;
+      findCourse: (id: string) => { data: { documents: Array<{ id?: unknown; sha256?: unknown; pages?: number }> } } | undefined;
+    } = {
+      courses: [{ id: "bundled" }, { id: "stripped" }],
+      findCourse: (id) =>
+        id === "bundled"
+          ? { data: { documents: [{ id: docA.id, sha256: docA.sha256, pages: docA.pages }] } }
+          : { data: { documents: [] } },
+    };
+    const bundledActive = `finals/bundled/${docA.id}/${docA.sha256}.pdf`;
+    const bundledStale = `finals/bundled/old-doc/${docB.sha256}.pdf`;
+    const strippedA = `finals/stripped/${docA.id}/${docA.sha256}.pdf`;
+    const strippedB = `finals/stripped/${docB.id}/${docB.sha256}.pdf`;
+    const strippedStale = `finals/stripped/old-doc/${docA.sha256}.pdf`;
+    const strippedRows = [
+      { course: "stripped", id: docA.id, sha256: docA.sha256, pages: docA.pages, r2_key: strippedA },
+      { course: "stripped", id: docB.id, sha256: docB.sha256, pages: docB.pages, r2_key: strippedB },
+    ];
+    const fullManifest = await catalogManifest(strippedRows);
+
+    const blockedVariants: Array<{ name: string; loader: CatalogDocumentLoader }> = [
+      {
+        name: "partial rows with full manifest",
+        loader: async () => ({
+          documents: [strippedRows[0]],
+          manifests: { stripped: fullManifest },
+        }),
+      },
+      {
+        name: "missing manifest",
+        loader: async () => ({
+          documents: strippedRows,
+          manifests: {},
+        }),
+      },
+      {
+        name: "legacy string array",
+        loader: async () => strippedRows.map((row) => row.r2_key),
+      },
+      {
+        name: "loader error",
+        loader: async () => {
+          throw new Error("Simulated catalog DB failure");
+        },
+      },
+    ];
+
+    for (const variant of blockedVariants) {
+      const events: string[] = [];
+      const bucket = new FakeR2Bucket(events);
+      for (const key of [bundledActive, bundledStale, strippedA, strippedB, strippedStale]) {
+        bucket.put(key);
+      }
+      const { logger, warnings } = makeSilentLogger();
+      let requestedCourses: string[] | undefined;
+      const result = await reconcileFinalsR2(
+        bucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          catalog,
+          loadCatalogDocumentKeys: async (courseIds) => {
+            requestedCourses = courseIds;
+            return variant.loader(courseIds);
+          },
+        },
+      );
+      assert.deepEqual(requestedCourses, ["stripped"], `${variant.name}: loader only requested for stripped course`);
+      assert.equal(result.deleted, 1, `${variant.name}: only bundled stale PDF deleted`);
+      assert.ok(bucket.objects.has(bundledActive), `${variant.name}: bundled active preserved`);
+      assert.ok(!bucket.objects.has(bundledStale), `${variant.name}: bundled stale deleted`);
+      assert.ok(bucket.objects.has(strippedA), `${variant.name}: stripped active A preserved`);
+      assert.ok(bucket.objects.has(strippedB), `${variant.name}: stripped active B preserved`);
+      assert.ok(bucket.objects.has(strippedStale), `${variant.name}: stripped stale protected with prefix`);
+      assert.ok(warnings.length > 0, `${variant.name}: warns about unverified catalog keys`);
+    }
+
+    // Complete verified loader result unblocks the stripped course prefix.
+    {
+      const events: string[] = [];
+      const bucket = new FakeR2Bucket(events);
+      for (const key of [bundledActive, bundledStale, strippedA, strippedB, strippedStale]) {
+        bucket.put(key);
+      }
+      const { logger } = makeSilentLogger();
+      const result = await reconcileFinalsR2(
+        bucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          catalog,
+          loadCatalogDocumentKeys: async () => ({
+            documents: strippedRows,
+            manifests: { stripped: fullManifest },
+          }),
+        },
+      );
+      assert.equal(result.deleted, 2, "verified loader allows bundled + stripped stale deletion");
+      assert.ok(bucket.objects.has(strippedA));
+      assert.ok(bucket.objects.has(strippedB));
+      assert.ok(!bucket.objects.has(strippedStale));
+    }
+
+    // Empty/unknown allowlist (only stripped course and unverified loader) refuses all deletion.
+    {
+      const events: string[] = [];
+      const bucket = new FakeR2Bucket(events);
+      for (const key of [strippedA, strippedB, strippedStale]) bucket.put(key);
+      const { logger } = makeSilentLogger();
+      const result = await reconcileFinalsR2(
+        bucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        {
+          catalog: { courses: [{ id: "stripped" }], findCourse: () => ({ data: { documents: [] } }) },
+          loadCatalogDocumentKeys: async () => ({
+            documents: [strippedRows[0]],
+            manifests: { stripped: fullManifest },
+          }),
+        },
+      );
+      assert.equal(result.deleted, 0);
+      assert.equal(result.skippedReason, "empty_allowlist");
+      for (const key of [strippedA, strippedB, strippedStale]) {
+        assert.ok(bucket.objects.has(key), `unknown allowlist preserves ${key}`);
+      }
+    }
+  }
+
+  // 12. Hourly sweep batched work stays under subrequest budget and progresses across runs
+  {
+    const bulkNow = 1_800_300_000_000;
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    for (let i = 0; i < 450; i += 1) {
+      db.finalsAiAdmissions.push({
+        call_id: `bulk-adm-${i}`,
+        scope_key: "global",
+        window_start: bulkNow - 120_000,
+        expires_at: bulkNow - 1_000 - i,
+      });
+      db.finalsAiActive.push({
+        call_id: `bulk-act-${i}`,
+        scope_key: "global",
+        expires_at: bulkNow - 1_000 - i,
+      });
+    }
+    for (let i = 0; i < 120; i += 1) {
+      const key = `guest-ai-steps/bulk/build/step-${String(i).padStart(3, "0")}.json`;
+      db.finalsGuestSteps.push({
+        session_hash: "bulk",
+        build_id: "build",
+        step_id: `step-${String(i).padStart(3, "0")}`,
+        result_key: key,
+        expires_at: bulkNow - 2_000 - i,
+      });
+      bucket.put(key, { expiresAt: String(bulkNow - 2_000 - i) });
+    }
+    const oldTime = bulkNow - CHAT_UPLOAD_LEASE_MS - 1_000;
+    for (let i = 0; i < 12; i += 1) {
+      const id = `att-bulk-${String(i).padStart(2, "0")}`;
+      const key = `private-chat/bulk/${id}`;
+      db.chatAttachments.push({
+        id,
+        thread_id: "t1",
+        user_id: "u1",
+        object_key: key,
+        status: "uploading",
+        created_at: oldTime,
+      });
+      db.chatUploadSessions.push({
+        attachment_id: id,
+        upload_id: `up-${id}`,
+        state: "open",
+        created_at: oldTime,
+        lease_token: null,
+        lease_at: null,
+      });
+      db.chatUploadParts.push({ attachment_id: id, part_number: 1, etag: "e1" });
+      bucket.put(key);
+    }
+    const pastGrace = bulkNow - REPORT_RETENTION_GRACE_MS - 1_000;
+    for (let i = 0; i < 5; i += 1) {
+      const id = `rep-bulk-${i}`;
+      db.finalsQuestionReports.push({ id, status: "corrected", updated_at: pastGrace });
+      db.finalsReportSnapshots.push({ report_id: id, item: "{}" });
+      db.finalsReportProposals.push({ report_id: id, proposal: "{}", created_at: pastGrace });
+    }
+
+    let runs = 0;
+    let sawBatchedDelete = false;
+    const totals = {
+      aiAdmissions: 0,
+      aiActive: 0,
+      guestRows: 0,
+      guestObjects: 0,
+      sessionsAborted: 0,
+      parts: 0,
+      sessions: 0,
+      attachments: 0,
+      snapshots: 0,
+      proposals: 0,
+    };
+    for (let run = 0; run < 8; run += 1) {
+      const dbBefore = db.requests;
+      const r2Before = bucket.requests;
+      const { logger } = makeSilentLogger();
+      const summary = await runStorageGc(
+        { db, bucket },
+        { cron: HOURLY_CRON, dryRun: false, now: bulkNow, logger },
+      );
+      runs += 1;
+      const actualRequests = db.requests - dbBefore + (bucket.requests - r2Before);
+      assert.ok(
+        summary.subrequests <= SAFE_SUBREQUEST_BUDGET,
+        `hourly run ${runs} used ${summary.subrequests} subrequests (cap ${SAFE_SUBREQUEST_BUDGET})`,
+      );
+      assert.ok(actualRequests <= SAFE_SUBREQUEST_BUDGET, `actual hourly requests ${actualRequests} <= cap`);
+      assert.equal(actualRequests, summary.subrequests, "reported subrequests match DB/R2 operation count");
+      assert.equal(summary.errors, 0);
+      totals.aiAdmissions += summary.counts.finalsAiAdmissions;
+      totals.aiActive += summary.counts.finalsAiActive;
+      totals.guestRows += summary.counts.finalsGuestStepsRows;
+      totals.guestObjects += summary.counts.finalsGuestStepsObjects;
+      totals.sessionsAborted += summary.counts.chatUploadSessionsAborted;
+      totals.parts += summary.counts.chatUploadPartsDeleted;
+      totals.sessions += summary.counts.chatUploadSessionsDeleted;
+      totals.attachments += summary.counts.chatAttachmentsDeleted;
+      totals.snapshots += summary.counts.finalsReportSnapshotsDeleted;
+      totals.proposals += summary.counts.finalsReportProposalsDeleted;
+      if (bucket.deleteCalls.some((call) => call.length > 1)) sawBatchedDelete = true;
+      const allCountsZero = Object.values(summary.counts).every((value) => value === 0);
+      if (allCountsZero) break;
+    }
+
+    assert.ok(runs >= 2, "bounded hourly sweep needs multiple invocations for the backlog");
+    assert.ok(runs <= 6, "backlog drains promptly across bounded invocations");
+    assert.ok(sawBatchedDelete, "hourly sweep uses batched R2 deletes");
+    assert.deepEqual(totals, {
+      aiAdmissions: 450,
+      aiActive: 450,
+      guestRows: 120,
+      guestObjects: 120,
+      sessionsAborted: 12,
+      parts: 12,
+      sessions: 12,
+      attachments: 12,
+      snapshots: 5,
+      proposals: 5,
+    });
+    assert.equal(db.finalsAiAdmissions.length, 0);
+    assert.equal(db.finalsAiActive.length, 0);
+    assert.equal(db.finalsGuestSteps.length, 0);
+    assert.equal(db.chatAttachments.length, 0);
+    assert.equal(db.chatUploadSessions.length, 0);
+    assert.equal(db.chatUploadParts.length, 0);
+    assert.equal(db.finalsReportSnapshots.length, 0);
+    assert.equal(db.finalsReportProposals.length, 0);
+    assert.equal(bucket.objects.size, 0);
+  }
+
+  // 13. Daily R2 reconciliation caps pages/objects per run and drains across runs
+  {
+    const dailyNow = 1_800_400_000_000;
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    const activeKey = `finals/active/doc/${"c".repeat(64)}.pdf`;
+    bucket.put(activeKey);
+    for (let i = 0; i < 600; i += 1) {
+      bucket.put(`finals/stale/old-${String(i).padStart(4, "0")}.pdf`);
+    }
+    for (let i = 0; i < 620; i += 1) {
+      bucket.put(`guest-ai-steps/orphan/build/step-${String(i).padStart(4, "0")}.json`, {
+        expiresAt: String(dailyNow - 1_000 - i),
+      });
+    }
+    const allowlist = new Set([activeKey]);
+
+    let runs = 0;
+    let finalsDeleted = 0;
+    let guestDeleted = 0;
+    let sawBatchedDelete = false;
+    for (let run = 0; run < 6; run += 1) {
+      const dbBefore = db.requests;
+      const r2Before = bucket.requests;
+      const { logger } = makeSilentLogger();
+      const summary = await runStorageGc(
+        { db, bucket },
+        {
+          cron: DAILY_CRON,
+          dryRun: false,
+          now: dailyNow,
+          finalsAllowlist: allowlist,
+          logger,
+        },
+      );
+      runs += 1;
+      const actualRequests = db.requests - dbBefore + (bucket.requests - r2Before);
+      assert.ok(
+        summary.subrequests <= SAFE_SUBREQUEST_BUDGET,
+        `daily run ${runs} used ${summary.subrequests} subrequests (cap ${SAFE_SUBREQUEST_BUDGET})`,
+      );
+      assert.ok(actualRequests <= SAFE_SUBREQUEST_BUDGET, `actual daily requests ${actualRequests} <= cap`);
+      assert.equal(actualRequests, summary.subrequests, "reported daily subrequests match DB/R2 operation count");
+      assert.equal(summary.errors, 0);
+      finalsDeleted += summary.counts.finalsR2ObjectsDeleted;
+      guestDeleted += summary.counts.guestStepR2OrphansDeleted;
+      if (bucket.deleteCalls.some((call) => call.length > 1)) sawBatchedDelete = true;
+      if (summary.counts.finalsR2ObjectsDeleted === 0 && summary.counts.guestStepR2OrphansDeleted === 0) break;
+    }
+
+    assert.ok(runs >= 2, "bounded daily sweep needs multiple invocations for the backlog");
+    assert.ok(runs <= 4, "daily backlog drains promptly across bounded invocations");
+    assert.ok(sawBatchedDelete, "daily sweep uses batched R2 deletes");
+    assert.equal(finalsDeleted, 600, "all stale finals PDFs deleted across runs");
+    assert.equal(guestDeleted, 620, "all expired orphaned guest-step objects deleted across runs");
+    assert.ok(bucket.objects.has(activeKey), "active catalog PDF preserved across daily runs");
+    assert.equal(bucket.objects.size, 1, "only active catalog PDF remains");
   }
 
   console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");

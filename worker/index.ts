@@ -143,14 +143,35 @@ const worker = {
         db: study,
         bucket: env.COURSE_PDFS,
         loadCatalogDocumentKeys: async (courseIds) => {
-          const { data, error } = await database()
-            .from("documents")
-            .select("r2_key")
-            .in("course", courseIds);
-          if (error) throw new Error(error.message);
-          return (data ?? [])
-            .map((row: { r2_key?: unknown }) => row.r2_key)
-            .filter((key): key is string => typeof key === "string");
+          if (!courseIds.length) return { documents: [], manifests: {} };
+          const client = database();
+          const [documentsResult, coursesResult] = await Promise.all([
+            client
+              .from("documents")
+              .select("course,id,sha256,pages,r2_key")
+              .in("course", courseIds),
+            client
+              .from("courses")
+              .select("id,manifest")
+              .in("id", courseIds),
+          ]);
+          if (documentsResult.error) throw new Error(documentsResult.error.message);
+          if (coursesResult.error) throw new Error(coursesResult.error.message);
+          return {
+            documents: (documentsResult.data ?? []).map((row: Record<string, unknown>) => ({
+              course: typeof row.course === "string" ? row.course : "",
+              id: typeof row.id === "string" ? row.id : "",
+              sha256: typeof row.sha256 === "string" ? row.sha256 : "",
+              pages: typeof row.pages === "number" ? row.pages : Number(row.pages),
+              r2_key: typeof row.r2_key === "string" ? row.r2_key : "",
+            })),
+            manifests: Object.fromEntries(
+              (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
+                typeof row.id === "string" ? row.id : "",
+                typeof row.manifest === "string" ? row.manifest : "",
+              ]),
+            ),
+          };
         },
       },
       {
