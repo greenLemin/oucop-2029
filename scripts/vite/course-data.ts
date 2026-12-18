@@ -14,8 +14,11 @@ const catalogCourseIds = [
   "principles-of-drug-action-ii",
 ] as const;
 
-function buildCatalogMeta() {
+function buildCatalogMeta(includeInactive: boolean) {
   const entries = catalogCourseIds.map((id) => {
+    if (!includeInactive && id === "public-health-policy") {
+      return [id, { exams: 0, documentCount: 0, objectives: 0, documents: [] }] as const;
+    }
     const filePath = fileURLToPath(new URL(`../../data/${id}.json`, import.meta.url));
     const data = JSON.parse(readFileSync(filePath, "utf8")) as CourseData;
     return [id, {
@@ -28,18 +31,26 @@ function buildCatalogMeta() {
   return Object.fromEntries(entries);
 }
 
+export interface CourseDataPluginOptions {
+  includeInactiveCourses?: boolean;
+}
+
+const emptyCourseDataModule =
+  "export default { documents: [], pages: [], objectives: [], exams: {}, drills: [] };";
+
 // Pack the original catalog losslessly for Workers. Decode each data file only
 // when that course is first opened. Browser builds keep Vite's JSON loader.
-export function courseData(): Plugin {
+export function courseData(options: CourseDataPluginOptions = {}): Plugin {
   return {
     name: "finals-course-data",
     enforce: "pre",
     apply: "build",
     load(id) {
       if (this.environment.name !== "rsc") return;
+      const includeInactive = options.includeInactiveCourses ?? process.env.INCLUDE_INACTIVE_COURSES === "1";
       const cleanId = id.split("?")[0].replace(/\\/g, "/");
       if (/\/lib\/finals\/catalog-meta\.ts$/.test(cleanId)) {
-        const meta = JSON.stringify(buildCatalogMeta());
+        const meta = JSON.stringify(buildCatalogMeta(includeInactive));
         return {
           code: `export const courseMeta = ${meta};
 export function findCourseMeta(id) {
@@ -50,6 +61,9 @@ export function findCourseMeta(id) {
         };
       }
       if (!/\/data\/(?:pharm[\w-]+|principles-of-drug-action-ii|public-health-policy|edition-pages)\.json\?course-data$/.test(id)) return;
+      if (!includeInactive && /\/data\/public-health-policy\.json\?course-data$/.test(id)) {
+        return { code: emptyCourseDataModule, map: null, meta: { vite: { lang: "js" } } };
+      }
       const packed = brotliCompressSync(JSON.stringify(JSON.parse(readFileSync(id.split("?")[0], "utf8")))).toString("base64");
       return {code: `import {brotliDecompressSync} from "node:zlib";
         import {Buffer} from "node:buffer";

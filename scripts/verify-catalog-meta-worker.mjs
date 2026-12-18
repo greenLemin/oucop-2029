@@ -95,6 +95,7 @@ const courseList = [
   { id: "principles-of-drug-action-ii", title: "Principles of Drug Action II", active: true },
 ];
 
+const includeInactive = process.env.INCLUDE_INACTIVE_COURSES === "1";
 const expectedByCourse = new Map();
 const expectedSources = [];
 for (const course of courseList) {
@@ -112,6 +113,7 @@ for (const course of courseList) {
     documents: data.documents.length,
     objectives,
   });
+  if (!includeInactive && !course.active) continue;
   for (const doc of data.documents) {
     expectedSources.push({
       id: `${course.id}:${doc.id}`,
@@ -201,7 +203,7 @@ try {
     "0",
     "Cold GET /api/chat/sources delta should be 0",
   );
-  assert.equal(sourcesJson.sources.length, 202, "Expected 202 total course sources");
+  assert.equal(sourcesJson.sources.length, expectedSources.length, `Expected ${expectedSources.length} total course sources`);
   assert.deepEqual(
     sourcesJson.sources,
     expectedSources,
