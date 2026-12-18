@@ -111,18 +111,50 @@ export async function importGuestRecords(userId: string, value: unknown) {
     return { targetId, record, questions: corrected.questions, state: nextState, score };
   }));
 
-  await database.batch(prepared.map(({ targetId, record, state, score }) => {
+  // Legacy imports stored rows under the raw browser UUID. Only migrate rows owned by this user
+  // that still match the incoming import, so retries repair them instead of creating duplicates.
+  const legacyIds = prepared.filter(({ targetId, record }) => targetId !== record.id).map(({ record }) => record.id);
+  const legacyRows: StoredAttempt[] = [];
+  for (let offset = 0; offset < legacyIds.length; offset += 50) {
+    const ids = legacyIds.slice(offset, offset + 50);
+    const result = await database.prepare(`SELECT id,course,version,mode,created_at,updated_at,deadline,submitted_at,state,review_synced
+      FROM finals_attempts WHERE user_id=? AND id IN (${ids.map(() => "?").join(",")})`)
+      .bind(userId, ...ids).all<StoredAttempt>();
+    legacyRows.push(...result.results);
+  }
+  const legacyById = new Map(legacyRows.map((row) => [row.id, row]));
+
+  const writes: import("@/db").Statement[] = [];
+  for (const { targetId, record, state, score } of prepared) {
+    if (targetId !== record.id) {
+      const legacy = legacyById.get(record.id);
+      if (legacy && isSameGuestAttempt(legacy, record, state, record.id)) {
+        const reviewSynced = record.submittedAt === null ? 0 : 2;
+        writes.push(
+          database.prepare(`UPDATE finals_attempts SET id=?,score=?,state=?,review_synced=CASE WHEN review_synced=1 THEN 1 ELSE ? END
+            WHERE id=? AND user_id=? AND course=? AND NOT EXISTS (SELECT 1 FROM finals_attempts WHERE id=?)`)
+            .bind(targetId, score, JSON.stringify(state), reviewSynced, record.id, userId, record.course, targetId),
+          database.prepare(`UPDATE finals_review_state SET attempt_id=?
+            WHERE user_id=? AND course=? AND attempt_id=? AND NOT EXISTS (SELECT 1 FROM finals_attempts WHERE id=? AND user_id=?)`)
+            .bind(targetId, userId, record.course, record.id, record.id, userId),
+          database.prepare(`UPDATE finals_review_state SET last_submission_id=?
+            WHERE user_id=? AND course=? AND last_submission_id=? AND NOT EXISTS (SELECT 1 FROM finals_attempts WHERE id=? AND user_id=?)`)
+            .bind(targetId, userId, record.course, record.id, record.id, userId),
+        );
+      }
+    }
     const created = record.createdAt;
     const updated = record.updatedAt;
     const deadline = record.deadline;
     const submittedAt = record.submittedAt;
     const title = versionTitle(record.version);
-    return database.prepare(`INSERT INTO finals_attempts
+    writes.push(database.prepare(`INSERT INTO finals_attempts
       (id,user_id,course,version,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
       .bind(targetId, userId, record.course, record.version, title,
-        record.mode, created, updated, deadline, submittedAt, score, 0, JSON.stringify(state), submittedAt === null ? 0 : 2);
-  }));
+        record.mode, created, updated, deadline, submittedAt, score, 0, JSON.stringify(state), submittedAt === null ? 0 : 2));
+  }
+  await database.batch(writes);
 
   const owned: StoredAttempt[] = [];
   for (let offset = 0; offset < prepared.length; offset += 50) {
@@ -138,9 +170,11 @@ export async function importGuestRecords(userId: string, value: unknown) {
     return source && isSameGuestAttempt(row, source.record, source.state, source.targetId);
   }).map((row) => [row.id, row]));
 
-  const reviewWrites = [];
-  for (const row of compatible.values()) {
-    if (row.submitted_at === null || row.review_synced === 1) continue;
+  const reviewWrites: import("@/db").Statement[] = [];
+  const ordered = [...compatible.values()]
+    .filter((row): row is StoredAttempt & { submitted_at: number } => row.submitted_at !== null && row.review_synced !== 1)
+    .sort((a, b) => a.submitted_at - b.submitted_at || a.id.localeCompare(b.id));
+  for (const row of ordered) {
     const source = preparedByTargetId.get(row.id)!;
     const state = JSON.parse(row.state) as AttemptState;
     reviewWrites.push(...reviewSubmissionStatements({ user: userId, course: row.course }, {

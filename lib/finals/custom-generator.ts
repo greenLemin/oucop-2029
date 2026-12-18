@@ -5,6 +5,7 @@ import { lecturePages, retrieveEvidence } from "./corpus";
 import { finalObjectives, finalQuestionTargets, finalTeachingPage } from "./final-scope";
 import { balancedObjectiveTargets, buildLimits, providerAttemptLimit, selectedObjectives } from "./custom-types";
 import type { BuildPause, CustomSettings } from "./custom-types";
+import { leaseOwnerFromToken } from "./build-progress";
 import { buildState, claimSaved, customSummary, findSaved, finishSaved, previousQuestions, releaseSaved } from "./custom-store";
 import type { BuildState, PendingQuestion, SavedScope } from "./custom-store";
 import { attemptItemLimit, ensureRecovery, pendingRemaining, queueKnowledgeFallback } from "./builder-recovery";
@@ -1228,27 +1229,30 @@ async function runBuildStep(
   return { status, issue: state.issue, pause, canceled: false };
 }
 
-export async function advanceBuild(scope: Scope, id: string, signal: AbortSignal, revision?: number) {
+export async function advanceBuild(scope: Scope, id: string, signal: AbortSignal, revision?: number, clientTabId?: string) {
   const token = crypto.randomUUID();
-  const row = await claimSaved(scope, id, token, revision);
+  const row = await claimSaved(scope, id, token, revision, clientTabId);
   if (!row) {
     const current = await findSaved(scope, id);
     const summary = customSummary(current);
     return current.status === "building" && (current.lease_until ?? 0) > Date.now()
-      ? { ...summary, leaseBusy: true, retryAfterMs: 1_000 } : summary;
+      ? { ...summary, leaseBusy: true, leaseOwner: leaseOwnerFromToken(current.lease, clientTabId), retryAfterMs: 1_000 }
+      : summary;
   }
+  const leaseToken = row.lease ?? token;
   const state = buildState(row);
   try {
     const prior = await previousQuestions(scope, id);
     const budget = builderBudget(stepWorkMs, maxProviderCallsPerStep, providerTimeoutMs, await resolveBuilderProfiles());
     const result = await runBuildStep(scope, state, signal, budget, prior);
     if (result.canceled) return customSummary(await findSaved(scope, id));
-    const saved = await finishSaved(scope, row, token, state, result.status);
+    const saved = await finishSaved(scope, row, leaseToken, state, result.status);
     const summary = customSummary(saved.row);
     return !saved.committed && saved.row.status === "building"
-      ? { ...summary, leaseBusy: true, retryAfterMs: 1_000 } : summary;
+      ? { ...summary, leaseBusy: true, leaseOwner: leaseOwnerFromToken(saved.row.lease, clientTabId), retryAfterMs: 1_000 }
+      : summary;
   } finally {
-    await releaseSaved(scope, id, token);
+    await releaseSaved(scope, id, leaseToken);
   }
 }
 

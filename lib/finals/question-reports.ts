@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { rateLimitDigest } from "./ai-admission";
 import { gradedQuestion } from "./attempts";
 import { drillPool, findCourse } from "./catalog";
 import { questionTeachingPages, retrieveEvidence, verifyTeachingQuote } from "./corpus";
@@ -15,7 +16,7 @@ import type { CourseData, Question, QuestionReview, QuestionView, Source } from 
 export const reportCategories = ["answer_key", "rationale", "wording", "citation"] as const;
 type Category = typeof reportCategories[number];
 type Status = "pending" | "reviewing" | "corrected" | "no_change" | "needs_owner" | "rolled_back";
-type Scope = { course: string; user: string; data: CourseData; customOnly?: boolean };
+type Scope = { course: string; user: string; data: CourseData; customOnly?: boolean; clientIp?: string };
 type Report = {
   id: string; course: string; subject: string; question_id: string; reporter_id: string; attempt_id: string;
   based_on: string; category: Category; status: Status; lease: string | null; detail: string | null; updated_at: number;
@@ -49,6 +50,64 @@ const judgmentSchema: OuRequest["schema"] = {
 type Item = { question: QuestionView; feedback: QuestionReview };
 type Proposal = { prior: CorrectionValue; revision: CorrectionValue; proofs: Proof[]; basedOn: string };
 
+const GUEST_REPORT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_GUEST_REPORT_IP_PER_DAY = 20;
+const DEFAULT_GUEST_REPORT_GLOBAL_PER_DAY = 200;
+
+function positiveLimit(raw: string | undefined, fallback: number) {
+  const parsed = Number.parseInt(raw ?? "", 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export async function admitGuestQuestionReport(input: { clientIp?: string }) {
+  const now = Date.now();
+  const callId = crypto.randomUUID();
+  const expiresAt = now + GUEST_REPORT_WINDOW_MS;
+  const ipLimit = positiveLimit(config.FINALS_GUEST_REPORT_IP_PER_DAY, DEFAULT_GUEST_REPORT_IP_PER_DAY);
+  const globalLimit = positiveLimit(config.FINALS_GUEST_REPORT_GLOBAL_PER_DAY, DEFAULT_GUEST_REPORT_GLOBAL_PER_DAY);
+  const trimmedIp = input.clientIp?.trim();
+  const ipKey = trimmedIp ? "guest-report-ip:" + await rateLimitDigest("guest-report-ip", trimmedIp, true) : undefined;
+  const globalKey = "guest-report-global";
+  const admission = ipKey
+    ? db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
+      SELECT ?,scope_key,0,? FROM (
+        SELECT ? AS scope_key, ? AS scope_limit UNION ALL SELECT ?, ?
+      ) AS scopes
+      WHERE (SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=0 AND expires_at>?)<?
+        AND (SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=0 AND expires_at>?)<?`)
+        .bind(callId, expiresAt, ipKey, ipLimit, globalKey, globalLimit,
+          ipKey, now, ipLimit, globalKey, now, globalLimit)
+    : db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
+      SELECT ?,?,0,? WHERE (
+        SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=0 AND expires_at>?
+      )<?`).bind(callId, globalKey, expiresAt, globalKey, now, globalLimit);
+  const results = await db().batch([
+    db().prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(now),
+    admission,
+  ]);
+  const expected = ipKey ? 2 : 1;
+  if (Number(results[1]?.meta.changes ?? 0) !== expected) {
+    throw new FinalsError("Too many question reports were submitted recently. Try again tomorrow.", 429, {
+      "Retry-After": String(Math.ceil(GUEST_REPORT_WINDOW_MS / 1000)),
+    });
+  }
+  return callId;
+}
+
+export async function refundGuestQuestionReport(callId: string) {
+  let last: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await db().prepare("DELETE FROM finals_ai_admissions WHERE call_id=?").bind(callId).run();
+      return;
+    } catch (error) {
+      last = error;
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 25 * (attempt + 1)));
+    }
+  }
+  console.warn("finals_guest_report_refund_failed", { type: last instanceof Error ? last.name : "unknown" });
+}
+
 export async function saveGuestReportItem(reportId: string, item: Item) {
   await db().prepare(`INSERT INTO finals_report_snapshots (report_id,item) VALUES (?,?) ON CONFLICT(report_id) DO NOTHING`)
     .bind(reportId, JSON.stringify(item)).run();
@@ -67,6 +126,17 @@ async function findReport(id: string) {
   const row = await db().prepare("SELECT * FROM finals_question_reports WHERE id=?").bind(id).first<Report>();
   if (!row) throw new FinalsError("That question report is unavailable.", 404);
   return row;
+}
+
+async function latestQuestionRevision(report: Pick<Report, "course" | "subject" | "question_id">) {
+  const row = await db().prepare(`SELECT id,revision FROM finals_question_corrections
+    WHERE course=? AND subject=? AND question_id=? ORDER BY seq DESC LIMIT 1`)
+    .bind(report.course, report.subject, report.question_id)
+    .first<{ id: string; revision: string }>();
+  return {
+    id: row?.id ?? originalRevision(report.course, report.question_id),
+    correction: row ? JSON.parse(row.revision) as CorrectionValue : null,
+  };
 }
 
 async function reviewEvidence(scope: Scope, item: Item, category: Category) {
@@ -106,13 +176,13 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category) {
     let response;
     try {
       response = await completeWithOu({ ...request, schema: judgmentSchema }, config.OU_LITELLM_API_KEY, 19_000, {
-        signal, admission: { user: scope.user, pool: "question-report" },
+        signal, admission: { user: scope.user, pool: "question-report", clientIp: scope.clientIp },
         onAdmitted: () => recordCall(scope.user, "question-report"),
       });
     } catch (cause) {
       if (!(cause instanceof OuError) || cause.kind !== "parameter" && cause.kind !== "bad_request" || cause.parameter !== "response_format") throw cause;
       response = await completeWithOu(request, config.OU_LITELLM_API_KEY, 16_000, {
-        signal, admission: { user: scope.user, pool: "question-report" },
+        signal, admission: { user: scope.user, pool: "question-report", clientIp: scope.clientIp },
         onAdmitted: () => recordCall(scope.user, "question-report"),
       });
     }
@@ -143,7 +213,7 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category) {
   return { correction: { answer: first.choice, rationale: first.rationale, sources }, proofs };
 }
 
-async function processReport(report: Report) {
+async function processReport(report: Report, admission?: { user?: string; clientIp?: string }) {
   const lease = crypto.randomUUID();
   const now = Date.now();
   const claim = await db().prepare(`UPDATE finals_question_reports SET lease=?,lease_until=?,status='reviewing',updated_at=?
@@ -158,10 +228,54 @@ async function processReport(report: Report) {
   }
 
   try {
+    let basedOn = report.based_on;
+    const latest = await latestQuestionRevision(report);
+    if (latest.id !== basedOn) {
+      const findCollision = () => db().prepare(`SELECT id FROM finals_question_reports
+        WHERE course=? AND subject=? AND question_id=? AND based_on=? AND id<>?`)
+        .bind(report.course, report.subject, report.question_id, latest.id, report.id)
+        .first<{ id: string }>();
+      if (await findCollision()) {
+        return finish("no_change", "Superseded by a newer report on the latest question revision.");
+      }
+      let rebased: { based_on: string } | null = null;
+      try {
+        rebased = await db().prepare(`UPDATE finals_question_reports SET based_on=?,updated_at=?
+          WHERE id=? AND lease=? AND NOT EXISTS (
+            SELECT 1 FROM finals_question_reports o
+            WHERE o.course=? AND o.subject=? AND o.question_id=? AND o.based_on=? AND o.id<>?
+          ) RETURNING based_on`)
+          .bind(latest.id, Date.now(), report.id, lease,
+            report.course, report.subject, report.question_id, latest.id, report.id)
+          .first<{ based_on: string }>();
+      } catch (cause) {
+        if (await findCollision()) {
+          return finish("no_change", "Superseded by a newer report on the latest question revision.");
+        }
+        throw cause;
+      }
+      if (!rebased) {
+        if (await findCollision()) {
+          return finish("no_change", "Superseded by a newer report on the latest question revision.");
+        }
+        return publicReport(await findReport(report.id));
+      }
+      basedOn = rebased.based_on;
+      await db().prepare("DELETE FROM finals_report_proposals WHERE report_id=?").bind(report.id).run();
+    }
     const catalog = findCourse(report.course);
     if (!catalog) return finish("needs_owner", "Course material is unavailable.");
-    const scope = { course: catalog.id, user: report.reporter_id, data: catalog.data, customOnly: catalog.customOnly };
-    const item = await reportItem(scope, report);
+    const scope: Scope = {
+      course: catalog.id,
+      user: admission?.user ?? report.reporter_id,
+      data: catalog.data,
+      customOnly: catalog.customOnly,
+      clientIp: admission?.clientIp,
+    };
+    const loadedItem = await reportItem(scope, report);
+    const item: Item = latest.correction && !loadedItem.question.fields?.length
+      ? { question: loadedItem.question, feedback: { ...loadedItem.feedback, ...latest.correction } }
+      : loadedItem;
     if (!providerAvailable()) return finish("needs_owner", "The AI reviewer is unavailable. The owner can retry.");
     if (item.question.fields?.length || !item.feedback.answer || report.category === "wording") {
       const signal = AbortSignal.timeout(23_000);
@@ -175,7 +289,7 @@ async function processReport(report: Report) {
           key: item.feedback.answer, writtenKey: item.feedback.fieldResults?.map(({ label, expected, unit }) => ({ label, expected, unit })),
           passages: evidence.slice(0, 4).map(({ text }) => text) }),
       }, config.OU_LITELLM_API_KEY, 16_000, {
-        signal, admission: { user: scope.user, pool: "question-report" },
+        signal, admission: { user: scope.user, pool: "question-report", clientIp: scope.clientIp },
         onAdmitted: () => recordCall(scope.user, "question-report"),
       });
       const { finding } = z.object({ finding: z.enum(["possible_issue", "supported", "insufficient_evidence"]) })
@@ -191,7 +305,7 @@ async function processReport(report: Report) {
     if (!decision) return finish("needs_owner", "The course evidence did not support an automatic correction.");
     if (!decision.correction) return finish("no_change", "The AI review found course evidence supporting the current answer.");
     const prior: CorrectionValue = { answer: item.feedback.answer, rationale: item.feedback.rationale, sources: item.feedback.sources };
-    const proposal: Proposal = { prior, revision: decision.correction, proofs: decision.proofs, basedOn: report.based_on };
+    const proposal: Proposal = { prior, revision: decision.correction, proofs: decision.proofs, basedOn };
     await db().prepare(`INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)
       ON CONFLICT(report_id) DO UPDATE SET proposal=excluded.proposal,created_at=excluded.created_at`)
       .bind(report.id, JSON.stringify(proposal), Date.now()).run();
@@ -237,17 +351,40 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
     .bind(crypto.randomUUID(), scope.course, subject, input.qid, scope.user, input.attemptId, basedOn, input.category, now, now,
       scope.user, now - 86_400_000)
     .first<Report>();
-  if (inserted) return processReport(inserted);
+  if (inserted) return processReport(inserted, { user: scope.user, clientIp: scope.clientIp });
   const prior = await db().prepare(`SELECT * FROM finals_question_reports
     WHERE course=? AND subject=? AND question_id=? AND based_on=?`).bind(scope.course, subject, input.qid, basedOn).first<Report>();
   if (!prior) throw new FinalsError("You’ve reached the question report limit. Try again tomorrow.", 429);
+  if (prior.subject === "" && prior.reporter_id.startsWith("p2guest:") && prior.status === "needs_owner") {
+    const promoted = await db().prepare(`UPDATE finals_question_reports
+      SET reporter_id=?,attempt_id=?,category=?,status='pending',detail=NULL,created_at=?,updated_at=?
+      WHERE id=? AND subject='' AND reporter_id LIKE 'p2guest:%' AND status='needs_owner'
+        AND NOT EXISTS (SELECT 1 FROM finals_report_proposals WHERE report_id=finals_question_reports.id)
+        AND (SELECT COUNT(*) FROM finals_question_reports WHERE reporter_id=? AND created_at>=?)<12
+      RETURNING *`)
+      .bind(scope.user, input.attemptId, input.category, now, now, prior.id, scope.user, now - 86_400_000)
+      .first<Report>();
+    if (promoted) return processReport(promoted, { user: scope.user, clientIp: scope.clientIp });
+    const latest = await findReport(prior.id);
+    if (latest.subject === "" && latest.reporter_id.startsWith("p2guest:") && latest.status === "needs_owner") {
+      const proposal = await db().prepare("SELECT 1 AS present FROM finals_report_proposals WHERE report_id=?")
+        .bind(latest.id).first<{ present: number }>();
+      if (!proposal) throw new FinalsError("You’ve reached the question report limit. Try again tomorrow.", 429);
+    }
+    return publicReport(latest);
+  }
   return publicReport(prior);
 }
 
 export async function listQuestionReports() {
   const rows = await db().prepare(`SELECT id,course,question_id,category,status,detail,updated_at,
-    CASE WHEN subject='' THEN 1 ELSE 0 END AS shared
-    FROM finals_question_reports ORDER BY status IN ('pending','needs_owner','reviewing') DESC, updated_at DESC LIMIT 100`).all();
+    CASE WHEN subject='' THEN 1 ELSE 0 END AS shared,
+    CASE WHEN subject LIKE 'ai:%' THEN 1 ELSE 0 END AS guest_ai
+    FROM finals_question_reports
+    ORDER BY status IN ('pending','needs_owner','reviewing') DESC,
+      CASE WHEN subject='' THEN 0 WHEN subject LIKE 'ai:%' THEN 2 ELSE 1 END ASC,
+      updated_at DESC
+    LIMIT 100`).all();
   return { autoPublish: config.FINALS_QUESTION_REPORT_AUTO === "true", reports: rows.results };
 }
 
@@ -260,12 +397,15 @@ export async function decideQuestionReport(id: string, approve: boolean) {
   const report = await findReport(id);
   if (report.status !== "needs_owner") throw new FinalsError("This report is no longer awaiting a decision.", 409);
   const row = await db().prepare("SELECT proposal FROM finals_report_proposals WHERE report_id=?").bind(id).first<{proposal:string}>();
-  if (!row) throw new FinalsError("No correction proposal is available.", 409);
   if (!approve) {
-    const result = await db().prepare("UPDATE finals_question_reports SET status='no_change',detail='The owner rejected the proposed correction.',updated_at=? WHERE id=? AND status='needs_owner' RETURNING id").bind(Date.now(), id).first();
+    const detail = row
+      ? "The owner rejected the proposed correction."
+      : "The owner dismissed the report with no change.";
+    const result = await db().prepare("UPDATE finals_question_reports SET status='no_change',detail=?,updated_at=? WHERE id=? AND status='needs_owner' RETURNING id").bind(detail, Date.now(), id).first();
     if (!result) throw new FinalsError("This report changed while it was being reviewed.", 409);
     return publicReport(await findReport(id));
   }
+  if (!row) throw new FinalsError("No correction proposal is available.", 409);
   if (report.subject.startsWith("ai:")) throw new FinalsError("Guest AI questions cannot be published as shared corrections.", 409);
   const proposal = JSON.parse(row.proposal) as Proposal;
   const correctionId = crypto.randomUUID(); const now = Date.now();

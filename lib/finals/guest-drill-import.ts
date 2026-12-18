@@ -7,6 +7,7 @@ import { calculationImportItemSchema } from "./guest-drill-contract";
 import { reconstructCalculationQuestion } from "./calculation-templates";
 import { db, FinalsError, isFinalsError } from "./db";
 import { guestAttemptId } from "./guest-import-contract";
+import { dueDrillTitle } from "./review-constants";
 import { reviewSubmissionStatements } from "./review-state";
 import type { AttemptState, CourseData, Question } from "./types";
 
@@ -16,7 +17,7 @@ const answerSchema = z.union([
 ]);
 const common = z.object({
   id: z.string().uuid(), course: z.string().min(1).max(100), kind: z.enum(["catalog", "calculation"]),
-  title: z.string().min(1).max(100), mode: z.enum(["exam", "study"]),
+  title: z.string().min(1).max(100), dueDrill: z.boolean().optional(), mode: z.enum(["exam", "study"]),
   createdAt: z.number().int().positive(), updatedAt: z.number().int().positive(), deadline: z.number().int().positive().nullable(),
   submittedAt: z.number().int().positive().nullable(), answers: z.record(z.string().min(1).max(100), answerSchema),
   flags: z.array(z.string().min(1).max(100)).max(20), checked: z.array(z.string().min(1).max(100)).max(20),
@@ -50,6 +51,19 @@ function comparableState(state: AttemptState): string {
   const copy = { ...state };
   delete copy.gradingRevisions;
   return stable(copy);
+}
+
+function isCompatibleDrillRow(
+  stored: StoredAttempt | undefined,
+  userId: string,
+  course: string,
+  record: RecordInput,
+  state: AttemptState,
+) {
+  return Boolean(stored && stored.user_id === userId && stored.course === course && stored.version === null &&
+    stored.custom_exam_id === null && stored.title === record.title && stored.mode === record.mode &&
+    stored.created_at === record.createdAt && stored.updated_at === record.updatedAt && stored.deadline === record.deadline &&
+    stored.submitted_at === record.submittedAt && comparableState(JSON.parse(stored.state) as AttemptState) === comparableState(state));
 }
 
 async function resolveReviewSource(scope: { course: string; user: string; data: CourseData }, sourceId: string) {
@@ -140,32 +154,64 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
   if (records.some(({ createdAt, updatedAt }) => createdAt > now + 5 * 60_000 || updatedAt > now + 5 * 60_000))
     throw new FinalsError("A guest drill contains an invalid timestamp.", 422);
 
-  await database.batch(prepared.map(({ targetId, record, catalog, state, score }) => {
+  // Legacy imports stored rows under the raw browser UUID. Only migrate rows owned by this user
+  // that still match the incoming drill, so retries repair them instead of creating duplicates.
+  const legacyIds = prepared.filter(({ targetId, record }) => targetId !== record.id).map(({ record }) => record.id);
+  const legacyRows = legacyIds.length
+    ? (await database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,state,review_synced
+        FROM finals_attempts WHERE user_id=? AND id IN (${legacyIds.map(() => "?").join(",")})`)
+        .bind(userId, ...legacyIds).all<StoredAttempt>()).results
+    : [];
+  const legacyById = new Map(legacyRows.map((row) => [row.id, row]));
+
+  const writes: import("@/db").Statement[] = [];
+  for (const entry of prepared) {
+    const { targetId, record, catalog, state, score } = entry;
+    if (targetId !== record.id) {
+      const legacy = legacyById.get(record.id);
+      if (legacy && isCompatibleDrillRow(legacy, userId, catalog.id, record, state)) {
+        const reviewSynced = record.submittedAt === null ? 0 : 2;
+        writes.push(
+          database.prepare(`UPDATE finals_attempts SET id=?,score=?,state=?,review_synced=CASE WHEN review_synced=1 THEN 1 ELSE ? END
+            WHERE id=? AND user_id=? AND course=? AND NOT EXISTS (SELECT 1 FROM finals_attempts WHERE id=?)`)
+            .bind(targetId, score, JSON.stringify(state), reviewSynced, record.id, userId, catalog.id, targetId),
+          database.prepare(`UPDATE finals_review_state SET attempt_id=?
+            WHERE user_id=? AND course=? AND attempt_id=? AND NOT EXISTS (SELECT 1 FROM finals_attempts WHERE id=? AND user_id=?)`)
+            .bind(targetId, userId, catalog.id, record.id, record.id, userId),
+          database.prepare(`UPDATE finals_review_state SET last_submission_id=?
+            WHERE user_id=? AND course=? AND last_submission_id=? AND NOT EXISTS (SELECT 1 FROM finals_attempts WHERE id=? AND user_id=?)`)
+            .bind(targetId, userId, catalog.id, record.id, record.id, userId),
+        );
+      }
+    }
     const title = record.title;
-    return database.prepare(`INSERT INTO finals_attempts
+    writes.push(database.prepare(`INSERT INTO finals_attempts
       (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
       .bind(targetId, userId, catalog.id, null, null, title, record.mode, record.createdAt, record.updatedAt, record.deadline,
-        record.submittedAt, score, 0, JSON.stringify(state), record.submittedAt === null ? 0 : 2);
-  }));
+        record.submittedAt, score, 0, JSON.stringify(state), record.submittedAt === null ? 0 : 2));
+  }
+  await database.batch(writes);
 
   const acknowledgedIds: string[] = [];
-  const reviewWrites: import("@/db").Statement[] = [];
+  const pendingReview: Array<{ course: string; id: string; submittedAt: number; isDueDrill: boolean; state: AttemptState; questions: Question[] }> = [];
   for (const entry of prepared) {
     const { targetId, record, catalog, state, questions } = entry;
     const stored = await database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,
       submitted_at,score,state,review_synced FROM finals_attempts WHERE id=? AND user_id=?`)
       .bind(targetId, userId).first<StoredAttempt>();
-    if (!stored || stored.course !== catalog.id || stored.version !== null || stored.custom_exam_id !== null || stored.title !== record.title ||
-      stored.mode !== record.mode || stored.created_at !== record.createdAt || stored.updated_at !== record.updatedAt || stored.deadline !== record.deadline ||
-      stored.submitted_at !== record.submittedAt || comparableState(JSON.parse(stored.state) as AttemptState) !== comparableState(state)) continue;
-    if (record.submittedAt !== null && stored.review_synced !== 1) {
-      reviewWrites.push(...reviewSubmissionStatements({ user: userId, course: catalog.id }, {
-        id: targetId, submittedAt: record.submittedAt, isDueDrill: false, state, questions,
-      }));
+    if (!isCompatibleDrillRow(stored ?? undefined, userId, catalog.id, record, state)) continue;
+    if (record.submittedAt !== null && stored!.review_synced !== 1) {
+      pendingReview.push({
+        course: catalog.id, id: targetId, submittedAt: record.submittedAt,
+        isDueDrill: record.dueDrill === true || record.title === dueDrillTitle, state, questions,
+      });
     }
     acknowledgedIds.push(record.id);
   }
+  pendingReview.sort((a, b) => a.submittedAt - b.submittedAt || a.id.localeCompare(b.id));
+  const reviewWrites = pendingReview.flatMap(({ course, id, submittedAt, isDueDrill, state, questions }) =>
+    reviewSubmissionStatements({ user: userId, course }, { id, submittedAt, isDueDrill, state, questions }));
   if (reviewWrites.length) await database.batch(reviewWrites);
   return { acknowledgedIds };
 }

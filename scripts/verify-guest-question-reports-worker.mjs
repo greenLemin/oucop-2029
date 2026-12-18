@@ -1,0 +1,811 @@
+import assert from "node:assert/strict";
+import { createHash, createHmac } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
+import { Miniflare } from "miniflare";
+
+const server = new URL("../dist/server/", import.meta.url);
+const chunks = (await readdir(server, { recursive: true })).filter(
+  (file) => file !== "index.js" && /\.[cm]?js$/.test(file),
+);
+const signingSecret = "guest-report-regression-signing-secret";
+const rateLimitSecret = "guest-report-regression-rate-limit-secret";
+const supabaseUrl = "https://supabase.test.local";
+const signedInToken = "signed-in-token";
+const signedInUser = "signed-in-student";
+
+function canonical(value) {
+  if (value === null || typeof value === "string" || typeof value === "boolean")
+    return JSON.stringify(value);
+  if (typeof value === "number" && Number.isFinite(value))
+    return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+  const record = value;
+  return (
+    "{" +
+    Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort()
+      .map((key) => JSON.stringify(key) + ":" + canonical(record[key]))
+      .join(",") +
+    "}"
+  );
+}
+
+function signArtifact(artifact, secret) {
+  const text = canonical(artifact);
+  const key = createHash("sha256")
+    .update("P2 Finals HMAC v1\0guest-durable-exam-artifact-v1\0" + secret)
+    .digest();
+  const sig = createHmac("sha256", key).update(text).digest("base64url");
+  return Buffer.from(text, "utf8").toString("base64url") + "." + sig;
+}
+
+const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(`
+  CREATE TABLE finals_question_corrections (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    course TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    question_id TEXT NOT NULL,
+    previous_revision TEXT NOT NULL,
+    report_id TEXT,
+    prior TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    proofs TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE finals_question_reports (
+    id TEXT PRIMARY KEY NOT NULL,
+    course TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    question_id TEXT NOT NULL,
+    reporter_id TEXT NOT NULL,
+    attempt_id TEXT NOT NULL,
+    based_on TEXT NOT NULL,
+    category TEXT NOT NULL,
+    status TEXT NOT NULL,
+    lease TEXT,
+    lease_until INTEGER NOT NULL DEFAULT 0,
+    detail TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX finals_question_report_revision
+    ON finals_question_reports (course, subject, question_id, based_on);
+  CREATE TABLE finals_report_snapshots (
+    report_id TEXT PRIMARY KEY NOT NULL,
+    item TEXT NOT NULL
+  );
+  CREATE TABLE finals_report_proposals (
+    report_id TEXT PRIMARY KEY NOT NULL,
+    proposal TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE finals_attempts (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL,
+    course TEXT NOT NULL,
+    version TEXT,
+    custom_exam_id TEXT,
+    title TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deadline INTEGER,
+    submitted_at INTEGER,
+    score INTEGER,
+    revision INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL
+  );
+  CREATE TABLE finals_ai_admissions (
+    call_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    window_start INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (call_id, scope_key)
+  );
+`);
+
+function runStudyBatch(statements) {
+  const out = [];
+  sqlite.exec("BEGIN");
+  try {
+    for (const { query, args } of statements) {
+      const bound = [];
+      const sql = query.replace(
+        /\(\$1->>(\d+)\)(?:::bigint)?|\(\$1->(\d+)\)/g,
+        (_, textIndex, jsonIndex) => {
+          const raw = args[Number(textIndex ?? jsonIndex)];
+          bound.push(Array.isArray(raw) ? JSON.stringify(raw) : raw);
+          return "?";
+        },
+      );
+      const trimmed = sql.trim();
+      const stmt = sqlite.prepare(trimmed);
+      if (/^(select|with)\b/i.test(trimmed) || /\breturning\b/i.test(trimmed)) {
+        const rows = stmt.all(...bound);
+        out.push({
+          results: rows,
+          meta: { changes: rows.length },
+          success: true,
+        });
+      } else {
+        const info = stmt.run(...bound);
+        out.push({
+          results: [],
+          meta: { changes: Number(info.changes ?? 0) },
+          success: true,
+        });
+      }
+    }
+    sqlite.exec("COMMIT");
+    return out;
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function createWorker(extraBindings = {}) {
+  return new Miniflare({
+    modules: ["index.js", ...chunks].map((file) => ({
+      type: "ESModule",
+      path: fileURLToPath(new URL(file, server)),
+    })),
+    modulesRoot: fileURLToPath(server),
+    compatibilityDate: "2026-05-15",
+    compatibilityFlags: ["nodejs_compat"],
+    r2Buckets: ["COURSE_PDFS"],
+    bindings: {
+      SUPABASE_URL: supabaseUrl,
+      SUPABASE_SECRET_KEY: "test-secret-key",
+      SUPABASE_PUBLISHABLE_KEY: "test-publishable-key",
+      FINALS_GUEST_SIGNING_KEY: signingSecret,
+      FINALS_RATE_LIMIT_KEY: rateLimitSecret,
+      FINALS_PRIVATE_CHAT: "true",
+      ...extraBindings,
+    },
+    async outboundService(request) {
+      const url = new URL(request.url);
+      if (url.pathname === "/rest/v1/rpc/study_batch") {
+        const { statements } = await request.json();
+        return Response.json(runStudyBatch(statements));
+      }
+      if (url.pathname === "/auth/v1/user") {
+        const auth = request.headers.get("authorization") ?? "";
+        if (auth === "Bearer owner-token") {
+          return Response.json({
+            id: "owner-1",
+            email: "owner@oucop.test",
+            email_confirmed_at: "2026-01-01T00:00:00Z",
+            app_metadata: { oucop_admin: true },
+          });
+        }
+        if (auth === "Bearer " + signedInToken) {
+          return Response.json({
+            id: signedInUser,
+            email: "student@oucop.test",
+            email_confirmed_at: "2026-01-01T00:00:00Z",
+            app_metadata: {},
+          });
+        }
+        return Response.json({ error: "unauthorized" }, { status: 401 });
+      }
+      throw new Error("Unexpected outbound request: " + request.url);
+    },
+  });
+}
+
+const pk = JSON.parse(
+  await readFile(new URL("../data/pharmacokinetics.json", import.meta.url), "utf8"),
+);
+const baseQuestion = pk.exams.V1[0];
+const artifactId = crypto.randomUUID();
+const qid = "ai-q-" + crypto.randomUUID();
+const signedToken = signArtifact(
+  {
+    version: 1,
+    kind: "p2-finals-guest-exam",
+    id: artifactId,
+    course: "pharmacokinetics",
+    createdAt: Date.now(),
+    title: "Guest AI Exam",
+    settings: {
+      difficulty: "mixed",
+      grounded: true,
+      total: 1,
+      multipleChoice: 1,
+      calculations: 0,
+      mode: "study",
+      focus: { kind: "all" },
+    },
+    questions: [
+      {
+        ...baseQuestion,
+        id: qid,
+        provenance: "course-evidence",
+      },
+    ],
+  },
+  signingSecret,
+);
+
+function freshArtifact() {
+  const id = crypto.randomUUID();
+  const questionId = "ai-q-" + crypto.randomUUID();
+  return {
+    artifactId: id,
+    qid: questionId,
+    token: signArtifact(
+      {
+        version: 1,
+        kind: "p2-finals-guest-exam",
+        id,
+        course: "pharmacokinetics",
+        createdAt: Date.now(),
+        title: "Guest AI Exam",
+        settings: {
+          difficulty: "mixed",
+          grounded: true,
+          total: 1,
+          multipleChoice: 1,
+          calculations: 0,
+          mode: "study",
+          focus: { kind: "all" },
+        },
+        questions: [
+          {
+            ...baseQuestion,
+            id: questionId,
+            provenance: "course-evidence",
+          },
+        ],
+      },
+      signingSecret,
+    ),
+  };
+}
+
+function guestAiBody(artifact, category = "wording") {
+  return JSON.stringify({
+    action: "report-question",
+    category,
+    attemptId: crypto.randomUUID(),
+    source: {
+      kind: "ai",
+      artifact: artifact.token,
+      artifactId: artifact.artifactId,
+      qid: artifact.qid,
+    },
+  });
+}
+
+function guestHeaders(ip) {
+  return {
+    "Content-Type": "application/json",
+    Origin: "http://localhost",
+    "Sec-Fetch-Site": "same-origin",
+    ...(ip ? { "CF-Connecting-IP": ip } : {}),
+  };
+}
+
+function guestReport(worker, artifact, ip, category) {
+  return worker.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics/guest-ai",
+    {
+      method: "POST",
+      headers: guestHeaders(ip),
+      body: guestAiBody(artifact, category),
+    },
+  );
+}
+
+function signedInAttempt(questionIds) {
+  const id = crypto.randomUUID();
+  const answers = Object.fromEntries(questionIds.map((questionId) => [questionId, "A"]));
+  const state = {
+    questionIds,
+    answers,
+    flags: [],
+    checked: [...questionIds],
+    cursor: 0,
+    requiredFields: Object.fromEntries(questionIds.map((questionId) => [questionId, []])),
+  };
+  sqlite
+    .prepare(
+      `INSERT INTO finals_attempts
+        (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state)
+        VALUES (?,?,'pharmacokinetics','V1',NULL,'Fixture','study',?,?,NULL,NULL,NULL,0,?)`,
+    )
+    .run(id, signedInUser, Date.now(), Date.now(), JSON.stringify(state));
+  return id;
+}
+
+const mf = createWorker();
+try {
+  // Seed one legitimate shared student report before any guest traffic.
+  const sharedReportId = crypto.randomUUID();
+  const olderTimestamp = Date.now() - 60_000;
+  sqlite
+    .prepare(
+      `INSERT INTO finals_question_reports
+        (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
+        VALUES (?,'pharmacokinetics','',?,'student-1',?,'orig:pharmacokinetics:shared-1','answer_key','needs_owner',NULL,0,'Legitimate shared report',?,?)`,
+    )
+    .run(
+      sharedReportId,
+      baseQuestion.id,
+      crypto.randomUUID(),
+      olderTimestamp,
+      olderTimestamp,
+    );
+
+  // 1. Mismatched artifactId must be rejected with HTTP 422 and insert nothing.
+  const mismatchedRes = await mf.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics/guest-ai",
+    {
+      method: "POST",
+      headers: guestHeaders("203.0.113.42"),
+      body: JSON.stringify({
+        action: "report-question",
+        category: "wording",
+        attemptId: crypto.randomUUID(),
+        source: {
+          kind: "ai",
+          artifact: signedToken,
+          artifactId: crypto.randomUUID(),
+          qid,
+        },
+      }),
+    },
+  );
+  assert.equal(
+    mismatchedRes.status,
+    422,
+    "Mismatched artifactId must return HTTP 422",
+  );
+  assert.equal(
+    sqlite
+      .prepare("SELECT COUNT(*) AS n FROM finals_question_reports WHERE subject LIKE 'ai:%'")
+      .get().n,
+    0,
+    "Rejected mismatched artifactId must not insert a report",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS n FROM finals_report_snapshots").get().n,
+    0,
+    "Rejected mismatched artifactId must not insert a snapshot",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    0,
+    "Rejected mismatched artifactId must not consume report quota",
+  );
+
+  // 2. Valid matching artifactId succeeds, binds subject to verified artifact.id, and deduplicates without burning quota.
+  const firstRes = await mf.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics/guest-ai",
+    {
+      method: "POST",
+      headers: guestHeaders("203.0.113.42"),
+      body: JSON.stringify({
+        action: "report-question",
+        category: "wording",
+        attemptId: crypto.randomUUID(),
+        source: { kind: "ai", artifact: signedToken, artifactId, qid },
+      }),
+    },
+  );
+  assert.equal(firstRes.status, 200);
+  const firstBody = await firstRes.json();
+  const stored = sqlite
+    .prepare("SELECT id, subject FROM finals_question_reports WHERE id = ?")
+    .get(firstBody.id);
+  assert.equal(
+    stored.subject,
+    "ai:" + artifactId,
+    "Identity subject must be bound to verifiedArtifact.id",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    1,
+    "New report must consume one admission call",
+  );
+  for (let i = 0; i < 5; i++) {
+    const duplicateRes = await mf.dispatchFetch(
+      "http://localhost/api/finals/pharmacokinetics/guest-ai",
+      {
+        method: "POST",
+        headers: guestHeaders("203.0.113.42"),
+        body: JSON.stringify({
+          action: "report-question",
+          category: "wording",
+          attemptId: crypto.randomUUID(),
+          source: { kind: "ai", artifact: signedToken, artifactId, qid },
+        }),
+      },
+    );
+    assert.equal(duplicateRes.status, 200);
+    const duplicateBody = await duplicateRes.json();
+    assert.equal(
+      duplicateBody.id,
+      firstBody.id,
+      "Repeated reports on the same signed artifact and question must deduplicate",
+    );
+  }
+  assert.equal(
+    sqlite
+      .prepare("SELECT COUNT(*) AS n FROM finals_question_reports WHERE subject = ?")
+      .get("ai:" + artifactId).n,
+    1,
+    "Deduplicated report must keep exactly 1 row in finals_question_reports",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS n FROM finals_report_snapshots").get().n,
+    1,
+    "Deduplicated report must keep exactly 1 snapshot in finals_report_snapshots",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    1,
+    "Duplicate reports must not consume IP or global quota",
+  );
+
+  // 3. New reports from one IP hit HTTP 429 at the 24-hour IP cap (20 total from 203.0.113.42).
+  for (let i = 0; i < 19; i++) {
+    const res = await guestReport(mf, freshArtifact(), "203.0.113.42");
+    assert.equal(res.status, 200, `IP admission ${i + 2} must succeed`);
+  }
+  assert.equal(
+    sqlite
+      .prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions")
+      .get().n,
+    20,
+    "Per-IP 24h cap must allow exactly 20 distinct new reports",
+  );
+  for (let i = 0; i < 25; i++) {
+    const res = await guestReport(mf, freshArtifact(), "203.0.113.42");
+    assert.equal(res.status, 429, "Requests beyond per-IP 24h cap must return HTTP 429");
+    assert.match(res.headers.get("retry-after") ?? "", /^\d+$/);
+  }
+  const duplicateAfterCap = await guestReport(
+    mf,
+    { token: signedToken, artifactId, qid },
+    "203.0.113.42",
+  );
+  assert.equal(
+    duplicateAfterCap.status,
+    200,
+    "Existing report lookup must not be locked out by exhausted quota",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    20,
+    "Duplicate after cap must not consume extra quota",
+  );
+
+  // 4. Different IP is unaffected by the first IP's limit.
+  const otherIpRes = await guestReport(mf, freshArtifact(), "203.0.113.99");
+  assert.equal(otherIpRes.status, 200, "Other IP must not be blocked by first IP quota");
+
+  // 5. Omitted CF-Connecting-IP (local dev) still reports cleanly and consumes global quota.
+  const callsBeforeLocalDev = sqlite
+    .prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions")
+    .get().n;
+  const localDevRes = await guestReport(mf, freshArtifact(), undefined);
+  assert.equal(
+    localDevRes.status,
+    200,
+    "Omitted CF-Connecting-IP in local dev must fall back cleanly to session + global cap",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    callsBeforeLocalDev + 1,
+    "Local-dev admission still consumes quota",
+  );
+  const localDevFresh = await guestReport(mf, freshArtifact(), undefined);
+  assert.equal(localDevFresh.status, 200);
+
+  // 6. Owner queue visibility: seed 105 newer guest AI reports and 1 signed-in private report;
+  //    verify GET /api/finals-admin?view=question-reports still returns the older shared report first.
+  const newerBase = Date.now() + 10_000;
+  for (let i = 0; i < 105; i++) {
+    sqlite
+      .prepare(
+        `INSERT INTO finals_question_reports
+          (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
+          VALUES (?,'pharmacokinetics',?,?,?,?,'orig:pk:ai','wording','needs_owner',NULL,0,'Guest AI flood',?,?)`,
+      )
+      .run(
+        crypto.randomUUID(),
+        "ai:" + crypto.randomUUID(),
+        "ai-q-" + i,
+        "p2guest:v1:flood-" + i,
+        crypto.randomUUID(),
+        newerBase + i,
+        newerBase + i,
+      );
+  }
+  const signedInPrivateId = crypto.randomUUID();
+  sqlite
+    .prepare(
+      `INSERT INTO finals_question_reports
+        (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
+        VALUES (?,'pharmacokinetics','student-2','custom-q-1','student-2',?,'orig:pk:custom','rationale','needs_owner',NULL,0,'Student custom report',?,?)`,
+    )
+    .run(
+      signedInPrivateId,
+      crypto.randomUUID(),
+      newerBase - 500,
+      newerBase - 500,
+    );
+
+  const adminRes = await mf.dispatchFetch(
+    "http://localhost/api/finals-admin?view=question-reports",
+    {
+      headers: { Cookie: "oucop_access=owner-token" },
+    },
+  );
+  assert.equal(adminRes.status, 200);
+  const adminBody = await adminRes.json();
+  assert.equal(adminBody.reports.length, 100);
+  assert.equal(
+    adminBody.reports[0].id,
+    sharedReportId,
+    "Shared course-bank report must appear first and never be evicted by guest AI reports",
+  );
+  assert.equal(adminBody.reports[0].shared, 1);
+  assert.equal(
+    adminBody.reports[1].id,
+    signedInPrivateId,
+    "Signed-in private student report must appear ahead of anonymous guest AI reports",
+  );
+
+  // 7. Global daily cap enforces 429 even when CF-Connecting-IP is omitted and cookies rotate,
+  //    while duplicate reports of already-accepted rows remain idempotent.
+  sqlite.exec("DELETE FROM finals_ai_admissions");
+  const cappedMf = createWorker({ FINALS_GUEST_REPORT_GLOBAL_PER_DAY: "2" });
+  try {
+    const firstGlobal = freshArtifact();
+    const secondGlobal = freshArtifact();
+    const okRes = await guestReport(cappedMf, firstGlobal, "198.51.100.1");
+    assert.equal(okRes.status, 200);
+    for (let i = 0; i < 2; i++) {
+      const duplicateRes = await guestReport(cappedMf, firstGlobal, "198.51.100.1");
+      assert.equal(duplicateRes.status, 200);
+    }
+    const okRes2 = await guestReport(cappedMf, secondGlobal, "198.51.100.2");
+    assert.equal(okRes2.status, 200);
+    const globalBlocked = await guestReport(cappedMf, freshArtifact(), undefined);
+    assert.equal(
+      globalBlocked.status,
+      429,
+      "Global daily cap must throttle cookie-rotated requests even without CF-Connecting-IP",
+    );
+    assert.match(globalBlocked.headers.get("retry-after") ?? "", /^\d+$/);
+    const duplicateAtGlobalCap = await guestReport(cappedMf, firstGlobal, "198.51.100.1");
+    assert.equal(
+      duplicateAtGlobalCap.status,
+      200,
+      "Duplicate reports must remain idempotent after global quota is exhausted",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+      2,
+      "Only accepted new global reports consume quota",
+    );
+  } finally {
+    await cappedMf.dispose();
+  }
+
+  // 8. Signed-in report promotes a guest shared-bank needs_owner row with no proposal.
+  const q1 = baseQuestion.id;
+  const q2 = pk.exams.V1[1].id;
+  const q3 = pk.exams.V1[2].id;
+  const attemptId = signedInAttempt([q1, q2, q3]);
+
+  const guestSharedRes = await mf.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics/guest-ai",
+    {
+      method: "POST",
+      headers: guestHeaders("198.51.100.55"),
+      body: JSON.stringify({
+        action: "report-question",
+        category: "wording",
+        attemptId: crypto.randomUUID(),
+        source: { kind: "premade", version: "V1", qid: q1 },
+      }),
+    },
+  );
+  assert.equal(guestSharedRes.status, 200);
+  const guestSharedBody = await guestSharedRes.json();
+  const guestSharedRow = sqlite
+    .prepare("SELECT id,subject,reporter_id,status,based_on FROM finals_question_reports WHERE id=?")
+    .get(guestSharedBody.id);
+  assert.equal(guestSharedRow.subject, "");
+  assert.ok(guestSharedRow.reporter_id.startsWith("p2guest:"));
+  assert.equal(guestSharedRow.status, "needs_owner");
+
+  const promotedRes = await mf.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost",
+        "Sec-Fetch-Site": "same-origin",
+        Cookie: "oucop_access=" + signedInToken,
+      },
+      body: JSON.stringify({
+        action: "report-question",
+        attemptId,
+        qid: q1,
+        category: "rationale",
+      }),
+    },
+  );
+  assert.equal(promotedRes.status, 200);
+  const promotedBody = await promotedRes.json();
+  assert.equal(promotedBody.id, guestSharedBody.id);
+  const promotedRow = sqlite
+    .prepare("SELECT reporter_id,attempt_id,category,status FROM finals_question_reports WHERE id=?")
+    .get(guestSharedBody.id);
+  assert.equal(promotedRow.reporter_id, signedInUser, "Guest shared report must promote to signed-in reporter");
+  assert.equal(promotedRow.attempt_id, attemptId, "Promoted report must bind the signed-in attempt");
+  assert.equal(promotedRow.category, "rationale", "Promoted report must use the signed-in category");
+
+  // 9. Guest shared-bank row with an existing proposal is not promoted.
+  const guestProposalRes = await mf.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics/guest-ai",
+    {
+      method: "POST",
+      headers: guestHeaders("198.51.100.56"),
+      body: JSON.stringify({
+        action: "report-question",
+        category: "wording",
+        attemptId: crypto.randomUUID(),
+        source: { kind: "premade", version: "V1", qid: q2 },
+      }),
+    },
+  );
+  assert.equal(guestProposalRes.status, 200);
+  const guestProposalBody = await guestProposalRes.json();
+  sqlite
+    .prepare("INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)")
+    .run(
+      guestProposalBody.id,
+      JSON.stringify({
+        prior: { answer: baseQuestion.answer, rationale: baseQuestion.rationale, sources: baseQuestion.sources },
+        revision: { answer: baseQuestion.answer, rationale: baseQuestion.rationale, sources: baseQuestion.sources },
+        proofs: [],
+        basedOn: "original",
+      }),
+      Date.now(),
+    );
+  const proposalConflictRes = await mf.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost",
+        "Sec-Fetch-Site": "same-origin",
+        Cookie: "oucop_access=" + signedInToken,
+      },
+      body: JSON.stringify({
+        action: "report-question",
+        attemptId,
+        qid: q2,
+        category: "rationale",
+      }),
+    },
+  );
+  assert.equal(proposalConflictRes.status, 200);
+  assert.equal((await proposalConflictRes.json()).id, guestProposalBody.id);
+  const proposalConflictRow = sqlite
+    .prepare("SELECT reporter_id FROM finals_question_reports WHERE id=?")
+    .get(guestProposalBody.id);
+  assert.ok(
+    proposalConflictRow.reporter_id.startsWith("p2guest:"),
+    "Guest row with an existing proposal must not be promoted",
+  );
+
+  // 10. Promotion respects the signed-in reporter's 24-hour report limit.
+  const guestLimitRes = await mf.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics/guest-ai",
+    {
+      method: "POST",
+      headers: guestHeaders("198.51.100.57"),
+      body: JSON.stringify({
+        action: "report-question",
+        category: "wording",
+        attemptId: crypto.randomUUID(),
+        source: { kind: "premade", version: "V1", qid: q3 },
+      }),
+    },
+  );
+  assert.equal(guestLimitRes.status, 200);
+  const guestLimitBody = await guestLimitRes.json();
+  const limitNow = Date.now();
+  for (let i = 0; i < 11; i++) {
+    sqlite
+      .prepare(
+        `INSERT INTO finals_question_reports
+          (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
+          VALUES (?,'pharmacokinetics',?,?,?,?,'original','wording','needs_owner',NULL,0,NULL,?,?)`,
+      )
+      .run(
+        crypto.randomUUID(),
+        signedInUser,
+        "limit-q-" + i,
+        signedInUser,
+        crypto.randomUUID(),
+        limitNow,
+        limitNow,
+      );
+  }
+  const limitConflictRes = await mf.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics",
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost",
+        "Sec-Fetch-Site": "same-origin",
+        Cookie: "oucop_access=" + signedInToken,
+      },
+      body: JSON.stringify({
+        action: "report-question",
+        attemptId,
+        qid: q3,
+        category: "rationale",
+      }),
+    },
+  );
+  assert.equal(limitConflictRes.status, 429);
+  const limitConflictRow = sqlite
+    .prepare("SELECT reporter_id FROM finals_question_reports WHERE id=?")
+    .get(guestLimitBody.id);
+  assert.ok(
+    limitConflictRow.reporter_id.startsWith("p2guest:"),
+    "Promotion must leave guest row untouched when signed-in quota is exhausted",
+  );
+
+  // 11. Guest AI questions remain non-publishable even with a proposal.
+  sqlite
+    .prepare("INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)")
+    .run(
+      firstBody.id,
+      JSON.stringify({
+        prior: { answer: baseQuestion.answer, rationale: baseQuestion.rationale, sources: baseQuestion.sources },
+        revision: { answer: baseQuestion.answer, rationale: baseQuestion.rationale, sources: baseQuestion.sources },
+        proofs: [],
+        basedOn: "original",
+      }),
+      Date.now(),
+    );
+  const publishGuestAi = await mf.dispatchFetch(
+    "http://localhost/api/finals-admin?action=approve-question-report&id=" + firstBody.id,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost",
+        Cookie: "oucop_access=owner-token",
+      },
+      body: "{}",
+    },
+  );
+  assert.equal(publishGuestAi.status, 409, "Guest AI report must never be publishable");
+  assert.match((await publishGuestAi.json()).error, /Guest AI questions cannot be published/);
+
+  console.log(
+    "Guest question report identity binding, deduplication without quota burn, atomic IP/global rate limiting, local-dev fallback, owner queue prioritization, signed-in promotion, and guest AI non-publishability verified.",
+  );
+} finally {
+  await mf.dispose();
+  sqlite.close();
+}

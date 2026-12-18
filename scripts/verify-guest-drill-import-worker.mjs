@@ -2,25 +2,23 @@ import assert from 'node:assert/strict';
 import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { Miniflare } from 'miniflare';
+import { createGuestStudyFixture } from './fixture-guest-import.mjs';
 
 const server = new URL('../dist/server/', import.meta.url);
 const chunks = (await readdir(server, { recursive: true })).filter((file) => file !== 'index.js' && /\.[cm]?js$/.test(file));
+const fixture = await createGuestStudyFixture();
+const database = fixture.database;
 const worker = new Miniflare({ modules: ['index.js', ...chunks].map((file) => ({ type: 'ESModule', path: fileURLToPath(new URL(file, server)) })),
   modulesRoot: fileURLToPath(server), compatibilityDate: '2026-05-15', compatibilityFlags: ['nodejs_compat'],
-  d1Databases: { DB: 'guest-drill-fixture' }, r2Buckets: ['BUCKET'] });
+  r2Buckets: ['BUCKET'], bindings: fixture.bindings, outboundService: fixture.outboundService });
 try {
-  const database = await worker.getD1Database('DB');
-  for (const file of (await readdir(new URL('../drizzle/', import.meta.url))).filter((name) => name.endsWith('.sql')).sort()) {
-    const sql = await readFile(new URL('../drizzle/' + file, import.meta.url), 'utf8');
-    for (const statement of sql.split('--> statement-breakpoint').map((part) => part.trim()).filter(Boolean)) await database.prepare(statement).run();
-  }
   const courseData = JSON.parse(await readFile(new URL('../data/pharmacokinetics.json', import.meta.url), 'utf8'));
   const templateData = JSON.parse(await readFile(new URL('../data/calculation-templates.json', import.meta.url), 'utf8'));
   const catalogQuestion = courseData.exams.V6.find(q => q.answer);
   const now = Date.now();
-  const headers = (user) => ({ 'oai-authenticated-user-id': user, 'oai-authenticated-user-email': user + '@sites.test' });
+  const headers = (user) => ({ Cookie: 'oucop_access=' + user + '-token' });
   const request = (body, user = 'alice') => worker.dispatchFetch('http://localhost/api/guest/import-drill', {
-    method: 'POST', headers: { ...(user ? headers(user) : {}), 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    method: 'POST', headers: { ...(user ? headers(user) : {}), 'Content-Type': 'application/json', Origin: 'http://localhost', 'Sec-Fetch-Site': 'same-origin' }, body: JSON.stringify(body),
   });
   const guestAttemptId = async (userId, sourceId) => {
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${userId}\0guest-attempt-v1\0${sourceId}`)));
@@ -29,6 +27,14 @@ try {
     const hex = [...digest.subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   };
+  const catalogState = (record, questions) => ({
+    questionIds: questions.map(({ id }) => id),
+    answers: record.answers,
+    flags: [...record.flags],
+    checked: [...record.checked],
+    cursor: record.cursor,
+    requiredFields: Object.fromEntries(questions.map(({ id, fields }) => [id, fields?.map(({ id: field }) => field) ?? []])),
+  });
   const catalogRecord = { id: crypto.randomUUID(), course: 'pharmacokinetics', kind: 'catalog', title: 'Quick drill', mode: 'study',
     createdAt: now - 1000, updatedAt: now - 100, deadline: null, submittedAt: now - 100,
     questionIds: [catalogQuestion.id], answers: { [catalogQuestion.id]: catalogQuestion.answer }, flags: [catalogQuestion.id], checked: [catalogQuestion.id], cursor: 0 };
@@ -114,5 +120,113 @@ try {
   assert.equal(legacyReviewRes.status, 200, await legacyReviewRes.clone().text());
   assert.deepEqual((await legacyReviewRes.json()).acknowledgedIds, [legacyReview.id]);
 
-  console.log('Guest drill import worker: auth, user-scoped IDs, atomic scoring, shared-device isolation, legacy review fallback, and retries passed.');
+  // Legacy raw-ID guest drill row (interrupted pre-rollout import) is migrated and repaired, not duplicated.
+  const legacyDrillRecord = { ...catalogRecord, id: crypto.randomUUID(), title: 'Legacy interrupted drill',
+    createdAt: now - 3000, updatedAt: now - 2500, submittedAt: now - 2500, answers: { [catalogQuestion.id]: catalogQuestion.answer } };
+  const legacyDrillTarget = await guestAttemptId('alice', legacyDrillRecord.id);
+  await database.prepare(`INSERT INTO finals_attempts
+    (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+    VALUES (?,'alice','pharmacokinetics',NULL,NULL,?,'study',?,?,NULL,?,0,0,?,2)`)
+    .bind(legacyDrillRecord.id, legacyDrillRecord.title, legacyDrillRecord.createdAt, legacyDrillRecord.updatedAt,
+      legacyDrillRecord.submittedAt, JSON.stringify(catalogState(legacyDrillRecord, [catalogQuestion]))).run();
+  const legacyDrillRes = await request({ version: 1, records: [legacyDrillRecord] }, 'alice');
+  assert.equal(legacyDrillRes.status, 200, await legacyDrillRes.clone().text());
+  assert.deepEqual((await legacyDrillRes.json()).acknowledgedIds, [legacyDrillRecord.id]);
+  const legacyDrillRows = await database.prepare(`SELECT id,user_id,score,review_synced FROM finals_attempts
+    WHERE user_id='alice' AND course='pharmacokinetics' AND id IN (?,?)`).bind(legacyDrillRecord.id, legacyDrillTarget).all();
+  assert.equal(legacyDrillRows.results.length, 1, 'legacy raw drill row must migrate without a derived duplicate');
+  assert.equal(legacyDrillRows.results[0].id, legacyDrillTarget);
+  assert.equal(legacyDrillRows.results[0].score, 1, 'legacy raw drill score must be repaired atomically');
+  assert.equal(legacyDrillRows.results[0].review_synced, 1, 'legacy raw drill pending review must sync');
+
+  // Already-synced legacy raw drill row keeps review_synced=1, repairs stale score, and migrates review_state references.
+  const legacySyncedQuestion = courseData.exams.V6.find(q => q.answer && !q.fields?.length && q.id !== catalogQuestion.id);
+  const legacySyncedRecord = { ...catalogRecord, id: crypto.randomUUID(), title: 'Legacy synced drill',
+    questionIds: [legacySyncedQuestion.id], answers: { [legacySyncedQuestion.id]: legacySyncedQuestion.answer },
+    flags: [], checked: [legacySyncedQuestion.id], createdAt: now - 4000, updatedAt: now - 3500, submittedAt: now - 3500 };
+  const legacySyncedTarget = await guestAttemptId('alice', legacySyncedRecord.id);
+  await database.prepare(`INSERT INTO finals_attempts
+    (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+    VALUES (?,'alice','pharmacokinetics',NULL,NULL,?,'study',?,?,NULL,?,0,0,?,1)`)
+    .bind(legacySyncedRecord.id, legacySyncedRecord.title, legacySyncedRecord.createdAt, legacySyncedRecord.updatedAt,
+      legacySyncedRecord.submittedAt, JSON.stringify(catalogState(legacySyncedRecord, [legacySyncedQuestion]))).run();
+  await database.prepare(`INSERT OR REPLACE INTO finals_review_state
+    (user_id,course,question_id,attempt_id,flagged,missed,last_submission_at,last_submission_id)
+    VALUES ('alice','pharmacokinetics',?,?,0,0,?,?)`)
+    .bind(legacySyncedQuestion.id, legacySyncedRecord.id, legacySyncedRecord.submittedAt, legacySyncedRecord.id).run();
+  const legacySyncedRes = await request({ version: 1, records: [legacySyncedRecord] }, 'alice');
+  assert.equal(legacySyncedRes.status, 200, await legacySyncedRes.clone().text());
+  assert.deepEqual((await legacySyncedRes.json()).acknowledgedIds, [legacySyncedRecord.id]);
+  const legacySyncedRow = await database.prepare(`SELECT id,score,review_synced FROM finals_attempts WHERE id=?`).bind(legacySyncedTarget).first();
+  assert.equal(legacySyncedRow.score, 1);
+  assert.equal(legacySyncedRow.review_synced, 1);
+  assert.equal(await database.prepare(`SELECT id FROM finals_attempts WHERE id=?`).bind(legacySyncedRecord.id).first(), null);
+  const legacySyncedState = await database.prepare(`SELECT attempt_id,last_submission_id FROM finals_review_state
+    WHERE user_id='alice' AND course='pharmacokinetics' AND question_id=?`).bind(legacySyncedQuestion.id).first();
+  assert.equal(legacySyncedState.attempt_id, legacySyncedTarget);
+  assert.equal(legacySyncedState.last_submission_id, legacySyncedTarget);
+
+  // Another user's raw-ID row is never treated as the importer's legacy row or overwritten.
+  const ownedQuestion = courseData.exams.V6.find(q => q.answer && !q.fields?.length && q.id !== catalogQuestion.id && q.id !== legacySyncedQuestion.id);
+  const ownedRecord = { ...catalogRecord, id: crypto.randomUUID(), title: 'Owned legacy drill',
+    questionIds: [ownedQuestion.id], answers: { [ownedQuestion.id]: ownedQuestion.answer }, flags: [], checked: [], cursor: 0,
+    createdAt: now - 5000, updatedAt: now - 4500, submittedAt: now - 4500 };
+  await database.prepare(`INSERT INTO finals_attempts
+    (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+    VALUES (?,'bob','pharmacokinetics',NULL,NULL,?,'study',?,?,NULL,?,0,0,?,1)`)
+    .bind(ownedRecord.id, ownedRecord.title, ownedRecord.createdAt, ownedRecord.updatedAt,
+      ownedRecord.submittedAt, JSON.stringify(catalogState(ownedRecord, [ownedQuestion]))).run();
+  const ownedTarget = await guestAttemptId('alice', ownedRecord.id);
+  const ownedRes = await request({ version: 1, records: [ownedRecord] }, 'alice');
+  assert.equal(ownedRes.status, 200, await ownedRes.clone().text());
+  assert.deepEqual((await ownedRes.json()).acknowledgedIds, [ownedRecord.id]);
+  assert.ok(await database.prepare(`SELECT id FROM finals_attempts WHERE id=? AND user_id='bob'`).bind(ownedRecord.id).first(),
+    'other user legacy row must remain untouched');
+  assert.equal((await database.prepare(`SELECT user_id,score FROM finals_attempts WHERE id=?`).bind(ownedTarget).first()).user_id, 'alice');
+
+  // Guest due-drill parity through import mapping: explicit marker and legacy title.
+  const day = 86_400_000;
+  const [dueCorrectQuestion, dueWrongQuestion] = courseData.exams.V6.filter((q) => q.answer);
+  const wrongChoice = (q) => q.answer === 'A' ? 'B' : 'A';
+  const dueUser = 'carol';
+  const dueT0 = now - 3 * day, dueT1 = now - 2 * day, dueT2 = now - day;
+  const dueSource = {
+    id: crypto.randomUUID(), course: 'pharmacokinetics', kind: 'catalog', title: 'Quick drill', mode: 'study',
+    createdAt: dueT0 - 1000, updatedAt: dueT0, deadline: null, submittedAt: dueT0,
+    questionIds: [dueCorrectQuestion.id, dueWrongQuestion.id],
+    answers: { [dueCorrectQuestion.id]: dueCorrectQuestion.answer, [dueWrongQuestion.id]: dueWrongQuestion.answer },
+    flags: [dueCorrectQuestion.id], checked: [dueCorrectQuestion.id, dueWrongQuestion.id], cursor: 0,
+  };
+  const dueSourceResponse = await request({ version: 1, records: [dueSource] }, dueUser);
+  assert.equal(dueSourceResponse.status, 200, await dueSourceResponse.clone().text());
+  const dueCorrectRecord = {
+    id: crypto.randomUUID(), course: 'pharmacokinetics', kind: 'review', title: 'Review drill', dueDrill: true, mode: 'study',
+    createdAt: dueT1 - 1000, updatedAt: dueT1, deadline: null, submittedAt: dueT1,
+    questionIds: [dueCorrectQuestion.id], reviewSources: [dueSource.id],
+    answers: { [dueCorrectQuestion.id]: dueCorrectQuestion.answer }, flags: [], checked: [dueCorrectQuestion.id], cursor: 0,
+  };
+  const dueCorrectResponse = await request({ version: 1, records: [dueCorrectRecord] }, dueUser);
+  assert.equal(dueCorrectResponse.status, 200, await dueCorrectResponse.clone().text());
+  const reviewRow = (qid) => database.prepare(`SELECT missed, flagged, due_at, due_from_flag, streak
+    FROM finals_review_state WHERE user_id=? AND course=? AND question_id=?`).bind(dueUser, 'pharmacokinetics', qid).first();
+  const dueCorrectRow = await reviewRow(dueCorrectQuestion.id);
+  assert.equal(dueCorrectRow.missed, 0);
+  assert.equal(dueCorrectRow.flagged, 1);
+  assert.equal(dueCorrectRow.due_at, dueT1 + 3 * day, 'correct flag-only due drill import advances +3d');
+  assert.equal(dueCorrectRow.due_from_flag, 0);
+  assert.equal(dueCorrectRow.streak, 1);
+  const dueWrongRecord = {
+    id: crypto.randomUUID(), course: 'pharmacokinetics', kind: 'review', title: 'Due review drill', mode: 'study',
+    createdAt: dueT2 - 1000, updatedAt: dueT2, deadline: null, submittedAt: dueT2,
+    questionIds: [dueWrongQuestion.id], reviewSources: [dueSource.id],
+    answers: { [dueWrongQuestion.id]: wrongChoice(dueWrongQuestion) }, flags: [], checked: [dueWrongQuestion.id], cursor: 0,
+  };
+  const dueWrongResponse = await request({ version: 1, records: [dueWrongRecord] }, dueUser);
+  assert.equal(dueWrongResponse.status, 200, await dueWrongResponse.clone().text());
+  const dueWrongRow = await reviewRow(dueWrongQuestion.id);
+  assert.equal(dueWrongRow.missed, 1);
+  assert.equal(dueWrongRow.due_at, dueT2 + day, 'wrong due drill import schedules +1d');
+  assert.equal(dueWrongRow.streak, 0);
+
+  console.log('Guest drill import worker: auth, user-scoped IDs, atomic scoring, shared-device isolation, legacy raw-ID migration, due-drill scheduling, legacy review fallback, and retries passed.');
 } finally { await worker.dispose(); }
