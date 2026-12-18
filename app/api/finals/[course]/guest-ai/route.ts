@@ -4,7 +4,7 @@ import { getAccount } from "@/app/account";
 import { saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
 import { drillPool, findCourse, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
-import { calculationObjectives } from "@/lib/finals/custom-capabilities";
+import { calculationCapabilities, calculationObjectives } from "@/lib/finals/custom-capabilities";
 import { advanceGuestBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
 import { providerAttemptLimit } from "@/lib/finals/custom-types";
@@ -140,7 +140,8 @@ export async function GET(request: Request, context: Context) {
     const session = signingAvailable ? await guestSession(request) : undefined;
     return withCookie(json({ available, generationReady: available,
       corpusReady, generationMode: corpusReady ? "grounded" : "hybrid",
-      calculationObjectives: calculationObjectives(course) }), session?.setCookie);
+      calculationObjectives: calculationObjectives(course),
+      calculationTemplates: calculationCapabilities(course) }), session?.setCookie);
   } catch (error) { return errorResponse(error); }
 }
 
