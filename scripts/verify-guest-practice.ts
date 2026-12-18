@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { findCourse, reviewQuestion } from "../lib/finals/catalog";
 import { calculationDrill } from "../lib/finals/calculation-templates";
-import { selectGuestDrillQuestions } from "../lib/finals/guest-practice";
+import { selectGuestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
 import { reconcileGuestPreset, reviewItems } from "../lib/finals/guest-store";
 import type { GuestRecord, GuestReviewItem } from "../lib/finals/guest-store";
 import type { Choice, Question } from "../lib/finals/types";
@@ -17,6 +17,32 @@ const miss: GuestReviewItem = { question: duplicate, review: reviewQuestion(dupl
 const selected = selectGuestDrillQuestions({ V1: [first] }, [duplicate], course.data.objectives, "mixed", [miss]);
 assert.equal(selected.length, 1, "duplicate stems are collapsed");
 assert.equal(selected[0].id, duplicate.id, "a missed duplicate is preferred");
+const selectedByIds = selectGuestDrillPool([first, duplicate], course.data.objectives, "mixed", [duplicate.id], []);
+assert.deepEqual(selectedByIds.map((q) => q.id), selected.map((q) => q.id), "ID-based duplicate preference matches review-item selection");
+
+const distinct: typeof all = [];
+const seenStems = new Set<string>();
+for (const question of all) {
+  const key = question.stem.toLowerCase().replace(/\s+/g, " ").trim();
+  if (seenStems.has(key)) continue;
+  seenStems.add(key);
+  distinct.push(question);
+  if (distinct.length === 3) break;
+}
+assert.equal(distinct.length, 3, "three distinct questions exist for ranking test");
+const [qReviewed, qUnseen, qMissed] = distinct;
+const reviewPair: GuestReviewItem[] = [
+  { question: qReviewed, review: reviewQuestion(qReviewed, { questionIds: [qReviewed.id], answers: {}, flags: [], checked: [], cursor: 0 }),
+    attemptId: "test-reviewed", flagged: true, missed: false, updatedAt: Date.now() },
+  { question: qMissed, review: reviewQuestion(qMissed, { questionIds: [qMissed.id], answers: {}, flags: [], checked: [], cursor: 0 }),
+    attemptId: "test-missed", flagged: false, missed: true, updatedAt: Date.now() },
+];
+const rankedByReview = selectGuestDrillQuestions({ V1: distinct }, [], course.data.objectives, "mixed", reviewPair);
+const rankedByIds = selectGuestDrillPool(distinct, course.data.objectives, "mixed", [qMissed.id], [qReviewed.id]);
+assert.deepEqual(rankedByReview.map((q) => q.id), [qMissed.id, qUnseen.id, qReviewed.id], "review-item selection orders missed, unseen, then reviewed");
+assert.deepEqual(rankedByIds.map((q) => q.id), rankedByReview.map((q) => q.id), "ID-based selection matches review-item ranking");
+const rankedOverlap = selectGuestDrillPool(distinct, course.data.objectives, "mixed", [qMissed.id], [qMissed.id, qReviewed.id]);
+assert.deepEqual(rankedOverlap.map((q) => q.id), [qMissed.id, qUnseen.id, qReviewed.id], "missedIds takes precedence over reviewedIds");
 
 const focus = first.objectiveIds[0];
 const focused = selectGuestDrillQuestions({ V1: all }, [], course.data.objectives, focus, []);
@@ -40,6 +66,7 @@ assert.equal(legacy?.kind, "drill");
 assert.equal(legacy?.version, null);
 assert.equal(legacy?.questions.length, 33);
 
+{
 const mcqs = all.filter((q): q is Question & { answer: Choice } => typeof q.answer === "string" && Object.keys(q.options ?? {}).length >= 2);
 assert.ok(mcqs.length >= 8, "enough multiple-choice questions exist for reviewItems checks");
 const [qMissed, qFlagged, qDue3, qNotDue3, qDue7, qNeverMissed, qDup, qReconciled] = mcqs;
@@ -109,5 +136,7 @@ assert.equal(byId.get(qReconciled.id)?.dueAt, (byId.get(qReconciled.id)?.updated
 assert.equal(byId.get(qDue7.id)?.dueAt, (byId.get(qDue7.id)?.updatedAt ?? 0) + 7 * dayMs, "streak>=2 due question uses 7-day interval");
 assert.equal(byId.has(qNotDue3.id), false, "not-yet-due unflagged question is excluded");
 assert.equal(byId.has(qNeverMissed.id), false, "never-missed unflagged question is excluded and unsubmitted attempts are ignored");
+
+}
 
 console.log("Guest quick-drill and calculation checks passed.");
