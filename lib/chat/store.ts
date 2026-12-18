@@ -481,6 +481,230 @@ function appendBranchPage(
   return false;
 }
 
+export type RunReplay = {
+  replay: true;
+  runId: string;
+  threadId: string;
+  assistantId: string;
+  userId: string;
+  input: RunInput;
+  text: string;
+  threadSkillIds: string[];
+};
+
+type RunReplayRow = {
+  id: string;
+  threadId: string;
+  ownerId: string;
+  assistantId: string;
+  model: string;
+  effort: string;
+  payload: string;
+  userId: string | null;
+  userText: string | null;
+};
+
+const runReplaySelectSql = `SELECT r.id,r.thread_id AS threadId,r.owner_id AS ownerId,r.assistant_id AS assistantId,
+  r.model,r.effort,r.payload,m.parent_id AS userId,u.text AS userText
+ FROM chat_runs r
+ JOIN chat_messages m ON m.id=r.assistant_id AND m.thread_id=r.thread_id
+ LEFT JOIN chat_messages u ON u.id=m.parent_id AND u.thread_id=r.thread_id
+ WHERE r.id=?`;
+
+function sameStudyContextValue(
+  a?: RunInput["studyContext"],
+  b?: RunInput["studyContext"],
+) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.label === b.label && a.context === b.context;
+}
+
+function samePreferencesValue(
+  a?: RunInput["preferences"],
+  b?: RunInput["preferences"],
+) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    a.mode === b.mode &&
+    a.depth === b.depth &&
+    a.count === b.count &&
+    a.difficulty === b.difficulty
+  );
+}
+
+function sameArrayValue(a?: string[], b?: string[]) {
+  return JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+}
+
+function effectivePromptText(input: RunInput) {
+  let text = input.text?.trim() ?? "";
+  if (!text && input.quizFromId) text = "Quiz me on this answer.";
+  if (!text && input.drillQuizId)
+    text = "Help me practice the concepts I missed.";
+  if (!text && input.quiz) text = "Quiz me on the current topic.";
+  return text;
+}
+
+function runReplayMatches(
+  row: { model: string; effort: string; userText: string | null },
+  payload: Partial<RunInput>,
+  input: RunInput,
+) {
+  if (input.model !== row.model || input.effort !== row.effort) return false;
+  if ((input.regenerateId ?? null) !== (payload.regenerateId ?? null))
+    return false;
+  if (payload.regenerateId) {
+    // Regeneration requests inherit omitted options from the original prompt,
+    // including editId/quizFromId/drillQuizId flags stored on that prompt.
+    if (
+      input.editId !== undefined &&
+      (input.editId ?? null) !== (payload.editId ?? null)
+    )
+      return false;
+    if (
+      input.quizFromId !== undefined &&
+      (input.quizFromId ?? null) !== (payload.quizFromId ?? null)
+    )
+      return false;
+    if (
+      input.drillQuizId !== undefined &&
+      (input.drillQuizId ?? null) !== (payload.drillQuizId ?? null)
+    )
+      return false;
+    const incomingText = input.text?.trim() ?? "";
+    const storedPrompt = row.userText?.trim() ?? "";
+    if (incomingText && incomingText !== storedPrompt) return false;
+    if (
+      input.parentId !== undefined &&
+      (input.parentId ?? null) !== (payload.parentId ?? null)
+    )
+      return false;
+    if (
+      input.studyContext !== undefined &&
+      !sameStudyContextValue(input.studyContext, payload.studyContext)
+    )
+      return false;
+    if (
+      input.preferences !== undefined &&
+      !samePreferencesValue(input.preferences, payload.preferences)
+    )
+      return false;
+    if (
+      input.skillIds !== undefined &&
+      !sameArrayValue(input.skillIds, payload.skillIds)
+    )
+      return false;
+    if (
+      input.threadSkillIds !== undefined &&
+      !sameArrayValue(input.threadSkillIds, payload.threadSkillIds)
+    )
+      return false;
+    if (
+      input.attachmentIds !== undefined &&
+      !sameArrayValue(input.attachmentIds, payload.attachmentIds)
+    )
+      return false;
+    if (
+      input.sourceIds !== undefined &&
+      !sameArrayValue(input.sourceIds, payload.sourceIds)
+    )
+      return false;
+    if (input.study !== undefined && Boolean(input.study) !== Boolean(payload.study))
+      return false;
+    if (input.quiz !== undefined && Boolean(input.quiz) !== Boolean(payload.quiz))
+      return false;
+    if (
+      input.evidenceOnly !== undefined &&
+      Boolean(input.evidenceOnly) !== Boolean(payload.evidenceOnly)
+    )
+      return false;
+    return true;
+  }
+  if ((input.editId ?? null) !== (payload.editId ?? null)) return false;
+  if ((input.quizFromId ?? null) !== (payload.quizFromId ?? null))
+    return false;
+  if ((input.drillQuizId ?? null) !== (payload.drillQuizId ?? null))
+    return false;
+  if ((input.parentId ?? null) !== (payload.parentId ?? null)) return false;
+  if (!sameStudyContextValue(input.studyContext, payload.studyContext))
+    return false;
+  if (!samePreferencesValue(input.preferences, payload.preferences))
+    return false;
+  if (!sameArrayValue(input.skillIds, payload.skillIds)) return false;
+  if (!sameArrayValue(input.threadSkillIds, payload.threadSkillIds)) return false;
+  if (!sameArrayValue(input.attachmentIds, payload.attachmentIds)) return false;
+  if (!sameArrayValue(input.sourceIds, payload.sourceIds)) return false;
+  if (Boolean(input.study) !== Boolean(payload.study)) return false;
+  if (Boolean(input.quiz) !== Boolean(payload.quiz)) return false;
+  if (Boolean(input.evidenceOnly) !== Boolean(payload.evidenceOnly))
+    return false;
+  if (effectivePromptText(input) !== (row.userText?.trim() ?? "")) return false;
+  return true;
+}
+
+function buildRunReplay(
+  owner: string,
+  threadId: string,
+  input: RunInput,
+  row: RunReplayRow,
+  thread: ThreadView,
+): RunReplay {
+  if (row.threadId !== threadId || row.ownerId !== owner)
+    throw new FinalsError(
+      "This run id is unavailable in this chat.",
+      409,
+    );
+  const payload = parse<Partial<RunInput>>(row.payload, {});
+  if (!runReplayMatches(row, payload, input))
+    throw new FinalsError(
+      "This run id was already used with different request details.",
+      409,
+    );
+  return {
+    replay: true,
+    runId: row.id,
+    threadId,
+    assistantId: row.assistantId,
+    userId: row.userId ?? payload.parentId ?? "",
+    input: {
+      ...payload,
+      id: row.id,
+      model: row.model,
+      effort: row.effort,
+      text: undefined,
+    } as RunInput,
+    text: row.userText ?? payload.text ?? "",
+    threadSkillIds: payload.threadSkillIds ?? thread.threadSkillIds,
+  };
+}
+
+export async function getRunReplay(
+  owner: string,
+  threadId: string,
+  input: RunInput,
+): Promise<RunReplay | undefined> {
+  const row = await db()
+    .prepare(runReplaySelectSql)
+    .bind(input.id)
+    .first<RunReplayRow>();
+  if (!row) return undefined;
+  if (row.threadId !== threadId || row.ownerId !== owner)
+    throw new FinalsError(
+      "This run id is unavailable in this chat.",
+      409,
+    );
+  const payload = parse<Partial<RunInput>>(row.payload, {});
+  if (!runReplayMatches(row, payload, input))
+    throw new FinalsError(
+      "This run id was already used with different request details.",
+      409,
+    );
+  const thread = await getThread(owner, threadId);
+  return buildRunReplay(owner, threadId, input, row, thread);
+}
+
 export async function beginRun(
   owner: string,
   threadId: string,
@@ -488,6 +712,7 @@ export async function beginRun(
   existingThread?: ThreadView,
   guest = false,
   beforeWrite?: () => Promise<void>,
+  validateQuizRefs = false,
 ) {
   void existingThread;
   if (input.editId && input.regenerateId)
@@ -504,7 +729,7 @@ export async function beginRun(
       .bind(threadId, owner),
   ) - 1;
   const replayIdx = readStatements.push(
-    db().prepare("SELECT id FROM chat_runs WHERE id=?").bind(input.id),
+    db().prepare(runReplaySelectSql).bind(input.id),
   ) - 1;
   const skillsIdx = readStatements.push(
     db()
@@ -594,14 +819,28 @@ export async function beginRun(
 
   const readResults = await db().batch(readStatements);
   const threadRow = readResults[threadIdx]?.results[0] as ThreadRow | undefined;
-  if (!threadRow) throw new FinalsError("Chat not found.", 404);
-  const thread = threadView(threadRow);
-  if (readResults[replayIdx]?.results[0]) {
-    throw new FinalsError(
-      "This request was already received. Reopen the chat to see its response.",
-      409,
+  const replayRow = readResults[replayIdx]?.results[0] as RunReplayRow | undefined;
+  if (replayRow) {
+    if (replayRow.threadId !== threadId || replayRow.ownerId !== owner)
+      throw new FinalsError("This run id is unavailable in this chat.", 409);
+    const replayPayload = parse<Partial<RunInput>>(replayRow.payload, {});
+    if (!runReplayMatches(replayRow, replayPayload, input))
+      throw new FinalsError(
+        "This run id was already used with different request details.",
+        409,
+      );
+    if (!threadRow) throw new FinalsError("Chat not found.", 404);
+    if (beforeWrite) await beforeWrite();
+    return buildRunReplay(
+      owner,
+      threadId,
+      input,
+      replayRow,
+      threadView(threadRow),
     );
   }
+  if (!threadRow) throw new FinalsError("Chat not found.", 404);
+  const thread = threadView(threadRow);
   let requiresReconcile = false;
   if (thread.activeRunId) {
     const activeRun = await db()
@@ -625,27 +864,36 @@ export async function beginRun(
     const precursorRow = readResults[precursorIdx]?.results[0] as
       | MessageRow
       | undefined;
-    if (!precursorRow) throw new FinalsError("Message not found.", 404);
-    precursor = messageView(precursorRow);
-    if (!precursor.quizEligible)
-      throw new FinalsError("This response is not available for a quiz.", 400);
+    if (!precursorRow) {
+      if (validateQuizRefs) throw new FinalsError("Message not found.", 404);
+    } else {
+      precursor = messageView(precursorRow);
+      if (!precursor.quizEligible)
+        throw new FinalsError(
+          "This response is not available for a quiz.",
+          400,
+        );
+    }
   }
   let missed: { prompt: string; rationale: string }[] | undefined;
   if (missedIdx >= 0) {
     const missedRow = readResults[missedIdx]?.results[0] as
       | { quiz: string; attempt: string }
       | undefined;
-    if (!missedRow)
-      throw new FinalsError("Complete this quiz before asking for a drill.");
-    const quiz = JSON.parse(missedRow.quiz) as Quiz;
-    const attempts = JSON.parse(missedRow.attempt) as {
-      results: { id: string; correct: boolean }[];
-    };
-    missed = quiz.questions
-      .filter(({ id }) =>
-        attempts.results.some((result) => result.id === id && !result.correct),
-      )
-      .map(({ prompt, rationale }) => ({ prompt, rationale }));
+    if (!missedRow) {
+      if (validateQuizRefs)
+        throw new FinalsError("Complete this quiz before asking for a drill.");
+    } else {
+      const quiz = JSON.parse(missedRow.quiz) as Quiz;
+      const attempts = JSON.parse(missedRow.attempt) as {
+        results: { id: string; correct: boolean }[];
+      };
+      missed = quiz.questions
+        .filter(({ id }) =>
+          attempts.results.some((result) => result.id === id && !result.correct),
+        )
+        .map(({ prompt, rationale }) => ({ prompt, rationale }));
+    }
   }
 
   const skills = (readResults[skillsIdx]?.results ?? []) as Skill[];
@@ -734,7 +982,7 @@ export async function beginRun(
   const assistantId = crypto.randomUUID();
   const writeNow = Date.now();
   const owned =
-    "EXISTS (SELECT id FROM chat_threads WHERE id=? AND owner_id=? AND active_run_id=?)";
+    "EXISTS (SELECT id FROM chat_threads WHERE id=? AND owner_id=? AND active_run_id=?) AND NOT EXISTS (SELECT id FROM chat_runs WHERE id=?)";
   const { id: runId } = input;
   const threadSkillIds = input.threadSkillIds ?? thread.threadSkillIds;
   const settings = JSON.stringify(threadSkillIds);
@@ -758,7 +1006,6 @@ export async function beginRun(
     thread.title === "New chat" && !hasHistory && !input.regenerateId
       ? text.slice(0, 75) || "Attachment chat"
       : thread.title;
-
   const writeStatements = [];
   if (guest) writeStatements.push(guestQuotaLock());
   if (requiresReconcile)
@@ -767,7 +1014,8 @@ export async function beginRun(
     db()
       .prepare(
         `UPDATE chat_threads SET title=?,head_id=?,active_run_id=?,updated_at=?,revision=revision+1,thread_skill_ids=?
-      WHERE id=? AND owner_id=? AND revision=? AND active_run_id IS NULL${
+      WHERE id=? AND owner_id=? AND revision=? AND active_run_id IS NULL
+        AND NOT EXISTS (SELECT id FROM chat_runs WHERE id=?)${
         guestQuota ? ` AND ${guestQuota.sql}` : ""
       }`,
       )
@@ -780,6 +1028,7 @@ export async function beginRun(
         threadId,
         owner,
         thread.revision,
+        runId,
         ...(guestQuota?.args ?? []),
       ),
   ) - 1;
@@ -800,6 +1049,7 @@ export async function beginRun(
           threadId,
           owner,
           runId,
+          runId,
         ),
     );
   writeStatements.push(
@@ -807,7 +1057,16 @@ export async function beginRun(
       .prepare(
         `INSERT INTO chat_messages(id,thread_id,parent_id,role,created_at,status) SELECT ?,?,?,'assistant',?,'pending' WHERE ${owned}`,
       )
-      .bind(assistantId, threadId, userId, writeNow, threadId, owner, runId),
+      .bind(
+        assistantId,
+        threadId,
+        userId,
+        writeNow,
+        threadId,
+        owner,
+        runId,
+        runId,
+      ),
   );
   writeStatements.push(
     db()
@@ -828,11 +1087,29 @@ export async function beginRun(
         threadId,
         owner,
         runId,
+        runId,
       ),
   );
   const branchIdx = writeStatements.push(branchHistoryStatement(threadId, userId)) - 1;
-  const result = await db().batch(writeStatements);
+  let result;
+  try {
+    result = await db().batch(writeStatements);
+  } catch (error) {
+    try {
+      const raced = await getRunReplay(owner, threadId, input);
+      if (raced) return raced;
+    } catch (replayError) {
+      if (replayError instanceof FinalsError) throw replayError;
+    }
+    throw error;
+  }
   if (result[updateIdx]?.meta.changes !== 1) {
+    try {
+      const raced = await getRunReplay(owner, threadId, input);
+      if (raced) return raced;
+    } catch (replayError) {
+      if (replayError instanceof FinalsError) throw replayError;
+    }
     if (guestQuota) {
       const allowed = await db()
         .prepare(`SELECT 1 AS ok WHERE ${guestQuota.sql}`)
@@ -869,6 +1146,7 @@ export async function beginRun(
   }
   historyMessages.reverse();
   return {
+    replay: false as const,
     assistantId,
     userId,
     input,

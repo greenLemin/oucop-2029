@@ -256,7 +256,10 @@ function executeStatement(sqlInput: string, args: unknown[]): { results: unknown
       skillJson: thread.skillJson,
     }]);
   }
-  if (sql.startsWith("SELECT id FROM chat_runs WHERE id=?")) {
+  if (
+    sql.startsWith("SELECT id FROM chat_runs WHERE id=?") ||
+    sql.startsWith("SELECT r.id,r.thread_id AS threadId")
+  ) {
     return ok(state.runs.has(String(args[0])) ? [{ id: String(args[0]) }] : []);
   }
   if (sql.startsWith("SELECT id,name,slug,description,instructions FROM chat_skills")) return ok([]);

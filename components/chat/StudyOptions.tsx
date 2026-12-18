@@ -1,18 +1,23 @@
+import { useId } from "react";
 import {modes, type Preferences} from "@/lib/chat/study";
 import type {Message} from "./types";
 import type {useStudy} from "../finals/useStudy";
 import styles from "./StudyOptions.module.css";
 
 export function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:(value:Preferences)=>void;ocr:boolean;setOcr:(v:boolean)=>void;busy:boolean}) {
+  const modeId = useId();
   const practice=value.mode==="quiz"||value.mode==="cards";
   return <div className={styles.tools} role="group" aria-label="Study settings">
-    <select aria-label="Study mode" disabled={busy} value={value.mode} onChange={e=>set({...value,mode:e.target.value as Preferences["mode"]})}>
-      {Object.entries(modes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
-    </select>
+    <div className={styles.modeGroup}>
+      <label className={styles.modeLabel} htmlFor={modeId}>Study mode</label>
+      <select id={modeId} disabled={busy} value={value.mode} onChange={e=>set({...value,mode:e.target.value as Preferences["mode"]})}>
+        {Object.entries(modes).map(([key,label])=><option key={key} value={key}>{label}</option>)}
+      </select>
+    </div>
     {practice?<><select disabled={busy} aria-label="Number of items" value={value.count} onChange={e=>set({...value,count:Number(e.target.value)})}>
       {[1,3,5,8,10,12].map(n=><option key={n} value={n}>{n} {value.mode==="quiz"?"Q":n===1?"card":"cards"}</option>)}
     </select><select disabled={busy} aria-label="Difficulty" value={value.difficulty} onChange={e=>set({...value,difficulty:e.target.value as Preferences["difficulty"]})}><option value="foundational">Foundational</option><option value="exam">Exam level</option><option value="challenge">Challenge</option></select></>:<select aria-label="Answer length" disabled={busy} value={value.depth} onChange={e=>set({...value,depth:e.target.value as Preferences["depth"]})}><option value="brief">Brief</option><option value="standard">Standard</option><option value="detailed">Detailed</option></select>}
-    <label title="Read scanned pages on this device when attaching a PDF"><input type="checkbox" checked={ocr} disabled={busy} onChange={e=>setOcr(e.target.checked)}/> Scan PDFs</label>
+    <label className={styles.ocrLabel} title="Read scanned pages on this device when attaching a PDF"><input type="checkbox" checked={ocr} disabled={busy} onChange={e=>setOcr(e.target.checked)}/> Scan PDFs</label>
   </div>
 }
 export type Library=ReturnType<typeof useStudy> & {href:string; review:string};
