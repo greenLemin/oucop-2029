@@ -60,6 +60,22 @@ export default function StudyDesk({ course, coverage, misses, onDue, dueCount = 
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [printId, setPrintId] = useState<string | null>(null);
+  const [undoEntry, setUndoEntry] = useState<{ item: StudyItem; deletedAt: number } | null>(null);
+  const undoTimer = useRef<number | null>(null);
+  useEffect(() => () => { if (undoTimer.current !== null) window.clearTimeout(undoTimer.current); }, []);
+  const deleteSaved = (item: StudyItem) => {
+    const deletedAt = Math.max(timestamp(), item.updatedAt + 1);
+    if (undoTimer.current !== null) window.clearTimeout(undoTimer.current);
+    remove(item.id);
+    setUndoEntry({ item: { ...item }, deletedAt });
+    undoTimer.current = window.setTimeout(() => { setUndoEntry(null); undoTimer.current = null; }, 6000);
+  };
+  const undoDelete = () => {
+    if (!undoEntry) return;
+    if (undoTimer.current !== null) { window.clearTimeout(undoTimer.current); undoTimer.current = null; }
+    save({ ...undoEntry.item, deleted: false, updatedAt: Math.max(timestamp(), undoEntry.deletedAt + 1) });
+    setUndoEntry(null);
+  };
   const editButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const confidence = Object.fromEntries(items.filter(i => i.id.startsWith('confidence:')).map(i => [i.id.slice(11), i.confidence || 0]));
@@ -140,6 +156,7 @@ export default function StudyDesk({ course, coverage, misses, onDue, dueCount = 
         {editing === card.id && <><textarea ref={editTextareaRef} aria-label="Edit card answer" value={draft} onChange={e => setDraft(e.target.value)}/><button type="button" onClick={() => { update(card,{body:draft}); setEditing(null); handoffFocus(() => editButtonRefs.current[card.id] ?? null); }}>Save card</button></>}
       </div>;
     })}<details><summary>Upcoming cards · {future.length}</summary>{future.map(card => <p key={card.id}>{card.title} · {new Date(card.dueAt!).toLocaleDateString()} {sources(card)}</p>)}</details><details><summary>Suspended cards · {items.filter(i => i.kind === 'card' && i.suspended).length}</summary>{items.filter(i => i.kind === 'card' && i.suspended).map(i => <p key={i.id}>{i.title} <button type="button" onClick={() => update(i,{suspended:false})}>Resume</button></p>)}</details></details>
-    <details className={styles.panel}><summary>Saved guides and quizzes · {saved.length}</summary>{!saved.length && <p>Saved guides and quizzes will appear here.</p>}{saved.map(i => <div className={`${styles.entry} ${printId === i.id ? styles.printSelected : ''}`} key={i.id}><strong>{i.title}</strong><p>{i.kind === 'guide' ? 'Study guide' : 'Quiz'}</p>{i.body && <p className={styles.pre}>{i.body}</p>}<div className={styles.links}>{sources(i)}</div><div className={styles.actions}>{i.href && <a href={i.href}>Open</a>}{i.kind === 'guide' && <button type="button" onClick={() => printGuide(i.id)}>Print guide</button>}<button type="button" onClick={() => remove(i.id)}>Delete</button></div></div>)}</details>
+    <details className={styles.panel}><summary>Saved guides and quizzes · {saved.length}</summary>{!saved.length && <p>Saved guides and quizzes will appear here.</p>}{saved.map(i => <div className={`${styles.entry} ${printId === i.id ? styles.printSelected : ''}`} key={i.id}><strong>{i.title}</strong><p>{i.kind === 'guide' ? 'Study guide' : 'Quiz'}</p>{i.body && <p className={styles.pre}>{i.body}</p>}<div className={styles.links}>{sources(i)}</div><div className={styles.actions}>{i.href && <a href={i.href}>Open</a>}{i.kind === 'guide' && <button type="button" onClick={() => printGuide(i.id)}>Print guide</button>}<button type="button" onClick={() => deleteSaved(i)}>Delete</button></div></div>)}</details>
+    {undoEntry && <div className={styles.undoToast} role="status" aria-live="polite"><span>Deleted “{undoEntry.item.title || (undoEntry.item.kind === 'guide' ? 'Study guide' : 'Quiz')}”.</span><button type="button" onClick={undoDelete}>Undo</button></div>}
   </section>;
 }

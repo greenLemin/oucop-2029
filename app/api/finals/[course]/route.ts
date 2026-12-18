@@ -27,7 +27,7 @@ const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("pause"), id: uuid, revision }),
   z.object({ action: z.literal("resume"), id: uuid, revision }),
   z.object({ action: z.literal("review-flag"), attemptId: uuid, qid, flagged: z.boolean() }),
-  z.object({ action: z.literal("report-question"), attemptId: uuid, qid, category: z.enum(reportCategories) }),
+  z.object({ action: z.literal("report-question"), attemptId: uuid, qid, category: z.enum(reportCategories), comment: z.string().trim().max(600).optional() }),
   z.object({ action: z.literal("send"), chatId: uuid, turnId: uuid, runId: uuid,
     mode: z.enum(tutorModes), text: z.string().trim().max(1100), topic: topic.optional(), attemptId: uuid.optional(), qid: qid.optional() }),
   z.object({ action: z.literal("stop"), chatId: uuid, runId: uuid }),
