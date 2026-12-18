@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { courses, drillPool, findCourse, reviewQuestion } from "../lib/finals/catalog";
-import { calculationDrill } from "../lib/finals/calculation-templates";
+import { calculationDrill, calculationDrillCapabilities } from "../lib/finals/calculation-templates";
+import { calculationObjectives } from "../lib/finals/custom-capabilities";
+import { finalObjectives } from "../lib/finals/final-scope";
 import { guestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
 import { computeGuestReviewItems, reconcileGuestPreset } from "../lib/finals/guest-store";
 import type { GuestRecord, GuestReviewItem } from "../lib/finals/guest-store";
@@ -64,6 +66,21 @@ for (const versions of [Object.keys(biotech.data.exams), []]) {
   );
   assert.deepEqual(leaked.map(({ id }) => id), [], "Pharmaceutical Biotechnology omits excluded L26/L27 objectives from guestDrillPool");
 }
+
+const pp3 = findCourse("pharmacy-practice-iii");
+assert.ok(pp3, "Pharmacy Practice III course exists");
+const pp3Capabilities = calculationDrillCapabilities(pp3.id, finalObjectives(pp3.data));
+assert.equal(pp3Capabilities.supported, true, "Pharmacy Practice III supports calculation drills");
+assert.ok(pp3Capabilities.topics.length > 0, "Pharmacy Practice III exposes calculation drill topics");
+
+const biotechCapabilities = calculationDrillCapabilities(biotech.id, finalObjectives(biotech.data));
+assert.equal(biotechCapabilities.supported, false, "courses without calculation templates report unsupported");
+assert.deepEqual(biotechCapabilities.topics, [], "courses without calculation templates return empty topics");
+
+const pkCalculationObjectives = calculationObjectives("pharmacokinetics");
+assert.ok(!pkCalculationObjectives.includes("L2-LO3"), "disabled warfarin objective L2-LO3 is excluded from calculationObjectives");
+assert.ok(pkCalculationObjectives.includes("L1-LO5"), "supported pharmacokinetics calculation objectives remain included");
+assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Pharmacy Practice III calculation objective L2-LO4 is included");
 
 // Guest spaced repetition scheduling parity with server rules
 {
