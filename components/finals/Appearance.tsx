@@ -111,6 +111,7 @@ export function AppearanceControl({
         className="app-popover app-popover-menu"
         data-placement={placement}
         data-align={align}
+        role="dialog"
         aria-label="Theme preference"
         onKeyDown={onKeyDown}
       >

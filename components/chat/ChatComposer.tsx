@@ -462,6 +462,8 @@ export function ChatComposer(props: Props) {
                 id={ringPopoverId}
                 ref={ringPopoverRef}
                 popover="auto"
+                role="dialog"
+                aria-label="Conversation memory"
                 className="chat-popover chat-ring-popover"
                 data-align="end"
               >

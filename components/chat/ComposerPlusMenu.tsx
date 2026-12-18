@@ -72,6 +72,7 @@ export function ComposerPlusMenu({
         popover="auto"
         className="chat-popover chat-plus-popover"
         data-align="start"
+        role="dialog"
         aria-label="Composer options"
         onKeyDown={onKeyDown}
       >

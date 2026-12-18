@@ -306,6 +306,20 @@ export function AIExamBuilderForm({
               step={1}
               required
               value={state.total}
+              aria-invalid={
+                totalOutOfRange || calculationsExceedTotal || (attemptedSubmit && !validTotalInt)
+                  ? true
+                  : undefined
+              }
+              aria-describedby={
+                [
+                  totalOutOfRange ? "ai-exam-total-error" : "",
+                  calculationsExceedTotal ? "ai-exam-calc-error" : "",
+                  attemptedSubmit && !validTotalInt ? "ai-exam-total-invalid-error" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ") || undefined
+              }
               onChange={(event) => updateManual({ total: event.target.value })}
             />
           </label>
@@ -320,6 +334,22 @@ export function AIExamBuilderForm({
                 step={1}
                 required
                 value={state.calculations}
+                aria-invalid={
+                  calculationsExceedTotal ||
+                  capacityExceeded ||
+                  (attemptedSubmit && calculationsNegative)
+                    ? true
+                    : undefined
+                }
+                aria-describedby={
+                  [
+                    calculationsExceedTotal ? "ai-exam-calc-error" : "",
+                    capacityExceeded ? "ai-exam-calc-capacity-error" : "",
+                    attemptedSubmit && calculationsNegative ? "ai-exam-calc-negative-error" : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" ") || undefined
+                }
                 onChange={(event) => updateManual({ calculations: event.target.value })}
               />
             </label>
@@ -327,7 +357,18 @@ export function AIExamBuilderForm({
         </div>
 
         {state.scope !== "all" && (
-          <fieldset className={styles.picker}>
+          <fieldset
+            className={styles.picker}
+            aria-invalid={attemptedSubmit && selectionEmpty ? true : undefined}
+            aria-describedby={
+              [
+                attemptedSubmit && selectionEmpty ? "ai-exam-focus-error" : "",
+                "ai-exam-focus-hint",
+              ]
+                .filter(Boolean)
+                .join(" ")
+            }
+          >
             <legend className={styles.srOnly}>
               {state.scope === "lectures" ? "Lecture topics" : "Learning objectives"}
             </legend>
@@ -408,11 +449,11 @@ export function AIExamBuilderForm({
               )}
             </div>
 
-            <div className={styles.pickerFooter}>
+            <p id="ai-exam-focus-hint" className={styles.pickerFooter}>
               {state.ids.length
                 ? `${state.ids.length} selected`
                 : "Select at least one item to generate an exam."}
-            </div>
+            </p>
           </fieldset>
         )}
 
@@ -535,28 +576,28 @@ export function AIExamBuilderForm({
         </dl>
 
         {capacityExceeded && (
-          <Notice error>
+          <Notice id="ai-exam-calc-capacity-error" error>
             {capacity === 0
               ? "No supported calculation formulas are available for the selected focus and documents. Set calculation questions to 0 or broaden your selection."
               : `This focus and document selection supports at most ${capacity} calculation ${capacity === 1 ? "question" : "questions"}. Reduce calculation questions to ${capacity} or fewer.`}
           </Notice>
         )}
         {totalOutOfRange && (
-          <Notice error>
+          <Notice id="ai-exam-total-error" error>
             Choose between 1 and {limit} questions for this focus.
           </Notice>
         )}
         {calculationsExceedTotal && (
-          <Notice error>Calculation questions cannot exceed the total question count.</Notice>
+          <Notice id="ai-exam-calc-error" error>Calculation questions cannot exceed the total question count.</Notice>
         )}
         {attemptedSubmit && selectionEmpty && (
-          <Notice error>Choose at least one lecture or objective.</Notice>
+          <Notice id="ai-exam-focus-error" error>Choose at least one lecture or objective.</Notice>
         )}
         {attemptedSubmit && !validTotalInt && (
-          <Notice error>Enter a valid whole number of questions.</Notice>
+          <Notice id="ai-exam-total-invalid-error" error>Enter a valid whole number of questions.</Notice>
         )}
         {attemptedSubmit && calculationsNegative && (
-          <Notice error>Enter 0 or more calculation questions.</Notice>
+          <Notice id="ai-exam-calc-negative-error" error>Enter 0 or more calculation questions.</Notice>
         )}
 
         <button
