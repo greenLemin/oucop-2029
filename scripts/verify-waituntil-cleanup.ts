@@ -414,6 +414,24 @@ function createStudyStore() {
       msg.citations = String(citations);
       msg.usage = usage ? String(usage) : null;
       msg.quiz_eligible = Number(quizEligible);
+      if (sql.includes("RETURNING")) {
+        return ok(
+          [
+            {
+              id: msg.id,
+              parentId: msg.parent_id,
+              role: msg.role,
+              text: msg.text,
+              status: msg.status,
+              citations: msg.citations,
+              usage: msg.usage,
+              quiz_eligible: msg.quiz_eligible,
+              payload: msg.payload,
+            },
+          ],
+          1,
+        );
+      }
       return ok([], 1);
     }
 
@@ -432,7 +450,16 @@ function createStudyStore() {
         run.status = run.status === "cancelling" ? "cancelled" : String(status);
       }
       run.updated_at = Number(now);
-      return ok([], 1);
+      return ok(sql.includes("RETURNING") ? [{ status: run.status }] : [], 1);
+    }
+
+    if (sql.startsWith("SELECT m.id FROM chat_messages m JOIN chat_threads t")) {
+      const [threadId, ownerId] = args;
+      const t = threads.get(String(threadId));
+      if (!t || t.owner_id !== String(ownerId) || !t.head_id) return ok([]);
+      const msg = messages.get(t.head_id);
+      if (!msg || msg.thread_id !== t.id) return ok([]);
+      return ok([{ id: msg.id }]);
     }
 
     if (sql.startsWith("SELECT status FROM chat_runs")) {
