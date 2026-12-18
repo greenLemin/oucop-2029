@@ -3,7 +3,7 @@
 import {useStudy} from "../finals/useStudy";
 import {initialPreferences, type Preferences} from "@/lib/chat/study";
 import {StudyOptions} from "./StudyOptions";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
 import { accountSignInPath } from "@/lib/account-links";
 import { courseApi, courseLink } from "@/lib/finals/links";
@@ -38,6 +38,16 @@ import type {
   Skill,
   Thread,
 } from "./types";
+import {
+  directSendTitle,
+  isCompactionStatus,
+  mergeAttachments,
+  mergeFinalizedMessage,
+  patchThreadAfterDirect,
+  shouldReconcileDirectLocally,
+  shouldReconcileWithOpen,
+  upsertBranches,
+} from "./reconciliation";
 import "./chat.css";
 import "katex/dist/katex.min.css";
 import "highlight.js/styles/github.css";
@@ -95,6 +105,7 @@ type PendingSend = {
   prompt: string;
   direct: boolean;
   startedNew: boolean;
+  firstTurn: boolean;
   editing: string | null;
   extra: Record<string, unknown>;
   studyContext?: Message["studyContext"];
@@ -240,6 +251,62 @@ export function ChatDesk({
   const [focusSignal, setFocusSignal] = useState(0);
   const thinkingStartRef = useRef<number | null>(null);
   const thinkingSecondsMap = useRef<Map<string, number>>(new Map());
+  const deltaBufferRef = useRef("");
+  const reasoningBufferRef = useRef("");
+  const summaryBufferRef = useRef("");
+  const streamFrameRef = useRef<number | null>(null);
+  const activeAssistantIdRef = useRef("");
+  const deskRef = useRef(desk);
+  useEffect(() => {
+    deskRef.current = desk;
+  });
+
+  const flushStreamBuffers = () => {
+    if (streamFrameRef.current !== null) {
+      cancelAnimationFrame(streamFrameRef.current);
+      streamFrameRef.current = null;
+    }
+    const delta = deltaBufferRef.current;
+    const reasoning = reasoningBufferRef.current;
+    const summary = summaryBufferRef.current;
+    deltaBufferRef.current = "";
+    reasoningBufferRef.current = "";
+    summaryBufferRef.current = "";
+    if (delta) {
+      const targetId = activeAssistantIdRef.current;
+      setMessages((m) => {
+        const idx = targetId
+          ? m.findIndex((x) => x.id === targetId)
+          : m.length - 1;
+        const target = idx >= 0 ? idx : m.length - 1;
+        if (target < 0) return m;
+        return m.map((x, j) =>
+          j === target ? { ...x, text: x.text + delta } : x,
+        );
+      });
+    }
+    if (summary) setLiveSummary((x) => x + summary);
+    if (reasoning) setLiveReasoning((x) => x + reasoning);
+  };
+
+  const scheduleStreamFlush = () => {
+    if (streamFrameRef.current === null) {
+      streamFrameRef.current = requestAnimationFrame(() => {
+        streamFrameRef.current = null;
+        flushStreamBuffers();
+      });
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (streamFrameRef.current !== null) {
+        cancelAnimationFrame(streamFrameRef.current);
+        streamFrameRef.current = null;
+      }
+    };
+  }, []);
+
   const retrySeqRef = useRef(0);
   const busyRef = useRef(false);
   const searchRef = useRef(search);
@@ -527,6 +594,19 @@ export function ChatDesk({
     try {
       const d = await api("/threads?q=" + encodeURIComponent(searchRef.current));
       setThreads(d.threads);
+      const existing = currentRef.current;
+      if (existing) {
+        const fresh = (d.threads as Thread[]).find(
+          (thread) => thread.id === existing.id,
+        );
+        if (fresh) {
+          const next = { ...existing, ...fresh };
+          currentRef.current = next;
+          setCurrent((prev) =>
+            prev && prev.id === fresh.id ? { ...prev, ...fresh } : prev,
+          );
+        }
+      }
       clearErrorFor("refresh");
     } catch (e) {
       reportError((e as Error).message, { tag: "refresh", run: () => void refresh() });
@@ -778,8 +858,19 @@ export function ChatDesk({
     setStatus("");
     const controller = new AbortController();
     abortRef.current = controller;
+    const priorHeadId = currentRef.current?.headId ?? null;
+    const isEdit = Boolean(pending.editing || pending.extra.editId);
+    let compacted = false;
+    const localReconcile = () =>
+      shouldReconcileDirectLocally({
+        direct: pending.direct,
+        editing: isEdit,
+        compacted,
+      });
     let activeAssistantId = "";
+    let activeUserId = "";
     let ended = false;
+    let receivedDone = false;
     const ensureActive = () => {
       controller.signal.throwIfAborted();
       if (!mountedRef.current)
@@ -946,6 +1037,14 @@ export function ChatDesk({
       const reader = r.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      activeAssistantIdRef.current = "";
+      deltaBufferRef.current = "";
+      reasoningBufferRef.current = "";
+      summaryBufferRef.current = "";
+      if (streamFrameRef.current !== null) {
+        cancelAnimationFrame(streamFrameRef.current);
+        streamFrameRef.current = null;
+      }
       while (true) {
         const packet = await reader.read().catch((error) => {
           if (controller.signal.aborted || !activeAssistantId) throw error;
@@ -967,6 +1066,8 @@ export function ChatDesk({
           if (event === "start") {
             runRef.current = d.runId;
             activeAssistantId = d.assistantId;
+            activeUserId = d.userId;
+            activeAssistantIdRef.current = d.assistantId;
             pendingSendRef.current = null;
             const snapshotAttachments = new Set(
               pending.selectedAttachmentIds,
@@ -995,6 +1096,7 @@ export function ChatDesk({
                 let next = m;
                 const userMessage = {
                   id: d.userId,
+                  parentId: priorHeadId,
                   role: "user",
                   text: pending.prompt,
                   studyContext: pending.studyContext,
@@ -1019,13 +1121,23 @@ export function ChatDesk({
                 if (next.some((x) => x.id === d.assistantId)) {
                   next = next.map((x) =>
                     x.id === d.assistantId
-                      ? { ...x, role: "assistant", text: "" }
+                      ? {
+                          ...x,
+                          parentId: d.userId,
+                          role: "assistant",
+                          text: "",
+                        }
                       : x,
                   );
                 } else {
                   next = [
                     ...next,
-                    { id: d.assistantId, role: "assistant", text: "" },
+                    {
+                      id: d.assistantId,
+                      parentId: d.userId,
+                      role: "assistant",
+                      text: "",
+                    },
                   ];
                 }
                 return next;
@@ -1049,7 +1161,7 @@ export function ChatDesk({
             setDraftSyncSignal((n) => n + 1);
           }
           if (event === "delta") {
-            setStatus("");
+            setStatus((s) => (s ? "" : s));
             if (
               thinkingStartRef.current &&
               activeAssistantId &&
@@ -1063,31 +1175,45 @@ export function ChatDesk({
                 ),
               );
             }
-            setMessages((m) =>
-              m.map((x) =>
-                x.id === activeAssistantId
-                  ? { ...x, text: x.text + d.text }
-                  : x,
-              ),
-            );
+            deltaBufferRef.current += d.text;
+            scheduleStreamFlush();
           }
           if (event === "status") {
-            const label =
-              d.text === "Older turns compacted" ||
-              d.text === "Compacting older turns"
-                ? "Summarizing earlier messages…"
-                : d.text;
+            if (isCompactionStatus(d.text)) compacted = true;
+            const label = isCompactionStatus(d.text)
+              ? "Summarizing earlier messages…"
+              : d.text;
             setStatus(label);
           }
           if (event === "reasoning") {
             if (!thinkingStartRef.current) {
               thinkingStartRef.current = nowMs();
             }
-            if (d.summary) setLiveSummary((x) => x + d.text);
-            else setLiveReasoning((x) => x + d.text);
+            if (d.summary) summaryBufferRef.current += d.text;
+            else reasoningBufferRef.current += d.text;
+            scheduleStreamFlush();
+          }
+          if (event === "citations") {
+            flushStreamBuffers();
+            if (Array.isArray(d.citations)) {
+              const targetId = activeAssistantId;
+              setMessages((m) => {
+                const idx = targetId
+                  ? m.findIndex((x) => x.id === targetId)
+                  : m.length - 1;
+                const target = idx >= 0 ? idx : m.length - 1;
+                if (target < 0) return m;
+                return m.map((x, j) =>
+                  j === target ? { ...x, citations: d.citations } : x,
+                );
+              });
+            }
           }
           if (event === "usage") setLiveUsage(d);
-          if (event === "error" || event === "done") ended = true;
+          if (event === "error" || event === "done") {
+            flushStreamBuffers();
+            ended = true;
+          }
           if (event === "error") {
             const message = String(d.error || "Response failed");
             if (activeAssistantId) {
@@ -1108,47 +1234,119 @@ export function ChatDesk({
             }
           }
           if (event === "done") {
+            receivedDone = true;
             const secs = thinkingSecondsMap.current.get(d.message.id);
-            const completed = {
-              ...d.message,
-              ...(secs ? { thinkingSeconds: secs } : {}),
-            };
+            const completed = d.message as Message;
             setMessages((m) =>
-              m.some((x) => x.id === d.message.id)
-                ? m.map((x) =>
-                    x.id === d.message.id ? completed : x,
-                  )
-                : [...m, completed],
+              mergeFinalizedMessage(m, completed, secs),
             );
+            setLiveReasoning("");
+            setLiveSummary("");
+            setLiveUsage(null);
+            if (localReconcile()) {
+              const title = pending.firstTurn
+                ? directSendTitle(pending.prompt, pending.quiz)
+                : undefined;
+              const existingThread = currentRef.current;
+              if (existingThread && existingThread.id === threadId) {
+                const nextThread = patchThreadAfterDirect(
+                  existingThread,
+                  completed.id,
+                  title,
+                );
+                currentRef.current = nextThread;
+                setCurrent((prev) =>
+                  prev && prev.id === threadId
+                    ? patchThreadAfterDirect(prev, completed.id, title)
+                    : prev,
+                );
+              }
+              setThreads((prev) =>
+                prev.map((thread) =>
+                  thread.id === threadId
+                    ? patchThreadAfterDirect(thread, completed.id, title)
+                    : thread,
+                ),
+              );
+              setBranches((prev) =>
+                upsertBranches(prev, [
+                  {
+                    id: completed.id,
+                    parentId: completed.parentId ?? activeUserId,
+                    role: "assistant",
+                    text: String(completed.text ?? "").slice(0, 100),
+                  },
+                  ...(activeUserId
+                    ? [
+                        {
+                          id: activeUserId,
+                          parentId: priorHeadId,
+                          role: "user",
+                          text: pending.prompt.slice(0, 100),
+                        },
+                      ]
+                    : []),
+                ]),
+              );
+            }
           }
         }
       }
+      flushStreamBuffers();
       if (controller.signal.aborted || !mountedRef.current) return;
-      // The host can close a stream after the final save but before delivering
-      // the done event. Reconcile this exact reply before suggesting a retry.
-      const saved = await open(
-        threadId,
-        false,
-        Boolean(activeAssistantId),
-      );
-      if (controller.signal.aborted || !mountedRef.current) return;
-      if (!activeAssistantId) {
-        pendingSendRef.current = pending;
-        reportError("The response stream ended before starting. Retry to reconnect.", {
-          tag: "send",
-          run: () => {
-            pendingSendRef.current = pending;
-            void executeSendRef.current(pending);
-          },
-        });
-      } else if (!ended && saved && !saved.some((message) =>
-        message.id === activeAssistantId && message.status === "complete"
-      )) {
-        reportError("The stream ended early. Regenerate to try again.", {
-          tag: "regenerate",
-          run: () =>
-            void sendRef.current({ regenerateId: activeAssistantId }),
-        });
+      // Direct sends with a delivered done event reconcile locally. Edit,
+      // regenerate, quiz-from/drill, and interrupted streams reload the thread
+      // detail so branches, canonical message path, title, and attachments agree.
+      if (
+        shouldReconcileWithOpen(
+          localReconcile(),
+          receivedDone,
+          activeAssistantId,
+        )
+      ) {
+        const saved = await open(
+          threadId,
+          false,
+          Boolean(activeAssistantId),
+        );
+        if (controller.signal.aborted || !mountedRef.current) return;
+        if (!activeAssistantId) {
+          pendingSendRef.current = pending;
+          reportError(
+            "The response stream ended before starting. Retry to reconnect.",
+            {
+              tag: "send",
+              run: () => {
+                pendingSendRef.current = pending;
+                void executeSendRef.current(pending);
+              },
+            },
+          );
+        } else if (!ended && saved && !saved.some((message) =>
+          message.id === activeAssistantId && message.status === "complete"
+        )) {
+          reportError("The stream ended early. Regenerate to try again.", {
+            tag: "regenerate",
+            run: () =>
+              void sendRef.current({ regenerateId: activeAssistantId }),
+          });
+        }
+      } else if (pending.uploads.length > 0) {
+        try {
+          const meta = await api(
+            "/threads/" + threadId + "/attachments",
+            { signal: controller.signal },
+          );
+          if (Array.isArray(meta.attachments)) {
+            const serverAttachments = meta.attachments as AttachmentItem[];
+            setAttachments((prev) =>
+              mergeAttachments(serverAttachments, prev),
+            );
+          }
+        } catch {
+          if (controller.signal.aborted || !mountedRef.current) return;
+          /* optimistic attachment state remains usable */
+        }
       }
       if (!controller.signal.aborted && mountedRef.current) await refresh();
     } catch (e) {
@@ -1176,6 +1374,14 @@ export function ChatDesk({
         }
       }
     } finally {
+      if (streamFrameRef.current !== null) {
+        cancelAnimationFrame(streamFrameRef.current);
+        streamFrameRef.current = null;
+      }
+      deltaBufferRef.current = "";
+      reasoningBufferRef.current = "";
+      summaryBufferRef.current = "";
+      activeAssistantIdRef.current = "";
       busyRef.current = false;
       if (mountedRef.current) {
         setBusy(false);
@@ -1207,6 +1413,10 @@ export function ChatDesk({
       prompt: text,
       direct: !extra.regenerateId && !extra.quizFromId && !extra.drillQuizId,
       startedNew: !currentRef.current,
+      firstTurn: currentRef.current
+        ? currentRef.current.title === "New chat" &&
+          !messages.some((message) => message.role === "user")
+        : !studyContext,
       editing,
       extra: { ...extra },
       studyContext,
@@ -1286,6 +1496,27 @@ export function ChatDesk({
 
   const hasVerifiedModel = models.some((m) => m.status === "verified");
   const mobileOpen = isMobile && mobileHistoryOpen;
+  const deskItems = desk.items;
+  const deskStatus = desk.status;
+  const deskReady = desk.ready;
+  const library = useMemo(
+    () =>
+      tutor && current && courseHref
+        ? {
+            items: deskItems,
+            status: deskStatus,
+            ready: deskReady,
+            save: (item: Parameters<typeof deskRef.current.save>[0]) =>
+              deskRef.current.save(item),
+            remove: (id: string) => deskRef.current.remove(id),
+            retry: () => deskRef.current.retry(),
+            href:
+              courseHref + "?view=tutor&thread=" + encodeURIComponent(current.id),
+            review: courseHref + "?view=review",
+          }
+        : undefined,
+    [tutor, current, courseHref, deskItems, deskStatus, deskReady],
+  );
   const showTopbar = !embedded || isMobile || desktopHistoryCollapsed || Boolean(current);
   const ShellTag = embedded ? "div" : "main";
   const tutorSignInHref =
@@ -1433,7 +1664,7 @@ export function ChatDesk({
         )}
 
         <ChatMessageList
-          library={tutor&&current?{...desk,href:courseHref+"?view=tutor&thread="+encodeURIComponent(current.id),review:courseHref+"?view=review"}:undefined}
+          library={library}
           onFollow={(prompt) => {
             markDraftEdited();
             setPreferences(initialPreferences());
