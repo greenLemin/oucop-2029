@@ -3,7 +3,9 @@
 import { useEffect, useRef } from "react";
 import {
   Activity,
+  AlertTriangle,
   ArrowLeft,
+  CheckCircle2,
   PanelLeftClose,
   Pencil,Pin,PinOff,
   Search,
@@ -12,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { AppearanceControl } from "@/components/finals/Appearance";
+import { StatusBadge } from "@/components/ui/SemanticPrimitives";
 import type { Model, Thread } from "./types";
 
 type Props = {
@@ -196,12 +199,17 @@ export function ChatSidebar({
             >
               <Activity size={15} aria-hidden="true" />
               <span>Model status</span>
-              <span
-                className={
-                  "chat-status-dot " +
-                  (verifiedCount > 0 ? "is-ready" : "is-warn")
+              <StatusBadge
+                tone={verifiedCount > 0 ? "ready" : "warn"}
+                icon={
+                  verifiedCount > 0 ? (
+                    <CheckCircle2 size={13} aria-hidden="true" />
+                  ) : (
+                    <AlertTriangle size={13} aria-hidden="true" />
+                  )
                 }
-                aria-hidden="true"
+                label={verifiedCount > 0 ? "Ready" : "Check needed"}
+                className="chat-status-badge"
               />
             </button>
           )}

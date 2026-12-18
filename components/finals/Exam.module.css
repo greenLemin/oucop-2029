@@ -53,9 +53,10 @@
 .checklist span { color: var(--accent-ink); text-align: right; }
 .exam :global(.app-dialog-actions) { flex-wrap: wrap; }
 .exam :global(.exam-status-left) { flex-wrap: wrap; row-gap: .2rem; }
-.exam :global(.exam-status-left strong) { overflow-wrap: anywhere; }
+.exam :global(.exam-status-left strong),
+.exam :global(.exam-status-left .exam-status-title) { overflow-wrap: anywhere; font-family: inherit; font-size: .95rem; font-weight: 700; margin: 0; }
 .exam :global(.question-numbers button) { min-height: 2.75rem; font-size: .875rem; padding: 0; }
-.exam :global(.question-numbers button svg) { position: absolute; bottom: .1rem; right: .15rem; stroke-width: 3; }
+.exam :global(.question-numbers button > svg) { position: absolute; bottom: .1rem; right: .15rem; stroke-width: 3; }
 .exam :global(.question-numbers-scroll) { max-height: clamp(7rem, calc(100dvh - 25rem), 24rem); }
 .exam :global(.navigator summary) { min-height: 2.75rem; }
 .exam :global(.navigator) { padding: .65rem .9rem .95rem; }

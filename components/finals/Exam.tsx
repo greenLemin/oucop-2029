@@ -4,6 +4,7 @@ import {useStudy} from "./useStudy";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   Check,
   Minus,
@@ -23,7 +24,7 @@ import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import type { Answer, Attempt, QuestionReview } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
-import { Notice, SourceLinks } from "./Shared";
+import { Notice, PageHeading, SourceLinks, StatusBadge } from "./Shared";
 import styles from "./Exam.module.css";
 
 const resultFilters = ["all", "missed", "flagged", "correct", "incorrect", "unanswered"] as const;
@@ -437,6 +438,15 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         return <button key={question.id} type="button" data-state={state} data-flagged={flagged} aria-current={at === index ? "step" : undefined}
           aria-label={"Question " + (at + 1) + ", " + state + (flagged ? ", flagged" : "")} disabled={pending || expired} onClick={() => jump(at)}>
           {at + 1}
+          {flagged && (
+            <StatusBadge
+              tone="flagged"
+              icon={<Bookmark size={10} fill="currentColor" aria-hidden="true" />}
+              label="Flagged"
+              compact
+              className="question-flag-badge"
+            />
+          )}
           {state === "correct" || state === "answered" ? <Check size={11} aria-hidden /> :
             state === "missed" ? <X size={11} aria-hidden /> : state === "partly answered" ? <Minus size={11} aria-hidden /> : null}
         </button>;
@@ -450,7 +460,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       <div className="exam-status-bar" aria-label="Exam status">
         <div className="exam-status-row">
           <div className="exam-status-left">
-            <strong style={{ fontSize: ".95rem" }}>{attempt.title}</strong>
+            <PageHeading level={1} size="compact" className="exam-status-title">{attempt.title}</PageHeading>
             <span>{answered}/{attempt.total} answered</span>
             <span className="meta-pill">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
           </div>
@@ -461,9 +471,22 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               {saveLabel}
             </span>
             {seconds !== undefined && (
-              <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
-                <Clock3 size={14} aria-hidden="true" />
-                {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
+              <span
+                className={seconds < 300 ? "timer urgent" : "timer"}
+                role="timer"
+                aria-label={seconds < 300 ? "Low time remaining" : "Time remaining"}
+              >
+                {seconds < 300 ? (
+                  <StatusBadge
+                    tone="urgent"
+                    icon={<AlertTriangle size={14} aria-hidden="true" />}
+                    label="Low time"
+                    className="timer-status-badge"
+                  />
+                ) : (
+                  <Clock3 size={14} aria-hidden="true" />
+                )}
+                <span>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</span>
               </span>
             )}
             {formulaPage && attempt.version && (
@@ -491,7 +514,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       <div className="panel-split">
         <div>
           <a className="back-link" href={reviewReturn}><ArrowLeft size={14} aria-hidden="true" />{section === "history" ? "Back to history" : "Back to review"}</a>
-          <h2 tabIndex={-1} ref={summaryHeading} className={styles.title}>Practice results</h2>
+          <PageHeading level={1} size="inherit" tabIndex={-1} ref={summaryHeading} className={styles.title}>Practice results</PageHeading>
           <p>{attempt.title}</p>
         </div>
       </div>
@@ -538,7 +561,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       {navigatorPanel}
       <section className="panel question-panel" aria-labelledby="question-heading">
         <div className="question-meta-row">
-          <h3 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : ""}</span></h3>
+          <PageHeading level={2} size="inherit" id="question-heading" tabIndex={-1} ref={heading} className="question-heading">Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : ""}</span></PageHeading>
           {!submitted ? (
             <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={pending || expired}
               onClick={() => void save({ qid: current.id, ...draftChanges, flagged: !isFlagged })}>

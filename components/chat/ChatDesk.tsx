@@ -12,6 +12,7 @@ import { loadTutorContext, type TutorCourse } from "./tutorContext";
 import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { AppearanceControl } from "@/components/finals/Appearance";
+import { PageHeading } from "@/components/ui/SemanticPrimitives";
 import { uploadExtraction, videoDuration } from "./extract";
 import { uploadFile, clearUpload } from "./upload";
 import { ChatSidebar } from "./ChatSidebar";
@@ -580,16 +581,20 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             )}
             {tutor && <a href={courseHref} className="chat-course-link" title={tutor.title}>{tutor.title}</a>}
             {current ? (
-              <button
-                type="button"
-                className="chat-title-btn"
-                title="Rename chat"
-                onClick={() => setRenameTarget(current)}
-              >
-                <span>{current.title || "New chat"}</span>
-              </button>
+              <PageHeading level={1} size="inherit" className="chat-topbar-title chat-topbar-title-interactive">
+                <button
+                  type="button"
+                  className="chat-title-btn"
+                  title="Rename chat"
+                  onClick={() => setRenameTarget(current)}
+                >
+                  <span>{current.title || "New chat"}</span>
+                </button>
+              </PageHeading>
             ) : (
-              <h1 className="chat-topbar-title">{tutor ? "Tutor" : "Study chat"}</h1>
+              <PageHeading level={1} size="inherit" className="chat-topbar-title">
+                {tutor ? "Tutor" : "Study chat"}
+              </PageHeading>
             )}
           </div>
 

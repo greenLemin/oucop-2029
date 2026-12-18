@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { ActionLabel } from "@/components/ui/SemanticPrimitives";
 import {
   skillSlug,
   type AttachmentItem,
@@ -385,7 +386,9 @@ export function SkillsDialog({
                         checked={skillIds.includes(s.id)}
                         onChange={() => onToggleSkill(s.id)}
                       />
-                      <span>This message</span>
+                      <span>
+                        <ActionLabel action="This message" context={s.name} />
+                      </span>
                     </label>
                     <label>
                       <input
@@ -393,7 +396,9 @@ export function SkillsDialog({
                         checked={threadSkillIds.includes(s.id)}
                         onChange={() => onToggleThreadSkill(s.id)}
                       />
-                      <span>This chat</span>
+                      <span>
+                        <ActionLabel action="This chat" context={s.name} />
+                      </span>
                     </label>
                     <button
                       type="button"
@@ -709,7 +714,10 @@ export function ModelStatusDialog({
                 disabled={Boolean(probingKey)}
                 onClick={() => void onProbe(m.key)}
               >
-                {probingKey === m.key ? "Checking…" : "Check"}
+                <ActionLabel
+                  action={probingKey === m.key ? "Checking…" : "Check"}
+                  context={m.label}
+                />
               </button>
             </div>
           ))}
@@ -737,7 +745,10 @@ export function ModelStatusDialog({
               disabled={Boolean(probingKey)}
               onClick={() => void onProbe("embeddings")}
             >
-              {probingKey === "embeddings" ? "Checking…" : "Check"}
+              <ActionLabel
+                action={probingKey === "embeddings" ? "Checking…" : "Check"}
+                context="Semantic search (Embeddings)"
+              />
             </button>
           </div>
         </div>

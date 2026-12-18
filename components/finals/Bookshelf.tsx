@@ -6,6 +6,7 @@ import { courseLink } from "@/lib/finals/links";
 import { latestGuestPractice, latestGuestResult } from "@/lib/finals/guest-store";
 import type { AttemptSummary } from "@/lib/finals/types";
 import { useAnchoredMenu } from "./popover";
+import { PageHeading } from "./Shared";
 import { TimeRemaining } from "./TimeRemaining";
 
 type Book = {
@@ -97,6 +98,7 @@ export function Bookshelf({ courses, signedIn, resume, recent }: {
   const current = signedIn ? resume : local;
   const course = courses.find(({ id }) => id === current?.course);
   const attempt = current?.attempt;
+  const hasResume = Boolean(current && course && attempt);
   const ViewIcon = list ? BookOpen : List;
   const action = list ? "Show book covers" : "Show course list and counts";
 
@@ -105,7 +107,7 @@ export function Bookshelf({ courses, signedIn, resume, recent }: {
       <section className="continue-study" aria-labelledby="resume-title">
         <div>
           <p className="resume-label">Continue studying</p>
-          <h2 id="resume-title">{course.title} · {attempt.title}</h2>
+          <PageHeading level={1} size="inherit" id="resume-title">{course.title} · {attempt.title}</PageHeading>
           <div className="progress-track" aria-hidden="true">
             <div className="progress-fill" style={{ width: Math.min(100, 100 * attempt.answered / Math.max(1, attempt.total)) + "%" }} />
           </div>
@@ -125,7 +127,7 @@ export function Bookshelf({ courses, signedIn, resume, recent }: {
       <strong>{lastCourse.title} · {last.title}</strong>
     </a>}
     <div className="shelf-heading">
-      <h1 id="courses-title">Courses</h1>
+      <PageHeading level={hasResume ? 2 : 1} size="inherit" id="courses-title">Courses</PageHeading>
       <a className="text-link notebook-link" href="/notebooks"><BookOpen size={17} aria-hidden /> Gemini Notebooks</a>
       {!coverError && <button type="button" className="theme-trigger shelf-toggle" title={action} aria-label={action} onClick={switchView}>
         <ViewIcon size={18} aria-hidden="true" /><span>{list ? "Covers" : "List"}</span>

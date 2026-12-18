@@ -8,7 +8,7 @@ import type { CustomFocus, CustomSettings, CustomSummary } from "@/lib/finals/cu
 import type { Attempt, DocumentSummary, Objective } from "@/lib/finals/types";
 import { attemptLink, dateLabel, getData, isTransientRequestError, messageFrom, postData, readData } from "./client";
 import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
-import { Notice } from "./Shared";
+import { ActionLabel, Notice } from "./Shared";
 import { ExamBlueprint } from "./ExamBlueprint";
 
 type Library = {
@@ -411,30 +411,30 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           {waiting && <p className="muted">{active?.id === row.id ? "Retrying automatically around " : "Retry available around "} <time dateTime={new Date(retryAt).toISOString()}>{resumeTime.format(retryAt)}</time>.</p>}
           {row.status === "ready" && library.generationReady && <details><summary>Replace a question in a new copy</summary><label>Question number <select id={`replace-${row.id}`} defaultValue="1">{Array.from({ length: row.settings.total }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select></label> <button type="button" disabled={Boolean(busy || active)} onClick={() => void copyAction(row, "replace", Number(((document.querySelector(`[id="replace-${row.id}"]`) as HTMLSelectElement|null)?.value ?? "1")))}>Create replacement copy</button></details>}
           <div className="custom-actions">
-            {row.status === "paused" && row.pause?.kind === "evidence" && row.readyCount > 0 && <button type="button" className="button secondary small" disabled={Boolean(busy || active)} onClick={() => void copyAction(row, "shorten")}>Keep {row.readyCount} generated {row.readyCount === 1 ? "question" : "questions"}</button>}
-            {row.latestSubmittedAttemptId && <a className="button secondary small" href={attemptLink(course, row.latestSubmittedAttemptId)}>View result</a>}
+            {row.status === "paused" && row.pause?.kind === "evidence" && row.readyCount > 0 && <button type="button" className="button secondary small" disabled={Boolean(busy || active)} onClick={() => void copyAction(row, "shorten")}><ActionLabel action={`Keep ${row.readyCount} generated ${row.readyCount === 1 ? "question" : "questions"}`} context={row.title} /></button>}
+            {row.latestSubmittedAttemptId && <a className="button secondary small" href={attemptLink(course, row.latestSubmittedAttemptId)}><ActionLabel action="View result" context={row.title} /></a>}
             {row.status === "ready" ? <>
-              {row.openAttemptId && <a className="button primary small" href={attemptLink(course, row.openAttemptId)}>Resume</a>}
+              {row.openAttemptId && <a className="button primary small" href={attemptLink(course, row.openAttemptId)}><ActionLabel action="Resume" context={row.title} /></a>}
               <button className={"button small " + (row.openAttemptId ? "secondary" : "primary")} type="button" disabled={Boolean(busy)} onClick={() => void manage(row, "start")}>
                 <Play size={14} aria-hidden="true" />
-                {row.hasAttempts ? "Retake" : "Start"}
+                <ActionLabel action={row.hasAttempts ? "Retake" : "Start"} context={row.title} />
               </button>
               {library.generationReady && <button className="button ghost small" type="button" onClick={() => prepareCopy(row)}>
                 <RotateCcw size={14} aria-hidden="true" />
-                Fresh version
+                <ActionLabel action="Fresh version" context={row.title} />
               </button>}
             </> : <>
               {active?.id === row.id ? <button className="button secondary small" type="button" disabled={Boolean(busy)} onClick={() => void manage(row, "pause")}>
                 <Pause size={14} aria-hidden="true" />
-                Pause
+                <ActionLabel action="Pause" context={row.title} />
               </button> : <button className="button primary small" type="button" disabled={Boolean(busy || active) || waiting || library.generationReady === false} onClick={() => void manage(row, "resume")}>
                 <Play size={14} aria-hidden="true" />
-                Resume build
+                <ActionLabel action="Resume build" context={row.title} />
               </button>}
-              {library.generationReady && <button className="button ghost small" type="button" onClick={() => prepareCopy(row)}>Copy settings</button>}
+              {library.generationReady && <button className="button ghost small" type="button" onClick={() => prepareCopy(row)}><ActionLabel action="Copy settings" context={row.title} /></button>}
             </>}
             <button type="button" className="button ghost small" disabled={Boolean(busy) || active?.id === row.id}
-              aria-label={`Delete ${row.title}`} onClick={() => setDeleting(row)}>Delete</button>
+              onClick={() => setDeleting(row)}><ActionLabel action="Delete" context={row.title} /></button>
             <button className="icon-button ghost" type="button" aria-label={`Rename ${row.title}`} title="Rename" onClick={() => setRename({ id: row.id, title: row.title })}>
               <Pencil size={15} aria-hidden="true" />
             </button>

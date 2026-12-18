@@ -18,7 +18,7 @@ import {
 import { messageFrom, readData } from "./client";
 import { GuestAIExams } from "./GuestAIExams";
 import { ExamSettings, PremadePicker } from "./PremadePicker";
-import { Notice, PracticeChoices, type PracticeTool } from "./Shared";
+import { ActionLabel, Notice, PracticeChoices, type PracticeTool } from "./Shared";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 
@@ -381,7 +381,9 @@ export function GuestPractice({
               <strong className="review-stem">{item.question.stem}</strong>
             </div>
             <div className="review-row-actions">
-              <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id) + "&section=queue&filter=" + filter)}>Review answer</button>
+              <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id) + "&section=queue&filter=" + filter)}>
+                <ActionLabel action="Review answer" context={`Question ${item.question.number}: ${item.question.stem.slice(0, 80)}`} />
+              </button>
               {item.missed && <a className="icon-button" title="Explain this miss"
                 aria-label={"Explain this miss: " + item.question.stem.slice(0, 100)}
                 href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id)}>
@@ -437,7 +439,7 @@ export function GuestPractice({
                         <p>{item.id} · {item.answered ? `${item.correct}/${item.answered} correct` : "Not practiced yet"}</p>
                       </div>
                       {item.drillAvailable && <button className="button secondary small" type="button" disabled={busy}
-                        onClick={() => startQuickDrill(item.id)}>Practice</button>}
+                        onClick={() => startQuickDrill(item.id)}><ActionLabel action="Practice" context={item.title} /></button>}
                     </li>)}
                   </ul>
                 </details>
@@ -446,7 +448,7 @@ export function GuestPractice({
           </div>
         </section>}
 
-        {reviewSection === "history" && <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
+        {reviewSection === "history" && <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}><ActionLabel action={entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"} context={entry.title} /></button>} />}
       </div>
     </>}
   </div>;
@@ -475,7 +477,7 @@ function AttemptHistory({ attempts, open, course, loading }: {
         <div className="button-row" style={{ flex: "none" }}>
           {pct !== null && !item.needsRefresh && <span className={"status-tag " + tone}>{pct}%</span>}
           <button className="button secondary small" type="button" onClick={() => open(item.id)}>
-            {item.needsRefresh && item.submittedAt ? "Retry" : item.submittedAt ? "Results" : "Resume"}
+            <ActionLabel action={item.needsRefresh && item.submittedAt ? "Retry" : item.submittedAt ? "Results" : "Resume"} context={item.title} />
           </button>
         </div>
       </li>;

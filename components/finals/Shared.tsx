@@ -5,6 +5,19 @@ import { ClipboardList, FileText, Sparkles, Zap } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
 import type { Source } from "@/lib/finals/types";
 
+export {
+  ActionLabel,
+  PageHeading,
+  StatusBadge,
+  formatActionLabel,
+  type ActionLabelProps,
+  type HeadingLevel,
+  type HeadingSize,
+  type PageHeadingProps,
+  type StatusBadgeProps,
+  type StatusTone,
+} from "@/components/ui/SemanticPrimitives";
+
 export type PracticeTool = "premade" | "ai" | "drills";
 
 const puaSymbolMap: Record<string, string> = {

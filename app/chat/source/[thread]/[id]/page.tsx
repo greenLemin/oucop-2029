@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Download, FileText } from "lucide-react";
 import { getAccount } from "@/app/account";
@@ -6,6 +7,7 @@ import { chatAllowed } from "@/lib/chat/access";
 import { db } from "@/lib/finals/db";
 
 export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Private source" };
 type Props = {
   params: Promise<{ thread: string; id: string }>;
   searchParams: Promise<{ chunk?: string; t?: string }>;
