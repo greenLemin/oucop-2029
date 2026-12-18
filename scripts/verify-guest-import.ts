@@ -1,6 +1,23 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { gradeAnswer } from "../lib/finals/answers";
+
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith("/lib/finals/db.ts")) {
+      return {
+        shortCircuit: true,
+        format: "module",
+        source: "export function db() { throw new Error('Unexpected database call'); } export const config = {}; export class FinalsError extends Error {} export function isFinalsError() { return false; }",
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+const { applyQuestionCorrections, originalRevision } = await import("../lib/finals/question-grading");
 import { guestAttemptId, isSameGuestAttempt } from "../lib/finals/guest-import-contract";
-import type { AttemptState } from "../lib/finals/types";
+import type { AttemptState, Question } from "../lib/finals/types";
 
 const record = {
   id: "f9000000-0000-4000-8000-000000000001",
@@ -48,4 +65,14 @@ assert.equal(isSameGuestAttempt({ ...row, state: JSON.stringify({ ...state, answ
   "changed answers must remain unacknowledged");
 assert.equal(isSameGuestAttempt({ ...row, submitted_at: 3_000 }, record, state, aliceId), false,
   "submitted status must match exactly and cannot be inferred from client score");
-console.log("Guest import idempotency checks passed.");
+const publicHealth = JSON.parse(readFileSync(new URL("../data/public-health-policy.json", import.meta.url), "utf8"));
+const phpQuestion = (publicHealth.exams.V1 as Question[]).find(({ id }) => id === "php-v1-q11");
+assert.ok(phpQuestion, "php-v1-q11 fixture question must exist");
+assert.equal(originalRevision("public-health-policy", "php-v1-q11"), "php-v1-q11-key-c");
+const phpRepair = await applyQuestionCorrections({ user: "alice", course: "public-health-policy" }, [phpQuestion], new Map());
+assert.equal(phpRepair.revisions["php-v1-q11"], "php-v1-q11-key-c",
+  "built-in public health repair revision must be recorded before insert");
+assert.equal(phpRepair.questions[0].answer, "C", "built-in public health repair must replace the answer key");
+assert.equal(gradeAnswer(phpRepair.questions[0], "C"), true);
+assert.equal(gradeAnswer(phpRepair.questions[0], "B"), false);
+console.log("Guest import idempotency and built-in repair checks passed.");

@@ -184,6 +184,81 @@ try {
     'other user legacy row must remain untouched');
   assert.equal((await database.prepare(`SELECT user_id,score FROM finals_attempts WHERE id=?`).bind(ownedTarget).first()).user_id, 'alice');
 
+  // Mismatched legacy raw-ID drill row is a conflict: no derived duplicate, no acknowledgement, raw row intact.
+  const usedDrillQuestions = new Set([catalogQuestion.id, legacySyncedQuestion.id, ownedQuestion.id]);
+  const mismatchQuestion = courseData.exams.V6.find(q => q.answer && !q.fields?.length && !usedDrillQuestions.has(q.id));
+  usedDrillQuestions.add(mismatchQuestion.id);
+  const raceQuestion = courseData.exams.V6.find(q => q.answer && !q.fields?.length && !usedDrillQuestions.has(q.id));
+  usedDrillQuestions.add(raceQuestion.id);
+  const mismatchRecord = { ...catalogRecord, id: crypto.randomUUID(), title: 'Mismatched legacy drill',
+    questionIds: [mismatchQuestion.id], answers: { [mismatchQuestion.id]: mismatchQuestion.answer }, flags: [], checked: [mismatchQuestion.id], cursor: 0,
+    createdAt: now - 6000, updatedAt: now - 5200, submittedAt: now - 5200 };
+  const mismatchRawState = { ...catalogState(mismatchRecord, [mismatchQuestion]),
+    answers: { [mismatchQuestion.id]: mismatchQuestion.answer === 'A' ? 'B' : 'A' } };
+  const mismatchTarget = await guestAttemptId('alice', mismatchRecord.id);
+  await database.prepare(`INSERT INTO finals_attempts
+    (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+    VALUES (?,'alice','pharmacokinetics',NULL,NULL,?,'study',?,?,NULL,?,0,2,?,1)`)
+    .bind(mismatchRecord.id, mismatchRecord.title, mismatchRecord.createdAt, mismatchRecord.updatedAt,
+      mismatchRecord.submittedAt, JSON.stringify(mismatchRawState)).run();
+  const mismatchRes = await request({ version: 1, records: [mismatchRecord] }, 'alice');
+  assert.equal(mismatchRes.status, 200, await mismatchRes.clone().text());
+  assert.deepEqual((await mismatchRes.json()).acknowledgedIds, []);
+  const mismatchRows = await database.prepare(`SELECT id,revision,score,review_synced,state FROM finals_attempts
+    WHERE user_id='alice' AND course='pharmacokinetics' AND id IN (?,?)`).bind(mismatchRecord.id, mismatchTarget).all();
+  assert.equal(mismatchRows.results.length, 1, 'mismatched legacy raw drill must not create a derived duplicate');
+  assert.equal(mismatchRows.results[0].id, mismatchRecord.id);
+  assert.equal(mismatchRows.results[0].revision, 2);
+  assert.equal(mismatchRows.results[0].score, 0);
+  assert.equal(mismatchRows.results[0].review_synced, 1);
+  assert.equal(mismatchRows.results[0].state, JSON.stringify(mismatchRawState));
+
+  // Concurrent finalize/save during legacy drill migration: guarded update skips and preserves the live raw row.
+  const raceRecord = { ...catalogRecord, id: crypto.randomUUID(), title: 'Raced legacy drill',
+    questionIds: [raceQuestion.id], answers: { [raceQuestion.id]: raceQuestion.answer }, flags: [], checked: [raceQuestion.id], cursor: 0,
+    createdAt: now - 9000, updatedAt: now - 8000, submittedAt: now - 8000 };
+  const raceRawState = catalogState(raceRecord, [raceQuestion]);
+  const raceTarget = await guestAttemptId('alice', raceRecord.id);
+  await database.prepare(`INSERT INTO finals_attempts
+    (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+    VALUES (?,'alice','pharmacokinetics',NULL,NULL,?,'study',?,?,NULL,?,0,2,?,2)`)
+    .bind(raceRecord.id, raceRecord.title, raceRecord.createdAt, raceRecord.updatedAt,
+      raceRecord.submittedAt, JSON.stringify(raceRawState)).run();
+  await database.prepare(`INSERT OR REPLACE INTO finals_review_state
+    (user_id,course,question_id,attempt_id,flagged,missed,last_submission_at,last_submission_id)
+    VALUES ('alice','pharmacokinetics',?,?,0,0,?,?)`)
+    .bind(raceQuestion.id, raceRecord.id, raceRecord.submittedAt, raceRecord.id).run();
+  const liveSubmitted = now - 7000;
+  const liveState = { ...raceRawState, answers: { [raceQuestion.id]: raceQuestion.answer === 'A' ? 'B' : 'A' } };
+  let raceHookRan = false;
+  fixture.setBeforeStudyBatch((statements) => {
+    if (!raceHookRan && statements.some(({ query }) => query.includes('UPDATE finals_attempts') && query.includes('SET id='))) {
+      raceHookRan = true;
+      fixture.sqlite.prepare(`UPDATE finals_attempts SET revision=revision+1,submitted_at=?,updated_at=?,score=?,state=?,review_synced=2
+        WHERE id=? AND user_id='alice'`).run(liveSubmitted, liveSubmitted, 0, JSON.stringify(liveState), raceRecord.id);
+    }
+  });
+  const raceRes = await request({ version: 1, records: [raceRecord] }, 'alice');
+  fixture.setBeforeStudyBatch(null);
+  assert.equal(raceHookRan, true, 'race hook must intercept the legacy drill migration batch');
+  assert.equal(raceRes.status, 200, await raceRes.clone().text());
+  assert.deepEqual((await raceRes.json()).acknowledgedIds, []);
+  const raceRows = await database.prepare(`SELECT id,revision,submitted_at,updated_at,score,review_synced,state FROM finals_attempts
+    WHERE user_id='alice' AND course='pharmacokinetics' AND id IN (?,?)`).bind(raceRecord.id, raceTarget).all();
+  assert.equal(raceRows.results.length, 1, 'raced legacy drill must not create a derived duplicate');
+  assert.equal(raceRows.results[0].id, raceRecord.id);
+  assert.equal(raceRows.results[0].revision, 3, 'concurrent drill revision must not be overwritten');
+  assert.equal(raceRows.results[0].submitted_at, liveSubmitted);
+  assert.equal(raceRows.results[0].updated_at, liveSubmitted);
+  assert.equal(raceRows.results[0].score, 0);
+  assert.equal(raceRows.results[0].review_synced, 2);
+  assert.equal(raceRows.results[0].state, JSON.stringify(liveState));
+  assert.equal(await database.prepare(`SELECT id FROM finals_attempts WHERE id=?`).bind(raceTarget).first(), null);
+  const raceReview = await database.prepare(`SELECT attempt_id,last_submission_id FROM finals_review_state
+    WHERE user_id='alice' AND course='pharmacokinetics' AND question_id=?`).bind(raceQuestion.id).first();
+  assert.equal(raceReview.attempt_id, raceRecord.id, 'review_state must stay on raw drill ID when migration is skipped');
+  assert.equal(raceReview.last_submission_id, raceRecord.id);
+
   // Guest due-drill parity through import mapping: explicit marker and legacy title.
   const day = 86_400_000;
   const [dueCorrectQuestion, dueWrongQuestion] = courseData.exams.V6.filter((q) => q.answer);

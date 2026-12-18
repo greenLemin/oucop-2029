@@ -73,6 +73,7 @@ class Statement {
 const database = { prepare: (sql) => new Statement(sql) };
 
 export async function createGuestStudyFixture() {
+  let beforeStudyBatch = null;
   for (const file of (await readdir(new URL("../drizzle/", import.meta.url))).filter((name) => name.endsWith(".sql")).sort()) {
     const sql = await readFile(new URL("../drizzle/" + file, import.meta.url), "utf8");
     for (const statement of sql.split("--> statement-breakpoint").map((part) => part.trim()).filter(Boolean)) {
@@ -87,10 +88,14 @@ export async function createGuestStudyFixture() {
       SUPABASE_SECRET_KEY: "test-secret-key",
       SUPABASE_PUBLISHABLE_KEY: "test-publishable-key",
     },
+    setBeforeStudyBatch(hook) {
+      beforeStudyBatch = hook;
+    },
     async outboundService(request) {
       const url = new URL(request.url);
       if (url.pathname === "/rest/v1/rpc/study_batch") {
         const { statements } = await request.json();
+        if (beforeStudyBatch) await beforeStudyBatch(statements);
         return Response.json(runStudyBatch(statements));
       }
       if (url.pathname === "/auth/v1/user") {
