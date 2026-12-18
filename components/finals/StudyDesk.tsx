@@ -226,6 +226,16 @@ export function MistakeNoteDrawer({
           />
         </label>
       </div>
+      {!study.ready && (
+        <div className={styles.noteLoading}>
+          <span>{study.status}</span>
+          {study.status !== 'Loading…' && (
+            <button type="button" className={styles.noteRetry} onClick={study.retry}>
+              Retry loading notes
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

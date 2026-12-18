@@ -147,6 +147,36 @@
   line-height: 1.45;
 }
 
+.noteLoading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem .75rem;
+  margin-top: .65rem;
+  font-size: .8rem;
+  color: var(--muted);
+}
+
+.noteRetry {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: .4rem .75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.noteRetry:hover {
+  background: var(--paper-raised);
+  border-color: var(--line-strong);
+}
+
 .desk {
   display: grid;
   gap: .55rem;

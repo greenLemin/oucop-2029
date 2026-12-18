@@ -80,6 +80,11 @@ export function useStudy(course:string){
     refresh(); window.addEventListener("online",refresh);
     return ()=>window.removeEventListener("online",refresh);
   },[refresh]);
+  const retry=useCallback(()=>{
+    if(!course)return;
+    setStatus("Loading…");
+    refresh();
+  },[course,refresh]);
   function save(item:StudyItem):boolean{
     if(!owner.current){
       queued.current.set(item.id,item);
@@ -107,5 +112,5 @@ export function useStudy(course:string){
     for(const item of pending)saveRef.current(item);
   },[ready]);
   function remove(id:string){const item=items.find(i=>i.id===id);if(item)save({...item,deleted:true,title:"",body:"",sources:[],href:undefined})}
-  return {items,save,remove,status,ready};
+  return {items,save,remove,status,ready,retry};
 }

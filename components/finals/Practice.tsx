@@ -314,7 +314,10 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                   <strong className="review-stem">{item.stem}</strong>
                 </div>
                 <div className="review-row-actions">
-                  <a className="button secondary small" aria-label={"Review " + item.stem.slice(0, 100)} href={attemptLink(course, item.attemptId) + "&section=queue&filter=" + filter + "&question=" + encodeURIComponent(item.id)}>Review answer</a>
+                  <a className="button secondary small" href={attemptLink(course, item.attemptId) + "&section=queue&filter=" + filter + "&question=" + encodeURIComponent(item.id)}>
+                    Review answer
+                    <span className="sr-only"> for {item.stem.slice(0, 100)}</span>
+                  </a>
                   <button className="icon-button" type="button" aria-pressed={item.flagged} title={item.flagged ? "Remove review flag" : "Flag for review"}
                     aria-label={(item.flagged ? "Remove flag from " : "Flag for review: ") + item.stem.slice(0, 100)}
                     disabled={reviewLoading || Boolean(flaggingId)} onClick={() => void toggleFlag(item)}>
