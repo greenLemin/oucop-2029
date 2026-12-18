@@ -1765,6 +1765,28 @@
     flex-direction: column;
   }
 
+  .course-tutor-page {
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--paper);
+  }
+
+  .course-tutor-page > .site-header,
+  .course-tutor-nav-bar {
+    flex: none;
+  }
+
+  .course-tutor-nav-bar {
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
+  }
+
+  .course-tutor-nav-bar .course-nav {
+    border-bottom: 0;
+  }
+
   .course-header-band {
     display: flex;
     flex-direction: column;
@@ -3539,7 +3561,7 @@
 .shelf-heading { flex-wrap: wrap; gap: .5rem; }
 .shelf-heading .notebook-link { margin-left: auto; display: inline-flex; align-items: center; gap: .4rem; font-size: .94rem; min-height: 44px; }
 .notebook-directory { max-width: 44rem; padding-block: clamp(2rem, 6vw, 5rem); }
-.notebook-directory h1 { margin: 2rem 0 .5rem; font-family: var(--font-title), serif; font-size: clamp(1.9rem, 5vw, 2.6rem); }
+.notebook-directory h1 { margin: 0 0 .5rem; font-family: var(--font-title), serif; font-size: clamp(1.9rem, 5vw, 2.6rem); }
 .notebook-directory nav { margin-top: 2rem; }
 .notebook-directory .book-link { padding-block: 1rem; }
 @media(max-width: 25rem) {

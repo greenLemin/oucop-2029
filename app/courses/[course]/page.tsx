@@ -16,6 +16,7 @@ import { eligibleTemplates } from "@/lib/finals/calculation-templates";
 import { config, isOwner } from "@/lib/finals/db";
 import { guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
 import { courseLink, sourceLink } from "@/lib/finals/links";
+import { safeCourseReturnPath } from "@/lib/account-links";
 
 
 export const dynamic = "force-dynamic";
@@ -37,37 +38,82 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const get = (name: string) => (typeof search[name] === "string" ? search[name] : undefined);
   const view = get("view");
   const user = await getAccount();
-  if (view === "ask" || view === "tutor") {
-    const picked = [...new Set([search.document].flat())].flatMap(id=>{
-      const doc=catalog.data.documents.find(d=>d.id===id);
-      return doc?[{id:doc.id,title:doc.title,pages:doc.pages}]:[];
-    }).slice(0,2);
-    const page=Number(get("page"));
-    return <ChatDesk key={course} owner={false} tutor={{
-      id: course, title: catalog.title, signedIn: Boolean(user),
-      mode: picked.length>1?"compare":get("mode"), documents:picked,
-      page:Number.isInteger(page)&&page>0&&page<=picked[0]?.pages?page:undefined,
-      thread:get("thread"),objective:get("objective"),
-      attempt: get("attempt"), question: get("question"), focus: get("focus"),
-      objectives: catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic })),
-    }} />;
-  }
+  const canChat = chatAllowed(user);
+  const courseList = activeCourses.map(({ id, title, code }) => ({ id, title, code }));
   const tabs = catalog.customOnly
     ? (["practice", "review", "ask", "materials"] as const)
     : (["practice", "review", "tutor", "materials"] as const);
-  if (catalog.customOnly && view && !tabs.some((tab) => tab === view)) redirect(path);
+  const isTutorView = view === "ask" || view === "tutor";
+  const tutorTab = catalog.customOnly ? "ask" : "tutor";
+  if (catalog.customOnly && view && !isTutorView && !tabs.some((tab) => tab === view)) redirect(path);
   const defaultTab = "practice";
-  const current = tabs.find((tab) => tab === view) ?? (get("attempt") ? "practice" : defaultTab);
+  const current = isTutorView ? tutorTab : (tabs.find((tab) => tab === view) ?? (get("attempt") ? "practice" : defaultTab));
   const attemptId = get("attempt");
-  const tabLink = (tab: typeof current) => path + (tab === defaultTab ? "" : "?view=" + tab);
   const returnParams = new URLSearchParams();
   for (const name of ["view", "attempt", "question", "focus", "tool", "section", "filter", "result"]) {
     const value = get(name);
     if (value) returnParams.set(name, value);
   }
   const returnTo = path + (returnParams.size ? "?" + returnParams : "");
+  const tabLink = (tab: typeof current) => {
+    if (tab === defaultTab) return path;
+    if ((tab === "tutor" || tab === "ask") && !isTutorView) {
+      return `${path}?view=${tab}&returnTo=${encodeURIComponent(returnTo)}`;
+    }
+    return `${path}?view=${tab}`;
+  };
 
-  const canChat = chatAllowed(user);
+  if (isTutorView) {
+    const picked = [...new Set([search.document].flat())].flatMap((id) => {
+      const doc = catalog.data.documents.find((d) => d.id === id);
+      return doc ? [{ id: doc.id, title: doc.title, pages: doc.pages }] : [];
+    }).slice(0, 2);
+    const page = Number(get("page"));
+    const tutorReturnTo = safeCourseReturnPath(get("returnTo"), path);
+    return (
+      <div className="course-tutor-page">
+        <SiteHeader
+          signedIn={Boolean(user)}
+          showChat={canChat}
+          returnTo={tutorReturnTo}
+          owner={Boolean(user && config.FINALS_MAINTENANCE === "true" && isOwner(user))}
+          currentCourse={{ id: course, title: catalog.title, code: catalog.code }}
+          courses={courseList}
+        />
+        <div className="course-tutor-nav-bar">
+          <div className="frame">
+            <nav aria-label="Course navigation" className="course-nav">
+              {tabs.map((tab) => (
+                <a key={tab} href={tabLink(tab)} aria-current={current === tab ? "page" : undefined}>
+                  {tab === "ask" ? "Tutor" : tab}
+                </a>
+              ))}
+            </nav>
+          </div>
+        </div>
+        <ChatDesk
+          key={course}
+          owner={false}
+          embedded
+          tutor={{
+            id: course,
+            title: catalog.title,
+            signedIn: Boolean(user),
+            returnTo: tutorReturnTo,
+            mode: picked.length > 1 ? "compare" : get("mode"),
+            documents: picked,
+            page: Number.isInteger(page) && page > 0 && page <= picked[0]?.pages ? page : undefined,
+            thread: get("thread"),
+            objective: get("objective"),
+            attempt: attemptId,
+            question: get("question"),
+            focus: get("focus"),
+            objectives: catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic })),
+          }}
+        />
+      </div>
+    );
+  }
 
   const activity =
     user && current === "practice" && !get("attempt")
@@ -135,8 +181,6 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   // need only the objective labels, including those on historical attempts.
   const guestObjectives = catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic }));
   const activeIds = new Set(objectives.map(o => o.id));
-
-  const courseList = activeCourses.map(({ id, title, code }) => ({ id, title, code }));
 
   return (
     <>

@@ -5,9 +5,10 @@ import {initialPreferences} from "@/lib/chat/study";
 import {StudyOptions} from "./StudyOptions";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
-import { accountSignInPath } from "@/lib/account-links";
-import { courseApi, courseLink } from "@/lib/finals/links";
-import { TutorArchive } from "./TutorArchive";
+import { accountSignInPath, safeCourseReturnPath } from "@/lib/account-links";
+import { courseApi, courseLink, sourceLink } from "@/lib/finals/links";
+import type { TutorState } from "@/lib/finals/types";
+import { TutorArchive, archivePlainText, archiveTranscript } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
 import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -42,11 +43,27 @@ import "./chat.css";
 import "katex/dist/katex.min.css";
 import "highlight.js/styles/github.css";
 
-export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse }) {
+function backLabelFor(returnHref: string | undefined): string | undefined {
+  if (!returnHref) return undefined;
+  try {
+    const view = new URL(returnHref, "https://app.local").searchParams.get("view");
+    if (view === "materials") return "Back to materials";
+    if (view === "review") return "Back to review";
+    if (view === "practice") return "Back to practice";
+  } catch {
+    return "Back to course";
+  }
+  return "Back to course";
+}
+
+export function ChatDesk({ owner, tutor, embedded = false }: { owner: boolean; tutor?: TutorCourse; embedded?: boolean }) {
   const apiBase = tutor ? courseApi(tutor.id) + "/tutor-chat" : "/api/chat";
   const courseHref = tutor ? courseLink(tutor.id) : undefined;
+  const backHref = tutor ? safeCourseReturnPath(tutor.returnTo, courseHref!) : undefined;
+  const backLabel = backLabelFor(backHref);
   const reviewHref = tutor?.attempt ? courseHref + "?attempt=" + encodeURIComponent(tutor.attempt) +
     (tutor.question ? "&question=" + encodeURIComponent(tutor.question) : "") : undefined;
+  const [archivedChat, setArchivedChat] = useState<TutorState | null>(null);
   const [studyContext, setStudyContext] = useState<Message["studyContext"]>();
   const [loadingContext, setLoadingContext] = useState(Boolean(tutor?.question || tutor?.focus));
   const handoff = useRef(true);
@@ -180,6 +197,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     try {
       const d = await api("/threads/" + id);
       if (switching) resetDraft();
+      setArchivedChat(null);
       setCurrent(d.thread);
       setThreadSkillIds(d.thread.threadSkillIds || []);
       setMessages(applyThinkingSeconds(d.messages));
@@ -271,6 +289,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const create = (archived?: string) => {
     if (busy) return;
     resetDraft();
+    setArchivedChat(null);
     if (archived) setStudyContext({ label: "Earlier tutor chat", context: archived });
     setCurrent(null);
     setThreadSkillIds([]);
@@ -512,6 +531,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     <main
       className={
         "chat-shell" +
+        (embedded ? " is-embedded" : "") +
         (desktopHistoryCollapsed ? " is-sidebar-collapsed" : "") +
         (mobileOpen ? " is-mobile-sidebar-open" : "")
       }
@@ -519,7 +539,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     >
       <ChatSidebar
         busy={busy}
-        backHref={courseHref}
+        backHref={backHref}
+        backLabel={backLabel}
         open={!desktopHistoryCollapsed || mobileOpen}
         mobileOpen={mobileOpen}
         onClose={() => {
@@ -529,7 +550,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           } else setDesktopHistoryCollapsed(true);
         }}
         threads={threads}
-        currentId={current?.id}
+        currentId={archivedChat ? undefined : current?.id}
         search={search}
         onSearchChange={setSearch}
         onNewChat={() => void create()}
@@ -543,11 +564,29 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         owner={owner}
         models={models}
         onOpenModelStatus={() => setModelStatusOpen(true)}
+        archive={
+          tutor ? (
+            <TutorArchive
+              course={tutor.id}
+              signedIn={tutor.signedIn}
+              selectedId={archivedChat?.id}
+              disabled={busy}
+              onSelect={(chat) => {
+                setArchivedChat(chat);
+                if (window.matchMedia("(max-width: 767px)").matches) {
+                  setMobileHistoryOpen(false);
+                }
+              }}
+              onDeleted={(id) => {
+                setArchivedChat((prev) => (prev?.id === id ? null : prev));
+              }}
+            />
+          ) : undefined
+        }
       >
-        {tutor && <>
+        {tutor && (reviewHref || !tutor.signedIn) && <>
           {reviewHref && <a className="chat-status-btn" href={reviewHref}>Return to practice session</a>}
-          <TutorArchive course={tutor.id} signedIn={tutor.signedIn} onContinue={create} />
-          {!tutor.signedIn && <a className="chat-status-btn" href={accountSignInPath(courseHref + "?view=tutor")} target="_top">Sign in to sync chats</a>}
+          {!tutor.signedIn && <a className="chat-status-btn" href={accountSignInPath(backHref ?? courseHref!)} target="_top">Sign in to sync chats</a>}
         </>}
       </ChatSidebar>
 
@@ -579,7 +618,9 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
               </button>
             )}
             {tutor && <a href={courseHref} className="chat-course-link" title={tutor.title}>{tutor.title}</a>}
-            {current ? (
+            {archivedChat ? (
+              <h1 className="chat-topbar-title">{archivedChat.title || "Earlier tutor chat"}</h1>
+            ) : current ? (
               <button
                 type="button"
                 className="chat-title-btn"
@@ -594,8 +635,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           </div>
 
           <div className="chat-topbar-right">
-            <AppearanceControl />
-            {(isMobile || desktopHistoryCollapsed || current) && (
+            {!embedded && <AppearanceControl />}
+            {(isMobile || desktopHistoryCollapsed || current || archivedChat) && (
               <button
                 type="button"
                 className="chat-icon-btn"
@@ -630,155 +671,199 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           </div>
         )}
 
-        <ChatMessageList
-          library={tutor&&current?{...desk,href:courseHref+"?view=tutor&thread="+encodeURIComponent(current.id),review:courseHref+"?view=review"}:undefined}
-          onFollow={prompt=>{setPreferences(initialPreferences());setText(prompt);}}
-          tutor={tutor}
-          contextLabel={studyContext?.label}
-          messages={messages}
-          branches={branches}
-          checkpoints={checkpoints}
-          older={older}
-          busy={busy}
-          liveReasoning={liveReasoning}
-          liveSummary={liveSummary}
-          answers={answers}
-          onAnswerChange={(questionId, choice) =>
-            setAnswers(prev=>{
-              const next={...prev,[questionId]:choice};
-              try {if(current)localStorage.setItem("p2.quiz."+current.id,JSON.stringify(next))}catch{}
-              return next;
-            })
-          }
-          onGradeQuiz={async (quizId, questionIds) => {
-            if (!current) return;
-            await api(
-              "/threads/" + current.id + "/quizzes/" + quizId + "/attempts",
-              jsonReq({
-                answers: Object.fromEntries(
-                  questionIds
-                    .filter((id) => answers[id] !== undefined)
-                    .map((id) => [id, answers[id]]),
-                ),
-              }),
-            );
-            await open(current.id);
-          }}
-          onDrillQuiz={(quizId) => void send({ drillQuizId: quizId })}
-          onLoadOlder={async () => {
-            if (!current || !messages.length) return;
-            try {
-              const d = await api(
-                "/threads/" +
-                  current.id +
-                  "?before=" +
-                  encodeURIComponent(messages[0].id),
-              );
-              setMessages((existing) => [
-                ...applyThinkingSeconds(d.messages),
-                ...existing,
-              ]);
-              setOlder(Boolean(d.older));
-            } catch (e) {
-              setError((e as Error).message);
-            }
-          }}
-          onStarterClick={(prompt) => {
-            setText(prompt);
-            setFocusSignal((n) => n + 1);
-          }}
-          onEdit={(m) => {
-            setStudyContext(m.studyContext);
-            setText(m.text);
-            setEditing(m.id);
-            setFocusSignal((n) => n + 1);
-          }}
-          onRegenerate={(messageId) => void send({ regenerateId: messageId })}
-          onQuizFrom={(messageId) => void send({ quizFromId: messageId })}
-          onSwitchBranch={async (headId) => {
-            if (!current) return;
-            await api("/threads/" + current.id, {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ headId }),
-            });
-            await open(current.id);
-          }}
-          onOpenCheckpoint={(cp) => setSummaryCheckpoint(cp)}
-        />
-
-        {loadingContext && <div className="chat-study-context" role="status">Loading study session…</div>}
-        {studyContext && (
-          <div className="chat-study-context">
-            <details>
-              <summary>{studyContext.label}</summary>
-              <div>{studyContext.context}</div>
-            </details>
-            <button className="chat-icon-btn" type="button" aria-label="Remove study context" disabled={busy}
-              onClick={() => setStudyContext(undefined)}><X size={16} /></button>
+        {archivedChat && tutor ? (
+          <div className="chat-scroll-region">
+            <div className="chat-column chat-archive-view">
+              <div className="chat-archive-banner" role="status">
+                <div>
+                  <strong>Earlier tutor chat</strong>
+                  <p>Read-only transcript. Continue in a new chat to ask follow-up questions.</p>
+                </div>
+                <div className="chat-archive-banner-actions">
+                  <button
+                    type="button"
+                    className="chat-btn-secondary"
+                    onClick={() => setArchivedChat(null)}
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    className="chat-btn-primary"
+                    onClick={() => create(archiveTranscript(archivedChat))}
+                  >
+                    Continue in a new chat
+                  </button>
+                </div>
+              </div>
+              {archivedChat.messages.map((message) => (
+                <article className="chat-archive-turn" key={message.id}>
+                  <strong>{message.role === "student" ? "You" : "Tutor"}</strong>
+                  <p>{archivePlainText(message)}</p>
+                  {message.citations?.map(({ source, id, text: citationText }) => (
+                    <details className="chat-archive-citation" key={id}>
+                      <summary>{source.label}</summary>
+                      <p>{citationText}</p>
+                      <a className="text-link" href={sourceLink(tutor.id, source)} target="_blank" rel="noreferrer">Open source</a>
+                    </details>
+                  ))}
+                </article>
+              ))}
+            </div>
           </div>
+        ) : (
+          <>
+            <ChatMessageList
+              library={tutor&&current?{...desk,href:courseHref+"?view=tutor&thread="+encodeURIComponent(current.id),review:courseHref+"?view=review"}:undefined}
+              onFollow={prompt=>{setPreferences(initialPreferences());setText(prompt);}}
+              tutor={tutor}
+              contextLabel={studyContext?.label}
+              messages={messages}
+              branches={branches}
+              checkpoints={checkpoints}
+              older={older}
+              busy={busy}
+              liveReasoning={liveReasoning}
+              liveSummary={liveSummary}
+              answers={answers}
+              onAnswerChange={(questionId, choice) =>
+                setAnswers(prev=>{
+                  const next={...prev,[questionId]:choice};
+                  try {if(current)localStorage.setItem("p2.quiz."+current.id,JSON.stringify(next))}catch{}
+                  return next;
+                })
+              }
+              onGradeQuiz={async (quizId, questionIds) => {
+                if (!current) return;
+                await api(
+                  "/threads/" + current.id + "/quizzes/" + quizId + "/attempts",
+                  jsonReq({
+                    answers: Object.fromEntries(
+                      questionIds
+                        .filter((id) => answers[id] !== undefined)
+                        .map((id) => [id, answers[id]]),
+                    ),
+                  }),
+                );
+                await open(current.id);
+              }}
+              onDrillQuiz={(quizId) => void send({ drillQuizId: quizId })}
+              onLoadOlder={async () => {
+                if (!current || !messages.length) return;
+                try {
+                  const d = await api(
+                    "/threads/" +
+                      current.id +
+                      "?before=" +
+                      encodeURIComponent(messages[0].id),
+                  );
+                  setMessages((existing) => [
+                    ...applyThinkingSeconds(d.messages),
+                    ...existing,
+                  ]);
+                  setOlder(Boolean(d.older));
+                } catch (e) {
+                  setError((e as Error).message);
+                }
+              }}
+              onStarterClick={(prompt) => {
+                setText(prompt);
+                setFocusSignal((n) => n + 1);
+              }}
+              onEdit={(m) => {
+                setStudyContext(m.studyContext);
+                setText(m.text);
+                setEditing(m.id);
+                setFocusSignal((n) => n + 1);
+              }}
+              onRegenerate={(messageId) => void send({ regenerateId: messageId })}
+              onQuizFrom={(messageId) => void send({ quizFromId: messageId })}
+              onSwitchBranch={async (headId) => {
+                if (!current) return;
+                await api("/threads/" + current.id, {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ headId }),
+                });
+                await open(current.id);
+              }}
+              onOpenCheckpoint={(cp) => setSummaryCheckpoint(cp)}
+            />
+
+            {loadingContext && <div className="chat-study-context" role="status">Loading study session…</div>}
+            {studyContext && (
+              <div className="chat-study-context">
+                <details>
+                  <summary>{studyContext.label}</summary>
+                  <div>{studyContext.context}</div>
+                </details>
+                <button className="chat-icon-btn" type="button" aria-label="Remove study context" disabled={busy}
+                  onClick={() => setStudyContext(undefined)}><X size={16} /></button>
+              </div>
+            )}
+            <StudyOptions value={preferences} set={setPreferences} busy={busy} ocr={ocr} setOcr={setOcr}/>
+            <ChatComposer
+              courseTitle={tutor?.title}
+              text={text}
+              onTextChange={setText}
+              onSend={() => void send(editing ? { editId: editing } : {})}
+              onStop={stop}
+              busy={busy}
+              status={status}
+              error={error}
+              canSend={canSend}
+              editing={Boolean(editing)}
+              onCancelEdit={() => {
+                setEditing(null);
+                setStudyContext(undefined);
+                setText("");
+              }}
+              models={models}
+              model={model}
+              effort={effort}
+              onSelectModel={(nextModel, nextEffort) => {
+                setModel(nextModel);
+                setEffort(nextEffort);
+              }}
+              study={study}
+              onToggleStudy={() => setStudy((s) => !s)}
+              quiz={quiz}
+              onToggleQuiz={() => setQuiz((q) => !q)}
+              skills={skills}
+              skillIds={skillIds}
+              threadSkillIds={threadSkillIds}
+              onRemoveSkill={(id) => {
+                setSkillIds((prev) => prev.filter((x) => x !== id));
+                setThreadSkillIds((prev) => prev.filter((x) => x !== id));
+              }}
+              onActivateSkill={(id) => {
+                if (!skillIds.includes(id)) setSkillIds((prev) => [...prev, id]);
+              }}
+              sourceIds={sourceIds}
+              evidenceOnly={evidenceOnly}
+              onClearSources={() => {
+                setSourceIds([]);
+                setEvidenceOnly(false);
+              }}
+              files={files}
+              onAddFiles={(incoming) => setFiles((prev) => [...prev, ...incoming])}
+              onRemoveFile={(index) =>
+                setFiles((prev) => prev.filter((_, j) => j !== index))
+              }
+              attachments={attachments}
+              selectedAttachments={selectedAttachments}
+              onToggleAttachment={(id) =>
+                toggle(id, selectedAttachments, setSelectedAttachments)
+              }
+              onOpenSkills={() => setSkillsOpen(true)}
+              onOpenSources={() => setSourcesOpen(true)}
+              onOpenFiles={() => setFilesOpen(true)}
+              contextPercent={contextPercent}
+              hasCompacted={checkpoints.length > 0}
+              focusSignal={focusSignal}
+            />
+          </>
         )}
-        <StudyOptions value={preferences} set={setPreferences} busy={busy} ocr={ocr} setOcr={setOcr}/>
-        <ChatComposer
-          courseTitle={tutor?.title}
-          text={text}
-          onTextChange={setText}
-          onSend={() => void send(editing ? { editId: editing } : {})}
-          onStop={stop}
-          busy={busy}
-          status={status}
-          error={error}
-          canSend={canSend}
-          editing={Boolean(editing)}
-          onCancelEdit={() => {
-            setEditing(null);
-            setStudyContext(undefined);
-            setText("");
-          }}
-          models={models}
-          model={model}
-          effort={effort}
-          onSelectModel={(nextModel, nextEffort) => {
-            setModel(nextModel);
-            setEffort(nextEffort);
-          }}
-          study={study}
-          onToggleStudy={() => setStudy((s) => !s)}
-          quiz={quiz}
-          onToggleQuiz={() => setQuiz((q) => !q)}
-          skills={skills}
-          skillIds={skillIds}
-          threadSkillIds={threadSkillIds}
-          onRemoveSkill={(id) => {
-            setSkillIds((prev) => prev.filter((x) => x !== id));
-            setThreadSkillIds((prev) => prev.filter((x) => x !== id));
-          }}
-          onActivateSkill={(id) => {
-            if (!skillIds.includes(id)) setSkillIds((prev) => [...prev, id]);
-          }}
-          sourceIds={sourceIds}
-          evidenceOnly={evidenceOnly}
-          onClearSources={() => {
-            setSourceIds([]);
-            setEvidenceOnly(false);
-          }}
-          files={files}
-          onAddFiles={(incoming) => setFiles((prev) => [...prev, ...incoming])}
-          onRemoveFile={(index) =>
-            setFiles((prev) => prev.filter((_, j) => j !== index))
-          }
-          attachments={attachments}
-          selectedAttachments={selectedAttachments}
-          onToggleAttachment={(id) =>
-            toggle(id, selectedAttachments, setSelectedAttachments)
-          }
-          onOpenSkills={() => setSkillsOpen(true)}
-          onOpenSources={() => setSourcesOpen(true)}
-          onOpenFiles={() => setFilesOpen(true)}
-          contextPercent={contextPercent}
-          hasCompacted={checkpoints.length > 0}
-          focusSignal={focusSignal}
-        />
       </section>
 
       <RenameThreadDialog

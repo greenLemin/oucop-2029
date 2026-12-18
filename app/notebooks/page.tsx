@@ -1,6 +1,11 @@
-import { ArrowUpRight, ChevronLeft } from "lucide-react";
+import { ArrowUpRight } from "lucide-react";
+import { getAccount } from "@/app/account";
+import { chatAllowed } from "@/lib/chat/access";
 import { activeCourses } from "@/lib/finals/catalog";
-import { CourseGlyph } from "@/components/finals/Shell";
+import { config, isOwner } from "@/lib/finals/db";
+import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
+
+export const dynamic = "force-dynamic";
 
 const notebooks: Record<string, string> = {
   "pharmacy-practice-iii": "4cf56715-53fa-4caa-a1ee-b2185f226c30",
@@ -12,20 +17,43 @@ const notebooks: Record<string, string> = {
 
 export const metadata = { title: "Gemini Notebooks" };
 
-export default function Notebooks() {
-  return <main id="main-content" className="frame notebook-directory">
-    {/* Vinext uses normal anchors for navigation. */}
-    {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
-    <a className="text-link" href="/"><ChevronLeft size={16} aria-hidden /> Courses</a>
-    <h1>Gemini Notebooks</h1>
-    <p className="muted">Choose a course to open its notebook in a new tab.</p>
-    <nav aria-label="Course notebooks" className="book-list">
-      {activeCourses.map(({ id, title }) => <a key={id} className="book-link"
-        href={"https://notebook.google.com/notebook/" + notebooks[id]} target="_blank" rel="noopener noreferrer">
-        <CourseGlyph course={id} />
-        <strong>{title}</strong>
-        <ArrowUpRight size={18} style={{marginLeft:"auto",flexShrink:0}} aria-hidden />
-      </a>)}
-    </nav>
-  </main>;
+export default async function Notebooks() {
+  const user = await getAccount();
+  const canChat = chatAllowed(user);
+  const courseList = activeCourses.map(({ id, title, code }) => ({ id, title, code }));
+  const availableCourses = activeCourses.flatMap(({ id, title }) => {
+    const notebookId = Object.hasOwn(notebooks, id) ? notebooks[id] : undefined;
+    return notebookId ? [{ id, title, notebookId }] : [];
+  });
+
+  return (
+    <>
+      <SiteHeader
+        signedIn={Boolean(user)}
+        showChat={canChat}
+        returnTo="/notebooks"
+        owner={Boolean(user && config.FINALS_MAINTENANCE === "true" && isOwner(user))}
+        courses={courseList}
+      />
+      <main id="main-content" className="frame notebook-directory">
+        <h1>Gemini Notebooks</h1>
+        <p className="muted">Choose a course to open its notebook in a new tab.</p>
+        <nav aria-label="Course notebooks" className="book-list">
+          {availableCourses.map(({ id, title, notebookId }) => (
+            <a
+              key={id}
+              className="book-link"
+              href={"https://notebook.google.com/notebook/" + encodeURIComponent(notebookId)}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <CourseGlyph course={id} />
+              <strong>{title}</strong>
+              <ArrowUpRight size={18} style={{ marginLeft: "auto", flexShrink: 0 }} aria-hidden="true" />
+            </a>
+          ))}
+        </nav>
+      </main>
+    </>
+  );
 }

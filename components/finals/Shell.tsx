@@ -22,7 +22,7 @@ function CourseSwitcher({
   currentCourse,
   courses,
 }: {
-  currentCourse: HeaderCourseOption;
+  currentCourse?: HeaderCourseOption;
   courses: HeaderCourseOption[];
 }) {
   const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu("bottom", "start");
@@ -55,7 +55,7 @@ function CourseSwitcher({
         className="course-switcher-trigger"
         popoverTarget={id}
         aria-expanded={open}
-        aria-label={`Switch course, current: ${currentCourse.title}`}
+        aria-label={currentCourse ? `Switch course, current: ${currentCourse.title}` : "Switch course"}
       >
         <span className="course-switcher-label">Courses</span>
         <ChevronDown size={14} aria-hidden="true" />
@@ -73,7 +73,7 @@ function CourseSwitcher({
       >
         <div className="app-popover-heading">Courses</div>
         {courses.map((course) => {
-          const active = course.id === currentCourse.id;
+          const active = course.id === currentCourse?.id;
           return (
             <a
               key={course.id}
@@ -144,14 +144,14 @@ export function SiteHeader({
           </>
         ) : (
           <>
-            <div className={"masthead-left" + (currentCourse && courses && courses.length > 0 ? " has-course" : "")}>
+            <div className={"masthead-left" + (courses && courses.length > 0 ? " has-course" : "")}>
               {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- Use document navigation on the deployed Vinext router. */}
               <a href="/" className="wordmark" aria-label="P2 Finals Launcher home">
                 <span className="mark"><GraduationCap size={18} aria-hidden="true" /></span>
                 <span className="wordmark-full">P2 Finals</span>
                 <span className="wordmark-short">P2 Finals</span>
               </a>
-              {currentCourse && courses && courses.length > 0 && (
+              {courses && courses.length > 0 && (
                 <CourseSwitcher currentCourse={currentCourse} courses={courses} />
               )}
             </div>

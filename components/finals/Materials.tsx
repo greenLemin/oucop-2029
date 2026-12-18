@@ -254,7 +254,9 @@ export function Materials({ course, documents }: { course: string; documents: Do
                   {unpaired.map((doc) => {
                     const source = { documentId: doc.id, page: null, label: doc.title };
                     const studyable = !["exam", "exam-key", "assignment-key"].includes(doc.kind);
-                    const tutorHref = (mode: string) => `/courses/${encodeURIComponent(course)}?view=tutor&document=${encodeURIComponent(doc.id)}&mode=${mode}`;
+                    const materialsReturn = `/courses/${encodeURIComponent(course)}?view=materials`;
+                    const tutorHref = (mode: string) =>
+                      `/courses/${encodeURIComponent(course)}?view=tutor&document=${encodeURIComponent(doc.id)}&mode=${mode}&returnTo=${encodeURIComponent(materialsReturn)}`;
                     return (
                       <li className="content-row material-row" key={doc.id}>
                         <FileText className="file-icon" size={19} aria-hidden="true" />
@@ -283,7 +285,7 @@ export function Materials({ course, documents }: { course: string; documents: Do
                               <a href={tutorHref("quiz")}>Quiz me</a><a href={tutorHref("cards")}>Flashcards</a>
                               <a href={tutorHref("teach")}>Teach-back</a>
                               <form action={"/courses/"+encodeURIComponent(course)} method="get">
-                                <input type="hidden" name="view" value="tutor"/><input type="hidden" name="document" value={doc.id}/>
+                                <input type="hidden" name="view" value="tutor"/><input type="hidden" name="document" value={doc.id}/><input type="hidden" name="returnTo" value={materialsReturn}/>
                                 <label>Specific page<input type="number" min={1} max={doc.pages} name="page" placeholder={"1–"+doc.pages}/></label>
                                 <label>Compare with<select name="document" defaultValue=""><option value="">None</option>
                                   {documents.filter(o=>o.id!==doc.id&&!["exam","exam-key","assignment-key"].includes(o.kind)).map(o=><option value={o.id} key={o.id}>{o.title}</option>)}

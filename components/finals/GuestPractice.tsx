@@ -384,7 +384,7 @@ export function GuestPractice({
               <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id) + "&section=queue&filter=" + filter)}>Review answer</button>
               {item.missed && <a className="icon-button" title="Explain this miss"
                 aria-label={"Explain this miss: " + item.question.stem.slice(0, 100)}
-                href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id)}>
+                href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id) + "&returnTo=" + encodeURIComponent(courseLink(course) + "?view=review&section=queue&filter=" + filter)}>
                 <MessageCircle size={16} aria-hidden="true" />
               </a>}
             </div>

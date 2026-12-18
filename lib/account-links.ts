@@ -26,6 +26,23 @@ export function safeRelativeReturnPath(value: string): string {
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
+export function safeCourseReturnPath(value: string | undefined, fallback: string): string {
+  if (!value || !value.startsWith("/courses/") || value.startsWith("//")) return fallback;
+
+  let url: URL;
+  try {
+    url = new URL(value, "https://app.local");
+  } catch {
+    return fallback;
+  }
+  if (url.origin !== "https://app.local") return fallback;
+  if (!url.pathname.startsWith("/courses/")) return fallback;
+  const view = url.searchParams.get("view");
+  if (view === "tutor" || view === "ask") return fallback;
+
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
 function isReservedAuthPath(pathname: string): boolean {
   return (
     pathname === SIGN_IN_PATH ||

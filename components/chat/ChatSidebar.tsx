@@ -11,12 +11,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { AppearanceControl } from "@/components/finals/Appearance";
 import type { Model, Thread } from "./types";
 
 type Props = {
   children?: React.ReactNode;
+  archive?: React.ReactNode;
   backHref?: string;
+  backLabel?: string;
   busy?: boolean;
   open: boolean;
   mobileOpen: boolean;
@@ -36,7 +37,7 @@ type Props = {
 };
 
 export function ChatSidebar({
-  children, backHref, busy,
+  children, archive, backHref, backLabel, busy,
   open,
   mobileOpen,
   onClose,
@@ -90,7 +91,7 @@ export function ChatSidebar({
           {/* Plain <a> avoids Vinext 1.0.0-beta.5 <Link href="/"> RSC prefetch TypeError */}
           <a href={backHref ?? "/"} className="chat-back">
             <ArrowLeft size={16} aria-hidden="true" />
-            <span>{backHref ? "Back to course" : "Study desk"}</span>
+            <span>{backLabel ?? (backHref ? "Back to course" : "Study desk")}</span>
           </a>
           <button
             type="button"
@@ -183,29 +184,31 @@ export function ChatSidebar({
               </div>
             ))
           )}
+          {archive}
         </nav>
 
-        <div className="chat-sidebar-footer">
-          {children}
-          <AppearanceControl placement="top" align="start" variant="sidebar" />
-          {owner && (
-            <button
-              type="button"
-              className="chat-status-btn"
-              onClick={onOpenModelStatus}
-            >
-              <Activity size={15} aria-hidden="true" />
-              <span>Model status</span>
-              <span
-                className={
-                  "chat-status-dot " +
-                  (verifiedCount > 0 ? "is-ready" : "is-warn")
-                }
-                aria-hidden="true"
-              />
-            </button>
-          )}
-        </div>
+        {(children || owner) && (
+          <div className="chat-sidebar-footer">
+            {children}
+            {owner && (
+              <button
+                type="button"
+                className="chat-status-btn"
+                onClick={onOpenModelStatus}
+              >
+                <Activity size={15} aria-hidden="true" />
+                <span>Model status</span>
+                <span
+                  className={
+                    "chat-status-dot " +
+                    (verifiedCount > 0 ? "is-ready" : "is-warn")
+                  }
+                  aria-hidden="true"
+                />
+              </button>
+            )}
+          </div>
+        )}
       </aside>
     </>
   );

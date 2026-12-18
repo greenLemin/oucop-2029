@@ -317,7 +317,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                 </button>
                 {item.missed && <a className="icon-button" title="Explain this miss"
                   aria-label={"Explain this miss: " + item.stem.slice(0, 100)}
-                  href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.id)}>
+                  href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.id) + "&returnTo=" + encodeURIComponent(courseLink(course) + "?view=review&section=queue&filter=" + filter)}>
                   <MessageCircle size={16} aria-hidden="true" />
                 </a>}
               </div>
@@ -341,7 +341,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
             <h2 id="objectives-title">Objective coverage</h2>
             <p>{practiced} of {coverage.length} objectives practiced</p>
           </div>
-          <a className="button secondary small" href={courseLink(course) + "?view=tutor&focus=plan"}>Study plan</a>
+          <a className="button secondary small" href={courseLink(course) + "?view=tutor&focus=plan&returnTo=" + encodeURIComponent(courseLink(course) + "?view=review&section=objectives")}>Study plan</a>
         </div>
         <div className="filter-chips" role="group" aria-label="Filter objectives">
           <button type="button" className="filter-chip" aria-pressed={!onlyUnpracticed} onClick={() => setOnlyUnpracticed(false)}>All</button>

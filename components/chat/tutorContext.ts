@@ -2,7 +2,7 @@ import { getData } from "@/components/finals/client";
 import { getGuestTutorAttempt, listGuestTutorAttemptContexts } from "@/lib/finals/guest-store";
 import type { Attempt, Objective } from "@/lib/finals/types";
 
-export type TutorCourse = { id: string; title: string; signedIn: boolean; mode?:string;documents?:{id:string;title:string}[];page?:number;thread?:string;objective?:string;attempt?: string; question?: string; focus?: string; objectives: Objective[] };
+export type TutorCourse = { id: string; title: string; signedIn: boolean; returnTo?: string; mode?:string;documents?:{id:string;title:string}[];page?:number;thread?:string;objective?:string;attempt?: string; question?: string; focus?: string; objectives: Objective[] };
 type TutorContext = { label: string; prompt: string; context: string };
 const printable = (value: unknown) => typeof value === "string" ? value : value == null ? "No response" : JSON.stringify(value);
 const limit = (value: string) => value.slice(0, 16000);
