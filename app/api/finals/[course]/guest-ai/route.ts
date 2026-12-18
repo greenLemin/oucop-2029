@@ -1,3 +1,4 @@
+import { CLIENT_TAB_ID_PATTERN } from "@/lib/finals/build-progress";
 import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
 import { getAccount } from "@/app/account";
@@ -59,12 +60,13 @@ const guestExplanation = z.object({
   artifact: z.string().min(1).max(1_400_000).optional(), artifactId: z.string().uuid().optional(),
 }).strict().refine((value) => [Boolean(value.version), Boolean(value.drill), Boolean(value.artifact && value.artifactId)].filter(Boolean).length === 1);
 const objectiveResults = z.array(z.object({ id: z.string().min(1).max(115), correct: z.number().int().nonnegative().max(1000), total: z.number().int().positive().max(1000) }).strict()).max(90);
+const clientTabId = z.string().trim().regex(CLIENT_TAB_ID_PATTERN).optional();
 const actions = z.discriminatedUnion("action", [
   z.object({action:z.literal("shorten"),continuation:z.string().min(1).max(1850000)}),
   z.object({action:z.literal("replace"),artifact:z.string().min(1).max(1400000),number:z.number().int().min(1).max(100)}),
   z.object({ action: z.literal("create"), id: z.string().uuid(), title: titleSchema, settings }),
-  z.object({ action: z.literal("advance"), continuation: z.string().min(1).max(1_850_000), stepId: z.string().uuid().optional() }),
-  z.object({ action: z.literal("resume"), continuation: z.string().min(1).max(1_850_000), stepId: z.string().uuid().optional() }),
+  z.object({ action: z.literal("advance"), continuation: z.string().min(1).max(1_850_000), stepId: z.string().uuid().optional(), clientTabId }),
+  z.object({ action: z.literal("resume"), continuation: z.string().min(1).max(1_850_000), stepId: z.string().uuid().optional(), clientTabId }),
   z.object({ action: z.literal("pause"), continuation: z.string().min(1).max(1_850_000) }),
   z.object({ action: z.literal("delete"), continuation: z.string().min(1).max(1_850_000) }),
   z.object({ action: z.literal("report-question"), category: z.enum(reportCategories), attemptId: z.string().uuid(),
@@ -264,10 +266,11 @@ export async function POST(request: Request, context: Context) {
       const claim = await claimGuestStep({
         sessionId: session.id, buildId: build.id, stepId: action.stepId,
         operation: action.action, continuation: action.continuation,
+        clientTabId: action.clientTabId,
       });
       if (claim.kind === "cached") return payloadResponse(claim.body, session.setCookie);
       if (claim.kind === "running") {
-        const response = json({ pending: true, retryAfterMs: claim.retryAfterMs }, 202);
+        const response = json({ pending: true, retryAfterMs: claim.retryAfterMs, leaseOwner: claim.leaseOwner }, 202);
         response.headers.set("Retry-After", String(Math.max(1, Math.ceil(claim.retryAfterMs / 1000))));
         return withCookie(response, session.setCookie);
       }
@@ -285,7 +288,7 @@ export async function POST(request: Request, context: Context) {
           leaseToken: step.leaseToken, resultKey: step.resultKey, body,
         });
         if (!stepCommitted) {
-          const response = json({ pending: true, retryAfterMs: 750 }, 202);
+          const response = json({ pending: true, retryAfterMs: 750, leaseOwner: "other" }, 202);
           response.headers.set("Retry-After", "1");
           return withCookie(response, session!.setCookie);
         }
