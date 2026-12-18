@@ -188,13 +188,13 @@ export async function latestCoursePractice(scope: Scope) {
       ) AS rank FROM finals_attempts
       WHERE user_id=? AND course=? AND version IS NOT NULL AND custom_exam_id IS NULL
         AND (submitted_at IS NOT NULL OR deadline IS NULL OR deadline>?)
-    ) WHERE rank=1`).bind(scope.user, scope.course, Date.now()).all<VersionActivity>().catch(() => null),
+    ) AS ranked WHERE rank=1`).bind(scope.user, scope.course, Date.now()).all<VersionActivity>(),
   ]);
   const expired = latestSubmitted?.deadline != null && latestSubmitted.submitted_at != null &&
     latestSubmitted.submitted_at >= latestSubmitted.deadline
     ? summary(await reconcileScore(scope, latestSubmitted), scope.data)
     : null;
-  return { open, expired, versions: versions?.results ?? [] };
+  return { open, expired, versions: versions.results };
 }
 
 export async function latestLauncherResult(user: string) {
