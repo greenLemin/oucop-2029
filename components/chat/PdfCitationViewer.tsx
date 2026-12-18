@@ -373,7 +373,7 @@ export function PdfCitationViewer({ citation, mode, onClose }: Props) {
         <div className="chat-pdf-controls">
           {!nonPdfFallback && numPages > 0 && (
             <>
-              <div className="chat-pdf-control-group" aria-label="Page navigation">
+              <div className="chat-pdf-control-group" role="group" aria-label="Page navigation">
                 <button
                   type="button"
                   className="chat-pdf-ctrl-btn"
@@ -417,7 +417,7 @@ export function PdfCitationViewer({ citation, mode, onClose }: Props) {
                 </button>
               </div>
 
-              <div className="chat-pdf-control-group" aria-label="Zoom controls">
+              <div className="chat-pdf-control-group" role="group" aria-label="Zoom controls">
                 <button
                   type="button"
                   className="chat-pdf-ctrl-btn"

@@ -287,7 +287,7 @@ function BranchSwitcher({
   if (!siblingInfo) return null;
   const { index, siblings } = siblingInfo;
   return (
-    <div className="chat-branch-nav" aria-label="Response versions">
+    <div className="chat-branch-nav" role="group" aria-label="Response versions">
       <button
         type="button"
         className="chat-branch-btn"
@@ -468,7 +468,7 @@ export const MessageRow = memo(function MessageRow({
           <SaveResponse library={library} m={m} follow={onFollow} onOpenCitation={onOpenCitation} />
         )}
         {m.citations?.length ? (
-          <div className="chat-citations" aria-label="Sources">
+          <div className="chat-citations" role="group" aria-label="Sources">
             {m.citations.map((c) => {
               const isActive = activeCitationHref === c.href;
               const { chipText } = splitCitationLabel(c.label, c.href, c.id);

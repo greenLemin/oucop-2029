@@ -270,7 +270,7 @@ export function ExamCalculator({
 
         <div className={styles.screen} aria-live="polite">
           <div className={styles.screenMeta}>
-            <span className={styles.memoryBadge} aria-label={hasMemory ? `Memory ${memory}` : undefined}>
+            <span className={styles.memoryBadge} role="status" aria-label={hasMemory ? `Memory ${memory}` : undefined}>
               {hasMemory ? `M = ${memory}` : "\u00A0"}
             </span>
             <span className={styles.expression}>{expression || "0"}</span>
@@ -298,7 +298,7 @@ export function ExamCalculator({
         </div>
 
         {mode === "scientific" && (
-          <div className={styles.sciGrid} aria-label="Scientific functions">
+          <div className={styles.sciGrid} role="group" aria-label="Scientific functions">
             <button type="button" className={styles.sciKey} onClick={() => appendFunction("ln(")}>ln</button>
             <button type="button" className={styles.sciKey} onClick={() => appendFunction("log10(")}>log₁₀</button>
             <button type="button" className={styles.sciKey} onClick={() => appendFunction("exp(")}>eˣ</button>
@@ -312,7 +312,7 @@ export function ExamCalculator({
           </div>
         )}
 
-        <div className={styles.keypad} aria-label="Calculator keypad">
+        <div className={styles.keypad} role="group" aria-label="Calculator keypad">
           <button type="button" className={styles.keySubtle} onClick={clearAll}>C</button>
           <button type="button" className={styles.keySubtle} onClick={backspace} aria-label="Backspace">
             <Delete size={15} aria-hidden="true" />

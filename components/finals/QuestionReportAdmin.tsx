@@ -110,13 +110,14 @@ export function QuestionReportAdmin() {
       {queue && !queue.reports.length && <p className="muted">No question reports yet.</p>}
       {queue && <ul className="content-list">{queue.reports.map((report) => {
         const detail = openReport?.id === report.id ? openReport.detail : undefined;
+        const detailId = `question-report-detail-${report.id}`;
         return <li className="content-row" key={report.id}>
           <div>
             <strong>{report.question_id}</strong>
             <p>{report.course} · {report.shared ? "Shared bank" : "Private question"} · {report.status.replaceAll("_", " ")}</p>
             {report.comment && <p style={{ whiteSpace: "pre-wrap" }}><strong>Student note:</strong> {report.comment}</p>}
             {report.detail && <p>{report.detail}</p>}
-            {detail && <div>
+            {detail && <div id={detailId}>
               <p><strong>{detail.question.stem}</strong></p>
               {detail.question.options.map((option, index) => <p key={option}>{"ABCDE"[index]}. {option}</p>)}
               {detail.answer && <p>Current key {detail.answer}</p>}
@@ -127,7 +128,7 @@ export function QuestionReportAdmin() {
             </div>}
           </div>
           <div className="button-row">
-            <button type="button" className="button secondary small" disabled={busy} onClick={() =>
+            <button type="button" className="button secondary small" disabled={busy} aria-expanded={Boolean(detail)} aria-controls={detailId} onClick={() =>
               detail ? setOpenReport(undefined) : void inspect(report.id)}>{detail ? "Hide question" : "Inspect question"}</button>
             {["pending", "needs_owner", "reviewing"].includes(report.status) && <button type="button"
               className="button secondary small" disabled={busy} onClick={() => void reportAction("retry-question-report", report.id)}>Retry AI review</button>}

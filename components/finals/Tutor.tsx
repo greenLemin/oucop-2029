@@ -730,7 +730,7 @@ export function Tutor({
                     ? `Ask a question about ${title} with exact-page citations from your course PDFs.`
                     : `Ask questions, quiz yourself, or map out a study plan for ${title}.`}
                 </p>
-                <div className={askStyles.starters} aria-label="Suggested prompts">
+                <div className={askStyles.starters} role="group" aria-label="Suggested prompts">
                   {starters.map(({ label, icon: Icon, mode: starterMode, text }) => (
                     <button
                       key={label}
