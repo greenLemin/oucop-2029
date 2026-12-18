@@ -33,6 +33,8 @@ export const config = env as typeof env & {
   FINALS_CHAT_EMBEDDING_FALLBACK?: string;
   FINALS_MAINTENANCE?: string;
   FINALS_QUESTION_REPORT_AUTO?: string;
+  FINALS_GUEST_REPORT_IP_PER_DAY?: string;
+  FINALS_GUEST_REPORT_GLOBAL_PER_DAY?: string;
 };
 
 export function db() { return study; }
