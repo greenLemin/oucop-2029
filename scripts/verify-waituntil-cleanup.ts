@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import http from "node:http";
 import { readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -6,6 +7,7 @@ import { Miniflare } from "miniflare";
 import {
   runWithExecutionContext,
   runWithWaitUntil,
+  settleCleanup,
   waitUntil,
   withCleanupTimeout,
 } from "../lib/worker-context";
@@ -59,6 +61,42 @@ async function verifyWorkerContextUnit() {
     undefined,
   );
   assert.equal(await withCleanupTimeout(Promise.resolve(42), 200), 42);
+
+  // 5. settleCleanup registers the raw cleanup promise with waitUntil while
+  // bounding only the response-path await. The timeout wrapper itself must not
+  // be what ctx.waitUntil tracks, or background RPC cleanup could be cut off.
+  const cleanupPromises: Promise<unknown>[] = [];
+  let resolveCleanup!: () => void;
+  let cleanupFinished = false;
+  const rawCleanup = new Promise<void>((resolve) => {
+    resolveCleanup = () => {
+      cleanupFinished = true;
+      resolve();
+    };
+  });
+  await runWithWaitUntil(
+    (p) => cleanupPromises.push(p),
+    async () => {
+      const result = await settleCleanup(rawCleanup, 25);
+      assert.equal(result, undefined, "bounded await must resolve undefined on timeout");
+    },
+  );
+  assert.equal(cleanupPromises.length, 1, "settleCleanup must register cleanup with waitUntil");
+  assert.equal(cleanupFinished, false, "raw cleanup is still running after bounded await");
+  let trackedSettled = false;
+  void cleanupPromises[0].then(() => {
+    trackedSettled = true;
+  });
+  await Promise.resolve();
+  assert.equal(
+    trackedSettled,
+    false,
+    "registered waitUntil promise must stay pending after response-path timeout",
+  );
+  resolveCleanup();
+  await Promise.all(cleanupPromises);
+  assert.equal(trackedSettled, true, "registered waitUntil promise settles with raw cleanup");
+  assert.equal(cleanupFinished, true, "raw cleanup runs to completion in background");
 }
 
 type ThreadState = {
@@ -109,6 +147,20 @@ type ActiveRow = {
   expires_at: number;
 };
 
+const fixtureApiKey = "fixture-litellm-key";
+const modelAliases: Record<string, string> = {
+  deepseek: "DeepSeek V4 Flash 1017",
+  "qwen-flash": "Qwen3.8 Flash Next",
+  minimax: "Minimax M3.1",
+  glm: "GLM 5.3",
+  "qwen-small": "Qwen3.8-27B (small)",
+};
+function capabilityFingerprint(parts: string[]) {
+  return createHash("sha256")
+    .update(JSON.stringify([fixtureApiKey, ...parts]))
+    .digest("hex");
+}
+
 function createStudyStore() {
   const threads = new Map<string, ThreadState>();
   const messages = new Map<string, MessageState>();
@@ -122,6 +174,28 @@ function createStudyStore() {
 
   function execute(query: string, args: unknown[]) {
     const sql = query.replace(/\s+/g, " ").trim();
+
+    if (sql.startsWith("SELECT key,fingerprint,payload FROM chat_capabilities WHERE key IN")) {
+      return ok(
+        args.flatMap((rawKey) => {
+          const key = String(rawKey);
+          if (key === "embeddings") return [];
+          const alias = modelAliases[key];
+          if (!alias) return [];
+          return [
+            {
+              key,
+              fingerprint: capabilityFingerprint([alias]),
+              payload: JSON.stringify({
+                efforts: ["off", "low", "high", "max"],
+                media: [],
+                usage: true,
+              }),
+            },
+          ];
+        }),
+      );
+    }
 
     if (sql.startsWith("SELECT payload FROM chat_capabilities")) {
       const key = String(args[0]);
@@ -303,6 +377,19 @@ function createStudyStore() {
       return ok([], 1);
     }
 
+    if (sql.startsWith("SELECT id FROM chat_runs WHERE id=?")) {
+      const run = runs.get(String(args[0]));
+      return ok(run ? [{ id: run.id }] : []);
+    }
+
+    if (sql.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND role='user'")) {
+      const threadId = String(args[0]);
+      const user = [...messages.values()].find(
+        (message) => message.thread_id === threadId && message.role === "user",
+      );
+      return ok(user ? [{ id: user.id }] : []);
+    }
+
     if (sql.startsWith("INSERT INTO chat_runs")) {
       const [id, threadId, ownerId, assistantId, createdAt, updatedAt] = args;
       runs.set(String(id), {
@@ -472,7 +559,7 @@ export default {
       SUPABASE_PUBLISHABLE_KEY: "pub-key",
       SUPABASE_SECRET_KEY: "secret-key",
       OU_LITELLM_BASE_URL: "https://provider.test/v1",
-      OU_LITELLM_API_KEY: "fixture-litellm-key",
+      OU_LITELLM_API_KEY: fixtureApiKey,
       FINALS_GUEST_SIGNING_KEY: "fixture-guest-signing-key",
       FINALS_RATE_LIMIT_KEY: "fixture-rate-limit-key",
       FINALS_LIVE_AI: "true",

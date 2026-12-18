@@ -1,7 +1,7 @@
 import { env } from "cloudflare:workers";
 import { z } from "zod";
 import { admitProviderCall, releaseProviderCall } from "./ai-admission";
-import { waitUntil, withCleanupTimeout } from "../worker-context";
+import { settleCleanup } from "../worker-context";
 import type { AdmissionInput } from "./ai-admission";
 
 const endpoint = env.OU_LITELLM_BASE_URL?.replace(/\/$/, "") + "/chat/completions";
@@ -315,7 +315,7 @@ export async function completeWithOu(
       throw new OuError("connection", undefined, undefined, undefined, undefined, undefined, correlationId);
     throw cause;
   } finally {
-    if (admissionId) await waitUntil(withCleanupTimeout(releaseProviderCall(admissionId)));
+    if (admissionId) await settleCleanup(releaseProviderCall(admissionId));
   }
 }
 

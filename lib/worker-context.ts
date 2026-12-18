@@ -53,3 +53,17 @@ export async function withCleanupTimeout<T>(
     if (timer !== undefined) clearTimeout(timer);
   }
 }
+
+/**
+ * Register the raw cleanup promise with the Worker execution context so the
+ * runtime waits for it to settle, while bounding how long the response path
+ * awaits that cleanup. Registering the timeout wrapper instead would let the
+ * Worker terminate the underlying RPC as soon as the wrapper resolves.
+ */
+export async function settleCleanup<T>(
+  task: Promise<T>,
+  timeoutMs = CLEANUP_TIMEOUT_MS,
+): Promise<T | undefined> {
+  waitUntil(task);
+  return withCleanupTimeout(task, timeoutMs);
+}
