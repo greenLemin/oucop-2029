@@ -1,13 +1,14 @@
 import { findDocument } from "./catalog";
 import { normalizedQuote } from "./source-quote";
+import { ftsWordPattern, normalizeFtsText } from "../fts-query";
 import type { CourseData, CoursePage, Document, Source } from "./types";
 
 const ignored = new Set("about again also and are ask been can could course describe explain for from have how identify into like more of on please some than that the their them then there these they this those use very was what when where which who why will with would you your".split(" "));
 const shortTerms = new Set("bp c0 cl cp er gi h1 h2 hf im ir iv ka ke km mi pd pe ph pk po sc sq v1 v2 vd xr".split(" "));
-const wordPattern = /(?<![\p{L}\p{N}])t(?:1|₁)[/⁄](?:2|₂)(?![\p{L}\p{N}])|[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*/giu;
+const wordPattern = ftsWordPattern;
 
 function normalizeWord(raw: string) {
-  const word = raw.normalize("NFKC").toLowerCase().replace("⁄", "/");
+  const word = normalizeFtsText(raw).toLowerCase().replace(/⁄/g, "/");
   if (word === "t1/2") return "t1/2";
   if (shortTerms.has(word)) return word;
   return word.length >= 3 && !ignored.has(word) ? word : "";

@@ -3,6 +3,7 @@ import {
   abortMultipartUploadIfExists,
   UPLOAD_LEASE_MS,
 } from "@/lib/chat/multipart";
+import { ftsQuery, ftsWordPattern, normalizeFtsText } from "../fts-query";
 
 export type Citation = { id: string; label: string; href: string; excerpt?:string };
 export type Usage = {
@@ -127,8 +128,8 @@ export async function createThread(owner: string, title = "New chat") {
 }
 
 export function fullTextQuery(query: string) {
-  const normalized = query.normalize("NFKC").replace(/t(?:1|₁)[/⁄](?:2|₂)/giu, "t1/2");
-  const matches = normalized.match(/(?<![\p{L}\p{N}])t1\/2(?![\p{L}\p{N}])|[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*/giu) ?? [];
+  const normalized = normalizeFtsText(query);
+  const matches = normalized.match(ftsWordPattern) ?? [];
   const seen = new Set<string>();
   const words: string[] = [];
   for (const raw of matches) {
@@ -139,7 +140,7 @@ export function fullTextQuery(query: string) {
     words.push(word);
     if (words.length === 18) break;
   }
-  return words.join(" OR ");
+  return ftsQuery(words);
 }
 
 export async function listThreads(owner: string, q = "") {

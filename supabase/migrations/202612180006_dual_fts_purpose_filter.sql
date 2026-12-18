@@ -1,25 +1,61 @@
 set search_path=public,extensions;
 
+-- Normalize the fraction/slash variants used for half-life so the generated
+-- tsvector and every query agree on t1/2.
+create or replace function public.pharmacy_search_text(input text)
+returns text language sql immutable parallel safe strict set search_path=pg_catalog as $$
+  select translate(replace(input, '½', '1/2'), '⁄₁₂', '/12')
+$$;
+revoke all on function public.pharmacy_search_text(text) from public,anon,authenticated;
+grant execute on function public.pharmacy_search_text(text) to service_role;
+
+-- Build a quoted OR websearch tsquery from tokenized keywords. Each lexeme is
+-- wrapped in double quotes after stripping quotes/backslashes so hyphens,
+-- slashes, and punctuation cannot be interpreted as websearch operators.
+create or replace function public.fts_websearch_query(cfg regconfig, keywords text)
+returns tsquery language sql immutable parallel safe set search_path=pg_catalog as $$
+  select websearch_to_tsquery(
+    cfg,
+    coalesce((
+      select string_agg('"' || cleaned || '"', ' OR ' order by ord)
+      from (
+        select translate(btrim(term), '"' || chr(92), '') cleaned, ord
+        from regexp_split_to_table(
+          translate(replace(coalesce(keywords, ''), '½', '1/2'), '⁄₁₂', '/12'),
+          ' OR '
+        ) with ordinality as parts(term, ord)
+      ) parts
+      where cleaned <> ''
+    ), '')
+  )
+$$;
+revoke all on function public.fts_websearch_query(regconfig,text) from public,anon,authenticated;
+grant execute on function public.fts_websearch_query(regconfig,text) to service_role;
+
 -- Rebuild pages.search as a dual english + simple tsvector (normalizing half-life
 -- Unicode variants to t1/2), which automatically backfills all existing rows.
 drop index if exists public.pages_search;
-alter table public.pages drop column search;
+alter table public.pages drop column if exists search;
 alter table public.pages add column search tsvector generated always as (
-  to_tsvector('english', translate(replace(body, '½', '1/2'), '⁄₁₂', '/12'))
-  || to_tsvector('simple', translate(replace(body, '½', '1/2'), '⁄₁₂', '/12'))
+  to_tsvector('english', public.pharmacy_search_text(body))
+  || to_tsvector('simple', public.pharmacy_search_text(body))
 ) stored;
-create index pages_search on public.pages using gin(search);
+create index if not exists pages_search on public.pages using gin(search);
 
--- Remove stale chunks for non-teaching purposes so existing courses benefit
--- immediately without manual re-import.
+-- Remove stale chunks for non-searchable pages so existing courses benefit
+-- immediately without manual re-import. Teaching/reference/formula/practice/key
+-- chunks are retained because explicitly selected exam/key documents can request
+-- practice/key semantic and lexical recall; noncontent is never chunked.
 delete from public.chunks c
 using public.pages p
 where p.course = c.course
   and p.document_id = c.document_id
   and p.page = c.page
-  and p.purpose not in ('teaching', 'reference', 'formula');
+  and p.purpose not in ('teaching', 'reference', 'formula', 'practice', 'key');
 
--- Restrict replace_corpus to chunk only teaching, reference, and formula pages.
+-- Chunk every searchable purpose, including practice/key pages. The default
+-- hybrid_search purpose filter still limits ordinary queries to
+-- teaching/reference/formula; explicit selection can allow practice/key.
 create or replace function public.replace_corpus(course_id text,expected_manifest text,new_revision text,items jsonb)
 returns void language plpgsql set search_path=public as $$
 begin
@@ -34,14 +70,16 @@ begin
  insert into chunks(id,course,document_id,page,ordinal,body)
  select nextval('new_chunk_id'),course_id,p.document_id,p.page,i,substr(p.body,1+i*1640,1800)
  from pages p cross join lateral generate_series(0,greatest(0,ceil((length(p.body)-1800)/1640.0)::int)) i
- where p.course=course_id and p.purpose in ('teaching','reference','formula') and btrim(p.body)<>'';
+ where p.course=course_id and p.purpose in ('teaching','reference','formula','practice','key') and btrim(p.body)<>'';
 end $$;
 revoke all on function public.replace_corpus(text,text,text,jsonb) from public,anon,authenticated;
 grant execute on function public.replace_corpus(text,text,text,jsonb) to service_role;
 
--- Replace hybrid_search (dropping the 5-argument signature to avoid overload ambiguity)
--- with dual english + simple FTS and purpose filtering on both CTEs.
+-- Replace hybrid_search (dropping both the 5-argument and 6-argument signatures
+-- so re-runs are idempotent and overloads stay unambiguous) with dual english +
+-- simple FTS and purpose filtering on both CTEs.
 drop function if exists public.hybrid_search(text,text,halfvec,text[],int);
+drop function if exists public.hybrid_search(text,text,halfvec,text[],int,text[]);
 create function public.hybrid_search(
   course_id text,
   keywords text,
@@ -67,8 +105,8 @@ language sql stable set search_path=public,extensions set hnsw.iterative_scan='r
   select p.document_id,p.page,ts_rank_cd(p.search,tq.q) weight
   from pages p,
     lateral (
-      select websearch_to_tsquery('english',translate(replace(keywords,'½','1/2'),'⁄₁₂','/12'))
-        || websearch_to_tsquery('simple',translate(replace(keywords,'½','1/2'),'⁄₁₂','/12')) as q
+      select public.fts_websearch_query('english'::regconfig, keywords)
+        || public.fts_websearch_query('simple'::regconfig, keywords) as q
     ) tq
   where p.course=course_id
     and (doc_ids is null or p.document_id=any(doc_ids))

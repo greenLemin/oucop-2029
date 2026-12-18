@@ -4,6 +4,8 @@ import { database } from "@/db";
 import { z } from "zod";
 import { config, FinalsError } from "./db";
 import { askTerms, ftsTerms, tokens, excerpt, overlappingPassages } from "./evidence";
+import { ftsQuery } from "../fts-query";
+import { selectedSearchPurposes } from "./search-purposes";
 import { fileAvailable } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
@@ -470,7 +472,7 @@ export async function indexEmbeddingBatch(course: string) {
 }
 
 async function hybridRanks(course:string,index:Index,query:string,vector?:number[],docs?:string[],allowedPurposes?:string[]) {
-  const {data,error}=await database().rpc("hybrid_search",{course_id:course,keywords:ftsTerms(query).slice(0,16).join(" OR "),
+  const {data,error}=await database().rpc("hybrid_search",{course_id:course,keywords:ftsQuery(ftsTerms(query).slice(0,16)),
     query_vector:vector??null,doc_ids:docs??null,limit_count:60,...(allowedPurposes?{allowed_purposes:allowedPurposes}:{})});
   if(error||!data?.length)return null;
   const scores=new Map<string,number>();
@@ -809,10 +811,9 @@ export async function retrieveWorkspaceCourseEvidence(
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
   const hint=/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt??query);
   const selectedDocs=selected?[...selected]:undefined;
-  const allowedPurposes=selectedDocs?.some((id)=>{
-    const kind=documents.get(id)?.kind;
-    return kind==="exam"||kind==="exam-key"||kind==="assignment-key";
-  })?(hint?["teaching","reference","formula","practice"]:["teaching","reference","formula","practice","key"]):undefined;
+  const allowedPurposes=selectedDocs
+    ?selectedSearchPurposes(selectedDocs.map((id)=>documents.get(id)?.kind),hint)
+    :undefined;
   const ranks=await hybridRanks(scope.course,corpus,query,embedding?.alias===model&&embedding.values.length>=requestedDimensions
     ?Array.from(embedding.values.slice(0,requestedDimensions)):undefined,selectedDocs,allowedPurposes).catch(()=>null);
   const weights=new Map(terms.map(term=>[term,Math.min(5,Math.log(1+corpus.pages.length/(1+(corpus.frequencies.get(term)??0))))]));
