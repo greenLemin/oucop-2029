@@ -10,7 +10,7 @@ import {
   LayoutGrid,
   MessageCircle,
 } from "lucide-react";
-import { chatGPTSignInPath, chatGPTSignOutPath } from "@/app/chatgpt-auth";
+import { accountSignInPath, accountSignOutPath } from "@/lib/account-links";
 import { courseLink } from "@/lib/finals/links";
 import { AppearanceControl } from "./Appearance";
 import { useAnchoredMenu } from "./popover";
@@ -180,11 +180,11 @@ export function SiteHeader({
                 {signedIn ? "Signed in" : "On this device"}
               </span>
               {signedIn ? (
-                <a className="header-quiet-link" href={chatGPTSignOutPath("/")} target="_top">
+                <a className="header-quiet-link" href={accountSignOutPath("/")} target="_top">
                   Sign out
                 </a>
               ) : (
-                <a className="button secondary small" href={chatGPTSignInPath(returnTo)} target="_top">
+                <a className="button secondary small" href={accountSignInPath(returnTo)} target="_top">
                   Sign in
                 </a>
               )}

@@ -6,7 +6,8 @@ const maxResultBytes = 1_800_000;
 const encoder = new TextEncoder();
 
 async function digest(namespace: string, value: string) {
-  const secret = config.FINALS_GUEST_SIGNING_KEY?.trim() || config.STUDY_AI_API_KEY?.trim() || "guest-step";
+  const secret = config.FINALS_GUEST_SIGNING_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim();
+  if (!secret) throw new FinalsError("Guest signing unavailable.",503);
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(namespace + "\0" + value)));
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -27,7 +28,7 @@ async function prune(sessionHash: string, buildId: string, now: number) {
   await db().prepare("DELETE FROM finals_guest_steps WHERE session_hash=? AND build_id=? AND expires_at<=?")
     .bind(sessionHash, buildId, now).run();
   const extra = await db().prepare(`SELECT result_key FROM finals_guest_steps
-    WHERE session_hash=? AND build_id=? ORDER BY updated_at DESC,step_id DESC LIMIT -1 OFFSET 2`)
+    WHERE session_hash=? AND build_id=? ORDER BY updated_at DESC,step_id DESC OFFSET 2`)
     .bind(sessionHash, buildId).all<{ result_key: string | null }>();
   await deleteResults(extra.results.flatMap(({ result_key }) => result_key ? [result_key] : []));
 }

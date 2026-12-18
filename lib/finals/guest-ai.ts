@@ -60,7 +60,7 @@ function canonical(value: unknown): string {
 function key(domain: string) {
   const existing = keyCache.get(domain);
   if (existing) return existing;
-  const secret = config.FINALS_GUEST_SIGNING_KEY?.trim() || config.STUDY_AI_API_KEY?.trim();
+  const secret = config.FINALS_GUEST_SIGNING_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim();
   if (!secret) throw new FinalsError("Anonymous AI is temporarily unavailable.", 503);
   const pending = crypto.subtle.digest("SHA-256", encoder.encode("P2 Finals HMAC v1\0" + domain + "\0" + secret))
     .then((digest) => crypto.subtle.importKey("raw", digest, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]));

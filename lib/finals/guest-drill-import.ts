@@ -129,7 +129,7 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
   }));
 
   const acknowledgedIds: string[] = [];
-  const reviewWrites: D1PreparedStatement[] = [];
+  const reviewWrites: import("@/db").Statement[] = [];
   for (const entry of prepared) {
     const { record, catalog, state, questions } = entry;
     const stored = await database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,

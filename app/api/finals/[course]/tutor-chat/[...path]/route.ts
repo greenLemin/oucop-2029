@@ -1,4 +1,4 @@
-import { getChatGPTUser } from "@/app/chatgpt-auth";
+import { getAccount } from "@/app/account";
 import { chatAction } from "@/lib/chat/actions";
 import { tutorOwner } from "@/lib/chat/tutor";
 import { findCourse } from "@/lib/finals/catalog";
@@ -13,7 +13,7 @@ async function handle(request: Request, context: { params: Promise<{ course: str
     const { course, path } = await context.params;
     const catalog = findCourse(course);
     if (!catalog) throw new FinalsError("Course not found.", 404);
-    const account = await getChatGPTUser();
+    const account = await getAccount();
     const session = account ? undefined : await guestSession(request);
     const scope = {
       course, title: catalog.title, guest: !account,

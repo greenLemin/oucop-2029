@@ -1,31 +1,29 @@
 {
-  "name": "site-creator-vinext-starter",
+  "name": "oucop-2029",
   "version": "0.1.0",
   "private": true,
   "engines": {
     "node": ">=22.13.0"
   },
   "scripts": {
-    "install:ci": "node scripts/install-ci.mjs",
-    "dev": "node scripts/run-framework.mjs dev",
-    "build": "node scripts/run-framework.mjs build",
-    "start": "node --import ./scripts/sites-env.mjs ./node_modules/wrangler/bin/wrangler.js dev --config dist/server/wrangler.json --local --persist-to .wrangler/state --ip 127.0.0.1 --inspector-port 0",
+    "dev": "vite dev",
+    "build": "vite build",
+    "start": "wrangler dev --config dist/server/wrangler.json --local --env-file .dev.vars",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "verify:classmate": "node scripts/verify-classmate-ready.mjs",
     "verify:final-sync": "npx tsx scripts/verify-final-exam-sync.ts",
     "verify:pda": "npx tsx scripts/verify-pda.ts data/principles-of-drug-action-ii.json",
     "verify:guest-practice": "npx tsx scripts/verify-guest-practice.ts",
-    "verify:chat": "npm run build && node scripts/verify-private-chat-worker.mjs && node scripts/verify-private-chat-files.mjs",
-    "verify:chat:ou": "tsx scripts/verify-chat-models.ts",
+    "verify:chat": "node --env-file=.dev.vars scripts/migration/verify.mjs https://migration-oucop-2029.jacobalmeida200211.workers.dev --embedding",
     "verify:worker-size": "node scripts/verify-worker-size.mjs",
-    "verify:ai-exam": "npm run build && npm run verify:final-sync && npm run verify:pda && npm run verify:guest-practice && npm run verify:worker-size && npx tsx scripts/verify-quote-quality.ts && node scripts/verify-ai-migrations-worker.mjs && node scripts/verify-finals-builder-worker.mjs && node scripts/verify-guest-ai-worker.mjs && node scripts/verify-ai-admission-worker.mjs && node scripts/verify-question-reports-worker.mjs && node scripts/verify-finals-launch-worker.mjs && node scripts/verify-four-course-worker.mjs && node scripts/verify-public-health-worker.mjs && node scripts/verify-finals-model-worker.mjs && node scripts/verify-embedding-worker.mjs && npx tsc --noEmit && npm run lint",
-    "verify:ai-exam:rollback": "node scripts/verify-v95-rollback-worker.mjs",
-    "db:generate": "drizzle-kit generate"
+    "verify:ai-exam": "npm run build && npm run verify:final-sync && npm run verify:pda && npm run verify:guest-practice && npm run verify:worker-size && tsx scripts/verify-quote-quality.ts && tsc --noEmit && npm run lint && wrangler deploy --dry-run",
+    "verify:preview": "npm run verify:classmate && npm run verify:chat && node scripts/migration/guest.mjs https://migration-oucop-2029.jacobalmeida200211.workers.dev"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",
     "@hookform/resolvers": "^5.7.1",
     "@shadcn/react": "^0.3.0",
+    "@supabase/supabase-js": "^2.120.1",
     "@tesseract.js-data/eng": "1.0.0",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",

@@ -131,9 +131,9 @@ export async function listThreads(owner: string, q = "") {
   const match = fullTextQuery(q);
   const like = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
   const where = match
-    ? " AND (title LIKE ? ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_search WHERE chat_search MATCH ? AND kind='message'))"
+    ? " AND (title ILIKE ? ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_search WHERE to_tsvector('simple',content) @@ websearch_to_tsquery('simple',?) AND kind='message'))"
     : q
-      ? " AND title LIKE ? ESCAPE '\\'"
+      ? " AND title ILIKE ? ESCAPE '\\'"
       : "";
   const { results } = await db()
     .prepare(
@@ -313,7 +313,7 @@ export async function branchHistory(
       UNION ALL SELECT m.id,m.parent_id,branch.depth+1 FROM chat_messages m
         JOIN branch ON m.id=branch.parent_id WHERE m.thread_id=? AND branch.depth<63)
       SELECT m.id,m.parent_id AS parentId,m.role,m.text,m.status,
-        json_extract(m.payload,'$.studyContext.context') AS studyText FROM branch
+        m.payload::jsonb #>> '{studyContext,context}' AS studyText FROM branch
       JOIN chat_messages m ON m.id=branch.id ORDER BY branch.depth`,
       )
       .bind(thread, cursor, thread)
@@ -655,7 +655,7 @@ export async function snapshotRunSkills(
 ) {
   await db()
     .prepare(
-      "UPDATE chat_runs SET payload=json_set(payload,'$.skills',json(?)) WHERE id=? AND owner_id=? AND thread_id=?",
+      "UPDATE chat_runs SET payload=jsonb_set(payload::jsonb,'{skills}',?::jsonb)::text WHERE id=? AND owner_id=? AND thread_id=?",
     )
     .bind(JSON.stringify(skills), id, owner, threadId)
     .run();

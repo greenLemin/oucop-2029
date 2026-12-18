@@ -1,16 +1,16 @@
-import { getChatGPTUser } from "@/app/chatgpt-auth";
+import { getAccount } from "@/app/account";
 import { config, FinalsError } from "@/lib/finals/db";
 
-export function chatAllowed(userId?: string) {
+export function chatAllowed(user?: {admin?:boolean} | null) {
   return (
     config.FINALS_PRIVATE_CHAT === "true" &&
-    Boolean(userId && userId === config.GUIDED_LEARNING_OWNER_ID)
+    user?.admin === true
   );
 }
 
 export async function requireChat(request: Request) {
-  const user = await getChatGPTUser();
-  if (!user || !chatAllowed(user.userId))
+  const user = await getAccount();
+  if (!user || !chatAllowed(user))
     throw new FinalsError("Chat is unavailable.", 404);
   if (request.method !== "GET" && request.method !== "HEAD") {
     const origin = request.headers.get("origin");

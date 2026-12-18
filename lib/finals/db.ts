@@ -1,8 +1,9 @@
+import { study } from "@/db";
 import { env } from "cloudflare:workers";
-import { getChatGPTUser } from "@/app/chatgpt-auth";
+import { getAccount } from "@/app/account";
 
 export const config = env as typeof env & {
-  STUDY_AI_API_KEY?: string;
+  OU_LITELLM_API_KEY?: string;
   FINALS_GUEST_SIGNING_KEY?: string;
   FINALS_RATE_LIMIT_KEY?: string;
   FINALS_AI_ANON_PER_MINUTE?: string;
@@ -16,15 +17,12 @@ export const config = env as typeof env & {
   FINALS_EMBEDDING_ENDPOINT?: string;
   FINALS_EMBEDDING_MODEL?: string;
   FINALS_EMBEDDING_DIMENSIONS?: string;
-  GUIDED_LEARNING_OWNER_ID?: string;
-  GUIDED_LEARNING_OWNER_EMAIL?: string;
   GUIDED_LEARNING_TEXT_MODEL?: string;
   GUIDED_LEARNING_TEXT_PROFILE?: string;
   GUIDED_LEARNING_TEXT_ALTERNATE?: string;
   GUIDED_LEARNING_TEXT_ALTERNATE_PROFILE?: string;
   FINALS_AI_ALTERNATE_ENABLED?: string;
   FINALS_LIVE_AI?: string;
-  FINALS_OWNER_ASK?: string;
   FINALS_PRIVATE_CHAT?: string;
   FINALS_CHAT_MODEL_ALIASES?: string;
   FINALS_CHAT_EMBEDDING_MODEL?: string;
@@ -33,34 +31,22 @@ export const config = env as typeof env & {
   FINALS_QUESTION_REPORT_AUTO?: string;
 };
 
-export function db() {
-  if (!env.DB) throw new Error("Finals database is unavailable.");
-  return env.DB;
-}
-
-export function bucket() {
-  if (!env.BUCKET) throw new Error("Finals file storage is unavailable.");
-  return env.BUCKET;
-}
+export function db() { return study; }
+export function bucket() { return env.COURSE_PDFS; }
 
 export async function requireApiUser(request?: Request) {
   if (request?.method === "POST" && request.headers.get("Sec-Fetch-Site") === "cross-site")
     throw new FinalsError("Open this action from P2 Finals Launcher.", 403);
-  const user = await getChatGPTUser();
+  const user = await getAccount();
   if (!user) throw new FinalsError("Sign in to continue.", 401);
   return user;
 }
 
-export function isOwner(user: Pick<Awaited<ReturnType<typeof getChatGPTUser>> & object, "userId" | "email">) {
-  const ownerEmail = user.email.trim().toLowerCase();
-  const ownerEmails = new Set((config.GUIDED_LEARNING_OWNER_EMAIL ?? "")
-    .split(/[,\s]+/).map((email) => email.trim().toLowerCase()).filter(Boolean));
-  return user.userId === config.GUIDED_LEARNING_OWNER_ID ||
-    ownerEmails.has(ownerEmail);
-}
+export function isOwner(user: { admin?: boolean }) { return user.admin === true; }
 
-export function ownerAskEnabled(userId: string | undefined) {
-  return config.FINALS_OWNER_ASK === "true" && Boolean(userId && userId === config.GUIDED_LEARNING_OWNER_ID);
+export async function ownerAskEnabled(userId: string | undefined) {
+  const user = await getAccount();
+  return Boolean(user && user.userId === userId && user.admin);
 }
 
 export async function requireOwner(request?: Request) {

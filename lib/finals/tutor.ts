@@ -315,7 +315,7 @@ export async function sendTurn(scope: Scope, input: TutorTurn, signal: AbortSign
     const budget = AbortSignal.timeout(Math.max(1, now + 40_000 - Date.now()));
     if (signal.aborted) throw new FinalsError("The reply was stopped.", 409);
     const turnSignal = AbortSignal.any([signal, budget]);
-    const enhanced = mode === "ask" && !input.attemptId && !input.qid && ownerAskEnabled(scope.user);
+    const enhanced = mode === "ask" && !input.attemptId && !input.qid && await ownerAskEnabled(scope.user);
     const reply = enhanced
       ? await ownerStudyReply(scope, displayText, topic, history, focus, turnSignal)
       : await studyReply(scope, input, displayText, history, focus, turnSignal);

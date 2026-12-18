@@ -31,7 +31,7 @@ export async function GET(request: Request, context: { params: Promise<{ course:
         headers: { "Content-Type": image[1], "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff" },
       });
     }
-    return await servePdf(course, resource, search.get("download") === "1");
+    return await servePdf(course, resource, search.get("download") === "1",request.headers.get("range"));
   } catch (error) {
     return errorResponse(error);
   }

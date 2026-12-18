@@ -16,7 +16,8 @@ function limitFor(pool: string) {
 }
 
 async function digest(namespace: string, value: string) {
-  const secret = config.FINALS_RATE_LIMIT_KEY?.trim() || config.STUDY_AI_API_KEY?.trim() || "p2-finals-admission";
+  const secret = config.FINALS_RATE_LIMIT_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim();
+  if (!secret) throw new FinalsError("Rate limiting unavailable.",503);
   const body = namespace + "\0" + value;
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(body)));

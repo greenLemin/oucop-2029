@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { ArrowLeft, Download, FileText } from "lucide-react";
-import { getChatGPTUser } from "@/app/chatgpt-auth";
+import { getAccount } from "@/app/account";
 import { AppearanceControl } from "@/components/finals/Appearance";
 import { chatAllowed } from "@/lib/chat/access";
 import { db } from "@/lib/finals/db";
@@ -12,8 +12,8 @@ type Props = {
 };
 
 export default async function SourcePage({ params, searchParams }: Props) {
-  const user = await getChatGPTUser();
-  if (!user || !chatAllowed(user.userId)) notFound();
+  const user = await getAccount();
+  if (!user || !chatAllowed(user)) notFound();
   const { thread, id } = await params;
   const { chunk, t } = await searchParams;
   const file = await db()

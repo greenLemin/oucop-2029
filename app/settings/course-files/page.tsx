@@ -1,6 +1,6 @@
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
-import { requireChatGPTUser } from "@/app/chatgpt-auth";
+import { requireAccount } from "@/app/account";
 import { CourseSetup } from "@/components/finals/CourseSetup";
 import { Label, SiteHeader } from "@/components/finals/Shell";
 import { courses, findCourse } from "@/lib/finals/catalog";
@@ -13,7 +13,7 @@ export default async function SetupPage({ searchParams }: { searchParams: Promis
   if (config.FINALS_MAINTENANCE !== "true") notFound();
   const requested = (await searchParams).course;
   const path = "/settings/course-files";
-  const user = await requireChatGPTUser(requested ? path + "?course=" + encodeURIComponent(requested) : path);
+  const user = await requireAccount(requested ? path + "?course=" + encodeURIComponent(requested) : path);
   if (!isOwner(user)) notFound();
   const course = findCourse(requested ?? courses[0]?.id);
   if (!course) notFound();

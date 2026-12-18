@@ -96,7 +96,7 @@ async function view(row: AttemptRow, scope: Scope): Promise<Attempt> {
   const flags = new Set(state.flags);
   if (row.submitted_at !== null) {
     const records = await db().prepare(`SELECT question_id,flagged FROM finals_review_state
-      WHERE user_id=? AND course=? AND EXISTS (SELECT 1 FROM json_each(?) WHERE value=question_id)`)
+      WHERE user_id=? AND course=? AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(?::jsonb) WHERE value=question_id)`)
       .bind(scope.user, scope.course, JSON.stringify(state.questionIds)).all<{ question_id: string; flagged: number }>();
     for (const record of records.results) {
       if (record.flagged) flags.add(record.question_id);
@@ -507,7 +507,7 @@ export async function backfillPublicHealthScores(cursor?: string) {
   const course = findCourse(publicHealthRepair.course);
   if (!course) throw new FinalsError("This course is unavailable.", 404);
   const rows = await db().prepare(`SELECT * FROM finals_attempts WHERE course=? AND submitted_at IS NOT NULL
-    AND id>? AND EXISTS (SELECT 1 FROM json_each(state, '$.questionIds') WHERE value=?)
+    AND id>? AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(state::jsonb->'questionIds') WHERE value=?)
     ORDER BY id LIMIT 26`).bind(course.id, cursor ?? "", publicHealthRepair.questionId)
     .all<AttemptRow & { user_id: string }>();
   const batch = rows.results.slice(0, 25);

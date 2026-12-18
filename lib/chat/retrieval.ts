@@ -83,8 +83,8 @@ function chunksAt(thread: string, owner: string, ids: string[], match: string) {
           `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_search s
       JOIN chat_attachment_chunks c ON s.item_id=c.id
       JOIN chat_attachments a ON a.id=c.attachment_id
-      WHERE chat_search MATCH ? AND s.kind='chunk' AND s.thread_id=? AND a.user_id=? AND a.id IN (${param})
-      ORDER BY bm25(chat_search) LIMIT 36`,
+      WHERE to_tsvector('simple',s.content) @@ websearch_to_tsquery('simple',?) AND s.kind='chunk' AND s.thread_id=? AND a.user_id=? AND a.id IN (${param})
+      ORDER BY item_id LIMIT 36`,
         )
         .bind(match, thread, owner, ...ids)
         .all<Chunk>()
@@ -360,8 +360,8 @@ async function searchHistory(
     ? (
         await db()
           .prepare(
-            `SELECT item_id AS id FROM chat_search WHERE chat_search MATCH ? AND thread_id=?
-      AND kind='message' ORDER BY bm25(chat_search) LIMIT 30`,
+            `SELECT item_id AS id FROM chat_search WHERE to_tsvector('simple',content) @@ websearch_to_tsquery('simple',?) AND thread_id=?
+      AND kind='message' ORDER BY item_id LIMIT 30`,
           )
           .bind(fts, thread)
           .all<{ id: string }>()

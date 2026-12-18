@@ -131,6 +131,7 @@ export function modelCapabilityNote(model: Model) {
 }
 
 export function compactModelName(label: string) {
+  if (label === "DeepSeek V4.1 Flash 1017") return "DeepSeek V4.1 Flash 1214";
   return label
     .replace(/\s+1017$/i, "")
     .replace(/\s+Next$/i, "")

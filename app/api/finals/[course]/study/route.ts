@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {getChatGPTUser} from "@/app/chatgpt-auth";
+import {getAccount} from "@/app/account";
 import {findCourse} from "@/lib/finals/catalog";
 import {db, json, FinalsError, errorResponse, requireApiUser} from "@/lib/finals/db";
 import {safeStudyLink} from "@/lib/finals/study-items";
@@ -20,7 +20,7 @@ export async function GET(request:Request,{params}:Context) {
   try {
     const {course}=await params;
     if(!findCourse(course))throw new FinalsError("Unknown course.",404);
-    const user=await getChatGPTUser();
+    const user=await getAccount();
     if(!user)return json({account:null,items:[]});
     const after=new URL(request.url).searchParams.get("after")||"";
     const rows=await db().prepare("SELECT id,payload FROM finals_study_items WHERE user_id=? AND course=? AND id>? ORDER BY id LIMIT 50")

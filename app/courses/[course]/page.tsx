@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { chatAllowed } from "@/lib/chat/access";
-import { getChatGPTUser } from "@/app/chatgpt-auth";
+import { getAccount } from "@/app/account";
 import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
 import { CourseWorkspace } from "@/components/finals/CourseWorkspace";
 import { GuestPractice } from "@/components/finals/GuestPractice";
@@ -36,7 +36,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const search = await searchParams;
   const get = (name: string) => (typeof search[name] === "string" ? search[name] : undefined);
   const view = get("view");
-  const user = await getChatGPTUser();
+  const user = await getAccount();
   if (view === "ask" || view === "tutor") {
     const picked = [...new Set([search.document].flat())].flatMap(id=>{
       const doc=catalog.data.documents.find(d=>d.id===id);
@@ -67,7 +67,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   }
   const returnTo = path + (returnParams.size ? "?" + returnParams : "");
 
-  const canChat = chatAllowed(user?.userId);
+  const canChat = chatAllowed(user);
 
   const activity =
     user && current === "practice" && !get("attempt")

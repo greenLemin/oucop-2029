@@ -1,30 +1,117 @@
 import handler from "vinext/server/fetch-handler";
-import { runWithConnectorBinding } from "../lib/connector-context";
-import type { ConnectorBinding } from "../lib/connector-contract.mjs";
+import { createClient, type Session } from "@supabase/supabase-js";
+import { safeRelativeReturnPath } from "../lib/account-links";
+
+function sessionCookies(headers: Headers, session?: Session) {
+  for (const [key, value, ttl] of [
+    ["access", session?.access_token, session?.expires_in],
+    ["refresh", session?.refresh_token, 2592000],
+  ] as const)
+    headers.append(
+      "Set-Cookie",
+      `oucop_${key}=${value || ""}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${value ? ttl : 0}`,
+    );
+}
+
+function loginForm(message = "", status = 200) {
+  return new Response(
+    `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in · OUCOP 2029</title><style>body{font:16px system-ui;color:#202935;background:#f6f5f2}main{max-width:360px;margin:10vh auto;padding:2rem;background:white;border-radius:16px}input,button{box-sizing:border-box;width:100%;font:inherit;padding:.8rem;margin:.5rem 0 1rem;border:1px solid #ccc;border-radius:8px}button{background:#782c37;color:white;cursor:pointer}button+button{background:white;color:#782c37}a{color:#782c37}</style>
+<main><small>OUCOP 2029</small><h1>Sign in</h1><p>${message}</p><form method="post"><label>Email<input required name="email" type="email" autocomplete="email"></label><label>Password<input required name="password" type="password" minlength="8" autocomplete="current-password"></label><button name="action" value="login">Sign in</button><button name="action" value="create">Create account</button></form><a href="/">Continue as guest</a></main></html>`,
+    {
+      status,
+      headers: {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy":
+          "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+      },
+    },
+  );
+}
 
 const worker = {
-  fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext<{ CONNECTORS?: ConnectorBinding }>) {
-    let binding = ctx.props?.CONNECTORS;
-    // Local preview emulates the same request-scoped capability. This branch and
-    // the auxiliary service binding are absent from production builds.
-    if (import.meta.env.DEV && !binding && env.CONNECTORS) {
-      const preview = env.CONNECTORS;
-      const expiresAt = Date.now() + 60_000;
-      binding = {
-        async getContext() {
-          if (Date.now() >= expiresAt) return { status: "request_context_expired" };
-          return preview.getContext?.() ?? { status: "binding_unavailable" };
+  async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
+    const url = new URL(request.url);
+    const cookie = request.headers.get("cookie") || "";
+    const refresh = cookie.match(/(?:^|;\s*)oucop_refresh=([^;]+)/)?.[1];
+    const auth = () =>
+      createClient(env.SUPABASE_URL, env.SUPABASE_PUBLISHABLE_KEY, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
         },
-        async invoke(connectorId, actionName, args) {
-          if (Date.now() >= expiresAt) {
-            return { status: "request_context_expired", message: "This request has expired. Please try again." };
-          }
-          return preview.invoke(connectorId, actionName, args);
-        },
-      };
+      }).auth;
+    if (url.pathname === "/signin" || url.pathname === "/signout") {
+      const headers = new Headers({
+        Location: safeRelativeReturnPath(
+          url.searchParams.get("return_to") || "/",
+        ),
+        "Cache-Control": "no-store",
+      });
+      if (
+        request.headers.get("sec-fetch-site") === "cross-site" &&
+        url.pathname === "/signout"
+      )
+        return new Response(null, { status: 403 });
+      if (url.pathname === "/signout") {
+        const access = cookie.match(/(?:^|;\s*)oucop_access=([^;]+)/)?.[1];
+        if (access) await auth().admin.signOut(access, "local");
+        sessionCookies(headers);
+      } else {
+        if (request.method === "GET") return loginForm();
+        if (
+          request.method !== "POST" ||
+          request.headers.get("origin") !== url.origin
+        )
+          return new Response(null, { status: 403 });
+        const form = await request.formData();
+        const credentials = {
+          email: String(form.get("email")).trim(),
+          password: String(form.get("password")),
+        };
+        const client = auth();
+        const { data, error } =
+          form.get("action") === "create"
+            ? await client.signUp({
+                ...credentials,
+                options: { emailRedirectTo: url.origin + "/signin" },
+              })
+            : await client.signInWithPassword(credentials);
+        if (error)
+          return loginForm(
+            error.status === 429
+              ? "Too many attempts. Try again later."
+              : "Check your email and password, then try again.",
+            400,
+          );
+        if (!data.session)
+          return loginForm(
+            "Check your email to confirm your account, then sign in.",
+          );
+        sessionCookies(headers, data.session);
+      }
+      return new Response(null, { status: 303, headers });
     }
-    return runWithConnectorBinding(binding, () => handler.fetch(request, env, ctx));
+    let session: Session | null = null;
+    if (refresh && !cookie.includes("oucop_access=")) {
+      const result = await auth().refreshSession({ refresh_token: refresh });
+      session = result.data.session;
+      if (session) {
+        const headers = new Headers(request.headers);
+        headers.set(
+          "cookie",
+          cookie + "; oucop_access=" + session.access_token,
+        );
+        request = new Request(request, { headers });
+      }
+    }
+    const response = await handler.fetch(request, env, ctx);
+    if (!session) return response;
+    const updated = new Response(response.body, response);
+    sessionCookies(updated.headers, session);
+    return updated;
   },
 };
-
 export default worker;

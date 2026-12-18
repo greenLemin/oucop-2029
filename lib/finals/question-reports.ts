@@ -104,13 +104,13 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category) {
     };
     let response;
     try {
-      response = await completeWithOu({ ...request, schema: judgmentSchema }, config.STUDY_AI_API_KEY, 19_000, {
+      response = await completeWithOu({ ...request, schema: judgmentSchema }, config.OU_LITELLM_API_KEY, 19_000, {
         signal, admission: { user: scope.user, pool: "question-report" },
         onAdmitted: () => recordCall(scope.user, "question-report"),
       });
     } catch (cause) {
       if (!(cause instanceof OuError) || cause.kind !== "parameter" && cause.kind !== "bad_request" || cause.parameter !== "response_format") throw cause;
-      response = await completeWithOu(request, config.STUDY_AI_API_KEY, 16_000, {
+      response = await completeWithOu(request, config.OU_LITELLM_API_KEY, 16_000, {
         signal, admission: { user: scope.user, pool: "question-report" },
         onAdmitted: () => recordCall(scope.user, "question-report"),
       });
@@ -174,7 +174,7 @@ async function processReport(report: Report) {
         content: JSON.stringify({ question: item.question, category: report.category, rationale: item.feedback.rationale,
           key: item.feedback.answer, writtenKey: item.feedback.fieldResults?.map(({ label, expected, unit }) => ({ label, expected, unit })),
           passages: evidence.slice(0, 4).map(({ text }) => text) }),
-      }, config.STUDY_AI_API_KEY, 16_000, {
+      }, config.OU_LITELLM_API_KEY, 16_000, {
         signal, admission: { user: scope.user, pool: "question-report" },
         onAdmitted: () => recordCall(scope.user, "question-report"),
       });

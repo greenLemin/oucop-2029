@@ -1,9 +1,9 @@
 import {admitProviderCall,releaseProviderCall,type AdmissionInput} from "./ai-admission";
-import { edition, editionPages } from "./editions";
-import { findCourse } from "./catalog";
+import { database } from "@/db";
+
 import { z } from "zod";
-import { bucket, config, FinalsError, isFinalsError } from "./db";
-import { askTerms, findEvidence, tokens, excerpt, overlappingPassages } from "./evidence";
+import { config, FinalsError } from "./db";
+import { askTerms, tokens, excerpt, overlappingPassages } from "./evidence";
 import { fileAvailable } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
@@ -23,21 +23,9 @@ type RetrievalOptions = {
   documentIds?: string[];
 };
 const model = config.FINALS_EMBEDDING_MODEL?.trim() || "Qwen3 VL Embedding 8B";
-const embeddingEndpoint = config.FINALS_EMBEDDING_ENDPOINT?.trim() || "https://litellm.lib.ou.edu/v1/embeddings";
+const embeddingEndpoint = config.FINALS_EMBEDDING_ENDPOINT?.trim() || config.OU_LITELLM_BASE_URL?.replace(/\/$/,"") + "/embeddings";
 const requestedDimensions = Math.max(128, Math.min(1_024,
   Number.parseInt(config.FINALS_EMBEDDING_DIMENSIONS ?? "512", 10) || 512));
-function shortDigest(value: string) {
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < value.length; index++) {
-    hash ^= value.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
-}
-const embeddingNamespace = model.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") +
-  "-" + requestedDimensions + "-" + shortDigest([embeddingEndpoint, model, requestedDimensions, "text-page-v2"].join("\n"));
-const batchSize = 32;
-const maxEmbeddingPageChars = 1_800;
 const maxCorpusBytes = 9_000_000;
 const purposes = ["teaching", "reference", "formula", "practice", "key", "noncontent"] as const;
 const pageSchema = z.object({
@@ -51,13 +39,7 @@ type Corpus = z.infer<typeof schema>;
 type SearchPage = Corpus["pages"][number] & { terms: Set<string>; lower: string };
 type Index = { revision: string; manifest?: string; documents: number; pages: SearchPage[]; frequencies: Map<string, number> };
 const cache = new Map<string, { index: Index; until: number }>();
-const vectorCache = new Map<string, { revision: string; value: Float32Array | null; until: number }>();
 let queryEmbeddingCooldownUntil = 0;
-const root = (course: string) => "finals-index/" + course + "/";
-const corpusKey = (course: string) => root(course) + "corpus.json";
-const vectorKey = (course: string, revision: string) => root(course) + revision + "/" + embeddingNamespace + "-vectors.bin";
-const draftVectorKey = (course: string, revision: string) => root(course) + revision + "/" + embeddingNamespace + "-draft.bin";
-
 async function hashBytes(bytes: Uint8Array<ArrayBuffer>) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -69,25 +51,27 @@ function manifestDigest(data: CourseData) {
   return hashBytes(new TextEncoder().encode(JSON.stringify(identity)));
 }
 
-// Apply only to the exact preceding R2 catalog. A fresh full import takes precedence.
 async function readCorpus(course: string, head = false) {
-  const object = head ? await bucket().head(corpusKey(course)) : await bucket().get(corpusKey(course));
-  const update = edition(course);
-  const previous = object?.customMetadata;
-  const patch = update && previous?.manifest === update.before && previous.revision ? update : undefined;
-  if (!object) return null;
-  return {
-    size: object.size,
-    customMetadata: patch ? { manifest: patch.after, revision: await hashBytes(new TextEncoder().encode(previous?.revision + patch.after)) } : previous,
-    async json(): Promise<Corpus> {
-      const base = await (object as R2ObjectBody).json<Corpus>();
-      if (!patch || base.course !== course) return base;
-      const data = findCourse(course)!.data;
-      if (await manifestDigest(data) !== patch.after) throw new Error("Mismatched course edition");
-      return { course, documents: data.documents.map(({id, sha256, pages}) => ({id, sha256, pages})),
-        pages: [...base.pages.filter(p => !Object.hasOwn(patch.files, p.documentId)), ...editionPages(data, patch)] };
-    },
-  };
+  const client=database();
+  const {data,error}=await client.from("courses").select("manifest,revision").eq("id",course).maybeSingle();
+  if(error)throw new FinalsError("Course index unavailable.",503);
+  if(!data)return null;
+  const metadata={manifest:String(data.manifest),revision:String(data.revision)};
+  return {size:0,customMetadata:metadata,async json():Promise<Corpus>{
+    if(head)throw Error("Metadata only");
+    const {data:documents,error}=await client.from("documents").select("id,sha256,pages").eq("course",course);
+    if(error||!documents)throw Error("Missing documents");
+    const total=documents.reduce((sum,d)=>sum+d.pages,0);
+    const groups=await Promise.all(Array.from({length:Math.ceil(total/500)},async(_,i)=>{
+      const {data,error}=await client.from("pages").select("documentId:document_id,page,purpose,text:body").eq("course",course)
+        .order("document_id").order("page").range(i*500,i*500+499);
+      if(error||!data)throw Error("Missing pages");
+      return data;
+    }));
+    const pages=groups.flat();
+    if(pages.length!==total)throw Error("Incomplete index");
+    return {course,documents,pages};
+  }};
 }
 
 async function currentCorpusRevision(course: string, manifest: string) {
@@ -194,9 +178,9 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   const bytes = new TextEncoder().encode(JSON.stringify(corpus));
   const revision = await hashBytes(bytes);
   const manifest = await manifestDigest(scope.data);
-  await bucket().put(corpusKey(scope.course), bytes, { customMetadata: { revision, manifest }, httpMetadata: { contentType: "application/json" } });
+  const {error}=await database().rpc("replace_corpus",{course_id:scope.course,expected_manifest:manifest,new_revision:revision,items:corpus.pages});
+  if(error)throw new FinalsError("Course update failed.",503);
   cache.delete(scope.course);
-  vectorCache.delete(scope.course);
   return { documents: originals.size, pages: pageKeys.size, revision };
 }
 
@@ -217,6 +201,7 @@ async function getIndex(course: string, manifest?: string, currentRevision?: str
     return { ...page, terms, lower: page.text.toLowerCase() };
   });
   const index = { revision, manifest: object.customMetadata?.manifest, documents: corpus.documents.length, pages, frequencies };
+  for(const [key,entry] of cache)if(entry.until<=Date.now()||cache.size>=2)cache.delete(key);
   cache.set(course, { index, until: Date.now() + 30_000 });
   return index;
 }
@@ -263,7 +248,7 @@ function safeEndpoint(value: string) {
 
 function safeProviderCode(value: unknown) {
   const code = (typeof value === "string" || typeof value === "number" ? String(value) : "").trim();
-  const secret = config.STUDY_AI_API_KEY?.trim();
+  const secret = config.OU_LITELLM_API_KEY?.trim();
   if (!code || code.length > 64 || !/^[a-z][a-z0-9_.:-]*$/i.test(code) || secret && code.includes(secret) ||
     !/(?:auth|api[-_]?key|permission|forbidden|model|not[-_]?found|rate[-_]?limit|quota|billing|invalid|bad[-_]?request|validation|upstream|server[-_]?error|service[-_]?unavailable|timeout|proxy)/i.test(code) ||
     /^(?:sk|bearer|api[-_]?key)[-_:]/i.test(code)) return null;
@@ -357,11 +342,11 @@ type ModelDiscovery = ProviderDiagnostic & {
 async function discoverEmbeddingModel(): Promise<ModelDiscovery> {
   const endpoint = modelsEndpoint();
   const unavailable = { endpoint, listed: null, status: null, contentType: null, providerCode: null, messageCategory: null };
-  if (!endpoint || !config.STUDY_AI_API_KEY?.trim()) return unavailable;
+  if (!endpoint || !config.OU_LITELLM_API_KEY?.trim()) return unavailable;
   try {
     const response = await fetch(endpoint, {
       method: "GET",
-      headers: { Authorization: "Bearer " + config.STUDY_AI_API_KEY.trim(), Accept: "application/json" },
+      headers: { "User-Agent": "P2-Finals-Launcher/1.0", "X-Request-Id": crypto.randomUUID(), Authorization: "Bearer " + config.OU_LITELLM_API_KEY.trim(), Accept: "application/json" },
       signal: AbortSignal.timeout(6_000),
     });
     const contentType = safeContentType(response);
@@ -380,13 +365,13 @@ async function discoverEmbeddingModel(): Promise<ModelDiscovery> {
 
 async function embeddings(input: string[], signal?: AbortSignal, timeoutMs = 25_000, identity?:AdmissionInput): Promise<EmbeddingResult> {
   const user=identity??{user:"index-service",pool:"diagnostic"};
-  if(!config.STUDY_AI_API_KEY?.trim()||config.FINALS_LIVE_AI==="false"||(timeoutMs<=10_000&&queryEmbeddingCooldownUntil>Date.now()))throw new EmbeddingError();
+  if(!config.OU_LITELLM_API_KEY?.trim()||config.FINALS_LIVE_AI==="false"||(timeoutMs<=10_000&&queryEmbeddingCooldownUntil>Date.now()))throw new EmbeddingError();
   const lease=await admitProviderCall(user);
   try{return await requestEmbeddings(input,signal,timeoutMs)}finally{await releaseProviderCall(lease).catch(()=>{})}
 }
 async function requestEmbeddings(input: string[], signal: AbortSignal|undefined, timeoutMs:number): Promise<EmbeddingResult> {
   signal?.throwIfAborted();
-  if (config.FINALS_LIVE_AI === "false" || !config.STUDY_AI_API_KEY?.trim()) throw new EmbeddingError();
+  if (config.FINALS_LIVE_AI === "false" || !config.OU_LITELLM_API_KEY?.trim()) throw new EmbeddingError();
   const query = timeoutMs <= 10_000;
   if (query && queryEmbeddingCooldownUntil > Date.now()) throw new EmbeddingError();
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -394,7 +379,7 @@ async function requestEmbeddings(input: string[], signal: AbortSignal|undefined,
   try {
     response = await fetch(embeddingEndpoint, {
       method: "POST", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      headers: { Authorization: "Bearer " + config.STUDY_AI_API_KEY.trim(), "Content-Type": "application/json" },
+      headers: { "User-Agent": "P2-Finals-Launcher/1.0", "X-Request-Id": crypto.randomUUID(), Authorization: "Bearer " + config.OU_LITELLM_API_KEY.trim(), "Content-Type": "application/json" },
       body: JSON.stringify({ model, input }),
     });
   } catch {
@@ -462,91 +447,42 @@ export async function embeddingProbe() {
   };
 }
 
-type Progress = { next: number; dimensions: number };
-function readProgress(object: R2Object | null): Progress | null {
-  const next = Number(object?.customMetadata?.next);
-  const dimensions = Number(object?.customMetadata?.dimensions);
-  return Number.isInteger(next) && next > 0 && Number.isInteger(dimensions) && dimensions >= 128 && dimensions <= 1_024
-    ? { next, dimensions } : null;
-}
-
 export async function corpusStatus(course: string) {
-  const index = await getIndex(course);
-  if (!index) return null;
-  const vector = await bucket().head(vectorKey(course, index.revision));
-  const current = vector ? null : readProgress(await bucket().head(draftVectorKey(course, index.revision)));
-  return {
-    documents: index.documents, pages: index.pages.length, searchable: index.pages.filter(({ text, purpose }) => text.trim() && purpose !== "noncontent").length,
-    embedded: vector ? index.pages.length : current?.next ?? 0, vectorReady: Boolean(vector),
-  };
+  const index=await getIndex(course);
+  if(!index)return null;
+  const client=database();
+  const [total,pending]=await Promise.all([client.from("chunks").select("id",{count:"exact",head:true}).eq("course",course),
+    client.from("chunks").select("id",{count:"exact",head:true}).eq("course",course).is("embedding",null)]);
+  if(total.count===null||pending.count===null)throw new FinalsError("Index unavailable.",503);
+  return {documents:index.documents,pages:index.pages.length,searchable:index.pages.filter(p=>p.text.trim()&&p.purpose!=="noncontent").length,
+    chunks:total.count,embedded:total.count-pending.count,vectorReady:total.count>0&&!pending.count};
 }
 
 export async function indexEmbeddingBatch(course: string) {
-  const index = await getIndex(course);
-  if (!index) throw new FinalsError("Import the course corpus first.");
-  const target = vectorKey(course, index.revision);
-  if (await bucket().head(target)) return corpusStatus(course);
-  const key = draftVectorKey(course, index.revision);
-  const draft = await bucket().get(key);
-  const current = readProgress(draft);
-  const start = current?.next ?? 0;
-  try {
-    if (start < index.pages.length) {
-      const pages = index.pages.slice(start, start + batchSize);
-      const { vectors: values } = await embeddings(pages.map((page) =>
-        page.text.replace(/\s+/g, " ").slice(0, maxEmbeddingPageChars) || "Blank course page."));
-      const dimensions = values[0].length;
-      if (values.some(({ length }) => length !== dimensions) || current && current.dimensions !== dimensions) throw new EmbeddingError();
-      const previous = draft ? new Float32Array(await draft.arrayBuffer()) : new Float32Array();
-      if (previous.length !== start * dimensions) throw new EmbeddingError();
-      const batch = new Float32Array((start + pages.length) * dimensions);
-      batch.set(previous);
-      values.forEach((value, i) => batch.set(value, (start + i) * dimensions));
-      const next = start + pages.length;
-      // A conditional write keeps concurrent owner requests from stepping backwards.
-      const saved = await bucket().put(key, batch.buffer, {
-        onlyIf: draft ? { etagMatches: draft.etag } : { etagDoesNotMatch: "*" },
-        customMetadata: { next: String(next), dimensions: String(dimensions) },
-      });
-      return saved ? { embedded: next, pages: index.pages.length, vectorReady: false } : corpusStatus(course);
-    }
-    if (!current || !draft) throw new EmbeddingError();
-    const destination = await draft.arrayBuffer();
-    if (destination.byteLength !== index.pages.length * current.dimensions * Float32Array.BYTES_PER_ELEMENT) throw new EmbeddingError();
-    await bucket().put(target, destination, {
-      customMetadata: { model, dimensions: String(current.dimensions) },
-    });
-    vectorCache.delete(course);
-    return corpusStatus(course);
-  } catch (error) {
-    if (isFinalsError(error)) throw error;
-    const status = error instanceof EmbeddingError && error.status;
-    throw new FinalsError("OU embeddings are unavailable" + (status ? " (HTTP " + status + ")" : "") + ". Full-text search remains active.", 503);
+  const client=database();
+  const {data,error}=await client.from("chunks").select("id,body").eq("course",course).is("embedding",null).order("id").limit(32);
+  if(error||!data)throw new FinalsError("Index unavailable.",503);
+  if(data.length){
+    const {vectors}=await embeddings(data.map(row=>row.body));
+    const saved=await client.rpc("save_embeddings",{items:data.map((row,i)=>({id:row.id,embedding:Array.from(vectors[i])}))});
+    if(saved.error)throw new FinalsError("Embedding save failed.",503);
   }
+  return corpusStatus(course);
 }
 
-async function semanticQuery(course: string, index: Index, query: string, signal?: AbortSignal, identity?:AdmissionInput) {
+async function hybridRanks(course:string,index:Index,query:string,vector?:number[],docs?:string[]) {
+  const {data,error}=await database().rpc("hybrid_search",{course_id:course,keywords:askTerms(query).slice(0,16).join(" OR "),
+    query_vector:vector??null,doc_ids:docs??null,limit_count:60});
+  if(error||!data?.length)return null;
+  const scores=new Map<string,number>();
+  for(const hit of data)scores.set(hit.document_id+":"+hit.page,Number(hit.score)*140);
+  return (i:number)=>scores.get(index.pages[i].documentId+":"+index.pages[i].page)??0;
+}
+
+async function semanticQuery(course:string,index:Index,query:string,signal?:AbortSignal,identity?:AdmissionInput) {
+  const result=await embeddings([query.slice(0,1100)],signal,6000,identity).catch(()=>null);
   signal?.throwIfAborted();
-  const prior = vectorCache.get(course);
-  let value = prior?.value ?? null;
-  if (!prior || prior.revision !== index.revision || prior.until < Date.now()) {
-    const object = await waitForRead(bucket().get(vectorKey(course, index.revision)), signal);
-    value = object ? new Float32Array(await waitForRead(object.arrayBuffer(), signal)) : null;
-    vectorCache.set(course, { value, revision: index.revision, until: Date.now() + 30_000 });
-  }
-  signal?.throwIfAborted();
-  if (!value || !query.trim()) return null;
-  const dimensions = value.length / index.pages.length;
-  if (dimensions < 128 || dimensions > 1_024 || !Number.isInteger(dimensions)) return null;
-  const { vectors: [vector] } = await embeddings([query.slice(0, 1100)], signal, 6_000,identity);
-  if (vector.length !== dimensions) return null;
-  const vectors = value;
-  return (pageIndex: number) => {
-    const start = pageIndex * dimensions;
-    let score = 0;
-    for (let i = 0; i < dimensions; i++) score += vectors[start + i] * vector[i];
-    return Math.max(0, score - 0.22) * 12;
-  };
+  return hybridRanks(course,index,query,result?Array.from(result.vectors[0]):undefined);
 }
 
 function questionLabel(n: number) {
@@ -669,7 +605,7 @@ export async function retrieveEvidence(
   const { purpose, signal, maxExcerptChars } = opts;
   const started = Date.now();
   signal?.throwIfAborted();
-  function result(strategy: "bundled" | "lexical" | "hybrid" | "exact" | "empty", evidence: Evidence[]) {
+  function result(strategy: "lexical" | "hybrid" | "exact" | "empty", evidence: Evidence[]) {
     console.info("finals_retrieval", {
       course: scope.course, purpose, objectiveId: topic, strategy, count: evidence.length, elapsedMs: Date.now() - started,
     });
@@ -712,11 +648,7 @@ export async function retrieveEvidence(
   const allowKey = purpose !== "hint" && (wantsKey || Boolean(variant && inferReference));
   const includeAssignmentKeys = inferReference;
   if (!courseAsk && !opts.survey && !words.length && !variant) return result("empty", []);
-  // Exam generation may fall back to bundled text and then to the verifier
-  // backed general-knowledge path. Tutor and materials views still require
-  // a current source index because they present citations directly.
-  const requiresCurrentIndex = courseAsk || (scope.customOnly && purpose === "materials");
-  const manifest = requiresCurrentIndex || purpose==="generation" ? await manifestDigest(scope.data) : undefined;
+  const manifest = await manifestDigest(scope.data);
   const currentRevision = courseAsk && manifest
     ? await waitForRead(currentCorpusRevision(scope.course, manifest), signal).catch(() => undefined) : undefined;
   const index = courseAsk && !currentRevision ? null : await waitForRead(getIndex(scope.course, manifest, currentRevision), signal).catch(() => null);
@@ -726,15 +658,7 @@ export async function retrieveEvidence(
       console.warn("finals_retrieval_unavailable", { course: scope.course, purpose, elapsedMs: Date.now() - started });
       throw new FinalsError("Course materials are still being prepared. You can open your saved exams from Practice.", 503);
     }
-    if (requiresCurrentIndex) throw new FinalsError("Course materials are still being prepared. Your saved exams are available.", 503);
-    if (question && !inferReference) return result("empty", []);
-    return result("bundled", findEvidence(scope.data, query, topic, opts.survey, {
-      maxExcerptChars,
-      includeDocument: (doc) => (!opts.documentIds?.length||opts.documentIds.includes(doc.id)) && (purpose!=="generation"||!["exam","exam-key","scope-guide"].includes(doc.kind)) && (includeAssignmentKeys || doc.kind !== "assignment-key") &&
-        (purpose !== "materials" || !opts.materialsGroup || doc.group === opts.materialsGroup),
-      includePage: ({ documentId, page }) => (!activeTeaching || finalTeachingPage(scope.data, documentId, page)) &&
-        (!lectureDocs || lectureDocs.has(documentId) && (!Number.isFinite(requestedPage) || page === requestedPage)),
-    }));
+    throw new FinalsError("Course materials are still being prepared. Your saved exams are available.", 503);
   }
   if (!opts.survey && !words.length && !variant) return result("empty", []);
   const objective = scope.data.objectives.find(({ id }) => id === topic);
@@ -862,14 +786,7 @@ export async function retrieveWorkspaceCourseEvidence(
   const requestedPage=Number(/\b(?:page|slide|p\.)\s*#?\s*(\d{1,4})\b/i.exec(query)?.[1]);
   const revision=await waitForRead(currentCorpusRevision(scope.course,required),signal);
   const corpus=revision?await waitForRead(getIndex(scope.course,required,revision),signal):null;
-  if(!corpus){
-    // Only the catalog's own versioned text can be used during index downtime.
-    return findEvidence(scope.data,query,undefined,false,{
-      includeDocument:d=>(!selected||selected.has(d.id))&&!["exam","exam-key","assignment-key","scope-guide"].includes(d.kind),
-      includePage:p=>(!requestedPage||selected?.size!==1||p.page===requestedPage)&&finalTeachingPage(scope.data,p.documentId,p.page),maxExcerptChars:1250
-    }).map(({source,text},i)=>({source,text,score:6-i}));
-  }
-
+  if(!corpus)throw new FinalsError("Course index unavailable.",503);
   // A named practice item is different from a general search of the
   // teaching slides. Use the exact booklet and key from this same corpus.
   const reference = tutorPrompt && !selected ? inferredPracticeReference(tutorPrompt) : undefined;
@@ -879,17 +796,8 @@ export async function retrieveWorkspaceCourseEvidence(
   }) : [];
   const terms = askTerms([query, ...exact.map(({ text }) => text)].join(" ")).slice(0, 24);
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
-  let vector: Float32Array | undefined;
-  let values: Float32Array | undefined;
-  if (revision && embedding?.alias === model && embedding.values.length >= requestedDimensions) {
-    const stored = await waitForRead(bucket().get(vectorKey(scope.course, revision)), signal);
-    if (stored?.size === corpus.pages.length * requestedDimensions * 4) {
-      vector = Float32Array.from(embedding.values.slice(0, requestedDimensions));
-      const norm = Math.hypot(...vector) || 1;
-      for (let i = 0; i < vector.length; i++) vector[i] /= norm;
-      values = new Float32Array(await waitForRead(stored.arrayBuffer(), signal));
-    }
-  }
+  const ranks=await hybridRanks(scope.course,corpus,query,embedding?.alias===model&&embedding.values.length>=requestedDimensions
+    ?Array.from(embedding.values.slice(0,requestedDimensions)):undefined,selected?[...selected]:undefined).catch(()=>null);
 
   const hint=/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt??query);
   const weights=new Map(terms.map(term=>[term,Math.min(5,Math.log(1+corpus.pages.length/(1+(corpus.frequencies.get(term)??0))))]));
@@ -911,11 +819,7 @@ export async function retrieveWorkspaceCourseEvidence(
     }
     score+=hits*hits/Math.max(terms.length,1);
     if(requestedPage===page.page&&(selected||score>0))score+=12;
-    if (values && vector) {
-      let similarity = 0;
-      for (let j = 0; j < vector.length; j++) similarity += values[i * vector.length + j] * vector[j];
-      score += Math.max(0, similarity - 0.26) * 8;
-    }
+    score+=ranks?.(i)??0;
     if (!score && !selected) return [];
     return [{ page, document, score }];
   }).sort((a, b) => b.score - a.score);
@@ -946,7 +850,8 @@ export async function lecturePages(scope: CorpusScope, objectives: CourseData["o
   const index = await waitForRead(getIndex(scope.course, manifest), signal).catch(() => null);
   signal.throwIfAborted();
   const pages: Evidence[] = [];
-  for (const p of index?.pages ?? data.pages) {
+  if (!index) throw new FinalsError("Full lecture text is temporarily unavailable. Resume when the index is ready.",503);
+  for (const p of index.pages) {
     const doc = docs.get(p.documentId);
     if (!doc || !p.text.trim() || !finalTeachingPage(data, doc.id, p.page) ||
         ("purpose" in p && ["practice", "key", "noncontent"].includes(String(p.purpose)))) continue;

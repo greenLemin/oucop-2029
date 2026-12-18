@@ -1,10 +1,10 @@
 import { configuredProfiles } from "../lib/chat/provider";
 import { probeEmbedding, probeModel } from "../lib/chat/probe";
 
-const credential = process.env.STUDY_AI_API_KEY?.trim();
+const credential = process.env.OU_LITELLM_API_KEY?.trim();
 if (!credential) {
   console.error(
-    "STUDY_AI_API_KEY is absent from this shell. Use the owner-only Verify control on the hosted Site.",
+    "OU_LITELLM_API_KEY is absent from this shell. Use the owner-only Verify control on the hosted Site.",
   );
   process.exit(2);
 }
