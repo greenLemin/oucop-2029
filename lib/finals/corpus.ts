@@ -2,7 +2,7 @@ import {admitProviderCall,releaseProviderCall,type AdmissionInput} from "./ai-ad
 import { database } from "@/db";
 
 import { z } from "zod";
-import { config, FinalsError } from "./db";
+import { config, bucket, FinalsError } from "./db";
 import { askTerms, tokens, excerpt, overlappingPassages } from "./evidence";
 import { fileAvailable } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
@@ -37,48 +37,150 @@ const schema = z.object({
   pages: z.array(pageSchema),
 });
 type Corpus = z.infer<typeof schema>;
-type SearchPage = Corpus["pages"][number] & { terms: Set<string>; lower: string };
-type Index = { revision: string; manifest?: string; documents: number; pages: SearchPage[]; frequencies: Map<string, number> };
+type SearchPage = Corpus["pages"][number] & { terms: Uint32Array; headLower: string };
+type Index = {
+  revision: string;
+  manifest?: string;
+  documents: number;
+  pages: SearchPage[];
+  termIds: Map<string, number>;
+  frequencies: Uint32Array;
+  estimatedBytes: number;
+};
+const maxCacheEntries = 6;
+const maxCacheBytes = 64 * 1024 * 1024;
+const cacheTtlMs = 300_000;
 const cache = new Map<string, { index: Index; until: number }>();
+let cacheBytes = 0;
 let queryEmbeddingCooldownUntil = 0;
+
+function snapshotKey(course: string, revision: string) {
+  return `finals/${course}/corpus-${revision}.json`;
+}
+
+function pageHasTermId(terms: Uint32Array, target: number) {
+  let lo = 0;
+  let hi = terms.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const value = terms[mid];
+    if (value === target) return true;
+    if (value < target) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return false;
+}
+
+function termFrequency(index: Index, term: string) {
+  const id = index.termIds.get(term);
+  return id === undefined ? 0 : index.frequencies[id];
+}
+
+function evictCacheKey(key: string) {
+  const entry = cache.get(key);
+  if (!entry) return;
+  cache.delete(key);
+  cacheBytes = Math.max(0, cacheBytes - entry.index.estimatedBytes);
+}
+
+function storeInCache(course: string, index: Index) {
+  const now = Date.now();
+  evictCacheKey(course);
+  for (const [key, entry] of cache) {
+    if (entry.until <= now) evictCacheKey(key);
+  }
+  while (
+    cache.size >= maxCacheEntries ||
+    (cacheBytes + index.estimatedBytes > maxCacheBytes && cache.size > 0)
+  ) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    evictCacheKey(oldest);
+  }
+  cache.set(course, { index, until: now + cacheTtlMs });
+  cacheBytes += index.estimatedBytes;
+}
+
 async function hashBytes(bytes: Uint8Array<ArrayBuffer>) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function manifestDigest(data: CourseData) {
+export function manifestDigest(data: CourseData) {
   const identity = [...data.documents].sort((a, b) => a.id.localeCompare(b.id))
     .map(({ id, sha256, pages }) => [id, sha256, pages]);
   return hashBytes(new TextEncoder().encode(JSON.stringify(identity)));
 }
 
-async function readCorpus(course: string, head = false) {
-  const client=database();
-  const {data,error}=await client.from("courses").select("manifest,revision").eq("id",course).maybeSingle();
-  if(error)throw new FinalsError("Course index unavailable.",503);
-  if(!data)return null;
-  const metadata={manifest:String(data.manifest),revision:String(data.revision)};
-  return {size:0,customMetadata:metadata,async json():Promise<Corpus>{
-    if(head)throw Error("Metadata only");
-    const {data:documents,error}=await client.from("documents").select("id,sha256,pages").eq("course",course);
-    if(error||!documents)throw Error("Missing documents");
-    const total=documents.reduce((sum,d)=>sum+d.pages,0);
-    const groups=await Promise.all(Array.from({length:Math.ceil(total/500)},async(_,i)=>{
-      const {data,error}=await client.from("pages").select("documentId:document_id,page,purpose,text:body").eq("course",course)
-        .order("document_id").order("page").range(i*500,i*500+499);
-      if(error||!data)throw Error("Missing pages");
-      return data;
-    }));
-    const pages=groups.flat();
-    if(pages.length!==total)throw Error("Incomplete index");
-    return {course,documents,pages};
-  }};
+async function fetchCorpusFromDatabase(course: string): Promise<Corpus> {
+  const client = database();
+  const { data: documents, error } = await client.from("documents").select("id,sha256,pages").eq("course", course);
+  if (error || !documents) throw new FinalsError("Course index unavailable.", 503);
+  const total = documents.reduce((sum, d) => sum + d.pages, 0);
+  const groups = await Promise.all(Array.from({ length: Math.ceil(total / 500) }, async (_, i) => {
+    const { data, error } = await client.from("pages").select("documentId:document_id,page,purpose,text:body").eq("course", course)
+      .order("document_id").order("page").range(i * 500, i * 500 + 499);
+    if (error || !data) throw new FinalsError("Course index unavailable.", 503);
+    return data;
+  }));
+  const pages = groups.flat();
+  if (pages.length !== total) throw new FinalsError("Course index unavailable.", 503);
+  return { course, documents, pages };
+}
+
+async function readCorpus(course: string, head = false, known?: { manifest?: string; revision: string }) {
+  let metadata = known;
+  if (!metadata) {
+    const client = database();
+    const { data, error } = await client.from("courses").select("manifest,revision").eq("id", course).maybeSingle();
+    if (error) throw new FinalsError("Course index unavailable.", 503);
+    if (!data) return null;
+    metadata = { manifest: String(data.manifest), revision: String(data.revision) };
+  }
+  const revision = metadata.revision;
+  return {
+    size: 0,
+    customMetadata: metadata,
+    async json(): Promise<Corpus> {
+      if (head) throw Error("Metadata only");
+      const r2 = bucket();
+      if (r2) {
+        const snapshot = await r2.get(snapshotKey(course, revision));
+        if (snapshot) {
+          if (snapshot.size > maxCorpusBytes) throw new FinalsError("Course index unavailable.", 503);
+          return snapshot.json<Corpus>();
+        }
+        console.warn("corpus_snapshot_missing", { course, revision });
+      }
+      return fetchCorpusFromDatabase(course);
+    },
+  };
+}
+
+export async function currentCorpusRevisions(scopes: { course: string; manifest: string }[]) {
+  const result = new Map<string, string>();
+  if (!scopes.length) return result;
+  const manifestByCourse = new Map(scopes.map(({ course, manifest }) => [course, manifest]));
+  const client = database();
+  const { data, error } = await client
+    .from("courses")
+    .select("id,manifest,revision")
+    .in("id", [...manifestByCourse.keys()]);
+  if (error) throw new FinalsError("Course index unavailable.", 503);
+  for (const row of data ?? []) {
+    const id = String(row.id);
+    const expected = manifestByCourse.get(id);
+    const revision = row.revision ? String(row.revision) : "";
+    if (expected && String(row.manifest) === expected && revision) {
+      result.set(id, revision);
+    }
+  }
+  return result;
 }
 
 async function currentCorpusRevision(course: string, manifest: string) {
-  const object = await readCorpus(course, true);
-  if (object && object.size <= maxCorpusBytes && object.customMetadata?.manifest === manifest)
-    return object.customMetadata.revision || undefined;
+  const revisions = await currentCorpusRevisions([{ course, manifest }]);
+  return revisions.get(course);
 }
 
 export async function generationCorpusReady(scope: CorpusScope) {
@@ -177,31 +279,83 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   const bytes = new TextEncoder().encode(JSON.stringify(corpus));
   const revision = await hashBytes(bytes);
   const manifest = await manifestDigest(scope.data);
-  const {error}=await database().rpc("replace_corpus",{course_id:scope.course,expected_manifest:manifest,new_revision:revision,items:corpus.pages});
-  if(error)throw new FinalsError("Course update failed.",503);
-  cache.delete(scope.course);
+  const key = snapshotKey(scope.course, revision);
+  await bucket().put(key, bytes, {
+    httpMetadata: { contentType: "application/json" },
+    customMetadata: { manifest, revision },
+  });
+  let replaceError: unknown;
+  try {
+    const { error } = await database().rpc("replace_corpus", {
+      course_id: scope.course,
+      expected_manifest: manifest,
+      new_revision: revision,
+      items: corpus.pages,
+    });
+    if (error) replaceError = error;
+  } catch (error) {
+    replaceError = error;
+  }
+  if (replaceError) {
+    await bucket().delete(key).catch(() => {});
+    throw new FinalsError("Course update failed.", 503);
+  }
+  evictCacheKey(scope.course);
   return { documents: originals.size, pages: pageKeys.size, revision };
 }
 
 async function getIndex(course: string, manifest?: string, currentRevision?: string): Promise<Index | null> {
   const prior = cache.get(course);
   if (prior && prior.until > Date.now() && (!manifest || prior.index.manifest === manifest) &&
-    (!currentRevision || prior.index.revision === currentRevision)) return prior.index;
-  const object = await readCorpus(course);
+    (!currentRevision || prior.index.revision === currentRevision)) {
+    cache.delete(course);
+    cache.set(course, prior);
+    return prior.index;
+  }
+  const object = await readCorpus(
+    course,
+    false,
+    currentRevision ? { manifest, revision: currentRevision } : undefined,
+  );
   const revision = object?.customMetadata?.revision;
   if (!object || !revision || object.size > maxCorpusBytes || (manifest && object.customMetadata?.manifest !== manifest) ||
     (currentRevision && revision !== currentRevision)) return null;
   const corpus = await object.json();
   if (corpus.course !== course) return null;
-  const frequencies = new Map<string, number>();
-  const pages = corpus.pages.map((page) => {
-    const terms = new Set(tokens(page.text));
-    for (const term of terms) frequencies.set(term, (frequencies.get(term) ?? 0) + 1);
-    return { ...page, terms, lower: page.text.toLowerCase() };
+  const termIds = new Map<string, number>();
+  const freqCounts: number[] = [];
+  let estimatedBytes = 0;
+  const pages: SearchPage[] = corpus.pages.map((page) => {
+    const pageTokens = tokens(page.text);
+    const ids = new Uint32Array(pageTokens.length);
+    for (let i = 0; i < pageTokens.length; i++) {
+      const term = pageTokens[i];
+      let id = termIds.get(term);
+      if (id === undefined) {
+        id = termIds.size;
+        termIds.set(term, id);
+        freqCounts.push(0);
+      }
+      freqCounts[id]++;
+      ids[i] = id;
+    }
+    ids.sort();
+    const headLower = page.text.slice(0, 48).toLowerCase();
+    estimatedBytes += page.text.length * 2 + headLower.length * 2 + ids.byteLength + 96;
+    return { ...page, terms: ids, headLower };
   });
-  const index = { revision, manifest: object.customMetadata?.manifest, documents: corpus.documents.length, pages, frequencies };
-  for(const [key,entry] of cache)if(entry.until<=Date.now()||cache.size>=2)cache.delete(key);
-  cache.set(course, { index, until: Date.now() + 30_000 });
+  const frequencies = Uint32Array.from(freqCounts);
+  estimatedBytes += termIds.size * 64 + frequencies.byteLength;
+  const index: Index = {
+    revision,
+    manifest: object.customMetadata?.manifest,
+    documents: corpus.documents.length,
+    pages,
+    termIds,
+    frequencies,
+    estimatedBytes,
+  };
+  storeInCache(course, index);
   return index;
 }
 
@@ -687,7 +841,13 @@ export async function retrieveEvidence(
     ? null
     : await semanticQuery(scope.course, index, query, signal,scope.user?{user:scope.user,clientIp:scope.clientIp,pool:scope.anonymous?"anonymous":"learner"}:undefined).catch(() => null);
   signal?.throwIfAborted();
-  const weight = (term: string) => Math.log(1 + index.pages.length / (2 + (index.frequencies.get(term) ?? 0)));
+  const weight = (term: string) => Math.log(1 + index.pages.length / (2 + termFrequency(index, term)));
+  const wordIds = words.map((term) => ({ term, id: index.termIds.get(term) }));
+  const objectiveTermIds = objectiveTerms
+    ? [...objectiveTerms]
+        .filter((term) => weight(term) > 1.55)
+        .map((term) => ({ term, id: index.termIds.get(term) }))
+    : null;
   const wantsMatzkeResult = isOrdinaryAsk && scope.course === "pharmacokinetics" && /\bmatzke\b/i.test(query) &&
     /\b(?:worked|example|schedule)\b/i.test(query) && /\b(?:dose|daily|amount|schedule|deliver|result)\b/i.test(query);
   const numberedQuestion = question ? questionLabel(Number(question)) : null;
@@ -711,8 +871,10 @@ export async function retrieveEvidence(
     if (group && doc.group !== group && !versionMatch && !lectureDocs && !verified) return [];
     if (key && !allowKey || practice && !versionMatch && !(inferReference && !variant && wantsKey)) return [];
     if (teachingOnly && page.purpose === "formula" && (doc.kind === "exam" || doc.kind === "exam-key")) return [];
-    const hits = words.filter((term) => page.terms.has(term));
-    const objectiveMatches = objectiveTerms ? [...objectiveTerms].filter((term) => page.terms.has(term) && weight(term) > 1.55) : [];
+    const hits = wordIds.filter(({ id }) => id !== undefined && pageHasTermId(page.terms, id)).map(({ term }) => term);
+    const objectiveMatches = objectiveTermIds
+      ? objectiveTermIds.filter(({ id }) => id !== undefined && pageHasTermId(page.terms, id)).map(({ term }) => term)
+      : [];
     const meaning = semantic?.(i) ?? 0;
     const anchor = anchorPages.has(page.documentId + ":" + page.page);
     if (purpose === "generation" && objectiveTerms && !objectiveMatches.length && !verified && meaning < 2) return [];
@@ -750,10 +912,11 @@ export async function retrieveEvidence(
     let supplemental: (typeof evidence)[number] | undefined;
     let bestScore = 0;
     if (missing.length) {
+      const missingIds = missing.map((term) => index.termIds.get(term)).filter((id): id is number => id !== undefined);
       for (const candidate of relevant.slice(0, 32)) {
         if (practiceFormula(candidate)) continue;
         const { page, doc, score } = candidate;
-        if (!missing.some((term) => page.terms.has(term))) continue;
+        if (!missingIds.some((id) => pageHasTermId(page.terms, id))) continue;
         const sameDoc = anchors.filter(({ source }) => source.documentId === doc.id);
         if (sameDoc.length >= 3 && !sameDoc.some(({ source }) => source.page === page.page)) continue;
         for (const text of overlappingPassages(page.text, Math.min(limit, 560))) {
@@ -779,11 +942,14 @@ export async function retrieveWorkspaceCourseEvidence(
   scope: CorpusScope, query: string, selected: ReadonlySet<string> | undefined,
   embedding: { alias: string; values: number[] } | undefined, signal: AbortSignal,
   tutorPrompt?: string,
+  knownRevision?: string | null,
 ) {
   signal.throwIfAborted();
   const required = await manifestDigest(scope.data);
   const requestedPage=Number(/\b(?:page|slide|p\.)\s*#?\s*(\d{1,4})\b/i.exec(query)?.[1]);
-  const revision=await waitForRead(currentCorpusRevision(scope.course,required),signal);
+  const revision = knownRevision !== undefined
+    ? knownRevision ?? undefined
+    : await waitForRead(currentCorpusRevision(scope.course, required), signal);
   const corpus=revision?await waitForRead(getIndex(scope.course,required,revision),signal):null;
   if(!corpus)throw new FinalsError("Course index unavailable.",503);
   // A named practice item is different from a general search of the
@@ -799,7 +965,11 @@ export async function retrieveWorkspaceCourseEvidence(
     ?Array.from(embedding.values.slice(0,requestedDimensions)):undefined,selected?[...selected]:undefined).catch(()=>null);
 
   const hint=/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt??query);
-  const weights=new Map(terms.map(term=>[term,Math.min(5,Math.log(1+corpus.pages.length/(1+(corpus.frequencies.get(term)??0))))]));
+  const termEntries = terms.map((term) => ({
+    term,
+    id: corpus.termIds.get(term),
+    weight: Math.min(5, Math.log(1 + corpus.pages.length / (1 + termFrequency(corpus, term)))),
+  }));
   const titles=new Map(scope.data.documents.map(d=>[d.id,new Set(tokens(d.title))]));
   const teaching = corpus.pages.flatMap((page, i) => {
     const document = documents.get(page.documentId);
@@ -810,11 +980,10 @@ export async function retrieveWorkspaceCourseEvidence(
     if(selected?.size===1&&requestedPage&&page.page!==requestedPage)return [];
     const title=titles.get(document.id)!;
     let score=0,hits=0;
-    for(const term of terms){
-      const weight=weights.get(term)!;
-      if(page.terms.has(term)){score+=weight;hits++;}
+    for(const {term,id,weight} of termEntries){
+      if(id!==undefined&&pageHasTermId(page.terms,id)){score+=weight;hits++;}
       if(title.has(term))score+=0.3*weight;
-      if(terms.length<=3&&page.lower.slice(0,48).includes(term)&&term.length>4)score+=weight;
+      if(terms.length<=3&&page.headLower.includes(term)&&term.length>4)score+=weight;
     }
     score+=hits*hits/Math.max(terms.length,1);
     if(requestedPage===page.page&&(selected||score>0))score+=12;

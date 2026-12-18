@@ -52,21 +52,21 @@ export async function admitProviderCall(input: AdmissionInput) {
       concurrent: Number(config.FINALS_AI_GLOBAL_CONCURRENT) || 96,
     },
   ];
-  await db().batch([
+  const statements = [
     db().prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(now),
     db().prepare("DELETE FROM finals_ai_active WHERE expires_at<=?").bind(now),
-  ]);
-  const statements = scopes.flatMap((scope) => [
-    db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
-      SELECT ?,?,?,? WHERE (
-        SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?
-      )<?`).bind(callId, scope.key, windowStart, expiresAt, scope.key, windowStart, now, scope.callsPerMinute),
-    db().prepare(`INSERT INTO finals_ai_active(call_id,scope_key,expires_at)
-      SELECT ?,?,? WHERE (
-        SELECT COUNT(*) FROM finals_ai_active WHERE scope_key=? AND expires_at>?
-      )<?`).bind(callId, scope.key, now + activeMs, scope.key, now, scope.concurrent),
-  ]);
-  const results = await db().batch(statements);
+    ...scopes.flatMap((scope) => [
+      db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
+        SELECT ?,?,?,? WHERE (
+          SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?
+        )<?`).bind(callId, scope.key, windowStart, expiresAt, scope.key, windowStart, now, scope.callsPerMinute),
+      db().prepare(`INSERT INTO finals_ai_active(call_id,scope_key,expires_at)
+        SELECT ?,?,? WHERE (
+          SELECT COUNT(*) FROM finals_ai_active WHERE scope_key=? AND expires_at>?
+        )<?`).bind(callId, scope.key, now + activeMs, scope.key, now, scope.concurrent),
+    ]),
+  ];
+  const results = (await db().batch(statements)).slice(2);
   if (results.some((result) => Number(result.meta.changes ?? 0) !== 1)) {
     const failed = results.findIndex((result) => Number(result.meta.changes ?? 0) !== 1);
     console.warn("finals_ai_admission_denied", {

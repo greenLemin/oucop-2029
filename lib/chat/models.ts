@@ -35,55 +35,60 @@ async function fingerprint(parts: string[]) {
   ).join("");
 }
 
-async function lookup<T>(scope: Scope) {
-  const result = await db()
-    .prepare(
-      "SELECT payload FROM chat_capabilities WHERE key=? AND fingerprint=?",
-    )
-    .bind(scope.key, scope.fingerprint)
-    .first<string>("payload");
-  return result ? (JSON.parse(result) as T) : undefined;
-}
-
 export async function chatConfiguration() {
   const profiles = configuredProfiles(config.FINALS_CHAT_MODEL_ALIASES);
-  const models = await Promise.all(
-    profiles.map(async (profile) => {
-      const verified = await lookup<VerifiedModel>({
-        key: profile.key,
-        fingerprint: await fingerprint([profile.alias]),
-      });
-      const efforts = profile.efforts.filter((effort) =>
-        verified?.efforts.includes(effort),
-      );
-      return {
-        key: profile.key,
-        alias: profile.alias,
-        label: profile.label,
-        context: profile.context,
-        efforts,
-        defaultEffort: efforts.includes(profile.defaultEffort)
-          ? profile.defaultEffort
-          : (efforts.at(-1) ?? profile.defaultEffort),
-        status: efforts.length
-          ? "verified"
-          : verified
-            ? "unavailable"
-            : "unverified",
-        reason:
-          verified?.reason ??
-          (!verified
-            ? "Run the owner verification to check this model."
-            : undefined),
-        media: profile.media.filter((kind) => verified?.media.includes(kind)),
-        includeUsage: Boolean(verified?.usage),
-      } as const;
-    }),
+  const scopes: Scope[] = await Promise.all([
+    ...profiles.map(async (profile) => ({
+      key: profile.key,
+      fingerprint: await fingerprint([profile.alias]),
+    })),
+    (async () => ({
+      key: embeddingKey,
+      fingerprint: await fingerprint(embeddingAliases()),
+    }))(),
+  ]);
+  const rows = await db().batch<{ payload: string }>(
+    scopes.map((scope) =>
+      db()
+        .prepare(
+          "SELECT payload FROM chat_capabilities WHERE key=? AND fingerprint=?",
+        )
+        .bind(scope.key, scope.fingerprint),
+    ),
   );
-  const embedding = await lookup<VerifiedEmbedding>({
-    key: embeddingKey,
-    fingerprint: await fingerprint(embeddingAliases()),
+  const models = profiles.map((profile, index) => {
+    const raw = rows[index]?.results[0]?.payload;
+    const verified = raw ? (JSON.parse(raw) as VerifiedModel) : undefined;
+    const efforts = profile.efforts.filter((effort) =>
+      verified?.efforts.includes(effort),
+    );
+    return {
+      key: profile.key,
+      alias: profile.alias,
+      label: profile.label,
+      context: profile.context,
+      efforts,
+      defaultEffort: efforts.includes(profile.defaultEffort)
+        ? profile.defaultEffort
+        : (efforts.at(-1) ?? profile.defaultEffort),
+      status: efforts.length
+        ? "verified"
+        : verified
+          ? "unavailable"
+          : "unverified",
+      reason:
+        verified?.reason ??
+        (!verified
+          ? "Run the owner verification to check this model."
+          : undefined),
+      media: profile.media.filter((kind) => verified?.media.includes(kind)),
+      includeUsage: Boolean(verified?.usage),
+    } as const;
   });
+  const embeddingRaw = rows[profiles.length]?.results[0]?.payload;
+  const embedding = embeddingRaw
+    ? (JSON.parse(embeddingRaw) as VerifiedEmbedding)
+    : undefined;
   return { models, embedding, key: config.OU_LITELLM_API_KEY?.trim() ?? "" };
 }
 

@@ -1,5 +1,9 @@
 import { courses, findCourse } from "@/lib/finals/catalog";
-import { retrieveWorkspaceCourseEvidence } from "@/lib/finals/corpus";
+import {
+  currentCorpusRevisions,
+  manifestDigest,
+  retrieveWorkspaceCourseEvidence,
+} from "@/lib/finals/corpus";
 import { askTerms, excerpt } from "@/lib/finals/evidence";
 import { sourceLink } from "@/lib/finals/links";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
@@ -14,17 +18,14 @@ import {
   type ChatContent,
   type MediaKind,
 } from "./provider";
-import { fullTextQuery, type Citation, type Turn } from "./store";
+import {
+  fullTextQuery,
+  type AttachmentRow,
+  type Citation,
+  type Turn,
+} from "./store";
 
-type Attachment = {
-  id: string;
-  name: string;
-  mime_type: string;
-  object_key: string;
-  size: number;
-  status: string;
-  text?: string | null;
-};
+type Attachment = AttachmentRow;
 type Chunk = {
   id: string;
   attachment_id: string;
@@ -74,8 +75,12 @@ function mediaKind(attachment: Attachment): MediaKind | undefined {
   if (/\.(mp4|webm|mov)$/i.test(attachment.name)) return "video";
 }
 
-function chunksAt(thread: string, owner: string, ids: string[], match: string) {
-  if (!ids.length) return Promise.resolve({ results: [] as Chunk[] });
+function chunksAtStatement(
+  thread: string,
+  owner: string,
+  ids: string[],
+  match: string,
+) {
   const param = ids.map(() => "?").join(",");
   return match
     ? db()
@@ -87,15 +92,13 @@ function chunksAt(thread: string, owner: string, ids: string[], match: string) {
       ORDER BY item_id LIMIT 36`,
         )
         .bind(match, thread, owner, ...ids)
-        .all<Chunk>()
     : db()
         .prepare(
           `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c
       JOIN chat_attachments a ON a.id=c.attachment_id WHERE a.thread_id=? AND a.user_id=? AND a.id IN (${param})
       ORDER BY c.ordinal LIMIT 36`,
         )
-        .bind(thread, owner, ...ids)
-        .all<Chunk>();
+        .bind(thread, owner, ...ids);
 }
 
 function fileLink(thread: string, attachment: Attachment, chunk?: Chunk, course?: string) {
@@ -286,27 +289,15 @@ async function privateSearch(
   thread: string,
   owner: string,
   files: Attachment[],
-  termQuery: string,
+  initialChunks: Chunk[],
+  shards: { object_key: string }[],
   semantic: { alias: string; values: number[] } | undefined,
   signal: AbortSignal,
 ) {
-  const { results } = await chunksAt(
-    thread,
-    owner,
-    files.map(({ id }) => id),
-    termQuery,
-  );
+  const results = [...initialChunks];
   const hits = new Map<string, number>();
   if (!semantic || !files.length)
     return { chunks: results, hits, matchedMedia: [] as string[] };
-  const scope = files.map(() => "?").join(",");
-  const { results: shards } = await db()
-    .prepare(
-      `SELECT object_key FROM chat_vector_shards
-    WHERE model=? AND attachment_id IN (${scope}) ORDER BY ordinal LIMIT 48`,
-    )
-    .bind(semantic.alias, ...files.map(({ id }) => id))
-    .all<{ object_key: string }>();
   const query = vector(semantic.values);
   for (let i = 0; i < shards.length; i += 4) {
     signal.throwIfAborted();
@@ -349,36 +340,18 @@ async function privateSearch(
   return { chunks: results, hits, matchedMedia };
 }
 
-async function searchHistory(
-  thread: string,
+function searchHistoryFromRows(
   history: Turn[],
-  fts: string,
+  lexical: { id: string }[],
+  vectorRows: { id: string; data: number[] }[],
   semantic: { alias: string; values: number[] } | undefined,
 ) {
   const ancestorIds = new Set(history.map(({ id }) => id));
-  const lexical = fts
-    ? (
-        await db()
-          .prepare(
-            `SELECT item_id AS id FROM chat_search WHERE to_tsvector('simple',content) @@ websearch_to_tsquery('simple',?) AND thread_id=?
-      AND kind='message' ORDER BY item_id LIMIT 30`,
-          )
-          .bind(fts, thread)
-          .all<{ id: string }>()
-      ).results
-    : [];
   const semanticMatches: string[] = [];
   if (semantic && history.length) {
     const query = vector(semantic.values);
-    const { results } = await db()
-      .prepare(
-        `SELECT v.message_id AS id,v."values" AS data FROM chat_history_vectors v
-      JOIN chat_messages m ON m.id=v.message_id WHERE v.thread_id=? AND v.model=? ORDER BY m.created_at DESC LIMIT 700`,
-      )
-      .bind(thread, semantic.alias)
-      .all<{ id: string; data: number[] }>();
     semanticMatches.push(
-      ...results
+      ...vectorRows
         .filter(({ id }) => ancestorIds.has(id))
         .map(({ id, data }) => {
           const embedding = new Float32Array(Uint8Array.from(data).buffer);
@@ -446,6 +419,7 @@ export async function retrieveContext(input: {
   query: string;
   history: Turn[];
   attachments: string[];
+  preloadedAttachments?: Attachment[];
   sourceIds: string[];
   evidenceOnly: boolean;
   credential: string;
@@ -460,7 +434,8 @@ export async function retrieveContext(input: {
   const fts = fullTextQuery(terms.join(" "));
   const chosen = new Set(input.sourceIds);
   const selected = new Set(input.attachments);
-  const all = await attachmentRows(owner, thread);
+  const all =
+    input.preloadedAttachments ?? (await attachmentRows(owner, thread));
   if ([...selected].some((id) => !all.some((file) => file.id === id)))
     throw new FinalsError("An attachment is unavailable in this thread.", 404);
   const restrict = chosen.size > 0 || (input.evidenceOnly && selected.size > 0);
@@ -485,9 +460,13 @@ export async function retrieveContext(input: {
   if (!semantic && (terms.length || files.length))
     input.onStatus("Full-text retrieval");
 
+  const courseTargets: {
+    id: string;
+    scope: NonNullable<ReturnType<typeof findCourse>>;
+    include: Set<string> | undefined;
+  }[] = [];
   for (const { id } of courses) {
     if (input.course && id !== input.course) continue;
-    signal.throwIfAborted();
     const include = restrict
       ? new Set(
           [...chosen]
@@ -499,6 +478,27 @@ export async function retrieveContext(input: {
       continue;
     const scope = findCourse(id);
     if (!scope) continue;
+    courseTargets.push({ id, scope, include });
+  }
+  let revisions: Map<string, string> | undefined;
+  if (courseTargets.length) {
+    signal.throwIfAborted();
+    try {
+      const manifests = await Promise.all(
+        courseTargets.map(async ({ id, scope }) => ({
+          course: id,
+          manifest: await manifestDigest(scope.data),
+        })),
+      );
+      revisions = await currentCorpusRevisions(manifests);
+    } catch {
+      signal.throwIfAborted();
+      input.onStatus("Some course materials are temporarily unavailable.");
+    }
+  }
+
+  for (const { id, scope, include } of courseTargets) {
+    signal.throwIfAborted();
     try {
       const matches = await retrieveWorkspaceCourseEvidence(
         { course: id, ...scope },
@@ -507,6 +507,7 @@ export async function retrieveContext(input: {
         semantic,
         signal,
         input.tutorPrompt,
+        revisions ? (revisions.get(id) ?? null) : null,
       );
       for (const match of matches) {
         candidates.push({
@@ -523,24 +524,89 @@ export async function retrieveContext(input: {
     }
   }
 
+  const fileIds = files.map(({ id }) => id);
+  const forcedIds = files
+    .filter(({ id }) => selected.has(id) || chosen.has(id))
+    .map(({ id }) => id);
+  const sqlStatements = [];
+  const privateChunksIdx = fileIds.length
+    ? sqlStatements.push(chunksAtStatement(thread, owner, fileIds, fts)) - 1
+    : -1;
+  const shardsIdx =
+    semantic && fileIds.length
+      ? sqlStatements.push(
+          db()
+            .prepare(
+              `SELECT object_key FROM chat_vector_shards
+            WHERE model=? AND attachment_id IN (${fileIds.map(() => "?").join(",")}) ORDER BY ordinal LIMIT 48`,
+            )
+            .bind(semantic.alias, ...fileIds),
+        ) - 1
+      : -1;
+  const forcedChunksIdx = forcedIds.length
+    ? sqlStatements.push(chunksAtStatement(thread, owner, forcedIds, "")) - 1
+    : -1;
+  const historyLexicalIdx =
+    !input.evidenceOnly && fts
+      ? sqlStatements.push(
+          db()
+            .prepare(
+              `SELECT item_id AS id FROM chat_search WHERE to_tsvector('simple',content) @@ websearch_to_tsquery('simple',?) AND thread_id=?
+            AND kind='message' ORDER BY item_id LIMIT 30`,
+            )
+            .bind(fts, thread),
+        ) - 1
+      : -1;
+  const historySemanticIdx =
+    !input.evidenceOnly && semantic && input.history.length
+      ? sqlStatements.push(
+          db()
+            .prepare(
+              `SELECT v.message_id AS id,v."values" AS data FROM chat_history_vectors v
+            JOIN chat_messages m ON m.id=v.message_id WHERE v.thread_id=? AND v.model=? ORDER BY m.created_at DESC LIMIT 700`,
+            )
+            .bind(thread, semantic.alias),
+        ) - 1
+      : -1;
+
+  const sqlResults = sqlStatements.length
+    ? await db().batch(sqlStatements)
+    : [];
+  const initialChunks =
+    privateChunksIdx >= 0
+      ? (sqlResults[privateChunksIdx]?.results as Chunk[])
+      : [];
+  const shards =
+    shardsIdx >= 0
+      ? (sqlResults[shardsIdx]?.results as { object_key: string }[])
+      : [];
+  const forcedResults =
+    forcedChunksIdx >= 0
+      ? (sqlResults[forcedChunksIdx]?.results as Chunk[])
+      : [];
+  const historyLexical =
+    historyLexicalIdx >= 0
+      ? (sqlResults[historyLexicalIdx]?.results as { id: string }[])
+      : [];
+  const historyVectors =
+    historySemanticIdx >= 0
+      ? (sqlResults[historySemanticIdx]?.results as {
+          id: string;
+          data: number[];
+        }[])
+      : [];
+
   const { chunks, hits, matchedMedia } = await privateSearch(
     thread,
     owner,
     files,
-    fts,
+    initialChunks,
+    shards,
     semantic,
     signal,
   );
-  const forced = await chunksAt(
-    thread,
-    owner,
-    files
-      .filter(({ id }) => selected.has(id) || chosen.has(id))
-      .map(({ id }) => id),
-    "",
-  );
   const existing = new Set(chunks.map(({ id }) => id));
-  chunks.push(...forced.results.filter(({ id }) => !existing.has(id)));
+  chunks.push(...forcedResults.filter(({ id }) => !existing.has(id)));
   for (const chunk of chunks) {
     const file = files.find(({ id }) => id === chunk.attachment_id);
     if (!file) continue;
@@ -697,7 +763,12 @@ export async function retrieveContext(input: {
       text,
     }));
   const history = !input.evidenceOnly
-    ? await searchHistory(thread, input.history, fts, semantic)
+    ? searchHistoryFromRows(
+        input.history,
+        historyLexical,
+        historyVectors,
+        semantic,
+      )
     : [];
   return {
     evidence,
