@@ -103,7 +103,7 @@ async function body<Shape extends z.ZodType>(
 export async function chatAction(request: Request, path: string[], owner: string, tutor?: TutorScope) {
   return meter.run(async (kind,call)=>{
     const pool=tutor?(tutor.guest?"anonymous":"tutor"):"private-chat";
-    const id=await admitProviderCall({user:tutor?.user??owner,pool,clientIp:request.headers.get("cf-connecting-ip")??undefined});
+    const id=await admitProviderCall({user:tutor?.user??owner,pool,clientIp:request.headers.get("cf-connecting-ip")?.trim()||undefined,unseededGuest:tutor?.unseededGuest});
     const start=Date.now();
     let success=false;
     try{const result=await call();success=true;return result}
