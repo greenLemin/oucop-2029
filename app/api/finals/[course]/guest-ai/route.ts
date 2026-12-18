@@ -1,7 +1,8 @@
+import { CLIENT_TAB_ID_PATTERN } from "@/lib/finals/build-progress";
 import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
 import { getAccount } from "@/app/account";
-import { saveGuestReportItem } from "@/lib/finals/question-reports";
+import { admitGuestQuestionReport, refundGuestQuestionReport, saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
 import { findCourse, loadCourseExam, loadDrillPool, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
 import { calculationObjectives } from "@/lib/finals/custom-capabilities";
@@ -10,7 +11,7 @@ import type { BuildState } from "@/lib/finals/custom-store";
 import { providerAttemptLimit } from "@/lib/finals/custom-types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import { generationCorpusReady } from "@/lib/finals/corpus";
-import { config, db, errorResponse, FinalsError, json } from "@/lib/finals/db";
+import { config, db, errorResponse, FinalsError, isFinalsError, json } from "@/lib/finals/db";
 import {
   guestExamArtifact, guestQuotaId, guestSession, requireGuestSameOrigin, signGuestBuild,
   signGuestExamArtifact, verifyGuestBuild, verifyGuestExamArtifact,
@@ -59,12 +60,13 @@ const guestExplanation = z.object({
   artifact: z.string().min(1).max(1_400_000).optional(), artifactId: z.string().uuid().optional(),
 }).strict().refine((value) => [Boolean(value.version), Boolean(value.drill), Boolean(value.artifact && value.artifactId)].filter(Boolean).length === 1);
 const objectiveResults = z.array(z.object({ id: z.string().min(1).max(115), correct: z.number().int().nonnegative().max(1000), total: z.number().int().positive().max(1000) }).strict()).max(90);
+const clientTabId = z.string().trim().regex(CLIENT_TAB_ID_PATTERN).optional();
 const actions = z.discriminatedUnion("action", [
   z.object({action:z.literal("shorten"),continuation:z.string().min(1).max(1850000)}),
   z.object({action:z.literal("replace"),artifact:z.string().min(1).max(1400000),number:z.number().int().min(1).max(100)}),
   z.object({ action: z.literal("create"), id: z.string().uuid(), title: titleSchema, settings }),
-  z.object({ action: z.literal("advance"), continuation: z.string().min(1).max(1_850_000), stepId: z.string().uuid().optional() }),
-  z.object({ action: z.literal("resume"), continuation: z.string().min(1).max(1_850_000), stepId: z.string().uuid().optional() }),
+  z.object({ action: z.literal("advance"), continuation: z.string().min(1).max(1_850_000), stepId: z.string().uuid().optional(), clientTabId }),
+  z.object({ action: z.literal("resume"), continuation: z.string().min(1).max(1_850_000), stepId: z.string().uuid().optional(), clientTabId }),
   z.object({ action: z.literal("pause"), continuation: z.string().min(1).max(1_850_000) }),
   z.object({ action: z.literal("delete"), continuation: z.string().min(1).max(1_850_000) }),
   z.object({ action: z.literal("report-question"), category: z.enum(reportCategories), attemptId: z.string().uuid(),
@@ -171,32 +173,63 @@ export async function POST(request: Request, context: Context) {
     }
 
     if (action.action === "report-question") {
-      const question = action.source.kind === "premade"
-        ? (await loadCourseExam(course, action.source.version, catalog.data))?.find(({ id }) => id === action.source.qid)
-        : action.source.kind === "drill"
-          ? (await loadDrillPool(course, catalog.data)).find(({ id }) => id === action.source.qid)
-          : (await verifyGuestExamArtifact(action.source.artifact, course)).questions.find(({ id }) => id === action.source.qid);
+      let question;
+      let identity = "";
+      if (action.source.kind === "premade") {
+        question = (await loadCourseExam(course, action.source.version, catalog.data))?.find(({ id }) => id === action.source.qid);
+      } else if (action.source.kind === "drill") {
+        question = (await loadDrillPool(course, catalog.data)).find(({ id }) => id === action.source.qid);
+      } else {
+        const verifiedArtifact = await verifyGuestExamArtifact(action.source.artifact, course);
+        if (verifiedArtifact.id !== action.source.artifactId)
+          throw new FinalsError("This generated exam does not match the selected attempt.", 422);
+        identity = "ai:" + verifiedArtifact.id;
+        question = verifiedArtifact.questions.find(({ id }) => id === action.source.qid);
+      }
       if (!question) throw new FinalsError("This question is not available in the current course.", 404);
+      const effective=await applyQuestionCorrections(scope,[question]);
+      const item=effective.questions[0];
+      const revision=effective.revisions[item.id]??originalRevision(course,item.id);
+      const findSaved = () => db().prepare(`SELECT id,status,detail FROM finals_question_reports
+        WHERE course=? AND subject=? AND question_id=? AND based_on=?`)
+        .bind(course, identity, question.id, revision).first<{ id: string; status: string; detail: string | null }>();
+      const existing = await findSaved();
+      if (existing) return withCookie(json(existing), session.setCookie);
       const reporterId = guestQuotaId(session);
       const recent = await db().prepare(`SELECT COUNT(*) AS total FROM finals_question_reports
         WHERE reporter_id=? AND created_at>?`).bind(reporterId, Date.now() - 24 * 60 * 60 * 1000).first<{ total: number }>();
       if ((recent?.total ?? 0) >= 20) throw new FinalsError("Too many question reports were submitted from this browser. Try again tomorrow.", 429);
-      const identity = action.source.kind==="ai" ? "ai:"+action.source.artifactId : "";
-      const effective=await applyQuestionCorrections(scope,[question]);
-      const item=effective.questions[0];
-      const revision=effective.revisions[item.id]??originalRevision(course,item.id);
+      let admissionId: string;
+      try {
+        admissionId = await admitGuestQuestionReport({ clientIp: scope.clientIp });
+      } catch (error) {
+        if (isFinalsError(error) && error.status === 429) {
+          const raced = await findSaved();
+          if (raced) return withCookie(json(raced), session.setCookie);
+        }
+        throw error;
+      }
       const id = crypto.randomUUID();
       const now = Date.now();
-      await db().prepare(`INSERT INTO finals_question_reports
-        (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
-        .bind(id, course, identity, question.id, reporterId, action.attemptId, revision, action.category,
-          "needs_owner", null, 0, "Guest report · " + question.stem.slice(0, 500), now, now).run();
-      const saved = await db().prepare(`SELECT id,status,detail FROM finals_question_reports
-        WHERE course=? AND subject=? AND question_id=? AND based_on=?`)
-        .bind(course, identity, question.id, revision).first<{ id: string; status: string; detail: string | null }>();
-      if(saved?.id===id) await saveGuestReportItem(id,{question:publicQuestion(item),feedback:reviewQuestion(item,{questionIds:[item.id],answers:{},checked:[],flags:[],cursor:0})});
-      return withCookie(json(saved ?? { id, status: "needs_owner", detail: "Report submitted for owner review." }), session.setCookie);
+      let inserted: { id: string; status: string; detail: string | null } | null;
+      try {
+        inserted = await db().prepare(`INSERT INTO finals_question_reports
+          (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
+          VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id,status,detail`)
+          .bind(id, course, identity, question.id, reporterId, action.attemptId, revision, action.category,
+            "needs_owner", null, 0, "Guest report · " + question.stem.slice(0, 500), now, now)
+          .first<{ id: string; status: string; detail: string | null }>();
+      } catch (error) {
+        await refundGuestQuestionReport(admissionId);
+        throw error;
+      }
+      if (!inserted) {
+        await refundGuestQuestionReport(admissionId);
+        const saved = await findSaved();
+        return withCookie(json(saved ?? { id, status: "needs_owner", detail: "Report submitted for owner review." }), session.setCookie);
+      }
+      await saveGuestReportItem(id,{question:publicQuestion(item),feedback:reviewQuestion(item,{questionIds:[item.id],answers:{},checked:[],flags:[],cursor:0})});
+      return withCookie(json(inserted), session.setCookie);
     }
 
     if(action.action==="shorten"||action.action==="replace"){
@@ -233,10 +266,11 @@ export async function POST(request: Request, context: Context) {
       const claim = await claimGuestStep({
         sessionId: session.id, buildId: build.id, stepId: action.stepId,
         operation: action.action, continuation: action.continuation,
+        clientTabId: action.clientTabId,
       });
       if (claim.kind === "cached") return payloadResponse(claim.body, session.setCookie);
       if (claim.kind === "running") {
-        const response = json({ pending: true, retryAfterMs: claim.retryAfterMs }, 202);
+        const response = json({ pending: true, retryAfterMs: claim.retryAfterMs, leaseOwner: claim.leaseOwner }, 202);
         response.headers.set("Retry-After", String(Math.max(1, Math.ceil(claim.retryAfterMs / 1000))));
         return withCookie(response, session.setCookie);
       }
@@ -254,7 +288,7 @@ export async function POST(request: Request, context: Context) {
           leaseToken: step.leaseToken, resultKey: step.resultKey, body,
         });
         if (!stepCommitted) {
-          const response = json({ pending: true, retryAfterMs: 750 }, 202);
+          const response = json({ pending: true, retryAfterMs: 750, leaseOwner: "other" }, 202);
           response.headers.set("Retry-After", "1");
           return withCookie(response, session!.setCookie);
         }
