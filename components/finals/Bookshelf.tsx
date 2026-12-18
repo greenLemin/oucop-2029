@@ -133,7 +133,8 @@ export function Bookshelf({ courses, signedIn, resume, recent }: {
     </div>
     <nav aria-labelledby="courses-title" className={list || coverError ? "book-list" : "book-shelf"}>
       {courses.map((book) => {
-        const stats = [book.code, book.objectives + " objectives", book.exams + " exams", book.documents + " PDFs"].filter(Boolean).join(" · ");
+        const counts = [book.objectives + " objectives", book.exams + " exams", book.documents + " PDFs"].join(" · ");
+        const stats = [book.code, counts].filter(Boolean).join(" · ");
         return (
           <div key={book.id} className="shelf-entry">
             <a href={courseLink(book.id)} className="book-link" title={book.title + " · " + stats}>
@@ -142,7 +143,10 @@ export function Bookshelf({ courses, signedIn, resume, recent }: {
               {!coverError && <img onError={() => setCoverError(true)} src={"/finals/books/" + book.id + ".webp"} width="255" height="396" alt="" />}
               <span className={list || coverError ? "book-description" : "sr-only"}>
                 <strong>{book.title}</strong>{" "}
-                <span>{stats}</span>
+                <span>
+                  {book.code && <><span className="course-code">{book.code}</span>{" · "}</>}
+                  {counts}
+                </span>
               </span>
             </a>
             <StudyTools book={book} list={list || coverError} />
