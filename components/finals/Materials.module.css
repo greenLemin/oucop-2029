@@ -8,8 +8,11 @@
   box-shadow: var(--shadow-card);
 }
 
-.materials :global(.search-bar-wrap:focus-within) {
-  outline: 3px solid color-mix(in srgb, var(--material-accent) 23%, transparent);
+@layer components {
+  .materials :global(.search-bar-wrap:focus-within) {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
 }
 
 .groups {
@@ -58,8 +61,8 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 34px;
-  padding: 0 10px;
+  min-height: 44px;
+  padding: 0 12px;
   border: 1px solid color-mix(in srgb, var(--material-accent) 30%, var(--control-line));
   border-radius: 9px;
   color: var(--material-accent);
@@ -70,7 +73,9 @@
   list-style: none;
 }
 .studyMenu > summary::-webkit-details-marker { display: none; }
-.studyMenu > summary:focus-visible, .studyMenu a:focus-visible { outline: 3px solid color-mix(in srgb, var(--material-accent) 35%, transparent); outline-offset: 2px; }
+@layer components {
+  .studyMenu > summary:focus-visible, .studyMenu a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+}
 .studyMenu nav {
   position: absolute;
   z-index: 5;
@@ -85,7 +90,7 @@
   background: var(--surface);
   box-shadow: var(--shadow-float);
 }
-.studyMenu nav a { padding: 8px 10px; border-radius: 7px; color: inherit; text-decoration: none; font-size: .88rem; }
+.studyMenu nav a { display: flex; align-items: center; min-height: 44px; padding: 8px 10px; border-radius: 7px; color: inherit; text-decoration: none; font-size: .88rem; }
 .studyMenu nav a:hover { background: color-mix(in srgb, var(--material-accent) 8%, var(--surface-subtle)); }
 
 @media (max-width: 640px) {

@@ -93,6 +93,7 @@ export function ModelThinkingPicker({
         popover="auto"
         className="chat-popover chat-model-popover"
         data-align="end"
+        role="dialog"
         aria-label="Model and thinking level"
       >
         <div className="chat-popover-section">

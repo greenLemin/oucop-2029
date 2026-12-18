@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import {
   skillSlug,
   type AttachmentItem,
@@ -231,6 +232,7 @@ export function SkillsDialog({
   ) => Promise<void>;
   onDeleteSkill: (skill: Skill) => void;
 }) {
+  const announce = useAnnounce();
   const [editing, setEditing] = useState<Skill | "new" | null>(null);
   const [name, setName] = useState("");
   const [slug, setSlug] = useState("");
@@ -238,6 +240,19 @@ export function SkillsDialog({
   const [instructions, setInstructions] = useState("");
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
+  const errorId = "skills-form-error";
+
+  const reportFormError = (message: string) => {
+    setFormError(message);
+    if (message) announce(message, "assertive");
+  };
+
+  const nameInvalid = Boolean(formError) && !name.trim();
+  const instructionsInvalid = Boolean(formError) && !instructions.trim();
+  const slugInvalid =
+    Boolean(formError) &&
+    Boolean(name.trim() && instructions.trim()) &&
+    !/^[a-z0-9][a-z0-9-]{0,39}$/.test((slug.trim() || skillSlug(name)).toLowerCase());
 
   const openEditor = (target: Skill | "new") => {
     setFormError("");
@@ -263,12 +278,12 @@ export function SkillsDialog({
           onSubmit={async (e) => {
             e.preventDefault();
             if (!name.trim() || !instructions.trim()) {
-              setFormError("Enter a name and instructions.");
+              reportFormError("Enter a name and instructions.");
               return;
             }
             const cleanSlug = (slug.trim() || skillSlug(name)).toLowerCase();
             if (!/^[a-z0-9][a-z0-9-]{0,39}$/.test(cleanSlug)) {
-              setFormError(
+              reportFormError(
                 "Shortcut must use lowercase letters, numbers, and hyphens.",
               );
               return;
@@ -287,7 +302,7 @@ export function SkillsDialog({
               );
               setEditing(null);
             } catch (err) {
-              setFormError((err as Error).message);
+              reportFormError((err as Error).message);
             } finally {
               setSaving(false);
             }
@@ -298,6 +313,8 @@ export function SkillsDialog({
             <input
               type="text"
               value={name}
+              aria-invalid={nameInvalid ? true : undefined}
+              aria-describedby={nameInvalid ? errorId : undefined}
               onChange={(e) => {
                 setName(e.target.value);
                 if (editing === "new") setSlug(skillSlug(e.target.value));
@@ -310,6 +327,8 @@ export function SkillsDialog({
             <input
               type="text"
               value={slug}
+              aria-invalid={slugInvalid ? true : undefined}
+              aria-describedby={slugInvalid ? errorId : undefined}
               onChange={(e) => setSlug(e.target.value.toLowerCase())}
               placeholder="mechanism-breakdown"
             />
@@ -328,11 +347,13 @@ export function SkillsDialog({
             <textarea
               rows={4}
               value={instructions}
+              aria-invalid={instructionsInvalid ? true : undefined}
+              aria-describedby={instructionsInvalid ? errorId : undefined}
               onChange={(e) => setInstructions(e.target.value)}
               placeholder="Explain the drug mechanism step-by-step, then summarize key side effects."
             />
           </label>
-          {formError && <p className="chat-dialog-error">{formError}</p>}
+          {formError && <p id={errorId} className="chat-dialog-error">{formError}</p>}
           <div className="chat-dialog-actions">
             <button
               type="button"
@@ -692,6 +713,35 @@ export function ModelStatusDialog({
   probingKey: string | null;
   onProbe: (key: string) => Promise<void>;
 }) {
+  const announce = useAnnounce();
+  const lastProbedKey = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (probingKey) {
+      lastProbedKey.current = probingKey;
+      return;
+    }
+    const key = lastProbedKey.current;
+    if (!key || !open) return;
+    lastProbedKey.current = null;
+    if (key === "embeddings") {
+      const status = embedding?.alias
+        ? `Semantic search available (${embedding.alias})`
+        : "Semantic search using keyword fallback";
+      announce(embedding?.reason ? `${status}. ${embedding.reason}` : `${status}.`, "polite");
+      return;
+    }
+    const model = models.find((item) => item.key === key);
+    if (!model) return;
+    const status =
+      model.status === "verified"
+        ? "Available"
+        : model.status === "unavailable"
+          ? "Unavailable"
+          : "Unchecked";
+    announce(model.reason ? `${model.label}: ${status}. ${model.reason}` : `${model.label}: ${status}.`, "polite");
+  }, [probingKey, models, embedding, open, announce]);
+
   return (
     <ModalDialog open={open} title="Model status" onClose={onClose} wide>
       <div className="chat-dialog-stack">

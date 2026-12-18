@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import {
   ArrowUp,
   BookOpen,
@@ -109,6 +110,7 @@ export function Tutor({
   focus?: string;
   releasedDocuments?: DocumentSummary[];
 }) {
+  const announce = useAnnounce();
   const askOnly = releasedDocuments !== undefined;
   const linkedAsk = askOnly && Boolean(initialAttempt && question);
   const [context, setContext] = useState<{ key: string; attempt?: Attempt; error?: string }>();
@@ -245,6 +247,7 @@ export function Tutor({
     const run = { controller: new AbortController(), runId: crypto.randomUUID(), input };
     currentRun.current = run;
     setRunning(true);
+    announce("Thinking…", "polite");
     try {
       const response = await fetch(courseApi(course), {
         method: "POST",
@@ -259,6 +262,9 @@ export function Tutor({
       const answer = completedIndex >= 0 ? reply.messages[completedIndex + 1] : undefined;
       if (answer?.status === "unavailable" && answer.retryable) {
         setLast({ input: { ...input, turnId: crypto.randomUUID() }, retryAt: answer.retryAt });
+      }
+      if (answer?.role === "tutor" || reply.messages.at(-1)?.role === "tutor") {
+        announce("Reply available.", "polite");
       }
       setDraft((value) => (value.trim() === input.text ? "" : value));
       scrollToLatest();
@@ -550,6 +556,7 @@ export function Tutor({
                   className={"app-popover " + askStyles.optionsPopover}
                   data-placement="top"
                   data-align="start"
+                  role="dialog"
                   aria-label="Study options"
                 >
                   {!askOnly && (
@@ -744,7 +751,7 @@ export function Tutor({
             )}
 
             {(Boolean(chat?.messages.length) || running) && (
-              <ol className={askStyles.thread} aria-label="Conversation">
+              <ol className={askStyles.thread} role="log" aria-busy={running} aria-label="Conversation">
                 {chat?.messages.map((message) =>
                   message.role === "student" ? (
                     <li key={message.id} className={askStyles.userRow}>
@@ -789,7 +796,7 @@ export function Tutor({
                   </li>
                 )}
                 {running && (
-                  <li className={askStyles.working} role="status">
+                  <li className={askStyles.working}>
                     <LoaderCircle size={17} aria-hidden="true" />
                     <span>Thinking…</span>
                   </li>
@@ -860,11 +867,6 @@ export function Tutor({
               )}
             </div>
 
-            {!running && previousReply?.role === "tutor" && (
-              <span className="sr-only" role="status">
-                Reply available.
-              </span>
-            )}
             {showLatest && (
               <button
                 type="button"
@@ -911,10 +913,21 @@ export function TutorCard({
   busy: boolean;
   grade: (messageId: string, index: number, choice: number) => Promise<void>;
 }) {
+  const announce = useAnnounce();
   const [selected, setSelected] = useState<number>();
   const graded = item.selected !== undefined;
+  const isCorrect = graded && item.selected === item.answer;
+  const wasGraded = useRef(graded);
   const resultRef = useRef<HTMLParagraphElement>(null);
   const pendingResultFocus = useRef(false);
+
+  useEffect(() => {
+    if (!wasGraded.current && graded) {
+      const outcome = isCorrect ? "Correct." : "Incorrect.";
+      announce(item.explanation ? `${outcome} ${item.explanation}` : outcome, "polite");
+    }
+    wasGraded.current = graded;
+  }, [graded, isCorrect, item.explanation, announce]);
 
   useEffect(() => {
     if (graded && pendingResultFocus.current) {
@@ -935,7 +948,6 @@ export function TutorCard({
       </details>
     );
   if (!item.options) return null;
-  const isCorrect = graded && item.selected === item.answer;
 
   return (
     <form

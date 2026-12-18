@@ -38,17 +38,19 @@ function CourseSwitcher({
         aria-expanded={open}
         aria-label={`Switch course, current: ${currentCourse.title}`}
       >
-        <span className="course-switcher-label">Courses</span>
+        <span className="course-switcher-label">{currentCourse.title}</span>
         <ChevronDown size={14} aria-hidden="true" />
       </button>
 
       <div
         ref={popoverRef}
         id={id}
+        role="dialog"
         popover="auto"
         className="app-popover app-popover-courses"
         data-placement="bottom"
         data-align="start"
+        role="dialog"
         aria-label="Switch course"
         onKeyDown={onKeyDown}
       >

@@ -1,5 +1,6 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
+import { useAnnounce } from '@/components/a11y/LiveAnnouncer';
 import { handoffFocus } from '@/hooks/focus-handoff';
 import type { StudyItem } from '@/lib/finals/study-items';
 import {
@@ -46,6 +47,13 @@ export default function StudyDesk({ course, coverage, misses, onDue, dueCount = 
   const tutorView = customOnly ? "ask" : "tutor";
   const activeFilter: ReviewFilter = filter === "missed" || filter === "flagged" ? filter : "all";
   const { items, save, remove, status } = useStudy(course);
+  const announce = useAnnounce();
+  const prevStatus = useRef(status);
+  useEffect(() => {
+    if (prevStatus.current === status) return;
+    prevStatus.current = status;
+    if (status && status !== 'Loading…') announce(status, 'polite');
+  }, [status, announce]);
   const [clock, setClock] = useState(0);
   useEffect(() => { const refresh = () => setClock(Date.now()); const initial = window.setTimeout(refresh, 0); const interval = window.setInterval(refresh, 60000); return () => { window.clearTimeout(initial); window.clearInterval(interval); }; }, []);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
