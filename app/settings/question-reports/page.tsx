@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import { AiOverview } from "@/components/finals/AiOverview";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
@@ -7,6 +8,7 @@ import { QuestionReportAdmin } from "@/components/finals/QuestionReportAdmin";
 import { config, isOwner } from "@/lib/finals/db";
 
 export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Question maintenance" };
 
 export default async function QuestionReportsPage() {
   const user = await getAccount();

@@ -579,18 +579,20 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
               </button>
             )}
             {tutor && <a href={courseHref} className="chat-course-link" title={tutor.title}>{tutor.title}</a>}
-            {current ? (
-              <button
-                type="button"
-                className="chat-title-btn"
-                title="Rename chat"
-                onClick={() => setRenameTarget(current)}
-              >
-                <span>{current.title || "New chat"}</span>
-              </button>
-            ) : (
-              <h1 className="chat-topbar-title">{tutor ? "Tutor" : "Study chat"}</h1>
-            )}
+            <h1 className="chat-topbar-title">
+              {current ? (
+                <button
+                  type="button"
+                  className="chat-title-btn"
+                  title="Rename chat"
+                  onClick={() => setRenameTarget(current)}
+                >
+                  <span>{current.title || "New chat"}</span>
+                </button>
+              ) : (
+                tutor ? "Tutor" : "Study chat"
+              )}
+            </h1>
           </div>
 
           <div className="chat-topbar-right">
