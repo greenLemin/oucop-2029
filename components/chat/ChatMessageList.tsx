@@ -130,7 +130,7 @@ function BranchSwitcher({
   if (!info) return null;
   const { index, siblings } = info;
   return (
-    <div className="chat-branch-nav" aria-label="Response versions">
+    <div className="chat-branch-nav" role="group" aria-label="Response versions">
       <button
         type="button"
         className="chat-branch-btn"
@@ -406,7 +406,7 @@ export function ChatMessageList(props: Props) {
 
                 {m.status==="complete"&&m.text&&(!m.quiz||m.quiz.attempt)&&<SaveResponse library={props.library} m={m} follow={props.onFollow}/>}
                 {m.citations?.length ? (
-                  <div className="chat-citations" aria-label="Sources">
+                  <div className="chat-citations" role="group" aria-label="Sources">
                     {m.citations.map((c) => {
                       const parsedPdf = parseCoursePdfHref(c.href);
                       const label = formatCitationLabel(c.label, parsedPdf?.page);
