@@ -18,6 +18,8 @@ type Props = {
   busy: boolean;
   status: string;
   error: string;
+  onRetry?: () => void;
+  retryAfterSeconds?: number;
   canSend: boolean;
   editing: boolean;
   onCancelEdit: () => void;
@@ -147,7 +149,19 @@ export function ChatComposer(props: Props) {
     <div className="chat-compose-shell">
       {props.error && (
         <div role="alert" className="chat-error-banner">
-          {props.error}
+          <span className="chat-error-text">{props.error}</span>
+          {props.onRetry && (
+            <button
+              type="button"
+              className="chat-error-retry"
+              disabled={props.busy || (props.retryAfterSeconds ?? 0) > 0}
+              onClick={props.onRetry}
+            >
+              {(props.retryAfterSeconds ?? 0) > 0
+                ? `Retry in ${props.retryAfterSeconds}s`
+                : "Retry"}
+            </button>
+          )}
         </div>
       )}
 

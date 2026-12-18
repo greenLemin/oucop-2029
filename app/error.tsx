@@ -14,7 +14,7 @@ export default function RootError({
       error={error}
       reset={reset}
       heading="Unable to load P2 Finals Launcher"
-      description="The course launcher could not finish loading right now. Try again, or reload the course list."
+      description="The course launcher could not finish loading right now. Your saved progress is intact. Try again, or reload the course list."
       exitHref="/"
       exitLabel="All courses"
     />

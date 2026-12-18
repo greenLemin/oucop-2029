@@ -7,6 +7,7 @@ import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } fro
 import type { StudyItem } from "@/lib/finals/study-items";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
 import { accountSignInPath } from "@/lib/account-links";
+import { readChatJson, type ChatRequestError } from "@/lib/chat/errors";
 import { courseApi, courseLink } from "@/lib/finals/links";
 import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
@@ -157,6 +158,33 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [focusSignal, setFocusSignal] = useState(0);
   const thinkingStartRef = useRef<number | null>(null);
   const thinkingSecondsMap = useRef<Map<string, number>>(new Map());
+  const uploadedFilesRef = useRef<WeakMap<File, { threadId: string; attachmentId: string; extracted: boolean }>>(new WeakMap());
+  const [retryPayload, setRetryPayload] = useState<Record<string, unknown> | null>(null);
+  const [retryUntil, setRetryUntil] = useState(0);
+  const [retryRemaining, setRetryRemaining] = useState(0);
+
+  const applyRetryCooldown = (seconds?: number) => {
+    if (typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0) {
+      const whole = Math.ceil(seconds);
+      setRetryUntil(Date.now() + whole * 1000);
+      setRetryRemaining(whole);
+    } else {
+      setRetryUntil(0);
+      setRetryRemaining(0);
+    }
+  };
+
+  useEffect(() => {
+    if (!retryUntil) return;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((retryUntil - Date.now()) / 1000));
+      setRetryRemaining(remaining);
+      if (remaining === 0) setRetryUntil(0);
+    };
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [retryUntil]);
 
   const matchStreamCitations = (
     content: string,
@@ -232,9 +260,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     const r = await fetch(apiBase + path, options);
     if (r.ok && tutor && !tutor.signedIn && options?.method === "POST" && (path === "/threads" || path === "/skills"))
       noteGuestTutorActivity();
-    const d = r.status === 204 ? {} : ((await r.json()) as any);
-    if (!r.ok) throw Error(d.error || "Request failed");
-    return d;
+    return readChatJson<any>(r, "Request failed");
   };
 
   useEffect(() => {
@@ -266,6 +292,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     setPreferences(initialPreferences());
     setAnswers({});
     setError("");
+    setRetryPayload(null);
+    applyRetryCooldown(0);
     setLiveUsage(null);
   }
 
@@ -390,6 +418,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     setSelectedAttachments([]);
     setOlder(false);
     setError("");
+    setRetryPayload(null);
+    applyRetryCooldown(0);
     setMobileHistoryOpen(false);
     setFocusSignal((n) => n + 1);
   };
@@ -415,6 +445,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     const optimisticUserId = direct ? "optimistic-user-" + crypto.randomUUID() : "";
     const optimisticAssistantId = "optimistic-assistant-" + crypto.randomUUID();
     let started = false;
+    let streamError = false;
     let activeAssistantId = optimisticAssistantId;
     pendingDeltaRef.current = "";
     streamSourcesRef.current = [];
@@ -445,6 +476,9 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     }
 
     try {
+      setError("");
+      setRetryPayload(null);
+      applyRetryCooldown(0);
       if (!thread) {
         const d = await api("/threads", jsonReq({ title: prevStudyContext?.label.slice(0, 120) }));
         thread = d.thread;
@@ -455,33 +489,37 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       const activeThread = thread;
       const pendingFiles = isGuest ? [] : files;
       const uploaded: string[] = new Array(pendingFiles.length);
+      if (pendingFiles.length) setStatus("Uploading files…");
       await runWithConcurrency(pendingFiles, 2, async (f, index) => {
-        const duration = await videoDuration(f);
-        const attachmentId = await uploadFile(
-          activeThread.id,
-          f,
-          duration,
-          apiBase,
-        );
+        const cached = uploadedFilesRef.current.get(f);
+        let attachmentId = cached?.threadId === activeThread.id ? cached.attachmentId : "";
+        if (!attachmentId) {
+          const duration = await videoDuration(f);
+          attachmentId = await uploadFile(activeThread.id, f, duration, apiBase);
+          uploadedFilesRef.current.set(f, { threadId: activeThread.id, attachmentId, extracted: false });
+        }
         uploaded[index] = attachmentId;
-        setStatus("Reading " + f.name + "…");
-        await uploadExtraction(activeThread.id, attachmentId, f, apiBase, {
-          ocr,
-          progress: setStatus,
-        });
-        void (async () => {
-          try {
-            for (let n = 0; n < 20; n++) {
-              const result = await api(
-                "/threads/" + activeThread.id + "/index",
-                jsonReq({ id: attachmentId }),
-              );
-              if (!result.more) break;
+        if (!cached || cached.threadId !== activeThread.id || !cached.extracted) {
+          setStatus("Reading " + f.name + "…");
+          await uploadExtraction(activeThread.id, attachmentId, f, apiBase, {
+            ocr,
+            progress: setStatus,
+          });
+          uploadedFilesRef.current.set(f, { threadId: activeThread.id, attachmentId, extracted: true });
+          void (async () => {
+            try {
+              for (let n = 0; n < 20; n++) {
+                const result = await api(
+                  "/threads/" + activeThread.id + "/index",
+                  jsonReq({ id: attachmentId }),
+                );
+                if (!result.more) break;
+              }
+            } catch {
+              /* lexical retrieval remains available */
             }
-          } catch {
-            /* lexical retrieval remains available */
-          }
-        })();
+          })();
+        }
       });
       setFiles([]);
       setStatus("Preparing response…");
@@ -506,8 +544,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         signal: controller.signal,
       });
       if (!r.ok) {
-        const d = (await r.json()) as any;
-        throw Error(d.error || "Could not start response");
+        await readChatJson(r, "Could not start response");
       }
       if (!r.body) throw Error("Streaming unavailable");
       const reader = r.body.getReader();
@@ -594,7 +631,10 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           if (event === "error") {
             flushPendingDelta();
             ended = true;
+            streamError = true;
             setError(d.error);
+            applyRetryCooldown(d.retryAfterSeconds);
+            setRetryPayload(activeAssistantId ? { regenerateId: activeAssistantId } : extra);
           }
           if (event === "done") {
             flushPendingDelta();
@@ -609,12 +649,13 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             );
             setLiveReasoning("");
             setLiveSummary("");
+            if (!streamError) setRetryPayload(null);
           }
         }
       }
       flushPendingDelta();
       // The host can close a stream after the final save but before delivering
-      // the done event. Only refetch when the stream ended without done/error/stop.
+      // the done event. Reconcile this exact reply before suggesting a retry.
       if (!ended && !stoppedRef.current) {
         const saved = await open(thread.id);
         if (
@@ -625,7 +666,10 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           )
         ) {
           setError("The stream ended early. Regenerate to try again.");
+          setRetryPayload(activeAssistantId ? { regenerateId: activeAssistantId } : extra);
         }
+      } else if (!streamError) {
+        setRetryPayload(null);
       }
       await refresh();
     } catch (e) {
@@ -642,7 +686,11 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           setStudyContext(prevStudyContext);
         }
       }
-      if ((e as Error).name !== "AbortError") setError((e as Error).message);
+      if ((e as Error).name !== "AbortError") {
+        setError((e as Error).message);
+        applyRetryCooldown((e as ChatRequestError).retryAfterSeconds);
+        setRetryPayload(activeAssistantId ? { regenerateId: activeAssistantId } : extra);
+      }
     } finally {
       if (deltaFrameRef.current !== null) {
         cancelAnimationFrame(deltaFrameRef.current);
@@ -1062,6 +1110,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           busy={busy}
           status={status}
           error={error}
+          onRetry={retryPayload ? () => void send(retryPayload) : undefined}
+          retryAfterSeconds={retryRemaining}
           canSend={canSend}
           editing={Boolean(editing)}
           onCancelEdit={() => {
