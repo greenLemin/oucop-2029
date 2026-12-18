@@ -554,12 +554,14 @@
   color: var(--ink);
 }
 
-.chat-thinking-chevron {
-  transition: transform 150ms ease;
-}
-
 .chat-thinking[open] .chat-thinking-chevron {
   transform: rotate(180deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-thinking-chevron {
+    transition: transform 150ms ease;
+  }
 }
 
 .chat-thinking-label.is-live::before {
@@ -571,7 +573,6 @@
   border-radius: 999px;
   background: var(--accent);
   vertical-align: middle;
-  animation: chatPulse 1.2s ease-in-out infinite;
 }
 
 .chat-thinking-trace {
@@ -1100,7 +1101,6 @@
   height: 7px;
   border-radius: 999px;
   background: var(--info);
-  animation: chatPulse 1.2s ease-in-out infinite;
 }
 
 .chat-composer {
@@ -1380,7 +1380,7 @@
   border-radius: 999px;
   background: var(--accent-fill);
   color: var(--on-accent);
-  transition: background-color 120ms ease, transform 100ms ease;
+  transition: background-color 120ms ease;
 }
 
 .chat-send-circle:hover:not(:disabled) {
@@ -1394,6 +1394,16 @@
 .chat-send-circle.is-stop {
   background: var(--ink);
   color: var(--surface);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .chat-send-circle {
+    transition: background-color 120ms ease, transform 100ms ease;
+  }
+
+  .chat-send-circle:active:not(:disabled) {
+    transform: scale(0.98);
+  }
 }
 
 .chat-disclaimer {
@@ -2021,10 +2031,10 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
+@media (prefers-reduced-motion: no-preference) {
   .chat-thinking-label.is-live::before,
   .chat-live-dot {
-    animation: none;
+    animation: chatPulse 1.2s ease-in-out infinite;
   }
 }
 

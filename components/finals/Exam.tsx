@@ -484,7 +484,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           </div>
         </div>
         <div className="progress-track exam-top-progress" role="progressbar" aria-label="Questions answered" aria-valuemin={0} aria-valuemax={attempt.total} aria-valuenow={answered}>
-          <div className="progress-fill" style={{ width: `${answeredPct}%` }} />
+          <div className="progress-fill" style={{ transform: `scaleX(${Math.min(1, Math.max(0, answeredPct / 100))})` }} />
         </div>
       </div>
     ) : (
@@ -672,7 +672,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                     <div>
                       <strong>{objective.title}</strong>
                       <div className="progress-track" style={{ maxWidth: "18rem", marginTop: ".4rem" }} aria-hidden="true">
-                        <div className="progress-fill good" style={{ width: `${objPct}%` }} />
+                        <div className="progress-fill good" style={{ transform: `scaleX(${Math.min(1, Math.max(0, objPct / 100))})` }} />
                       </div>
                     </div>
                     <span className={"status-tag " + (objPct >= 80 ? "correct" : objPct >= 60 ? "missed" : "danger")}>

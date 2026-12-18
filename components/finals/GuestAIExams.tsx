@@ -489,7 +489,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               {build.status !== "ready" && (
                 <div className="build-progress" style={{ marginTop: ".35rem" }}>
                   <div className="progress-track" role="progressbar" aria-label={`${count} of ${target} questions ready`} aria-valuenow={pct(count, target)} aria-valuemin={0} aria-valuemax={100}>
-                    <div className="progress-fill info" style={{ width: `${pct(count, target)}%` }} />
+                    <div className="progress-fill info" style={{ transform: `scaleX(${Math.min(1, Math.max(0, pct(count, target) / 100))})` }} />
                   </div>
                 </div>
               )}

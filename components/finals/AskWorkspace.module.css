@@ -362,9 +362,11 @@
   font-size: .86rem;
   font-weight: 550;
 }
-.working svg { animation: spin 1.2s linear infinite; color: var(--accent-ink); }
+.working svg { color: var(--accent-ink); }
 @keyframes spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { .working svg { animation: none; } }
+@media (prefers-reduced-motion: no-preference) {
+  .working svg { animation: spin 1.2s linear infinite; }
+}
 
 .statuses { display: grid; gap: .5rem; }
 .statuses:not(:empty) { margin-top: .85rem; }
@@ -520,6 +522,35 @@
 .sendCircle.isStop {
   background: var(--ink);
   color: var(--surface);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .newChat {
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 140ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  .iconButton {
+    transition: background-color 120ms ease, color 120ms ease, transform 140ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  .starters button {
+    transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease, transform 140ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  .jump {
+    transition: background-color 120ms ease, transform 140ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  .optionsTrigger {
+    transition: background-color 120ms ease, border-color 120ms ease, transform 140ms cubic-bezier(0.2, 0, 0, 1);
+  }
+  .sendCircle {
+    transition: background-color 120ms ease, transform 100ms ease;
+  }
+  .newChat:active:not(:disabled),
+  .iconButton:active:not(:disabled),
+  .starters button:active:not(:disabled),
+  .jump:active:not(:disabled),
+  .optionsTrigger:active:not(:disabled),
+  .sendCircle:active:not(:disabled) {
+    transform: scale(0.98);
+  }
 }
 
 @media (max-width: 53.99rem) {

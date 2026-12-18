@@ -107,7 +107,7 @@ export function Bookshelf({ courses, signedIn, resume, recent }: {
           <p className="resume-label">Continue studying</p>
           <h2 id="resume-title">{course.title} · {attempt.title}</h2>
           <div className="progress-track" aria-hidden="true">
-            <div className="progress-fill" style={{ width: Math.min(100, 100 * attempt.answered / Math.max(1, attempt.total)) + "%" }} />
+            <div className="progress-fill" style={{ transform: `scaleX(${Math.min(1, Math.max(0, attempt.answered / Math.max(1, attempt.total)))})` }} />
           </div>
           <p className="resume-count">
             {attempt.answered} of {attempt.total} answered

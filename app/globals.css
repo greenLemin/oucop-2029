@@ -1259,9 +1259,11 @@
   }
 
   .progress-fill {
+    width: 100%;
     height: 100%;
     border-radius: var(--radius-pill);
     background: var(--accent-fill);
+    transform-origin: left;
   }
 
   .progress-fill.good {
@@ -1431,6 +1433,37 @@
     margin-top: 1.1rem;
   }
 
+  .button,
+  .icon-button,
+  .theme-trigger,
+  .course-switcher-trigger,
+  .header-chat-pill,
+  .header-quiet-link,
+  .app-popover-item,
+  .citation-pill,
+  .citation-more,
+  .segmented-control button,
+  .preset-pill,
+  .version-card,
+  .filter-chip,
+  .answer,
+  .answer-badge,
+  .question-numbers button,
+  .course-nav a,
+  .course-nav button {
+    transition:
+      background-color 120ms cubic-bezier(0.2, 0, 0, 1),
+      border-color 120ms cubic-bezier(0.2, 0, 0, 1),
+      color 120ms cubic-bezier(0.2, 0, 0, 1),
+      box-shadow 140ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .field :where(input, select, textarea) {
+    transition:
+      border-color 120ms cubic-bezier(0.2, 0, 0, 1),
+      box-shadow 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
   @media (prefers-reduced-motion: no-preference) {
     .site-header {
       view-transition-name: site-header;
@@ -1529,14 +1562,28 @@
         transform 140ms cubic-bezier(0.2, 0, 0, 1);
     }
 
-    .progress-fill {
-      transition: width 200ms cubic-bezier(0.2, 0, 0, 1);
+    .button:active:not(:disabled),
+    .icon-button:active:not(:disabled),
+    .theme-trigger:active:not(:disabled),
+    .course-switcher-trigger:active:not(:disabled),
+    .header-chat-pill:active:not(:disabled),
+    .header-quiet-link:active:not(:disabled),
+    .app-popover-item:active:not(:disabled),
+    .citation-pill:active:not(:disabled),
+    .citation-more:active:not(:disabled),
+    .segmented-control button:active:not(:disabled),
+    .preset-pill:active:not(:disabled),
+    .version-card:active:not(:disabled),
+    .filter-chip:active:not(:disabled),
+    .answer:active:not(:disabled),
+    .question-numbers button:active:not(:disabled),
+    .course-nav a:active:not(:disabled),
+    .course-nav button:active:not(:disabled) {
+      transform: scale(0.98);
     }
 
-    .field :where(input, select, textarea) {
-      transition:
-        border-color 120ms cubic-bezier(0.2, 0, 0, 1),
-        box-shadow 120ms cubic-bezier(0.2, 0, 0, 1);
+    .progress-fill {
+      transition: transform 200ms cubic-bezier(0.2, 0, 0, 1);
     }
   }
 }

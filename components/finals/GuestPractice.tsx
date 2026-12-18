@@ -425,7 +425,7 @@ export function GuestPractice({
                         <span className="count">{groupPracticed}/{groupItems.length} practiced</span>
                       </div>
                       <div className="progress-track" aria-hidden="true">
-                        <div className="progress-fill good" style={{ width: `${groupPct}%` }} />
+                        <div className="progress-fill good" style={{ transform: `scaleX(${Math.min(1, Math.max(0, groupPct / 100))})` }} />
                       </div>
                     </div>
                     <ChevronDown size={17} className="accordion-chevron" aria-hidden="true" />

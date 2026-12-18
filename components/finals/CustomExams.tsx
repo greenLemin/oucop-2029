@@ -401,7 +401,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           {row.status !== "ready" && (
             <div className="build-progress">
               <div className="progress-track" role="progressbar" aria-label={row.title + " ready questions"} aria-valuenow={row.readyCount} aria-valuemin={0} aria-valuemax={row.settings.total}>
-                <div className="progress-fill info" style={{ width: `${pct}%` }} />
+                <div className="progress-fill info" style={{ transform: `scaleX(${Math.min(1, Math.max(0, pct / 100))})` }} />
               </div>
               <span>{row.readyCount}/{row.settings.total} ready</span>
             </div>

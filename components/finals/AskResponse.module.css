@@ -66,8 +66,10 @@
 .sources[open] { flex-basis: 100%; }
 .sources summary { list-style: none; }
 .sources summary::-webkit-details-marker { display: none; }
-.sourcesChevron { transition: transform 150ms ease; }
 .sources[open] .sourcesChevron { transform: rotate(180deg); }
+@media (prefers-reduced-motion: no-preference) {
+  .sourcesChevron { transition: transform 150ms ease; }
+}
 .sources ol {
   padding: .75rem .9rem .75rem 1.85rem;
   margin: .45rem 0 0;
