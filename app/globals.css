@@ -3578,6 +3578,10 @@
   .last-result:hover strong { text-decoration: underline; }
   .continue-study + .last-result { margin-top: -1.15rem; }
   .import-status { color: var(--muted); font-size: .925rem; margin: .65rem 0; }
+  .import-error-banner { display: grid; gap: .55rem; }
+  .import-error-header { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+  .import-error-header .notice { margin: 0; flex: 1 1 18rem; }
+  .import-partial-status { margin: 0; }
   .import-status summary { padding: .65rem .85rem; color: var(--caution); background: var(--caution-bg); border-radius: var(--radius-sm); cursor: pointer; }
   .import-status summary strong { text-decoration: underline; }
   .import-status details[open] .notice { margin-block: .6rem; }
