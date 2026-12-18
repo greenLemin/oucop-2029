@@ -33,12 +33,14 @@ export const config = env as typeof env & {
   FINALS_CHAT_EMBEDDING_FALLBACK?: string;
   FINALS_MAINTENANCE?: string;
   FINALS_QUESTION_REPORT_AUTO?: string;
+  FINALS_GUEST_REPORT_IP_PER_DAY?: string;
+  FINALS_GUEST_REPORT_GLOBAL_PER_DAY?: string;
 };
 
 export function db() { return study; }
 export function bucket() { return env.COURSE_PDFS; }
 
-function assertSameOrigin(request: Request) {
+export function assertSameOrigin(request: Request) {
   const method = request.method.toUpperCase();
   if (method === "GET" || method === "HEAD") return;
   const origin = request.headers.get("Origin");

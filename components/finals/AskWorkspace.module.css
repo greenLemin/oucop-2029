@@ -44,7 +44,7 @@
 }
 .sidebarTop h2, .dialogHeading h2 {
   font-size: .92rem;
-  font-weight: 680;
+  font-weight: 700;
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: .04em;
@@ -62,7 +62,7 @@
   background: var(--surface-subtle);
   color: var(--ink);
   font-size: .88rem;
-  font-weight: 630;
+  font-weight: 600;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 .newChat:hover:not(:disabled) {
@@ -124,9 +124,12 @@
 }
 .search input::placeholder { color: var(--muted); }
 .search input:focus {
-  outline: none;
   border-color: var(--accent-line);
   background: var(--surface);
+}
+.search input:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .historyScroll {
@@ -205,7 +208,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: .92rem;
-  font-weight: 650;
+  font-weight: 600;
   color: var(--ink);
 }
 .barRight {
@@ -233,6 +236,55 @@
 .historyDialog::backdrop {
   background: var(--backdrop);
   overscroll-behavior: contain;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .historyDialog {
+    opacity: 0;
+    transform: translateX(-16px);
+    transition:
+      opacity var(--motion-surface-exit),
+      transform var(--motion-surface-exit),
+      display var(--motion-surface-exit),
+      overlay var(--motion-surface-exit);
+    transition-behavior: allow-discrete;
+  }
+  .historyDialog[open] {
+    opacity: 1;
+    transform: translateX(0);
+    transition:
+      opacity var(--motion-surface-enter),
+      transform var(--motion-surface-enter),
+      display var(--motion-surface-enter),
+      overlay var(--motion-surface-enter);
+    transition-behavior: allow-discrete;
+  }
+  @starting-style {
+    .historyDialog[open] {
+      opacity: 0;
+      transform: translateX(-16px);
+    }
+  }
+  .historyDialog::backdrop {
+    opacity: 0;
+    transition:
+      opacity var(--motion-surface-exit),
+      display var(--motion-surface-exit),
+      overlay var(--motion-surface-exit);
+    transition-behavior: allow-discrete;
+  }
+  .historyDialog[open]::backdrop {
+    opacity: 1;
+    transition:
+      opacity var(--motion-surface-enter),
+      display var(--motion-surface-enter),
+      overlay var(--motion-surface-enter);
+    transition-behavior: allow-discrete;
+  }
+  @starting-style {
+    .historyDialog[open]::backdrop {
+      opacity: 0;
+    }
+  }
 }
 .dialogContent {
   height: 100%;
@@ -302,11 +354,11 @@
   gap: .42rem;
   align-items: center;
   border: 1px solid var(--control-line);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--ink);
   font-size: .85rem;
-  font-weight: 560;
+  font-weight: 500;
   transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 .starters button:hover:not(:disabled) {
@@ -353,7 +405,7 @@
   gap: .4rem;
   color: var(--muted);
   font-size: .82rem;
-  font-weight: 650;
+  font-weight: 600;
 }
 .role svg { color: var(--course-accent, var(--accent-ink)); }
 .working {
@@ -362,11 +414,13 @@
   gap: .5rem;
   color: var(--muted);
   font-size: .86rem;
-  font-weight: 550;
+  font-weight: 500;
 }
-.working svg { animation: spin 1.2s linear infinite; color: var(--accent-ink); }
-@keyframes spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { .working svg { animation: none; } }
+.working svg { color: var(--accent-ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .working svg { animation: spin 1.2s linear infinite; }
+  @keyframes spin { to { transform: rotate(1turn); } }
+}
 
 .statuses { display: grid; gap: .5rem; }
 .statuses:not(:empty) { margin-top: .85rem; }
@@ -470,12 +524,16 @@
   field-sizing: content;
   padding: .25rem .35rem;
   border: 0;
-  outline: none;
+  border-radius: var(--radius-xs);
   resize: none;
   background: transparent;
   color: var(--ink);
   font-size: .98rem;
   line-height: 1.5;
+}
+.composer textarea:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
 }
 .composer textarea::placeholder { color: var(--muted); }
 .composerActions {
@@ -498,7 +556,7 @@
   gap: .38rem;
   padding: .28rem .65rem;
   border: 1px solid var(--control-line);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-md);
   background: var(--surface-subtle);
   color: var(--ink);
   font-size: .82rem;
