@@ -311,6 +311,31 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   }, [attempt?.id]);
 
   useEffect(() => {
+    const root = document.documentElement;
+    const focusPage = document.querySelector<HTMLElement>(".focus-page");
+    const updateStickyOffset = () => {
+      const headerHeight = document.querySelector(".site-header")?.getBoundingClientRect().height ?? 0;
+      const statusHeight = document.querySelector(".exam-status-bar")?.getBoundingClientRect().height ?? 0;
+      const offset = `${Math.ceil(headerHeight + statusHeight + 16)}px`;
+      root.style.setProperty("--focus-sticky-height", offset);
+      focusPage?.style.setProperty("--focus-sticky-height", offset);
+    };
+    updateStickyOffset();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateStickyOffset) : null;
+    const header = document.querySelector(".site-header");
+    const statusBar = document.querySelector(".exam-status-bar");
+    if (header) observer?.observe(header);
+    if (statusBar) observer?.observe(statusBar);
+    window.addEventListener("resize", updateStickyOffset);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", updateStickyOffset);
+      root.style.removeProperty("--focus-sticky-height");
+      focusPage?.style.removeProperty("--focus-sticky-height");
+    };
+  }, [attempt?.id, submittedAt]);
+
+  useEffect(() => {
     activeFilterRef.current = activeFilter;
   }, [activeFilter]);
 
@@ -1029,90 +1054,112 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
   return <div className={`workspace ${styles.exam}`} style={{ marginTop: 0 }}>
     {!submitted ? (
-      <section className="exam-status-bar" aria-label="Exam status">
-        <div className="exam-status-row">
-          <div className="exam-status-left">
-            <strong style={{ fontSize: ".95rem" }}>{attempt.title}</strong>
-            <span>{answered}/{attempt.total} answered</span>
-            <span className="meta-pill">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
-            {attempt.mode === "study" && checkedCount > 0 && (
-              <span className={`meta-pill ${styles.accuracyPill}`}>
-                {checkedCorrect}/{checkedCount} checked · {checkedPct}%
+      <>
+        <section className="exam-status-bar" aria-label="Exam status">
+          <div className="exam-status-row">
+            <div className="exam-status-left">
+              <strong className="exam-status-title" style={{ fontSize: ".95rem" }}>{attempt.title}</strong>
+              <span className="exam-answered-count">
+                {answered}/{attempt.total}<span className="exam-answered-suffix"> answered</span>
               </span>
-            )}
-          </div>
-          <div className="exam-status-right">
-            <span className="save-pill" role="status">
-              {failedSave ? <AlertCircle size={15} aria-hidden /> :
-                <span className={"save-dot" + (pending || dirty ? " is-saving" : "")} aria-hidden="true" />}
-              {saveLabel}
-            </span>
-            <button
-              className={`button secondary small ${styles.shortcutsButton}`}
-              type="button"
-              onClick={() => shortcutsDialog.current?.showModal()}
-              aria-label="Keyboard shortcuts"
-            >
-              <Keyboard size={14} aria-hidden="true" />
-              <span>? Shortcuts</span>
-            </button>
-            {paused && pauseSeconds !== undefined && (
-              <span
-                className={`timer ${styles.timerPaused}`}
-                role="timer"
-                aria-label="Timer paused"
-              >
-                <Clock3 size={14} aria-hidden="true" />
-                Paused · {Math.floor(pauseSeconds / 60)}:{String(pauseSeconds % 60).padStart(2, "0")}
-              </span>
-            )}
-            {!paused && deadline && <ExamTimer deadline={deadline} serverClock={serverClock} />}
-            <div className={styles.toolbarGroup} role="toolbar" aria-label="Exam tools">
-              <ExamCalculator
-                disabled={paused}
-                canInsert={Boolean(!paused && !review && current.fields?.length)}
-                onInsert={insertCalcValue}
-              />
-              <button
-                ref={referenceTriggerRef}
-                type="button"
-                className={referenceOpen ? styles.toolbarBtnActive : styles.toolbarBtn}
-                aria-expanded={referenceOpen}
-                aria-haspopup="dialog"
-                disabled={paused}
-                onClick={() => setReferenceOpen(true)}
-              >
-                {formulaUrl ? <FileText size={15} aria-hidden="true" /> : <BookOpen size={15} aria-hidden="true" />}
-                <span>{formulaUrl ? "Formula sheet" : "Reference"}</span>
-              </button>
-              {isTimed && !expired && (
-                <button
-                  type="button"
-                  className={paused ? styles.toolbarBtnActive : styles.toolbarBtn}
-                  aria-pressed={paused}
-                  disabled={pending || gradingDeferred}
-                  onClick={() => void togglePause()}
-                >
-                  {paused ? <Play size={15} aria-hidden="true" /> : <Pause size={15} aria-hidden="true" />}
-                  <span>{paused ? "Resume" : "Pause"}</span>
-                </button>
+              <span className="meta-pill exam-status-mode">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
+              {attempt.mode === "study" && checkedCount > 0 && (
+                <span className={`meta-pill ${styles.accuracyPill}`}>
+                  {checkedCorrect}/{checkedCount} checked · {checkedPct}%
+                </span>
               )}
             </div>
-            <button
-              className="button secondary small exam-mobile-submit"
-              type="button"
-              aria-pressed={reviewOpen}
-              disabled={pending || expired || paused || gradingDeferred}
-              onClick={toggleReview}
-            >
-              Review &amp; submit
-            </button>
+            <div className="exam-status-right">
+              <span className={"save-pill" + (failedSave ? " is-error" : "")} role="status" title={saveLabel}>
+                {failedSave ? <AlertCircle size={15} aria-hidden /> :
+                  <span className={"save-dot" + (pending || dirty ? " is-saving" : "")} aria-hidden="true" />}
+                <span className="save-label">{saveLabel}</span>
+              </span>
+              <button
+                className={`button secondary small ${styles.shortcutsButton}`}
+                type="button"
+                onClick={() => shortcutsDialog.current?.showModal()}
+                aria-label="Keyboard shortcuts"
+              >
+                <Keyboard size={14} aria-hidden="true" />
+                <span>? Shortcuts</span>
+              </button>
+              {paused && pauseSeconds !== undefined && (
+                <span
+                  className={`timer ${styles.timerPaused}`}
+                  role="timer"
+                  aria-label="Timer paused"
+                >
+                  <Clock3 size={14} aria-hidden="true" />
+                  Paused · {Math.floor(pauseSeconds / 60)}:{String(pauseSeconds % 60).padStart(2, "0")}
+                </span>
+              )}
+              {!paused && deadline && <ExamTimer deadline={deadline} serverClock={serverClock} />}
+              <div className={styles.toolbarGroup} role="toolbar" aria-label="Exam tools">
+                <ExamCalculator
+                  disabled={paused}
+                  canInsert={Boolean(!paused && !review && current.fields?.length)}
+                  onInsert={insertCalcValue}
+                />
+                <button
+                  ref={referenceTriggerRef}
+                  type="button"
+                  className={referenceOpen ? styles.toolbarBtnActive : styles.toolbarBtn}
+                  aria-expanded={referenceOpen}
+                  aria-haspopup="dialog"
+                  disabled={paused}
+                  onClick={() => setReferenceOpen(true)}
+                >
+                  {formulaUrl ? <FileText size={15} aria-hidden="true" /> : <BookOpen size={15} aria-hidden="true" />}
+                  <span>{formulaUrl ? "Formula sheet" : "Reference"}</span>
+                </button>
+                {isTimed && !expired && (
+                  <button
+                    type="button"
+                    className={paused ? styles.toolbarBtnActive : styles.toolbarBtn}
+                    aria-pressed={paused}
+                    disabled={pending || gradingDeferred}
+                    onClick={() => void togglePause()}
+                  >
+                    {paused ? <Play size={15} aria-hidden="true" /> : <Pause size={15} aria-hidden="true" />}
+                    <span>{paused ? "Resume" : "Pause"}</span>
+                  </button>
+                )}
+              </div>
+              {formulaUrl && (
+                <a className="citation-pill exam-status-formula" target="_blank" rel="noreferrer" href={formulaUrl}>
+                  <FileText size={13} aria-hidden="true" />
+                  Formula sheet
+                </a>
+              )}
+              <button
+                className="button secondary small exam-mobile-submit"
+                type="button"
+                aria-pressed={reviewOpen}
+                disabled={pending || expired || paused || gradingDeferred}
+                onClick={toggleReview}
+              >
+                Review &amp; submit
+              </button>
+            </div>
+          </div>
+          <div className="progress-track exam-top-progress" role="progressbar" aria-label="Questions answered" aria-valuemin={0} aria-valuemax={attempt.total} aria-valuenow={answered}>
+            <div className="progress-fill" style={{ width: `${answeredPct}%` }} />
+          </div>
+        </section>
+        <div className="exam-mobile-header">
+          <strong className="exam-mobile-title">{attempt.title}</strong>
+          <div className="exam-mobile-meta">
+            <span className="meta-pill">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
+            {formulaUrl && (
+              <a className="citation-pill" target="_blank" rel="noreferrer" href={formulaUrl}>
+                <FileText size={13} aria-hidden="true" />
+                Formula sheet
+              </a>
+            )}
           </div>
         </div>
-        <div className="progress-track exam-top-progress" role="progressbar" aria-label="Questions answered" aria-valuemin={0} aria-valuemax={attempt.total} aria-valuenow={answered}>
-          <div className="progress-fill" style={{ width: `${answeredPct}%` }} />
-        </div>
-      </section>
+      </>
     ) : (
       <div className="panel-split">
         <div>
