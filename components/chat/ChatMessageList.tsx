@@ -17,9 +17,9 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CircleQuestionMark,
   Copy,
   FileText,
-  HelpCircle,
   Pencil,
   RotateCcw,
   X,
@@ -567,7 +567,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                 onClick={() => onQuizFrom(m.id)}
                 disabled={busy}
               >
-                <HelpCircle size={14} aria-hidden="true" />
+                <CircleQuestionMark size={14} aria-hidden="true" />
                 <span>Quiz me</span>
               </button>
             )}

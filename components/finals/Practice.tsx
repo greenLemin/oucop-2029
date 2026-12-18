@@ -3,7 +3,7 @@ import StudyDesk, { MistakeNoteButton, MistakeNoteDrawer, NextFocusRibbon } from
 import { useStudy } from "./useStudy";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Bookmark, Clock, MessageCircle, RotateCcw } from "lucide-react";
+import { Bookmark, CircleAlert, Clock, MessageCircle, RotateCcw } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
@@ -332,7 +332,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
               return <li className="review-row" key={item.id} data-review-index={index} tabIndex={-1}>
                 <div className="review-row-main">
                   <div className="review-meta">
-                    {item.missed && <span className="status-tag missed"><AlertCircle size={12} aria-hidden="true" />Missed</span>}
+                    {item.missed && <span className="status-tag missed"><CircleAlert size={12} aria-hidden="true" />Missed</span>}
                     {item.flagged && <span className="status-tag flagged"><Bookmark size={12} aria-hidden="true" />Flagged</span>}
                     {item.dueAt !== undefined && item.dueAt <= reviewClock && <span className="status-tag due"><Clock size={12} aria-hidden="true" />Due</span>}
                     <span>{item.objectiveIds.map((id) => objectives.find((objective) => objective.id === id)?.topic ?? id).filter((topic, idx, list) => list.indexOf(topic) === idx).join(" · ")}</span>

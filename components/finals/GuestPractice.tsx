@@ -3,7 +3,7 @@ import StudyDesk, { MistakeNoteButton, MistakeNoteDrawer, NextFocusRibbon } from
 import { useStudy } from "./useStudy";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, Bookmark, CheckCircle2, Clock, MessageCircle, RotateCcw } from "lucide-react";
+import { Bookmark, CircleAlert, CircleCheck, Clock, MessageCircle, RotateCcw } from "lucide-react";
 import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemptContext } from "@/lib/finals/guest-store";
@@ -545,8 +545,8 @@ export function GuestPractice({
               <div className="review-row-main">
                 <div className="review-meta">
                   {item.missed
-                    ? <span className="status-tag missed"><AlertCircle size={12} aria-hidden="true" />Missed</span>
-                    : <span className="status-tag correct"><CheckCircle2 size={12} aria-hidden="true" />Correct</span>}
+                    ? <span className="status-tag missed"><CircleAlert size={12} aria-hidden="true" />Missed</span>
+                    : <span className="status-tag correct"><CircleCheck size={12} aria-hidden="true" />Correct</span>}
                   {item.flagged && <span className="status-tag flagged"><Bookmark size={12} aria-hidden="true" />Flagged</span>}
                   {item.dueAt !== undefined && item.dueAt <= reviewClock && <span className="status-tag due"><Clock size={12} aria-hidden="true" />Due</span>}
                   <span>Question {item.question.number}</span>

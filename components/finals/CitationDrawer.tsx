@@ -13,9 +13,9 @@ import {
   type RefObject,
 } from "react";
 import {
-  AlertCircle,
   ChevronLeft,
   ChevronRight,
+  CircleAlert,
   Download,
   ExternalLink,
   FileText,
@@ -637,7 +637,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
       <div className={styles.stage}>
         {activePdfUnavailable && (
           <div className={styles.recoveryNotice} role="status">
-            <AlertCircle size={16} className={styles.recoveryIcon} aria-hidden="true" />
+            <CircleAlert size={16} className={styles.recoveryIcon} aria-hidden="true" />
             <span>{activePdfUnavailable.message}</span>
           </div>
         )}

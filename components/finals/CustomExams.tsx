@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, ChevronDown, Clock, Info, Pause, Play, Sparkles } from "lucide-react";
+import { ChevronDown, CircleCheck, Clock, Info, Pause, Play, Sparkles, TriangleAlert } from "lucide-react";
 import { courseApi } from "@/lib/finals/links";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
@@ -459,7 +459,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
               )}
               {leaseStatus === "other" && (
                 <div className="ai-lease-notice other">
-                  <AlertTriangle size={16} aria-hidden="true" />
+                  <TriangleAlert size={16} aria-hidden="true" />
                   <span>Another tab is updating this exam. Checking saved progress…</span>
                 </div>
               )}
@@ -467,7 +467,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           );
         })() : ready ? (
           <p className="ai-progress" style={{ color: "var(--good)" }}>
-            <CheckCircle2 size={15} aria-hidden="true" />
+            <CircleCheck size={15} aria-hidden="true" />
             {ready.title} is ready to start.
           </p>
         ) : null}
@@ -571,7 +571,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
                   )
                 ) : (
                   <span className="status-tag correct">
-                    <CheckCircle2 size={12} aria-hidden="true" />
+                    <CircleCheck size={12} aria-hidden="true" />
                     Ready
                   </span>
                 )}
