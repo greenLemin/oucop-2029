@@ -1,4 +1,5 @@
 const PART = 8 * 1024 * 1024;
+const MAX_PART_CONCURRENCY = 4;
 const PREFIX = "p2-chat-upload:";
 const keyFor = (thread: string, file: File) =>
   PREFIX + JSON.stringify([thread, file.name, file.size, file.lastModified]);
@@ -78,18 +79,43 @@ export async function uploadFile(
     localStorage.setItem(key, id);
   }
   const completed = new Set(state?.parts?.map((p) => p.partNumber) || []);
+  const pending: { number: number; start: number; end: number }[] = [];
   for (
     let offset = 0, number = 1;
     offset < file.size;
     offset += PART, number++
   ) {
-    if (completed.has(number)) continue;
-    await request(base + "/" + id + "/parts/" + number, {
-      method: "PUT",
-      headers: { "Content-Type": "application/octet-stream" },
-      body: file.slice(offset, Math.min(offset + PART, file.size)),
-    });
+    if (!completed.has(number)) {
+      pending.push({
+        number,
+        start: offset,
+        end: Math.min(offset + PART, file.size),
+      });
+    }
   }
+  let cursor = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && cursor < pending.length) {
+      const part = pending[cursor++];
+      try {
+        await request(base + "/" + id + "/parts/" + part.number, {
+          method: "PUT",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: file.slice(part.start, part.end),
+        });
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(
+    Array.from(
+      { length: Math.min(MAX_PART_CONCURRENCY, pending.length) },
+      worker,
+    ),
+  );
   await request(base + "/" + id + "/complete", json({}));
   localStorage.removeItem(key);
   return id;

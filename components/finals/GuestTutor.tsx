@@ -27,7 +27,7 @@ import { AskResponse } from "./AskResponse";
 import { AskWorkspace } from "./AskWorkspace";
 import askStyles from "./AskWorkspace.module.css";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 import { Notice, SourceLinks } from "./Shared";
 import { CourseGlyph } from "./Shell";
 import { TutorCard } from "./Tutor";
