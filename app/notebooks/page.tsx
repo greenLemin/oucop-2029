@@ -1,6 +1,11 @@
-import { ArrowUpRight, ChevronLeft } from "lucide-react";
+import { chatAllowed } from "@/lib/chat/access";
 import { activeCourses } from "@/lib/finals/catalog";
-import { CourseGlyph } from "@/components/finals/Shell";
+import { config, isOwner } from "@/lib/finals/db";
+import { getAccount } from "@/app/account";
+import { SiteHeader } from "@/components/finals/Shell";
+import { StudyNotebook, type NotebookCourseOption } from "@/components/finals/StudyNotebook";
+
+export const dynamic = "force-dynamic";
 
 const notebooks: Record<string, string> = {
   "pharmacy-practice-iii": "4cf56715-53fa-4caa-a1ee-b2185f226c30",
@@ -10,22 +15,31 @@ const notebooks: Record<string, string> = {
   pharmacokinetics: "45806d9a-eec5-41db-ba1f-41dc841858c2",
 };
 
-export const metadata = { title: "Gemini Notebooks" };
+const courseOptions: NotebookCourseOption[] = activeCourses.map(({ id, title, code }) => ({
+  id,
+  title,
+  code,
+  externalNotebookUrl: notebooks[id]
+    ? "https://notebook.google.com/notebook/" + notebooks[id]
+    : undefined,
+}));
 
-export default function Notebooks() {
-  return <main id="main-content" className="frame notebook-directory">
-    {/* Vinext uses normal anchors for navigation. */}
-    {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
-    <a className="text-link" href="/"><ChevronLeft size={16} aria-hidden /> Courses</a>
-    <h1>Gemini Notebooks</h1>
-    <p className="muted">Choose a course to open its notebook in a new tab.</p>
-    <nav aria-label="Course notebooks" className="book-list">
-      {activeCourses.map(({ id, title }) => <a key={id} className="book-link"
-        href={"https://notebook.google.com/notebook/" + notebooks[id]} target="_blank" rel="noopener noreferrer">
-        <CourseGlyph course={id} />
-        <strong>{title}</strong>
-        <ArrowUpRight size={18} style={{marginLeft:"auto",flexShrink:0}} aria-hidden />
-      </a>)}
-    </nav>
-  </main>;
+export const metadata = { title: "Study Notebook" };
+
+export default async function Notebooks() {
+  const user = await getAccount();
+  const canChat = chatAllowed(user);
+
+  return (
+    <>
+      <SiteHeader
+        library
+        signedIn={Boolean(user)}
+        showChat={canChat}
+        returnTo="/notebooks"
+        owner={Boolean(user && config.FINALS_MAINTENANCE === "true" && isOwner(user))}
+      />
+      <StudyNotebook courses={courseOptions} />
+    </>
+  );
 }

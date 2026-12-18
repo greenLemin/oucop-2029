@@ -188,15 +188,22 @@ try {
   }, { status: 400 });
 
   const guestReportAttemptId = crypto.randomUUID();
+  await post(guestEndpoint(course), {
+    action: "report-question", category: "citation", attemptId: guestReportAttemptId,
+    source: { kind: "premade", version: "V1", qid: premade.id },
+    comment: "z".repeat(601),
+  }, { status: 400 });
+  const guestComment = "  Slide 9 cites the 2024 guideline instead.  ";
   const guestReport = await post(guestEndpoint(course), {
     action: "report-question", category: "citation", attemptId: guestReportAttemptId,
     source: { kind: "premade", version: "V1", qid: premade.id },
+    comment: guestComment,
   }, { status: 200 });
   assert.equal(guestReport.body.status, "needs_owner");
-  const guestReportRow = await db.prepare("SELECT status,subject FROM finals_question_reports WHERE id=?")
+  const guestReportRow = await db.prepare("SELECT status,subject,comment FROM finals_question_reports WHERE id=?")
     .bind(guestReport.body.id).first();
-  assert.deepEqual({ status: guestReportRow.status, subject: guestReportRow.subject },
-    { status: "needs_owner", subject: "" }, "guest reports enter the owner queue");
+  assert.deepEqual({ status: guestReportRow.status, subject: guestReportRow.subject, comment: guestReportRow.comment },
+    { status: "needs_owner", subject: "", comment: guestComment.trim() }, "guest reports persist trimmed comment and enter the owner queue");
   const aiReport = await post(guestEndpoint(hybridCourse), {
     action: "report-question", category: "rationale", attemptId: guestReportAttemptId,
     source: { kind: "ai", artifact: hybridReady.body.artifact, artifactId: hybridId, qid: hybridArtifact.questions[0].id },
