@@ -36,7 +36,11 @@ const worker = new Miniflare({
 const api = "/api/finals/pharmacokinetics";
 const admin = "/api/finals-admin";
 function http(user, path, body, extraHeaders = {}) {
-  const headers = { "Content-Type": "application/json", ...extraHeaders };
+  const headers = {
+    "Content-Type": "application/json",
+    ...(body !== undefined ? { Origin: "http://localhost" } : {}),
+    ...extraHeaders,
+  };
   if (user) {
     headers["oai-authenticated-user-id"] = user;
     headers["oai-authenticated-user-email"] = user + "@sites.test";
