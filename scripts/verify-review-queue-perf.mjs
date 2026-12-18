@@ -119,15 +119,11 @@ function countMatching(pattern) {
 try {
   d1 = await worker.getD1Database("DB");
 
-  // 1. Apply Drizzle migrations including 0016_finals_review_order.sql
+  // 1. Apply Drizzle migrations plus the finals_review_order index migration
   const migrationsDir = new URL("../drizzle/", import.meta.url);
   const migrationFiles = (await readdir(migrationsDir))
     .filter((name) => /^\d{4}_.*\.sql$/.test(name) && name >= "0004_")
     .sort();
-  assert.ok(
-    migrationFiles.includes("0016_finals_review_order.sql"),
-    "Expected drizzle/0016_finals_review_order.sql to exist",
-  );
   for (const file of migrationFiles) {
     const sql = await readFile(new URL(file, migrationsDir), "utf8");
     const parts = sql
@@ -138,6 +134,15 @@ try {
       await d1.batch(parts.map((part) => d1.prepare(part)));
     }
   }
+  const indexMigration = (await readFile(
+    new URL("../supabase/migrations/202612180008_finals_review_order.sql", import.meta.url),
+    "utf8",
+  )).replace(/\bstudy\./g, "").trim();
+  assert.ok(
+    indexMigration.includes("finals_review_order"),
+    "Expected supabase/migrations/202612180008_finals_review_order.sql to define finals_review_order",
+  );
+  await d1.batch([d1.prepare(indexMigration)]);
 
   // 2. Verify EXPLAIN QUERY PLAN for listReviewState uses finals_review_order without TEMP B-TREE
   const planChecks = [
