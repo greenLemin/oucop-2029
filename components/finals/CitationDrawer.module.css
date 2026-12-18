@@ -346,7 +346,7 @@
   flex: 1;
   min-height: 0;
   overflow: auto;
-  background: light-dark(#F1F3F2, #141517);
+  background: var(--surface-subtle);
   padding: 1.25rem;
   display: flex;
   flex-direction: column;
@@ -365,7 +365,7 @@
 .canvas {
   display: block;
   max-width: none;
-  background: #FFFFFF;
+  background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 4px;
   box-shadow: var(--shadow-card);
@@ -443,8 +443,8 @@
 }
 
 .textBody mark {
-  background: #fff0ae;
-  color: #30280c;
+  background: color-mix(in srgb, var(--caution) 24%, var(--caution-bg));
+  color: var(--ink);
   border-radius: 2px;
   padding: 0 2px;
 }

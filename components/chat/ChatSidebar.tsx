@@ -198,11 +198,19 @@ export function ChatSidebar({
               <span>Model status</span>
               <span
                 className={
-                  "chat-status-dot " +
+                  "chat-status-state " +
                   (verifiedCount > 0 ? "is-ready" : "is-warn")
                 }
-                aria-hidden="true"
-              />
+              >
+                <span
+                  className={
+                    "chat-status-dot " +
+                    (verifiedCount > 0 ? "is-ready" : "is-warn")
+                  }
+                  aria-hidden="true"
+                />
+                <span>{verifiedCount > 0 ? "Ready" : "Check"}</span>
+              </span>
             </button>
           )}
         </div>

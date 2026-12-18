@@ -438,11 +438,27 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         const flagged = attempt.flags.includes(question.id);
         return <button key={question.id} type="button" data-state={state} data-flagged={flagged} aria-current={at === index ? "step" : undefined}
           aria-label={"Question " + (at + 1) + ", " + state + (flagged ? ", flagged" : "")} disabled={pending || expired} onClick={() => jump(at)}>
+          {flagged && <Bookmark size={11} className="question-flag-icon" aria-hidden="true" />}
           {at + 1}
-          {state === "correct" || state === "answered" ? <Check size={11} aria-hidden /> :
-            state === "missed" ? <X size={11} aria-hidden /> : state === "partly answered" ? <Minus size={11} aria-hidden /> : null}
+          {state === "correct" || state === "answered" ? <Check size={11} className="question-state-icon" aria-hidden="true" /> :
+            state === "missed" ? <X size={11} className="question-state-icon" aria-hidden="true" /> : state === "partly answered" ? <Minus size={11} className="question-state-icon" aria-hidden="true" /> : null}
         </button>;
       })}</div>
+    </div>
+    <div className={styles.legend} aria-hidden="true">
+      {submitted ? (
+        <>
+          <span className={styles.legendItem}><Check size={11} className={styles.legendGood} /> Correct</span>
+          <span className={styles.legendItem}><X size={11} className={styles.legendDanger} /> Missed</span>
+          <span className={styles.legendItem}><Bookmark size={11} className={styles.legendFlag} /> Flagged</span>
+        </>
+      ) : (
+        <>
+          <span className={styles.legendItem}><Check size={11} /> Answered</span>
+          <span className={styles.legendItem}><Minus size={11} /> Partial</span>
+          <span className={styles.legendItem}><Bookmark size={11} className={styles.legendFlag} /> Flagged</span>
+        </>
+      )}
     </div>
     {!submitted && <button className="button secondary full" type="button" disabled={pending || expired || gradingDeferred} onClick={() => dialog.current?.showModal()}>Submit {isExam ? "exam" : "drill"}</button>}
   </details>;
@@ -452,7 +468,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       <div className="exam-status-bar" aria-label="Exam status">
         <div className="exam-status-row">
           <div className="exam-status-left">
-            <strong style={{ fontSize: ".95rem" }}>{attempt.title}</strong>
+            <h1 className={styles.attemptTitle}>{attempt.title}</h1>
             <span>{answered}/{attempt.total} answered</span>
             <span className="meta-pill">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
           </div>
@@ -506,7 +522,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       <div className="panel-split">
         <div>
           <a className="back-link" href={reviewReturn}><ArrowLeft size={14} aria-hidden="true" />{section === "history" ? "Back to history" : "Back to review"}</a>
-          <h2 tabIndex={-1} ref={summaryHeading} className={styles.title}>Practice results</h2>
+          <h1 tabIndex={-1} ref={summaryHeading} className={styles.title}>Practice results</h1>
           <p>{attempt.title}</p>
         </div>
       </div>
@@ -569,7 +585,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       {navigatorPanel}
       <section className="panel question-panel" aria-labelledby="question-heading">
         <div className="question-meta-row">
-          <h3 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : ""}</span></h3>
+          <h2 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : ""}</span></h2>
           {!submitted ? (
             <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={pending || expired}
               onClick={() => void save({ qid: current.id, ...draftChanges, flagged: !isFlagged })}>
