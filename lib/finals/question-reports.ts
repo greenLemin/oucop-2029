@@ -7,6 +7,7 @@ import { completeWithOu, OuError, parseOuJson } from "./ou-provider";
 import type { OuRequest } from "./ou-provider";
 import { loadQuestionCorrections, originalRevision, publicHealthRepair } from "./question-grading";
 import type { CorrectionValue } from "./question-grading";
+import { quoteMatchesSource } from "./source-quote";
 import { modelProfiles, providerAvailable, recordCall } from "./tutor-ai";
 import { choices, reportCategories } from "./types";
 import type { CourseData, Question, QuestionReview, QuestionView, Source } from "./types";
@@ -122,10 +123,9 @@ async function reviewEvidence(scope: Scope, item: Item, category: Category) {
     for (const citation of value.citations) {
       if (citation.quote.length < 24) return null;
       const match = evidence.find(({ id }) => id === citation.id);
-      const normalize = (text: string) => text.normalize("NFKC").replace(/\s+/gu, " ").trim();
-      if (!match || !normalize(match.text).includes(normalize(citation.quote))) return null;
+      if (!match || !quoteMatchesSource(match.text, citation.quote)) return null;
       const bundled = !scope.customOnly && scope.data.pages.some((page) => page.documentId === match.source.documentId &&
-        page.page === match.source.page && normalize(page.text).includes(normalize(citation.quote)));
+        page.page === match.source.page && quoteMatchesSource(page.text, citation.quote));
       if (!bundled && !await verifyTeachingQuote(scope, match.source, citation.quote, signal)) return null;
       proofs.push({ source: match.source, quote: citation.quote });
     }

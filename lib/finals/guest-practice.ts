@@ -1,4 +1,6 @@
-import type { DrillStatus, DrillStatusCounts, Objective, Question } from "./types";
+import { finalObjectives } from "./final-scope";
+import { featuredVersions } from "./premade";
+import type { CourseData, DrillStatus, DrillStatusCounts, Objective, Question } from "./types";
 import type { GuestReviewItem } from "./guest-store";
 
 export type GuestDrillOptions = {
@@ -7,6 +9,16 @@ export type GuestDrillOptions = {
   answeredIds?: ReadonlySet<string>;
   flaggedIds?: ReadonlySet<string>;
 };
+
+export function guestDrillPool(data: CourseData, versions: string[]) {
+  const pool = [
+    ...featuredVersions(versions).flatMap((version) => data.exams[version]),
+    ...(data.drills ?? []),
+  ].filter((question) => !question.archived);
+  if (!data.finalScope) return pool;
+  const active = new Set(finalObjectives(data).map(({ id }) => id));
+  return pool.filter((question) => question.objectiveIds.every((id) => active.has(id)));
+}
 
 function deduplicatedGuestDrillPool(
   exams: Record<string, Question[]>,
