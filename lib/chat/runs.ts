@@ -435,6 +435,19 @@ export async function startRun(
       });
       await emitStatus();
       const evidence = context.evidence;
+      const wantsQuiz =
+        !run.input.drillQuizId &&
+        (run.input.quiz || run.input.quizFromId || quizIntent.test(run.text));
+      if (evidence.length && !wantsQuiz) {
+        await emit("sources", {
+          sources: evidence.map(({ id, label, href, text }) => ({
+            id,
+            label,
+            href,
+            excerpt: text.slice(0, 1250),
+          })),
+        });
+      }
       const preference=run.input.preferences;
       const contextText = systemPrompt({
         tutor,
@@ -491,7 +504,6 @@ export async function startRun(
       await checkCancelled();
 
       let quiz = false;
-      const wantsQuiz=!run.input.drillQuizId&&(run.input.quiz||run.input.quizFromId||quizIntent.test(run.text));
       const comparisonMissing=preference?.mode==="compare"&&run.input.sourceIds?.some(id=>!selectedSources(evidence).includes(id));
       if (comparisonMissing){
         text="I couldn’t find a passage in each selected source. Check the selected documents or try a more specific comparison.";

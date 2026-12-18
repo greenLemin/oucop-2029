@@ -119,9 +119,83 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   const abortRef = useRef<AbortController | null>(null);
   const runRef = useRef<string | null>(null);
+  const activeThreadIdRef = useRef<string | null>(null);
+  const activeAssistantIdRef = useRef<string>("");
+  const pendingDeltaRef = useRef("");
+  const deltaFrameRef = useRef<number | null>(null);
+  const streamSourcesRef = useRef<NonNullable<Message["citations"]>>([]);
+  const stoppedRef = useRef(false);
   const [focusSignal, setFocusSignal] = useState(0);
   const thinkingStartRef = useRef<number | null>(null);
   const thinkingSecondsMap = useRef<Map<string, number>>(new Map());
+
+  const matchStreamCitations = (
+    content: string,
+    availableSources: NonNullable<Message["citations"]>,
+  ): NonNullable<Message["citations"]> | undefined => {
+    if (!availableSources.length || !content) return undefined;
+    const found = new Set<string>();
+    for (const match of content.matchAll(/\[((?:S\d+)(?:,\s*S\d+)*)\]/gi)) {
+      for (const part of match[1].split(",")) {
+        found.add(part.trim().toUpperCase());
+      }
+    }
+    if (!found.size) return undefined;
+    const matched = availableSources.filter((s) =>
+      found.has(s.id.toUpperCase()),
+    );
+    return matched.length ? matched : undefined;
+  };
+
+  const flushPendingDelta = useCallback(() => {
+    if (deltaFrameRef.current !== null) {
+      cancelAnimationFrame(deltaFrameRef.current);
+      deltaFrameRef.current = null;
+    }
+    const chunk = pendingDeltaRef.current;
+    if (!chunk) return;
+    pendingDeltaRef.current = "";
+    const targetId = activeAssistantIdRef.current;
+    const availableSources = streamSourcesRef.current;
+    setMessages((prev) =>
+      prev.map((x, j) => {
+        const isTarget = targetId ? x.id === targetId : j === prev.length - 1;
+        if (!isTarget) return x;
+        const nextText = x.text + chunk;
+        const matched = matchStreamCitations(nextText, availableSources);
+        let nextCitations = x.citations;
+        if (matched) {
+          const sameIds =
+            x.citations &&
+            x.citations.length === matched.length &&
+            x.citations.every((c, idx) => c.id === matched[idx].id);
+          if (!sameIds) nextCitations = matched;
+        }
+        return nextCitations === x.citations
+          ? { ...x, text: nextText }
+          : { ...x, text: nextText, citations: nextCitations };
+      }),
+    );
+  }, []);
+
+  const queueDelta = useCallback(
+    (chunk: string) => {
+      pendingDeltaRef.current += chunk;
+      if (deltaFrameRef.current === null) {
+        deltaFrameRef.current = requestAnimationFrame(flushPendingDelta);
+      }
+    },
+    [flushPendingDelta],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (deltaFrameRef.current !== null) {
+        cancelAnimationFrame(deltaFrameRef.current);
+        deltaFrameRef.current = null;
+      }
+    };
+  }, []);
 
   const api = async (path: string, options?: RequestInit) => {
     if (tutor?.signedIn && (path.startsWith("/threads?") || path === "/skills"))
@@ -306,20 +380,49 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     let thread = current;
     setBusy(true);
     const prompt = text;
+    const prevEditing = editing;
+    const prevStudyContext = studyContext;
     const direct = !extra.regenerateId && !extra.quizFromId && !extra.drillQuizId;
+    const optimisticUserId = direct ? "optimistic-user-" + crypto.randomUUID() : "";
+    const optimisticAssistantId = "optimistic-assistant-" + crypto.randomUUID();
+    let started = false;
+    let activeAssistantId = optimisticAssistantId;
+    pendingDeltaRef.current = "";
+    streamSourcesRef.current = [];
+    stoppedRef.current = false;
+    activeAssistantIdRef.current = optimisticAssistantId;
+    activeThreadIdRef.current = thread?.id ?? null;
+
+    setError("");
+    setLiveReasoning("");
+    setLiveSummary("");
+    setLiveUsage(null);
+    thinkingStartRef.current = null;
+    setStatus(!isGuest && files.length ? "Uploading files…" : "Preparing response…");
+    if (direct) {
+      setText("");
+      setEditing(null);
+      setStudyContext(undefined);
+      setMessages((m) => [
+        ...m,
+        { id: optimisticUserId, role: "user", text: prompt, studyContext: prevStudyContext },
+        { id: optimisticAssistantId, role: "assistant", text: "" },
+      ]);
+    } else {
+      setMessages((m) => [
+        ...m,
+        { id: optimisticAssistantId, role: "assistant", text: "" },
+      ]);
+    }
+
     try {
       if (!thread) {
-        const d = await api("/threads", jsonReq({ title: studyContext?.label.slice(0, 120) }));
+        const d = await api("/threads", jsonReq({ title: prevStudyContext?.label.slice(0, 120) }));
         thread = d.thread;
         setCurrent(thread);
       }
       if (!thread) return;
-      setError("");
-      setLiveReasoning("");
-      setLiveSummary("");
-      setLiveUsage(null);
-      thinkingStartRef.current = null;
-      if (!isGuest && files.length) setStatus("Uploading files…");
+      activeThreadIdRef.current = thread.id;
       const activeThread = thread;
       const pendingFiles = isGuest ? [] : files;
       const uploaded: string[] = new Array(pendingFiles.length);
@@ -359,7 +462,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         ...jsonReq({
           id: crypto.randomUUID(),
           text: direct ? prompt || undefined : undefined,
-          studyContext: direct ? studyContext : undefined,
+          studyContext: direct ? prevStudyContext : undefined,
           model,
           effort,
           study,
@@ -381,11 +484,10 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       const reader = r.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-      let activeAssistantId = "";
       let ended = false;
       while (true) {
         const packet = await reader.read().catch((error) => {
-          if (controller.signal.aborted || !activeAssistantId) throw error;
+          if (controller.signal.aborted || !started) throw error;
           return { value: undefined, done: true };
         });
         if (packet.done) break;
@@ -399,23 +501,22 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           if (!raw) continue;
           const d = JSON.parse(raw);
           if (event === "start") {
+            started = true;
             runRef.current = d.runId;
             activeAssistantId = d.assistantId;
-            if (direct) {
-              setText("");
-              setEditing(null);
-              setStudyContext(undefined);
-              setMessages((m) => [
-                ...m,
-                { id: d.userId, role: "user", text: prompt, studyContext },
-                { id: d.assistantId, role: "assistant", text: "" },
-              ]);
-            } else {
-              setMessages((m) => [
-                ...m,
-                { id: d.assistantId, role: "assistant", text: "" },
-              ]);
-            }
+            activeAssistantIdRef.current = d.assistantId;
+            setMessages((m) =>
+              m.map((x) => {
+                if (direct && x.id === optimisticUserId)
+                  return { ...x, id: d.userId };
+                if (x.id === optimisticAssistantId)
+                  return { ...x, id: d.assistantId };
+                return x;
+              }),
+            );
+          }
+          if (event === "sources") {
+            streamSourcesRef.current = Array.isArray(d.sources) ? d.sources : [];
           }
           if (event === "delta") {
             setStatus("");
@@ -432,11 +533,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
                 ),
               );
             }
-            setMessages((m) =>
-              m.map((x, j) =>
-                j === m.length - 1 ? { ...x, text: x.text + d.text } : x,
-              ),
-            );
+            queueDelta(d.text);
           }
           if (event === "status") {
             const label =
@@ -453,45 +550,111 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             if (d.summary) setLiveSummary((x) => x + d.text);
             else setLiveReasoning((x) => x + d.text);
           }
-          if (event === "usage") setLiveUsage(d);
-          if (event === "error" || event === "done") ended = true;
-          if (event === "error") setError(d.error);
-          if (event === "done") {
-            const secs = thinkingSecondsMap.current.get(d.message.id);
+          if (event === "citations") {
+            flushPendingDelta();
+            const nextCitations = Array.isArray(d.citations) ? d.citations : [];
             setMessages((m) =>
-              m.map((x, j) =>
-                j === m.length - 1
-                  ? { ...d.message, ...(secs ? { thinkingSeconds: secs } : {}) }
+              m.map((x) =>
+                x.id === activeAssistantId
+                  ? { ...x, citations: nextCitations }
                   : x,
               ),
             );
           }
+          if (event === "usage") setLiveUsage(d);
+          if (event === "error") {
+            flushPendingDelta();
+            ended = true;
+            setError(d.error);
+          }
+          if (event === "done") {
+            flushPendingDelta();
+            ended = true;
+            const secs = thinkingSecondsMap.current.get(d.message.id);
+            setMessages((m) =>
+              m.map((x) =>
+                x.id === activeAssistantId || x.id === d.message.id
+                  ? { ...d.message, ...(secs ? { thinkingSeconds: secs } : {}) }
+                  : x,
+              ),
+            );
+            setLiveReasoning("");
+            setLiveSummary("");
+          }
         }
       }
+      flushPendingDelta();
       // The host can close a stream after the final save but before delivering
-      // the done event. Reconcile this exact reply before suggesting a retry.
-      const saved = await open(thread.id);
-      if (!ended && saved && !saved.some((message) =>
-        message.id === activeAssistantId && message.status === "complete"
-      )) setError("The stream ended early. Regenerate to try again.");
+      // the done event. Only refetch when the stream ended without done/error/stop.
+      if (!ended && !stoppedRef.current) {
+        const saved = await open(thread.id);
+        if (
+          saved &&
+          !saved.some(
+            (message) =>
+              message.id === activeAssistantId && message.status === "complete",
+          )
+        ) {
+          setError("The stream ended early. Regenerate to try again.");
+        }
+      }
       await refresh();
     } catch (e) {
+      flushPendingDelta();
+      if (!started) {
+        setMessages((m) =>
+          m.filter(
+            (x) => x.id !== optimisticUserId && x.id !== optimisticAssistantId,
+          ),
+        );
+        if (direct) {
+          setText(prompt);
+          setEditing(prevEditing);
+          setStudyContext(prevStudyContext);
+        }
+      }
       if ((e as Error).name !== "AbortError") setError((e as Error).message);
     } finally {
+      if (deltaFrameRef.current !== null) {
+        cancelAnimationFrame(deltaFrameRef.current);
+        deltaFrameRef.current = null;
+      }
+      pendingDeltaRef.current = "";
+      streamSourcesRef.current = [];
       setBusy(false);
       setStatus("");
       abortRef.current = null;
       runRef.current = null;
+      activeAssistantIdRef.current = "";
+      activeThreadIdRef.current = null;
     }
   };
 
-  const stop = () => {
-    if (current && runRef.current)
-      void fetch(apiBase + "/threads/" + current.id + "/runs/" + runRef.current, {
-        method: "DELETE",
-      });
+  const stop = async () => {
+    stoppedRef.current = true;
+    flushPendingDelta();
+    const threadId = activeThreadIdRef.current ?? current?.id;
+    const runId = runRef.current;
+    const assistantId = activeAssistantIdRef.current;
     abortRef.current?.abort();
-    if (current) void open(current.id);
+    if (threadId && runId) {
+      try {
+        await fetch(apiBase + "/threads/" + threadId + "/runs/" + runId, {
+          method: "DELETE",
+        });
+      } catch {
+        /* ignore network errors during cancellation */
+      }
+    }
+    if (assistantId) {
+      setMessages((m) =>
+        m.map((x) =>
+          x.id === assistantId && x.status !== "complete"
+            ? { ...x, status: "cancelled" }
+            : x,
+        ),
+      );
+    }
   };
 
   const toggle = (id: string, values: string[], set: (v: string[]) => void) =>
@@ -802,6 +965,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           checkpoints={checkpoints}
           older={older}
           busy={busy}
+          status={status}
           liveReasoning={liveReasoning}
           liveSummary={liveSummary}
           answers={answers}
@@ -836,7 +1000,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           text={text}
           onTextChange={setText}
           onSend={() => void send(editing ? { editId: editing } : {})}
-          onStop={stop}
+          onStop={() => void stop()}
           busy={busy}
           status={status}
           error={error}
