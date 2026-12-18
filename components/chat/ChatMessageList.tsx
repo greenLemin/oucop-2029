@@ -147,7 +147,10 @@ const MARKDOWN_COMPONENTS: Components = {
   },
 };
 
-function QuizText({ text }: { text: string }) {
+const EMPTY_CITATIONS: NonNullable<Message["citations"]> = [];
+const EMPTY_CHECKPOINTS: Checkpoint[] = [];
+
+const QuizText = memo(function QuizText({ text }: { text: string }) {
   return (
     <ReactMarkdown
       remarkPlugins={[remarkMath]}
@@ -157,7 +160,42 @@ function QuizText({ text }: { text: string }) {
       {text}
     </ReactMarkdown>
   );
-}
+});
+
+const AssistantMarkdown = memo(function AssistantMarkdown({
+  text,
+  citations,
+  isStreaming = false,
+}: {
+  text: string;
+  citations?: Message["citations"];
+  isStreaming?: boolean;
+}) {
+  const remarkPlugins = useMemo(
+    () => [
+      remarkGfm,
+      remarkMath,
+      [remarkCitationLinks, citations ?? EMPTY_CITATIONS] as [
+        typeof remarkCitationLinks,
+        NonNullable<Message["citations"]>,
+      ],
+    ],
+    [citations],
+  );
+  return (
+    <div className={"chat-markdown" + (isStreaming ? " is-streaming" : "")}>
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={
+          isStreaming ? STREAMING_REHYPE_PLUGINS : STATIC_REHYPE_PLUGINS
+        }
+        components={MARKDOWN_COMPONENTS}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+});
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -250,7 +288,7 @@ type RowProps = {
   onOpenCheckpoint: (checkpoint: Checkpoint) => void;
 };
 
-const ChatMessageRow = memo(function ChatMessageRow({
+export const MessageRow = memo(function MessageRow({
   message: m,
   checkpoints,
   siblingInfo,
@@ -272,18 +310,6 @@ const ChatMessageRow = memo(function ChatMessageRow({
   onSwitchBranch,
   onOpenCheckpoint,
 }: RowProps) {
-  const remarkPlugins = useMemo(
-    () => [
-      remarkGfm,
-      remarkMath,
-      [remarkCitationLinks, m.citations ?? []] as [
-        typeof remarkCitationLinks,
-        NonNullable<Message["citations"]>,
-      ],
-    ],
-    [m.citations],
-  );
-
   if (m.role === "user") {
     return (
       <article className="chat-turn is-user">
@@ -373,17 +399,11 @@ const ChatMessageRow = memo(function ChatMessageRow({
         )}
 
         {m.text && !m.quiz && !(m.status === "complete" && cardLines(m).length) && (
-          <div className={"chat-markdown" + (isStreaming ? " is-streaming" : "")}>
-            <ReactMarkdown
-              remarkPlugins={remarkPlugins}
-              rehypePlugins={
-                isStreaming ? STREAMING_REHYPE_PLUGINS : STATIC_REHYPE_PLUGINS
-              }
-              components={MARKDOWN_COMPONENTS}
-            >
-              {m.text}
-            </ReactMarkdown>
-          </div>
+          <AssistantMarkdown
+            text={m.text}
+            citations={m.citations}
+            isStreaming={isStreaming}
+          />
         )}
 
         {m.status === "complete" && m.text && (!m.quiz || m.quiz.attempt) && (
@@ -563,7 +583,7 @@ const STARTERS = [
   "Quiz me on a topic",
 ];
 
-export function ChatMessageList(props: Props) {
+export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const jumpingRef = useRef(false);
@@ -645,9 +665,12 @@ export function ChatMessageList(props: Props) {
   }, [props.checkpoints]);
 
   const lastAssistantId = props.messages.at(-1)?.id;
-  const hiddenCheckpoints = props.checkpoints
-    .filter((c) => !props.messages.some((m) => m.id === c.messageId))
-    .slice(-1);
+  const hiddenCheckpoints = useMemo(() => {
+    const messageIds = new Set(props.messages.map((m) => m.id));
+    return props.checkpoints
+      .filter((c) => !messageIds.has(c.messageId))
+      .slice(-1);
+  }, [props.checkpoints, props.messages]);
 
   const jumpToBottom = () => {
     const el = pane.current;
@@ -721,7 +744,9 @@ export function ChatMessageList(props: Props) {
                 {props.contextLabel
                   ? "Your study context is attached. Ask about any step or send the suggested question."
                   : props.tutor
-                    ? "Ask a question, attach notes, or start a quiz. Tutor searches " +
+                    ? (props.tutor.signedIn
+                        ? "Ask a question, attach notes, or start a quiz. Tutor searches "
+                        : "Ask a question, review course topics, or start a quiz. Tutor searches ") +
                       props.tutor.title +
                       " materials."
                     : "Ask a question, attach notes or slides, or start a practice quiz from your courses."}
@@ -746,8 +771,8 @@ export function ChatMessageList(props: Props) {
               </div>
               {props.tutor && !props.tutor.signedIn && (
                 <p className="chat-guest-note">
-                  Guest chats and uploads are saved on the site for this browser
-                  and sync when you sign in.
+                  Guest chats are saved on the site for this browser and sync
+                  when you sign in. Sign in to upload files.
                 </p>
               )}
             </div>
@@ -768,10 +793,12 @@ export function ChatMessageList(props: Props) {
             const isStreamingThis =
               props.busy && m.role === "assistant" && m.id === lastAssistantId;
             return (
-              <ChatMessageRow
+              <MessageRow
                 key={m.id}
                 message={m}
-                checkpoints={checkpointsByMessage.get(m.id)}
+                checkpoints={
+                  checkpointsByMessage.get(m.id) ?? EMPTY_CHECKPOINTS
+                }
                 siblingInfo={siblingMap.get(m.id)}
                 branches={props.branches}
                 busy={props.busy}
@@ -780,7 +807,7 @@ export function ChatMessageList(props: Props) {
                 liveReasoning={isStreamingThis ? props.liveReasoning : ""}
                 liveSummary={isStreamingThis ? props.liveSummary : ""}
                 library={props.library}
-                answers={m.quiz ? props.answers : undefined}
+                answers={m.quiz && !m.quiz.attempt ? props.answers : undefined}
                 onFollow={onFollow}
                 onAnswerChange={onAnswerChange}
                 onGradeQuiz={onGradeQuiz}
@@ -808,4 +835,4 @@ export function ChatMessageList(props: Props) {
       )}
     </div>
   );
-}
+});

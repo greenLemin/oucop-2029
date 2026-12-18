@@ -8,7 +8,8 @@ import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemptContext } from "@/lib/finals/guest-store";
 import { calculationDrill, eligibleTemplates } from "@/lib/finals/calculation-templates";
-import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
+import type { GuestBank } from "@/lib/finals/guest-practice";
+import { clampDueToExamDate, DEFAULT_DAILY_REVIEW_CAP } from "@/lib/finals/study-plan";
 import { Exam, type GuestExamTransport } from "./Exam";
 import { courseApi, courseLink } from "@/lib/finals/links";
 import {
@@ -188,11 +189,22 @@ export function GuestPractice({
   const startQuickDrill = (topic: string) => {
     const title = topic === "mixed" ? "Mixed practice" : objectives.find(o => o.id === topic)?.title ?? topic;
     void makeDrill("Quick drill · " + title, "catalog", async () => {
-      const response = await fetch(courseApi(course) + "/guest-bank?pool=drills", {
-        cache: "no-store", signal: AbortSignal.timeout(15000),
+      const reviewMap = new Map(reviewItems.map(({ question, missed }) => [question.id, missed]));
+      const missedIds: string[] = [];
+      const reviewedIds: string[] = [];
+      for (const [id, missed] of reviewMap) {
+        if (missed) { if (missedIds.length < 1000) missedIds.push(id); }
+        else if (reviewedIds.length < 1000) reviewedIds.push(id);
+      }
+      const response = await fetch(courseApi(course) + "/guest-bank", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ focus: topic, missedIds, reviewedIds }),
+        cache: "no-store",
+        signal: AbortSignal.timeout(15000),
       });
       const { questions } = await readData<{ questions: Question[] }>(response);
-      return selectGuestDrillQuestions({}, questions, objectives, topic, reviewItems);
+      return questions;
     });
   };
   const startCalculationDrill = () => {
@@ -218,8 +230,18 @@ export function GuestPractice({
     });
   }, [contexts, drillableIds, objectives]);
   const [reviewClock, setReviewClock] = useState(0);
+  const [dailyReviewCap, setDailyReviewCap] = useState(DEFAULT_DAILY_REVIEW_CAP);
+  const [examDate, setExamDate] = useState<string | undefined>();
+  const handlePlanChange = useCallback((next: { dailyReviewCap: number; examDate?: string }) => {
+    setDailyReviewCap(next.dailyReviewCap);
+    setExamDate(next.examDate);
+  }, []);
   useEffect(() => { const refresh = () => setReviewClock(Date.now()); const timer = window.setInterval(refresh, 60000); const initial = window.setTimeout(refresh, 0); return () => { window.clearTimeout(initial); window.clearInterval(timer); }; }, []);
-  const due=reviewItems.filter(i=>i.dueAt!==undefined&&i.dueAt<=reviewClock).sort((a,b)=>(a.dueAt??0)-(b.dueAt??0)).slice(0,5);
+  const due = reviewItems
+    .map(i => (i.dueAt !== undefined && examDate ? { ...i, dueAt: clampDueToExamDate(i.dueAt, examDate, i.updatedAt) } : i))
+    .filter(i => i.dueAt !== undefined && i.dueAt <= reviewClock)
+    .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0))
+    .slice(0, dailyReviewCap);
   const objectivesShown = objectiveCoverage.filter((item) => !onlyUnpracticed || item.answered === 0);
   const practicedObjectives = objectiveCoverage.filter((item) => item.answered > 0).length;
   const objectiveTopics = [...new Set(objectivesShown.map((item) => item.topic))];
@@ -335,8 +357,8 @@ export function GuestPractice({
     {section === "review" && <>
       <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} historyCount={history.length} objectives={objectiveCoverage.length} />
       {reviewSection === "queue" && <>
-      {!loadingHistory && <StudyDesk course={course} coverage={objectiveCoverage} dueCount={due.length}
-        onDue={async()=>{if(busy)return;setBusy(true);try{openAttempt((await startGuestReview(course,due.map(i=>({attemptId:i.attemptId,qid:i.question.id})),currentBanks)).id)}catch(e){setError(messageFrom(e))}finally{setBusy(false)}}}
+      {!loadingHistory && <StudyDesk course={course} coverage={objectiveCoverage} dueCount={due.length} onPlanChange={handlePlanChange}
+        onDue={async()=>{if(busy)return;setBusy(true);try{openAttempt((await startGuestReview(course,due.map(i=>({attemptId:i.attemptId,qid:i.question.id})),currentBanks,"Due review drill")).id)}catch(e){setError(messageFrom(e))}finally{setBusy(false)}}}
         misses={reviewItems.map(({question:q,review:r,attemptId,flagged,missed,dueAt})=>({id:q.id,stem:q.stem,objectiveIds:q.objectiveIds,attemptId,flagged,missed,dueAt,
           response:typeof r.response==="string"?r.response:r.response?Object.values(r.response).join(", "):"Unanswered",
           rationale:r.rationale,sourceLabel:q.sources[0]?.label,sourceHref:q.sources[0]?reviewSourceLink(course,q.sources[0]):undefined}))}/>}
@@ -346,19 +368,36 @@ export function GuestPractice({
             <h2 id="guest-review-title">Review queue</h2>
             <p>Missed and flagged questions from your completed attempts stay in this browser.</p>
           </div>
-          {filteredReview.length > 0 && (
-            <button className="button primary" type="button" disabled={busy}
-              onClick={async () => {
-                if (busy) return;
-                setBusy(true);
-                try {
-                  const sources = filteredReview.slice(0, 15).map(item => ({ attemptId: item.attemptId, qid: item.question.id }));
-                  openAttempt((await startGuestReview(course, sources, currentBanks)).id);
-                } catch { setError("Unable to open these questions. Your original results are still saved."); }
-                finally { setBusy(false); }
-              }}>
-              {busy ? "Starting…" : `Practice ${Math.min(15, filteredReview.length)} queued`}
-            </button>
+          {(due.length > 0 || filteredReview.length > 0) && (
+            <div className="button-row">
+              {filteredReview.length > 0 && (
+                <button className={due.length > 0 ? "button secondary" : "button primary"} type="button" disabled={busy}
+                  onClick={async () => {
+                    if (busy) return;
+                    setBusy(true);
+                    try {
+                      const sources = filteredReview.slice(0, 15).map(item => ({ attemptId: item.attemptId, qid: item.question.id }));
+                      openAttempt((await startGuestReview(course, sources, currentBanks)).id);
+                    } catch { setError("Unable to open these questions. Your original results are still saved."); }
+                    finally { setBusy(false); }
+                  }}>
+                  {busy ? "Starting…" : `Practice ${Math.min(15, filteredReview.length)} queued`}
+                </button>
+              )}
+              {due.length > 0 && (
+                <button className="button primary" type="button" disabled={busy}
+                  onClick={async () => {
+                    if (busy) return;
+                    setBusy(true);
+                    try {
+                      openAttempt((await startGuestReview(course, due.map(i => ({ attemptId: i.attemptId, qid: i.question.id })), currentBanks, "Due review drill")).id);
+                    } catch (e) { setError(messageFrom(e)); }
+                    finally { setBusy(false); }
+                  }}>
+                  {busy ? "Starting…" : `Spaced review (${due.length})`}
+                </button>
+              )}
+            </div>
           )}
         </div>
         {staleReviewCount > 0 && <div style={{ marginTop: ".75rem" }}><Notice>{staleReviewCount} saved attempt{staleReviewCount === 1 ? " is" : "s are"} awaiting answer key verification. Refresh to retry.</Notice></div>}

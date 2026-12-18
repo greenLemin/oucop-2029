@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useState, type ReactNode, type Ref } from "react";
 import { ClipboardList, FileText, Sparkles, Zap } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
 import type { Source } from "@/lib/finals/types";
@@ -97,9 +97,19 @@ export function PracticeChoices({
   );
 }
 
-export function Notice({ children, error = false }: { children: ReactNode; error?: boolean }) {
+export function Notice({
+  children,
+  error = false,
+  tabIndex,
+  ref,
+}: {
+  children: ReactNode;
+  error?: boolean;
+  tabIndex?: number;
+  ref?: Ref<HTMLParagraphElement>;
+}) {
   return (
-    <p className={"notice" + (error ? " error" : "")} role={error ? "alert" : "status"}>
+    <p ref={ref} tabIndex={tabIndex} className={"notice" + (error ? " error" : "")} role={error ? "alert" : "status"}>
       {children}
     </p>
   );
