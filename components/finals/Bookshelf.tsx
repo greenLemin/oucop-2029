@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BookOpen, List, History, Ellipsis, ClipboardList, MessageCircle, Sparkles, Zap, Files, Monitor } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
 import { latestGuestPractice, latestGuestResult } from "@/lib/finals/guest-store";
@@ -29,13 +29,55 @@ const shortcuts = [
   ["Materials", "?view=materials", Files],
 ] as const;
 
+function BookCover({
+  book,
+  failed,
+  list,
+  onError,
+}: {
+  book: Book;
+  failed: boolean;
+  list: boolean;
+  onError: (id: string) => void;
+}) {
+  const imgRef = useRef<HTMLImageElement>(null);
+
+  useEffect(() => {
+    if (!failed && imgRef.current?.complete && imgRef.current.naturalWidth === 0) {
+      onError(book.id);
+    }
+  }, [book.id, failed, onError]);
+
+  return (
+    <span className="book-cover-frame">
+      {failed ? (
+        <span className="book-cover-fallback" aria-hidden="true">
+          <span className="book-spine-code course-code">{book.code ?? "Course"}</span>
+          {!list && <span className="book-spine-title">{book.title}</span>}
+        </span>
+      ) : (
+        /* The typography is printed into each jacket. Keep the accessible title in real text. */
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          ref={imgRef}
+          onError={() => onError(book.id)}
+          src={"/finals/books/" + book.id + ".webp"}
+          width="255"
+          height="396"
+          alt=""
+        />
+      )}
+    </span>
+  );
+}
+
 function StudyTools({ book, list }: { book: Book; list: boolean }) {
   const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu();
   const label = "Study tools for " + book.title;
   return <>
     <button type="button" className="book-tools" ref={triggerRef} popoverTarget={id}
       aria-label={label} title={label} aria-expanded={open}>
-      <span>{list ? "Study tools" : `${book.exams} exams · ${book.documents} PDFs`}</span>
+      {list && <span>Study tools</span>}
       <Ellipsis size={20} aria-hidden />
     </button>
     <div ref={popoverRef} id={id} popover="auto" className="app-popover app-popover-menu book-menu"
@@ -50,20 +92,25 @@ function StudyTools({ book, list }: { book: Book; list: boolean }) {
   </>;
 }
 
-export function Bookshelf({ courses, signedIn, resume, recent }: {
+export function Bookshelf({ courses, signedIn, resume, recent, initialList = false }: {
   courses: Book[];
   signedIn: boolean;
   resume: Resume | null;
   recent: { course: string; id: string; title: string } | null;
+  initialList?: boolean;
 }) {
   const [result, setResult] = useState(recent);
-  const [list, setList] = useState(false);
-  const [coverError, setCoverError] = useState(false);
+  const [list, setList] = useState(initialList);
+  const [failedCovers, setFailedCovers] = useState<Set<string>>(() => new Set());
   const [local, setLocal] = useState<Resume | null>(null);
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => { try { setList(localStorage.getItem(viewKey) === "list"); } catch {} }, 0);
-    return () => window.clearTimeout(timer);
+  const handleCoverError = useCallback((id: string) => {
+    setFailedCovers((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -88,8 +135,11 @@ export function Bookshelf({ courses, signedIn, resume, recent }: {
   }, [courses, signedIn]);
 
   function switchView() {
-    setList(!list);
-    try { localStorage.setItem(viewKey, list ? "books" : "list"); } catch {}
+    const next = !list;
+    setList(next);
+    const value = next ? "list" : "books";
+    document.cookie = `${viewKey}=${value}; Path=/; Max-Age=31536000; SameSite=Lax`;
+    try { localStorage.setItem(viewKey, value); } catch {}
   }
 
   const last = signedIn ? recent : result;
@@ -127,25 +177,44 @@ export function Bookshelf({ courses, signedIn, resume, recent }: {
     <div className="shelf-heading">
       <h1 id="courses-title">Courses</h1>
       <a className="text-link notebook-link" href="/notebooks"><BookOpen size={17} aria-hidden /> Gemini Notebooks</a>
-      {!coverError && <button type="button" className="theme-trigger shelf-toggle" title={action} aria-label={action} onClick={switchView}>
+      <button type="button" className="theme-trigger shelf-toggle" title={action} aria-label={action} onClick={switchView}>
         <ViewIcon size={18} aria-hidden="true" /><span>{list ? "Covers" : "List"}</span>
-      </button>}
+      </button>
     </div>
-    <nav aria-labelledby="courses-title" className={list || coverError ? "book-list" : "book-shelf"}>
+    <nav aria-labelledby="courses-title" className={list ? "book-list" : "book-shelf"}>
       {courses.map((book) => {
-        const stats = [book.code, book.objectives + " objectives", book.exams + " exams", book.documents + " PDFs"].filter(Boolean).join(" · ");
+        const counts = `${book.exams} exams · ${book.documents} PDFs · ${book.objectives} objectives`;
+        const summary = [book.code, counts].filter(Boolean).join(" · ");
+        const failed = failedCovers.has(book.id);
+        const description = (
+          <span className="book-description">
+            {book.code && <span className="course-code">{book.code}</span>}
+            <strong className="book-title">{book.title}</strong>
+            <span className="book-counts">{counts}</span>
+          </span>
+        );
         return (
-          <div key={book.id} className="shelf-entry">
-            <a href={courseLink(book.id)} className="book-link" title={book.title + " · " + stats}>
-              {/* The typography is printed into each jacket. Keep the accessible title in real text. */}
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              {!coverError && <img onError={() => setCoverError(true)} src={"/finals/books/" + book.id + ".webp"} width="255" height="396" alt="" />}
-              <span className={list || coverError ? "book-description" : "sr-only"}>
-                <strong>{book.title}</strong>{" "}
-                <span>{stats}</span>
-              </span>
-            </a>
-            <StudyTools book={book} list={list || coverError} />
+          <div key={book.id} className="shelf-entry" data-course={book.id}>
+            {list ? (
+              <>
+                <a href={courseLink(book.id)} className="book-link" title={book.title + " · " + summary}>
+                  <BookCover book={book} failed={failed} list onError={handleCoverError} />
+                  {description}
+                </a>
+                <StudyTools book={book} list />
+              </>
+            ) : (
+              <>
+                <a href={courseLink(book.id)} className="book-link" title={book.title + " · " + summary}>
+                  <BookCover book={book} failed={failed} list={false} onError={handleCoverError} />
+                  <span className="sr-only">{book.title} · {summary}</span>
+                </a>
+                <div className="book-footer">
+                  {description}
+                  <StudyTools book={book} list={false} />
+                </div>
+              </>
+            )}
           </div>
         );
       })}
