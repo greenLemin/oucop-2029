@@ -99,9 +99,9 @@ export function PracticeChoices({
 
 export function Notice({ children, error = false }: { children: ReactNode; error?: boolean }) {
   return (
-    <p className={"notice" + (error ? " error" : "")} role={error ? "alert" : "status"}>
+    <div className={"notice" + (error ? " error" : "")} role={error ? "alert" : "status"}>
       {children}
-    </p>
+    </div>
   );
 }
 

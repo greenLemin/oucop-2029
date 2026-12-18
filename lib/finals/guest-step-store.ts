@@ -1,8 +1,11 @@
+import { encodeLeaseToken, leaseOwnerFromToken } from "./build-progress";
+import type { LeaseOwner } from "./custom-types";
 import { bucket, config, db, FinalsError } from "./db";
 
 const stepLeaseMs = 110_000;
 const stepTtlMs = 24 * 60 * 60 * 1000;
 const maxResultBytes = 1_800_000;
+const maxR2DeleteBatch = 1_000;
 const encoder = new TextEncoder();
 
 async function digest(namespace: string, value: string) {
@@ -18,29 +21,39 @@ function resultKey(sessionHash: string, buildId: string, stepId: string) {
 }
 
 async function deleteResults(keys: string[]) {
-  await Promise.all(keys.filter(Boolean).map((key) => bucket().delete(key).catch(() => undefined)));
+  const unique = [...new Set(keys.filter(Boolean))];
+  if (!unique.length) return;
+  for (let i = 0; i < unique.length; i += maxR2DeleteBatch) {
+    await bucket().delete(unique.slice(i, i + maxR2DeleteBatch)).catch(() => undefined);
+  }
 }
 
 async function prune(sessionHash: string, buildId: string, now: number) {
-  const expired = await db().prepare(`SELECT result_key FROM finals_guest_steps
-    WHERE session_hash=? AND build_id=? AND expires_at<=?`).bind(sessionHash, buildId, now).all<{ result_key: string | null }>();
-  await deleteResults(expired.results.flatMap(({ result_key }) => result_key ? [result_key] : []));
-  await db().prepare("DELETE FROM finals_guest_steps WHERE session_hash=? AND build_id=? AND expires_at<=?")
-    .bind(sessionHash, buildId, now).run();
-  const extra = await db().prepare(`SELECT result_key FROM finals_guest_steps
-    WHERE session_hash=? AND build_id=? ORDER BY updated_at DESC,step_id DESC OFFSET 2`)
-    .bind(sessionHash, buildId).all<{ result_key: string | null }>();
-  await deleteResults(extra.results.flatMap(({ result_key }) => result_key ? [result_key] : []));
+  const [expired, extra] = await db().batch<{ result_key: string | null }>([
+    db().prepare(`DELETE FROM finals_guest_steps
+      WHERE session_hash=? AND build_id=? AND expires_at<=? RETURNING result_key`)
+      .bind(sessionHash, buildId, now),
+    db().prepare(`DELETE FROM finals_guest_steps
+      WHERE session_hash=? AND build_id=? AND step_id IN (
+        SELECT step_id FROM finals_guest_steps
+        WHERE session_hash=? AND build_id=? ORDER BY updated_at DESC,step_id DESC OFFSET 2
+      ) RETURNING result_key`)
+      .bind(sessionHash, buildId, sessionHash, buildId),
+  ]);
+  await deleteResults(
+    [...expired.results, ...extra.results].flatMap(({ result_key }) => result_key ? [result_key] : []),
+  );
 }
 
 export type GuestStepClaim =
   | { kind: "cached"; body: string }
   | { kind: "claimed"; leaseToken: string; resultKey: string }
-  | { kind: "running"; retryAfterMs: number }
+  | { kind: "running"; retryAfterMs: number; leaseOwner: LeaseOwner }
   | { kind: "conflict" };
 
 export async function claimGuestStep(input: {
   sessionId: string; buildId: string; stepId: string; operation: "advance" | "resume"; continuation: string;
+  clientTabId?: string;
 }): Promise<GuestStepClaim> {
   const now = Date.now();
   const sessionHash = await digest("guest-step-session", input.sessionId);
@@ -60,15 +73,29 @@ export async function claimGuestStep(input: {
     const object = await bucket().get(row.result_key);
     return object ? { kind: "cached", body: await object.text() } : { kind: "conflict" };
   }
-  if (row.lease_token && row.lease_until > now)
-    return { kind: "running", retryAfterMs: Math.max(250, row.lease_until - now) };
-  const leaseToken = crypto.randomUUID();
+  if (row.lease_token && row.lease_until > now) {
+    return {
+      kind: "running",
+      retryAfterMs: Math.max(250, row.lease_until - now),
+      leaseOwner: leaseOwnerFromToken(row.lease_token, input.clientTabId),
+    };
+  }
+  const leaseToken = encodeLeaseToken(input.clientTabId);
   const claimed = await db().prepare(`UPDATE finals_guest_steps
     SET lease_token=?,lease_until=?,updated_at=?
     WHERE session_hash=? AND build_id=? AND step_id=? AND result_key IS NULL
       AND (lease_token IS NULL OR lease_until<=?)`)
     .bind(leaseToken, now + stepLeaseMs, now, sessionHash, input.buildId, input.stepId, now).run();
-  if (Number(claimed.meta.changes ?? 0) !== 1) return { kind: "running", retryAfterMs: 750 };
+  if (Number(claimed.meta.changes ?? 0) !== 1) {
+    const current = await db().prepare(`SELECT lease_token,lease_until FROM finals_guest_steps
+      WHERE session_hash=? AND build_id=? AND step_id=?`)
+      .bind(sessionHash, input.buildId, input.stepId).first<{ lease_token: string | null; lease_until: number }>();
+    return {
+      kind: "running",
+      retryAfterMs: current?.lease_until && current.lease_until > now ? Math.max(250, current.lease_until - now) : 750,
+      leaseOwner: leaseOwnerFromToken(current?.lease_token, input.clientTabId),
+    };
+  }
   return { kind: "claimed", leaseToken, resultKey: resultKey(sessionHash, input.buildId, input.stepId) };
 }
 
