@@ -1,5 +1,6 @@
 import {meter} from "./meter";
 import {admitProviderCall,releaseProviderCall} from "@/lib/finals/ai-admission";
+import { waitUntil } from "@/lib/execution-context";
 import { z } from "zod";
 import type { TutorScope } from "./tutor";
 import { deleteAttachment, listAttachments, readAttachment, saveExtractedPages, uploadAttachment } from "./files";
@@ -108,7 +109,9 @@ export async function chatAction(request: Request, path: string[], owner: string
     let success=false;
     try{const result=await call();success=true;return result}
     finally{
-      await releaseProviderCall(id).catch(()=>{});
+      const release = releaseProviderCall(id).catch(()=>{});
+      waitUntil(release);
+      await release;
       console.info("chat_provider",{pool,kind,success,ms:Date.now()-start});
     }
   },()=>dispatchChat(request,path,owner,tutor));

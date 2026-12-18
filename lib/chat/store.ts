@@ -40,7 +40,7 @@ export type SkillInput = {
   description: string;
   instructions: string;
 };
-type Skill = SkillInput & { id: string };
+export type Skill = SkillInput & { id: string };
 export type QuizInput = {
   title: string;
   questions: {
@@ -96,6 +96,7 @@ function parse<T>(value: string | null | undefined, fallback: T): T {
 function threadView({ skillJson, ...row }: ThreadRow) {
   return { ...row, threadSkillIds: parse<string[]>(skillJson, []) };
 }
+export type Thread = ReturnType<typeof threadView>;
 
 export async function getThread(owner: string, id: string) {
   const row = await db()
@@ -338,83 +339,156 @@ export async function beginRun(
   owner: string,
   threadId: string,
   input: RunInput,
+  prefetched?: { thread?: Thread; skills?: Skill[] },
 ) {
-  await reconcileRun(owner, threadId);
-  const thread = await getThread(owner, threadId);
+  let thread: Thread;
+  if (prefetched?.thread) {
+    if (prefetched.thread.activeRunId) {
+      await reconcileRun(owner, threadId);
+      thread = await getThread(owner, threadId);
+    } else {
+      thread = prefetched.thread;
+    }
+  } else {
+    await reconcileRun(owner, threadId);
+    thread = await getThread(owner, threadId);
+  }
   if (thread.activeRunId)
     throw new FinalsError("A response is already running in this chat.", 409);
-  if (
-    await db()
-      .prepare("SELECT id FROM chat_runs WHERE id=?")
-      .bind(input.id)
-      .first()
-  ) {
-    throw new FinalsError(
-      "This request was already received. Reopen the chat to see its response.",
-      409,
-    );
-  }
 
   let parentId = input.parentId ?? thread.headId;
   let userId = crypto.randomUUID();
   let text = input.text?.trim() ?? "";
-  if (input.editId) {
-    const original = await getTurn(threadId, input.editId);
-    if (original?.role !== "user")
-      throw new FinalsError("The message to edit is unavailable.", 404);
-    parentId = original.parentId;
+  let hasPriorUserMessage = thread.title !== "New chat" || Boolean(input.regenerateId);
+
+  if (!input.editId && !input.regenerateId) {
+    const checks = [
+      db().prepare("SELECT id FROM chat_runs WHERE id=?").bind(input.id),
+      ...(parentId
+        ? [
+            db()
+              .prepare("SELECT id FROM chat_messages WHERE thread_id=? AND id=?")
+              .bind(threadId, parentId),
+          ]
+        : []),
+      ...(!hasPriorUserMessage
+        ? [
+            db()
+              .prepare(
+                "SELECT id FROM chat_messages WHERE thread_id=? AND role='user' LIMIT 1",
+              )
+              .bind(threadId),
+          ]
+        : []),
+    ];
+    const checkResults = await db().batch(checks);
+    let idx = 0;
+    if (checkResults[idx++].results.length) {
+      throw new FinalsError(
+        "This request was already received. Reopen the chat to see its response.",
+        409,
+      );
+    }
+    const parentFound = parentId ? checkResults[idx++].results.length > 0 : true;
+    if (!hasPriorUserMessage) {
+      hasPriorUserMessage = checkResults[idx++].results.length > 0;
+    }
+    if (!text && input.quizFromId) text = "Quiz me on this answer.";
+    if (!text && input.drillQuizId)
+      text = "Help me practice the concepts I missed.";
+    if (!text && input.quiz) text = "Quiz me on the current topic.";
+    if (!text && !input.attachmentIds?.length)
+      throw new FinalsError("Enter a message or attach a file.");
+    if (parentId && !parentFound)
+      throw new FinalsError("Branch not found.", 404);
+  } else {
+    const targetId = input.editId ?? input.regenerateId!;
+    const checks = [
+      db().prepare("SELECT id FROM chat_runs WHERE id=?").bind(input.id),
+      db()
+        .prepare(
+          `SELECT ${messageColumns} FROM chat_messages WHERE thread_id=? AND id=?`,
+        )
+        .bind(threadId, targetId),
+      ...(!hasPriorUserMessage
+        ? [
+            db()
+              .prepare(
+                "SELECT id FROM chat_messages WHERE thread_id=? AND role='user' LIMIT 1",
+              )
+              .bind(threadId),
+          ]
+        : []),
+    ];
+    const checkResults = await db().batch(checks);
+    if (checkResults[0].results.length) {
+      throw new FinalsError(
+        "This request was already received. Reopen the chat to see its response.",
+        409,
+      );
+    }
+    const targetRow = checkResults[1].results[0] as MessageRow | undefined;
+    if (!hasPriorUserMessage) {
+      hasPriorUserMessage = checkResults[2].results.length > 0;
+    }
+    if (input.editId) {
+      if (targetRow?.role !== "user")
+        throw new FinalsError("The message to edit is unavailable.", 404);
+      parentId = targetRow.parentId;
+    }
+    if (input.regenerateId) {
+      const prompt =
+        targetRow?.role === "assistant" && targetRow.parentId
+          ? await getTurn(threadId, targetRow.parentId)
+          : null;
+      if (prompt?.role !== "user")
+        throw new FinalsError("The response to regenerate is unavailable.", 404);
+      const previous = parse<Partial<RunInput>>(prompt.payload, {});
+      input = {
+        ...previous,
+        ...Object.fromEntries(
+          Object.entries(input).filter(([, value]) => value !== undefined),
+        ),
+        id: input.id,
+        model: input.model,
+        effort: input.effort,
+      };
+      parentId = prompt.parentId;
+      userId = prompt.id;
+      text = prompt.text;
+    }
+    if (!text && input.quizFromId) text = "Quiz me on this answer.";
+    if (!text && input.drillQuizId)
+      text = "Help me practice the concepts I missed.";
+    if (!text && input.quiz) text = "Quiz me on the current topic.";
+    if (!text && !input.attachmentIds?.length)
+      throw new FinalsError("Enter a message or attach a file.");
+    if (parentId && !(await getTurn(threadId, parentId)))
+      throw new FinalsError("Branch not found.", 404);
   }
-  if (input.regenerateId) {
-    const answer = await getTurn(threadId, input.regenerateId);
-    const prompt =
-      answer?.role === "assistant" && answer.parentId
-        ? await getTurn(threadId, answer.parentId)
-        : null;
-    if (prompt?.role !== "user")
-      throw new FinalsError("The response to regenerate is unavailable.", 404);
-    const previous = parse<Partial<RunInput>>(prompt.payload, {});
-    input = {
-      ...previous,
-      ...Object.fromEntries(
-        Object.entries(input).filter(([, value]) => value !== undefined),
-      ),
-      id: input.id,
-      model: input.model,
-      effort: input.effort,
-    };
-    parentId = prompt.parentId;
-    userId = prompt.id;
-    text = prompt.text;
-  }
-  if (!text && input.quizFromId) text = "Quiz me on this answer.";
-  if (!text && input.drillQuizId)
-    text = "Help me practice the concepts I missed.";
-  if (!text && input.quiz) text = "Quiz me on the current topic.";
-  if (!text && !input.attachmentIds?.length)
-    throw new FinalsError("Enter a message or attach a file.");
-  if (parentId && !(await getTurn(threadId, parentId)))
-    throw new FinalsError("Branch not found.", 404);
 
   const assistantId = crypto.randomUUID();
   const now = Date.now();
   const owned =
     "EXISTS (SELECT id FROM chat_threads WHERE id=? AND owner_id=? AND active_run_id=?)";
   const { id: runId } = input;
-  const settings = JSON.stringify(
-    input.threadSkillIds ?? thread.threadSkillIds,
-  );
-  const { results: historyRows } = input.regenerateId
-    ? { results: [] }
-    : await db()
-        .prepare(
-          "SELECT id FROM chat_messages WHERE thread_id=? AND role='user' LIMIT 1",
-        )
-        .bind(threadId)
-        .all();
+  const threadSkillIds = input.threadSkillIds ?? thread.threadSkillIds;
+  const settings = JSON.stringify(threadSkillIds);
+  const selectedSkills = [
+    ...new Set([...threadSkillIds, ...(input.skillIds ?? [])]),
+  ];
+  const skillSnapshot = prefetched?.skills
+    ? selectedSkills.flatMap((id) =>
+        prefetched.skills!.filter((skill) => skill.id === id),
+      )
+    : undefined;
   const title =
-    thread.title === "New chat" && !historyRows.length && !input.regenerateId
+    thread.title === "New chat" && !hasPriorUserMessage && !input.regenerateId
       ? text.slice(0, 75) || "Attachment chat"
       : thread.title;
+  const runPayload = skillSnapshot
+    ? { ...input, text: undefined, skills: skillSnapshot }
+    : { ...input, text: undefined };
   const result = await db().batch([
     db()
       .prepare(
@@ -470,7 +544,7 @@ export async function beginRun(
         now,
         input.model,
         input.effort,
-        JSON.stringify({ ...input, text: undefined }),
+        JSON.stringify(runPayload),
         threadId,
         owner,
         runId,
@@ -481,7 +555,7 @@ export async function beginRun(
       "The chat changed in another tab. Reload and try again.",
       409,
     );
-  return { assistantId, userId, input, text };
+  return { assistantId, userId, input, text, threadSkillIds, skillSnapshot };
 }
 
 export async function cancelRun(
@@ -584,6 +658,15 @@ export async function saveRun(
         ]),
   ]);
   return result[0].meta.changes === 1;
+}
+
+export async function markQuizEligible(threadId: string, assistantId: string) {
+  await db()
+    .prepare(
+      "UPDATE chat_messages SET quiz_eligible=1 WHERE id=? AND thread_id=? AND status='complete'",
+    )
+    .bind(assistantId, threadId)
+    .run();
 }
 
 export async function listSkills(owner: string) {
