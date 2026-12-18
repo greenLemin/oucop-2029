@@ -3,7 +3,8 @@
 const currentTimestamp = () => Date.now();
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Clock, LoaderCircle, Pause, Play, Sparkles, Trash2 } from "lucide-react";
+import { CheckCircle2, Clock, Eye, LoaderCircle, Pause, Play, Sparkles, Trash2 } from "lucide-react";
+import { handoffFocus } from "@/hooks/focus-handoff";
 import type { DocumentSummary, Objective, Question } from "@/lib/finals/types";
 import type { CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
 import type { CustomSettings, ProviderProgress } from "@/lib/finals/custom-types";
@@ -19,6 +20,7 @@ import {
   initialAIExamBuilderState,
   type AIExamBuilderState,
 } from "./AIExamBuilderForm";
+import { QuestionPreviewDialog, type PreviewQuestion } from "./QuestionPreviewDialog";
 
 type Build = {
   title: string; status: "building" | "paused" | "ready"; settings: CustomSettings;
@@ -103,7 +105,9 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const [launchingId, setLaunchingId] = useState("");
   const [recentId, setRecentId] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<GuestAIRecord | null>(null);
+  const [preview, setPreview] = useState<{ row: GuestAIRecord; questions: PreviewQuestion[]; error: string } | null>(null);
   const [clock, setClock] = useState(Date.now);
+  const builderHeadingRef = useRef<HTMLHeadingElement>(null);
   const controller = useRef<AbortController | undefined>(undefined);
   const pauseRequested = useRef(false);
   const autoStarted = useRef(new Set<string>());
@@ -315,7 +319,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     } finally { setBusy(""); }
   };
 
-  const copyAction = async (row: GuestAIRecord, operation: "shorten" | "replace", number?: number) => {
+  const copyAction = async (row: GuestAIRecord, operation: "shorten" | "replace", number?: number, rethrow = false) => {
     if (busy || activeId) return;
     setBusy(row.id); setError("");
     try {
@@ -325,12 +329,41 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       const copy: GuestAIRecord = { id: result.id, course, title: result.build.title, createdAt: now, updatedAt: now, status: result.build.status, settings: result.build.settings, build: result.build, continuation: result.continuation, artifact: result.artifact };
       await putGuestAI(copy); setRows((previous) => [copy, ...previous]); setRecentId(copy.id);
       if (copy.status === "building") { autoStarted.current.add(copy.id); setActiveId(copy.id); }
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not create a copy."); } finally { setBusy(""); }
+    } catch (cause) {
+      if (rethrow) throw cause;
+      setError(cause instanceof Error ? cause.message : "Could not create a copy.");
+    } finally { setBusy(""); }
+  };
+
+  const openPreview = (row: GuestAIRecord) => {
+    if (typeof row.artifact !== "string") return;
+    try {
+      const artifact = decodeArtifact(row.artifact);
+      if (artifact.course !== course || artifact.id !== row.id) {
+        throw new Error("This saved exam belongs to another course or draft.");
+      }
+      setPreview({
+        row,
+        error: "",
+        questions: artifact.questions.map((question, index) => ({
+          number: index + 1,
+          stem: question.stem,
+          kind: question.fields?.length ? "calculation" : "multiple-choice",
+        })),
+      });
+    } catch (cause) {
+      setPreview({
+        row,
+        error: cause instanceof Error ? cause.message : "Could not inspect this saved exam.",
+        questions: [],
+      });
+    }
   };
   const prepareCopy = (row: GuestAIRecord) => {
     const settings = row.settings as CustomSettings | undefined; if (!settings) return;
     setBuilder(builderStateFromSettings(row.title.slice(0, 70) + " · new", settings, customOnly));
     document.getElementById("guest-ai-title")?.scrollIntoView({ behavior: "smooth" });
+    handoffFocus(() => builderHeadingRef.current);
   };
 
   const launch = async (row: GuestAIRecord) => {
@@ -375,7 +408,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     <section className="panel ai-builder-panel" aria-labelledby="guest-ai-title">
       <div className="panel-heading">
         <Sparkles size={20} aria-hidden="true" />
-        <h2 id="guest-ai-title">Build an AI practice exam</h2>
+        <h2 id="guest-ai-title" ref={builderHeadingRef} tabIndex={-1}>Build an AI practice exam</h2>
       </div>
       <p>Generate custom questions from course materials. Drafts save in this browser.</p>
       {error && <Notice error>{error}</Notice>}
@@ -453,9 +486,12 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               {build.status === "building" && build.providerProgress && friendlyProgress(build.providerProgress) && <p className="muted">{friendlyProgress(build.providerProgress)}</p>}
               {waiting && <p className="muted">{running ? "Retrying automatically around " : "Retry available around "}<time dateTime={new Date(retryAt).toISOString()}>{new Date(retryAt).toLocaleTimeString()}</time>.</p>}</> : <p>Saved draft · {row.lastError || row.status}</p>}
           </div>
-          {row.artifact && <details><summary>Replace a question in a new copy</summary><label>Question number <select id={`guest-replace-${row.id}`} defaultValue="1">{Array.from({ length: target }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select></label> <button type="button" disabled={Boolean(busy || activeId)} onClick={() => void copyAction(row, "replace", Number(((document.querySelector(`[id="guest-replace-${row.id}"]`) as HTMLSelectElement|null)?.value ?? "1")))}>Create replacement copy</button></details>}
           <div className="guest-ai-row-actions">
             {row.artifact && <button className="button ghost small" type="button" onClick={() => prepareCopy(row)}>Fresh version</button>}
+            {row.artifact && <button className="button secondary" type="button" onClick={() => openPreview(row)}>
+              <Eye size={14} aria-hidden="true" />
+              Inspect questions
+            </button>}
             {build?.status === "paused" && pause?.kind === "evidence" && count > 0 && row.continuation && <button className="button secondary small" type="button" disabled={Boolean(busy || activeId)} onClick={() => void copyAction(row, "shorten")}>Keep {count} generated {count === 1 ? "question" : "questions"}</button>}
             {row.artifact && <button className="button primary small" type="button" disabled={Boolean(launchingId)} onClick={() => void launch(row)}>
               <Play size={14} aria-hidden="true" />
@@ -485,6 +521,25 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       onConfirm={async () => {
         if (!deleteTarget) return;
         await remove(deleteTarget);
+      }}
+    />
+    <QuestionPreviewDialog
+      open={Boolean(preview)}
+      title={preview ? `Inspect questions · ${preview.row.title}` : "Inspect questions"}
+      error={preview?.error}
+      questions={preview?.questions ?? []}
+      canReplace={Boolean(availability?.available && !busy && !activeId)}
+      replaceUnavailableReason={
+        availability?.available === false
+          ? "AI exam generation is currently unavailable, so replacement copies cannot be created right now."
+          : activeId || busy
+            ? "Finish the active build before creating a replacement copy."
+            : undefined
+      }
+      onClose={() => setPreview(null)}
+      onReplace={async (number) => {
+        if (!preview) return;
+        await copyAction(preview.row, "replace", number, true);
       }}
     />
   </>;

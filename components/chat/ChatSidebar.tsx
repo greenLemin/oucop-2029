@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -12,12 +12,28 @@ import {
   X,
 } from "lucide-react";
 import { AppearanceControl } from "@/components/finals/Appearance";
+import { handoffFocus } from "@/hooks/focus-handoff";
 import type { Model, Thread } from "./types";
+
+function outsideDialog(
+  event: React.MouseEvent<HTMLDialogElement>,
+  dialog: HTMLDialogElement,
+) {
+  const rect = dialog.getBoundingClientRect();
+  return (
+    event.clientX < rect.left ||
+    event.clientX > rect.right ||
+    event.clientY < rect.top ||
+    event.clientY > rect.bottom
+  );
+}
 
 type Props = {
   children?: React.ReactNode;
   backHref?: string;
   busy?: boolean;
+  isMobile?: boolean;
+  desktopCloseRef?: RefObject<HTMLButtonElement | null>;
   open: boolean;
   mobileOpen: boolean;
   onClose: () => void;
@@ -37,6 +53,8 @@ type Props = {
 
 export function ChatSidebar({
   children, backHref, busy,
+  isMobile = false,
+  desktopCloseRef,
   open,
   mobileOpen,
   onClose,
@@ -52,40 +70,26 @@ export function ChatSidebar({
   models,
   onOpenModelStatus,
 }: Props) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const pointerDownOutside = useRef(false);
+
   useEffect(() => {
-    if (mobileOpen) closeButton.current?.focus();
-  }, [mobileOpen]);
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (mobileOpen && !dialog.open) {
+      dialog.showModal();
+      return handoffFocus(closeButton);
+    }
+    if (!mobileOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [mobileOpen, isMobile]);
 
   const verifiedCount = models.filter((m) => m.status === "verified").length;
 
-  return (
+  const content = (
     <>
-      {mobileOpen && (
-        <div
-          className="chat-drawer-backdrop"
-          aria-hidden="true"
-          onClick={onClose}
-        />
-      )}
-      <aside
-        id="chat-history"
-        className={
-          "chat-sidebar" +
-          (open ? " is-open" : " is-collapsed") +
-          (mobileOpen ? " is-mobile-open" : "")
-        }
-        role={mobileOpen ? "dialog" : undefined}
-        aria-modal={mobileOpen || undefined}
-        aria-label="Chats"
-        onKeyDown={(event) => {
-          if (mobileOpen && event.key === "Escape" && !event.defaultPrevented &&
-            !event.currentTarget.querySelector(":popover-open")) {
-            event.preventDefault();
-            onClose();
-          }
-        }}
-      >
         <div className="chat-sidebar-top">
           {/* Plain <a> avoids Vinext 1.0.0-beta.5 <Link href="/"> RSC prefetch TypeError */}
           <a href={backHref ?? "/"} className="chat-back">
@@ -103,6 +107,7 @@ export function ChatSidebar({
           </button>
           <button
             type="button"
+            ref={desktopCloseRef}
             className="chat-icon-btn chat-sidebar-close-desktop"
             aria-label="Hide sidebar"
             title="Hide sidebar"
@@ -206,7 +211,82 @@ export function ChatSidebar({
             </button>
           )}
         </div>
-      </aside>
     </>
+  );
+
+  if (isMobile) {
+    return (
+      <dialog
+        ref={dialogRef}
+        id="chat-history"
+        className={
+          "chat-sidebar chat-sidebar-dialog" +
+          (mobileOpen ? " is-mobile-open" : "")
+        }
+        aria-label="Chats"
+        closedby="any"
+        onKeyDown={(event) => {
+          if (
+            event.key !== "Tab" ||
+            event.currentTarget.querySelector(":popover-open")
+          ) {
+            return;
+          }
+          const focusables = Array.from(
+            event.currentTarget.querySelectorAll<HTMLElement>(
+              'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+            ),
+          ).filter((el) => el.offsetParent !== null || el.getClientRects().length > 0);
+          if (!focusables.length) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus({ preventScroll: true });
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus({ preventScroll: true });
+          }
+        }}
+        onCancel={(event) => {
+          if (event.currentTarget.querySelector(":popover-open")) {
+            event.preventDefault();
+          }
+        }}
+        onClose={() => {
+          if (mobileOpen) onClose();
+        }}
+        onPointerDown={(event) => {
+          const el = dialogRef.current;
+          pointerDownOutside.current = Boolean(
+            el && el.open && outsideDialog(event, el),
+          );
+        }}
+        onClick={(event) => {
+          const el = dialogRef.current;
+          if (
+            el &&
+            el.open &&
+            pointerDownOutside.current &&
+            outsideDialog(event, el)
+          ) {
+            onClose();
+          }
+          pointerDownOutside.current = false;
+        }}
+      >
+        {content}
+      </dialog>
+    );
+  }
+
+  return (
+    <aside
+      id="chat-history"
+      className={"chat-sidebar" + (open ? " is-open" : " is-collapsed")}
+      aria-label="Chats"
+    >
+      {content}
+    </aside>
   );
 }

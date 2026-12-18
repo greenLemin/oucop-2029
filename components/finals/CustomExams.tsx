@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { CheckCircle2, Clock, LoaderCircle, Pause, Pencil, Play, RotateCcw, Sparkles } from "lucide-react";
+import { CheckCircle2, Clock, Eye, LoaderCircle, Pause, Pencil, Play, RotateCcw, Sparkles } from "lucide-react";
 import { courseApi } from "@/lib/finals/links";
 import type { CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
 import { isProviderRetryPause, providerRetryDeadline } from "@/lib/finals/custom-types";
@@ -16,6 +16,7 @@ import {
   initialAIExamBuilderState,
   type AIExamBuilderState,
 } from "./AIExamBuilderForm";
+import { QuestionPreviewDialog, type PreviewQuestion } from "./QuestionPreviewDialog";
 
 type Library = {
   exams: CustomSummary[]; more: boolean; calculationObjectives: string[];
@@ -63,16 +64,19 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const [error, setError] = useState("");
   const [deleting, setDeleting] = useState<CustomSummary>();
   const [rename, setRename] = useState<{ id: string; title: string }>();
+  const [preview, setPreview] = useState<{ row: CustomSummary; loading: boolean; error: string; questions: PreviewQuestion[] }>();
   const [reload, setReload] = useState(0);
   const [created, setCreated] = useState<string>();
   const formId = useRef<string | undefined>(undefined);
   const autoStarted = useRef(new Set<string>());
   const formTitle = useRef<HTMLHeadingElement>(null);
   const libraryRef = useRef<Library | undefined>(undefined);
+  const previewController = useRef<AbortController | undefined>(undefined);
   const running = library?.exams.find(({ id }) => id === active?.id);
   const ready = created && library?.exams.find(({ id, status }) => id === created && status === "ready");
 
   useEffect(() => { libraryRef.current = library; }, [library]);
+  useEffect(() => () => previewController.current?.abort(), []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -203,14 +207,43 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
     formTitle.current?.focus();
   }
 
-  async function copyAction(row: CustomSummary, operation: "shorten" | "replace", number?: number) {
+  async function copyAction(row: CustomSummary, operation: "shorten" | "replace", number?: number, rethrow = false) {
     if (busy || active) return;
     setBusy(row.id); setError("");
     try {
       const copy = await action(course, { action: operation, id: row.id, revision: row.revision, ...(number ? { number } : {}) });
       record(copy); setCreated(copy.id);
       if (copy.status === "building") { autoStarted.current.add(copy.id); setActive({ id: copy.id, revision: copy.revision }); }
-    } catch (cause) { setError(messageFrom(cause)); } finally { setBusy(undefined); }
+    } catch (cause) {
+      if (rethrow) throw cause;
+      setError(messageFrom(cause));
+    } finally { setBusy(undefined); }
+  }
+
+  async function openPreview(row: CustomSummary) {
+    previewController.current?.abort();
+    const ctrl = new AbortController();
+    previewController.current = ctrl;
+    setPreview({ row, loading: true, error: "", questions: [] });
+    try {
+      const data = await readData<{ id: string; title: string; revision: number; questions: PreviewQuestion[] }>(
+        await fetch(endpoint(course) + "?id=" + encodeURIComponent(row.id) + "&preview=1", {
+          cache: "no-store",
+          signal: ctrl.signal,
+        }),
+      );
+      if (ctrl.signal.aborted) return;
+      setPreview({ row, loading: false, error: "", questions: data.questions });
+    } catch (cause) {
+      if (ctrl.signal.aborted) return;
+      setPreview({ row, loading: false, error: messageFrom(cause), questions: [] });
+    }
+  }
+
+  function closePreview() {
+    previewController.current?.abort();
+    previewController.current = undefined;
+    setPreview(undefined);
   }
 
   async function loadMore() {
@@ -341,7 +374,6 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           {row.stage && <p className="muted">{row.stage === "verifying" ? "Verifying questions" : row.stage === "drafting" ? "Drafting questions" : "Ready"}</p>}
           {row.issue && <p className="muted">{active?.id === row.id && row.status === "paused" ? "Paused briefly — your questions are saved and will resume automatically." : row.issue}</p>}
           {waiting && <p className="muted">{active?.id === row.id ? "Retrying automatically around " : "Retry available around "} <time dateTime={new Date(retryAt).toISOString()}>{resumeTime.format(retryAt)}</time>.</p>}
-          {row.status === "ready" && library.generationReady && <details><summary>Replace a question in a new copy</summary><label>Question number <select id={`replace-${row.id}`} defaultValue="1">{Array.from({ length: row.settings.total }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select></label> <button type="button" disabled={Boolean(busy || active)} onClick={() => void copyAction(row, "replace", Number(((document.querySelector(`[id="replace-${row.id}"]`) as HTMLSelectElement|null)?.value ?? "1")))}>Create replacement copy</button></details>}
           <div className="custom-actions">
             {row.status === "paused" && row.pause?.kind === "evidence" && row.readyCount > 0 && <button type="button" className="button secondary small" disabled={Boolean(busy || active)} onClick={() => void copyAction(row, "shorten")}>Keep {row.readyCount} generated {row.readyCount === 1 ? "question" : "questions"}</button>}
             {row.latestSubmittedAttemptId && <a className="button secondary small" href={attemptLink(course, row.latestSubmittedAttemptId)}>View result</a>}
@@ -350,6 +382,10 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
               <button className={"button small " + (row.openAttemptId ? "secondary" : "primary")} type="button" disabled={Boolean(busy)} onClick={() => void manage(row, "start")}>
                 <Play size={14} aria-hidden="true" />
                 {row.hasAttempts ? "Retake" : "Start"}
+              </button>
+              <button className="button secondary" type="button" onClick={() => void openPreview(row)}>
+                <Eye size={14} aria-hidden="true" />
+                Inspect questions
               </button>
               {library.generationReady && <button className="button ghost small" type="button" onClick={() => prepareCopy(row)}>
                 <RotateCcw size={14} aria-hidden="true" />
@@ -403,6 +439,26 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
         if (!rename) return;
         const updated = await action(course, { action: "rename", id: rename.id, title: nextTitle });
         record(updated);
+      }}
+    />
+    <QuestionPreviewDialog
+      open={Boolean(preview)}
+      title={preview ? `Inspect questions · ${preview.row.title}` : "Inspect questions"}
+      loading={preview?.loading}
+      error={preview?.error}
+      questions={preview?.questions ?? []}
+      canReplace={Boolean(library?.generationReady && !busy && !active)}
+      replaceUnavailableReason={
+        library?.generationReady === false
+          ? "AI exam generation is currently unavailable, so replacement copies cannot be created right now."
+          : active || busy
+            ? "Finish the active build before creating a replacement copy."
+            : undefined
+      }
+      onClose={closePreview}
+      onReplace={async (number) => {
+        if (!preview) return;
+        await copyAction(preview.row, "replace", number, true);
       }}
     />
   </>;
