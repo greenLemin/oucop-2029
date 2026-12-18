@@ -1,13 +1,8 @@
 import { createClient } from "@supabase/supabase-js";
 import assert from "node:assert/strict";
-const base = process.argv[2];
-if (
-  !base ||
-  !/^https:\/\/[a-z0-9-]+-oucop-2029\.jacobalmeida200211\.workers\.dev$/.test(
-    base,
-  )
-)
-  throw Error("Preview URL required");
+import { resolveTargetUrl } from "../lib/smoke-config.mjs";
+
+const base = resolveTargetUrl({ mode: "mutating" });
 const {
   SUPABASE_URL: url,
   SUPABASE_SECRET_KEY: key,

@@ -1,18 +1,25 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-const base = process.argv[2];
-if (
-  !/^https:\/\/[a-z0-9-]+-oucop-2029\.jacobalmeida200211\.workers\.dev$/.test(
-    base,
-  )
-)
-  throw Error("Preview required");
-for (const file of readdirSync("data").filter(
-  (f) => !["edition-pages.json", "calculation-templates.json"].includes(f),
-)) {
-  const course = file.slice(0, -5);
-  if (process.argv[3] && course !== process.argv[3]) continue;
-  const data = JSON.parse(readFileSync("data/" + file));
+import {
+  ALL_COURSE_IDS,
+  resolveSmokeCourses,
+  resolveTargetUrl,
+} from "../lib/smoke-config.mjs";
+
+const rawArgs = process.argv.slice(2);
+const allCourseIds = new Set(ALL_COURSE_IDS);
+const courseFilter = rawArgs.find(
+  (arg) => !arg.startsWith("-") && allCourseIds.has(arg),
+);
+const urlArgs = rawArgs.filter((arg) => arg !== courseFilter);
+const base = resolveTargetUrl({ mode: "mutating", argv: urlArgs });
+const courses = resolveSmokeCourses();
+
+for (const course of courses) {
+  if (courseFilter && course !== courseFilter) continue;
+  const data = JSON.parse(
+    readFileSync(new URL(`../../data/${course}.json`, import.meta.url), "utf8"),
+  );
   const topic =
     course === "pharmaceutical-care-i-health-module"
       ? "Mental Health Literacy"
