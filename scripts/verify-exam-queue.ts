@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { ExamSaveQueue, type ExamQueueSnapshot } from "../components/finals/exam-save-queue";
+import { ExamSaveQueue, ensureExamQueueDrained, type ExamQueueSnapshot } from "../components/finals/exam-save-queue";
 import type { Answer, Attempt } from "../lib/finals/types";
 
 function makeAttempt(overrides: Partial<Attempt> = {}): Attempt {
@@ -346,6 +346,157 @@ async function testFinalSubmittedMismatchReportsLastAnswerNotSynced() {
     latestSnapshot?.error,
     "Your last answer did not sync before time ended. The result uses your saved answers.",
   );
+  assert.equal(await queue.drain(), false, "drain must fail when the queue retains a submitted-mismatch error");
+  await assert.rejects(
+    () => ensureExamQueueDrained(queue),
+    /did not sync before time ended/,
+    "timed exit helper surfaces the queue error and blocks navigation",
+  );
+  assert.equal(queue.getSnapshot().error, "Your last answer did not sync before time ended. The result uses your saved answers.");
+}
+
+async function testResetIgnoresStaleInFlightResolutionAndRejection() {
+  const staleResolve = createDeferred<Attempt>();
+  const freshResolve = createDeferred<Attempt>();
+  let calls = 0;
+  let onAttemptCount = 0;
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: "att-1",
+    mutate: () => {
+      calls += 1;
+      return calls === 1 ? staleResolve.promise : freshResolve.promise;
+    },
+    onAttempt: () => {
+      onAttemptCount += 1;
+    },
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(makeAttempt({ revision: 0 }), { reset: true });
+  queue.enqueue({ qid: "q1", answer: "A" });
+  assert.equal(calls, 1);
+  assert.equal(latestSnapshot?.saving, true);
+  assert.equal(latestSnapshot?.hasPending, true);
+  assert.equal(latestSnapshot?.optimisticAnswers.q1, "A");
+
+  // Reset while the old request is still in flight.
+  const fresh = makeAttempt({ revision: 5, answers: {}, cursor: 2 });
+  queue.syncAttempt(fresh, { reset: true });
+  assert.equal(latestSnapshot?.saving, false, "reset snapshot is not saving");
+  assert.equal(latestSnapshot?.hasPending, false, "reset snapshot has no pending work");
+  assert.equal(latestSnapshot?.paused, false);
+  assert.equal(latestSnapshot?.error, "");
+  assert.equal(latestSnapshot?.saveStatus, "");
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+  assert.equal(queue.getAttempt()?.revision, 5);
+
+  // A new save starts on the fresh attempt before the stale request settles.
+  queue.enqueue({ qid: "q2", answer: "B" });
+  assert.equal(calls, 2);
+  assert.equal(latestSnapshot?.saving, true);
+  assert.equal(latestSnapshot?.optimisticAnswers.q2, "B");
+
+  // Stale resolution is ignored completely and does not clear the new flush.
+  staleResolve.resolve(makeAttempt({ revision: 1, answers: { q1: "A" } }));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(onAttemptCount, 0, "stale response never calls onAttempt");
+  assert.equal(queue.getAttempt()?.revision, 5, "stale response never replaces the reset attempt");
+  assert.equal(latestSnapshot?.saving, true, "stale resolution does not clear the new in-flight save");
+  assert.equal(latestSnapshot?.saveStatus, "Saving…");
+  assert.equal(latestSnapshot?.error, "");
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, { q2: "B" });
+
+  const freshNext = makeAttempt({ revision: 6, answers: { q2: "B" }, cursor: 2 });
+  freshResolve.resolve(freshNext);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(onAttemptCount, 1);
+  assert.equal(queue.getAttempt()?.revision, 6);
+  assert.equal(await queue.drain(), true);
+  assert.equal(latestSnapshot?.saveStatus, "Saved");
+  assert.equal(latestSnapshot?.saving, false);
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+
+  // Late rejection from a pre-reset request must also be ignored.
+  const staleReject = createDeferred<Attempt>();
+  let rejectionSnapshot: ExamQueueSnapshot | undefined;
+  let rejectionAttemptCalls = 0;
+  const rejectQueue = new ExamSaveQueue({
+    attemptId: "att-1",
+    mutate: () => staleReject.promise,
+    onAttempt: () => {
+      rejectionAttemptCalls += 1;
+    },
+    onStateChange: (snapshot) => {
+      rejectionSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+  rejectQueue.syncAttempt(makeAttempt({ revision: 0 }), { reset: true });
+  rejectQueue.enqueue({ qid: "q1", answer: "D" });
+  rejectQueue.syncAttempt(makeAttempt({ revision: 3 }), { reset: true });
+  staleReject.reject(new Error("stale network failure"));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(rejectionAttemptCalls, 0);
+  assert.equal(rejectQueue.getAttempt()?.revision, 3);
+  assert.equal(rejectionSnapshot?.saving, false);
+  assert.equal(rejectionSnapshot?.hasPending, false);
+  assert.equal(rejectionSnapshot?.paused, false);
+  assert.equal(rejectionSnapshot?.error, "", "late rejection never pauses or errors the reset queue");
+  assert.equal(rejectionSnapshot?.saveStatus, "");
+}
+
+async function testEnsureExamQueueDrainedHelper() {
+  await ensureExamQueueDrained(null);
+  await ensureExamQueueDrained({
+    drain: async () => true,
+    getSnapshot: () => ({
+      optimisticAnswers: {},
+      optimisticFlags: {},
+      saving: false,
+      hasPending: false,
+      paused: false,
+      checkingQid: null,
+      saveStatus: "",
+      error: "",
+    }),
+  });
+  await assert.rejects(
+    () => ensureExamQueueDrained({
+      drain: async () => false,
+      getSnapshot: () => ({
+        optimisticAnswers: {},
+        optimisticFlags: {},
+        saving: false,
+        hasPending: false,
+        paused: false,
+        checkingQid: null,
+        saveStatus: "Not saved",
+        error: "Time ended before this change could be saved.",
+      }),
+    }),
+    /Time ended before this change could be saved/,
+  );
+  await assert.rejects(
+    () => ensureExamQueueDrained({
+      drain: async () => false,
+      getSnapshot: () => ({
+        optimisticAnswers: {},
+        optimisticFlags: {},
+        saving: false,
+        hasPending: true,
+        paused: true,
+        checkingQid: null,
+        saveStatus: "Not saved",
+        error: "",
+      }),
+    }),
+    /pending answers could not be saved/,
+  );
 }
 
 async function testDrainFailureRetainsPendingUntilRetryable() {
@@ -400,4 +551,6 @@ await testRevisionConflictRetainsPendingAndRetriesOnLatestRevision();
 await testExpiryMismatchClearsPendingAndReportsExpired();
 await testFinalSubmittedMismatchReportsLastAnswerNotSynced();
 await testDrainFailureRetainsPendingUntilRetryable();
+await testResetIgnoresStaleInFlightResolutionAndRejection();
+await testEnsureExamQueueDrainedHelper();
 console.log("ExamSaveQueue verification passed.");

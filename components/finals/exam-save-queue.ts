@@ -61,6 +61,15 @@ function isWrittenFinalSync(mutation: QuestionMutation): boolean {
   return Boolean(mutation.finalSync && typeof mutation.answer === "object");
 }
 
+export async function ensureExamQueueDrained(
+  queue: Pick<ExamSaveQueue, "drain" | "getSnapshot"> | null,
+): Promise<void> {
+  const drained = queue ? await queue.drain() : true;
+  if (drained) return;
+  const reason = queue?.getSnapshot().error;
+  throw new Error(reason || "Your pending answers could not be saved. Check your connection and try again.");
+}
+
 export class ExamSaveQueue {
   private readonly attemptId: string;
   private readonly mutate: ExamQueueOptions["mutate"];
@@ -73,6 +82,7 @@ export class ExamSaveQueue {
   private pendingCursor: number | undefined;
   private inFlight: InFlightBatch | null = null;
   private flushPromise: Promise<void> | null = null;
+  private epoch = 0;
   private paused = false;
   private disposed = false;
 
@@ -92,8 +102,11 @@ export class ExamSaveQueue {
   syncAttempt(attempt: Attempt, options?: { reset?: boolean }) {
     this.latestAttempt = attempt;
     if (options?.reset || attempt.submittedAt !== null) {
+      this.epoch += 1;
       this.pendingQuestions.clear();
       this.pendingCursor = undefined;
+      this.inFlight = null;
+      this.flushPromise = null;
       this.optimisticAnswers = {};
       this.optimisticFlags = {};
       this.paused = false;
@@ -167,7 +180,8 @@ export class ExamSaveQueue {
   }
 
   async retry(): Promise<boolean> {
-    if (this.disposed || !this.latestAttempt || this.latestAttempt.submittedAt !== null) return true;
+    if (this.disposed || !this.latestAttempt) return true;
+    if (this.latestAttempt.submittedAt !== null) return !this.error;
     this.paused = false;
     this.error = "";
     if (this.pendingQuestions.size > 0 || this.pendingCursor !== undefined || this.inFlight !== null) {
@@ -184,7 +198,8 @@ export class ExamSaveQueue {
     if (this.flushPromise) {
       await this.flushPromise;
     }
-    return !this.paused && this.pendingQuestions.size === 0 && this.pendingCursor === undefined;
+    return !this.error && !this.paused && this.inFlight === null &&
+      this.pendingQuestions.size === 0 && this.pendingCursor === undefined;
   }
 
   private emit() {
@@ -195,12 +210,18 @@ export class ExamSaveQueue {
   private scheduleFlush() {
     if (this.flushPromise || this.paused || this.disposed) return;
     if (this.pendingQuestions.size === 0 && this.pendingCursor === undefined) return;
-    this.flushPromise = this.flushLoop().finally(() => {
+    const epoch = this.epoch;
+    const token: { promise: Promise<void> | null } = { promise: null };
+    const flush = this.flushLoop(epoch).finally(() => {
+      if (this.flushPromise !== token.promise) return;
       this.flushPromise = null;
-      if (!this.disposed && !this.paused && (this.pendingQuestions.size > 0 || this.pendingCursor !== undefined)) {
+      if (!this.disposed && !this.paused && this.epoch === epoch &&
+        (this.pendingQuestions.size > 0 || this.pendingCursor !== undefined)) {
         this.scheduleFlush();
       }
     });
+    token.promise = flush;
+    this.flushPromise = flush;
   }
 
   private popNextBatch(revision: number): InFlightBatch | null {
@@ -283,8 +304,8 @@ export class ExamSaveQueue {
     }
   }
 
-  private async flushLoop() {
-    while (!this.disposed && !this.paused) {
+  private async flushLoop(epoch: number) {
+    while (!this.disposed && !this.paused && epoch === this.epoch) {
       const currentAttempt = this.latestAttempt;
       if (!currentAttempt || currentAttempt.submittedAt !== null) {
         this.pendingQuestions.clear();
@@ -320,7 +341,7 @@ export class ExamSaveQueue {
           payload,
           batch.mutation?.finalSync ? AbortSignal.timeout(10_000) : undefined,
         );
-        if (this.disposed) return;
+        if (this.disposed || epoch !== this.epoch) return;
 
         this.latestAttempt = next;
         this.onAttempt(next);
@@ -379,7 +400,7 @@ export class ExamSaveQueue {
         }
         this.emit();
       } catch (cause) {
-        if (this.disposed) return;
+        if (this.disposed || epoch !== this.epoch) return;
         this.inFlight = null;
         this.restoreBatchToFront(batch);
         this.paused = true;

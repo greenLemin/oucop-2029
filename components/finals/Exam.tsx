@@ -26,7 +26,7 @@ import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import type { Answer, Attempt, Choice, QuestionReview } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { ExamSaveQueue, type ExamQueueSnapshot } from "./exam-save-queue";
+import { ExamSaveQueue, ensureExamQueueDrained, type ExamQueueSnapshot } from "./exam-save-queue";
 import { useCitationDrawer } from "./citation-drawer-context";
 import {
   EXAM_SHORTCUTS_CHANGE_EVENT,
@@ -493,11 +493,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     if (!expired) {
       flushDraftToQueue({ finalSync: Boolean(deadline) });
     }
-    const drained = queueRef.current ? await queueRef.current.drain() : true;
-    if (!drained) {
-      const reason = queueRef.current?.getSnapshot().error;
-      throw new Error(reason || "Your pending answers could not be saved. Check your connection and try again.");
-    }
+    await ensureExamQueueDrained(queueRef.current);
     leaving.current = true;
     location.assign(targetUrl);
   }, [timedExitDestination, expired, deadline, flushDraftToQueue]);
