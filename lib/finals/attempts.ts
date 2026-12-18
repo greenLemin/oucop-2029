@@ -322,7 +322,10 @@ export async function setPersistentReviewFlag(scope: Scope, input: { attemptId: 
     throw new FinalsError("Open a submitted question to update its review flag.", 404);
   }
   await setReviewFlag(scope, { attemptId: input.attemptId, questionId: input.qid, flagged: input.flagged });
-  return { flagged: input.flagged };
+  const updated = await db().prepare(`
+    SELECT due_at FROM finals_review_state WHERE user_id=? AND course=? AND question_id=?
+  `).bind(scope.user, scope.course, input.qid).first<{ due_at: number | null }>();
+  return { flagged: input.flagged, dueAt: updated?.due_at ?? null };
 }
 
 export async function reviewQueue(scope: Scope) {
@@ -330,11 +333,13 @@ export async function reviewQueue(scope: Scope) {
   const importingHistory = await importReviewHistory(scope);
   await refreshCorrectedReviewEntries(scope);
   await reconcileStaleReviewState(scope);
-  const [all, due] = await Promise.all([listReviewState(scope), listDueReview(scope)]);
+  const now = Date.now();
+  const [all, due] = await Promise.all([listReviewState(scope, now), listDueReview(scope, now)]);
   const details = await reviewDetails(scope, all);
   const items: ReviewItem[] = details.flatMap(({ entry, question, missed, response }) => {
     const flagged = Boolean(entry.flagged);
-    return missed || flagged ? [{ id: question.id, stem: question.stem, objectiveIds: question.objectiveIds,
+    const isDue = entry.due_at !== null && entry.due_at <= now;
+    return missed || flagged || isDue ? [{ id: question.id, stem: question.stem, objectiveIds: question.objectiveIds,
       missed, flagged, attemptId: entry.attempt_id, dueAt:entry.due_at??undefined,
       response:typeof response==="string"?response:response?Object.values(response).join(", "):"Unanswered",
       rationale:question.rationale,sourceLabel:question.sources[0]?.label,sourceHref:question.sources[0]?reviewSourceLink(scope.course,question.sources[0]):undefined }] : [];
@@ -419,10 +424,11 @@ export async function startAttempt(scope: Scope, input: Start) {
     await importReviewHistory(scope);
     await refreshCorrectedReviewEntries(scope);
     await reconcileStaleReviewState(scope);
-    const entries = isDue ? await listDueReview(scope) : await listReviewState(scope);
+    const now = Date.now();
+    const entries = isDue ? await listDueReview(scope, now, 5) : await listReviewState(scope, now);
     const filter = input.reviewFilter ?? "all";
     const selected = entries.filter(({ flagged, missed }) =>
-      isDue || (filter !== "missed" && flagged) || (filter !== "flagged" && missed)).slice(0, isDue ? 5 : 15);
+      isDue || filter === "all" || (filter === "missed" && missed) || (filter === "flagged" && flagged)).slice(0, isDue ? 5 : 15);
     questions = (await reviewDetails(scope, selected)).map(({ question }, index) => ({ ...question, number: index + 1 }));
     title = isDue ? dueDrillTitle : "Review drill";
     mode = "study";
