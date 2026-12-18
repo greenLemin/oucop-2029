@@ -27,7 +27,7 @@ import { AskResponse } from "./AskResponse";
 import { AskWorkspace } from "./AskWorkspace";
 import askStyles from "./AskWorkspace.module.css";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import { Notice, SourceLinks } from "./Shared";
 import { CourseGlyph } from "./Shell";
 import { TutorCard } from "./Tutor";
@@ -85,7 +85,7 @@ export function GuestTutor({
     popoverRef: optionsPopoverRef,
     open: optionsOpen,
     close: closeOptionsMenu,
-  } = useAnchoredMenu("top", "start");
+  } = useAnchoredPopover({ placement: "top", align: "start" });
 
   const refresh = useCallback(async () => setChats(await listGuestTutorChats(course)), [course]);
   const refreshAttempts = useCallback(
@@ -383,6 +383,7 @@ export function GuestTutor({
               ref={optionsPopoverRef}
               id={optionsId}
               popover="auto"
+              role="group"
               className={"app-popover " + askStyles.optionsPopover}
               data-placement="top"
               data-align="start"
@@ -516,7 +517,7 @@ export function GuestTutor({
                 </div>
                 <h2>What are you studying?</h2>
                 <p>Ask a question, quiz yourself, or build a study plan using {title} materials.</p>
-                <div className={askStyles.starters} aria-label="Suggested tutor actions">
+                <div className={askStyles.starters} role="group" aria-label="Suggested tutor actions">
                   <button
                     type="button"
                     onClick={() => {

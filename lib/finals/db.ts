@@ -18,6 +18,16 @@ export const config = env as typeof env & {
   FINALS_AI_USER_CONCURRENT?: string;
   FINALS_AI_IP_CONCURRENT?: string;
   FINALS_AI_GLOBAL_CONCURRENT?: string;
+  FINALS_GUEST_CHAT_WRITES_USER_PER_MINUTE?: string;
+  FINALS_GUEST_CHAT_WRITES_IP_PER_MINUTE?: string;
+  FINALS_GUEST_CHAT_WRITES_GLOBAL_PER_MINUTE?: string;
+  FINALS_GUEST_CHAT_MAX_GLOBAL_THREADS?: string;
+  FINALS_GUEST_CHAT_MAX_GLOBAL_SKILLS?: string;
+  FINALS_GUEST_CHAT_MAX_GLOBAL_BYTES?: string;
+  FINALS_GUEST_CHAT_MAX_GLOBAL_CHUNKS?: string;
+  FINALS_GUEST_CHAT_MAX_GLOBAL_CHUNK_CHARS?: string;
+  FINALS_GUEST_CHAT_MAX_GLOBAL_MESSAGES?: string;
+  FINALS_GUEST_CHAT_MAX_GLOBAL_MESSAGE_CHARS?: string;
   FINALS_EMBEDDING_ENDPOINT?: string;
   FINALS_EMBEDDING_MODEL?: string;
   FINALS_EMBEDDING_DIMENSIONS?: string;
@@ -33,12 +43,15 @@ export const config = env as typeof env & {
   FINALS_CHAT_EMBEDDING_FALLBACK?: string;
   FINALS_MAINTENANCE?: string;
   FINALS_QUESTION_REPORT_AUTO?: string;
+  FINALS_STORAGE_GC_DRY_RUN?: string;
+  FINALS_GUEST_REPORT_IP_PER_DAY?: string;
+  FINALS_GUEST_REPORT_GLOBAL_PER_DAY?: string;
 };
 
 export function db() { return study; }
 export function bucket() { return env.COURSE_PDFS; }
 
-function assertSameOrigin(request: Request) {
+export function assertSameOrigin(request: Request) {
   const method = request.method.toUpperCase();
   if (method === "GET" || method === "HEAD") return;
   const origin = request.headers.get("Origin");

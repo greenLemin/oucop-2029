@@ -16,8 +16,10 @@ import {
   HelpCircle,
   Pencil,
   RotateCcw,
+  X,
 } from "lucide-react";
 import {SaveResponse,cardLines,type Library} from "./StudyOptions";
+import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import { cleanSourceLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
 import {
@@ -87,25 +89,56 @@ function QuizText({ text }: { text: string }) {
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    if (!navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      return;
+    }
+    if (!mountedRef.current) return;
+    setCopied(true);
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setCopied(false);
+    }, 1600);
+  };
+
   return (
-    <button
-      type="button"
-      className="chat-action-btn"
-      aria-label="Copy message"
-      title="Copy"
-      onClick={() => {
-        void navigator.clipboard.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1600);
-      }}
-    >
-      {copied ? (
-        <Check size={14} aria-hidden="true" />
-      ) : (
-        <Copy size={14} aria-hidden="true" />
-      )}
-      <span>{copied ? "Copied" : "Copy"}</span>
-    </button>
+    <>
+      <button
+        type="button"
+        className="chat-action-btn"
+        title={copied ? "Copied" : "Copy"}
+        onClick={() => {
+          void handleCopy();
+        }}
+      >
+        {copied ? (
+          <Check size={14} aria-hidden="true" />
+        ) : (
+          <Copy size={14} aria-hidden="true" />
+        )}
+        <span>{copied ? "Copied" : "Copy"}</span>
+        <span className="sr-only"> message</span>
+      </button>
+      <StatusAnnouncer srOnly message={copied ? "Message copied" : ""} />
+    </>
   );
 }
 
@@ -126,7 +159,7 @@ function BranchSwitcher({
   if (!info) return null;
   const { index, siblings } = info;
   return (
-    <div className="chat-branch-nav" aria-label="Response versions">
+    <div className="chat-branch-nav" role="group" aria-label="Response versions">
       <button
         type="button"
         className="chat-branch-btn"
@@ -185,6 +218,7 @@ export function ChatMessageList(props: Props) {
       const el = event.currentTarget;
       following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
     }}>
+      <StatusAnnouncer srOnly message={props.library?.status} />
       <div className="chat-column">
         {props.older && props.messages.length > 0 && (
           <div className="chat-older-wrap">
@@ -376,7 +410,7 @@ export function ChatMessageList(props: Props) {
 
                 {m.status==="complete"&&m.text&&(!m.quiz||m.quiz.attempt)&&<SaveResponse library={props.library} m={m} follow={props.onFollow}/>}
                 {m.citations?.length ? (
-                  <div className="chat-citations" aria-label="Sources">
+                  <div className="chat-citations" role="group" aria-label="Sources">
                     {m.citations.map((c) => (
                       <a
                         href={c.href}
@@ -395,12 +429,15 @@ export function ChatMessageList(props: Props) {
                 {m.quiz && (
                   <div className="chat-quiz-card">
                     <div className="chat-quiz-head">
-                      <h3>{m.quiz.title}</h3>
-                      {m.quiz.attempt && (
-                        <span className="chat-quiz-score">
-                          Score: {m.quiz.attempt.score} / {m.quiz.attempt.total}
-                        </span>
-                      )}
+                      <h2>{m.quiz.title}</h2>
+                      <StatusAnnouncer
+                        className="chat-quiz-score"
+                        message={
+                          m.quiz.attempt
+                            ? `Score: ${m.quiz.attempt.score} / ${m.quiz.attempt.total}`
+                            : ""
+                        }
+                      />
                     </div>
                     {m.quiz.questions.map((q, qi) => {
                       const result = m.quiz?.attempt?.results.find(
@@ -442,8 +479,22 @@ export function ChatMessageList(props: Props) {
                                       props.onAnswerChange(q.id, i)
                                     }
                                   />
-                                  <span>
-                                    <QuizText text={c} />
+                                  <span className="chat-quiz-choice-body">
+                                    <span className="chat-quiz-choice-text">
+                                      <QuizText text={c} />
+                                    </span>
+                                    {isCorrect && (
+                                      <span className="chat-quiz-choice-badge is-correct">
+                                        <Check size={13} aria-hidden="true" />
+                                        Correct
+                                      </span>
+                                    )}
+                                    {isWrong && (
+                                      <span className="chat-quiz-choice-badge is-wrong">
+                                        <X size={13} aria-hidden="true" />
+                                        Incorrect
+                                      </span>
+                                    )}
                                   </span>
                                 </label>
                               );

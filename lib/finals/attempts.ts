@@ -5,7 +5,7 @@ import { calculationDrill, calculationDrillCapabilities } from "./calculation-te
 import { db, FinalsError } from "./db";
 import { readySet, readySets } from "./custom-store";
 import { applyQuestionCorrections, loadQuestionCorrections, publicHealthRepair } from "./question-grading";
-import { dueDrillTitle, listDueReview, listReviewState, reviewSubmissionStatements, setReviewFlag,
+import { dueDrillTitle, listDueReview, listReviewState, reconcileStaleReviewState, reviewSubmissionStatements, setReviewFlag,
   syncReviewHistory } from "./review-state";
 import type { ReviewStateRow } from "./review-state";
 import { practiceKeySource } from "./tutor-study";
@@ -74,9 +74,9 @@ async function reconcileScore(
   if (row.submitted_at === null) return row;
   const state = parse(row);
   const { questions, revisions } = grading ?? await questionsFor(scope, row, state);
-  if (Object.entries(revisions).every(([id, revision]) => state.gradingRevisions?.[id] === revision)) return row;
+  if (row.score !== null && Object.entries(revisions).every(([id, revision]) => state.gradingRevisions?.[id] === revision)) return row;
   const score = questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
-  state.gradingRevisions = revisions;
+  if (Object.keys(revisions).length) state.gradingRevisions = revisions;
   const updated = await db().prepare(`UPDATE finals_attempts SET score=?,state=?,revision=revision+1
     WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NOT NULL RETURNING *`)
     .bind(score, JSON.stringify(state), row.id, scope.user, scope.course, row.revision).first<AttemptRow>();
@@ -159,7 +159,7 @@ export async function listAttempts(scope: Scope, offset = 0) {
     const state = parse(row);
     const affected = state.questionIds.some((id) => corrections.has(id) ||
       (scope.course === publicHealthRepair.course && id === publicHealthRepair.questionId));
-    if (!affected) return row;
+    if (!affected && row.score !== null) return row;
     const grading = await applyQuestionCorrections(scope, await originalQuestions(scope, row, state), corrections);
     return reconcileScore(scope, row, grading);
   }));
@@ -322,18 +322,24 @@ export async function setPersistentReviewFlag(scope: Scope, input: { attemptId: 
     throw new FinalsError("Open a submitted question to update its review flag.", 404);
   }
   await setReviewFlag(scope, { attemptId: input.attemptId, questionId: input.qid, flagged: input.flagged });
-  return { flagged: input.flagged };
+  const updated = await db().prepare(`
+    SELECT due_at FROM finals_review_state WHERE user_id=? AND course=? AND question_id=?
+  `).bind(scope.user, scope.course, input.qid).first<{ due_at: number | null }>();
+  return { flagged: input.flagged, dueAt: updated?.due_at ?? null };
 }
 
 export async function reviewQueue(scope: Scope) {
   const { records, answered, hasSubmissions } = await reviewRecords(scope);
   const importingHistory = await importReviewHistory(scope);
   await refreshCorrectedReviewEntries(scope);
-  const [all, due] = await Promise.all([listReviewState(scope), listDueReview(scope)]);
+  await reconcileStaleReviewState(scope);
+  const now = Date.now();
+  const [all, due] = await Promise.all([listReviewState(scope, now), listDueReview(scope, now)]);
   const details = await reviewDetails(scope, all);
   const items: ReviewItem[] = details.flatMap(({ entry, question, missed, response }) => {
     const flagged = Boolean(entry.flagged);
-    return missed || flagged ? [{ id: question.id, stem: question.stem, objectiveIds: question.objectiveIds,
+    const isDue = entry.due_at !== null && entry.due_at <= now;
+    return missed || flagged || isDue ? [{ id: question.id, stem: question.stem, objectiveIds: question.objectiveIds,
       missed, flagged, attemptId: entry.attempt_id, dueAt:entry.due_at??undefined,
       response:typeof response==="string"?response:response?Object.values(response).join(", "):"Unanswered",
       rationale:question.rationale,sourceLabel:question.sources[0]?.label,sourceHref:question.sources[0]?reviewSourceLink(scope.course,question.sources[0]):undefined }] : [];
@@ -417,10 +423,12 @@ export async function startAttempt(scope: Scope, input: Start) {
     await finalizeExpired(scope);
     await importReviewHistory(scope);
     await refreshCorrectedReviewEntries(scope);
-    const entries = isDue ? await listDueReview(scope) : await listReviewState(scope);
+    await reconcileStaleReviewState(scope);
+    const now = Date.now();
+    const entries = isDue ? await listDueReview(scope, now, 5) : await listReviewState(scope, now);
     const filter = input.reviewFilter ?? "all";
     const selected = entries.filter(({ flagged, missed }) =>
-      isDue || (filter !== "missed" && flagged) || (filter !== "flagged" && missed)).slice(0, isDue ? 5 : 15);
+      isDue || filter === "all" || (filter === "missed" && missed) || (filter === "flagged" && flagged)).slice(0, isDue ? 5 : 15);
     questions = (await reviewDetails(scope, selected)).map(({ question }, index) => ({ ...question, number: index + 1 }));
     title = isDue ? dueDrillTitle : "Review drill";
     mode = "study";

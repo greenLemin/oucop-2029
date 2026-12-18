@@ -151,8 +151,11 @@ const worker = new Miniflare({
   },
 });
 
+const origin = "http://localhost";
+const csrf = { Origin: origin, "Sec-Fetch-Site": "same-origin" };
 const owner = {
   "Content-Type": "application/json",
+  ...csrf,
   "oai-authenticated-user-id": "owner",
   "oai-authenticated-user-email": "owner@test.invalid",
 };
@@ -161,7 +164,19 @@ const other = {
   "oai-authenticated-user-id": "other",
   "oai-authenticated-user-email": "other@test.invalid",
 };
-const guest = { "Content-Type": "application/json" };
+const guest = { "Content-Type": "application/json", ...csrf };
+const withoutCsrf = (headers) => {
+  const next = { ...headers };
+  delete next.Origin;
+  delete next["Sec-Fetch-Site"];
+  return next;
+};
+const rejectedCsrf = [
+  { ...owner, Origin: "https://evil.example" },
+  { ...owner, "Sec-Fetch-Site": "same-site" },
+  { ...owner, "Sec-Fetch-Site": "cross-site" },
+  withoutCsrf(owner),
+];
 const req = (path, method = "GET", headers = owner, payload) =>
   worker.dispatchFetch(base + path, {
     method,
@@ -254,16 +269,22 @@ try {
   const emailMatch = { ...other, "oai-authenticated-user-email": "owner@test.invalid" };
   for (const headers of [guest, other, emailMatch]) {
     for (const pathname of ["/chat", "/chat/source/example/example", "/settings/question-reports",
-      "/api/finals-admin?view=question-reports", "/api/chat/models",
+      "/api/chat/models",
       "/api/chat/threads/example/attachments", "/api/chat/threads/example/attachments/example"]) {
       assert.equal((await worker.dispatchFetch("http://localhost" + pathname, { headers })).status, 404, pathname);
     }
+    assert.equal(
+      (await worker.dispatchFetch("http://localhost/api/finals-admin?view=question-reports", { headers })).status,
+      headers === guest ? 401 : 403,
+      "/api/finals-admin?view=question-reports",
+    );
     const home = await worker.dispatchFetch("http://localhost/", { headers });
     assert.doesNotMatch(await home.text(), /href="\/chat"|Question maintenance/);
   }
   const ownerHome = await worker.dispatchFetch("http://localhost/", { headers: owner });
   assert.match(await ownerHome.text(), /Question maintenance/);
   assert.equal((await worker.dispatchFetch("http://localhost/settings/question-reports", { headers: owner })).status, 200);
+  assert.equal((await worker.dispatchFetch("http://localhost/api/finals-admin?view=question-reports", { headers: owner })).status, 200);
   assert.equal(
     (await worker.dispatchFetch("http://localhost/chat", { headers: other }))
       .status,
@@ -277,6 +298,9 @@ try {
   assert.equal((await study(guest,batch)).status,401);
   assert.equal((await study(other,batch)).status,409);
   assert.equal((await study(owner,batch)).status,200);
+  for (const headers of rejectedCsrf) {
+    assert.equal((await study(headers, batch)).status, 403);
+  }
   assert.equal((await result(await study(owner))).items[0].title,card.title);
   assert.equal((await result(await study(other))).items.length,0);
   assert.equal((await result(await study(owner,undefined,"pharmacy-practice-iii"))).items.length,0);
@@ -296,6 +320,9 @@ try {
   );
   assert.equal(embedding.capability.reason, "HTTP 403");
   assert.equal((await result(await req("/models"))).retrieval, "full-text");
+  for (const headers of rejectedCsrf) {
+    assert.equal((await req("/threads", "POST", headers, { title: "Rejected" })).status, 403);
+  }
 
   // Course tutor conversations are available to guests and accounts, but stay
   // isolated by principal and course and never expose owner-only model probes.
@@ -353,7 +380,7 @@ try {
   const attachmentBytes = Buffer.from("Bioavailability study notes");
   const tutorFile = await result(await worker.dispatchFetch(
     `${tutorBase}/threads/${guestThread.id}/attachments?name=notes.txt`, {
-      method: "POST", headers: { Cookie: guestWithCookie.Cookie, "content-type": "text/plain", "content-length": String(attachmentBytes.length) }, body: attachmentBytes,
+      method: "POST", headers: { ...csrf, Cookie: guestWithCookie.Cookie, "content-type": "text/plain", "content-length": String(attachmentBytes.length) }, body: attachmentBytes,
     }), 201);
   assert.ok(tutorFile.attachment.id);
   assert.equal((await tutor(`/threads/${guestThread.id}/attachments/${tutorFile.attachment.id}`, "GET", other)).status, 404);
@@ -380,9 +407,27 @@ try {
   }
 
 
-  assert.equal((await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+  const missingSession = await result(await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+    method: "POST", headers: other,
+  }));
+  assert.equal(missingSession.status, "missing_session");
+  assert.equal(missingSession.threads, 0);
+  assert.equal(missingSession.skills, 0);
+  assert.equal(missingSession.imported, 0);
+  const transfer = await result(await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
     method: "POST", headers: { ...other, Cookie: guestWithCookie.Cookie },
-  })).status, 204);
+  }), 200);
+  assert.equal(transfer.status, "imported");
+  assert.equal(transfer.threads, 1);
+  assert.equal(transfer.skills, 0);
+  assert.ok(transfer.imported >= transfer.threads);
+  const emptyTransfer = await result(await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+    method: "POST", headers: { ...other, Cookie: guestWithCookie.Cookie },
+  }), 200);
+  assert.equal(emptyTransfer.status, "empty");
+  assert.equal(emptyTransfer.threads, 0);
+  assert.equal(emptyTransfer.skills, 0);
+  assert.equal(emptyTransfer.imported, 0);
   assert.equal((await tutor(`/threads/${guestThread.id}`, "GET", guestWithCookie)).status, 404);
   const imported = await result(await tutor(`/threads/${guestThread.id}`, "GET", other));
   assert.equal(imported.attachments[0].id, tutorFile.attachment.id);
@@ -534,6 +579,7 @@ try {
       {
         method: "POST",
         headers: {
+          ...csrf,
           "oai-authenticated-user-id": "owner",
           "oai-authenticated-user-email": "owner@test.invalid",
           "content-type": "video/mp4",

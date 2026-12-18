@@ -44,7 +44,7 @@
 }
 .sidebarTop h2, .dialogHeading h2 {
   font-size: .92rem;
-  font-weight: 680;
+  font-weight: 700;
   color: var(--muted);
   text-transform: uppercase;
   letter-spacing: .04em;
@@ -52,7 +52,7 @@
 
 .newChat {
   width: 100%;
-  min-height: 2.55rem;
+  min-height: var(--target-min, 2.75rem);
   display: flex;
   align-items: center;
   gap: .55rem;
@@ -62,7 +62,7 @@
   background: var(--surface-subtle);
   color: var(--ink);
   font-size: .88rem;
-  font-weight: 630;
+  font-weight: 600;
   transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
 }
 .newChat:hover:not(:disabled) {
@@ -72,8 +72,10 @@
 }
 
 .iconButton {
-  width: 2.25rem;
-  height: 2.25rem;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  width: var(--target-min, 2.75rem);
+  height: var(--target-min, 2.75rem);
   display: inline-grid;
   place-items: center;
   flex: none;
@@ -108,7 +110,7 @@
 }
 .search input {
   width: 100%;
-  min-height: 2.3rem;
+  min-height: var(--target-min, 2.75rem);
   padding: .38rem .7rem .38rem 2.1rem;
   border: 1px solid var(--control-line);
   border-radius: var(--radius-sm);
@@ -122,9 +124,12 @@
 }
 .search input::placeholder { color: var(--muted); }
 .search input:focus {
-  outline: none;
   border-color: var(--accent-line);
   background: var(--surface);
+}
+.search input:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .historyScroll {
@@ -145,7 +150,7 @@
   flex-direction: column;
   gap: .08rem;
   width: 100%;
-  min-height: 2.45rem;
+  min-height: var(--target-min, 2.75rem);
   padding: .45rem .6rem;
   border: 0;
   border-radius: 8px;
@@ -203,7 +208,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: .92rem;
-  font-weight: 650;
+  font-weight: 600;
   color: var(--ink);
 }
 .barRight {
@@ -231,6 +236,55 @@
 .historyDialog::backdrop {
   background: var(--backdrop);
   overscroll-behavior: contain;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .historyDialog {
+    opacity: 0;
+    transform: translateX(-16px);
+    transition:
+      opacity var(--motion-surface-exit),
+      transform var(--motion-surface-exit),
+      display var(--motion-surface-exit),
+      overlay var(--motion-surface-exit);
+    transition-behavior: allow-discrete;
+  }
+  .historyDialog[open] {
+    opacity: 1;
+    transform: translateX(0);
+    transition:
+      opacity var(--motion-surface-enter),
+      transform var(--motion-surface-enter),
+      display var(--motion-surface-enter),
+      overlay var(--motion-surface-enter);
+    transition-behavior: allow-discrete;
+  }
+  @starting-style {
+    .historyDialog[open] {
+      opacity: 0;
+      transform: translateX(-16px);
+    }
+  }
+  .historyDialog::backdrop {
+    opacity: 0;
+    transition:
+      opacity var(--motion-surface-exit),
+      display var(--motion-surface-exit),
+      overlay var(--motion-surface-exit);
+    transition-behavior: allow-discrete;
+  }
+  .historyDialog[open]::backdrop {
+    opacity: 1;
+    transition:
+      opacity var(--motion-surface-enter),
+      display var(--motion-surface-enter),
+      overlay var(--motion-surface-enter);
+    transition-behavior: allow-discrete;
+  }
+  @starting-style {
+    .historyDialog[open]::backdrop {
+      opacity: 0;
+    }
+  }
 }
 .dialogContent {
   height: 100%;
@@ -294,17 +348,17 @@
   margin-top: 1.35rem;
 }
 .starters button {
-  min-height: 2.35rem;
+  min-height: var(--target-min, 2.75rem);
   padding: .45rem .85rem;
   display: inline-flex;
   gap: .42rem;
   align-items: center;
   border: 1px solid var(--control-line);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-md);
   background: var(--surface);
   color: var(--ink);
   font-size: .85rem;
-  font-weight: 560;
+  font-weight: 500;
   transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 .starters button:hover:not(:disabled) {
@@ -351,7 +405,7 @@
   gap: .4rem;
   color: var(--muted);
   font-size: .82rem;
-  font-weight: 650;
+  font-weight: 600;
 }
 .role svg { color: var(--course-accent, var(--accent-ink)); }
 .working {
@@ -360,11 +414,13 @@
   gap: .5rem;
   color: var(--muted);
   font-size: .86rem;
-  font-weight: 550;
+  font-weight: 500;
 }
-.working svg { animation: spin 1.2s linear infinite; color: var(--accent-ink); }
-@keyframes spin { to { transform: rotate(1turn); } }
-@media (prefers-reduced-motion: reduce) { .working svg { animation: none; } }
+.working svg { color: var(--accent-ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .working svg { animation: spin 1.2s linear infinite; }
+  @keyframes spin { to { transform: rotate(1turn); } }
+}
 
 .statuses { display: grid; gap: .5rem; }
 .statuses:not(:empty) { margin-top: .85rem; }
@@ -373,8 +429,10 @@
   bottom: .75rem;
   align-self: center;
   margin-top: .75rem;
-  width: 2.35rem;
-  height: 2.35rem;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  width: var(--target-min, 2.75rem);
+  height: var(--target-min, 2.75rem);
   border: 1px solid var(--control-line);
   border-radius: var(--radius-pill);
   background: var(--surface);
@@ -408,8 +466,9 @@
 .activePills {
   display: flex;
   flex-wrap: wrap;
-  gap: .35rem;
+  gap: 1rem .75rem;
   padding: .1rem .2rem 0;
+  margin-bottom: .6rem;
 }
 .activePill {
   display: inline-flex;
@@ -430,16 +489,29 @@
   color: var(--info);
 }
 .activePill button {
+  position: relative;
   display: inline-grid;
   place-items: center;
-  width: 1.15rem;
-  height: 1.15rem;
+  min-width: var(--target-wcag, 1.5rem);
+  min-height: var(--target-wcag, 1.5rem);
+  width: var(--target-wcag, 1.5rem);
+  height: var(--target-wcag, 1.5rem);
   padding: 0;
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
   color: inherit;
   opacity: .75;
+}
+.activePill button::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  width: max(100%, var(--target-min, 2.75rem));
+  height: max(100%, var(--target-min, 2.75rem));
 }
 .activePill button:hover {
   opacity: 1;
@@ -448,17 +520,21 @@
 .composer textarea {
   display: block;
   width: 100%;
-  min-height: 2.15rem;
+  min-height: var(--target-min, 2.75rem);
   max-height: 180px;
   field-sizing: content;
   padding: .25rem .35rem;
   border: 0;
-  outline: none;
+  border-radius: var(--radius-xs);
   resize: none;
   background: transparent;
   color: var(--ink);
   font-size: .98rem;
   line-height: 1.5;
+}
+.composer textarea:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
 }
 .composer textarea::placeholder { color: var(--muted); }
 .composerActions {
@@ -474,13 +550,14 @@
   min-width: 0;
 }
 .optionsTrigger {
-  min-height: 2.15rem;
+  min-height: var(--target-min, 2.75rem);
+  min-width: var(--target-min, 2.75rem);
   display: inline-flex;
   align-items: center;
   gap: .38rem;
   padding: .28rem .65rem;
   border: 1px solid var(--control-line);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-md);
   background: var(--surface-subtle);
   color: var(--ink);
   font-size: .82rem;
@@ -504,8 +581,10 @@
   gap: .75rem;
 }
 .sendCircle {
-  width: 2.25rem;
-  height: 2.25rem;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
+  width: var(--target-min, 2.75rem);
+  height: var(--target-min, 2.75rem);
   display: inline-grid;
   place-items: center;
   flex: none;
