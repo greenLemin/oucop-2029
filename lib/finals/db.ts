@@ -44,7 +44,8 @@ export async function requireApiUser(request?: Request) {
 
 export function isOwner(user: { admin?: boolean }) { return user.admin === true; }
 
-export async function ownerAskEnabled(userId: string | undefined) {
+export async function ownerAskEnabled(userId: string | undefined, admin?: boolean) {
+  if (typeof admin === "boolean") return Boolean(userId && admin);
   const user = await getAccount();
   return Boolean(user && user.userId === userId && user.admin);
 }
