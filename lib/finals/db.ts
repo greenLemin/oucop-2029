@@ -38,9 +38,23 @@ export const config = env as typeof env & {
 export function db() { return study; }
 export function bucket() { return env.COURSE_PDFS; }
 
-export async function requireApiUser(request?: Request) {
-  if (request?.method === "POST" && request.headers.get("Sec-Fetch-Site") === "cross-site")
+function assertSameOrigin(request: Request) {
+  const method = request.method.toUpperCase();
+  if (method === "GET" || method === "HEAD") return;
+  const origin = request.headers.get("Origin");
+  const fetchSite = request.headers.get("Sec-Fetch-Site");
+  const expectedOrigin = new URL(request.url).origin;
+  if (
+    (origin !== null && origin !== expectedOrigin) ||
+    (fetchSite !== null && fetchSite !== "same-origin") ||
+    (origin === null && fetchSite === null)
+  ) {
     throw new FinalsError("Open this action from P2 Finals Launcher.", 403);
+  }
+}
+
+export async function requireApiUser(request: Request) {
+  assertSameOrigin(request);
   const user = await getAccount();
   if (!user) throw new FinalsError("Sign in to continue.", 401);
   return user;
@@ -53,7 +67,7 @@ export async function ownerAskEnabled(userId: string | undefined) {
   return Boolean(user && user.userId === userId && user.admin);
 }
 
-export async function requireOwner(request?: Request) {
+export async function requireOwner(request: Request) {
   const user = await requireApiUser(request);
   if (!isOwner(user))
     throw new FinalsError("This action is only available to the Site owner.", 403);
