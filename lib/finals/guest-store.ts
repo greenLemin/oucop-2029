@@ -408,24 +408,40 @@ function queueGlobalFlagSync(store: IDBObjectStore, course: string, sourceId: st
   };
 }
 
-function reviewItems(rows: GuestRecord[], globalFlags: Set<string>): GuestReviewItem[] {
-  const latest = new Map<string, { question: Question; item: GuestRecord }>();
+export function reviewItems(rows: GuestRecord[], globalFlags: Set<string>): GuestReviewItem[] {
+  const historyByQuestion = new Map<string, { question: Question; rows: GuestRecord[] }>();
   const submitted = rows.filter(({ submittedAt }) => submittedAt !== null)
     .sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0) || b.updatedAt - a.updatedAt);
   for (const item of submitted) {
-    for (const question of item.questions) if (!latest.has(question.id)) latest.set(question.id, { question, item });
+    for (const question of item.questions) {
+      const entry = historyByQuestion.get(question.id);
+      if (!entry) historyByQuestion.set(question.id, { question, rows: [item] });
+      else if (entry.rows[entry.rows.length - 1] !== item) entry.rows.push(item);
+    }
   }
-  const items = [...latest.entries()].flatMap(([qid, { question, item }]) => {
+  const now = Date.now();
+  const items: GuestReviewItem[] = [];
+  for (const [qid, { question, rows: history }] of historyByQuestion.entries()) {
+    const item = history[0];
     const result = review(question, item.answers[qid]);
     const flagged = globalFlags.has(qid);
     const missed = !result.correct;
-    const history=submitted.filter(row=>row.questions.some(q=>q.id===qid));
-    const streak=history.findIndex(row=>!review(question,row.answers[qid]).correct);
-    const interval=missed?0:streak===1?3:streak>1?7:0;
-    const dueAt=(item.submittedAt??item.updatedAt)+interval*86400000;
-    return missed || flagged || (interval>0 && dueAt<=Date.now()) ? [{ question, dueAt, review: result, attemptId: item.id, flagged, missed, updatedAt: item.submittedAt ?? item.updatedAt }] : [];
-  }).sort((a, b) => Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt);
-  return items;
+    let interval = 0;
+    if (!missed) {
+      for (let i = 1; i < history.length; i++) {
+        if (!review(question, history[i].answers[qid]).correct) {
+          interval = i === 1 ? 3 : 7;
+          break;
+        }
+      }
+    }
+    const updatedAt = item.submittedAt ?? item.updatedAt;
+    const dueAt = updatedAt + interval * 86400000;
+    if (missed || flagged || (interval > 0 && dueAt <= now)) {
+      items.push({ question, dueAt, review: result, attemptId: item.id, flagged, missed, updatedAt });
+    }
+  }
+  return items.sort((a, b) => Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt);
 }
 export async function acknowledgeGuestAttempts(ids: string[]): Promise<void> {
   if (!ids.length) return;
