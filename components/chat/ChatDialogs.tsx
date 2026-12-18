@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { ModalDialog } from "@/components/finals/ConfirmDialog";
 import { FormFieldError } from "@/components/ui/form-field-error";
 import {
   skillSlug,
@@ -13,62 +14,6 @@ import {
   type Skill,
   type Thread,
 } from "./types";
-
-function ModalDialog({
-  open,
-  title,
-  onClose,
-  children,
-  wide,
-  locked = false,
-}: {
-  open: boolean;
-  title: string;
-  onClose: () => void;
-  children: React.ReactNode;
-  wide?: boolean;
-  locked?: boolean;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (open && !el.open) el.showModal();
-    else if (!open && el.open) el.close();
-  }, [open]);
-
-  return (
-    <dialog
-      ref={ref}
-      className={"chat-dialog" + (wide ? " is-wide" : "")}
-      aria-labelledby={titleId}
-      closedby="any"
-      onClose={onClose}
-      onCancel={(event) => { if (locked) event.preventDefault(); }}
-      onClick={(e) => {
-        if (!locked && e.target === ref.current) onClose();
-      }}
-    >
-      <div className="chat-dialog-head">
-        <h2 id={titleId}>{title}</h2>
-        <button
-          type="button"
-          className="chat-icon-btn"
-          aria-label={"Close " + title}
-          disabled={locked}
-          onClick={onClose}
-        >
-          <X size={18} aria-hidden="true" />
-        </button>
-      </div>
-      <div className="chat-dialog-body" style={{ overscrollBehavior: "contain" }}>
-        {children}
-      </div>
-    </dialog>
-  );
-}
 
 function RenameThreadForm({
   thread,
@@ -150,61 +95,6 @@ export function RenameThreadDialog({
           onSave={onSave}
         />
       ) : null}
-    </ModalDialog>
-  );
-}
-
-export function ConfirmDialog({
-  open,
-  title,
-  message,
-  confirmLabel = "Delete",
-  onClose,
-  onConfirm,
-}: {
-  open: boolean;
-  title: string;
-  message: string;
-  confirmLabel?: string;
-  onClose: () => void;
-  onConfirm: () => Promise<void>;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const errorId = useId();
-  const dismiss = () => {
-    setError("");
-    onClose();
-  };
-  return (
-    <ModalDialog open={open} title={title} locked={busy} onClose={dismiss}>
-      <p className="chat-dialog-copy">{message}</p>
-      <FormFieldError id={errorId} message={error} className="chat-dialog-error" />
-      <div className="chat-dialog-actions">
-        <button type="button" className="chat-btn-secondary" disabled={busy} onClick={dismiss}>
-          Cancel
-        </button>
-        <button
-          type="button"
-          className="chat-btn-danger"
-          disabled={busy}
-          onClick={async () => {
-            if (busy) return;
-            setBusy(true);
-            setError("");
-            try {
-              await onConfirm();
-              dismiss();
-            } catch (error) {
-              setError(error instanceof Error ? error.message : "Could not complete this action.");
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          {busy ? "Working…" : confirmLabel}
-        </button>
-      </div>
     </ModalDialog>
   );
 }

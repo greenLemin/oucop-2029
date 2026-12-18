@@ -25,7 +25,7 @@ import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import type { Answer, Attempt, Choice, QuestionReview } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
-import { ConfirmDialog } from "./ConfirmDialog";
+import { ConfirmDialog, ModalDialog } from "./ConfirmDialog";
 import { ExamSaveQueue, ensureExamQueueDrained, type ExamQueueSnapshot } from "./exam-save-queue";
 import { useCitationDrawer } from "./citation-drawer-context";
 import {
@@ -192,7 +192,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     window.scrollBy({ top: heading.current.getBoundingClientRect().top - offset, behavior: "instant" });
   }), []);
   const summaryHeading = useRef<HTMLHeadingElement>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [submitDialogOpen, setSubmitDialogOpen] = useState(false);
   const navigator = useRef<HTMLDetailsElement>(null);
   const [draft, setDraft] = useState<Draft>();
   const triedDraft = useRef<Draft | undefined>(undefined);
@@ -355,7 +355,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     if (submitting || !attempt || attempt.submittedAt || gradingDeferred) return;
     setLoadError("");
     setSubmitting(true);
-    dialog.current?.close();
+    setSubmitDialogOpen(false);
     try {
       if (draft) {
         triedDraft.current = draft;
@@ -409,7 +409,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           if (draft && !sameAnswer(latest.answers[draft.qid], writtenValues(draft.values)))
             setLoadError("Your last answer did not sync before time ended. The result uses your saved answers.");
           setDraft(undefined);
-          dialog.current?.close();
+          setSubmitDialogOpen(false);
           requestAnimationFrame(() => summaryHeading.current?.focus());
         }
       } catch (cause) {
@@ -722,7 +722,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const nextIndex = (questions: Attempt["questions"]) =>
     attempt.questions.indexOf(questions.find(q => attempt.questions.indexOf(q) > index) ?? questions[0]);
   const checkBeforeSubmit = (questions: Attempt["questions"], filterToApply?: ActiveFilter) => {
-    if (dialog.current?.open) dialog.current.close();
+    setSubmitDialogOpen(false);
     if (filterToApply) setActiveFilter(filterToApply);
     jump(nextIndex(questions));
   };
@@ -823,7 +823,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         </>
       )}
     </div>
-    {!submitted && <button className="button secondary full" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => dialog.current?.showModal()}>Submit {isExam ? "exam" : "drill"}</button>}
+    {!submitted && <button className="button secondary full" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => setSubmitDialogOpen(true)}>Submit {isExam ? "exam" : "drill"}</button>}
   </details>;
 
   return <div className={`workspace ${styles.exam}`} style={{ marginTop: 0 }} data-shortcuts={shortcutsEnabled ? "on" : "off"}>
@@ -875,7 +875,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           type="button"
           data-navigator-collapsed={navigatorOpen ? undefined : "true"}
           disabled={expired || gradingDeferred || submitting}
-          onClick={() => dialog.current?.showModal()}
+          onClick={() => setSubmitDialogOpen(true)}
         >
           Submit {isExam ? "exam" : "drill"}
         </button>
@@ -934,7 +934,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               type="button"
               data-navigator-collapsed={navigatorOpen ? undefined : "true"}
               disabled={expired || gradingDeferred || submitting}
-              onClick={() => dialog.current?.showModal()}
+              onClick={() => setSubmitDialogOpen(true)}
             >
               Submit {isExam ? "exam" : "drill"}
             </button>
@@ -1152,7 +1152,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             {submitted && isLastInShown &&
               <a className="button primary" href={reviewReturn}>{section === "history" ? "Back to history" : "Finish review"}</a>}
             {!submitted && (isLastInShown || !canGoNext) && (
-              <button className="button primary" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => dialog.current?.showModal()}>
+              <button className="button primary" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => setSubmitDialogOpen(true)}>
                 Submit {isExam ? "exam" : "drill"}
               </button>
             )}
@@ -1204,43 +1204,43 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       </details>;
     })()}
 
-    <dialog ref={dialog} className="app-dialog" aria-labelledby="finish-title" closedby="any"
-      onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
-      <div className="app-dialog-head">
-        <h2 id="finish-title">Submit {isExam ? "this exam" : "this drill"}?</h2>
+    <ModalDialog
+      open={submitDialogOpen}
+      title={`Submit ${isExam ? "this exam" : "this drill"}?`}
+      locked={submitting}
+      onClose={() => { if (!submitting) setSubmitDialogOpen(false); }}
+    >
+      <p className="app-dialog-copy">
+        <strong>{answered} of {attempt.total} answered.</strong>{" "}
+        {unanswered.length || partiallyAnswered.length ? "Check unfinished answers before grading." : "Submit to grade your answers."}
+      </p>
+      <div className={styles.checklist}>
+        {unanswered.length > 0 && <button type="button" disabled={expired || submitting} onClick={() => checkBeforeSubmit(unanswered, "unanswered")}>
+          {unanswered.length} unanswered <span>Go to question {nextIndex(unanswered) + 1}</span>
+        </button>}
+        {partiallyAnswered.length > 0 && <button type="button" disabled={expired || submitting} onClick={() => checkBeforeSubmit(partiallyAnswered, "partial")}>
+          {partiallyAnswered.length} partially answered <span>Check answers</span>
+        </button>}
+        {flagged.length > 0 && <button type="button" disabled={expired || submitting} onClick={() => checkBeforeSubmit(flagged, "flagged")}>
+          {flagged.length} flagged <span>Review flags</span>
+        </button>}
+      </div>
+      <div className="app-dialog-actions">
         <button
           type="button"
-          className="icon-button ghost"
-          aria-label="Close dialog"
-          onClick={() => dialog.current?.close()}
+          className="button secondary"
+          autoFocus
+          data-autofocus=""
+          disabled={submitting}
+          onClick={() => setSubmitDialogOpen(false)}
         >
-          <X size={18} aria-hidden="true" />
+          Keep working
+        </button>
+        <button className="button primary" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => void submit()}>
+          {submitting ? "Submitting…" : `Submit ${isExam ? "exam" : "drill"}`}
         </button>
       </div>
-      <div className="app-dialog-body">
-        <p className="app-dialog-copy">
-          <strong>{answered} of {attempt.total} answered.</strong>{" "}
-          {unanswered.length || partiallyAnswered.length ? "Check unfinished answers before grading." : "Submit to grade your answers."}
-        </p>
-        <div className={styles.checklist}>
-          {unanswered.length > 0 && <button type="button" disabled={expired || submitting} onClick={() => checkBeforeSubmit(unanswered, "unanswered")}>
-            {unanswered.length} unanswered <span>Go to question {nextIndex(unanswered) + 1}</span>
-          </button>}
-          {partiallyAnswered.length > 0 && <button type="button" disabled={expired || submitting} onClick={() => checkBeforeSubmit(partiallyAnswered, "partial")}>
-            {partiallyAnswered.length} partially answered <span>Check answers</span>
-          </button>}
-          {flagged.length > 0 && <button type="button" disabled={expired || submitting} onClick={() => checkBeforeSubmit(flagged, "flagged")}>
-            {flagged.length} flagged <span>Review flags</span>
-          </button>}
-        </div>
-        <div className="app-dialog-actions">
-          <form method="dialog"><button className="button secondary" autoFocus>Keep working</button></form>
-          <button className="button primary" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => void submit()}>
-            {submitting ? "Submitting…" : `Submit ${isExam ? "exam" : "drill"}`}
-          </button>
-        </div>
-      </div>
-    </dialog>
+    </ModalDialog>
 
     <ConfirmDialog
       open={Boolean(timedExitDestination)}

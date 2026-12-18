@@ -12,13 +12,13 @@ import { loadTutorContext, type TutorCourse } from "./tutorContext";
 import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { AppearanceControl } from "@/components/finals/Appearance";
+import { ConfirmDialog } from "@/components/finals/ConfirmDialog";
 import { uploadExtraction, videoDuration } from "./extract";
 import { uploadFile, clearUpload } from "./upload";
 import { ChatSidebar } from "./ChatSidebar";
 import { ChatMessageList } from "./ChatMessageList";
 import { ChatComposer } from "./ChatComposer";
 import {
-  ConfirmDialog,
   FilesDialog,
   ModelStatusDialog,
   RenameThreadDialog,
@@ -1899,6 +1899,7 @@ export function ChatDesk({
                 ? `Remove "${confirmDelete.file.name}" from this chat?`
                 : ""
         }
+        confirmLabel="Delete"
         onClose={() => setConfirmDelete(null)}
         onConfirm={async () => {
           if (!confirmDelete) return;

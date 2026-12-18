@@ -35,8 +35,12 @@ export function ModalDialog({
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    if (open && !el.open) el.showModal();
-    else if (!open && el.open) el.close();
+    if (open && !el.open) {
+      el.showModal();
+      el.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    } else if (!open && el.open) {
+      el.close();
+    }
   }, [open]);
 
   return (
@@ -137,6 +141,7 @@ export function ConfirmDialog({
           type="button"
           className="button secondary"
           autoFocus
+          data-autofocus=""
           disabled={busy}
           onClick={() => {
             setError("");
