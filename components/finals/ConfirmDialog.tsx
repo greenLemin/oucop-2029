@@ -162,17 +162,20 @@ function RenameForm({
   label,
   initialValue,
   maxLength,
+  busy,
+  onBusyChange,
   onClose,
   onSave,
 }: {
   label: string;
   initialValue: string;
   maxLength: number;
+  busy: boolean;
+  onBusyChange: (next: boolean) => void;
   onClose: () => void;
   onSave: (value: string) => Promise<void>;
 }) {
   const [value, setValue] = useState(initialValue);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   return (
@@ -182,7 +185,7 @@ function RenameForm({
         event.preventDefault();
         const trimmed = value.trim();
         if (!trimmed || busy) return;
-        setBusy(true);
+        onBusyChange(true);
         setError("");
         try {
           await onSave(trimmed);
@@ -190,7 +193,7 @@ function RenameForm({
         } catch (cause) {
           setError(cause instanceof Error ? cause.message : "Could not save the new name.");
         } finally {
-          setBusy(false);
+          onBusyChange(false);
         }
       }}
     >
@@ -201,6 +204,7 @@ function RenameForm({
           required
           maxLength={maxLength}
           autoFocus
+          disabled={busy}
           value={value}
           onChange={(event) => setValue(event.target.value)}
         />
@@ -239,14 +243,18 @@ export function RenameDialog({
   onClose: () => void;
   onSave: (value: string) => Promise<void>;
 }) {
+  const [busy, setBusy] = useState(false);
+
   return (
-    <ModalDialog open={open} title={title} onClose={onClose}>
+    <ModalDialog open={open} title={title} locked={busy} onClose={() => { if (!busy) onClose(); }}>
       {open ? (
         <RenameForm
           key={initialValue}
           label={label}
           initialValue={initialValue}
           maxLength={maxLength}
+          busy={busy}
+          onBusyChange={setBusy}
           onClose={onClose}
           onSave={onSave}
         />

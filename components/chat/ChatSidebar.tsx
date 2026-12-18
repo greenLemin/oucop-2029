@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import {
   Activity,
   ArrowLeft,
@@ -12,16 +12,34 @@ import {
   X,
 } from "lucide-react";
 import { AppearanceControl } from "@/components/finals/Appearance";
+import { ActionEmptyState, AsyncLoadingState } from "@/components/ui/async-state";
+import { handoffFocus } from "@/hooks/focus-handoff";
 import type { Model, Thread } from "./types";
+
+function outsideDialog(
+  event: React.MouseEvent<HTMLDialogElement>,
+  dialog: HTMLDialogElement,
+) {
+  const rect = dialog.getBoundingClientRect();
+  return (
+    event.clientX < rect.left ||
+    event.clientX > rect.right ||
+    event.clientY < rect.top ||
+    event.clientY > rect.bottom
+  );
+}
 
 type Props = {
   children?: React.ReactNode;
   backHref?: string;
   busy?: boolean;
+  isMobile?: boolean;
+  desktopCloseRef?: RefObject<HTMLButtonElement | null>;
   open: boolean;
   mobileOpen: boolean;
   onClose: () => void;
   threads: Thread[];
+  loadingThreads?: boolean;
   currentId?: string;
   search: string;
   onSearchChange: (value: string) => void;
@@ -37,10 +55,13 @@ type Props = {
 
 export function ChatSidebar({
   children, backHref, busy,
+  isMobile = false,
+  desktopCloseRef,
   open,
   mobileOpen,
   onClose,
   threads,
+  loadingThreads = false,
   currentId,
   search,
   onSearchChange,
@@ -52,40 +73,26 @@ export function ChatSidebar({
   models,
   onOpenModelStatus,
 }: Props) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
+  const pointerDownOutside = useRef(false);
+
   useEffect(() => {
-    if (mobileOpen) closeButton.current?.focus();
-  }, [mobileOpen]);
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (mobileOpen && !dialog.open) {
+      dialog.showModal();
+      return handoffFocus(closeButton);
+    }
+    if (!mobileOpen && dialog.open) {
+      dialog.close();
+    }
+  }, [mobileOpen, isMobile]);
 
   const verifiedCount = models.filter((m) => m.status === "verified").length;
 
-  return (
+  const content = (
     <>
-      {mobileOpen && (
-        <div
-          className="chat-drawer-backdrop"
-          aria-hidden="true"
-          onClick={onClose}
-        />
-      )}
-      <aside
-        id="chat-history"
-        className={
-          "chat-sidebar" +
-          (open ? " is-open" : " is-collapsed") +
-          (mobileOpen ? " is-mobile-open" : "")
-        }
-        role={mobileOpen ? "dialog" : undefined}
-        aria-modal={mobileOpen || undefined}
-        aria-label="Chats"
-        onKeyDown={(event) => {
-          if (mobileOpen && event.key === "Escape" && !event.defaultPrevented &&
-            !event.currentTarget.querySelector(":popover-open")) {
-            event.preventDefault();
-            onClose();
-          }
-        }}
-      >
         <div className="chat-sidebar-top">
           {/* Plain <a> avoids Vinext 1.0.0-beta.5 <Link href="/"> RSC prefetch TypeError */}
           <a href={backHref ?? "/"} className="chat-back">
@@ -103,6 +110,7 @@ export function ChatSidebar({
           </button>
           <button
             type="button"
+            ref={desktopCloseRef}
             className="chat-icon-btn chat-sidebar-close-desktop"
             aria-label="Hide sidebar"
             title="Hide sidebar"
@@ -129,10 +137,36 @@ export function ChatSidebar({
         </div>
 
         <nav className="chat-thread-list" aria-label="Chat history">
-          {threads.length === 0 ? (
-            <p className="chat-sidebar-empty">
-              {search.trim() ? "No matching chats." : "No saved chats yet."}
-            </p>
+          {loadingThreads && threads.length === 0 ? (
+            <AsyncLoadingState
+              label={search.trim() ? "Searching chats…" : "Loading chats…"}
+              compact
+              lines={3}
+            />
+          ) : threads.length === 0 ? (
+            <ActionEmptyState
+              compact
+              title={search.trim() ? "No matching chats" : "No saved chats yet"}
+              description={
+                search.trim()
+                  ? "Try another keyword or clear your search."
+                  : "Start a new chat to ask questions about your courses."
+              }
+              action={
+                search.trim()
+                  ? {
+                      label: "Clear search",
+                      onClick: () => onSearchChange(""),
+                      variant: "secondary",
+                    }
+                  : {
+                      label: "New chat",
+                      onClick: onNewChat,
+                      variant: "secondary",
+                      disabled: busy,
+                    }
+              }
+            />
           ) : (
             threads.map((t) => (
               <div
@@ -153,13 +187,13 @@ export function ChatSidebar({
                   }}
                 >
                   <span className="chat-thread-title">
-                    {t.pinned?<Pin size={13} aria-label="Pinned"/>:null} {t.title || "New chat"}
+                    {t.pinned ? <><Pin size={13} aria-hidden="true" /><span className="sr-only">Pinned</span></> : null} {t.title || "New chat"}
                   </span>
                 </button>
                 <div className="chat-thread-actions">
                   <button type="button" className="chat-thread-action" disabled={busy} onClick={()=>onPin(t)}
                     aria-label={(t.pinned?"Unpin ":"Pin ")+t.title} title={t.pinned?"Unpin":"Pin"}>
-                    {t.pinned?<PinOff size={14}/>:<Pin size={14}/>}
+                    {t.pinned?<PinOff size={14} aria-hidden="true"/>:<Pin size={14} aria-hidden="true"/>}
                   </button>
                   <button
                     type="button"
@@ -206,7 +240,82 @@ export function ChatSidebar({
             </button>
           )}
         </div>
-      </aside>
     </>
+  );
+
+  if (isMobile) {
+    return (
+      <dialog
+        ref={dialogRef}
+        id="chat-history"
+        className={
+          "chat-sidebar chat-sidebar-dialog" +
+          (mobileOpen ? " is-mobile-open" : "")
+        }
+        aria-label="Chats"
+        closedby="any"
+        onKeyDown={(event) => {
+          if (
+            event.key !== "Tab" ||
+            event.currentTarget.querySelector(":popover-open")
+          ) {
+            return;
+          }
+          const focusables = Array.from(
+            event.currentTarget.querySelectorAll<HTMLElement>(
+              'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+            ),
+          ).filter((el) => el.offsetParent !== null || el.getClientRects().length > 0);
+          if (!focusables.length) return;
+          const first = focusables[0];
+          const last = focusables[focusables.length - 1];
+          if (event.shiftKey && document.activeElement === first) {
+            event.preventDefault();
+            last.focus({ preventScroll: true });
+          } else if (!event.shiftKey && document.activeElement === last) {
+            event.preventDefault();
+            first.focus({ preventScroll: true });
+          }
+        }}
+        onCancel={(event) => {
+          if (event.currentTarget.querySelector(":popover-open")) {
+            event.preventDefault();
+          }
+        }}
+        onClose={() => {
+          if (mobileOpen) onClose();
+        }}
+        onPointerDown={(event) => {
+          const el = dialogRef.current;
+          pointerDownOutside.current = Boolean(
+            el && el.open && outsideDialog(event, el),
+          );
+        }}
+        onClick={(event) => {
+          const el = dialogRef.current;
+          if (
+            el &&
+            el.open &&
+            pointerDownOutside.current &&
+            outsideDialog(event, el)
+          ) {
+            onClose();
+          }
+          pointerDownOutside.current = false;
+        }}
+      >
+        {content}
+      </dialog>
+    );
+  }
+
+  return (
+    <aside
+      id="chat-history"
+      className={"chat-sidebar" + (open ? " is-open" : " is-collapsed")}
+      aria-label="Chats"
+    >
+      {content}
+    </aside>
   );
 }

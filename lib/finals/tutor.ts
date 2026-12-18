@@ -16,8 +16,8 @@ import { verifyGuestExamArtifact } from "./guest-ai";
 import { applyQuestionCorrections } from "./question-grading";
 import type { Answer, CourseData, Question, TutorMessage, TutorMode, TutorState } from "./types";
 
-type Scope = { user: string; course: string; data: CourseData; courseTitle?: string; customOnly?: boolean; anonymous?: boolean;
-  guestObjectiveResults?: { id: string; title: string; correct: number; total: number }[]; clientIp?: string };
+type Scope = { user: string; admin?: boolean; course: string; data: CourseData; courseTitle?: string; customOnly?: boolean; anonymous?: boolean;
+  unseededGuest?: boolean; guestObjectiveResults?: { id: string; title: string; correct: number; total: number }[]; clientIp?: string };
 type ChatRow = { id: string; title: string; updated_at: number; messages: string; run_id: string | null; run_until: number };
 export type TutorTurn = {
   chatId: string; turnId: string; runId: string; mode: TutorMode; text: string; topic?: string; attemptId?: string; qid?: string;
@@ -120,7 +120,7 @@ async function explainQuestion(scope: Scope, { attemptId, qid }: TutorTurn, ques
     };
     const reply = await generateTutorReply({
       user: scope.user, courseTitle: scope.courseTitle, mode: "explain", question, graded, context: "", history: [], evidence, signal,
-      clientIp: scope.clientIp,
+      clientIp: scope.clientIp, unseededGuest: scope.unseededGuest,
     });
     return { ...reply, graded };
   } catch (error) {
@@ -194,7 +194,7 @@ async function studyReply(
       user: scope.user, courseTitle: scope.courseTitle, mode, question, evidence, history: focus.history, signal, retrievalQuery: query,
       pool: scope.anonymous ? "anonymous" : "learner",
       context: performance.map(({ id, title, correct, total }) => id + ": " + title + " (" + correct + "/" + total + ")").join("\n"),
-      clientIp: scope.clientIp,
+      clientIp: scope.clientIp, unseededGuest: scope.unseededGuest,
     });
   } catch (error) {
     if (scope.customOnly && isFinalsError(error) && error.status === 503 && !evidence.length)
@@ -267,7 +267,7 @@ export async function guestTutorTurn(
     const evidence = await explanationEvidence(scope, graded as Awaited<ReturnType<typeof gradedQuestion>>, signal);
     if (!providerAvailable()) return { ...unavailable("explain", evidence), graded };
     return { ...(await generateTutorReply({ user: scope.user, courseTitle: scope.courseTitle, mode: "explain", question,
-      graded, context: "", history, evidence, signal, pool: "anonymous", clientIp: scope.clientIp })), graded };
+      graded, context: "", history, evidence, signal, pool: "anonymous", clientIp: scope.clientIp, unseededGuest: scope.unseededGuest })), graded };
   }
   let tutorScope = scope;
   if (input.mode === "plan") {
@@ -315,7 +315,7 @@ export async function sendTurn(scope: Scope, input: TutorTurn, signal: AbortSign
     const budget = AbortSignal.timeout(Math.max(1, now + 40_000 - Date.now()));
     if (signal.aborted) throw new FinalsError("The reply was stopped.", 409);
     const turnSignal = AbortSignal.any([signal, budget]);
-    const enhanced = mode === "ask" && !input.attemptId && !input.qid && await ownerAskEnabled(scope.user);
+    const enhanced = mode === "ask" && !input.attemptId && !input.qid && await ownerAskEnabled(scope.user, scope.admin);
     const reply = enhanced
       ? await ownerStudyReply(scope, displayText, topic, history, focus, turnSignal)
       : await studyReply(scope, input, displayText, history, focus, turnSignal);
