@@ -14,8 +14,11 @@
 .links a,.actions a { display:inline-flex; align-items:center; min-height:44px; }
 .entry { padding:.9rem 0; border-top:1px solid var(--line); }
 .checks { list-style:none; padding:0; margin:.5rem 0; }
-.checks label { display:flex; align-items:center; gap:.6rem; min-height:44px; }
-.checks input { width:20px; height:20px; }
+.checkRow { display:flex; align-items:center; gap:.5rem; min-height:var(--target-min, 2.75rem); }
+.checkControl { display:inline-flex; align-items:center; justify-content:center; min-width:var(--target-min, 2.75rem); min-height:var(--target-min, 2.75rem); margin:0; flex:none; cursor:pointer; }
+.checks input { width:var(--target-wcag, 1.5rem); height:var(--target-wcag, 1.5rem); cursor:pointer; }
+.checkText { display:inline-flex; align-items:center; flex-wrap:wrap; gap:.25rem; }
+.checkText a { display:inline-flex; align-items:center; min-height:var(--target-min, 2.75rem); }
 .pre { white-space:pre-wrap; }
 @media(max-width:700px) { .grid { grid-template-columns:1fr; } .heading { flex-wrap:wrap; } }
 @media print { :global(body):has(.printing) * { visibility:hidden; } .printing .printSelected,.printing .printSelected * { visibility:visible; } .printing .printSelected { position:absolute; inset:0; border:0; background:var(--surface); } .printing .printSelected button { display:none; } }
