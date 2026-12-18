@@ -1,4 +1,5 @@
 import {modes, type Preferences} from "@/lib/chat/study";
+import {safeStudyLink} from "@/lib/finals/study-items";
 import type {Message} from "./types";
 import type {useStudy} from "../finals/useStudy";
 import styles from "./StudyOptions.module.css";
@@ -15,7 +16,13 @@ export function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:
     <label title="Read scanned pages on this device when attaching a PDF"><input type="checkbox" checked={ocr} disabled={busy} onChange={e=>setOcr(e.target.checked)}/> Scan PDFs</label>
   </div>
 }
-export type Library=ReturnType<typeof useStudy> & {href:string; review:string};
+export type Library=ReturnType<typeof useStudy> & {
+  href:string;
+  review:string;
+  course?:string;
+  onCourseChange?:(course:string)=>void;
+  courses?:{id:string;title:string}[];
+};
 export const cardLines=(m:Message)=>m.text.split("\n").flatMap(line=>{
   const match=/^(?:[-*•]|\d+[.)])?\s*(.{2,500}?)\s*::\s*(.{1,1500})$/.exec(line);
   return match?[{title:match[1],body:match[2]}]:[];
@@ -24,19 +31,33 @@ export function SaveResponse({m,library,follow}:{m:Message;library?:Library;foll
   const cards=cardLines(m);
   const id="answer-"+m.id;
   const saved=library?.items.some(i=>i.id===id)||(cards.length>0&&cards.every(c=>library?.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase())));
-  const sources=m.quiz?.attempt?.results.flatMap(({source})=>source?[{label:source.label,href:source.href}]:[])??m.citations?.map(({label,href})=>({label,href}));
+  const rawSources=m.quiz?.attempt?.results.flatMap(({source})=>source?[{label:source.label,href:source.href}]:[])??m.citations?.map(({label,href})=>({label,href}));
+  const sources=rawSources?.filter(s=>safeStudyLink(s.href)).slice(0,25);
+  const safeHref=library&&safeStudyLink(library.href)?library.href:undefined;
   const body=m.quiz?m.quiz.questions.map((q,i)=>{
     const result=m.quiz?.attempt?.results.find(r=>r.id===q.id);
     return [String(i+1)+". "+q.prompt,...q.choices,result?"Correct answer: "+q.choices[result.answer]+" — "+result.rationale:""].join("\n");
   }).join("\n\n"):m.text;
+  const savedLabel=library?.review==="/notebooks"?"Saved in Study Notebook":"Saved in Review";
   return <section className={styles.saved}>
     {cards.map((c,i)=><details key={i}><summary>{c.title}</summary><p>{c.body}</p></details>)}
-    <div>{library&&(saved?<a href={library.review}>Saved in Review</a>:cards.length?<button onClick={()=>{
+    <div>
+      {library&&library.courses&&library.onCourseChange&&(
+        <select
+          aria-label="Save to course"
+          value={library.course??"general"}
+          onChange={e=>library.onCourseChange?.(e.target.value)}
+        >
+          {library.courses.map(c=><option key={c.id} value={c.id}>{c.title}</option>)}
+        </select>
+      )}
+      {library&&(saved?<a href={library.review}>{savedLabel}</a>:cards.length?<button onClick={()=>{
       const seen=new Set(library.items.filter(i=>i.kind==="card").map(i=>i.title.trim().toLowerCase()));
       cards.forEach((c,i)=>{const key=c.title.trim().toLowerCase();if(!seen.has(key)){
-        library.save({...c,kind:"card",id:id+"-"+i,href:library.href,sources:m.citations?.filter(s=>c.body.includes("["+s.id+"]")).map(({label,href})=>({label,href})),dueAt:Date.now(),updatedAt:Date.now()});seen.add(key);
+        const cardSources=m.citations?.filter(s=>c.body.includes("["+s.id+"]")&&safeStudyLink(s.href)).map(({label,href})=>({label,href})).slice(0,25);
+        library.save({...c,kind:"card",id:id+"-"+i,href:safeHref,sources:cardSources?.length?cardSources:undefined,dueAt:Date.now(),updatedAt:Date.now()});seen.add(key);
       }});
-    }} disabled={cards.every(c=>library.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase()))}>Save cards to Review</button>:<button disabled={body.length>65000} onClick={()=>library.save({kind:m.quiz?"quiz":"guide",id,href:library.href,title:m.quiz?.title||m.text.replace(/[#*]/g,"").trim().split("\n")[0].slice(0,100),body,sources,updatedAt:Date.now()})}>Save {m.quiz?"quiz":"guide"}</button>)}
+    }} disabled={cards.every(c=>library.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase()))}>Save cards</button>:<button disabled={body.length>65000} onClick={()=>library.save({kind:m.quiz?"quiz":"guide",id,href:safeHref,title:(m.quiz?.title||m.text.replace(/[#*]/g,"").trim().split("\n")[0].slice(0,100)).slice(0,4000),body,sources:sources?.length?sources:undefined,updatedAt:Date.now()})}>Save {m.quiz?"quiz":"guide"}</button>)}
     {!m.quiz&&<><button onClick={()=>follow("Show me a worked example using the same concept.")}>Show example</button><button onClick={()=>follow("Check my understanding with one question. Wait for my answer.")}>Check understanding</button></>}
     </div>
     {library&&<small>{library.status}</small>}

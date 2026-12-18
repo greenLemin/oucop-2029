@@ -7,6 +7,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
 import { accountSignInPath } from "@/lib/account-links";
 import { courseApi, courseLink } from "@/lib/finals/links";
+import { GENERAL_STUDY_COURSE, STUDY_COURSE_TITLES } from "@/lib/finals/study-items";
 import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
 import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
@@ -42,7 +43,26 @@ import "./chat.css";
 import "katex/dist/katex.min.css";
 import "highlight.js/styles/github.css";
 
-export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse }) {
+const DEFAULT_STUDY_COURSES = [
+  GENERAL_STUDY_COURSE,
+  "pharmacy-practice-iii",
+  "pharmacokinetics",
+  "pharmaceutical-biotechnology",
+  "pharmaceutical-care-i-health-module",
+  "principles-of-drug-action-ii",
+].map((id) => ({ id, title: STUDY_COURSE_TITLES[id] ?? id }));
+
+export function ChatDesk({
+  owner,
+  tutor,
+  initialThread,
+  studyCourses,
+}: {
+  owner: boolean;
+  tutor?: TutorCourse;
+  initialThread?: string;
+  studyCourses?: { id: string; title: string }[];
+}) {
   const apiBase = tutor ? courseApi(tutor.id) + "/tutor-chat" : "/api/chat";
   const courseHref = tutor ? courseLink(tutor.id) : undefined;
   const reviewHref = tutor?.attempt ? courseHref + "?attempt=" + encodeURIComponent(tutor.attempt) +
@@ -68,7 +88,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [study, setStudy] = useState(false);
-  const desk=useStudy(tutor?.id??"");
+  const [saveCourse, setSaveCourse] = useState<string>(tutor?.id ?? GENERAL_STUDY_COURSE);
+  const desk=useStudy(tutor?.id??saveCourse);
   const [preferences,setPreferences]=useState(()=>initialPreferences(tutor?.mode));
   const [ocr,setOcr]=useState(false);
   const quiz=preferences.mode==="quiz";
@@ -234,7 +255,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   useEffect(() => {
     let active = true;
-    const thread=tutor?.thread;
+    const thread=tutor?.thread??initialThread;
     if(thread&&/^[a-zA-Z0-9_-]{1,100}$/.test(thread))queueMicrotask(()=>{if(active)void openSaved(thread)});
     void readInitial("/models")
       .then((d) => {
@@ -266,7 +287,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
     return () => {
       active = false;
     };
-  }, [tutor]);
+  }, [tutor, initialThread]);
 
   const create = (archived?: string) => {
     if (busy) return;
@@ -631,7 +652,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         )}
 
         <ChatMessageList
-          library={tutor&&current?{...desk,href:courseHref+"?view=tutor&thread="+encodeURIComponent(current.id),review:courseHref+"?view=review"}:undefined}
+          library={current?(tutor?{...desk,href:courseHref+"?view=tutor&thread="+encodeURIComponent(current.id),review:courseHref+"?view=review"}:{...desk,href:"/chat?thread="+encodeURIComponent(current.id),review:"/notebooks",course:saveCourse,onCourseChange:setSaveCourse,courses:studyCourses??DEFAULT_STUDY_COURSES}):undefined}
           onFollow={prompt=>{setPreferences(initialPreferences());setText(prompt);}}
           tutor={tutor}
           contextLabel={studyContext?.label}

@@ -1,7 +1,7 @@
 .tools,.saved>div{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
 .tools{width:min(100%,820px);margin:0 auto;padding:5px 14px;font-size:13px}
-.tools select,.saved button{background:transparent;border:1px solid color-mix(in srgb,currentColor 20%,transparent);color:inherit;border-radius:9px;min-height:34px;padding:4px 9px;font:inherit;cursor:pointer}
-.tools option{color:CanvasText;background:Canvas}
+.tools select,.saved select,.saved button{background:transparent;border:1px solid color-mix(in srgb,currentColor 20%,transparent);color:inherit;border-radius:9px;min-height:34px;padding:4px 9px;font:inherit;cursor:pointer}
+.tools option,.saved option{color:CanvasText;background:Canvas}
 .tools label{display:flex;align-items:center;gap:5px;margin-left:auto;font-size:12px}
 .saved{font-size:14px;margin-block:12px;overflow-wrap:anywhere}
 .saved small{display:block;margin:5px 0;opacity:.8}

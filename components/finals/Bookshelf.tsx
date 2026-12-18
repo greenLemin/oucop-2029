@@ -126,7 +126,7 @@ export function Bookshelf({ courses, signedIn, resume, recent }: {
     </a>}
     <div className="shelf-heading">
       <h1 id="courses-title">Courses</h1>
-      <a className="text-link notebook-link" href="/notebooks"><BookOpen size={17} aria-hidden /> Gemini Notebooks</a>
+      <a className="text-link notebook-link" href="/notebooks"><BookOpen size={17} aria-hidden /> Study Notebook</a>
       {!coverError && <button type="button" className="theme-trigger shelf-toggle" title={action} aria-label={action} onClick={switchView}>
         <ViewIcon size={18} aria-hidden="true" /><span>{list ? "Covers" : "List"}</span>
       </button>}
