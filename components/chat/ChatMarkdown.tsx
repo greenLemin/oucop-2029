@@ -17,6 +17,8 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
+import "katex/dist/katex.min.css";
+import "highlight.js/styles/github.css";
 import { ExternalLink, FileText } from "lucide-react";
 import { parseCoursePdfHref, type ParsedCoursePdfHref } from "@/lib/finals/links";
 import { useCitationDrawer } from "../finals/citation-drawer-context";
@@ -377,13 +379,31 @@ function InlineCitationPopover({
   );
 }
 
-type ChatMarkdownProps = {
+export type ChatMarkdownProps = {
   text: string;
   citations?: Message["citations"];
   inline?: boolean;
   highlight?: boolean;
   className?: string;
 };
+
+const QUIZ_REMARK_PLUGINS = [remarkMath];
+const QUIZ_REHYPE_PLUGINS = [rehypeKatex];
+const QUIZ_COMPONENTS: Components = {
+  p: ({ children }) => <span>{children}</span>,
+};
+
+export const QuizText = memo(function QuizText({ text }: { text: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={QUIZ_REMARK_PLUGINS}
+      rehypePlugins={QUIZ_REHYPE_PLUGINS}
+      components={QUIZ_COMPONENTS}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+});
 
 export const ChatMarkdown = memo(function ChatMarkdown({
   text,
