@@ -9,6 +9,8 @@ import type { AttachmentItem, Model, Skill } from "./types";
 
 type Props = {
   courseTitle?: string;
+  uploadsAllowed?: boolean;
+  signInHref?: string;
   text: string;
   onTextChange: (value: string) => void;
   onSend: () => void;
@@ -58,10 +60,12 @@ function fileIcon(name: string) {
 }
 
 export function ChatComposer(props: Props) {
+  const uploadsAllowed = props.uploadsAllowed ?? true;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const listboxId = useId();
   const [dragging, setDragging] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState(false);
   const [skillIndex, setSkillIndex] = useState(0);
   const [dismissedForText, setDismissedForText] = useState<string | null>(null);
   const {
@@ -153,18 +157,44 @@ export function ChatComposer(props: Props) {
         </div>
       )}
 
+      {uploadNotice && !uploadsAllowed && (
+        <div role="status" className="chat-upload-signin-banner">
+          <span>Sign in to upload files or media to Tutor chats.</span>
+          <div className="chat-upload-signin-actions">
+            {props.signInHref && (
+              <a className="chat-btn-primary" href={props.signInHref} target="_top">
+                Sign in
+              </a>
+            )}
+            <button
+              type="button"
+              className="chat-icon-btn"
+              aria-label="Dismiss upload notice"
+              onClick={() => setUploadNotice(false)}
+            >
+              <X size={15} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <div
         className={"chat-composer" + (dragging ? " is-dragging" : "")}
         onDragOver={(e) => {
           e.preventDefault();
-          setDragging(true);
+          if (uploadsAllowed) setDragging(true);
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={(e) => {
           e.preventDefault();
           setDragging(false);
           const dropped = Array.from(e.dataTransfer.files);
-          if (dropped.length) props.onAddFiles(dropped);
+          if (!dropped.length) return;
+          if (!uploadsAllowed) {
+            setUploadNotice(true);
+            return;
+          }
+          props.onAddFiles(dropped);
         }}
       >
         {isAutocompleteOpen && (
@@ -341,6 +371,11 @@ export function ChatComposer(props: Props) {
           }}
           onPaste={(e) => {
             if (e.clipboardData.files.length) {
+              if (!uploadsAllowed) {
+                e.preventDefault();
+                setUploadNotice(true);
+                return;
+              }
               props.onAddFiles(Array.from(e.clipboardData.files));
             }
           }}
@@ -353,22 +388,26 @@ export function ChatComposer(props: Props) {
           aria-label="Message"
         />
 
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          hidden
-          onChange={(e) => {
-            const picked = Array.from(e.target.files || []);
-            if (picked.length) props.onAddFiles(picked);
-            e.target.value = "";
-          }}
-        />
+        {uploadsAllowed && (
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              const picked = Array.from(e.target.files || []);
+              if (picked.length) props.onAddFiles(picked);
+              e.target.value = "";
+            }}
+          />
+        )}
 
         <div className="chat-composer-bar">
           <div className="chat-composer-left">
             <ComposerPlusMenu
               courseTitle={props.courseTitle}
+              uploadsAllowed={uploadsAllowed}
+              signInHref={props.signInHref}
               study={props.study}
               onToggleStudy={props.onToggleStudy}
               quiz={props.quiz}

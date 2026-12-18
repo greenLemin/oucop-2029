@@ -30,8 +30,12 @@ if (!requested.length || requested.includes("embeddings")) {
       ...(await probeEmbedding(
         credential,
         [
-          process.env.FINALS_CHAT_EMBEDDING_MODEL || "Qwen3.8 VL Embedding 8B",
-          process.env.FINALS_CHAT_EMBEDDING_FALLBACK || "Qwen3 VL Embedding 8B",
+          ...new Set([
+            process.env.FINALS_CHAT_EMBEDDING_MODEL ||
+              process.env.FINALS_EMBEDDING_MODEL ||
+              "Qwen3 VL Embedding 8B",
+            process.env.FINALS_CHAT_EMBEDDING_FALLBACK || "Qwen3 VL Embedding 8B",
+          ]),
         ],
         AbortSignal.timeout(55_000),
       )),
