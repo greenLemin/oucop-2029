@@ -18,6 +18,7 @@ async function handle(request: Request, context: { params: Promise<{ course: str
     const scope = {
       course, title: catalog.title, guest: !account,
       user: account?.userId ?? guestQuotaId(session!),
+      unseededGuest: session ? !session.reused : undefined,
     };
     const response = await chatAction(request, path, tutorOwner(scope), scope);
     // Parallel bootstrap reads must never replace each other's guest cookie.
