@@ -4,7 +4,7 @@ import {
   manifestDigest,
   retrieveWorkspaceCourseEvidence,
 } from "@/lib/finals/corpus";
-import { askTerms, excerpt } from "@/lib/finals/evidence";
+import { askTerms, excerpt, ftsTerms } from "@/lib/finals/evidence";
 import { sourceLink } from "@/lib/finals/links";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
@@ -88,10 +88,10 @@ function chunksAtStatement(
           `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_search s
       JOIN chat_attachment_chunks c ON s.item_id=c.id
       JOIN chat_attachments a ON a.id=c.attachment_id
-      WHERE to_tsvector('simple',s.content) @@ websearch_to_tsquery('simple',?) AND s.kind='chunk' AND s.thread_id=? AND a.user_id=? AND a.id IN (${param})
+      WHERE (to_tsvector('english',translate(replace(s.content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',translate(replace(s.content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('simple',?)) AND s.kind='chunk' AND s.thread_id=? AND a.user_id=? AND a.id IN (${param})
       ORDER BY item_id LIMIT 36`,
         )
-        .bind(match, thread, owner, ...ids)
+        .bind(match, match, thread, owner, ...ids)
     : db()
         .prepare(
           `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c
@@ -144,7 +144,7 @@ function fileLink(thread: string, attachment: Attachment, chunk?: Chunk, course?
 }
 
 function scoreTerms(text: string, terms: string[]) {
-  const normalized = text.toLowerCase();
+  const normalized = text.normalize("NFKC").toLowerCase().replace(/⁄/g, "/");
   return terms.reduce(
     (sum, term) => sum + Number(normalized.includes(term)),
     0,
@@ -431,7 +431,7 @@ export async function retrieveContext(input: {
 }) {
   const { thread, owner, query, signal, embedding } = input;
   const terms = askTerms(query);
-  const fts = fullTextQuery(terms.join(" "));
+  const fts = fullTextQuery(ftsTerms(query).join(" "));
   const chosen = new Set(input.sourceIds);
   const selected = new Set(input.attachments);
   const attachmentsPromise = input.preloadedAttachments
@@ -504,10 +504,10 @@ export async function retrieveContext(input: {
       ? sqlStatements.push(
           db()
             .prepare(
-              `SELECT item_id AS id FROM chat_search WHERE to_tsvector('simple',content) @@ websearch_to_tsquery('simple',?) AND thread_id=?
+              `SELECT item_id AS id FROM chat_search WHERE (to_tsvector('english',translate(replace(content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',translate(replace(content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('simple',?)) AND thread_id=?
             AND kind='message' ORDER BY item_id LIMIT 30`,
             )
-            .bind(fts, thread),
+            .bind(fts, fts, thread),
         ) - 1
       : -1;
   const historySemanticIdx =

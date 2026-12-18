@@ -96,6 +96,8 @@
     --radius-pill: 9999px;
     --pad: clamp(1rem, 2.2vw, 1.5rem);
     --gutter: clamp(1rem, 4vw, 2rem);
+    --target-min: 2.75rem;
+    --target-wcag: 1.5rem;
     --sticky-header-offset: 4.5rem;
 
     /* Motion */
@@ -449,7 +451,8 @@
 
   .wordmark {
     flex: none;
-    min-height: 2.35rem;
+    min-height: var(--target-min);
+    min-width: var(--target-min);
     display: inline-flex;
     align-items: center;
     gap: .55rem;
@@ -495,9 +498,9 @@
 
   .course-switcher-trigger {
     flex: 0 1 auto;
-    min-width: 0;
+    min-width: var(--target-min);
     max-width: min(21rem, 100%);
-    min-height: 2.15rem;
+    min-height: var(--target-min);
     display: inline-flex;
     align-items: center;
     gap: .4rem;
@@ -532,7 +535,8 @@
 
   .header-chat-pill {
     box-shadow: inset 0 0 0 1px var(--control-line);
-    min-height: 2.15rem;
+    min-height: var(--target-min);
+    min-width: var(--target-min);
     display: inline-flex;
     align-items: center;
     gap: .4rem;
@@ -559,9 +563,11 @@
   }
 
   .header-quiet-link {
-    min-height: 2.15rem;
+    min-height: var(--target-min);
+    min-width: var(--target-min);
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     padding: .28rem .55rem;
     border-radius: var(--radius-sm);
     color: var(--muted);
@@ -578,8 +584,10 @@
 
   /* Compact Theme Popover Control */
   .theme-trigger {
-    width: 2.25rem;
-    height: 2.25rem;
+    min-width: var(--target-min);
+    min-height: var(--target-min);
+    width: var(--target-min);
+    height: var(--target-min);
     display: inline-grid;
     place-items: center;
     flex: none;
@@ -596,7 +604,7 @@
 
   .theme-sidebar-row {
     width: 100%;
-    min-height: 2.25rem;
+    min-height: var(--target-min);
     display: flex;
     align-items: center;
     gap: .5rem;
@@ -670,7 +678,7 @@
 
   .app-popover-item {
     width: 100%;
-    min-height: 2.5rem;
+    min-height: var(--target-min);
     display: flex;
     align-items: center;
     gap: .65rem;
@@ -812,8 +820,8 @@
   }
 
   .focus-back-link {
-    min-width: 0;
-    min-height: 2.25rem;
+    min-width: var(--target-min);
+    min-height: var(--target-min);
     display: inline-flex;
     align-items: center;
     gap: .45rem;
@@ -846,7 +854,8 @@
   /* --- Buttons & Interactive Controls (10px rectangular CTAs) --- */
   .button {
     width: fit-content;
-    min-height: 2.75rem;
+    min-height: var(--target-min);
+    min-width: var(--target-min);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -909,7 +918,8 @@
   }
 
   .button.small {
-    min-height: 2.35rem;
+    min-height: var(--target-min);
+    min-width: var(--target-min);
     padding: .35rem .75rem;
     font-size: .8125rem;
   }
@@ -919,8 +929,10 @@
   }
 
   .icon-button {
-    width: 2.4rem;
-    height: 2.4rem;
+    min-width: var(--target-min);
+    min-height: var(--target-min);
+    width: var(--target-min);
+    height: var(--target-min);
     display: inline-grid;
     place-items: center;
     flex: none;
@@ -959,7 +971,10 @@
   }
 
   .inline-action {
-    padding: .2rem .35rem;
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--target-min);
+    padding: .2rem .45rem;
     border: 0;
     border-radius: var(--radius-xs);
     background: none;
@@ -974,13 +989,22 @@
   }
 
   .text-link, .sources a {
+    display: inline-flex;
+    align-items: center;
+    gap: .35rem;
+    min-height: var(--target-min);
     color: var(--accent-ink);
     font-weight: 600;
     text-underline-offset: .2em;
   }
 
+  p .text-link, p .sources a {
+    display: inline;
+    min-height: auto;
+  }
+
   button.text-link {
-    min-height: 2.35rem;
+    min-height: var(--target-min);
     padding: .25rem .45rem;
     border: 0;
     border-radius: var(--radius-xs);
@@ -1007,7 +1031,7 @@
     display: inline-flex;
     align-items: center;
     gap: .32rem;
-    min-height: 1.85rem;
+    min-height: var(--target-min);
     padding: .18rem .65rem;
     border: 1px solid color-mix(in srgb, var(--info) 28%, var(--line));
     border-radius: var(--radius-pill);
@@ -1028,7 +1052,7 @@
     display: inline-flex;
     align-items: center;
     gap: .25rem;
-    min-height: 1.85rem;
+    min-height: var(--target-min);
     padding: .18rem .65rem;
     border: 1px solid var(--control-line);
     border-radius: var(--radius-pill);
@@ -1409,7 +1433,7 @@
   }
 
   .segmented-control button {
-    min-height: 2.25rem;
+    min-height: var(--target-min);
     display: inline-flex;
     align-items: center;
     gap: .4rem;
@@ -1442,7 +1466,8 @@
   }
 
   .preset-pill {
-    min-height: 2.25rem;
+    min-height: var(--target-min);
+    min-width: var(--target-min);
     padding: .32rem .75rem;
     border: 1px solid var(--control-line);
     border-radius: var(--radius-sm);
@@ -1894,7 +1919,7 @@
   }
 
   .back-link {
-    min-height: 2rem;
+    min-height: var(--target-min);
     display: inline-flex;
     align-items: center;
     gap: .35rem;
@@ -1944,7 +1969,7 @@
   }
 
   .course-nav a, .course-nav button {
-    min-height: 2.65rem;
+    min-height: var(--target-min);
     flex: none;
     display: inline-flex;
     align-items: center;
@@ -1999,7 +2024,7 @@
 
   .version-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(2.6rem, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(var(--target-min), 1fr));
     gap: .4rem;
     margin-top: .5rem;
     max-width: 31rem;
@@ -2056,7 +2081,7 @@
   .exam-summary .text-link {
     display: inline-flex;
     align-items: center;
-    min-height: 2rem;
+    min-height: var(--target-min);
     gap: .35rem;
     font-size: .825rem;
     text-decoration: none;
@@ -2071,7 +2096,7 @@
   @container (max-width: 32rem) {
     .practice-primary .custom-actions .button { width: 100%; }
     .practice-primary .preset-pills { display: grid; grid-template-columns: repeat(3, 1fr); }
-    .practice-primary .preset-pill { min-height: 2.5rem; padding-inline: .25rem; }
+    .practice-primary .preset-pill { min-height: var(--target-min); padding-inline: .25rem; }
   }
 
   .ai-builder-panel {
@@ -2107,7 +2132,7 @@
   }
 
   .builder-options summary {
-    min-height: 2.5rem;
+    min-height: var(--target-min);
     display: inline-flex;
     align-items: center;
     gap: .4rem;
@@ -2276,15 +2301,17 @@
 
   .custom-options label {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
+    min-height: var(--target-min);
     gap: .55rem;
-    margin: .42rem 0;
+    margin: .15rem 0;
     font-weight: 400;
   }
 
   .custom-options input {
     flex: none;
-    margin-top: .22rem;
+    width: var(--target-wcag);
+    height: var(--target-wcag);
   }
 
   .custom-options fieldset + fieldset {
@@ -2497,7 +2524,8 @@
   }
 
   .filter-chip {
-    min-height: 2.25rem;
+    min-height: var(--target-min);
+    min-width: var(--target-min);
     padding: .32rem .8rem;
     border: 1px solid var(--control-line);
     border-radius: var(--radius-md);
@@ -2580,6 +2608,11 @@
   }
 
   .status-tag.flagged {
+    background: var(--accent-tint);
+    color: var(--accent-ink);
+  }
+
+  .status-tag.due {
     background: var(--accent-tint);
     color: var(--accent-ink);
   }
@@ -2681,7 +2714,7 @@
   .search-bar-wrap input {
     width: 100%;
     min-height: 2.75rem;
-    padding: .5rem 2.5rem .5rem 2.5rem;
+    padding: .5rem 3rem .5rem 2.5rem;
     border: 1px solid var(--control-line);
     border-radius: var(--radius-sm);
     background: var(--surface);
@@ -2706,9 +2739,11 @@
 
   .search-clear-btn {
     position: absolute;
-    right: .4rem;
-    width: 2rem;
-    height: 2rem;
+    right: 0;
+    min-width: var(--target-min);
+    min-height: var(--target-min);
+    width: var(--target-min);
+    height: var(--target-min);
     display: inline-grid;
     place-items: center;
     border: 0;
@@ -3286,7 +3321,7 @@
   }
 
   .navigator summary {
-    min-height: 2.5rem;
+    min-height: var(--target-min);
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -3318,12 +3353,13 @@
 
   .question-numbers {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: .38rem;
+    grid-template-columns: repeat(5, minmax(var(--target-min), 1fr));
+    gap: .25rem;
   }
 
   .question-numbers button {
-    min-height: 2.35rem;
+    min-height: var(--target-min);
+    min-width: var(--target-min);
     position: relative;
     border: 1px solid var(--line);
     border-radius: 8px;
@@ -3391,7 +3427,7 @@
   }
 
   .check-label {
-    min-height: 2.35rem;
+    min-height: var(--target-min);
     display: flex;
     align-items: center;
     gap: .5rem;
@@ -3401,8 +3437,8 @@
   }
 
   .check-label input {
-    width: 1rem;
-    height: 1rem;
+    width: var(--target-wcag);
+    height: var(--target-wcag);
     flex: none;
   }
 
@@ -3593,7 +3629,7 @@
 @layer responsive {
   @media (min-width: 54rem) {
     .exam-grid {
-      grid-template-columns: minmax(0, 1fr) 17.5rem;
+      grid-template-columns: minmax(0, 1fr) 18.5rem;
     }
 
     .question-panel {
@@ -3721,7 +3757,8 @@
 
     .header-chat-pill {
       padding: .28rem .55rem;
-      min-width: 2.15rem;
+      min-width: var(--target-min);
+      min-height: var(--target-min);
       justify-content: center;
       font-size: .78rem;
       gap: .3rem;
@@ -3729,19 +3766,24 @@
 
     .header-quiet-link {
       padding: .28rem .35rem;
+      min-height: var(--target-min);
+      min-width: var(--target-min);
       font-size: .78rem;
     }
 
     .masthead-actions .button.small {
-      min-height: 2.1rem;
+      min-height: var(--target-min);
+      min-width: var(--target-min);
       padding: .28rem .55rem;
       font-size: .78rem;
     }
 
     .theme-trigger,
     .icon-button {
-      width: 2.15rem;
-      height: 2.15rem;
+      min-width: var(--target-min);
+      min-height: var(--target-min);
+      width: var(--target-min);
+      height: var(--target-min);
     }
 
     .has-course + .masthead-actions .header-chat-pill span { display: none; }
@@ -3788,7 +3830,7 @@
     }
 
     .course-nav a, .course-nav button {
-      min-height: 2.6rem;
+      min-height: var(--target-min);
       padding: .45rem clamp(.3rem, 2.3vw, .65rem);
       font-size: .875rem;
     }

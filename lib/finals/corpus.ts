@@ -4,7 +4,9 @@ import { database } from "@/db";
 
 import { z } from "zod";
 import { config, bucket, FinalsError } from "./db";
-import { askTerms, tokens, excerpt, overlappingPassages } from "./evidence";
+import { askTerms, ftsTerms, tokens, excerpt, overlappingPassages } from "./evidence";
+import { ftsQuery } from "../fts-query";
+import { selectedSearchPurposes } from "./search-purposes";
 import { fileAvailable } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
@@ -624,9 +626,9 @@ export async function indexEmbeddingBatch(course: string) {
   return corpusStatus(course);
 }
 
-async function hybridRanks(course:string,index:Index,query:string,vector?:number[],docs?:string[]) {
-  const {data,error}=await database().rpc("hybrid_search",{course_id:course,keywords:askTerms(query).slice(0,16).join(" OR "),
-    query_vector:vector??null,doc_ids:docs??null,limit_count:60});
+async function hybridRanks(course:string,index:Index,query:string,vector?:number[],docs?:string[],allowedPurposes?:string[]) {
+  const {data,error}=await database().rpc("hybrid_search",{course_id:course,keywords:ftsQuery(ftsTerms(query).slice(0,16)),
+    query_vector:vector??null,doc_ids:docs??null,limit_count:60,...(allowedPurposes?{allowed_purposes:allowedPurposes}:{})});
   if(error||!data?.length)return null;
   const scores=new Map<string,number>();
   for(const hit of data)scores.set(hit.document_id+":"+hit.page,Number(hit.score)*140);
@@ -974,10 +976,13 @@ export async function retrieveWorkspaceCourseEvidence(
   }) : [];
   const terms = askTerms([query, ...exact.map(({ text }) => text)].join(" ")).slice(0, 24);
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
-  const ranks=await hybridRanks(scope.course,corpus,query,embedding?.alias===model&&embedding.values.length>=requestedDimensions
-    ?Array.from(embedding.values.slice(0,requestedDimensions)):undefined,selected?[...selected]:undefined).catch(()=>null);
-
   const hint=/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt??query);
+  const selectedDocs=selected?[...selected]:undefined;
+  const allowedPurposes=selectedDocs
+    ?selectedSearchPurposes(selectedDocs.map((id)=>documents.get(id)?.kind),hint)
+    :undefined;
+  const ranks=await hybridRanks(scope.course,corpus,query,embedding?.alias===model&&embedding.values.length>=requestedDimensions
+    ?Array.from(embedding.values.slice(0,requestedDimensions)):undefined,selectedDocs,allowedPurposes).catch(()=>null);
   const termEntries = terms.map((term) => ({
     term,
     id: corpus.termIds.get(term),

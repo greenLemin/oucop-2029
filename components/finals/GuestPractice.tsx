@@ -3,7 +3,7 @@ import StudyDesk, { MistakeNoteButton, MistakeNoteDrawer, NextFocusRibbon } from
 import { useStudy } from "./useStudy";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, Bookmark, CheckCircle2, MessageCircle, RotateCcw } from "lucide-react";
+import { AlertCircle, Bookmark, CheckCircle2, Clock, MessageCircle, RotateCcw } from "lucide-react";
 import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemptContext } from "@/lib/finals/guest-store";
@@ -258,7 +258,10 @@ export function GuestPractice({
   }, [contexts, drillableIds, objectives]);
   const [reviewClock, setReviewClock] = useState(0);
   useEffect(() => { const refresh = () => setReviewClock(Date.now()); const timer = window.setInterval(refresh, 60000); const initial = window.setTimeout(refresh, 0); return () => { window.clearTimeout(initial); window.clearInterval(timer); }; }, []);
-  const due=reviewItems.filter(i=>i.dueAt!==undefined&&i.dueAt<=reviewClock).sort((a,b)=>(a.dueAt??0)-(b.dueAt??0)).slice(0,5);
+  const dueItems = reviewItems
+    .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
+    .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.question.id.localeCompare(b.question.id));
+  const dueBatch = dueItems.slice(0, 5);
   const reviewSignals = useMemo(
     () => reviewItems.map(({ question: q, attemptId, flagged, missed, dueAt }) => ({
       id: q.id,
@@ -272,11 +275,11 @@ export function GuestPractice({
   );
 
   const startSpacedReview = async () => {
-    if (busy || !due.length) return;
+    if (busy || !dueItems.length) return;
     setBusy(true);
     setError(undefined);
     try {
-      const sources = due.map(i => ({ attemptId: i.attemptId, qid: i.question.id }));
+      const sources = dueBatch.map(i => ({ attemptId: i.attemptId, qid: i.question.id }));
       const item = await startGuestReview(course, sources, currentBanks, { dueDrill: true });
       setError(undefined);
       openAttempt(item.id);
@@ -480,11 +483,11 @@ export function GuestPractice({
         <div className="panel-split">
           <div>
             <h2 id="guest-review-title">Review queue</h2>
-            <p>Missed and flagged questions from your completed attempts stay in this browser.</p>
+            <p>Missed, flagged, and due questions from your completed attempts stay in this browser.</p>
           </div>
-          {(due.length > 0 || filteredReview.length > 0) && (
+          {(dueItems.length > 0 || filteredReview.length > 0) && (
             <div className="button-row">
-              {due.length > 0 ? (
+              {dueItems.length > 0 ? (
                 <>
                   {filteredReview.length > 0 && (
                     <button className="button secondary" type="button" disabled={busy}
@@ -494,7 +497,7 @@ export function GuestPractice({
                   )}
                   <button className="button primary" type="button" disabled={busy}
                     onClick={() => void startSpacedReview()}>
-                    {busy ? "Starting…" : `Spaced review (${due.length})`}
+                    {busy ? "Starting…" : `Spaced review (${dueItems.length > dueBatch.length ? `${dueBatch.length} of ${dueItems.length}` : dueBatch.length})`}
                   </button>
                 </>
               ) : (
@@ -533,10 +536,11 @@ export function GuestPractice({
         </div>
         {visibleReview.length ? <>
           <ul className="content-list">{visibleReview.map((item, index) => {
+            const canNote = item.missed || item.flagged;
             const noteId = `mistake:${item.attemptId}:${item.question.id}`;
             const noteItem = study.items.find((entry) => entry.id === noteId);
             const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
-            const noteOpen = Boolean(openNotes[noteId]);
+            const noteOpen = canNote && Boolean(openNotes[noteId]);
             return <li className="review-row" key={item.question.id} data-review-index={index} tabIndex={-1}>
               <div className="review-row-main">
                 <div className="review-meta">
@@ -544,6 +548,7 @@ export function GuestPractice({
                     ? <span className="status-tag missed"><AlertCircle size={12} aria-hidden="true" />Missed</span>
                     : <span className="status-tag correct"><CheckCircle2 size={12} aria-hidden="true" />Correct</span>}
                   {item.flagged && <span className="status-tag flagged"><Bookmark size={12} aria-hidden="true" />Flagged</span>}
+                  {item.dueAt !== undefined && item.dueAt <= reviewClock && <span className="status-tag due"><Clock size={12} aria-hidden="true" />Due</span>}
                   <span>Question {item.question.number}</span>
                 </div>
                 <strong className="review-stem">{item.question.stem}</strong>
@@ -560,10 +565,10 @@ export function GuestPractice({
                   href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id)}>
                   <MessageCircle size={16} aria-hidden="true" />
                 </a>}
-                <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.question.stem}
-                  onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />
+                {canNote && <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.question.stem}
+                  onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />}
               </div>
-              {noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.question.id} stem={item.question.stem} study={study} />}
+              {canNote && noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.question.id} stem={item.question.stem} study={study} />}
             </li>;
           })}</ul>
           {filteredReview.length > visibleReviewCount && <button className="button secondary small" style={{ marginTop: ".75rem" }} type="button" onClick={() => {
