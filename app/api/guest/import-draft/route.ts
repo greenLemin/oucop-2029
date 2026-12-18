@@ -4,6 +4,7 @@ import { validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
 import { db, errorResponse, FinalsError, isFinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { requireGuestSameOrigin, verifyGuestBuildForImport } from "@/lib/finals/guest-ai";
+import { stableUuidV5 } from "@/lib/finals/guest-import-utils";
 
 export const dynamic = "force-dynamic";
 const bodySchema = z.object({
@@ -39,12 +40,7 @@ async function boundedJson(request: Request) {
 }
 
 async function draftId(userId: string, continuation: string) {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",
-    new TextEncoder().encode(userId + "\0guest-ai-draft-v1\0" + continuation)));
-  digest[6] = (digest[6] & 0x0f) | 0x50;
-  digest[8] = (digest[8] & 0x3f) | 0x80;
-  const hex = [...digest.subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  return stableUuidV5(userId + "\0guest-ai-draft-v1\0" + continuation);
 }
 
 export async function POST(request: Request) {
