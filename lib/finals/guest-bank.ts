@@ -1,8 +1,8 @@
 import { fileAvailable } from "./files";
+import { featuredVersions } from "./premade";
 import { applyQuestionCorrections, loadQuestionCorrections } from "./question-grading";
 import type { CourseData, Question } from "./types";
 import { guestBankDigest } from "./guest-practice";
-export { guestDrillPool } from "./guest-practice";
 
 type Corrections = Awaited<ReturnType<typeof loadQuestionCorrections>>;
 
@@ -11,6 +11,13 @@ export async function healthExamsUnavailable(course: string, data: CourseData) {
   const files = data.documents.filter(doc => doc.kind === "exam" || doc.kind === "exam-key");
   return files.length !== Object.keys(data.exams).length * 2 || !await Promise.all(files.map(doc => fileAvailable(course, doc)))
     .then(found => found.every(Boolean)).catch(() => false);
+}
+
+export function guestDrillPool(data: CourseData, versions: string[]) {
+  return [
+    ...featuredVersions(versions).flatMap(version => data.exams[version]),
+    ...(data.drills ?? []).filter(question => !question.archived),
+  ];
 }
 
 export async function guestQuestions(course: string, questions: Question[], corrections: Corrections) {
