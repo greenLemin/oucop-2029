@@ -34,9 +34,19 @@ export const config = env as typeof env & {
 export function db() { return study; }
 export function bucket() { return env.COURSE_PDFS; }
 
-export async function requireApiUser(request?: Request) {
-  if (request?.method === "POST" && request.headers.get("Sec-Fetch-Site") === "cross-site")
+export function assertSameOrigin(request?: Request) {
+  if (!request || request.method === "GET" || request.method === "HEAD") return;
+  const origin = request.headers.get("origin");
+  if (
+    (origin && origin !== new URL(request.url).origin) ||
+    request.headers.get("sec-fetch-site") === "cross-site"
+  ) {
     throw new FinalsError("Open this action from P2 Finals Launcher.", 403);
+  }
+}
+
+export async function requireApiUser(request?: Request) {
+  assertSameOrigin(request);
   const user = await getAccount();
   if (!user) throw new FinalsError("Sign in to continue.", 401);
   return user;

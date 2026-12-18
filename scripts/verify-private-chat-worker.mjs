@@ -254,10 +254,15 @@ try {
   const emailMatch = { ...other, "oai-authenticated-user-email": "owner@test.invalid" };
   for (const headers of [guest, other, emailMatch]) {
     for (const pathname of ["/chat", "/chat/source/example/example", "/settings/question-reports",
-      "/api/finals-admin?view=question-reports", "/api/chat/models",
+      "/api/chat/models",
       "/api/chat/threads/example/attachments", "/api/chat/threads/example/attachments/example"]) {
       assert.equal((await worker.dispatchFetch("http://localhost" + pathname, { headers })).status, 404, pathname);
     }
+    assert.equal(
+      (await worker.dispatchFetch("http://localhost/api/finals-admin?view=question-reports", { headers })).status,
+      headers === guest ? 401 : 403,
+      "/api/finals-admin?view=question-reports",
+    );
     const home = await worker.dispatchFetch("http://localhost/", { headers });
     assert.doesNotMatch(await home.text(), /href="\/chat"|Question maintenance/);
   }

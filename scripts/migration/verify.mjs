@@ -41,6 +41,7 @@ try {
   assert.ok((await anon.rpc("study_batch", { statements: [] })).error);
   assert.ok((await anon.from("pages").select().limit(1)).error);
   await call(endpoint + "?view=attempts", null, 401);
+  await call("/api/finals-admin?view=question-reports", null, 401);
   const login = await fetch(base + "/signin", {
     method: "POST",
     redirect: "manual",
@@ -53,7 +54,7 @@ try {
     .map((x) => x.split(";")[0])
     .join("; ");
   assert.equal((await call("/api/session")).userId, user.id);
-  await call("/api/finals-admin?view=question-reports", null, 404);
+  await call("/api/finals-admin?view=question-reports", null, 403);
   await call("/");
   await call("/courses/pharmacokinetics");
   const id = crypto.randomUUID();
