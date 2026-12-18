@@ -15,7 +15,7 @@ const worker = new Miniflare({
   modules: ["index.js", ...chunks].map((file) => ({ type: "ESModule", path: resolve(server, file) })),
   modulesRoot: server, compatibilityDate: "2026-05-15", compatibilityFlags: ["nodejs_compat"],
   d1Databases: { DB: "question-reports" }, r2Buckets: ["BUCKET"], bindings: {
-    GUIDED_LEARNING_OWNER_ID: "owner", FINALS_PRIVATE_CHAT: "true", STUDY_AI_API_KEY: "test", FINALS_QUESTION_REPORT_AUTO: "true",
+    GUIDED_LEARNING_OWNER_ID: "owner", FINALS_PRIVATE_CHAT: "false", STUDY_AI_API_KEY: "test", FINALS_QUESTION_REPORT_AUTO: "true",
   },
   async outboundService(request) {
     assert.equal(request.url, "https://litellm.lib.ou.edu/v1/chat/completions");
@@ -82,10 +82,10 @@ try {
   assert.equal(confirmed.status, "needs_owner");
   assert.equal((await result(learner, attempt)).score, 0);
   assert.equal((await result(other, duplicateAttempt)).score, 0);
-  await call(learner, admin + "?view=question-reports", undefined, 404);
-  await call(learner, admin + "?view=question-report&id=" + fixed.id, undefined, 404);
+  await call(learner, admin + "?view=question-reports", undefined, 403);
+  await call(learner, admin + "?view=question-report&id=" + fixed.id, undefined, 403);
   for (const action of ["approve-question-report", "reject-question-report", "retry-question-report", "rollback-question-report"]) {
-    await call(learner, admin + "?action=" + action + "&id=" + fixed.id, {}, 404);
+    await call(learner, admin + "?action=" + action + "&id=" + fixed.id, {}, 403);
   }
   const detail = await call("owner", admin + "?view=question-report&id=" + fixed.id);
   assert.equal(detail.proposal.prior.answer, shared.answer);

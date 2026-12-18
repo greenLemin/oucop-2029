@@ -35,8 +35,15 @@ export function db() { return study; }
 export function bucket() { return env.COURSE_PDFS; }
 
 export async function requireApiUser(request?: Request) {
-  if (request?.method === "POST" && request.headers.get("Sec-Fetch-Site") === "cross-site")
-    throw new FinalsError("Open this action from P2 Finals Launcher.", 403);
+  if (request && request.method !== "GET" && request.method !== "HEAD") {
+    const origin = request.headers.get("origin");
+    if (
+      (origin && origin !== new URL(request.url).origin) ||
+      request.headers.get("sec-fetch-site") === "cross-site"
+    ) {
+      throw new FinalsError("Open this action from P2 Finals Launcher.", 403);
+    }
+  }
   const user = await getAccount();
   if (!user) throw new FinalsError("Sign in to continue.", 401);
   return user;

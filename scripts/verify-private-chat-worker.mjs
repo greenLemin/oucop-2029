@@ -253,13 +253,20 @@ try {
   assert.equal((await req("/threads", "GET", other)).status, 404);
   const emailMatch = { ...other, "oai-authenticated-user-email": "owner@test.invalid" };
   for (const headers of [guest, other, emailMatch]) {
-    for (const pathname of ["/chat", "/chat/source/example/example", "/settings/question-reports",
-      "/api/finals-admin?view=question-reports", "/api/chat/models",
+    for (const pathname of ["/chat", "/chat/source/example/example", "/api/chat/models",
       "/api/chat/threads/example/attachments", "/api/chat/threads/example/attachments/example"]) {
       assert.equal((await worker.dispatchFetch("http://localhost" + pathname, { headers })).status, 404, pathname);
     }
     const home = await worker.dispatchFetch("http://localhost/", { headers });
     assert.doesNotMatch(await home.text(), /href="\/chat"|Question maintenance/);
+  }
+  assert.equal((await worker.dispatchFetch("http://localhost/api/finals-admin?view=question-reports", { headers: guest })).status, 401);
+  const guestSettings = await worker.dispatchFetch("http://localhost/settings/question-reports", { headers: guest, redirect: "manual" });
+  assert.ok([302, 303, 307].includes(guestSettings.status), String(guestSettings.status));
+  assert.match(guestSettings.headers.get("location") || "", /\/signin\?return_to=%2Fsettings%2Fquestion-reports/);
+  for (const headers of [other, emailMatch]) {
+    assert.equal((await worker.dispatchFetch("http://localhost/api/finals-admin?view=question-reports", { headers })).status, 403);
+    assert.equal((await worker.dispatchFetch("http://localhost/settings/question-reports", { headers })).status, 404);
   }
   const ownerHome = await worker.dispatchFetch("http://localhost/", { headers: owner });
   assert.match(await ownerHome.text(), /Question maintenance/);

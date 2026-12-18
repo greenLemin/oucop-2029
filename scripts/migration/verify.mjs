@@ -41,6 +41,15 @@ try {
   assert.ok((await anon.rpc("study_batch", { statements: [] })).error);
   assert.ok((await anon.from("pages").select().limit(1)).error);
   await call(endpoint + "?view=attempts", null, 401);
+  await call("/api/finals-admin?view=question-reports", null, 401);
+  const guestSettings = await fetch(base + "/settings/question-reports", {
+    redirect: "manual",
+  });
+  assert.ok([302, 303, 307].includes(guestSettings.status));
+  assert.match(
+    guestSettings.headers.get("location") || "",
+    /\/signin\?return_to=%2Fsettings%2Fquestion-reports/,
+  );
   const login = await fetch(base + "/signin", {
     method: "POST",
     redirect: "manual",
@@ -53,7 +62,8 @@ try {
     .map((x) => x.split(";")[0])
     .join("; ");
   assert.equal((await call("/api/session")).userId, user.id);
-  await call("/api/finals-admin?view=question-reports", null, 404);
+  await call("/api/finals-admin?view=question-reports", null, 403);
+  await call("/settings/question-reports", null, 404);
   await call("/");
   await call("/courses/pharmacokinetics");
   const id = crypto.randomUUID();
@@ -114,6 +124,7 @@ try {
     app_metadata: { oucop_admin: true },
   });
   await call("/api/finals-admin?view=question-reports");
+  await call("/settings/question-reports");
   await call("/chat");
   await call("/api/chat/models");
   await call("/api/chat/threads");

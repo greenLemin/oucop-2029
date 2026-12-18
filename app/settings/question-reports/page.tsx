@@ -1,17 +1,16 @@
 import { AiOverview } from "@/components/finals/AiOverview";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
-import { getAccount } from "../../account";
+import { requireAccount } from "@/app/account";
 import { Label, SiteHeader } from "@/components/finals/Shell";
 import { QuestionReportAdmin } from "@/components/finals/QuestionReportAdmin";
-import { chatAllowed } from "@/lib/chat/access";
-import { config } from "@/lib/finals/db";
+import { config, isOwner } from "@/lib/finals/db";
 
 export const dynamic = "force-dynamic";
 
 export default async function QuestionReportsPage() {
-  const user = await getAccount();
-  if (!chatAllowed(user)) notFound();
+  const user = await requireAccount("/settings/question-reports");
+  if (!isOwner(user)) notFound();
   return <><SiteHeader owner={config.FINALS_MAINTENANCE === "true"} />
     <main className="frame admin-layout" id="main-content">
       {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- Vinext deployment uses document navigation. */}
