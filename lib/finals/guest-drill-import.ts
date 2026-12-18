@@ -5,7 +5,8 @@ import { applyQuestionCorrections } from "./question-grading";
 import { gradeAnswer, sanitizeAnswer } from "./answers";
 import { calculationImportItemSchema } from "./guest-drill-contract";
 import { reconstructCalculationQuestion } from "./calculation-templates";
-import { db, FinalsError } from "./db";
+import { db, FinalsError, isFinalsError } from "./db";
+import { formatStableUuid, scopedGuestAttemptId } from "./guest-import";
 import { reviewSubmissionStatements } from "./review-state";
 import type { AttemptState, Question } from "./types";
 
@@ -30,7 +31,11 @@ const reviewRecordSchema = common.extend({
   cursor: z.number().int().nonnegative().max(199),
   flags: z.array(z.string().min(1).max(100)).max(200), checked: z.array(z.string().min(1).max(100)).max(200),
 }).strict();
-const batchSchema = z.object({ version: z.literal(1), records: z.array(z.discriminatedUnion("kind", [catalogRecordSchema, calculationRecordSchema, reviewRecordSchema])).min(1).max(20) }).strict();
+const batchSchema = z.object({
+  version: z.literal(1),
+  records: z.array(z.discriminatedUnion("kind", [catalogRecordSchema, calculationRecordSchema, reviewRecordSchema])).min(1).max(20),
+  sourceIds: z.record(z.string().uuid(), z.string().uuid()).optional(),
+}).strict();
 type RecordInput = z.infer<typeof batchSchema>["records"][number];
 
 type StoredAttempt = {
@@ -45,15 +50,41 @@ function stable(value: unknown): string {
   return "{" + Object.keys(record).sort().map((key) => JSON.stringify(key) + ":" + stable(record[key])).join(",") + "}";
 }
 
-function parseBody(value: unknown): RecordInput[] {
+export async function scopedGuestDrillId(userId: string, sourceId: string) {
+  return formatStableUuid(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(userId + "\0guest-drill-v1\0" + sourceId)));
+}
+
+function parseBody(value: unknown): { records: RecordInput[]; sourceIds?: Record<string, string> } {
   const parsed = batchSchema.safeParse(value);
   if (!parsed.success) throw new FinalsError("This guest drill import is invalid.");
   const records = parsed.data.records;
   if (new Set(records.map(({ id }) => id)).size !== records.length) throw new FinalsError("This guest import contains duplicate records.");
-  return records;
+  return { records, sourceIds: parsed.data.sourceIds };
 }
 
-async function prepareRecord(record: RecordInput, userId: string) {
+async function resolveReviewSource(
+  scope: Parameters<typeof submittedQuestions>[0],
+  userId: string,
+  sourceId: string,
+  mappedId?: string,
+) {
+  const candidates = new Set<string>();
+  if (mappedId) candidates.add(mappedId);
+  candidates.add(await scopedGuestAttemptId(userId, sourceId));
+  candidates.add(await scopedGuestDrillId(userId, sourceId));
+  candidates.add(sourceId);
+  for (const candidate of candidates) {
+    try {
+      return await submittedQuestions(scope, candidate);
+    } catch (error) {
+      if (isFinalsError(error) && error.status === 404) continue;
+      throw error;
+    }
+  }
+  throw new FinalsError("This attempt could not be found.", 404);
+}
+
+async function prepareRecord(record: RecordInput, userId: string, sourceIds?: Record<string, string>) {
   const catalog = findCourse(record.course);
   if (!catalog) throw new FinalsError("A guest drill refers to an unavailable course.", 422);
   let questions: Question[];
@@ -62,7 +93,7 @@ async function prepareRecord(record: RecordInput, userId: string) {
     if (record.reviewSources.length !== record.questionIds.length || ids.length > 15 || (ids.length > 1 && record.questionIds.length > 15))
       throw new FinalsError("Invalid review session sources.", 422);
     const scope = { course: catalog.id, user: userId, data: catalog.data };
-    const sources = new Map(await Promise.all(ids.map(async id => [id, await submittedQuestions(scope, id)] as const)));
+    const sources = new Map(await Promise.all(ids.map(async id => [id, await resolveReviewSource(scope, userId, id, sourceIds?.[id])] as const)));
     questions = record.questionIds.map((qid, index) => {
       const question = sources.get(record.reviewSources[index])?.find(q => q.id === qid);
       if (!question) throw new FinalsError("Review question missing from the original session.", 422);
@@ -107,47 +138,49 @@ async function prepareRecord(record: RecordInput, userId: string) {
     requiredFields: Object.fromEntries(corrected.questions.map(({ id, fields }) => [id, fields?.map(({ id: field }) => field) ?? []])),
     ...(record.kind !== "catalog" ? { snapshot: corrected.questions } : {}),
   };
-  return { record, catalog, questions: corrected.questions, state };
+  return { record, attemptId: await scopedGuestDrillId(userId, record.id), catalog, questions: corrected.questions, state };
 }
 
 export async function importGuestDrillRecords(userId: string, value: unknown) {
-  const records = parseBody(value);
-  const prepared = await Promise.all(records.map((record) => prepareRecord(record, userId)));
+  const { records, sourceIds } = parseBody(value);
+  const prepared = await Promise.all(records.map((record) => prepareRecord(record, userId, sourceIds)));
   const database = db();
   const now = Date.now();
   if (records.some(({ createdAt, updatedAt }) => createdAt > now + 5 * 60_000 || updatedAt > now + 5 * 60_000))
     throw new FinalsError("A guest drill contains an invalid timestamp.", 422);
 
-  await database.batch(prepared.map(({ record, catalog, state }) => {
+  await database.batch(prepared.map(({ record, attemptId, catalog, state }) => {
     const title = record.title;
     const score = record.submittedAt === null ? null : 0;
     return database.prepare(`INSERT INTO finals_attempts
       (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-      .bind(record.id, userId, catalog.id, null, null, title, record.mode, record.createdAt, record.updatedAt, record.deadline,
+      .bind(attemptId, userId, catalog.id, null, null, title, record.mode, record.createdAt, record.updatedAt, record.deadline,
         record.submittedAt, score, 0, JSON.stringify(state), record.submittedAt === null ? 0 : 2);
   }));
 
   const acknowledgedIds: string[] = [];
+  const importedIds: Record<string, string> = {};
   const reviewWrites: import("@/db").Statement[] = [];
   for (const entry of prepared) {
-    const { record, catalog, state, questions } = entry;
+    const { record, attemptId, catalog, state, questions } = entry;
     const stored = await database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,
       submitted_at,score,state,review_synced FROM finals_attempts WHERE id=? AND user_id=?`)
-      .bind(record.id, userId).first<StoredAttempt>();
+      .bind(attemptId, userId).first<StoredAttempt>();
     if (!stored || stored.course !== catalog.id || stored.version !== null || stored.custom_exam_id !== null || stored.title !== record.title ||
       stored.mode !== record.mode || stored.created_at !== record.createdAt || stored.updated_at !== record.updatedAt || stored.deadline !== record.deadline ||
       stored.submitted_at !== record.submittedAt || stable(JSON.parse(stored.state)) !== stable(state)) continue;
     if (record.submittedAt !== null) {
       const score = questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
       await database.prepare("UPDATE finals_attempts SET score=? WHERE id=? AND user_id=? AND submitted_at=?")
-        .bind(score, record.id, userId, record.submittedAt).run();
+        .bind(score, attemptId, userId, record.submittedAt).run();
       if (stored.review_synced !== 1) reviewWrites.push(...reviewSubmissionStatements({ user: userId, course: catalog.id }, {
-        id: record.id, submittedAt: record.submittedAt, isDueDrill: false, state, questions,
+        id: attemptId, submittedAt: record.submittedAt, isDueDrill: false, state, questions,
       }));
     }
     acknowledgedIds.push(record.id);
+    importedIds[record.id] = attemptId;
   }
   if (reviewWrites.length) await database.batch(reviewWrites);
-  return { acknowledgedIds };
+  return { acknowledgedIds, importedIds };
 }

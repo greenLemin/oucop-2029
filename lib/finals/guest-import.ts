@@ -78,9 +78,24 @@ function validRecord(record: ImportRecord) {
   return { record, questions, state };
 }
 
+export function formatStableUuid(value: ArrayBuffer) {
+  const digest = new Uint8Array(value);
+  digest[6] = (digest[6] & 0x0f) | 0x50;
+  digest[8] = (digest[8] & 0x3f) | 0x80;
+  const hex = [...digest.subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+export async function scopedGuestAttemptId(userId: string, sourceId: string) {
+  return formatStableUuid(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(userId + "\0guest-attempt-v1\0" + sourceId)));
+}
+
 export async function importGuestRecords(userId: string, value: unknown) {
   const records = parseBody(value);
-  const prepared = records.map(validRecord);
+  const prepared = await Promise.all(records.map(async (record) => ({
+    ...validRecord(record),
+    attemptId: await scopedGuestAttemptId(userId, record.id),
+  })));
   const database = db();
   const now = Date.now();
 
@@ -89,7 +104,7 @@ export async function importGuestRecords(userId: string, value: unknown) {
     throw new FinalsError("A guest record contains an invalid timestamp.", 422);
   }
 
-  await database.batch(prepared.map(({ record, state }) => {
+  await database.batch(prepared.map(({ record, attemptId, state }) => {
     const created = record.createdAt;
     const updated = record.updatedAt;
     const deadline = record.deadline;
@@ -98,28 +113,28 @@ export async function importGuestRecords(userId: string, value: unknown) {
     return database.prepare(`INSERT INTO finals_attempts
       (id,user_id,course,version,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-      .bind(record.id, userId, record.course, record.version, title,
+      .bind(attemptId, userId, record.course, record.version, title,
         record.mode, created, updated, deadline, submittedAt, null, 0, JSON.stringify(state), submittedAt === null ? 0 : 2);
   }));
 
   const owned: StoredAttempt[] = [];
-  for (let offset = 0; offset < records.length; offset += 50) {
-    const ids = records.slice(offset, offset + 50).map(({ id }) => id);
+  for (let offset = 0; offset < prepared.length; offset += 50) {
+    const ids = prepared.slice(offset, offset + 50).map(({ attemptId }) => attemptId);
     const result = await database.prepare(`SELECT id,course,version,mode,created_at,updated_at,deadline,submitted_at,state,review_synced
       FROM finals_attempts WHERE user_id=? AND id IN (${ids.map(() => "?").join(",")})`)
       .bind(userId, ...ids).all<StoredAttempt>();
     owned.push(...result.results);
   }
-  const preparedById = new Map(prepared.map((entry) => [entry.record.id, entry]));
+  const preparedByAttemptId = new Map(prepared.map((entry) => [entry.attemptId, entry]));
   const compatible = new Map(owned.filter((row) => {
-    const source = preparedById.get(row.id);
-    return source && isSameGuestAttempt(row, source.record, source.state);
+    const source = preparedByAttemptId.get(row.id);
+    return source && isSameGuestAttempt(row, { ...source.record, id: source.attemptId }, source.state);
   }).map((row) => [row.id, row]));
 
   const reviewWrites = [];
   for (const row of compatible.values()) {
     if (row.submitted_at === null || row.review_synced === 1) continue;
-    const source = prepared.find(({ record }) => record.id === row.id)!;
+    const source = preparedByAttemptId.get(row.id)!;
     const state = JSON.parse(row.state) as AttemptState;
     const corrected = await applyQuestionCorrections({ user: userId, course: row.course }, source.questions as Question[]);
     const score = corrected.questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
@@ -131,7 +146,14 @@ export async function importGuestRecords(userId: string, value: unknown) {
   }
   if (reviewWrites.length) await database.batch(reviewWrites);
 
-  return { acknowledgedIds: records.map(({ id }) => id).filter((id) => compatible.has(id)) };
+  const acknowledgedIds: string[] = [];
+  const importedIds: Record<string, string> = {};
+  for (const { record, attemptId } of prepared) {
+    if (!compatible.has(attemptId)) continue;
+    acknowledgedIds.push(record.id);
+    importedIds[record.id] = attemptId;
+  }
+  return { acknowledgedIds, importedIds };
 }
 
 export function validateGuestImportBodySize(bytes: number) {

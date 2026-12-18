@@ -67,23 +67,30 @@ export function GuestMerge() {
         return;
       }
       let rejected = false;
+      const importedIds = new Map<string, string>();
       async function importBatch<T extends ExportRecord | GuestDrillExportRecord>(
-        route: string, batch: T[], acknowledge: (records: T[]) => Promise<string[]>,
+        route: string, batch: T[], acknowledge: (records: T[]) => Promise<string[]>, sourceIds?: Record<string, string>,
       ): Promise<number> {
         if (!batch.length) return 0;
+        const payload = sourceIds && Object.keys(sourceIds).length ? { version: 1, records: batch, sourceIds } : { version: 1, records: batch };
         const split = async () => {
           if (batch.length === 1) { rejected = true; return 0; }
           const mid = Math.floor(batch.length / 2);
-          return await importBatch(route, batch.slice(0, mid), acknowledge) +
-            await importBatch(route, batch.slice(mid), acknowledge);
+          return await importBatch(route, batch.slice(0, mid), acknowledge, sourceIds) +
+            await importBatch(route, batch.slice(mid), acknowledge, sourceIds);
         };
-        if (sizeOf(batch) > maxBytes) return split();
+        if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > maxBytes) return split();
         const response = await fetch(route, { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ version: 1, records: batch }) });
+          body: JSON.stringify(payload) });
         if ([400, 404, 409, 413, 422].includes(response.status)) return split();
         if (!response.ok) throw new Error("Sync interrupted. Remaining progress is safe in this browser.");
-        const result = await response.json() as { acknowledgedIds?: unknown };
+        const result = await response.json() as { acknowledgedIds?: unknown; importedIds?: unknown };
         if (!Array.isArray(result?.acknowledgedIds)) throw new Error("Sync could not be confirmed. Your local copy was kept.");
+        if (result.importedIds && typeof result.importedIds === "object" && !Array.isArray(result.importedIds)) {
+          for (const [sourceId, targetId] of Object.entries(result.importedIds as Record<string, unknown>)) {
+            if (typeof targetId === "string") importedIds.set(sourceId, targetId);
+          }
+        }
         const ids = new Set(result.acknowledgedIds);
         const deleted = await acknowledge(batch.filter(record => ids.has(record.id)));
         setPending(count => Math.max(0, count - deleted.length));
@@ -193,7 +200,11 @@ export function GuestMerge() {
         const next = [...retries.values()].find(row => !row.reviewSources?.some(id => retries.has(id)));
         if (!next) { rejected = true; break; }
         retries.delete(next.id);
-        drillsImported += await importBatch("/api/guest/import-drill", [next], acknowledgeUnchangedGuestDrills);
+        const sourceIds = Object.fromEntries((next.reviewSources ?? []).flatMap((id) => {
+          const mapped = importedIds.get(id);
+          return mapped ? [[id, mapped] as const] : [];
+        }));
+        drillsImported += await importBatch("/api/guest/import-drill", [next], acknowledgeUnchangedGuestDrills, sourceIds);
       }
       if (rejected) setError("Some records could not be verified. Their local copies are safe. Retry sync or export a backup.");
       const totalImported = imported + drillsImported + aiImported;
