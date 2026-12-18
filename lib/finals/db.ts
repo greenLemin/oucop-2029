@@ -2,6 +2,9 @@ import { study } from "@/db";
 import { env } from "cloudflare:workers";
 import { getAccount } from "@/app/account";
 import { meteredBucket } from "@/lib/subrequest-budget";
+import { FinalsError, isFinalsError } from "./errors";
+
+export { FinalsError, isFinalsError };
 
 export const config = env as typeof env & {
   OU_LITELLM_API_KEY?: string;
@@ -89,18 +92,6 @@ export async function requireOwner(request: Request) {
   if (!isOwner(user))
     throw new FinalsError("This action is only available to the Site owner.", 403);
   return user;
-}
-
-export class FinalsError extends Error {
-  readonly isFinalsError = true;
-  constructor(message: string, readonly status = 400, readonly headers?: Record<string, string>) {
-    super(message);
-  }
-}
-
-export function isFinalsError(error: unknown): error is FinalsError {
-  return Boolean(error && typeof error === "object" && "isFinalsError" in error &&
-    (error as { isFinalsError?: boolean }).isFinalsError && "status" in error);
 }
 
 export function json<T>(value: T, status = 200) {
