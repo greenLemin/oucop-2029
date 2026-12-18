@@ -26,6 +26,7 @@ import {
 import { courseLink, sourceLink } from "@/lib/finals/links";
 import { safeStudyLink } from "@/lib/finals/study-items";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
+import { applyOptimisticAttempt, enqueueSave, saveMismatch, type QueuedSave } from "@/lib/finals/exam-queue";
 import { effectiveQuestionAnswer, reconcilePendingChoice, resolvePendingAnswer, type PendingChoice } from "@/lib/finals/exam-recovery";
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
@@ -135,7 +136,7 @@ export function resultGroups(attempt: Attempt, flagSet: ReadonlySet<string> = ne
 }
 
 type Draft = { qid: string; values: Record<string, string> };
-type Changes = { finalSync?: boolean; qid?: string; answer?: Answer; cursor?: number; flagged?: boolean; eliminated?: Choice[]; check?: boolean };
+type Changes = QueuedSave;
 
 const shiftedDigits = ["!", "@", "#", "$", "%"] as const;
 
@@ -176,16 +177,27 @@ export type GuestExamTransport = {
   reportQuestion: (body: { qid: string; category: string; comment?: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
+function formatCountdown(seconds: number) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
 export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, guestTransport }: {
   customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; guestTransport?: GuestExamTransport;
 }) {
   const { items: studyItems, save: saveStudy, status: studyStatus } = useStudy(course);
-  const [attempt, setAttempt] = useState<Attempt>();
+  const [serverAttempt, setServerAttempt] = useState<Attempt>();
+  const serverAttemptRef = useRef<Attempt | undefined>(undefined);
+  const [optimisticSaves, setOptimisticSaves] = useState<QueuedSave[]>([]);
+  const inFlightRef = useRef<QueuedSave | null>(null);
+  const queueRef = useRef<QueuedSave[]>([]);
+  const drainPromiseRef = useRef<Promise<boolean> | null>(null);
+  const syncPausedRef = useRef(false);
   const [index, setIndex] = useState(0);
   const [deadlineReached, setDeadlineReached] = useState(false);
-  const [pending, setPending] = useState(false);
+  const [checking, setChecking] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [saveStatus, setSaveStatus] = useState("");
+  const [leavingConfirm, setLeavingConfirm] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<"" | "Saving…" | "Saved" | "Not saved">("");
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
   const [resultFilter, setResultFilter] = useState<ResultFilter>("all");
@@ -195,8 +207,9 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>("all");
   const activeFilterRef = useRef<ActiveFilter>("all");
   const filterNoticeTimer = useRef<number | undefined>(undefined);
-  const lock = useRef(false);
   const [destination, setDestination] = useState<string>();
+  const [leaveDestination, setLeaveDestination] = useState<string>();
+  const [timerHidden, setTimerHidden] = useState(false);
   const leaving = useRef(false);
   const retryId = useRef<string | undefined>(undefined);
   const [retrying, setRetrying] = useState(false);
@@ -210,6 +223,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     setServerClock({ time: data.serverTime, received });
     setDeadlineReached(Boolean(data.deadline && !data.submittedAt && data.deadline <= data.serverTime));
   }, []);
+  const updateServerAttempt = useCallback((next: Attempt | undefined) => {
+    serverAttemptRef.current = next;
+    setServerAttempt(next);
+  }, []);
+  const syncOptimistic = useCallback(() => {
+    setOptimisticSaves([...(inFlightRef.current ? [inFlightRef.current] : []), ...queueRef.current]);
+  }, []);
   const heading = useRef<HTMLHeadingElement>(null);
   const focusQuestion = useCallback(() => requestAnimationFrame(() => {
     heading.current?.focus({ preventScroll: true });
@@ -220,6 +240,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   }), []);
   const summaryHeading = useRef<HTMLHeadingElement>(null);
   const reviewHeading = useRef<HTMLHeadingElement>(null);
+  const leaveDialog = useRef<HTMLDialogElement>(null);
   const shortcutsDialog = useRef<HTMLDialogElement>(null);
   const navigator = useRef<HTMLDetailsElement>(null);
   const navigatorScroll = useRef<HTMLDivElement>(null);
@@ -232,6 +253,9 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const [optimisticEliminated, setOptimisticEliminated] = useState<Record<string, Choice[]>>({});
   const queuedEliminated = useRef<{ qid: string; eliminated: Choice[] } | undefined>(undefined);
   const triedDraft = useRef<Draft | undefined>(undefined);
+  const attempt = serverAttempt ? applyOptimisticAttempt(serverAttempt, optimisticSaves) : undefined;
+  const hasPendingSaves = optimisticSaves.length > 0;
+  const pending = hasPendingSaves || checking;
   const deadline = attempt?.deadline;
   const submittedAt = attempt?.submittedAt;
   const paused = Boolean(!submittedAt && typeof attempt?.pausedAt === "number" && typeof attempt?.pausedRemainingMs === "number");
@@ -244,8 +268,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     const controller = new AbortController();
     void (guestTransport ? guestTransport.load(controller.signal) : getData<Attempt>(course, { view: "attempt", id }, controller.signal)).then((data) => {
       const initial = data.questions.findIndex((question) => question.id === initialQuestion);
+      queueRef.current = [];
+      inFlightRef.current = null;
+      syncPausedRef.current = false;
+      setOptimisticSaves([]);
       syncClock(data);
-      setAttempt(data);
+      updateServerAttempt(data);
+      setDraft(undefined);
       setPendingChoice(undefined);
       setSaveStatus("");
       setActiveFilter("all");
@@ -263,7 +292,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       if (data.submittedAt && initial >= 0) focusQuestion();
     }).catch((cause) => { if (!controller.signal.aborted) setError(messageFrom(cause)); });
     return () => controller.abort();
-  }, [course, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock]);
+  }, [course, id, initialQuestion, reload, guestTransport, focusQuestion, syncClock, updateServerAttempt]);
 
   const mutate = useCallback((body: Record<string, unknown>, signal?: AbortSignal) => guestTransport
     ? guestTransport.mutate(body) : postData<Attempt>(course, body, signal), [course, guestTransport]);
@@ -279,7 +308,8 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         else scheduleTimeout(left);
       }, Math.min(Math.max(0, delay), 2_147_483_647));
     };
-    scheduleTimeout(remainingMs(deadline, serverClock, performance.now()));
+    const initialNow = serverClock.received;
+    scheduleTimeout(remainingMs(deadline, serverClock, initialNow));
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden") return;
       const left = remainingMs(deadline, serverClock, performance.now());
@@ -356,149 +386,255 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     }
   }, []);
 
-  const save = useCallback(async (changes: Changes) => {
-    if (lock.current || !attempt || attempt.submittedAt) return false;
-    if (!attempt.submittedAt && typeof attempt.pausedAt === "number" && typeof attempt.pausedRemainingMs === "number") return false;
-    lock.current = true;
-    setPending(true);
-    setError("");
-    setSaveStatus("Saving…");
-    try {
-      const next = await mutate({ action: "save", id, revision: attempt.revision, ...changes },
-        changes.finalSync ? AbortSignal.timeout(10_000) : undefined);
-      syncClock(next);
-      setAttempt(next);
-      const qid = typeof changes.qid === "string" ? changes.qid : "";
-      const mismatch = changes.answer !== undefined && !sameAnswer(next.answers[qid], changes.answer) ||
-        changes.flagged !== undefined && next.flags.includes(qid) !== changes.flagged ||
-        changes.eliminated !== undefined && !sameChoices(next.eliminated?.[qid], changes.eliminated) ||
-        changes.check && !next.feedback[qid] ||
-        changes.cursor !== undefined && next.cursor !== changes.cursor;
-      if (next.submittedAt && mismatch && changes.answer !== undefined) {
-        setDraft(undefined);
-        setPendingChoice(undefined);
-        throw new Error("Your last answer did not sync before time ended. The result uses your saved answers.");
-      }
-      if (mismatch && !next.submittedAt) {
-        setPendingChoice(undefined);
-        throw new Error(next.deadline && next.deadline <= next.serverTime
-          ? "Time ended before this change could be saved."
-          : "This attempt changed on another device. Your latest saved progress is shown. Try your action again.");
-      }
-      if (changes.answer !== undefined) {
-        setDraft((current) => current?.qid === qid && sameAnswer(next.answers[qid], writtenValues(current.values)) ? undefined : current);
-        setPendingChoice((current) => reconcilePendingChoice(current, next, qid, false));
-      }
-      if (changes.eliminated !== undefined && queuedEliminated.current?.qid !== qid) {
-        setOptimisticEliminated((current) => {
-          if (!(qid in current)) return current;
-          const updated = { ...current };
-          delete updated[qid];
-          return updated;
-        });
-      }
-      if (!next.submittedAt && activeFilterRef.current === "unanswered" && next.questions.every(q => hasResponse(next.answers[q.id]))) {
-        setActiveFilter("all");
-        activeFilterRef.current = "all";
-        showFilterNotice("All questions answered — showing all.");
-      } else if (!next.submittedAt && activeFilterRef.current === "flagged" && next.flags.length === 0) {
-        setActiveFilter("all");
-        activeFilterRef.current = "all";
-        showFilterNotice("No flagged questions left — showing all.");
-      } else if (changes.flagged === true) {
-        showFilterNotice("");
-      }
-      if (typeof changes.cursor === "number") {
-        setIndex(next.cursor);
-        focusQuestion();
+  const applyPostSave = useCallback((changes: QueuedSave, next: Attempt) => {
+    const qid = typeof changes.qid === "string" ? changes.qid : "";
+    if (changes.answer !== undefined) {
+      setDraft((current) => current?.qid === qid && sameAnswer(next.answers[qid], writtenValues(current.values)) ? undefined : current);
+      setPendingChoice((current) => reconcilePendingChoice(current, next, qid, false));
+    }
+    if (changes.eliminated !== undefined && queuedEliminated.current?.qid !== qid) {
+      setOptimisticEliminated((current) => {
+        if (!(qid in current)) return current;
+        const updated = { ...current };
+        delete updated[qid];
+        return updated;
+      });
+    }
+    if (!next.submittedAt && activeFilterRef.current === "unanswered" && next.questions.every((q) => hasResponse(next.answers[q.id]))) {
+      setActiveFilter("all");
+      activeFilterRef.current = "all";
+      showFilterNotice("All questions answered — showing all.");
+    } else if (!next.submittedAt && activeFilterRef.current === "flagged" && next.flags.length === 0) {
+      setActiveFilter("all");
+      activeFilterRef.current = "all";
+      showFilterNotice("No flagged questions left — showing all.");
+    } else if (changes.flagged === true) {
+      showFilterNotice("");
+    }
+    if (typeof changes.cursor === "number") {
+      setIndex(next.cursor);
+      focusQuestion();
+    }
+  }, [focusQuestion, showFilterNotice]);
+
+  const drainQueue = useCallback(async (forceRetry = false): Promise<boolean> => {
+    if (drainPromiseRef.current) {
+      const ok = await drainPromiseRef.current;
+      if (!forceRetry || !queueRef.current.length) return ok;
+    }
+    if (syncPausedRef.current && !forceRetry) return false;
+    syncPausedRef.current = false;
+
+    const run = (async (): Promise<boolean> => {
+      while (queueRef.current.length > 0) {
+        const base = serverAttemptRef.current;
+        if (!base || base.submittedAt) {
+          queueRef.current = [];
+          inFlightRef.current = null;
+          syncOptimistic();
+          return true;
+        }
+        if (!base.submittedAt && typeof base.pausedAt === "number" && typeof base.pausedRemainingMs === "number") {
+          return false;
+        }
+        const item = queueRef.current.shift()!;
+        inFlightRef.current = item;
+        syncOptimistic();
+        setError("");
+        setSaveStatus("Saving…");
+
+        try {
+          const next = await mutate(
+            { action: "save", id, revision: base.revision, ...item },
+            item.finalSync ? AbortSignal.timeout(10_000) : undefined,
+          );
+          syncClock(next);
+          const mismatch = saveMismatch(next, item);
+          if (next.submittedAt) {
+            inFlightRef.current = null;
+            queueRef.current = [];
+            updateServerAttempt(next);
+            syncOptimistic();
+            setDraft(undefined);
+            setPendingChoice(undefined);
+            setReviewOpen(false);
+            leaveDialog.current?.close();
+            if (mismatch && item.answer !== undefined) {
+              setSaveStatus("Not saved");
+              setError("Your last answer did not sync before time ended. The result uses your saved answers.");
+              return false;
+            }
+            setSaveStatus("");
+            return true;
+          }
+          if (mismatch) {
+            inFlightRef.current = null;
+            queueRef.current = [];
+            updateServerAttempt(next);
+            syncOptimistic();
+            setPendingChoice(undefined);
+            if (item.eliminated !== undefined && typeof item.qid === "string" && queuedEliminated.current?.qid !== item.qid) {
+              const failedQid = item.qid;
+              setOptimisticEliminated((current) => {
+                if (!(failedQid in current)) return current;
+                const updated = { ...current };
+                delete updated[failedQid];
+                return updated;
+              });
+            }
+            setSaveStatus("Not saved");
+            setError(next.deadline && next.deadline <= next.serverTime
+              ? "Time ended before this change could be saved."
+              : "This attempt changed on another device. Your latest saved progress is shown. Try your action again.");
+            return false;
+          }
+          inFlightRef.current = null;
+          updateServerAttempt(next);
+          syncOptimistic();
+          applyPostSave(item, next);
+        } catch (cause) {
+          queueRef.current = [item, ...queueRef.current];
+          inFlightRef.current = null;
+          syncPausedRef.current = true;
+          syncOptimistic();
+          if (item.eliminated !== undefined && typeof item.qid === "string" && queuedEliminated.current?.qid !== item.qid) {
+            const failedQid = item.qid;
+            setOptimisticEliminated((current) => {
+              if (!(failedQid in current)) return current;
+              const updated = { ...current };
+              delete updated[failedQid];
+              return updated;
+            });
+          }
+          setSaveStatus("Not saved");
+          setError(messageFrom(cause));
+          return false;
+        }
       }
       setSaveStatus("Saved");
-      return !mismatch;
-    } catch (cause) {
-      if (changes.eliminated !== undefined && typeof changes.qid === "string" && queuedEliminated.current?.qid !== changes.qid) {
-        const failedQid = changes.qid;
-        setOptimisticEliminated((current) => {
-          if (!(failedQid in current)) return current;
-          const updated = { ...current };
-          delete updated[failedQid];
-          return updated;
-        });
-      }
-      setSaveStatus("Not saved");
-      setError(messageFrom(cause));
-      return false;
-    } finally {
-      lock.current = false;
-      setPending(false);
-    }
-  }, [attempt, id, mutate, focusQuestion, showFilterNotice, syncClock]);
+      return true;
+    })();
 
-  const togglePause = useCallback(async () => {
-    if (lock.current || !attempt || attempt.submittedAt || gradingDeferred) return;
-    const currentlyPaused = typeof attempt.pausedAt === "number" && typeof attempt.pausedRemainingMs === "number";
-    if (!currentlyPaused && !attempt.deadline) return;
-    lock.current = true;
-    setPending(true);
+    drainPromiseRef.current = run;
+    try {
+      return await run;
+    } finally {
+      if (drainPromiseRef.current === run) drainPromiseRef.current = null;
+    }
+  }, [id, mutate, syncClock, syncOptimistic, updateServerAttempt, applyPostSave]);
+
+  const enqueue = useCallback((change: QueuedSave, startDrain = true) => {
+    const base = serverAttemptRef.current;
+    if (!base || base.submittedAt) return;
+    if (!base.submittedAt && typeof base.pausedAt === "number" && typeof base.pausedRemainingMs === "number") return;
+    queueRef.current = enqueueSave(queueRef.current, change);
+    syncOptimistic();
+    if (startDrain) void drainQueue(true);
+  }, [drainQueue, syncOptimistic]);
+
+  const save = useCallback(async (changes: Changes) => {
+    enqueue(changes, false);
+    return drainQueue(true);
+  }, [enqueue, drainQueue]);
+
+  const checkAnswer = useCallback(async (qid: string, writtenDraft?: Draft) => {
+    if (checking || submitting || !serverAttemptRef.current || serverAttemptRef.current.submittedAt || gradingDeferred) return;
+    setChecking(true);
     setError("");
     try {
-      let latest = attempt;
-      if (!currentlyPaused && draft) {
-        const answer = writtenValues(draft.values);
-        latest = await mutate({ action: "save", id, revision: attempt.revision, qid: draft.qid, answer, finalSync: true });
-        syncClock(latest);
-        setAttempt(latest);
-        if (sameAnswer(latest.answers[draft.qid], answer)) setDraft(undefined);
+      if (writtenDraft && writtenDraft.qid === qid) {
+        enqueue({ qid, answer: writtenValues(writtenDraft.values) }, false);
       }
-      if (latest.submittedAt) return;
+      const flushed = await drainQueue(true);
+      const latest = serverAttemptRef.current;
+      if (!flushed || !latest || latest.submittedAt) return;
+      setSaveStatus("Saving…");
+      const next = await mutate({ action: "save", id, revision: latest.revision, qid, check: true });
+      syncClock(next);
+      updateServerAttempt(next);
+      if (!next.feedback[qid] && !next.submittedAt) {
+        setSaveStatus("Not saved");
+        setError(next.deadline && next.deadline <= next.serverTime
+          ? "Time ended before this change could be saved."
+          : "This attempt changed on another device. Your latest saved progress is shown. Try your action again.");
+        return;
+      }
+      setDraft((current) => current?.qid === qid ? undefined : current);
+      setSaveStatus(next.submittedAt ? "" : "Saved");
+    } catch (cause) {
+      setSaveStatus("Not saved");
+      setError(messageFrom(cause));
+    } finally {
+      setChecking(false);
+    }
+  }, [checking, submitting, gradingDeferred, enqueue, drainQueue, mutate, id, syncClock, updateServerAttempt]);
+
+  const togglePause = useCallback(async () => {
+    const base = serverAttemptRef.current;
+    if (!base || base.submittedAt || gradingDeferred || pending) return;
+    const currentlyPaused = typeof base.pausedAt === "number" && typeof base.pausedRemainingMs === "number";
+    if (!currentlyPaused && !base.deadline) return;
+    setError("");
+    try {
+      if (!currentlyPaused && draft) {
+        enqueue({ qid: draft.qid, answer: writtenValues(draft.values), finalSync: true }, false);
+        if (!await drainQueue(true)) return;
+      }
+      const latest = serverAttemptRef.current;
+      if (!latest || latest.submittedAt) return;
+      setSaveStatus("Saving…");
       const next = await mutate({
         action: currentlyPaused ? "resume" : "pause",
         id,
         revision: latest.revision,
       });
       syncClock(next);
-      setAttempt(next);
+      updateServerAttempt(next);
       setSaveStatus("Saved");
       if (currentlyPaused) focusQuestion();
     } catch (cause) {
+      setSaveStatus("Not saved");
       setError(messageFrom(cause));
-    } finally {
-      lock.current = false;
-      setPending(false);
     }
-  }, [attempt, draft, focusQuestion, gradingDeferred, id, mutate, syncClock]);
+  }, [draft, focusQuestion, gradingDeferred, id, mutate, syncClock, updateServerAttempt, pending, enqueue, drainQueue]);
 
   useEffect(() => {
-    if (!draft || pending || submittedAt || expired || paused || triedDraft.current === draft) return;
+    if (!draft || submittedAt || expired || paused || submitting || triedDraft.current === draft) return;
     const estimatedNow = serverClock.time + Math.max(0, performance.now() - serverClock.received);
     const nearDeadline = Boolean(deadline && deadline - estimatedNow < 1500);
     const timer = window.setTimeout(() => {
-      if (lock.current) return;
       triedDraft.current = draft;
-      void save({ qid: draft.qid, answer: writtenValues(draft.values), ...(nearDeadline ? { finalSync: true } : {}) });
+      enqueue({ qid: draft.qid, answer: writtenValues(draft.values), ...(nearDeadline ? { finalSync: true } : {}) });
     }, nearDeadline ? 0 : 650);
     return () => window.clearTimeout(timer);
-  }, [draft, pending, submittedAt, expired, paused, deadline, serverClock, save]);
+  }, [draft, submittedAt, expired, paused, submitting, deadline, serverClock, enqueue]);
 
   const submit = useCallback(async () => {
-    if (lock.current || !attempt || attempt.submittedAt || gradingDeferred) return;
-    lock.current = true;
-    setPending(true);
+    if (submitting || checking || !serverAttemptRef.current || serverAttemptRef.current.submittedAt || gradingDeferred) return;
     setError("");
     setSubmitting(true);
+    leaveDialog.current?.close();
     try {
-      let latest = attempt;
-      const unsaved = resolvePendingAnswer(attempt, draft, pendingChoice);
+      const unsaved = resolvePendingAnswer(
+        serverAttemptRef.current ? applyOptimisticAttempt(serverAttemptRef.current, optimisticSaves) : undefined,
+        draft,
+        pendingChoice,
+      );
       if (unsaved) {
-        latest = await mutate({ action: "save", id, revision: attempt.revision, qid: unsaved.qid, answer: unsaved.answer, finalSync: true });
-        setAttempt(latest);
-        if (!sameAnswer(latest.answers[unsaved.qid], unsaved.answer)) {
-          if (!latest.submittedAt) throw new Error("Your answers could not be saved. Try submitting again.");
-          setError("Your last answer did not sync before time ended. The result uses your saved answers.");
-        }
+        enqueue({ qid: unsaved.qid, answer: unsaved.answer, finalSync: true }, false);
+      } else if (draft) {
+        enqueue({ qid: draft.qid, answer: writtenValues(draft.values), finalSync: true }, false);
+      }
+      const flushed = await drainQueue(true);
+      const latest = serverAttemptRef.current;
+      if (!latest) return;
+      if (!flushed && !latest.submittedAt) return;
+      if (unsaved && latest.submittedAt && !sameAnswer(latest.answers[unsaved.qid], unsaved.answer)) {
+        setError("Your last answer did not sync before time ended. The result uses your saved answers.");
       }
       const next = latest.submittedAt ? latest : await mutate({ action: "submit", id, revision: latest.revision });
       syncClock(next);
-      setAttempt(next);
+      updateServerAttempt(next);
       if (!next.submittedAt) throw new Error("The attempt changed while submitting. Submit again to grade the latest saved answers.");
       setReviewOpen(false);
       setSaveStatus("");
@@ -507,11 +643,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       setPendingChoice(undefined);
       requestAnimationFrame(() => summaryHeading.current?.focus());
     } catch (cause) { setError(messageFrom(cause)); }
-    finally { lock.current = false; setPending(false); setSubmitting(false); }
-  }, [attempt, id, draft, pendingChoice, mutate, gradingDeferred, syncClock]);
+    finally { setSubmitting(false); }
+  }, [submitting, checking, draft, pendingChoice, optimisticSaves, enqueue, drainQueue, mutate, id, gradingDeferred, syncClock, updateServerAttempt]);
 
   useEffect(() => {
-    if (!expired || pending || gradingDeferred && (!draft || finalSyncDraft.current === draft)) return;
+    if (!expired || submitting || gradingDeferred && (!draft || finalSyncDraft.current === draft)) return;
+    leaveDialog.current?.close();
     const controller = new AbortController();
     let inFlight = false;
     const finish = async () => {
@@ -520,14 +657,21 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       try {
         if (draft && finalSyncDraft.current !== draft) {
           finalSyncDraft.current = draft;
-          await save({ finalSync: true, qid: draft.qid, answer: writtenValues(draft.values) });
+          enqueue({ finalSync: true, qid: draft.qid, answer: writtenValues(draft.values) }, false);
+          await drainQueue(true);
           return;
+        }
+        if (queueRef.current.length > 0 || inFlightRef.current) {
+          await drainQueue(true);
         }
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
         const latest = await (guestTransport ? guestTransport.load(signal) : getData<Attempt>(course, { view: "attempt", id }, signal));
         if (controller.signal.aborted) return;
         if (latest.submittedAt) {
-          setAttempt(latest);
+          queueRef.current = [];
+          inFlightRef.current = null;
+          setOptimisticSaves([]);
+          updateServerAttempt(latest);
           if (draft && !sameAnswer(latest.answers[draft.qid], writtenValues(draft.values)))
             setError("Your last answer did not sync before time ended. The result uses your saved answers.");
           else if (pendingChoice && !sameAnswer(latest.answers[pendingChoice.qid], pendingChoice.answer))
@@ -544,30 +688,44 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     const timer = gradingDeferred ? undefined : window.setInterval(() => void finish(), 500);
     void finish();
     return () => { controller.abort(); window.clearInterval(timer); };
-  }, [expired, pending, draft, pendingChoice, save, course, id, guestTransport, gradingDeferred]);
+  }, [expired, submitting, draft, pendingChoice, enqueue, drainQueue, course, id, guestTransport, gradingDeferred, updateServerAttempt]);
 
   const pendingAnswer = resolvePendingAnswer(attempt, draft, pendingChoice);
   const dirty = Boolean(pendingAnswer);
+  const activeTimedExam = Boolean(attempt && !attempt.submittedAt && attempt.deadline && !expired && !paused);
+
+  const retryFailedSave = useCallback(async () => {
+    if (pendingAnswer && !expired) {
+      enqueue({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, ...(deadline ? { finalSync: true } : {}) }, false);
+    } else if (dirty && draft && !expired) {
+      enqueue({ qid: draft.qid, answer: writtenValues(draft.values), ...(deadline ? { finalSync: true } : {}) }, false);
+    }
+    await drainQueue(true);
+  }, [pendingAnswer, dirty, draft, expired, deadline, enqueue, drainQueue]);
 
   useEffect(() => {
     if (!pendingAnswer || submittedAt || expired) return;
     const onOnline = () => {
-      if (lock.current || pending) return;
-      void save({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, finalSync: Boolean(deadline) });
+      if (submitting || checking) return;
+      enqueue({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, finalSync: Boolean(deadline) });
     };
     window.addEventListener("online", onOnline);
     return () => window.removeEventListener("online", onOnline);
-  }, [pendingAnswer, submittedAt, expired, pending, deadline, save]);
+  }, [pendingAnswer, submittedAt, expired, submitting, checking, deadline, enqueue]);
 
   async function retryCorrections() {
-    if (pending || lock.current) return;
-    if (pendingAnswer && !expired && !await save({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, finalSync: Boolean(deadline) })) return;
+    if (submitting || checking) return;
+    await retryFailedSave();
+    if (queueRef.current.length > 0 || inFlightRef.current) {
+      if (!await drainQueue(true)) return;
+    }
     leaving.current = true;
     location.reload();
   }
 
   useEffect(() => {
-    if (!dirty || !attempt) return;
+    if (!attempt || attempt.submittedAt) return;
+    if (!activeTimedExam && !dirty && !hasPendingSaves) return;
     function guard(event: BeforeUnloadEvent) {
       if (!leaving.current) event.preventDefault();
     }
@@ -578,7 +736,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       const url = new URL(anchor.href);
       if (url.origin !== location.origin || (url.pathname === location.pathname && url.search === location.search)) return;
       event.preventDefault();
-      setDestination(url.href);
+      if (activeTimedExam) {
+        setLeaveDestination(url.href);
+        if (!leaveDialog.current?.open) leaveDialog.current?.showModal();
+      } else {
+        setDestination(url.href);
+      }
     }
     window.addEventListener("beforeunload", guard);
     document.addEventListener("click", intercept, true);
@@ -586,33 +749,59 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       window.removeEventListener("beforeunload", guard);
       document.removeEventListener("click", intercept, true);
     };
-  }, [dirty, attempt]);
+  }, [activeTimedExam, dirty, hasPendingSaves, attempt]);
 
   useEffect(() => {
-    if (!destination || pending || lock.current) return;
-    if (!pendingAnswer) {
+    if (!destination) return;
+    if (!dirty && !hasPendingSaves) {
       leaving.current = true;
       location.assign(destination);
       return;
     }
-    if (expired) {
-      return;
+    if (expired) return;
+    if (pendingAnswer) {
+      enqueue({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, finalSync: Boolean(deadline) }, false);
+    } else if (draft) {
+      enqueue({ qid: draft.qid, answer: writtenValues(draft.values), finalSync: Boolean(deadline) }, false);
     }
-    // This effect resumes navigation only after the pending answer has been saved.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void save({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, finalSync: Boolean(deadline) }).then((saved) => {
-      if (!saved) setDestination(undefined);
+    void drainQueue(true).then((saved) => {
+      if (saved) {
+        leaving.current = true;
+        location.assign(destination);
+      } else {
+        setDestination(undefined);
+      }
     });
-  }, [destination, pending, pendingAnswer, expired, deadline, save]);
+  }, [destination, dirty, hasPendingSaves, pendingAnswer, draft, expired, deadline, enqueue, drainQueue]);
+
+  async function confirmLeaveExam() {
+    if (!leaveDestination || leavingConfirm) return;
+    setLeavingConfirm(true);
+    try {
+      if (pendingAnswer && !expired) {
+        enqueue({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, ...(deadline ? { finalSync: true } : {}) }, false);
+      } else if (draft && !expired) {
+        enqueue({ qid: draft.qid, answer: writtenValues(draft.values), ...(deadline ? { finalSync: true } : {}) }, false);
+      }
+      if (queueRef.current.length > 0 || inFlightRef.current) {
+        await drainQueue(true);
+      }
+    } finally {
+      setLeavingConfirm(false);
+    }
+    leaving.current = true;
+    leaveDialog.current?.close();
+    location.assign(leaveDestination);
+  }
 
   useEffect(() => {
     const queued = queuedEliminated.current;
-    if (!queued || pending || lock.current || !attempt || attempt.submittedAt || expired) return;
+    if (!queued || submitting || checking || !attempt || attempt.submittedAt || expired || paused) return;
     queuedEliminated.current = undefined;
     if (!sameChoices(attempt.eliminated?.[queued.qid], queued.eliminated)) {
-      void save({ qid: queued.qid, eliminated: queued.eliminated });
+      enqueue({ qid: queued.qid, eliminated: queued.eliminated });
     }
-  }, [pending, attempt, expired, save]);
+  }, [submitting, checking, attempt, expired, paused, enqueue]);
 
   const toggleEliminated = useCallback((qid: string, letter: Choice) => {
     if (!attempt || attempt.submittedAt !== null || expired || paused || attempt.feedback[qid]) return;
@@ -621,12 +810,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       ? currentList.filter((item) => item !== letter)
       : choices.filter((item) => item === letter || currentList.includes(item));
     setOptimisticEliminated((current) => ({ ...current, [qid]: nextList }));
-    if (lock.current) {
+    if (inFlightRef.current || queueRef.current.length > 0) {
       queuedEliminated.current = { qid, eliminated: nextList };
       return;
     }
-    void save({ qid, eliminated: nextList });
-  }, [attempt, expired, paused, optimisticEliminated, save]);
+    enqueue({ qid, eliminated: nextList });
+  }, [attempt, expired, paused, optimisticEliminated, enqueue]);
 
   const selectChoice = useCallback((qid: string, letter: Choice) => {
     if (!attempt || attempt.submittedAt !== null || expired || paused || pending || attempt.feedback[qid]) return;
@@ -635,12 +824,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       const nextList = currentList.filter((item) => item !== letter);
       setOptimisticEliminated((current) => ({ ...current, [qid]: nextList }));
       if (queuedEliminated.current?.qid === qid) queuedEliminated.current = undefined;
-      void save({ qid, answer: letter, eliminated: nextList });
+      enqueue({ qid, answer: letter, eliminated: nextList });
       return;
     }
     setPendingChoice({ qid, answer: letter });
-    void save({ qid, answer: letter });
-  }, [attempt, expired, paused, optimisticEliminated, pending, save]);
+    enqueue({ qid, answer: letter });
+  }, [attempt, expired, paused, optimisticEliminated, pending, enqueue]);
 
   const attemptQuestions = attempt?.questions;
   const attemptFlags = attempt?.flags;
@@ -684,14 +873,17 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     setFlagBusy(true);
     setFlagError("");
     try {
-      if (guestTransport) setAttempt(await guestTransport.mutate({ action: "save", qid: questionId, flagged }));
+      if (guestTransport) updateServerAttempt(await guestTransport.mutate({ action: "save", qid: questionId, flagged }));
       else {
         const next = await postData<{ flagged: boolean }>(course, { action: "review-flag", attemptId: id, qid: questionId, flagged });
-        setAttempt((current) => current && ({
-          ...current,
-          flags: next.flagged
-            ? [...new Set([...current.flags, questionId])] : current.flags.filter((value) => value !== questionId),
-        }));
+        const current = serverAttemptRef.current;
+        if (current) {
+          updateServerAttempt({
+            ...current,
+            flags: next.flagged
+              ? [...new Set([...current.flags, questionId])] : current.flags.filter((value) => value !== questionId),
+          });
+        }
       }
       if (resultFilter === "flagged" && !flagged && attempt) {
         const nextIdx = attempt.questions.findIndex((q) => q.id !== questionId && flagSet.has(q.id));
@@ -711,7 +903,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     } finally {
       setFlagBusy(false);
     }
-  }, [attempt, course, flagBusy, flagSet, focusQuestion, guestTransport, id, resultFilter]);
+  }, [attempt, course, flagBusy, flagSet, focusQuestion, guestTransport, id, resultFilter, updateServerAttempt]);
 
   useLayoutEffect(() => {
     if (!attempt) return;
@@ -736,7 +928,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       const at = questionIndexById.get(target.id);
       if (at === undefined) return;
       if (navigator.current && window.matchMedia("(max-width: 54rem)").matches) navigator.current.open = false;
-      if (!isSubmitted) void save({ ...currentDraftChanges, cursor: at });
+      if (!isSubmitted) enqueue({ ...currentDraftChanges, cursor: at });
       else {
         const url = new URL(location.href);
         url.searchParams.set("result", resultFilter);
@@ -784,7 +976,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       if (!event.shiftKey && lower === "f") {
         event.preventDefault();
         if (!isSubmitted) {
-          if (!pending && !expired) void save({ qid: question.id, ...currentDraftChanges, flagged: !isCurrentFlagged });
+          if (!pending && !expired) enqueue({ qid: question.id, ...currentDraftChanges, flagged: !isCurrentFlagged });
         } else if (!flagBusy) {
           void updateReviewFlag(question.id, !isCurrentFlagged);
         }
@@ -794,7 +986,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         if (!isSubmitted && attempt.mode === "study" && !review && !pending && !expired && !gradingDeferred &&
             answerComplete(question, currentDraftChanges.answer ?? savedAnswer)) {
           event.preventDefault();
-          void save({ qid: question.id, ...currentDraftChanges, check: true });
+          void checkAnswer(question.id, draft?.qid === question.id ? draft : undefined);
         }
         return;
       }
@@ -817,7 +1009,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeFilter, attempt, draft, expired, flagBusy, flagSet, focusQuestion, gradingDeferred, groups, index, paused, pending, questionIndexById, resultFilter, reviewOpen, save, selectChoice, toggleEliminated, unanswered, updateReviewFlag]);
+  }, [activeFilter, attempt, draft, expired, flagBusy, flagSet, focusQuestion, gradingDeferred, groups, index, paused, pending, questionIndexById, resultFilter, reviewOpen, enqueue, checkAnswer, selectChoice, toggleEliminated, unanswered, updateReviewFlag]);
 
   async function retryMisses() {
     if (guestTransport && !guestTransport.retryMissed) return;
@@ -959,7 +1151,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         focusQuestion();
         return;
       }
-      void save({ ...draftChanges, cursor: at });
+      enqueue({ ...draftChanges, cursor: at });
     } else {
       const url = new URL(location.href);
       url.searchParams.set("result", filter);
@@ -1012,9 +1204,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const reviewReturn = courseLink(course) + "?view=review&section=" + section + "&filter=" + returnFilter;
   const isFlagged = flagSet.has(current.id);
 
-  const failedSave = saveStatus === "Not saved" || Boolean(dirty && error);
+  const failedSave = saveStatus === "Not saved" || Boolean((dirty || hasPendingSaves) && error);
+  const savingActive = !failedSave && (dirty || hasPendingSaves || checking || submitting);
   const saveLabel = failedSave ? "Not saved" : expired ? (gradingDeferred ? "Time ended" : "Finishing…")
-    : dirty || pending ? "Saving…" : "Saved";
+    : savingActive ? "Saving…" : "Saved";
+  const timerSeconds = deadline && !paused && !submittedAt
+    ? Math.max(0, Math.ceil(remainingMs(deadline, serverClock, serverClock.received) / 1000))
+    : undefined;
   const answeredPct = Math.min(100, Math.round((answered / Math.max(1, attempt.total)) * 100));
 
   const navigatorPanel = <details className="panel navigator" ref={navigator}>
@@ -1072,8 +1268,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             <div className="exam-status-right">
               <span className={"save-pill" + (failedSave ? " is-error" : "")} role="status" title={saveLabel}>
                 {failedSave ? <AlertCircle size={15} aria-hidden /> :
-                  <span className={"save-dot" + (pending || dirty ? " is-saving" : "")} aria-hidden="true" />}
+                  <span className={"save-dot" + (savingActive ? " is-saving" : "")} aria-hidden="true" />}
                 <span className="save-label">{saveLabel}</span>
+                {failedSave && !expired && (
+                  <button className="save-retry-btn" type="button" onClick={() => void retryFailedSave()}>
+                    Retry save
+                  </button>
+                )}
               </span>
               <button
                 className={`button secondary small ${styles.shortcutsButton}`}
@@ -1094,7 +1295,26 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                   Paused · {Math.floor(pauseSeconds / 60)}:{String(pauseSeconds % 60).padStart(2, "0")}
                 </span>
               )}
-              {!paused && deadline && <ExamTimer deadline={deadline} serverClock={serverClock} />}
+              {!paused && deadline && (
+                timerHidden ? (
+                  <button
+                    type="button"
+                    className={timerSeconds !== undefined && timerSeconds < 300 ? "timer urgent timer-show-btn" : "timer timer-show-btn"}
+                    onClick={() => setTimerHidden(false)}
+                  >
+                    <Clock3 size={14} aria-hidden="true" />
+                    Show timer
+                  </button>
+                ) : (
+                  <span className={timerSeconds !== undefined && timerSeconds < 300 ? "timer urgent" : "timer"}>
+                    <ExamTimer deadline={deadline} serverClock={serverClock} />
+                    <span className="timer-divider" aria-hidden="true">|</span>
+                    <button type="button" className="timer-toggle" onClick={() => setTimerHidden(true)}>
+                      Hide timer
+                    </button>
+                  </span>
+                )
+              )}
               <div className={styles.toolbarGroup} role="toolbar" aria-label="Exam tools">
                 <ExamCalculator
                   disabled={paused}
@@ -1172,9 +1392,8 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
     {gradingDeferred && <Notice error>{expired ? "Grading will resume when exam corrections are available." : "Keep working. Grading is paused while exam corrections are unavailable."}{" "}
       <button className="inline-action" type="button" disabled={pending} onClick={() => void retryCorrections()}>Try again</button></Notice>}
-    {error && <Notice error>{error} {pendingAnswer && !expired
-      ? <button className="inline-action" type="button" disabled={pending} onClick={() =>
-        void save({ qid: pendingAnswer.qid, answer: pendingAnswer.answer, finalSync: Boolean(deadline) })}>Retry save</button>
+    {error && <Notice error>{error} {(hasPendingSaves || dirty) && !expired
+      ? <button className="inline-action" type="button" onClick={() => void retryFailedSave()}>Retry save</button>
       : <button className="inline-action" type="button" onClick={() => { setError(""); setReload((n) => n + 1); }}>Reload attempt</button>}</Notice>}
     {retryError && <Notice error>{retryError}</Notice>}
     {flagError && <Notice error>{flagError}</Notice>}
@@ -1339,7 +1558,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             )}
             {!submitted ? (
               <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={pending || expired}
-                onClick={() => void save({ qid: current.id, ...draftChanges, flagged: !isFlagged })}>
+                onClick={() => enqueue({ qid: current.id, ...draftChanges, flagged: !isFlagged })}>
                 <Bookmark size={14} aria-hidden="true" />
                 {isFlagged ? "Flagged" : "Flag"}
                 <kbd className={styles.kbd} aria-hidden="true">F</kbd>
@@ -1445,7 +1664,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         {attempt.mode === "study" && !review && !submitted && (
           <button className="button secondary check-button" type="button"
             disabled={!answerComplete(current, draftChanges.answer ?? saved) || pending || expired || gradingDeferred}
-            onClick={() => void save({ qid: current.id, ...draftChanges, check: true })}>
+            onClick={() => void checkAnswer(current.id, draft?.qid === current.id ? draft : undefined)}>
             Check answer
           </button>
         )}
@@ -1607,6 +1826,33 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         </dl>
         <div className="app-dialog-actions">
           <form method="dialog"><button className="button secondary" autoFocus>Close</button></form>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog ref={leaveDialog} className="app-dialog" aria-labelledby="leave-exam-title" closedby="any"
+      onClose={() => setLeaveDestination(undefined)}
+      onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
+      <div className="app-dialog-head">
+        <h2 id="leave-exam-title">Leave timed exam?</h2>
+        <button
+          type="button"
+          className="icon-button ghost"
+          aria-label="Close dialog"
+          onClick={() => leaveDialog.current?.close()}
+        >
+          <X size={18} aria-hidden="true" />
+        </button>
+      </div>
+      <div className="app-dialog-body">
+        <p className="app-dialog-copy">
+          Your timer{timerSeconds !== undefined ? ` (${formatCountdown(timerSeconds)} remaining)` : ""} will keep running if you leave. You have answered {answered} of {attempt.total} questions and {dirty || hasPendingSaves ? "your latest changes will save before leaving" : "your progress is saved"}.
+        </p>
+        <div className="app-dialog-actions">
+          <form method="dialog"><button className="button secondary" autoFocus>Stay in exam</button></form>
+          <button className="button primary" type="button" disabled={leavingConfirm} onClick={() => void confirmLeaveExam()}>
+            {leavingConfirm ? "Leaving…" : "Leave exam"}
+          </button>
         </div>
       </div>
     </dialog>
