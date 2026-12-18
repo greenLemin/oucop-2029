@@ -2,19 +2,21 @@
 
 import {
   memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
-  type ComponentProps,
   type ReactNode,
 } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
+import type { Element, Root as HastRoot } from "hast";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import {
+  ArrowDown,
   ArrowUpRight,
   Check,
   ChevronDown,
@@ -45,6 +47,7 @@ type Props = {
   checkpoints: Checkpoint[];
   older: boolean;
   busy: boolean;
+  status: string;
   liveReasoning: string;
   liveSummary: string;
   answers: Record<string, number>;
@@ -59,6 +62,47 @@ type Props = {
   onSwitchBranch: (headId: string) => void;
   onOpenCheckpoint: (checkpoint: Checkpoint) => void;
 };
+
+const CARET_CONTAINER_TAGS = new Set(["ul", "ol", "blockquote"]);
+const CARET_SKIP_TAGS = new Set(["pre", "table", "hr"]);
+
+function findLastElementChild(parent: { children?: unknown[] }): Element | undefined {
+  const children = parent.children;
+  if (!Array.isArray(children)) return undefined;
+  for (let i = children.length - 1; i >= 0; i--) {
+    const child = children[i] as { type?: string } | undefined;
+    if (child?.type === "element") return child as Element;
+  }
+  return undefined;
+}
+
+function rehypeStreamingCaret() {
+  return (tree: HastRoot) => {
+    const caret: Element = {
+      type: "element",
+      tagName: "span",
+      properties: {
+        className: ["chat-streaming-caret"],
+        ariaHidden: "true",
+      },
+      children: [],
+    };
+    let target = findLastElementChild(tree);
+    while (target && CARET_CONTAINER_TAGS.has(target.tagName)) {
+      const nested = findLastElementChild(target);
+      if (!nested) break;
+      target = nested;
+    }
+    if (target && !CARET_SKIP_TAGS.has(target.tagName)) {
+      target.children.push(caret);
+    } else {
+      tree.children.push(caret);
+    }
+  };
+}
+
+const STATIC_REHYPE_PLUGINS = [rehypeKatex, rehypeHighlight];
+const STREAMING_REHYPE_PLUGINS = [rehypeKatex, rehypeHighlight, rehypeStreamingCaret];
 
 function CopyableCodeBlock({ children }: { children?: ReactNode }) {
   const block = useRef<HTMLPreElement>(null);
@@ -81,24 +125,7 @@ function CopyableCodeBlock({ children }: { children?: ReactNode }) {
   );
 }
 
-const QUIZ_REMARK_PLUGINS: ComponentProps<typeof ReactMarkdown>["remarkPlugins"] = [
-  remarkMath,
-];
-const QUIZ_REHYPE_PLUGINS: ComponentProps<typeof ReactMarkdown>["rehypePlugins"] = [
-  rehypeKatex,
-];
-const QUIZ_MARKDOWN_COMPONENTS: Components = {
-  p: ({ children }) => <span>{children}</span>,
-};
-
-const EMPTY_CITATIONS: NonNullable<Message["citations"]> = [];
-const DEFAULT_ASSISTANT_REMARK_PLUGINS: ComponentProps<
-  typeof ReactMarkdown
->["remarkPlugins"] = [remarkGfm, remarkMath, [remarkCitationLinks, EMPTY_CITATIONS]];
-const ASSISTANT_REHYPE_PLUGINS: ComponentProps<
-  typeof ReactMarkdown
->["rehypePlugins"] = [rehypeKatex, rehypeHighlight];
-const ASSISTANT_MARKDOWN_COMPONENTS: Components = {
+const MARKDOWN_COMPONENTS: Components = {
   pre: ({ children }) => <CopyableCodeBlock>{children}</CopyableCodeBlock>,
   a: ({ href, children }) => {
     const isCitation =
@@ -120,14 +147,15 @@ const ASSISTANT_MARKDOWN_COMPONENTS: Components = {
   },
 };
 
+const EMPTY_CITATIONS: NonNullable<Message["citations"]> = [];
 const EMPTY_CHECKPOINTS: Checkpoint[] = [];
 
 const QuizText = memo(function QuizText({ text }: { text: string }) {
   return (
     <ReactMarkdown
-      remarkPlugins={QUIZ_REMARK_PLUGINS}
-      rehypePlugins={QUIZ_REHYPE_PLUGINS}
-      components={QUIZ_MARKDOWN_COMPONENTS}
+      remarkPlugins={[remarkMath]}
+      rehypePlugins={[rehypeKatex]}
+      components={{ p: ({ children }) => <span>{children}</span> }}
     >
       {text}
     </ReactMarkdown>
@@ -137,25 +165,31 @@ const QuizText = memo(function QuizText({ text }: { text: string }) {
 const AssistantMarkdown = memo(function AssistantMarkdown({
   text,
   citations,
+  isStreaming = false,
 }: {
   text: string;
   citations?: Message["citations"];
+  isStreaming?: boolean;
 }) {
-  const remarkPlugins = useMemo<
-    ComponentProps<typeof ReactMarkdown>["remarkPlugins"]
-  >(
-    () =>
-      citations && citations.length > 0
-        ? [remarkGfm, remarkMath, [remarkCitationLinks, citations]]
-        : DEFAULT_ASSISTANT_REMARK_PLUGINS,
+  const remarkPlugins = useMemo(
+    () => [
+      remarkGfm,
+      remarkMath,
+      [remarkCitationLinks, citations ?? EMPTY_CITATIONS] as [
+        typeof remarkCitationLinks,
+        NonNullable<Message["citations"]>,
+      ],
+    ],
     [citations],
   );
   return (
-    <div className="chat-markdown">
+    <div className={"chat-markdown" + (isStreaming ? " is-streaming" : "")}>
       <ReactMarkdown
         remarkPlugins={remarkPlugins}
-        rehypePlugins={ASSISTANT_REHYPE_PLUGINS}
-        components={ASSISTANT_MARKDOWN_COMPONENTS}
+        rehypePlugins={
+          isStreaming ? STREAMING_REHYPE_PLUGINS : STATIC_REHYPE_PLUGINS
+        }
+        components={MARKDOWN_COMPONENTS}
       >
         {text}
       </ReactMarkdown>
@@ -188,21 +222,18 @@ function CopyButton({ text }: { text: string }) {
 }
 
 function BranchSwitcher({
-  messageId,
-  siblingMap,
+  siblingInfo,
   branches,
   disabled,
   onSwitch,
 }: {
-  messageId: string;
-  siblingMap: ReturnType<typeof buildSiblingMap>;
+  siblingInfo?: { index: number; siblings: BranchRef[] };
   branches: BranchRef[];
   disabled: boolean;
   onSwitch: (headId: string) => void;
 }) {
-  const info = siblingMap.get(messageId);
-  if (!info) return null;
-  const { index, siblings } = info;
+  if (!siblingInfo) return null;
+  const { index, siblings } = siblingInfo;
   return (
     <div className="chat-branch-nav" aria-label="Response versions">
       <button
@@ -234,24 +265,19 @@ function BranchSwitcher({
   );
 }
 
-const STARTERS = [
-  "Explain a difficult concept",
-  "Walk me through a practice problem",
-  "Quiz me on a topic",
-];
-
-type MessageRowProps = {
+type RowProps = {
   message: Message;
-  checkpoints: Checkpoint[];
-  isStreaming: boolean;
-  liveReasoning: string;
-  liveSummary: string;
-  siblingMap: ReturnType<typeof buildSiblingMap>;
+  checkpoints?: Checkpoint[];
+  siblingInfo?: { index: number; siblings: BranchRef[] };
   branches: BranchRef[];
   busy: boolean;
+  isStreaming: boolean;
+  liveStatus: string;
+  liveReasoning: string;
+  liveSummary: string;
   library?: Library;
   answers?: Record<string, number>;
-  onFollow: (p: string) => void;
+  onFollow: (prompt: string) => void;
   onAnswerChange: (questionId: string, choiceIndex: number) => void;
   onGradeQuiz: (quizId: string, questionIds: string[]) => Promise<void>;
   onDrillQuiz: (quizId: string) => void;
@@ -264,13 +290,14 @@ type MessageRowProps = {
 
 export const MessageRow = memo(function MessageRow({
   message: m,
-  checkpoints: msgCheckpoints,
-  isStreaming: isStreamingThis,
-  liveReasoning,
-  liveSummary,
-  siblingMap,
+  checkpoints,
+  siblingInfo,
   branches,
   busy,
+  isStreaming,
+  liveStatus,
+  liveReasoning,
+  liveSummary,
   library,
   answers,
   onFollow,
@@ -282,18 +309,11 @@ export const MessageRow = memo(function MessageRow({
   onQuizFrom,
   onSwitchBranch,
   onOpenCheckpoint,
-}: MessageRowProps) {
-  const thinkingText = isStreamingThis
-    ? liveReasoning || liveSummary || m.reasoning || ""
-    : m.reasoning || m.reasoningSummary || "";
-  const showThinking =
-    m.role === "assistant" &&
-    (Boolean(thinkingText) || (isStreamingThis && !m.text));
-
+}: RowProps) {
   if (m.role === "user") {
     return (
       <article className="chat-turn is-user">
-        {msgCheckpoints.map((c) => (
+        {checkpoints?.map((c) => (
           <div className="chat-checkpoint-divider" key={c.id}>
             <button type="button" onClick={() => onOpenCheckpoint(c)}>
               Earlier messages summarized
@@ -312,8 +332,7 @@ export const MessageRow = memo(function MessageRow({
           </div>
           <div className="chat-turn-actions is-user">
             <BranchSwitcher
-              messageId={m.id}
-              siblingMap={siblingMap}
+              siblingInfo={siblingInfo}
               branches={branches}
               disabled={busy}
               onSwitch={onSwitchBranch}
@@ -335,9 +354,15 @@ export const MessageRow = memo(function MessageRow({
     );
   }
 
+  const thinkingText = isStreaming
+    ? liveReasoning || liveSummary || m.reasoning || ""
+    : m.reasoning || m.reasoningSummary || "";
+  const showThinking =
+    Boolean(thinkingText) || (isStreaming && !m.text);
+
   return (
     <article className="chat-turn is-assistant">
-      {msgCheckpoints.map((c) => (
+      {checkpoints?.map((c) => (
         <div className="chat-checkpoint-divider" key={c.id}>
           <button type="button" onClick={() => onOpenCheckpoint(c)}>
             Earlier messages summarized
@@ -347,19 +372,16 @@ export const MessageRow = memo(function MessageRow({
 
       <div className="chat-assistant-body">
         {showThinking && (
-          <details
-            className="chat-thinking"
-            open={isStreamingThis && !m.text}
-          >
+          <details className="chat-thinking" open={isStreaming && !m.text}>
             <summary>
               <span
                 className={
                   "chat-thinking-label" +
-                  (isStreamingThis && !m.text ? " is-live" : "")
+                  (isStreaming && !m.text ? " is-live" : "")
                 }
               >
-                {isStreamingThis && !m.text
-                  ? "Thinking…"
+                {isStreaming && !m.text
+                  ? liveStatus || "Thinking…"
                   : m.thinkingSeconds && m.thinkingSeconds > 0
                     ? `Thought for ${m.thinkingSeconds}s`
                     : "Thought process"}
@@ -376,17 +398,17 @@ export const MessageRow = memo(function MessageRow({
           </details>
         )}
 
-        {m.text &&
-          !m.quiz &&
-          !(m.status === "complete" && cardLines(m).length) && (
-            <AssistantMarkdown text={m.text} citations={m.citations} />
-          )}
+        {m.text && !m.quiz && !(m.status === "complete" && cardLines(m).length) && (
+          <AssistantMarkdown
+            text={m.text}
+            citations={m.citations}
+            isStreaming={isStreaming}
+          />
+        )}
 
-        {m.status === "complete" &&
-          m.text &&
-          (!m.quiz || m.quiz.attempt) && (
-            <SaveResponse library={library} m={m} follow={onFollow} />
-          )}
+        {m.status === "complete" && m.text && (!m.quiz || m.quiz.attempt) && (
+          <SaveResponse library={library} m={m} follow={onFollow} />
+        )}
         {m.citations?.length ? (
           <div className="chat-citations" aria-label="Sources">
             {m.citations.map((c) => (
@@ -519,11 +541,10 @@ export const MessageRow = memo(function MessageRow({
           </div>
         )}
 
-        {!isStreamingThis && (
+        {!isStreaming && (
           <div className="chat-turn-actions">
             <BranchSwitcher
-              messageId={m.id}
-              siblingMap={siblingMap}
+              siblingInfo={siblingInfo}
               branches={branches}
               disabled={busy}
               onSwitch={onSwitchBranch}
@@ -556,20 +577,84 @@ export const MessageRow = memo(function MessageRow({
   );
 });
 
+const STARTERS = [
+  "Explain a difficult concept",
+  "Walk me through a practice problem",
+  "Quiz me on a topic",
+];
+
 export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const jumpingRef = useRef(false);
+  const jumpTimerRef = useRef<number | null>(null);
+  const [scrolledUp, setScrolledUp] = useState(false);
+  const callbacksRef = useRef(props);
+  useEffect(() => {
+    callbacksRef.current = props;
+  });
+  useEffect(() => {
+    return () => {
+      if (jumpTimerRef.current !== null) window.clearTimeout(jumpTimerRef.current);
+    };
+  }, []);
+
+  const onFollow = useCallback(
+    (prompt: string) => callbacksRef.current.onFollow(prompt),
+    [],
+  );
+  const onAnswerChange = useCallback(
+    (questionId: string, choiceIndex: number) =>
+      callbacksRef.current.onAnswerChange(questionId, choiceIndex),
+    [],
+  );
+  const onGradeQuiz = useCallback(
+    (quizId: string, questionIds: string[]) =>
+      callbacksRef.current.onGradeQuiz(quizId, questionIds),
+    [],
+  );
+  const onDrillQuiz = useCallback(
+    (quizId: string) => callbacksRef.current.onDrillQuiz(quizId),
+    [],
+  );
+  const onEdit = useCallback(
+    (message: Message) => callbacksRef.current.onEdit(message),
+    [],
+  );
+  const onRegenerate = useCallback(
+    (messageId: string) => callbacksRef.current.onRegenerate(messageId),
+    [],
+  );
+  const onQuizFrom = useCallback(
+    (messageId: string) => callbacksRef.current.onQuizFrom(messageId),
+    [],
+  );
+  const onSwitchBranch = useCallback(
+    (headId: string) => callbacksRef.current.onSwitchBranch(headId),
+    [],
+  );
+  const onOpenCheckpoint = useCallback(
+    (checkpoint: Checkpoint) =>
+      callbacksRef.current.onOpenCheckpoint(checkpoint),
+    [],
+  );
+
+  const messageCount = props.messages.length;
+  const firstId = props.messages[0]?.id;
   const lastId = props.messages.at(-1)?.id;
-  useEffect(() => { following.current = true; }, [lastId]);
+  useEffect(() => {
+    following.current = true;
+  }, [messageCount, firstId]);
   useEffect(() => {
     const el = pane.current;
     if (el && following.current) el.scrollTop = el.scrollHeight;
-  }, [lastId, props.messages, props.liveReasoning, props.liveSummary]);
+  }, [lastId, props.messages, props.liveReasoning, props.liveSummary, props.status]);
+
   const siblingMap = useMemo(
     () => buildSiblingMap(props.branches),
     [props.branches],
   );
-  const checkpointsByMessageId = useMemo(() => {
+  const checkpointsByMessage = useMemo(() => {
     const map = new Map<string, Checkpoint[]>();
     for (const c of props.checkpoints) {
       const list = map.get(c.messageId);
@@ -578,6 +663,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
     }
     return map;
   }, [props.checkpoints]);
+
   const lastAssistantId = props.messages.at(-1)?.id;
   const hiddenCheckpoints = useMemo(() => {
     const messageIds = new Set(props.messages.map((m) => m.id));
@@ -586,94 +672,167 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
       .slice(-1);
   }, [props.checkpoints, props.messages]);
 
+  const jumpToBottom = () => {
+    const el = pane.current;
+    following.current = true;
+    setScrolledUp(false);
+    if (!el) return;
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!prefersReducedMotion) {
+      jumpingRef.current = true;
+      if (jumpTimerRef.current !== null) window.clearTimeout(jumpTimerRef.current);
+      jumpTimerRef.current = window.setTimeout(() => {
+        jumpingRef.current = false;
+        jumpTimerRef.current = null;
+      }, 650);
+    }
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+    });
+  };
+
+  const showJumpToBottom = scrolledUp && props.messages.length > 0;
+
   return (
-    <div className="chat-scroll-region" ref={pane} onScroll={(event) => {
-      const el = event.currentTarget;
-      following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
-    }}>
-      <div className="chat-column">
-        {props.older && props.messages.length > 0 && (
-          <div className="chat-older-wrap">
-            <button
-              type="button"
-              className="chat-older-btn"
-              onClick={props.onLoadOlder}
-            >
-              Load earlier messages
-            </button>
-          </div>
-        )}
-
-        {props.messages.length === 0 && (
-          <div className="chat-welcome">
-            <h2>{props.contextLabel || "What are you working through?"}</h2>
-            <p>{props.contextLabel
-              ? "Your study context is attached. Ask about any step or send the suggested question."
-              : props.tutor
-                ? (props.tutor.signedIn
-                    ? "Ask a question, attach notes, or start a quiz. Tutor searches "
-                    : "Ask a question, review course topics, or start a quiz. Tutor searches ") +
-                  props.tutor.title + " materials."
-                : "Ask a question, attach notes or slides, or start a practice quiz from your courses."}</p>
-            <div className="chat-prompts">
-              {(props.contextLabel ? ["Walk me through it step by step", "Give me a hint", "Quiz me on this"] : STARTERS).map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  onClick={() => props.onStarterClick(prompt)}
-                >
-                  {prompt}
-                </button>
-              ))}
-            </div>
-            {props.tutor && !props.tutor.signedIn && (
-              <p className="chat-guest-note">Guest chats are saved on the site for this browser and sync when you sign in. Sign in to upload files.</p>
-            )}
-          </div>
-        )}
-
-        {hiddenCheckpoints.map((c) => (
-          <div className="chat-checkpoint-divider" key={c.id}>
-            <button
-              type="button"
-              onClick={() => props.onOpenCheckpoint(c)}
-            >
-              Earlier messages summarized
-            </button>
-          </div>
-        ))}
-
-        {props.messages.map((m) => {
-          const isStreamingThis =
-            props.busy && m.role === "assistant" && m.id === lastAssistantId;
-          return (
-            <MessageRow
-              key={m.id}
-              message={m}
-              checkpoints={
-                checkpointsByMessageId.get(m.id) ?? EMPTY_CHECKPOINTS
+    <div className="chat-scroll-wrap">
+      <div
+        className="chat-scroll-region"
+        ref={pane}
+        onWheel={() => {
+          jumpingRef.current = false;
+        }}
+        onTouchStart={() => {
+          jumpingRef.current = false;
+        }}
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          const away = el.scrollHeight - el.scrollTop - el.clientHeight > 90;
+          if (jumpingRef.current) {
+            if (!away) {
+              jumpingRef.current = false;
+              if (jumpTimerRef.current !== null) {
+                window.clearTimeout(jumpTimerRef.current);
+                jumpTimerRef.current = null;
               }
-              isStreaming={isStreamingThis}
-              liveReasoning={isStreamingThis ? props.liveReasoning : ""}
-              liveSummary={isStreamingThis ? props.liveSummary : ""}
-              siblingMap={siblingMap}
-              branches={props.branches}
-              busy={props.busy}
-              library={props.library}
-              answers={m.quiz && !m.quiz.attempt ? props.answers : undefined}
-              onFollow={props.onFollow}
-              onAnswerChange={props.onAnswerChange}
-              onGradeQuiz={props.onGradeQuiz}
-              onDrillQuiz={props.onDrillQuiz}
-              onEdit={props.onEdit}
-              onRegenerate={props.onRegenerate}
-              onQuizFrom={props.onQuizFrom}
-              onSwitchBranch={props.onSwitchBranch}
-              onOpenCheckpoint={props.onOpenCheckpoint}
-            />
-          );
-        })}
+            }
+            return;
+          }
+          following.current = !away;
+          setScrolledUp(away);
+        }}
+      >
+        <div className="chat-column">
+          {props.older && props.messages.length > 0 && (
+            <div className="chat-older-wrap">
+              <button
+                type="button"
+                className="chat-older-btn"
+                onClick={props.onLoadOlder}
+              >
+                Load earlier messages
+              </button>
+            </div>
+          )}
+
+          {props.messages.length === 0 && (
+            <div className="chat-welcome">
+              <h2>{props.contextLabel || "What are you working through?"}</h2>
+              <p>
+                {props.contextLabel
+                  ? "Your study context is attached. Ask about any step or send the suggested question."
+                  : props.tutor
+                    ? (props.tutor.signedIn
+                        ? "Ask a question, attach notes, or start a quiz. Tutor searches "
+                        : "Ask a question, review course topics, or start a quiz. Tutor searches ") +
+                      props.tutor.title +
+                      " materials."
+                    : "Ask a question, attach notes or slides, or start a practice quiz from your courses."}
+              </p>
+              <div className="chat-prompts">
+                {(props.contextLabel
+                  ? [
+                      "Walk me through it step by step",
+                      "Give me a hint",
+                      "Quiz me on this",
+                    ]
+                  : STARTERS
+                ).map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => props.onStarterClick(prompt)}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+              {props.tutor && !props.tutor.signedIn && (
+                <p className="chat-guest-note">
+                  Guest chats are saved on the site for this browser and sync
+                  when you sign in. Sign in to upload files.
+                </p>
+              )}
+            </div>
+          )}
+
+          {hiddenCheckpoints.map((c) => (
+            <div className="chat-checkpoint-divider" key={c.id}>
+              <button
+                type="button"
+                onClick={() => props.onOpenCheckpoint(c)}
+              >
+                Earlier messages summarized
+              </button>
+            </div>
+          ))}
+
+          {props.messages.map((m) => {
+            const isStreamingThis =
+              props.busy && m.role === "assistant" && m.id === lastAssistantId;
+            return (
+              <MessageRow
+                key={m.id}
+                message={m}
+                checkpoints={
+                  checkpointsByMessage.get(m.id) ?? EMPTY_CHECKPOINTS
+                }
+                siblingInfo={siblingMap.get(m.id)}
+                branches={props.branches}
+                busy={props.busy}
+                isStreaming={isStreamingThis}
+                liveStatus={isStreamingThis ? props.status : ""}
+                liveReasoning={isStreamingThis ? props.liveReasoning : ""}
+                liveSummary={isStreamingThis ? props.liveSummary : ""}
+                library={props.library}
+                answers={m.quiz && !m.quiz.attempt ? props.answers : undefined}
+                onFollow={onFollow}
+                onAnswerChange={onAnswerChange}
+                onGradeQuiz={onGradeQuiz}
+                onDrillQuiz={onDrillQuiz}
+                onEdit={onEdit}
+                onRegenerate={onRegenerate}
+                onQuizFrom={onQuizFrom}
+                onSwitchBranch={onSwitchBranch}
+                onOpenCheckpoint={onOpenCheckpoint}
+              />
+            );
+          })}
+        </div>
       </div>
+
+      {showJumpToBottom && (
+        <button
+          type="button"
+          className="chat-jump-bottom"
+          onClick={jumpToBottom}
+        >
+          <ArrowDown size={14} aria-hidden="true" />
+          <span>Jump to bottom</span>
+        </button>
+      )}
     </div>
   );
 });
