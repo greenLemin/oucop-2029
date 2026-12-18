@@ -76,8 +76,18 @@
   background: var(--surface);
 }
 .sources li + li { margin-top: .7rem; }
-.sources a { color: var(--info); font-weight: 620; text-decoration: none; }
-.sources a:hover { text-decoration: underline; }
+.sources a,
+.sourceLinkBtn {
+  color: var(--info);
+  font-weight: 620;
+  text-decoration: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-align: left;
+}
+.sources a:hover,
+.sourceLinkBtn:hover { text-decoration: underline; }
 .sources blockquote {
   color: var(--muted);
   border-left: 2px solid var(--line-strong);

@@ -981,6 +981,7 @@
     color: var(--info);
     font-size: .78rem;
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
     text-decoration: none;
   }
 

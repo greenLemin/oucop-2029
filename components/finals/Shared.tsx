@@ -2,8 +2,8 @@
 
 import { useState, type ReactNode } from "react";
 import { ClipboardList, FileText, Sparkles, Zap } from "lucide-react";
-import { sourceLink } from "@/lib/finals/links";
 import type { Source } from "@/lib/finals/types";
+import { useCitationDrawer } from "./CitationDrawer";
 
 export type PracticeTool = "premade" | "ai" | "drills";
 
@@ -114,16 +114,39 @@ export function Empty({ title, children }: { title: string; children: ReactNode 
   );
 }
 
+export function formatCitationLabel(label: string, page?: number | null): string {
+  const hashMatch = /#page=(\d+)\b/i.exec(label);
+  const resolvedPage =
+    page && page > 0
+      ? page
+      : hashMatch
+        ? Number.parseInt(hashMatch[1], 10)
+        : null;
+  const cleaned = cleanSourceLabel(label);
+  if (cleaned && resolvedPage && resolvedPage > 0) {
+    if (new RegExp(`\\bp\\.\\s*${resolvedPage}\\b`, "i").test(cleaned)) {
+      return cleaned;
+    }
+    return `${cleaned} · p. ${resolvedPage}`;
+  }
+  if (cleaned) return cleaned;
+  if (resolvedPage && resolvedPage > 0) return `p. ${resolvedPage}`;
+  return "Source";
+}
+
 export function SourceLinks({
   course,
   sources,
   maxVisible,
+  highlightQuery,
 }: {
   course: string;
   sources: Source[];
   maxVisible?: number;
+  highlightQuery?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const { openCitation } = useCitationDrawer();
 
   if (!sources.length) return null;
 
@@ -135,20 +158,28 @@ export function SourceLinks({
   return (
     <ul className="sources-pills" aria-label="Course sources">
       {visibleSources.map((source, index) => {
-        const label =
-          cleanSourceLabel(source.label) ||
-          (source.page && source.page > 0 ? `p. ${source.page}` : "Source");
+        const label = formatCitationLabel(source.label, source.page);
         return (
           <li key={source.documentId + "-" + source.page + "-" + index}>
-            <a
+            <button
+              type="button"
               className="citation-pill"
-              target="_blank"
-              rel="noreferrer"
-              href={sourceLink(course, source)}
+              onClick={(event) =>
+                openCitation(
+                  {
+                    course,
+                    documentId: source.documentId,
+                    page: source.page,
+                    label: cleanSourceLabel(source.label) || label,
+                    highlightQuery,
+                  },
+                  event.currentTarget,
+                )
+              }
             >
               <FileText size={13} aria-hidden="true" />
               <span>{label}</span>
-            </a>
+            </button>
           </li>
         );
       })}

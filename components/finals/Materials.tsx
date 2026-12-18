@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronDown, Download, ExternalLink, FileText, Search, X, Sparkles } from "lucide-react";
+import { ChevronDown, Download, FileText, Search, X, Sparkles } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
 import type { DocumentSummary, Source } from "@/lib/finals/types";
+import { useCitationDrawer } from "./CitationDrawer";
 import { getData, messageFrom } from "./client";
 import { Empty, Notice, SourceLinks, sanitizeDisplaySnippet } from "./Shared";
 import styles from "./Materials.module.css";
@@ -40,6 +41,7 @@ function HighlightText({ text, query }: { text: string; query: string }) {
 }
 
 export function Materials({ course, documents }: { course: string; documents: DocumentSummary[] }) {
+  const { openCitation, activeCitation, currentPage } = useCitationDrawer();
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
   const [search, setSearch] = useState<{ query: string; group: string; matches: SearchMatch[]; error?: string }>();
@@ -139,7 +141,7 @@ export function Materials({ course, documents }: { course: string; documents: Do
               <div className="excerpt-cards">
                 {active.matches.map((match) => (
                   <article className="excerpt-card" key={match.id}>
-                    <SourceLinks course={course} sources={[match.source]} />
+                    <SourceLinks course={course} sources={[match.source]} highlightQuery={normalized} />
                     <p className="excerpt">
                       <HighlightText text={sanitizeDisplaySnippet(match.text)} query={normalized} />
                     </p>
@@ -199,26 +201,42 @@ export function Materials({ course, documents }: { course: string; documents: Do
                   <ChevronDown size={17} className="accordion-chevron" aria-hidden="true" />
                 </summary>
                 <ul className="content-list">
-                  {pairs.map(({ exam, key }) => (
-                    <li className="content-row material-row material-pair" key={exam.id}>
+                  {pairs.map(({ exam, key }) => {
+                    const isExamActive = activeCitation?.course === course && activeCitation?.documentId === exam.id;
+                    const isKeyActive = Boolean(key && activeCitation?.course === course && activeCitation?.documentId === key.id);
+                    const isRowActive = isExamActive || isKeyActive;
+                    const activeLabel = isKeyActive && key ? key.title : exam.title;
+                    return (
+                    <li className={`content-row material-row material-pair${isRowActive ? ` ${styles.activeRow}` : ""}`} key={exam.id}>
                       <FileText className="file-icon" size={19} aria-hidden="true" />
                       <div>
                         <strong>{exam.title}</strong>
+                        {isRowActive && (
+                          <div>
+                            <span className={styles.activePill}>
+                              {activeLabel} · p. {currentPage}
+                            </span>
+                          </div>
+                        )}
                         <p>
                           Practice exam · {exam.pages} pages
                           {key ? ` · Answer key · ${key.pages} pages` : ""}
                         </p>
                       </div>
                       <span className="button-row material-pair-actions">
-                        <a
+                        <button
+                          type="button"
                           className="button primary small"
-                          href={sourceLink(course, { documentId: exam.id, page: null, label: exam.title })}
-                          target="_blank"
-                          rel="noreferrer"
                           aria-label={"Open practice exam: " + exam.title}
+                          onClick={(event) =>
+                            openCitation(
+                              { course, documentId: exam.id, page: 1, label: exam.title },
+                              event.currentTarget,
+                            )
+                          }
                         >
                           Exam
-                        </a>
+                        </button>
                         <a
                           download className="icon-button material-download-btn"
                           href={sourceLink(course, { documentId: exam.id, page: null, label: exam.title }, true)}
@@ -229,15 +247,19 @@ export function Materials({ course, documents }: { course: string; documents: Do
                         </a>
                         {key && (
                           <>
-                            <a
+                            <button
+                              type="button"
                               className="button secondary small"
-                              href={sourceLink(course, { documentId: key.id, page: null, label: key.title })}
-                              target="_blank"
-                              rel="noreferrer"
                               aria-label={"Open answer key: " + key.title}
+                              onClick={(event) =>
+                                openCitation(
+                                  { course, documentId: key.id, page: 1, label: key.title },
+                                  event.currentTarget,
+                                )
+                              }
                             >
                               Key
-                            </a>
+                            </button>
                             <a
                               download className="icon-button material-download-btn"
                               href={sourceLink(course, { documentId: key.id, page: null, label: key.title }, true)}
@@ -250,32 +272,44 @@ export function Materials({ course, documents }: { course: string; documents: Do
                         )}
                       </span>
                     </li>
-                  ))}
+                  );
+                  })}
                   {unpaired.map((doc) => {
                     const source = { documentId: doc.id, page: null, label: doc.title };
                     const studyable = !["exam", "exam-key", "assignment-key"].includes(doc.kind);
                     const tutorHref = (mode: string) => `/courses/${encodeURIComponent(course)}?view=tutor&document=${encodeURIComponent(doc.id)}&mode=${mode}`;
+                    const isDocActive = activeCitation?.course === course && activeCitation?.documentId === doc.id;
                     return (
-                      <li className="content-row material-row" key={doc.id}>
+                      <li className={`content-row material-row${isDocActive ? ` ${styles.activeRow}` : ""}`} key={doc.id}>
                         <FileText className="file-icon" size={19} aria-hidden="true" />
                         <div>
                           <strong>{doc.title}</strong>
+                          {isDocActive && (
+                            <div>
+                              <span className={styles.activePill}>
+                                {doc.title} · p. {currentPage}
+                              </span>
+                            </div>
+                          )}
                           <p>
                             <span className="document-kind">{kinds[doc.kind] ?? "Course file"}</span> · {doc.pages}{" "}
                             {doc.pages === 1 ? "page" : "pages"}
                           </p>
                         </div>
                         <span className={`button-row ${styles.rowActions}`}>
-                          <a
+                          <button
+                            type="button"
                             className="button secondary small"
-                            href={sourceLink(course, source)}
-                            target="_blank"
-                            rel="noreferrer"
                             aria-label={"Open PDF: " + doc.title}
+                            onClick={(event) =>
+                              openCitation(
+                                { course, documentId: doc.id, page: 1, label: doc.title },
+                                event.currentTarget,
+                              )
+                            }
                           >
                             Open
-                            <ExternalLink size={13} aria-hidden="true" />
-                          </a>
+                          </button>
                           {studyable && <details className={styles.studyMenu}>
                             <summary aria-label={`Study ${doc.title}`}><Sparkles size={14} aria-hidden="true" /> Study</summary>
                             <nav aria-label={`Study actions for ${doc.title}`}>

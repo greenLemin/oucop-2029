@@ -25,26 +25,54 @@ export async function fileAvailable(course: string, document: Document) {
   return Boolean(await bucket().head(objectKey(course, document)));
 }
 
-export async function servePdf(course: string, document: Document, download: boolean, range?: string|null) {
+const PDF_CACHE_CONTROL = "private, max-age=86400, stale-while-revalidate=604800";
+
+function matchesIfNoneMatch(header: string | null | undefined, etag: string) {
+  if (!header) return false;
+  const trimmed = header.trim();
+  if (trimmed === "*") return true;
+  return trimmed.split(",").some((part) => part.trim().replace(/^W\//i, "") === etag);
+}
+
+export async function servePdf(
+  course: string,
+  document: Document,
+  download: boolean,
+  range?: string | null,
+  ifNoneMatch?: string | null,
+) {
+  const etag = `"${document.sha256}"`;
   const match = range?.match(/^bytes=(\d*)-(\d*)$/);
-  let start=0,end=document.bytes-1;
-  if (match) {
-    start=match[1]?Number(match[1]):Math.max(0,document.bytes-Number(match[2]));
-    end=match[1] && match[2]?Math.min(end,Number(match[2])):end;
-    if (start>end) return new Response(null,{status:416,headers:{"Content-Range":"bytes */"+document.bytes}});
+  if (!match && matchesIfNoneMatch(ifNoneMatch, etag)) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        ETag: etag,
+        "Cache-Control": PDF_CACHE_CONTROL,
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   }
-  const object = await bucket().get(objectKey(course, document), match?{range:{offset:start,length:end-start+1}}:{});
+  let start = 0;
+  let end = document.bytes - 1;
+  if (match) {
+    start = match[1] ? Number(match[1]) : Math.max(0, document.bytes - Number(match[2]));
+    end = match[1] && match[2] ? Math.min(end, Number(match[2])) : end;
+    if (start > end) return new Response(null, { status: 416, headers: { "Content-Range": "bytes */" + document.bytes } });
+  }
+  const object = await bucket().get(objectKey(course, document), match ? { range: { offset: start, length: end - start + 1 } } : {});
   if (!object) throw new FinalsError("This PDF isn’t available yet.", 404);
   return new Response(object.body, {
-    status:match?206:200,
+    status: match ? 206 : 200,
     headers: {
       "Content-Type": "application/pdf",
-      "Accept-Ranges":"bytes",
-      ...(match?{"Content-Range": `bytes ${start}-${end}/${object.size}`}:{}),
-      "Content-Length": String(end-start+1),
+      "Accept-Ranges": "bytes",
+      ...(match ? { "Content-Range": `bytes ${start}-${end}/${object.size}` } : {}),
+      "Content-Length": String(end - start + 1),
       "Content-Disposition": (download ? "attachment" : "inline") + "; filename*=UTF-8''" + encodeURIComponent(document.file),
+      ETag: etag,
       "X-Content-Type-Options": "nosniff",
-      "Cache-Control": "private, no-store",
+      "Cache-Control": PDF_CACHE_CONTROL,
     },
   });
 }
