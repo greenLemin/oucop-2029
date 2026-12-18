@@ -5,7 +5,9 @@ type Scope = { key: string; callsPerMinute: number; concurrent: number };
 
 const windowMs = 60_000;
 const activeMs = 135_000;
+const cleanupCooldownMs = 30_000;
 const encoder = new TextEncoder();
+let lastCleanupAt = 0;
 
 function limitFor(pool: string) {
   const anonymous = pool === "anonymous";
@@ -52,10 +54,11 @@ export async function admitProviderCall(input: AdmissionInput) {
       concurrent: Number(config.FINALS_AI_GLOBAL_CONCURRENT) || 96,
     },
   ];
-  await db().batch([
+  const shouldCleanup = lastCleanupAt === 0 || now - lastCleanupAt >= cleanupCooldownMs;
+  const cleanupStatements = shouldCleanup ? [
     db().prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(now),
     db().prepare("DELETE FROM finals_ai_active WHERE expires_at<=?").bind(now),
-  ]);
+  ] : [];
   const statements = scopes.flatMap((scope) => [
     db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
       SELECT ?,?,?,? WHERE (
@@ -66,7 +69,9 @@ export async function admitProviderCall(input: AdmissionInput) {
         SELECT COUNT(*) FROM finals_ai_active WHERE scope_key=? AND expires_at>?
       )<?`).bind(callId, scope.key, now + activeMs, scope.key, now, scope.concurrent),
   ]);
-  const results = await db().batch(statements);
+  const allResults = await db().batch([...cleanupStatements, ...statements]);
+  if (shouldCleanup) lastCleanupAt = now;
+  const results = allResults.slice(cleanupStatements.length);
   if (results.some((result) => Number(result.meta.changes ?? 0) !== 1)) {
     const failed = results.findIndex((result) => Number(result.meta.changes ?? 0) !== 1);
     console.warn("finals_ai_admission_denied", {

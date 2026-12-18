@@ -36,7 +36,22 @@ try {
   const tables = await database.prepare(`SELECT name FROM sqlite_master WHERE type='table'
     AND name IN ('finals_ai_active','finals_ai_admissions','finals_builder_canaries','finals_guest_steps')`).all();
   assert.equal(tables.results.length, 4);
-  console.log("AI migrations preserved populated v95 exams and usage rows while adding v97 coordination tables.");
+  const indexes = await database.prepare(`SELECT name FROM sqlite_master WHERE type='index'
+    AND name IN ('finals_ai_admission_expires','finals_ai_active_expires')`).all();
+  assert.deepEqual(
+    indexes.results.map((row) => row.name).sort(),
+    ["finals_ai_active_expires", "finals_ai_admission_expires"],
+    "migrations must create leading expires_at indexes for AI admission cleanup",
+  );
+  const admissionPlan = await database.prepare("EXPLAIN QUERY PLAN DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(1).all();
+  const admissionDetails = admissionPlan.results.map((row) => String(row.detail ?? "")).join(" | ");
+  assert.match(admissionDetails, /\bSEARCH\b.*finals_ai_admission_expires/, `Expected index SEARCH on finals_ai_admissions, got: ${admissionDetails}`);
+  assert.doesNotMatch(admissionDetails, /\bSCAN\b/, `Expected no table SCAN on finals_ai_admissions, got: ${admissionDetails}`);
+  const activePlan = await database.prepare("EXPLAIN QUERY PLAN DELETE FROM finals_ai_active WHERE expires_at<=?").bind(1).all();
+  const activeDetails = activePlan.results.map((row) => String(row.detail ?? "")).join(" | ");
+  assert.match(activeDetails, /\bSEARCH\b.*finals_ai_active_expires/, `Expected index SEARCH on finals_ai_active, got: ${activeDetails}`);
+  assert.doesNotMatch(activeDetails, /\bSCAN\b/, `Expected no table SCAN on finals_ai_active, got: ${activeDetails}`);
+  console.log("AI migrations preserved populated v95 exams and usage rows while adding v97 coordination tables and expires_at indexes.");
 } finally {
   await worker.dispose();
 }
