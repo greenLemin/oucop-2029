@@ -1,4 +1,4 @@
-ALTER TABLE finals_review_state
+ALTER TABLE study.finals_review_state
   ADD COLUMN IF NOT EXISTS ease_x100 bigint DEFAULT 250 NOT NULL,
   ADD COLUMN IF NOT EXISTS interval_minutes bigint DEFAULT 0 NOT NULL,
   ADD COLUMN IF NOT EXISTS lapses bigint DEFAULT 0 NOT NULL;

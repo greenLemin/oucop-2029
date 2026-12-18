@@ -424,6 +424,15 @@ function queueGlobalFlagSync(store: IDBObjectStore, course: string, sourceId: st
 export function reviewItems(rows: GuestRecord[], globalFlags: Set<string>, examDate?: string, now = Date.now()): GuestReviewItem[] {
   const submitted = rows.filter(({ submittedAt }) => submittedAt !== null)
     .sort((a, b) => (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.updatedAt - b.updatedAt);
+  const latestQuestion = new Map<string, Question>();
+  for (const item of submitted) {
+    const seen = new Set<string>();
+    for (const question of item.questions) {
+      if (seen.has(question.id)) continue;
+      seen.add(question.id);
+      latestQuestion.set(question.id, question);
+    }
+  }
   const tracked = new Map<string, {
     question: Question;
     item: GuestRecord;
@@ -440,8 +449,12 @@ export function reviewItems(rows: GuestRecord[], globalFlags: Set<string>, examD
   for (const item of submitted) {
     const submittedAt = item.submittedAt ?? item.updatedAt;
     const isDueDrill = item.kind === "drill" && (item.title === "Due review drill" || Boolean(item.reviewSources?.length));
+    const seen = new Set<string>();
     for (const question of item.questions) {
-      const result = review(question, item.answers[question.id]);
+      if (seen.has(question.id)) continue;
+      seen.add(question.id);
+      const snapshot = latestQuestion.get(question.id) ?? question;
+      const result = review(snapshot, item.answers[question.id]);
       const prev = tracked.get(question.id);
       const missed = !result.correct;
       const flagged = globalFlags.has(question.id);
@@ -452,7 +465,7 @@ export function reviewItems(rows: GuestRecord[], globalFlags: Set<string>, examD
           { now: submittedAt, isDueDrill, examDate },
         );
         tracked.set(question.id, {
-          question, item, review: result, missed: true,
+          question: snapshot, item, review: result, missed: true,
           streak: next.streak, ease: next.ease, intervalMinutes: next.intervalMinutes, lapses: next.lapses,
           dueAt: next.dueAt, hadSchedule: true,
         });
@@ -463,13 +476,13 @@ export function reviewItems(rows: GuestRecord[], globalFlags: Set<string>, examD
           { now: submittedAt, isDueDrill: true, examDate },
         );
         tracked.set(question.id, {
-          question, item, review: result, missed: false,
+          question: snapshot, item, review: result, missed: false,
           streak: next.streak, ease: next.ease, intervalMinutes: next.intervalMinutes, lapses: next.lapses,
           dueAt: next.dueAt, hadSchedule: true,
         });
       } else {
         tracked.set(question.id, {
-          question, item, review: result, missed: false,
+          question: snapshot, item, review: result, missed: false,
           streak: prev?.streak ?? 0, ease: prev?.ease, intervalMinutes: prev?.intervalMinutes, lapses: prev?.lapses ?? 0,
           dueAt: flagged ? submittedAt : prev?.dueAt, hadSchedule: flagged,
         });

@@ -1,5 +1,6 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { handoffFocus } from '@/hooks/focus-handoff';
 import type { StudyItem } from '@/lib/finals/study-items';
 import {
   DAILY_REVIEW_CAP_PRESETS,
@@ -43,6 +44,8 @@ export default function StudyDesk({ course, coverage, misses, onDue, dueCount, o
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [printId, setPrintId] = useState<string | null>(null);
+  const editButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
   const confidence = Object.fromEntries(items.filter(i => i.id.startsWith('confidence:')).map(i => [i.id.slice(11), i.confidence || 0]));
   const priorities = studyPriorities(coverage, misses, confidence);
   const focus = priorities[0];
@@ -107,7 +110,7 @@ export default function StudyDesk({ course, coverage, misses, onDue, dueCount, o
         {revealed[card.id] && <><p>{card.body}</p><div className={styles.links}>{sources(card)}</div></>}
         <div className={styles.actions}>
           <button type="button" onClick={() => setRevealed({...revealed,[card.id]:!revealed[card.id]})}>{revealed[card.id] ? 'Hide answer' : 'Reveal answer'}</button>
-          <button type="button" onClick={() => { setEditing(card.id); setDraft(card.body); }}>Edit</button>
+          <button type="button" ref={el => { editButtonRefs.current[card.id] = el; }} onClick={() => { setEditing(card.id); setDraft(card.body); handoffFocus(editTextareaRef); }}>Edit</button>
           <button type="button" onClick={() => update(card,{suspended:true})}>Suspend</button>
         </div>
         {revealed[card.id] && previews && <div className={styles.ratings} role="group" aria-label={`Rate recall for ${card.title}`}>
@@ -118,7 +121,7 @@ export default function StudyDesk({ course, coverage, misses, onDue, dueCount, o
             </button>
           ))}
         </div>}
-        {editing === card.id && <><textarea aria-label="Edit card answer" value={draft} onChange={e => setDraft(e.target.value)}/><button type="button" onClick={() => { update(card,{body:draft}); setEditing(null); }}>Save card</button></>}
+        {editing === card.id && <><textarea ref={editTextareaRef} aria-label="Edit card answer" value={draft} onChange={e => setDraft(e.target.value)}/><button type="button" onClick={() => { update(card,{body:draft}); setEditing(null); handoffFocus(() => editButtonRefs.current[card.id] ?? null); }}>Save card</button></>}
       </div>;
     })}<details><summary>Upcoming cards · {future.length}</summary>{future.map(card => <p key={card.id}>{card.title} · {new Date(card.dueAt!).toLocaleDateString()} {sources(card)}</p>)}</details><details><summary>Suspended cards · {items.filter(i => i.kind === 'card' && i.suspended).length}</summary>{items.filter(i => i.kind === 'card' && i.suspended).map(i => <p key={i.id}>{i.title} <button type="button" onClick={() => update(i,{suspended:false})}>Resume</button></p>)}</details></details>
     <details className={styles.panel}><summary>Saved guides and quizzes · {saved.length}</summary>{!saved.length && <p>Saved guides and quizzes will appear here.</p>}{saved.map(i => <div className={`${styles.entry} ${printId === i.id ? styles.printSelected : ''}`} key={i.id}><strong>{i.title}</strong><p>{i.kind === 'guide' ? 'Study guide' : 'Quiz'}</p>{i.body && <p className={styles.pre}>{i.body}</p>}<div className={styles.links}>{sources(i)}</div><div className={styles.actions}>{i.href && <a href={i.href}>Open</a>}{i.kind === 'guide' && <button type="button" onClick={() => printGuide(i.id)}>Print guide</button>}<button type="button" onClick={() => remove(i.id)}>Delete</button></div></div>)}</details>

@@ -1,3 +1,4 @@
+import { desc } from "drizzle-orm";
 import {
   integer,
   sqliteTable,
@@ -184,6 +185,13 @@ export const finalsReviewState = sqliteTable("finals_review_state", {
 }, (table) => [
   primaryKey({ columns: [table.userId, table.course, table.questionId] }),
   index("finals_review_due").on(table.userId, table.course, table.dueAt, table.questionId),
+  index("finals_review_order").on(
+    table.userId,
+    table.course,
+    desc(table.lastSubmissionAt),
+    desc(table.lastSubmissionId),
+    table.questionId,
+  ),
 ]);
 
 export const finalsGuestSteps = sqliteTable("finals_guest_steps", {

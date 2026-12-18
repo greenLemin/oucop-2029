@@ -40,7 +40,7 @@ async function scopeFor(request: Request, context: Context) {
   const catalog = findCourse(course);
   if (!catalog) throw new FinalsError("This course is unavailable.", 404);
   return {
-    user: person.userId, course, courseTitle: catalog.title, data: catalog.data, customOnly: catalog.customOnly,
+    user: person.userId, admin: person.admin, course, courseTitle: catalog.title, data: catalog.data, customOnly: catalog.customOnly,
     clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
   };
 }

@@ -31,14 +31,55 @@ export async function GET(request:Request,{params}:Context) {
     return json({account:user.userId,items:rows.results.map(r=>JSON.parse(r.payload)),next:rows.results.length===50?rows.results.at(-1)?.id:null});
   } catch(e){return errorResponse(e)}
 }
+const MAX_STUDY_BODY_BYTES = 500000;
+
+async function boundedJson(request: Request) {
+  if (!request.headers.get("content-type")?.toLowerCase().includes("application/json") || !request.body) {
+    throw new FinalsError("Invalid study update.", 400);
+  }
+  const rawLength = request.headers.get("content-length");
+  if (rawLength !== null) {
+    const trimmed = rawLength.trim();
+    const len = Number(trimmed);
+    if (!trimmed || !Number.isFinite(len) || len < 0) {
+      throw new FinalsError("Invalid study update.", 400);
+    }
+    if (len > MAX_STUDY_BODY_BYTES) {
+      throw new FinalsError("Study update is too large.", 413);
+    }
+  }
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let body = "";
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_STUDY_BODY_BYTES) {
+        await reader.cancel();
+        throw new FinalsError("Study update is too large.", 413);
+      }
+      body += decoder.decode(value, { stream: true });
+    }
+    try {
+      return JSON.parse(body + decoder.decode()) as unknown;
+    } catch {
+      throw new FinalsError("Invalid study update.", 400);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function POST(request:Request,{params}:Context) {
   try {
     const {userId}=await requireApiUser(request);
     const {course}=await params;
     if(!findCourse(course))throw new FinalsError("Unknown course.",404);
-    if(!request.headers.get("content-type")?.includes("application/json")||Number(request.headers.get("content-length"))>500000)
-      throw new FinalsError("Invalid study update.",400);
-    const result=z.object({account:z.literal(userId),items:z.array(item).min(1).max(20)}).safeParse(await request.json());
+    const payload=await boundedJson(request);
+    const result=z.object({account:z.literal(userId),items:z.array(item).min(1).max(20)}).safeParse(payload);
     if(!result.success||result.data.items.some(i=>i.updatedAt>Date.now()+300000))throw new FinalsError("Refresh to sync these study items.",409);
     const rows=await db().batch(result.data.items.map(i=>db().prepare(
       "INSERT INTO finals_study_items(user_id,course,id,payload,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(user_id,course,id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at WHERE excluded.updated_at>finals_study_items.updated_at")
