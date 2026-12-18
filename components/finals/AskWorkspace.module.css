@@ -187,7 +187,7 @@
   padding: 0 .85rem;
   border-bottom: 1px solid var(--line);
   background: color-mix(in srgb, var(--paper) 92%, transparent);
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(14px);
 }
 .barLeft {
   display: flex;
