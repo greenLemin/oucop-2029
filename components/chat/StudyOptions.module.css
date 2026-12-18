@@ -16,7 +16,7 @@
 .tools select,
 .actions button {
   background: var(--surface, transparent);
-  border: 1px solid var(--line-strong, color-mix(in srgb, currentColor 20%, transparent));
+  border: 1px solid var(--control-line);
   color: var(--ink, inherit);
   border-radius: 10px;
   min-height: 36px;
@@ -150,8 +150,8 @@
 
 .actions button:hover,
 .tools select:hover {
-  background: var(--surface-subtle, #839ba121);
-  border-color: var(--control-line, currentColor);
+  background: var(--surface-subtle);
+  border-color: var(--control-line);
 }
 
 .actions button:disabled {
@@ -162,7 +162,7 @@
 .saved blockquote {
   margin: 10px 0;
   padding-left: 12px;
-  border-left: 3px solid var(--accent-line, #728b97);
+  border-left: 3px solid var(--accent-line);
 }
 
 .passages a,
