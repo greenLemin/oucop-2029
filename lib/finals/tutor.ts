@@ -124,8 +124,29 @@ async function explainQuestion(scope: Scope, { attemptId, qid }: TutorTurn, ques
     });
     return { ...reply, graded };
   } catch (error) {
+    if (isFinalsError(error) && error.status === 429) throw error;
     return { ...unavailable("explain", [], error), graded };
   }
+}
+
+export function extractSavedQuote(rationale: string) {
+  const trimmed = rationale.trim();
+  const marker = "\nCourse evidence: “";
+  const markerIndex = trimmed.lastIndexOf(marker);
+  if (markerIndex >= 0 && trimmed.endsWith("”")) {
+    const extracted = trimmed.slice(markerIndex + marker.length, -1);
+    if (extracted) return extracted;
+  }
+  const prefix = "Course evidence: “";
+  if (trimmed.startsWith(prefix) && trimmed.endsWith("”")) {
+    const extracted = trimmed.slice(prefix.length, -1);
+    if (extracted) return extracted;
+  }
+  if (trimmed.startsWith("“") && trimmed.endsWith("”")) {
+    const extracted = trimmed.slice(1, -1);
+    if (extracted) return extracted;
+  }
+  return trimmed;
 }
 
 async function explanationEvidence(scope: Scope, graded: Awaited<ReturnType<typeof gradedQuestion>>, signal: AbortSignal) {
@@ -138,7 +159,7 @@ async function explanationEvidence(scope: Scope, graded: Awaited<ReturnType<type
   }
 
   const source = scope.customOnly ? feedback.sources[0] : undefined;
-  const savedQuote = feedback.rationale.trim().match(/(?:^|\nCourse evidence: )“([^”]+)”$/)?.[1] ?? feedback.rationale.trim();
+  const savedQuote = extractSavedQuote(feedback.rationale);
   if (scope.customOnly && (!source || !await verifyTeachingQuote(scope, source, savedQuote, signal))) return [];
   const evidence = await retrieveEvidence(scope, question.stem, scope.customOnly ? feedback.objectiveIds[0] : undefined, {
     purpose: scope.customOnly ? "course-ask" : "teaching", maxExcerptChars: 520, signal,
@@ -197,6 +218,7 @@ async function studyReply(
       clientIp: scope.clientIp,
     });
   } catch (error) {
+    if (isFinalsError(error) && error.status === 429) throw error;
     if (scope.customOnly && isFinalsError(error) && error.status === 503 && !evidence.length)
       return { status: "unavailable", title: "Course materials are being prepared", text: error.message };
     return unavailable(mode, evidence, error, scope.customOnly);

@@ -67,10 +67,13 @@ export type CalculationDrillCapabilities = {
   legacyTitles: string[];
 };
 
+export function eligibleCourseTemplates(course: string) {
+  return templates.filter(({ id, courseId }) => courseId === course && id !== "warfarin-weekly-dose-percentage");
+}
+
 export function eligibleTemplates(course: string, objectives: Objective[]) {
   const allowed = new Set(objectives.map(({ id }) => id));
-  return templates.filter(({ id, courseId, objectiveIds }) => courseId === course &&
-    id !== "warfarin-weekly-dose-percentage" && objectiveIds.some((objective) => allowed.has(objective)));
+  return eligibleCourseTemplates(course).filter(({ objectiveIds }) => objectiveIds.some((objective) => allowed.has(objective)));
 }
 
 export function calculationDrillCapabilities(course: string, objectives: Objective[]): CalculationDrillCapabilities {

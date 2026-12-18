@@ -32,38 +32,78 @@ function sendChunkedRequest(
 ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
   return new Promise((resolve, reject) => {
     let settled = false;
+    let responseStarted = false;
+    let requestFailed = false;
+    let nextChunk = 0;
+
+    function finish() {
+      if (!req.destroyed) req.destroy();
+    }
+
+    function fail(err: Error) {
+      if (settled) return;
+      settled = true;
+      finish();
+      reject(err);
+    }
+
+    function writeMore() {
+      if (settled || responseStarted || requestFailed || req.destroyed) return;
+      try {
+        while (nextChunk < chunks.length) {
+          const chunk = chunks[nextChunk++];
+          if (!req.write(chunk)) {
+            req.once("drain", writeMore);
+            return;
+          }
+        }
+        req.end();
+      } catch (err) {
+        fail(err instanceof Error ? err : new Error(String(err)));
+      }
+    }
+
     const req = http.request(
       {
         hostname: baseUrl.hostname,
         port: Number(baseUrl.port),
         path: pathname,
         method: "POST",
+        agent: false,
         headers: {
           ...headers,
           "Transfer-Encoding": "chunked",
         },
       },
       (res) => {
+        responseStarted = true;
         const parts: Buffer[] = [];
         res.on("data", (chunk: Buffer) => parts.push(chunk));
+        res.on("error", (err) => fail(err));
+        res.on("aborted", () => fail(new Error("response aborted")));
+        res.on("close", () => {
+          if (!settled) fail(new Error("response closed before end"));
+        });
         res.on("end", () => {
+          if (settled) return;
           settled = true;
           resolve({
             status: res.statusCode ?? 0,
             headers: res.headers,
             body: Buffer.concat(parts).toString("utf8"),
           });
+          finish();
         });
       },
     );
     req.on("error", (err) => {
-      if (!settled) reject(err);
+      requestFailed = true;
+      // Once the worker has responded, socket errors from an early 413/close
+      // (EPIPE/ECONNRESET) are expected while writing the oversized body.
+      if (responseStarted) return;
+      fail(err);
     });
-    for (const chunk of chunks) {
-      if (req.destroyed) break;
-      req.write(chunk);
-    }
-    if (!req.destroyed) req.end();
+    writeMore();
   });
 }
 
@@ -138,6 +178,26 @@ async function runUnitTests() {
     assert.equal(cancelled, true);
     assert.equal(stream.locked, false);
     assert.ok(pulls <= 3, `expected early cancel after <=3 pulls, got ${pulls}`);
+  }
+
+  // Cancel failure still returns 413 and releases lock
+  {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(10));
+      },
+      cancel() {
+        throw new Error("cancel failed");
+      },
+    });
+    const req = new Request("http://localhost/test", {
+      method: "POST",
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    const res = await readBoundedText(req, 15);
+    assert.deepEqual(res, { ok: false, status: 413 });
+    assert.equal(stream.locked, false);
   }
 
   // Stream error releases reader lock
@@ -269,6 +329,7 @@ async function runWorkerTests() {
       workerUrl,
       "/api/finals/pharmacokinetics/study",
       {
+        Origin: workerOrigin,
         "Content-Type": "application/json; charset=utf-8",
         Cookie: "oucop_access=valid-token",
       },
@@ -282,6 +343,7 @@ async function runWorkerTests() {
       workerUrl,
       "/api/finals/pharmacokinetics/study",
       {
+        Origin: workerOrigin,
         "Content-Type": "application/json",
         Cookie: "oucop_access=valid-token",
       },
@@ -297,6 +359,7 @@ async function runWorkerTests() {
         method: "POST",
         redirect: "manual",
         headers: {
+          Origin: workerOrigin,
           "Content-Type": "application/json",
           Cookie: "oucop_access=valid-token",
         },
@@ -310,6 +373,7 @@ async function runWorkerTests() {
       workerUrl,
       "/api/finals/pharmacokinetics/study",
       {
+        Origin: workerOrigin,
         "Content-Type": "application/json; charset=utf-8",
         Cookie: "oucop_access=valid-token",
       },

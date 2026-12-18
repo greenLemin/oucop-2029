@@ -23,7 +23,11 @@ export async function readBoundedText(
       if (done) break;
       size += value.byteLength;
       if (size > maxBytes) {
-        await reader.cancel();
+        try {
+          await reader.cancel();
+        } catch {
+          // A failed cancel must not turn the size-limit response into a 500.
+        }
         return { ok: false, status: 413 };
       }
       text += decoder.decode(value, { stream: true });
