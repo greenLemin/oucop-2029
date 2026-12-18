@@ -1,7 +1,9 @@
 "use client";
 
+import { useCallback, useMemo } from "react";
 import { Check, ChevronDown, Sparkles } from "lucide-react";
-import { useAnchoredPopover } from "./popover";
+import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
+import { useRovingRadioGroup } from "@/hooks/use-roving-radio";
 import {
   compactModelName,
   effortLabel,
@@ -24,13 +26,51 @@ export function ModelThinkingPicker({
   onSelect,
   disabled,
 }: Props) {
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover("end");
-  const verified = models.filter((m) => m.status === "verified");
+  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({
+    placement: "top",
+    align: "end",
+  });
+  const verified = useMemo(
+    () => models.filter((m) => m.status === "verified"),
+    [models],
+  );
   const active =
     verified.find((m) => m.key === modelKey) ?? verified[0];
   const activeEffort = active?.efforts.includes(effort)
     ? effort
     : (active?.defaultEffort ?? effort);
+
+  const verifiedKeys = useMemo(() => verified.map((m) => m.key), [verified]);
+  const handleSelectModel = useCallback(
+    (nextKey: string) => {
+      const target = verified.find((m) => m.key === nextKey);
+      if (!target) return;
+      const nextEffort = target.efforts.includes(activeEffort)
+        ? activeEffort
+        : target.defaultEffort;
+      onSelect(target.key, nextEffort);
+    },
+    [verified, activeEffort, onSelect],
+  );
+  const modelRadioGroup = useRovingRadioGroup({
+    values: verifiedKeys,
+    value: active?.key,
+    onChange: handleSelectModel,
+  });
+
+  const effortValues = useMemo(() => active?.efforts ?? [], [active]);
+  const handleSelectEffort = useCallback(
+    (level: string) => {
+      if (!active) return;
+      onSelect(active.key, level);
+    },
+    [active, onSelect],
+  );
+  const effortRadioGroup = useRovingRadioGroup({
+    values: effortValues,
+    value: activeEffort,
+    onChange: handleSelectEffort,
+  });
 
   return (
     <div className="chat-picker-wrap">
@@ -79,23 +119,20 @@ export function ModelThinkingPicker({
             </p>
           ) : (
             <div className="chat-model-list" role="radiogroup" aria-label="Model">
-              {verified.map((m) => {
+              {verified.map((m, idx) => {
                 const selected = m.key === active?.key;
+                const radioProps = modelRadioGroup.getRadioProps(idx);
                 return (
                   <button
                     key={m.key}
                     type="button"
                     role="radio"
                     aria-checked={selected}
+                    {...radioProps}
                     className={
                       "chat-model-option" + (selected ? " is-selected" : "")
                     }
-                    onClick={() => {
-                      const nextEffort = m.efforts.includes(activeEffort)
-                        ? activeEffort
-                        : m.defaultEffort;
-                      onSelect(m.key, nextEffort);
-                    }}
+                    onClick={() => handleSelectModel(m.key)}
                   >
                     <span className="chat-model-option-main">
                       <span className="chat-model-option-name">{m.label}</span>
@@ -124,14 +161,16 @@ export function ModelThinkingPicker({
               role="radiogroup"
               aria-label="Thinking depth"
             >
-              {active.efforts.map((level) => {
+              {active.efforts.map((level, idx) => {
                 const selected = level === activeEffort;
+                const radioProps = effortRadioGroup.getRadioProps(idx);
                 return (
                   <button
                     key={level}
                     type="button"
                     role="radio"
                     aria-checked={selected}
+                    {...radioProps}
                     className={
                       "chat-effort-chip" + (selected ? " is-selected" : "")
                     }
