@@ -17,19 +17,95 @@ const thinkingOptions = [];
 const proposalCallsByObjective = new Map();
 let emptyAfterProposalCount = Number.POSITIVE_INFINITY;
 
+let db, bucket;
 const worker = new Miniflare({
   modules: ["index.js", ...chunks].map((file) => ({ type: "ESModule", path: fileURLToPath(new URL(file, server)) })),
   modulesRoot: fileURLToPath(server),
   compatibilityDate: "2026-05-15",
   compatibilityFlags: ["nodejs_compat"],
   d1Databases: { DB: "guest-ai-fixture" },
-  r2Buckets: ["BUCKET"],
+  r2Buckets: ["COURSE_PDFS"],
   bindings: {
-    STUDY_AI_API_KEY: "fixture-ou-key", FINALS_GUEST_SIGNING_KEY: signingSecret,
+    OU_LITELLM_API_KEY: "fixture-ou-key", OU_LITELLM_BASE_URL: "https://litellm.lib.ou.edu/v1",
+    FINALS_GUEST_SIGNING_KEY: signingSecret,
     FINALS_AI_SITE_TOTAL: "113", FINALS_AI_ANON_PER_USER: "30",
     GUIDED_LEARNING_TEXT_MODEL: "fixture-model",
+    SUPABASE_URL: "https://supabase.test", SUPABASE_SECRET_KEY: "test-secret",
   },
   async outboundService(request) {
+    if (request.url.startsWith("https://supabase.test/auth/v1/user")) {
+      const token = (request.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
+      if (!token) return Response.json({ message: "Unauthorized" }, { status: 401 });
+      return Response.json({
+        id: token, email: token + "@sites.test", email_confirmed_at: "2026-01-01T00:00:00Z",
+        app_metadata: { oucop_admin: token === "owner" },
+      });
+    }
+    if (request.url.startsWith("https://supabase.test/rest/v1/rpc/study_batch")) {
+      const { statements } = await request.json();
+      const out = [];
+      for (const { query, args } of statements) {
+        const bound = [];
+        const sql = query
+          .replace(/\(\$1->>?(\d+)\)(?:::bigint)?/g, (_, idx) => {
+            bound.push(args[Number(idx)]);
+            return "?";
+          })
+          .replace(/jsonb_array_elements_text\(\?::jsonb\)/g, "json_each(?)")
+          .replace(/(?<!LIMIT\s+\S+\s+)\bOFFSET\s+(\d+)\b/gi, "LIMIT -1 OFFSET $1")
+          .replace(/\bGREATEST\(/gi, "MAX(")
+          .replace(/\bLEAST\(/gi, "MIN(");
+        try {
+          const res = await db.prepare(sql).bind(...bound).all();
+          out.push({ results: res.results ?? [], meta: { changes: res.meta?.changes ?? 0 }, success: true });
+        } catch (err) {
+          return Response.json({ message: err.message }, { status: 500 });
+        }
+      }
+      return Response.json(out);
+    }
+    if (request.url.startsWith("https://supabase.test/rest/v1/courses")) {
+      const url = new URL(request.url);
+      const courseId = (url.searchParams.get("id") ?? "").replace(/^eq\./, "");
+      const obj = courseId ? await bucket?.head(`finals-index/${courseId}/corpus.json`) : null;
+      if (!obj?.customMetadata) {
+        if ((request.headers.get("accept") ?? "").includes("object+json"))
+          return Response.json({ code: "PGRST116", details: "The result contains 0 rows", hint: null, message: "JSON object requested, multiple (or no) rows returned" }, { status: 406 });
+        return Response.json([]);
+      }
+      const row = { manifest: obj.customMetadata.manifest, revision: obj.customMetadata.revision };
+      return Response.json((request.headers.get("accept") ?? "").includes("object+json") ? row : [row]);
+    }
+    if (request.url.startsWith("https://supabase.test/rest/v1/documents")) {
+      const url = new URL(request.url);
+      const courseId = (url.searchParams.get("course") ?? "").replace(/^eq\./, "");
+      const obj = courseId ? await bucket?.get(`finals-index/${courseId}/corpus.json`) : null;
+      if (!obj) return Response.json([]);
+      const corpus = await obj.json();
+      return Response.json(corpus.documents ?? []);
+    }
+    if (request.url.startsWith("https://supabase.test/rest/v1/pages")) {
+      const url = new URL(request.url);
+      const courseId = (url.searchParams.get("course") ?? "").replace(/^eq\./, "");
+      const obj = courseId ? await bucket?.get(`finals-index/${courseId}/corpus.json`) : null;
+      if (!obj) return Response.json([]);
+      const corpus = await obj.json();
+      const pageMap = new Map((corpus.pages ?? []).map((p) => [p.documentId + ":" + p.page, p]));
+      const allPages = (corpus.documents ?? []).flatMap((doc) =>
+        Array.from({ length: doc.pages }, (_, i) => {
+          const page = i + 1;
+          const found = pageMap.get(doc.id + ":" + page);
+          return { documentId: doc.id, page, purpose: found?.purpose ?? "noncontent", text: found?.text ?? "" };
+        }),
+      );
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      const limit = url.searchParams.get("limit");
+      if (limit !== null) return Response.json(allPages.slice(offset, offset + Number(limit)));
+      return Response.json(allPages);
+    }
+    if (request.url.startsWith("https://supabase.test/rest/v1/")) {
+      return Response.json([]);
+    }
     ++modelCalls;
     const { messages, chat_template_kwargs } = await request.json();
     thinkingOptions.push(Boolean(chat_template_kwargs));
@@ -75,12 +151,13 @@ const worker = new Miniflare({
 
 const origin = "http://localhost";
 const guestEndpoint = (id) => `${origin}/api/finals/${id}/guest-ai`;
-const authHeaders = (user) => ({ "oai-authenticated-user-id": user, "oai-authenticated-user-email": `${user}@sites.test` });
+const authHeaders = (user) => ({ Cookie: `oucop_access=${user}` });
 const headers = (cookie, extra = {}) => ({ "Content-Type": "application/json", Origin: origin, ...(cookie ? { Cookie: cookie } : {}), ...extra });
 async function post(path, body, { cookie, user, originHeader = origin, status } = {}) {
+  const cookies = [cookie, user ? `oucop_access=${user}` : null].filter(Boolean).join("; ");
   const response = await worker.dispatchFetch(path, {
     method: "POST", headers: { "Content-Type": "application/json", ...(originHeader ? { Origin: originHeader } : {}),
-      ...(cookie ? { Cookie: cookie } : {}), ...(user ? authHeaders(user) : {}) },
+      ...(cookies ? { Cookie: cookies } : {}) },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
   const text = await response.text();
@@ -94,7 +171,7 @@ function cookieFrom(response) {
   return setCookie.split(";")[0];
 }
 
-const db = await worker.getD1Database("DB");
+db = await worker.getD1Database("DB");
 try {
   for (const file of (await readdir(new URL("../drizzle/", import.meta.url))).filter((name) => name.endsWith(".sql")).sort()) {
     const sql = await readFile(new URL("../drizzle/" + file, import.meta.url), "utf8");
@@ -107,7 +184,7 @@ try {
   const premade = courseData.exams.V1[0];
   const documents = courseData.documents.map(({ id, sha256, pages }) => ({ id, sha256, pages })).sort((a, b) => a.id.localeCompare(b.id));
   const manifest = createHash("sha256").update(JSON.stringify(documents.map(({ id, sha256, pages }) => [id, sha256, pages]))).digest("hex");
-  const bucket = await worker.getR2Bucket("BUCKET");
+  bucket = await worker.getR2Bucket("COURSE_PDFS");
   await bucket.put(`finals-index/${course}/corpus.json`, JSON.stringify({ course, documents,
     pages: [
       { ...pinned, purpose: "teaching", text: objective.title + " " + proof },
@@ -197,11 +274,29 @@ try {
     .bind(guestReport.body.id).first();
   assert.deepEqual({ status: guestReportRow.status, subject: guestReportRow.subject },
     { status: "needs_owner", subject: "" }, "guest reports enter the owner queue");
+  const spoofedArtifactId = crypto.randomUUID();
+  const mismatchedAiReport = await post(guestEndpoint(hybridCourse), {
+    action: "report-question", category: "rationale", attemptId: guestReportAttemptId,
+    source: { kind: "ai", artifact: hybridReady.body.artifact, artifactId: spoofedArtifactId, qid: hybridArtifact.questions[0].id },
+  }, { cookie: hybridCookie, status: 422 });
+  assert.equal(mismatchedAiReport.response.status, 422, "guest AI report rejects mismatched artifactId");
+  const spoofedCount = await db.prepare("SELECT COUNT(*) AS total FROM finals_question_reports WHERE subject=?")
+    .bind("ai:" + spoofedArtifactId).first();
+  assert.equal(spoofedCount.total, 0, "mismatched guest AI report inserts no database row");
+
   const aiReport = await post(guestEndpoint(hybridCourse), {
     action: "report-question", category: "rationale", attemptId: guestReportAttemptId,
     source: { kind: "ai", artifact: hybridReady.body.artifact, artifactId: hybridId, qid: hybridArtifact.questions[0].id },
   }, { cookie: hybridCookie, status: 200 });
   assert.equal(aiReport.body.status, "needs_owner", "signed guest AI artifacts can be reported");
+  const aiReportRow = await db.prepare("SELECT subject FROM finals_question_reports WHERE id=?")
+    .bind(aiReport.body.id).first();
+  assert.equal(aiReportRow.subject, "ai:" + hybridId, "guest AI report keys subject on verified artifact.id");
+  const aiReportDuplicate = await post(guestEndpoint(hybridCourse), {
+    action: "report-question", category: "answer_key", attemptId: crypto.randomUUID(),
+    source: { kind: "ai", artifact: hybridReady.body.artifact, artifactId: hybridId, qid: hybridArtifact.questions[0].id },
+  }, { cookie: hybridCookie, status: 200 });
+  assert.equal(aiReportDuplicate.body.id, aiReport.body.id, "repeated guest AI reports deduplicate on verified artifact.id");
 
   const plan = await post(guestEndpoint(course), { action: "tutor", mode: "plan", text: "Make a short study plan",
     objectiveResults: [{ id: objective.id, correct: 1, total: 4 }] }, { status: 200 });
@@ -264,6 +359,12 @@ try {
   const anonymousRows = await db.prepare("SELECT COUNT(*) AS total FROM finals_ai_calls").first();
   assert.equal(anonymousRows.total, beforeGuestReplyRows + 35, "recordCall records usage without capping guest requests");
 
+  const pkData = JSON.parse(await readFile(new URL("../data/pharmacokinetics.json", import.meta.url), "utf8"));
+  const pkDocs = pkData.documents.map(({ id, sha256, pages }) => ({ id, sha256, pages })).sort((a, b) => a.id.localeCompare(b.id));
+  const pkManifest = createHash("sha256").update(JSON.stringify(pkDocs.map(({ id, sha256, pages }) => [id, sha256, pages]))).digest("hex");
+  await bucket.put("finals-index/pharmacokinetics/corpus.json", JSON.stringify({ course: "pharmacokinetics", documents: pkDocs, pages: pkData.pages }), {
+    customMetadata: { revision: "guest-ai-fixture", manifest: pkManifest },
+  });
   const calcStatus = await worker.dispatchFetch(guestEndpoint("pharmacokinetics"), { headers: headers() });
   assert.equal(calcStatus.status, 200);
   const calcInfo = await calcStatus.json();
@@ -436,8 +537,12 @@ try {
   const fallbackSecretWorker = new Miniflare({
     modules: ["index.js", ...chunks].map((file) => ({ type: "ESModule", path: fileURLToPath(new URL(file, server)) })),
     modulesRoot: fileURLToPath(server), compatibilityDate: "2026-05-15", compatibilityFlags: ["nodejs_compat"],
-    d1Databases: { DB: "guest-ai-fallback-signing" }, r2Buckets: ["BUCKET"],
-    bindings: { STUDY_AI_API_KEY: "fixture-ou-key" },
+    d1Databases: { DB: "guest-ai-fallback-signing" }, r2Buckets: ["COURSE_PDFS"],
+    bindings: {
+      OU_LITELLM_API_KEY: "fixture-ou-key", OU_LITELLM_BASE_URL: "https://litellm.lib.ou.edu/v1",
+      SUPABASE_URL: "https://supabase.test", SUPABASE_SECRET_KEY: "test-secret",
+    },
+    async outboundService() { return Response.json([]); },
   });
   try {
     const status = await fallbackSecretWorker.dispatchFetch(guestEndpoint("pharmacokinetics"));

@@ -241,6 +241,22 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
   const prior = await db().prepare(`SELECT * FROM finals_question_reports
     WHERE course=? AND subject=? AND question_id=? AND based_on=?`).bind(scope.course, subject, input.qid, basedOn).first<Report>();
   if (!prior) throw new FinalsError("You’ve reached the question report limit. Try again tomorrow.", 429);
+  if (subject === "" && prior.status === "needs_owner" && prior.reporter_id.startsWith("p2guest:")) {
+    const promoted = await db().prepare(`UPDATE finals_question_reports
+      SET reporter_id=?,attempt_id=?,category=?,status='pending',updated_at=?
+      WHERE id=? AND subject='' AND status='needs_owner' AND substr(reporter_id,1,8)='p2guest:'
+        AND NOT EXISTS (SELECT 1 FROM finals_report_proposals WHERE report_id=finals_question_reports.id)
+        AND (SELECT COUNT(*) FROM finals_question_reports WHERE reporter_id=? AND created_at>=?)<12
+      RETURNING *`)
+      .bind(scope.user, input.attemptId, input.category, now, prior.id, scope.user, now - 86_400_000)
+      .first<Report>();
+    if (promoted) return processReport(promoted);
+    const currentRow = await findReport(prior.id);
+    const hasProposal = await db().prepare("SELECT 1 FROM finals_report_proposals WHERE report_id=?").bind(prior.id).first();
+    if (currentRow.status === "needs_owner" && currentRow.reporter_id.startsWith("p2guest:") && !hasProposal)
+      throw new FinalsError("You’ve reached the question report limit. Try again tomorrow.", 429);
+    return publicReport(currentRow);
+  }
   return publicReport(prior);
 }
 
