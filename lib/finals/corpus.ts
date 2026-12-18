@@ -1,4 +1,5 @@
 import {admitProviderCall,releaseProviderCall,type AdmissionInput} from "./ai-admission";
+import {settleCleanup} from "../worker-context";
 import { database } from "@/db";
 
 import { z } from "zod";
@@ -368,7 +369,7 @@ async function embeddings(input: string[], signal?: AbortSignal, timeoutMs = 25_
   const user=identity??{user:"index-service",pool:"diagnostic"};
   if(!config.OU_LITELLM_API_KEY?.trim()||config.FINALS_LIVE_AI==="false"||(timeoutMs<=10_000&&queryEmbeddingCooldownUntil>Date.now()))throw new EmbeddingError();
   const lease=await admitProviderCall(user);
-  try{return await requestEmbeddings(input,signal,timeoutMs)}finally{await releaseProviderCall(lease).catch(()=>{})}
+  try{return await requestEmbeddings(input,signal,timeoutMs)}finally{await settleCleanup(releaseProviderCall(lease))}
 }
 async function requestEmbeddings(input: string[], signal: AbortSignal|undefined, timeoutMs:number): Promise<EmbeddingResult> {
   signal?.throwIfAborted();
