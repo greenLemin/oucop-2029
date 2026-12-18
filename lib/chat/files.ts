@@ -1,3 +1,4 @@
+import { stripNulBytes } from "@/db";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 
 const MAX_FILE = 25 * 1024 * 1024;
@@ -383,8 +384,16 @@ export async function saveExtractedPages(
     .bind(id, thread, user)
     .first();
   if (!row) throw new FinalsError("File not found.", 404);
-  const statements = pages.map((page, i) =>
-    db()
+  const statements = pages.map((page, i) => {
+    const locator = page.locator
+      ? {
+          ...page.locator,
+          ...(page.locator.section !== undefined && {
+            section: stripNulBytes(page.locator.section),
+          }),
+        }
+      : {};
+    return db()
       .prepare(
         "INSERT INTO chat_attachment_chunks (id, attachment_id, ordinal, content, locator) VALUES (?, ?, ?, ?, ?) ON CONFLICT (attachment_id, ordinal) DO UPDATE SET content = excluded.content, locator = excluded.locator",
       )
@@ -392,10 +401,10 @@ export async function saveExtractedPages(
         crypto.randomUUID(),
         id,
         offset + i,
-        page.content,
-        JSON.stringify(page.locator ?? {}),
-      ),
-  );
+        stripNulBytes(page.content),
+        JSON.stringify(locator),
+      );
+  });
   statements.push(
     db()
       .prepare(
@@ -422,7 +431,7 @@ export async function indexTextAttachment(
     range: { offset: 0, length: 1_000_000 },
   });
   if (!object) throw new FinalsError("File not found.", 404);
-  const text = (await object.text()).slice(0, 1000000);
+  const text = stripNulBytes((await object.text()).slice(0, 1000000));
   const chunks = text.match(/[\s\S]{1,4000}/g) ?? [];
   const statements = chunks.map((content, ordinal) =>
     db()
