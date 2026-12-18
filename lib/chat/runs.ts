@@ -384,73 +384,13 @@ async function startRunWithinBudget(
     if (delay === undefined) return;
     heartbeatTimer = setTimeout(runHeartbeat, delay);
   };
-  const runHeartbeat = () => {
-    heartbeatTimer = undefined;
-    if (heartbeatStopped || finalizing || finalized || signal.aborted) return;
-    if (heartbeatTask) {
-      scheduleHeartbeat();
-      return;
-    }
-    if (heartbeatDelay() === undefined) return;
-    const epoch = heartbeatEpoch;
-    const pollOnly =
-      remainingSubrequests(postStreamReserve + CANCELLATION_RESERVE) <= 0;
-    heartbeatTicks++;
-    let task: Promise<void> | undefined;
-    const guarded = (work: () => Promise<void>) =>
-      Promise.resolve()
-        .then(work)
-        .catch(() => {})
-        .finally(() => {
-          if (heartbeatTask === task) heartbeatTask = null;
-          if (!heartbeatStopped && !finalizing && !finalized && !signal.aborted)
-            scheduleHeartbeat();
-        });
-    if (pollOnly) {
-      task = guarded(async () => {
-        const stopped = await runCancelled(owner, threadId, options.id);
-        if (finalizing || finalized || epoch !== heartbeatEpoch) return;
-        if (stopped) {
-          cancelled = true;
-          stopper.abort();
-          stopHeartbeat();
-        }
-      });
-    } else {
-      task = guarded(async () => {
-        const result = await save("pending");
-        if (finalizing || finalized || epoch !== heartbeatEpoch) return;
-        if (result.completed) return;
-        if (result.rejected) {
-          heartbeatFailure = new FinalsError(
-            "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
-            429,
-          );
-          finalized = true;
-          stopper.abort();
-          stopHeartbeat();
-          return;
-        }
-        if (!result.saved) return;
-        if (result.cancelled) {
-          cancelled = true;
-          stopper.abort();
-          stopHeartbeat();
-        }
-      });
-    }
-    heartbeatTask = task;
-  };
-  const drainHeartbeat = async () => {
-    pauseHeartbeat();
-    const task = heartbeatTask;
-    if (task) await task.catch(() => {});
-  };
-  const isStopped = () =>
-    cancelled || request.signal.aborted || stopper.signal.aborted;
   let text = "";
   let reasoning = "";
   let reasoningSummary = "";
+  let lastSavedText = "";
+  let lastSavedReasoning = "";
+  let lastSavedReasoningSummary = "";
+  let streaming = false;
   let usage: Usage | undefined;
   let citations: Citation[] = [];
   const statusEvents: string[] = [];
@@ -486,6 +426,90 @@ async function startRunWithinBudget(
       },
       guest,
     );
+  const runHeartbeat = () => {
+    heartbeatTimer = undefined;
+    if (heartbeatStopped || finalizing || finalized || signal.aborted) return;
+    if (heartbeatTask) {
+      scheduleHeartbeat();
+      return;
+    }
+    if (heartbeatDelay() === undefined) return;
+    const epoch = heartbeatEpoch;
+    const pollOnly =
+      remainingSubrequests(postStreamReserve + CANCELLATION_RESERVE) <= 0;
+    const dirty =
+      streaming &&
+      (text !== lastSavedText ||
+        reasoning !== lastSavedReasoning ||
+        reasoningSummary !== lastSavedReasoningSummary);
+    heartbeatTicks++;
+    let task: Promise<void> | undefined;
+    const guarded = (work: () => Promise<void>) =>
+      Promise.resolve()
+        .then(work)
+        .catch((error) => {
+          console.warn(
+            tutor ? "course_tutor_checkpoint" : "private_chat_checkpoint",
+            {
+              runId: options.id,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          );
+        })
+        .finally(() => {
+          if (heartbeatTask === task) heartbeatTask = null;
+          if (!heartbeatStopped && !finalizing && !finalized && !signal.aborted)
+            scheduleHeartbeat();
+        });
+    if (pollOnly || !dirty) {
+      task = guarded(async () => {
+        const stopped = await runCancelled(owner, threadId, options.id);
+        if (finalizing || finalized || epoch !== heartbeatEpoch) return;
+        if (stopped) {
+          cancelled = true;
+          stopper.abort();
+          stopHeartbeat();
+        }
+      });
+    } else {
+      const snapText = text;
+      const snapReasoning = reasoning;
+      const snapReasoningSummary = reasoningSummary;
+      task = guarded(async () => {
+        const result = await save("pending");
+        if (result.saved) {
+          lastSavedText = snapText;
+          lastSavedReasoning = snapReasoning;
+          lastSavedReasoningSummary = snapReasoningSummary;
+        }
+        if (finalizing || finalized || epoch !== heartbeatEpoch) return;
+        if (result.completed) return;
+        if (result.rejected) {
+          heartbeatFailure = new FinalsError(
+            "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
+            429,
+          );
+          finalized = true;
+          stopper.abort();
+          stopHeartbeat();
+          return;
+        }
+        if (result.cancelled || !result.saved) {
+          cancelled = true;
+          stopper.abort();
+          stopHeartbeat();
+        }
+      });
+    }
+    heartbeatTask = task;
+  };
+  const drainHeartbeat = async () => {
+    pauseHeartbeat();
+    const task = heartbeatTask;
+    if (task) await task.catch(() => {});
+  };
+  const isStopped = () =>
+    cancelled || request.signal.aborted || stopper.signal.aborted;
   void writer.closed.catch(() => {
     cancelled = true;
     stopper.abort();
@@ -685,33 +709,39 @@ async function startRunWithinBudget(
         text = parsed.data.title;
         await emit("delta", { text });
       } else {
-        const result = await streamCompletion({
-          key: registry.key,
-          alias: model.alias,
-          effort: options.effort,
-          signal,
-          messages,
-          includeUsage: model.includeUsage,
-          callbacks: {
-            async delta(delta) {
-              if (text.length + delta.length > answerLimit)
-                throw new ProviderError("output_limit");
-              text += delta;
-              await emit("delta", { text: delta });
+        streaming = true;
+        let result;
+        try {
+          result = await streamCompletion({
+            key: registry.key,
+            alias: model.alias,
+            effort: options.effort,
+            signal,
+            messages,
+            includeUsage: model.includeUsage,
+            callbacks: {
+              async delta(delta) {
+                if (text.length + delta.length > answerLimit)
+                  throw new ProviderError("output_limit");
+                text += delta;
+                await emit("delta", { text: delta });
+              },
+              async reasoning(delta, summary) {
+                const buffer = summary ? reasoningSummary : reasoning;
+                const allowed = delta.slice(0, reasoningLimit - buffer.length);
+                if (!allowed) return;
+                if (summary) reasoningSummary += allowed;
+                else reasoning += allowed;
+                await emit("reasoning", { text: allowed, summary });
+              },
+              usage(value) {
+                usage = { ...value, context: model.context, estimated: false };
+              },
             },
-            async reasoning(delta, summary) {
-              const buffer = summary ? reasoningSummary : reasoning;
-              const allowed = delta.slice(0, reasoningLimit - buffer.length);
-              if (!allowed) return;
-              if (summary) reasoningSummary += allowed;
-              else reasoning += allowed;
-              await emit("reasoning", { text: allowed, summary });
-            },
-            usage(value) {
-              usage = { ...value, context: model.context, estimated: false };
-            },
-          },
-        });
+          });
+        } finally {
+          streaming = false;
+        }
         if (!text.trim()) throw new ProviderError("empty_answer");
         text = text.replace(/\[S\d+(?:,\s*S\d+)+\]/gi, (group) => group.replace(/,\s*/g, "]["));
         {

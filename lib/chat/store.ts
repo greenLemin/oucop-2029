@@ -1325,7 +1325,9 @@ export async function saveRun(
     ) - 1;
   }
   const result = await db().batch(statements);
-  const updated = result[messageIdx]?.meta.changes === 1;
+  const updated =
+    result[messageIdx]?.meta.changes === 1 &&
+    result[runIdx]?.meta.changes === 1;
   let rejected = false;
   if (!updated && guestQuota) {
     const allowed = await db()
