@@ -1108,7 +1108,7 @@ export async function retrieveWorkspaceCourseEvidence(
         )
         .map((doc) => doc.id);
   const excludedPurposes: PagePurpose[] = hint ? ["noncontent", "key"] : ["noncontent"];
-  const queryVector = embedding?.alias === model && embedding.values.length >= requestedDimensions
+  const queryVector = embeddingAliasCompatible(embedding?.alias) && embedding && embedding.values.length >= requestedDimensions
     ? Array.from(embedding.values.slice(0, requestedDimensions))
     : undefined;
 
@@ -1201,7 +1201,7 @@ export async function retrieveWorkspaceMultiCourseEvidence(
 
   const exactTexts = [...exactByCourse.values()].flat().map(({ text }) => text);
   const terms = askTerms([query, ...exactTexts].join(" ")).slice(0, 24);
-  const queryVector = embedding?.alias === model && embedding.values.length >= requestedDimensions
+  const queryVector = embeddingAliasCompatible(embedding?.alias) && embedding && embedding.values.length >= requestedDimensions
     ? Array.from(embedding.values.slice(0, requestedDimensions))
     : undefined;
   const excludedPurposes: PagePurpose[] = hint ? ["noncontent", "key"] : ["noncontent"];
