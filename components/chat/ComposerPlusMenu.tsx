@@ -45,29 +45,24 @@ export function ComposerPlusMenu({
   onOpenFiles,
   disabled,
 }: Props) {
-  const { id, triggerRef, popoverRef, open, close } =
+  const { close, triggerProps, popoverProps } =
     useAnchoredPopover("start");
 
   return (
     <div className="chat-plus-wrap">
       <button
-        ref={triggerRef}
+        {...triggerProps}
         type="button"
         className="chat-plus-btn"
-        popoverTarget={id}
         aria-label="Add files, study modes, or skills"
-        aria-expanded={open}
         disabled={disabled}
       >
         <Plus size={18} aria-hidden="true" />
       </button>
 
       <div
-        id={id}
-        ref={popoverRef}
-        popover="auto"
+        {...popoverProps("group")}
         className="chat-popover chat-plus-popover"
-        data-align="start"
         aria-label="Composer options"
       >
         <button

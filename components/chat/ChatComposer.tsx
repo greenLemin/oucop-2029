@@ -63,9 +63,8 @@ export function ChatComposer(props: Props) {
   const [dragging, setDragging] = useState(false);
   const [skillIndex, setSkillIndex] = useState(0);
   const {
-    id: ringPopoverId,
-    triggerRef: ringTriggerRef,
-    popoverRef: ringPopoverRef,
+    triggerProps: ringTriggerProps,
+    popoverProps: ringPopoverProps,
   } = useAnchoredPopover("end");
 
   const triggerMatch = /(?:^|\s)[@/]([a-z0-9-]*)$/i.exec(props.text);
@@ -359,10 +358,9 @@ export function ChatComposer(props: Props) {
           <div className="chat-composer-right">
             <div className="chat-ring-wrap">
               <button
-                ref={ringTriggerRef}
+                {...ringTriggerProps}
                 type="button"
                 className={"chat-context-ring " + ringTone}
-                popoverTarget={ringPopoverId}
                 aria-label={`Memory used: ${Math.round(clampedPct)}%`}
                 title={`Memory: ${Math.round(clampedPct)}% used`}
               >
@@ -391,11 +389,9 @@ export function ChatComposer(props: Props) {
                 </svg>
               </button>
               <div
-                id={ringPopoverId}
-                ref={ringPopoverRef}
-                popover="auto"
+                {...ringPopoverProps("dialog")}
                 className="chat-popover chat-ring-popover"
-                data-align="end"
+                aria-label="Conversation memory"
               >
                 <strong>Conversation memory</strong>
                 <p>

@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
+export type PopoverRole = "dialog" | "group";
+
 export function useAnchoredMenu(
   placement: "top" | "bottom" = "bottom",
   align: "start" | "end" = "end",
@@ -75,5 +77,21 @@ export function useAnchoredMenu(
     }
   }, []);
 
-  return { id, triggerRef, popoverRef, open, close };
+  const triggerProps = {
+    ref: triggerRef,
+    popoverTarget: id,
+    "aria-expanded": open,
+    "aria-controls": id,
+  };
+
+  const popoverProps = (role: PopoverRole = "dialog") => ({
+    ref: popoverRef,
+    id,
+    popover: "auto" as const,
+    role,
+    "data-placement": placement,
+    "data-align": align,
+  });
+
+  return { id, triggerRef, popoverRef, open, close, triggerProps, popoverProps };
 }

@@ -150,11 +150,9 @@ export function Tutor({
   const drafts = useRef(new Map<string, string>());
   const followLatest = useRef(true);
   const {
-    id: optionsId,
-    triggerRef: optionsTriggerRef,
-    popoverRef: optionsPopoverRef,
-    open: optionsOpen,
     close: closeOptionsMenu,
+    triggerProps: optionsTriggerProps,
+    popoverProps: optionsPopoverProps,
   } = useAnchoredMenu("top", "start");
 
   useEffect(() => {
@@ -532,23 +530,17 @@ export function Tutor({
             {!linkedAsk && (
               <>
                 <button
-                  ref={optionsTriggerRef}
+                  {...optionsTriggerProps}
                   type="button"
                   className={askStyles.optionsTrigger}
-                  popoverTarget={optionsId}
-                  aria-expanded={optionsOpen}
                   aria-label="Study options"
                 >
                   <SlidersHorizontal size={14} aria-hidden="true" />
                   <span>Study options</span>
                 </button>
                 <div
-                  ref={optionsPopoverRef}
-                  id={optionsId}
-                  popover="auto"
+                  {...optionsPopoverProps("dialog")}
                   className={"app-popover " + askStyles.optionsPopover}
-                  data-placement="top"
-                  data-align="start"
                   aria-label="Study options"
                 >
                   {!askOnly && (
@@ -722,7 +714,7 @@ export function Tutor({
                     ? `Ask a question about ${title} with exact-page citations from your course PDFs.`
                     : `Ask questions, quiz yourself, or map out a study plan for ${title}.`}
                 </p>
-                <div className={askStyles.starters} aria-label="Suggested prompts">
+                <div className={askStyles.starters} role="group" aria-label="Suggested prompts">
                   {starters.map(({ label, icon: Icon, mode: starterMode, text }) => (
                     <button
                       key={label}
@@ -788,9 +780,11 @@ export function Tutor({
                   </li>
                 )}
                 {running && (
-                  <li className={askStyles.working} role="status">
-                    <LoaderCircle size={17} aria-hidden="true" />
-                    <span>Thinking…</span>
+                  <li>
+                    <div className={askStyles.working} role="status">
+                      <LoaderCircle size={17} aria-hidden="true" />
+                      <span>Thinking…</span>
+                    </div>
                   </li>
                 )}
               </ol>

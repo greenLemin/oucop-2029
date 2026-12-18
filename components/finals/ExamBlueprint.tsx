@@ -49,7 +49,7 @@ export function ExamBlueprint({ course, documents, coverage, total, calculations
     <div className={styles.presets} role="group" aria-label="Exam presets">
       <strong>Presets</strong>
       {[["quick", "Quick · 5"], ["weak", "Weak areas · 10"], ["simulation", "Exam simulation"], ["challenge", "Challenge · 10"]].map(([id, label]) =>
-        id === "weak" && !weak.length ? null : <button type="button" key={id} onClick={() => preset(id)}>{label}</button>
+        id === "weak" && !weak.length ? null : <button type="button" key={id} aria-pressed={settings.preset === id} onClick={() => preset(id)}>{label}</button>
       )}
     </div>
     <div className={styles.row}><label className="field">Difficulty <select value={settings.difficulty ?? "mixed"} onChange={(event) => onChange({ ...settings, preset: "custom", difficulty: event.target.value as NonNullable<BlueprintSettings["difficulty"]> } as BlueprintSettings)}><option value="mixed">Mixed</option><option value="foundational">Foundational</option><option value="applied">Applied</option><option value="challenging">Challenging</option></select></label><span>{calculations > 0 && `${total - calculations} multiple choice · ${calculations} calculations · `}{settings.mode==="study"?"Immediate feedback":"Feedback after submission"}{settings.minutes?" · "+settings.minutes+" min":""}</span></div>

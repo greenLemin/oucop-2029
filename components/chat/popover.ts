@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
+export type PopoverRole = "dialog" | "group";
+
 export function useAnchoredPopover(align: "start" | "end") {
   const id = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -68,5 +70,20 @@ export function useAnchoredPopover(align: "start" | "end") {
     }
   }, []);
 
-  return { id, triggerRef, popoverRef, open, close };
+  const triggerProps = {
+    ref: triggerRef,
+    popoverTarget: id,
+    "aria-expanded": open,
+    "aria-controls": id,
+  };
+
+  const popoverProps = (role: PopoverRole = "dialog") => ({
+    ref: popoverRef,
+    id,
+    popover: "auto" as const,
+    role,
+    "data-align": align,
+  });
+
+  return { id, triggerRef, popoverRef, open, close, triggerProps, popoverProps };
 }

@@ -30,16 +30,16 @@ const shortcuts = [
 ] as const;
 
 function StudyTools({ book, list }: { book: Book; list: boolean }) {
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu();
+  const { close, triggerProps, popoverProps } = useAnchoredMenu();
   const label = "Study tools for " + book.title;
   return <>
-    <button type="button" className="book-tools" ref={triggerRef} popoverTarget={id}
-      aria-label={label} title={label} aria-expanded={open}>
+    <button type="button" className="book-tools" {...triggerProps}
+      aria-label={label} title={label}>
       <span>{list ? "Study tools" : `${book.exams} exams · ${book.documents} PDFs`}</span>
       <Ellipsis size={20} aria-hidden />
     </button>
-    <div ref={popoverRef} id={id} popover="auto" className="app-popover app-popover-menu book-menu"
-      data-align="end" aria-label={label} role="group">
+    <div {...popoverProps("group")} className="app-popover app-popover-menu book-menu"
+      aria-label={label}>
       <div className="app-popover-heading">{book.title}</div>
       {shortcuts.map(([title, query, Icon]) => (
         <a className="app-popover-item" key={query} href={courseLink(book.id) + (query === "?view=tutor" && book.customOnly ? "?view=ask" : query)} onClick={close}>

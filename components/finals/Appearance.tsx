@@ -60,7 +60,7 @@ export function AppearanceControl({
 }) {
   const preference = useSyncExternalStore<ThemePreference | null>(subscribe, currentPreference, () => null);
   const osDark = useSyncExternalStore(subscribeOsDark, currentOsDark, () => false);
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu(placement, align);
+  const { close, triggerProps, popoverProps } = useAnchoredMenu(placement, align);
 
   function choose(next: ThemePreference) {
     applyPreference(next);
@@ -107,11 +107,9 @@ export function AppearanceControl({
   return (
     <>
       <button
-        ref={triggerRef}
+        {...triggerProps}
         type="button"
         className={variant === "sidebar" ? "theme-sidebar-row" : "theme-trigger"}
-        popoverTarget={id}
-        aria-expanded={open}
         aria-label={variant === "sidebar" ? `Appearance: ${activeLabel}` : "Appearance"}
         title="Appearance"
         disabled={preference === null}
@@ -126,12 +124,8 @@ export function AppearanceControl({
       </button>
 
       <div
-        ref={popoverRef}
-        id={id}
-        popover="auto"
+        {...popoverProps("group")}
         className="app-popover app-popover-menu"
-        data-placement={placement}
-        data-align={align}
         aria-label="Theme preference"
         onKeyDown={onMenuKeyDown}
       >

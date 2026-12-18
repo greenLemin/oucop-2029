@@ -24,7 +24,7 @@ export function ModelThinkingPicker({
   onSelect,
   disabled,
 }: Props) {
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover("end");
+  const { close, triggerProps, popoverProps } = useAnchoredPopover("end");
   const verified = models.filter((m) => m.status === "verified");
   const active =
     verified.find((m) => m.key === modelKey) ?? verified[0];
@@ -35,11 +35,9 @@ export function ModelThinkingPicker({
   return (
     <div className="chat-picker-wrap">
       <button
-        ref={triggerRef}
+        {...triggerProps}
         type="button"
         className="chat-model-pill"
-        popoverTarget={id}
-        aria-expanded={open}
         disabled={disabled || verified.length === 0}
         title={
           active
@@ -64,11 +62,8 @@ export function ModelThinkingPicker({
       </button>
 
       <div
-        id={id}
-        ref={popoverRef}
-        popover="auto"
+        {...popoverProps("dialog")}
         className="chat-popover chat-model-popover"
-        data-align="end"
         aria-label="Model and thinking level"
       >
         <div className="chat-popover-section">

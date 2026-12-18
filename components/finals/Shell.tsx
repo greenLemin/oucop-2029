@@ -25,7 +25,7 @@ function CourseSwitcher({
   currentCourse: HeaderCourseOption;
   courses: HeaderCourseOption[];
 }) {
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu("bottom", "start");
+  const { close, triggerProps, popoverProps } = useAnchoredMenu("bottom", "start");
 
   function onMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") {
@@ -50,11 +50,9 @@ function CourseSwitcher({
     <>
       <span className="header-sep" aria-hidden="true">/</span>
       <button
-        ref={triggerRef}
+        {...triggerProps}
         type="button"
         className="course-switcher-trigger"
-        popoverTarget={id}
-        aria-expanded={open}
         aria-label={`Switch course, current: ${currentCourse.title}`}
       >
         <span className="course-switcher-label">Courses</span>
@@ -62,12 +60,8 @@ function CourseSwitcher({
       </button>
 
       <div
-        ref={popoverRef}
-        id={id}
-        popover="auto"
+        {...popoverProps("group")}
         className="app-popover app-popover-courses"
-        data-placement="bottom"
-        data-align="start"
         aria-label="Switch course"
         onKeyDown={onMenuKeyDown}
       >

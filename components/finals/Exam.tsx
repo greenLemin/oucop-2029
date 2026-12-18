@@ -447,7 +447,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
   return <div className={`workspace ${styles.exam}`} style={{ marginTop: 0 }}>
     {!submitted ? (
-      <div className="exam-status-bar" aria-label="Exam status">
+      <section className="exam-status-bar" aria-label="Exam status">
         <div className="exam-status-row">
           <div className="exam-status-left">
             <strong style={{ fontSize: ".95rem" }}>{attempt.title}</strong>
@@ -486,7 +486,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         <div className="progress-track exam-top-progress" role="progressbar" aria-label="Questions answered" aria-valuemin={0} aria-valuemax={attempt.total} aria-valuenow={answered}>
           <div className="progress-fill" style={{ width: `${answeredPct}%` }} />
         </div>
-      </div>
+      </section>
     ) : (
       <div className="panel-split">
         <div>
@@ -745,7 +745,7 @@ function QuestionStem({ text }: { text: string }) {
       <table><caption className="sr-only">Question data</caption>
         <thead><tr>{head.map((label, col) => <th scope="col" key={col}>{label}{units?.[col] && <small>{units[col]}</small>}</th>)}</tr></thead>
         <tbody>{body.map(([first, ...cells], row) => <tr key={row}><th scope="row">{first}</th>
-          {cells.map((cell, col) => <td key={col}>{/^_+$/.test(cell) ? <span aria-label="blank">{cell}</span> : cell}</td>)}</tr>)}</tbody>
+          {cells.map((cell, col) => <td key={col}>{/^_+$/.test(cell) ? <><span aria-hidden="true">{cell}</span><span className="sr-only">blank</span></> : cell}</td>)}</tr>)}</tbody>
       </table>
     </div>;
   })}</div>;

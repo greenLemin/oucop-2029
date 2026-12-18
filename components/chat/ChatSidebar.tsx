@@ -153,13 +153,13 @@ export function ChatSidebar({
                   }}
                 >
                   <span className="chat-thread-title">
-                    {t.pinned?<Pin size={13} aria-label="Pinned"/>:null} {t.title || "New chat"}
+                    {t.pinned ? <><Pin size={13} aria-hidden="true" /><span className="sr-only">Pinned</span></> : null} {t.title || "New chat"}
                   </span>
                 </button>
                 <div className="chat-thread-actions">
                   <button type="button" className="chat-thread-action" disabled={busy} onClick={()=>onPin(t)}
                     aria-label={(t.pinned?"Unpin ":"Pin ")+t.title} title={t.pinned?"Unpin":"Pin"}>
-                    {t.pinned?<PinOff size={14}/>:<Pin size={14}/>}
+                    {t.pinned?<PinOff size={14} aria-hidden="true"/>:<Pin size={14} aria-hidden="true"/>}
                   </button>
                   <button
                     type="button"
