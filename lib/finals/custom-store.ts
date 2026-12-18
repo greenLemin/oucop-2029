@@ -1,6 +1,7 @@
 import { db, FinalsError } from "./db";
-import { providerAttemptLimit } from "./custom-types";
+import { providerAttemptLimit, summarizeBuildProgress } from "./custom-types";
 import type { BuildPause, CustomSettings, CustomStatus, CustomSummary } from "./custom-types";
+export { summarizeBuildProgress };
 import type { Evidence } from "./evidence";
 import type { Question } from "./types";
 
@@ -41,7 +42,9 @@ export type BuildState = {
   failedProposalObjective?: string;
   unavailableProposalObjectives?: string[];
   sectionLimit?: number;
-  reading?: { revision: string; notes: string[] };
+  reading?: { revision: string; notes: string[]; totalSections?: number };
+  activeTopic?: string;
+  activeObjective?: string;
   retryHint?: Record<string, string>;
   objectiveFailures?: Record<string, number>;
   objectiveCooldowns?: string[];
@@ -122,8 +125,9 @@ export function customSummary(row: SavedRow): CustomSummary {
   const state = buildState(row);
   const calculationsReady = state.questions.filter((item) => item.fields?.length).length;
   const failed = state.providerFailure;
+  const progress = summarizeBuildProgress(row.status, state);
   return {
-    stage: row.status==="ready"?"ready":state.pending?"verifying":"drafting",
+    ...progress,
     id: row.id, title: row.title, status: row.status, updatedAt: row.updated_at,
     settings: state.settings, issue: state.issue, pause: state.pause, revision: row.revision, readyCount: state.questions.length,
     calculationsReady, multipleChoiceReady: state.questions.length - calculationsReady,

@@ -5,7 +5,8 @@ import { ChevronDown, Download, ExternalLink, FileText, Search, X, Sparkles } fr
 import { sourceLink } from "@/lib/finals/links";
 import type { DocumentSummary, Source } from "@/lib/finals/types";
 import { getData, messageFrom } from "./client";
-import { Empty, Notice, SourceLinks, sanitizeDisplaySnippet } from "./Shared";
+import { SourceLinks, sanitizeDisplaySnippet } from "./Shared";
+import { ActionEmptyState, AsyncLoadingState, RecoverableErrorBanner } from "@/components/ui/async-state";
 import styles from "./Materials.module.css";
 
 type SearchMatch = { id: string; text: string; source: Source };
@@ -39,10 +40,88 @@ function HighlightText({ text, query }: { text: string; query: string }) {
   );
 }
 
+const MAX_COMPARE_EXTRA = 5;
+
+function CompareForm({
+  course,
+  doc,
+  options,
+}: {
+  course: string;
+  doc: DocumentSummary;
+  options: DocumentSummary[];
+}) {
+  const [selected, setSelected] = useState<string[]>([]);
+  const toggleOption = (id: string) => {
+    setSelected((prev) => {
+      if (prev.includes(id)) return prev.filter((item) => item !== id);
+      if (prev.length >= MAX_COMPARE_EXTRA) return prev;
+      return [...prev, id];
+    });
+  };
+  const atLimit = selected.length >= MAX_COMPARE_EXTRA;
+  return (
+    <form
+      action={"/courses/" + encodeURIComponent(course)}
+      method="get"
+      className={styles.studyForm}
+    >
+      <input type="hidden" name="view" value="tutor" />
+      <input type="hidden" name="document" value={doc.id} />
+      <label className={styles.pageField}>
+        Specific page
+        <input
+          type="number"
+          min={1}
+          max={doc.pages}
+          name="page"
+          placeholder={"1–" + doc.pages}
+        />
+      </label>
+      {options.length > 0 && (
+        <fieldset className={styles.compareFieldset}>
+          <legend>
+            Compare with{" "}
+            <span>
+              ({selected.length}/{MAX_COMPARE_EXTRA})
+            </span>
+          </legend>
+          <div className={styles.compareList}>
+            {options.map((o) => {
+              const checked = selected.includes(o.id);
+              return (
+                <label
+                  key={o.id}
+                  className={
+                    styles.compareOption +
+                    (!checked && atLimit ? " " + styles.compareOptionDisabled : "")
+                  }
+                >
+                  <input
+                    type="checkbox"
+                    name="document"
+                    value={o.id}
+                    checked={checked}
+                    disabled={!checked && atLimit}
+                    onChange={() => toggleOption(o.id)}
+                  />
+                  <span>{o.title}</span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
+      )}
+      <button className="button secondary small">Open Tutor</button>
+    </form>
+  );
+}
+
 export function Materials({ course, documents }: { course: string; documents: DocumentSummary[] }) {
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
-  const [search, setSearch] = useState<{ query: string; group: string; matches: SearchMatch[]; error?: string }>();
+  const [searchRetry, setSearchRetry] = useState(0);
+  const [search, setSearch] = useState<{ query: string; group: string; retry: number; matches: SearchMatch[]; error?: string }>();
   const normalized = query.trim().toLowerCase();
   const docs = documents.filter(
     (doc) =>
@@ -63,18 +142,18 @@ export function Materials({ course, documents }: { course: string; documents: Do
     const controller = new AbortController();
     const timeout = window.setTimeout(() => {
       void getData<{ matches: SearchMatch[] }>(course, { view: "materials", q: normalized, ...(groupFilter !== "all" ? { group: groupFilter } : {}) }, controller.signal)
-        .then(({ matches }) => setSearch({ group: groupFilter, query: normalized, matches }))
+        .then(({ matches }) => setSearch({ group: groupFilter, query: normalized, retry: searchRetry, matches }))
         .catch((cause) => {
-          if (!controller.signal.aborted) setSearch({ group: groupFilter, query: normalized, matches: [], error: messageFrom(cause) });
+          if (!controller.signal.aborted) setSearch({ group: groupFilter, query: normalized, retry: searchRetry, matches: [], error: messageFrom(cause) });
         });
     }, 230);
     return () => {
       window.clearTimeout(timeout);
       controller.abort();
     };
-  }, [course, normalized, groupFilter]);
+  }, [course, normalized, groupFilter, searchRetry]);
 
-  const active = search?.query === normalized && search.group === groupFilter && normalized.length >= 2 ? search : undefined;
+  const active = search?.query === normalized && search.group === groupFilter && search.retry === searchRetry && normalized.length >= 2 ? search : undefined;
 
   return (
     <div className={`workspace ${styles.materials}`}>
@@ -132,9 +211,13 @@ export function Materials({ course, documents }: { course: string; documents: Do
               {active && !active.error ? active.matches.length + " matching course text excerpts." : ""}
             </p>
             {!active ? (
-              <Notice>Searching course text…</Notice>
+              <AsyncLoadingState label="Searching course text…" compact lines={2} />
             ) : active.error ? (
-              <Notice error>{active.error}</Notice>
+              <RecoverableErrorBanner
+                message={active.error}
+                retryLabel="Retry"
+                onRetry={() => setSearchRetry((count) => count + 1)}
+              />
             ) : active.matches.length ? (
               <div className="excerpt-cards">
                 {active.matches.map((match) => (
@@ -147,9 +230,30 @@ export function Materials({ course, documents }: { course: string; documents: Do
                 ))}
               </div>
             ) : docs.length === 0 ? (
-              <Empty title="No matching materials">
-                <p>Try another phrase or topic.</p>
-              </Empty>
+              <ActionEmptyState
+                title="No matching materials"
+                description={
+                  groupFilter !== "all"
+                    ? "No document titles or lecture passages matched in this material group."
+                    : "No document titles or lecture passages matched this search."
+                }
+                action={
+                  groupFilter !== "all"
+                    ? {
+                        label: "Reset filters",
+                        onClick: () => {
+                          setQuery("");
+                          setGroupFilter("all");
+                        },
+                        variant: "secondary",
+                      }
+                    : {
+                        label: "Clear search",
+                        onClick: () => setQuery(""),
+                        variant: "secondary",
+                      }
+                }
+              />
             ) : (
               <p className="muted" style={{ marginTop: ".5rem" }}>
                 No matching excerpts in course text.
@@ -159,9 +263,26 @@ export function Materials({ course, documents }: { course: string; documents: Do
         )}
 
         {docs.length === 0 && normalized.length < 2 && (
-          <Empty title="No matching document titles">
-            <p>Try a lecture topic or search for a phrase inside the PDFs.</p>
-          </Empty>
+          <ActionEmptyState
+            title={documents.length ? "No matching document titles" : "No course materials yet"}
+            description={
+              documents.length
+                ? "Try a lecture topic, or reset your current search and group filter."
+                : "Course PDFs and study guides will appear here once added."
+            }
+            action={
+              documents.length
+                ? {
+                    label: groupFilter !== "all" ? "Reset filters" : "Clear search",
+                    onClick: () => {
+                      setQuery("");
+                      setGroupFilter("all");
+                    },
+                    variant: "secondary",
+                  }
+                : undefined
+            }
+          />
         )}
 
         <div className="material-groups">
@@ -169,10 +290,26 @@ export function Materials({ course, documents }: { course: string; documents: Do
             const pairExams = ["Practice exams", "Earlier practice exams", "Mock exams"].includes(group);
             const items = docs.filter((doc) => doc.group === group);
             if (!items.length) return null;
-            const sorted = [...items].sort((a, b) => {
-              const order = ["slide", "handout", "assignment", "assignment-key", "case", "reference", "drugs"];
-              return pairExams ? a.id.localeCompare(b.id) : order.indexOf(a.kind) - order.indexOf(b.kind);
-            });
+            const order = [
+              "slide",
+              "handout",
+              "assignment",
+              "assignment-key",
+              "case",
+              "supplement",
+              "study-guide",
+              "scope-guide",
+              "calculation-reference",
+              "reference",
+              "drugs",
+            ];
+            const kindRank = (kind: string) => {
+              const idx = order.indexOf(kind);
+              return idx === -1 ? order.length : idx;
+            };
+            const sorted = [...items].sort((a, b) =>
+              pairExams ? a.id.localeCompare(b.id) : kindRank(a.kind) - kindRank(b.kind) || a.title.localeCompare(b.title),
+            );
             const pairs =
               pairExams
                 ? sorted
@@ -282,14 +419,15 @@ export function Materials({ course, documents }: { course: string; documents: Do
                               <a href={tutorHref("ask")}>Ask</a><a href={tutorHref("guide")}>Study guide</a>
                               <a href={tutorHref("quiz")}>Quiz me</a><a href={tutorHref("cards")}>Flashcards</a>
                               <a href={tutorHref("teach")}>Teach-back</a>
-                              <form action={"/courses/"+encodeURIComponent(course)} method="get">
-                                <input type="hidden" name="view" value="tutor"/><input type="hidden" name="document" value={doc.id}/>
-                                <label>Specific page<input type="number" min={1} max={doc.pages} name="page" placeholder={"1–"+doc.pages}/></label>
-                                <label>Compare with<select name="document" defaultValue=""><option value="">None</option>
-                                  {documents.filter(o=>o.id!==doc.id&&!["exam","exam-key","assignment-key"].includes(o.kind)).map(o=><option value={o.id} key={o.id}>{o.title}</option>)}
-                                </select></label>
-                                <button className="button secondary small">Open Tutor</button>
-                              </form>
+                              <CompareForm
+                                course={course}
+                                doc={doc}
+                                options={documents.filter(
+                                  (o) =>
+                                    o.id !== doc.id &&
+                                    !["exam", "exam-key", "assignment-key"].includes(o.kind),
+                                )}
+                              />
                             </nav>
                           </details>}
                           <a
