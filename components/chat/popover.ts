@@ -1,8 +1,21 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
-export function useAnchoredPopover(align: "start" | "end") {
+export type PopoverAlign = "start" | "center" | "end";
+
+function supportsAnchorPositioning() {
+  return (
+    typeof CSS !== "undefined" &&
+    CSS.supports("position-area", "block-start span-inline-end") &&
+    CSS.supports("anchor-name", "--chat-anchor")
+  );
+}
+
+export function useAnchoredPopover<T extends HTMLElement = HTMLButtonElement>(
+  align: PopoverAlign,
+) {
   const id = useId();
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const anchorName = `--chat-anchor-${id.replace(/[^a-zA-Z0-9_-]/g, "")}`;
+  const triggerRef = useRef<T>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
 
@@ -10,10 +23,7 @@ export function useAnchoredPopover(align: "start" | "end") {
     const trigger = triggerRef.current;
     const panel = popoverRef.current;
     if (!trigger || !panel) return;
-    if (
-      typeof CSS !== "undefined" &&
-      CSS.supports("position-area", "block-start span-inline-end")
-    ) {
+    if (supportsAnchorPositioning()) {
       panel.style.left = "";
       panel.style.top = "";
       panel.style.maxHeight = "";
@@ -26,8 +36,16 @@ export function useAnchoredPopover(align: "start" | "end") {
     const preferTop = rect.top - height - gap >= 12;
     const top = preferTop
       ? Math.max(12, rect.top - height - gap)
-      : Math.max(12, Math.min(window.innerHeight - height - 12, rect.bottom + gap));
-    const rawLeft = align === "start" ? rect.left : rect.right - width;
+      : Math.max(
+          12,
+          Math.min(window.innerHeight - height - 12, rect.bottom + gap),
+        );
+    const rawLeft =
+      align === "start"
+        ? rect.left
+        : align === "center"
+          ? rect.left + rect.width / 2 - width / 2
+          : rect.right - width;
     const left = Math.max(
       12,
       Math.min(rawLeft, window.innerWidth - width - 12),
@@ -52,21 +70,52 @@ export function useAnchoredPopover(align: "start" | "end") {
   useEffect(() => {
     if (!open) return;
     window.addEventListener("resize", placeFallback, { passive: true });
-    window.addEventListener("scroll", placeFallback, { passive: true, capture: true });
+    window.addEventListener("scroll", placeFallback, {
+      passive: true,
+      capture: true,
+    });
     return () => {
       window.removeEventListener("resize", placeFallback);
       window.removeEventListener("scroll", placeFallback, true);
     };
   }, [open, placeFallback]);
 
+  const show = useCallback(() => {
+    const panel = popoverRef.current as
+      | (HTMLDivElement & { showPopover?: () => void })
+      | null;
+    if (!panel) return;
+    if (typeof panel.showPopover === "function") {
+      try {
+        if (!panel.matches(":popover-open")) {
+          panel.showPopover();
+        }
+      } catch {
+        /* ignore if detached or unsupported */
+      }
+      requestAnimationFrame(placeFallback);
+    } else {
+      setOpen(true);
+      requestAnimationFrame(placeFallback);
+    }
+  }, [placeFallback]);
+
   const close = useCallback(() => {
     const panel = popoverRef.current as
       | (HTMLDivElement & { hidePopover?: () => void })
       | null;
-    if (panel?.matches(":popover-open")) {
-      panel.hidePopover?.();
+    if (panel && typeof panel.hidePopover === "function") {
+      try {
+        if (panel.matches(":popover-open")) {
+          panel.hidePopover();
+        }
+      } catch {
+        /* ignore */
+      }
+    } else {
+      setOpen(false);
     }
   }, []);
 
-  return { id, triggerRef, popoverRef, open, close };
+  return { id, anchorName, triggerRef, popoverRef, open, show, close };
 }

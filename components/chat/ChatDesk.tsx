@@ -12,11 +12,18 @@ import { loadTutorContext, type TutorCourse } from "./tutorContext";
 import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { AppearanceControl } from "@/components/finals/Appearance";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
 import { uploadExtraction, videoDuration } from "./extract";
 import { uploadFile, clearUpload } from "./upload";
 import { ChatSidebar } from "./ChatSidebar";
 import { ChatMessageList } from "./ChatMessageList";
 import { ChatComposer } from "./ChatComposer";
+import { PdfCitationViewer } from "./PdfCitationViewer";
+import type { CitationItem } from "./citations";
 import {
   ConfirmDialog,
   FilesDialog,
@@ -59,7 +66,19 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const [desktopHistoryCollapsed, setDesktopHistoryCollapsed] = useState(false);
   const [mobileHistoryOpen, setMobileHistoryOpen] = useState(false);
   const isMobile = useIsMobile();
+  const [narrowSplit, setNarrowSplit] = useState(false);
+  const [activeCitation, setActiveCitation] = useState<CitationItem | null>(
+    null,
+  );
   const mobileHistoryButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const mql = window.matchMedia("(max-width: 899px)");
+    const update = () => setNarrowSplit(mql.matches);
+    update();
+    mql.addEventListener("change", update);
+    return () => mql.removeEventListener("change", update);
+  }, []);
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   const [text, setText] = useState("");
@@ -179,7 +198,10 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const open = async (id: string, switching = false) => {
     try {
       const d = await api("/threads/" + id);
-      if (switching) resetDraft();
+      if (switching) {
+        resetDraft();
+        setActiveCitation(null);
+      }
       setCurrent(d.thread);
       setThreadSkillIds(d.thread.threadSkillIds || []);
       setMessages(applyThinkingSeconds(d.messages));
@@ -271,6 +293,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
   const create = (archived?: string) => {
     if (busy) return;
     resetDraft();
+    setActiveCitation(null);
     if (archived) setStudyContext({ label: "Earlier tutor chat", context: archived });
     setCurrent(null);
     setThreadSkillIds([]);
@@ -507,6 +530,8 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
 
   const hasVerifiedModel = models.some((m) => m.status === "verified");
   const mobileOpen = isMobile && mobileHistoryOpen;
+  const useSheetViewer = isMobile || narrowSplit;
+  const showDockedViewer = Boolean(activeCitation) && !useSheetViewer;
 
   return (
     <main
@@ -610,175 +635,217 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
           </div>
         </header>
 
-        {models.length > 0 && !hasVerifiedModel && (
-          <div className="chat-setup-notice" role="status">
-            <span>
-              No AI model is currently ready.{" "}
-              {owner
-                ? "Run a quick check in Model status to enable chat."
-                : "Ask the site owner to check model access."}
-            </span>
-            {owner && (
-              <button
-                type="button"
-                className="chat-btn-secondary"
-                onClick={() => setModelStatusOpen(true)}
+        <ResizablePanelGroup
+          orientation="horizontal"
+          className="chat-workspace-split"
+        >
+          <ResizablePanel
+            id="chat-pane"
+            defaultSize={showDockedViewer ? "52%" : "100%"}
+            minSize="34%"
+            className="chat-pane-panel"
+          >
+            <div className="chat-pane-inner">
+              {models.length > 0 && !hasVerifiedModel && (
+                <div className="chat-setup-notice" role="status">
+                  <span>
+                    No AI model is currently ready.{" "}
+                    {owner
+                      ? "Run a quick check in Model status to enable chat."
+                      : "Ask the site owner to check model access."}
+                  </span>
+                  {owner && (
+                    <button
+                      type="button"
+                      className="chat-btn-secondary"
+                      onClick={() => setModelStatusOpen(true)}
+                    >
+                      Model status
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <ChatMessageList
+                library={tutor&&current?{...desk,href:courseHref+"?view=tutor&thread="+encodeURIComponent(current.id),review:courseHref+"?view=review"}:undefined}
+                onFollow={prompt=>{setPreferences(initialPreferences());setText(prompt);}}
+                tutor={tutor}
+                contextLabel={studyContext?.label}
+                messages={messages}
+                branches={branches}
+                checkpoints={checkpoints}
+                older={older}
+                busy={busy}
+                liveReasoning={liveReasoning}
+                liveSummary={liveSummary}
+                answers={answers}
+                onAnswerChange={(questionId, choice) =>
+                  setAnswers(prev=>{
+                    const next={...prev,[questionId]:choice};
+                    try {if(current)localStorage.setItem("p2.quiz."+current.id,JSON.stringify(next))}catch{}
+                    return next;
+                  })
+                }
+                onGradeQuiz={async (quizId, questionIds) => {
+                  if (!current) return;
+                  await api(
+                    "/threads/" + current.id + "/quizzes/" + quizId + "/attempts",
+                    jsonReq({
+                      answers: Object.fromEntries(
+                        questionIds
+                          .filter((id) => answers[id] !== undefined)
+                          .map((id) => [id, answers[id]]),
+                      ),
+                    }),
+                  );
+                  await open(current.id);
+                }}
+                onDrillQuiz={(quizId) => void send({ drillQuizId: quizId })}
+                onLoadOlder={async () => {
+                  if (!current || !messages.length) return;
+                  try {
+                    const d = await api(
+                      "/threads/" +
+                        current.id +
+                        "?before=" +
+                        encodeURIComponent(messages[0].id),
+                    );
+                    setMessages((existing) => [
+                      ...applyThinkingSeconds(d.messages),
+                      ...existing,
+                    ]);
+                    setOlder(Boolean(d.older));
+                  } catch (e) {
+                    setError((e as Error).message);
+                  }
+                }}
+                onStarterClick={(prompt) => {
+                  setText(prompt);
+                  setFocusSignal((n) => n + 1);
+                }}
+                onEdit={(m) => {
+                  setStudyContext(m.studyContext);
+                  setText(m.text);
+                  setEditing(m.id);
+                  setFocusSignal((n) => n + 1);
+                }}
+                onRegenerate={(messageId) => void send({ regenerateId: messageId })}
+                onQuizFrom={(messageId) => void send({ quizFromId: messageId })}
+                onSwitchBranch={async (headId) => {
+                  if (!current) return;
+                  await api("/threads/" + current.id, {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ headId }),
+                  });
+                  await open(current.id);
+                }}
+                onOpenCheckpoint={(cp) => setSummaryCheckpoint(cp)}
+                activeCitationHref={activeCitation?.href}
+                onOpenCitation={(citation) => setActiveCitation(citation)}
+              />
+
+              {loadingContext && <div className="chat-study-context" role="status">Loading study session…</div>}
+              {studyContext && (
+                <div className="chat-study-context">
+                  <details>
+                    <summary>{studyContext.label}</summary>
+                    <div>{studyContext.context}</div>
+                  </details>
+                  <button className="chat-icon-btn" type="button" aria-label="Remove study context" disabled={busy}
+                    onClick={() => setStudyContext(undefined)}><X size={16} /></button>
+                </div>
+              )}
+              <StudyOptions value={preferences} set={setPreferences} busy={busy} ocr={ocr} setOcr={setOcr}/>
+              <ChatComposer
+                courseTitle={tutor?.title}
+                text={text}
+                onTextChange={setText}
+                onSend={() => void send(editing ? { editId: editing } : {})}
+                onStop={stop}
+                busy={busy}
+                status={status}
+                error={error}
+                canSend={canSend}
+                editing={Boolean(editing)}
+                onCancelEdit={() => {
+                  setEditing(null);
+                  setStudyContext(undefined);
+                  setText("");
+                }}
+                models={models}
+                model={model}
+                effort={effort}
+                onSelectModel={(nextModel, nextEffort) => {
+                  setModel(nextModel);
+                  setEffort(nextEffort);
+                }}
+                study={study}
+                onToggleStudy={() => setStudy((s) => !s)}
+                quiz={quiz}
+                onToggleQuiz={() => setQuiz((q) => !q)}
+                skills={skills}
+                skillIds={skillIds}
+                threadSkillIds={threadSkillIds}
+                onRemoveSkill={(id) => {
+                  setSkillIds((prev) => prev.filter((x) => x !== id));
+                  setThreadSkillIds((prev) => prev.filter((x) => x !== id));
+                }}
+                onActivateSkill={(id) => {
+                  if (!skillIds.includes(id)) setSkillIds((prev) => [...prev, id]);
+                }}
+                sourceIds={sourceIds}
+                evidenceOnly={evidenceOnly}
+                onClearSources={() => {
+                  setSourceIds([]);
+                  setEvidenceOnly(false);
+                }}
+                files={files}
+                onAddFiles={(incoming) => setFiles((prev) => [...prev, ...incoming])}
+                onRemoveFile={(index) =>
+                  setFiles((prev) => prev.filter((_, j) => j !== index))
+                }
+                attachments={attachments}
+                selectedAttachments={selectedAttachments}
+                onToggleAttachment={(id) =>
+                  toggle(id, selectedAttachments, setSelectedAttachments)
+                }
+                onOpenSkills={() => setSkillsOpen(true)}
+                onOpenSources={() => setSourcesOpen(true)}
+                onOpenFiles={() => setFilesOpen(true)}
+                contextPercent={contextPercent}
+                hasCompacted={checkpoints.length > 0}
+                focusSignal={focusSignal}
+              />
+            </div>
+          </ResizablePanel>
+
+          {showDockedViewer && activeCitation && (
+            <>
+              <ResizableHandle withHandle className="chat-resize-handle" />
+              <ResizablePanel
+                id="citation-pane"
+                defaultSize="48%"
+                minSize="28%"
+                className="chat-viewer-panel"
               >
-                Model status
-              </button>
-            )}
-          </div>
-        )}
+                <PdfCitationViewer
+                  citation={activeCitation}
+                  mode="pane"
+                  onClose={() => setActiveCitation(null)}
+                />
+              </ResizablePanel>
+            </>
+          )}
+        </ResizablePanelGroup>
 
-        <ChatMessageList
-          library={tutor&&current?{...desk,href:courseHref+"?view=tutor&thread="+encodeURIComponent(current.id),review:courseHref+"?view=review"}:undefined}
-          onFollow={prompt=>{setPreferences(initialPreferences());setText(prompt);}}
-          tutor={tutor}
-          contextLabel={studyContext?.label}
-          messages={messages}
-          branches={branches}
-          checkpoints={checkpoints}
-          older={older}
-          busy={busy}
-          liveReasoning={liveReasoning}
-          liveSummary={liveSummary}
-          answers={answers}
-          onAnswerChange={(questionId, choice) =>
-            setAnswers(prev=>{
-              const next={...prev,[questionId]:choice};
-              try {if(current)localStorage.setItem("p2.quiz."+current.id,JSON.stringify(next))}catch{}
-              return next;
-            })
-          }
-          onGradeQuiz={async (quizId, questionIds) => {
-            if (!current) return;
-            await api(
-              "/threads/" + current.id + "/quizzes/" + quizId + "/attempts",
-              jsonReq({
-                answers: Object.fromEntries(
-                  questionIds
-                    .filter((id) => answers[id] !== undefined)
-                    .map((id) => [id, answers[id]]),
-                ),
-              }),
-            );
-            await open(current.id);
-          }}
-          onDrillQuiz={(quizId) => void send({ drillQuizId: quizId })}
-          onLoadOlder={async () => {
-            if (!current || !messages.length) return;
-            try {
-              const d = await api(
-                "/threads/" +
-                  current.id +
-                  "?before=" +
-                  encodeURIComponent(messages[0].id),
-              );
-              setMessages((existing) => [
-                ...applyThinkingSeconds(d.messages),
-                ...existing,
-              ]);
-              setOlder(Boolean(d.older));
-            } catch (e) {
-              setError((e as Error).message);
-            }
-          }}
-          onStarterClick={(prompt) => {
-            setText(prompt);
-            setFocusSignal((n) => n + 1);
-          }}
-          onEdit={(m) => {
-            setStudyContext(m.studyContext);
-            setText(m.text);
-            setEditing(m.id);
-            setFocusSignal((n) => n + 1);
-          }}
-          onRegenerate={(messageId) => void send({ regenerateId: messageId })}
-          onQuizFrom={(messageId) => void send({ quizFromId: messageId })}
-          onSwitchBranch={async (headId) => {
-            if (!current) return;
-            await api("/threads/" + current.id, {
-              method: "PATCH",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ headId }),
-            });
-            await open(current.id);
-          }}
-          onOpenCheckpoint={(cp) => setSummaryCheckpoint(cp)}
-        />
-
-        {loadingContext && <div className="chat-study-context" role="status">Loading study session…</div>}
-        {studyContext && (
-          <div className="chat-study-context">
-            <details>
-              <summary>{studyContext.label}</summary>
-              <div>{studyContext.context}</div>
-            </details>
-            <button className="chat-icon-btn" type="button" aria-label="Remove study context" disabled={busy}
-              onClick={() => setStudyContext(undefined)}><X size={16} /></button>
-          </div>
+        {useSheetViewer && activeCitation && (
+          <PdfCitationViewer
+            citation={activeCitation}
+            mode="sheet"
+            onClose={() => setActiveCitation(null)}
+          />
         )}
-        <StudyOptions value={preferences} set={setPreferences} busy={busy} ocr={ocr} setOcr={setOcr}/>
-        <ChatComposer
-          courseTitle={tutor?.title}
-          text={text}
-          onTextChange={setText}
-          onSend={() => void send(editing ? { editId: editing } : {})}
-          onStop={stop}
-          busy={busy}
-          status={status}
-          error={error}
-          canSend={canSend}
-          editing={Boolean(editing)}
-          onCancelEdit={() => {
-            setEditing(null);
-            setStudyContext(undefined);
-            setText("");
-          }}
-          models={models}
-          model={model}
-          effort={effort}
-          onSelectModel={(nextModel, nextEffort) => {
-            setModel(nextModel);
-            setEffort(nextEffort);
-          }}
-          study={study}
-          onToggleStudy={() => setStudy((s) => !s)}
-          quiz={quiz}
-          onToggleQuiz={() => setQuiz((q) => !q)}
-          skills={skills}
-          skillIds={skillIds}
-          threadSkillIds={threadSkillIds}
-          onRemoveSkill={(id) => {
-            setSkillIds((prev) => prev.filter((x) => x !== id));
-            setThreadSkillIds((prev) => prev.filter((x) => x !== id));
-          }}
-          onActivateSkill={(id) => {
-            if (!skillIds.includes(id)) setSkillIds((prev) => [...prev, id]);
-          }}
-          sourceIds={sourceIds}
-          evidenceOnly={evidenceOnly}
-          onClearSources={() => {
-            setSourceIds([]);
-            setEvidenceOnly(false);
-          }}
-          files={files}
-          onAddFiles={(incoming) => setFiles((prev) => [...prev, ...incoming])}
-          onRemoveFile={(index) =>
-            setFiles((prev) => prev.filter((_, j) => j !== index))
-          }
-          attachments={attachments}
-          selectedAttachments={selectedAttachments}
-          onToggleAttachment={(id) =>
-            toggle(id, selectedAttachments, setSelectedAttachments)
-          }
-          onOpenSkills={() => setSkillsOpen(true)}
-          onOpenSources={() => setSourcesOpen(true)}
-          onOpenFiles={() => setFilesOpen(true)}
-          contextPercent={contextPercent}
-          hasCompacted={checkpoints.length > 0}
-          focusSignal={focusSignal}
-        />
       </section>
 
       <RenameThreadDialog

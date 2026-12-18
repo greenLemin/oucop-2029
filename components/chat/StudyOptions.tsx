@@ -1,6 +1,8 @@
 import {modes, type Preferences} from "@/lib/chat/study";
 import type {Message} from "./types";
 import type {useStudy} from "../finals/useStudy";
+import type {CitationItem} from "./citations";
+import {shouldInterceptCitationClick} from "./InlineCitationChip";
 import styles from "./StudyOptions.module.css";
 
 export function StudyOptions({value,set,ocr,setOcr,busy}:{value:Preferences;set:(value:Preferences)=>void;ocr:boolean;setOcr:(v:boolean)=>void;busy:boolean}) {
@@ -20,7 +22,7 @@ export const cardLines=(m:Message)=>m.text.split("\n").flatMap(line=>{
   const match=/^(?:[-*•]|\d+[.)])?\s*(.{2,500}?)\s*::\s*(.{1,1500})$/.exec(line);
   return match?[{title:match[1],body:match[2]}]:[];
 });
-export function SaveResponse({m,library,follow}:{m:Message;library?:Library;follow:(prompt:string)=>void}){
+export function SaveResponse({m,library,follow,onOpenCitation}:{m:Message;library?:Library;follow:(prompt:string)=>void;onOpenCitation?:(citation:CitationItem)=>void}){
   const cards=cardLines(m);
   const id="answer-"+m.id;
   const saved=library?.items.some(i=>i.id===id)||(cards.length>0&&cards.every(c=>library?.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase())));
@@ -40,6 +42,6 @@ export function SaveResponse({m,library,follow}:{m:Message;library?:Library;foll
     {!m.quiz&&<><button onClick={()=>follow("Show me a worked example using the same concept.")}>Show example</button><button onClick={()=>follow("Check my understanding with one question. Wait for my answer.")}>Check understanding</button></>}
     </div>
     {library&&<small>{library.status}</small>}
-    {m.citations?.some(c=>c.excerpt)?<details><summary>Inspect cited passages</summary>{m.citations.map(c=><blockquote key={c.id}><a target="_blank" rel="noreferrer" href={c.href}>{c.id} · {c.label}</a><p>{c.excerpt}</p></blockquote>)}</details>:!m.quiz&&library?<small>No linked course passage. Verify factual claims in Materials.</small>:null}
+    {m.citations?.some(c=>c.excerpt)?<details><summary>Inspect cited passages</summary>{m.citations.map(c=><blockquote key={c.id}><a href={c.href} target={onOpenCitation?undefined:"_blank"} rel="noreferrer" onClick={(event)=>{if(onOpenCitation&&shouldInterceptCitationClick(event)){event.preventDefault();onOpenCitation(c);}}}>{c.id} · {c.label}</a><p>{c.excerpt}</p></blockquote>)}</details>:!m.quiz&&library?<small>No linked course passage. Verify factual claims in Materials.</small>:null}
   </section>
 }

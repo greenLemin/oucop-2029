@@ -7,7 +7,6 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import {
-  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -18,8 +17,16 @@ import {
   RotateCcw,
 } from "lucide-react";
 import {SaveResponse,cardLines,type Library} from "./StudyOptions";
-import { cleanSourceLabel } from "../finals/Shared";
-import { remarkCitationLinks } from "./citations";
+import {
+  isCitationHref,
+  remarkCitationLinks,
+  splitCitationLabel,
+  type CitationItem,
+} from "./citations";
+import {
+  InlineCitationChip,
+  shouldInterceptCitationClick,
+} from "./InlineCitationChip";
 import {
   buildSiblingMap,
   findBranchLeaf,
@@ -50,6 +57,8 @@ type Props = {
   onQuizFrom: (messageId: string) => void;
   onSwitchBranch: (headId: string) => void;
   onOpenCheckpoint: (checkpoint: Checkpoint) => void;
+  activeCitationHref?: string;
+  onOpenCitation?: (citation: CitationItem) => void;
 };
 
 function CopyableCodeBlock({ children }: { children?: ReactNode }) {
@@ -348,19 +357,43 @@ export function ChatMessageList(props: Props) {
                         pre: ({ children }) => (
                           <CopyableCodeBlock>{children}</CopyableCodeBlock>
                         ),
-                        a: ({ href, children }) => {
-                          const isCitation =
-                            href &&
-                            /^\/(?:api\/(?:finals|chat)\/|chat\/source\/)/.test(
+                        a: ({ href, title, children }) => {
+                          const isCitation = isCitationHref(href);
+                          if (isCitation) {
+                            const matched =
+                              (title
+                                ? m.citations?.find(
+                                    (item) =>
+                                      item.id.toUpperCase() ===
+                                      title.toUpperCase(),
+                                  )
+                                : undefined) ??
+                              m.citations?.find((item) => item.href === href);
+                            const citation: CitationItem = matched ?? {
+                              id: title,
+                              label:
+                                typeof children === "string"
+                                  ? children
+                                  : "Course source",
                               href,
+                            };
+                            return (
+                              <InlineCitationChip
+                                citation={citation}
+                                active={props.activeCitationHref === citation.href}
+                                onOpen={props.onOpenCitation}
+                                fallbackText={children}
+                              />
                             );
+                          }
                           return (
                             <a
                               href={href}
-                              className={
-                                isCitation ? "chat-inline-cite" : undefined
+                              target={
+                                /\.pdf(?:[?#]|$)/i.test(href ?? "")
+                                  ? "_blank"
+                                  : undefined
                               }
-                              target={isCitation || /\.pdf(?:[?#]|$)/i.test(href ?? "") ? "_blank" : undefined}
                               rel="noreferrer"
                             >
                               {children}
@@ -374,21 +407,30 @@ export function ChatMessageList(props: Props) {
                   </div>
                 )}
 
-                {m.status==="complete"&&m.text&&(!m.quiz||m.quiz.attempt)&&<SaveResponse library={props.library} m={m} follow={props.onFollow}/>}
+                {m.status==="complete"&&m.text&&(!m.quiz||m.quiz.attempt)&&<SaveResponse library={props.library} m={m} follow={props.onFollow} onOpenCitation={props.onOpenCitation}/>}
                 {m.citations?.length ? (
                   <div className="chat-citations" aria-label="Sources">
-                    {m.citations.map((c) => (
-                      <a
-                        href={c.href}
-                        key={c.id}
-                        className="chat-citation-pill"
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        <span>{cleanSourceLabel(c.label) || "Source"}</span>
-                        <ArrowUpRight size={13} aria-hidden="true" />
-                      </a>
-                    ))}
+                    {m.citations.map((c) => {
+                      const isActive = props.activeCitationHref === c.href;
+                      const { chipText } = splitCitationLabel(c.label, c.href, c.id);
+                      return (
+                        <button
+                          type="button"
+                          key={c.id}
+                          className={
+                            "chat-citation-pill" + (isActive ? " is-active" : "")
+                          }
+                          aria-pressed={isActive}
+                          onClick={() => props.onOpenCitation?.(c)}
+                        >
+                          <span
+                            className="chat-citation-pill-dot"
+                            aria-hidden="true"
+                          />
+                          <span>{chipText || "Source"}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 ) : null}
 
@@ -462,7 +504,7 @@ export function ChatMessageList(props: Props) {
                                   : `Answer: ${q.choices[result.answer]}.`}
                               </strong>{" "}
                               {result.rationale}
-                              {result.source&&<details><summary>Check the evidence</summary><a href={result.source.href} target="_blank" rel="noreferrer">{result.source.label}</a><p>{result.source.excerpt}</p></details>}
+                              {result.source&&<details><summary>Check the evidence</summary><a href={result.source.href} onClick={(event)=>{if(props.onOpenCitation&&shouldInterceptCitationClick(event)){event.preventDefault();props.onOpenCitation(result.source!);}}}>{result.source.label}</a><p>{result.source.excerpt}</p></details>}
                             </p>
                           )}
                         </fieldset>
