@@ -289,7 +289,9 @@ assert.match(desk, /const completed = d\.message as Message;\s*setMessages\(\(m\
 assert.match(desk, /mergeFinalizedMessage/);
 assert.match(desk, /patchThreadAfterDirect/);
 assert.match(desk, /upsertBranches/);
-assert.match(desk, /shouldReconcileWithOpen\(/);
+assert.match(desk, /const isEdit = Boolean\(pending\.editing \|\| pending\.extra\.editId\);/);
+assert.match(desk, /const canReconcileLocally = pending\.direct && !isEdit;/);
+assert.match(desk, /shouldReconcileWithOpen\(\s*canReconcileLocally,/);
 assert.match(desk, /mergeAttachments/);
 assert.match(desk, /cancelAnimationFrame\(streamFrameRef\.current\)/);
 assert.match(desk, /activeAssistantIdRef\.current = d\.assistantId/);

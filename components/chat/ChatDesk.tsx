@@ -857,6 +857,8 @@ export function ChatDesk({
     const controller = new AbortController();
     abortRef.current = controller;
     const priorHeadId = currentRef.current?.headId ?? null;
+    const isEdit = Boolean(pending.editing || pending.extra.editId);
+    const canReconcileLocally = pending.direct && !isEdit;
     let activeAssistantId = "";
     let activeUserId = "";
     let ended = false;
@@ -1234,7 +1236,7 @@ export function ChatDesk({
             setLiveReasoning("");
             setLiveSummary("");
             setLiveUsage(null);
-            if (pending.direct) {
+            if (canReconcileLocally) {
               const title = pending.firstTurn
                 ? directSendTitle(pending.prompt, pending.quiz)
                 : undefined;
@@ -1290,7 +1292,7 @@ export function ChatDesk({
       // detail so branches, canonical message path, title, and attachments agree.
       if (
         shouldReconcileWithOpen(
-          pending.direct,
+          canReconcileLocally,
           receivedDone,
           activeAssistantId,
         )
