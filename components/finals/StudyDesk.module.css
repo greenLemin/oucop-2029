@@ -102,18 +102,49 @@
 
 .noteDrawer {
   grid-column: 1 / -1;
-  margin-top: .25rem;
-  padding: .85rem;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
+  margin-top: .45rem;
+  padding: .85rem 1rem;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
   background: var(--surface-subtle);
 }
 
 .noteGrid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
-  gap: .75rem;
+  gap: .75rem 1rem;
   align-items: start;
+}
+
+.noteGridWithSource {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto;
+}
+
+.noteSource {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  align-self: end;
+}
+
+.noteSourceLink {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  min-height: var(--target-min, 2.75rem);
+  padding: .25rem .35rem;
+  color: var(--accent-ink);
+  font-size: .84rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.noteSourceLink:hover {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .noteField {
@@ -419,8 +450,13 @@
     display: none;
   }
 
-  .noteGrid {
+  .noteGrid,
+  .noteGridWithSource {
     grid-template-columns: 1fr;
+  }
+
+  .noteSource {
+    justify-content: flex-start;
   }
 }
 
