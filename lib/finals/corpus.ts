@@ -470,13 +470,22 @@ export async function indexEmbeddingBatch(course: string) {
   return corpusStatus(course);
 }
 
-async function hybridRanks(course:string,index:Index,query:string,vector?:number[],docs?:string[]) {
+async function fetchHybridScores(course:string,query:string,vector?:number[],docs?:string[]) {
   const {data,error}=await database().rpc("hybrid_search",{course_id:course,keywords:askTerms(query).slice(0,16).join(" OR "),
     query_vector:vector??null,doc_ids:docs??null,limit_count:60});
   if(error||!data?.length)return null;
   const scores=new Map<string,number>();
   for(const hit of data)scores.set(hit.document_id+":"+hit.page,Number(hit.score)*140);
+  return scores;
+}
+
+function scoreFromMap(index:Index,scores:Map<string,number>|null) {
+  if(!scores)return null;
   return (i:number)=>scores.get(index.pages[i].documentId+":"+index.pages[i].page)??0;
+}
+
+async function hybridRanks(course:string,index:Index,query:string,vector?:number[],docs?:string[]) {
+  return scoreFromMap(index,await fetchHybridScores(course,query,vector,docs));
 }
 
 async function semanticQuery(course:string,index:Index,query:string,signal?:AbortSignal,identity?:AdmissionInput) {
@@ -785,7 +794,20 @@ export async function retrieveWorkspaceCourseEvidence(
   const required = await manifestDigest(scope.data);
   const requestedPage=Number(/\b(?:page|slide|p\.)\s*#?\s*(\d{1,4})\b/i.exec(query)?.[1]);
   const revision=await waitForRead(currentCorpusRevision(scope.course,required),signal);
-  const corpus=revision?await waitForRead(getIndex(scope.course,required,revision),signal):null;
+  const queryVector=embedding?.alias===model&&embedding.values.length>=requestedDimensions
+    ?Array.from(embedding.values.slice(0,requestedDimensions)):undefined;
+  const [corpus,hybridScores]=revision
+    ?await Promise.all([
+      waitForRead(getIndex(scope.course,required,revision),signal),
+      waitForRead(
+        fetchHybridScores(scope.course,query,queryVector,selected?[...selected]:undefined),
+        signal,
+      ).catch(()=>{
+        signal.throwIfAborted();
+        return null;
+      }),
+    ])
+    :[null,null];
   if(!corpus)throw new FinalsError("Course index unavailable.",503);
   // A named practice item is different from a general search of the
   // teaching slides. Use the exact booklet and key from this same corpus.
@@ -796,8 +818,7 @@ export async function retrieveWorkspaceCourseEvidence(
   }) : [];
   const terms = askTerms([query, ...exact.map(({ text }) => text)].join(" ")).slice(0, 24);
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
-  const ranks=await hybridRanks(scope.course,corpus,query,embedding?.alias===model&&embedding.values.length>=requestedDimensions
-    ?Array.from(embedding.values.slice(0,requestedDimensions)):undefined,selected?[...selected]:undefined).catch(()=>null);
+  const ranks=scoreFromMap(corpus,hybridScores);
 
   const hint=/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt??query);
   const weights=new Map(terms.map(term=>[term,Math.min(5,Math.log(1+corpus.pages.length/(1+(corpus.frequencies.get(term)??0))))]));

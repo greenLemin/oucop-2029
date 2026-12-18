@@ -290,23 +290,28 @@ async function privateSearch(
   semantic: { alias: string; values: number[] } | undefined,
   signal: AbortSignal,
 ) {
-  const { results } = await chunksAt(
+  const chunksPromise = chunksAt(
     thread,
     owner,
     files.map(({ id }) => id),
     termQuery,
   );
   const hits = new Map<string, number>();
-  if (!semantic || !files.length)
+  if (!semantic || !files.length) {
+    const { results } = await chunksPromise;
     return { chunks: results, hits, matchedMedia: [] as string[] };
+  }
   const scope = files.map(() => "?").join(",");
-  const { results: shards } = await db()
-    .prepare(
-      `SELECT object_key FROM chat_vector_shards
+  const [{ results }, { results: shards }] = await Promise.all([
+    chunksPromise,
+    db()
+      .prepare(
+        `SELECT object_key FROM chat_vector_shards
     WHERE model=? AND attachment_id IN (${scope}) ORDER BY ordinal LIMIT 48`,
-    )
-    .bind(semantic.alias, ...files.map(({ id }) => id))
-    .all<{ object_key: string }>();
+      )
+      .bind(semantic.alias, ...files.map(({ id }) => id))
+      .all<{ object_key: string }>(),
+  ]);
   const query = vector(semantic.values);
   for (let i = 0; i < shards.length; i += 4) {
     signal.throwIfAborted();
@@ -356,29 +361,33 @@ async function searchHistory(
   semantic: { alias: string; values: number[] } | undefined,
 ) {
   const ancestorIds = new Set(history.map(({ id }) => id));
-  const lexical = fts
-    ? (
-        await db()
+  const [lexical, vectorRows] = await Promise.all([
+    fts
+      ? db()
           .prepare(
             `SELECT item_id AS id FROM chat_search WHERE to_tsvector('simple',content) @@ websearch_to_tsquery('simple',?) AND thread_id=?
       AND kind='message' ORDER BY item_id LIMIT 30`,
           )
           .bind(fts, thread)
           .all<{ id: string }>()
-      ).results
-    : [];
-  const semanticMatches: string[] = [];
-  if (semantic && history.length) {
-    const query = vector(semantic.values);
-    const { results } = await db()
-      .prepare(
-        `SELECT v.message_id AS id,v."values" AS data FROM chat_history_vectors v
+          .then(({ results }) => results)
+      : Promise.resolve([] as { id: string }[]),
+    semantic && history.length
+      ? db()
+          .prepare(
+            `SELECT v.message_id AS id,v."values" AS data FROM chat_history_vectors v
       JOIN chat_messages m ON m.id=v.message_id WHERE v.thread_id=? AND v.model=? ORDER BY m.created_at DESC LIMIT 700`,
-      )
-      .bind(thread, semantic.alias)
-      .all<{ id: string; data: number[] }>();
+          )
+          .bind(thread, semantic.alias)
+          .all<{ id: string; data: number[] }>()
+          .then(({ results }) => results)
+      : Promise.resolve([] as { id: string; data: number[] }[]),
+  ]);
+  const semanticMatches: string[] = [];
+  if (semantic && vectorRows.length) {
+    const query = vector(semantic.values);
     semanticMatches.push(
-      ...results
+      ...vectorRows
         .filter(({ id }) => ancestorIds.has(id))
         .map(({ id, data }) => {
           const embedding = new Float32Array(Uint8Array.from(data).buffer);
@@ -485,9 +494,9 @@ export async function retrieveContext(input: {
   if (!semantic && (terms.length || files.length))
     input.onStatus("Full-text retrieval");
 
-  for (const { id } of courses) {
-    if (input.course && id !== input.course) continue;
-    signal.throwIfAborted();
+  signal.throwIfAborted();
+  const courseTasks = courses.flatMap(({ id }) => {
+    if (input.course && id !== input.course) return [];
     const include = restrict
       ? new Set(
           [...chosen]
@@ -496,49 +505,49 @@ export async function retrieveContext(input: {
         )
       : undefined;
     if ((include && !include.size) || (!terms.length && !include?.size))
-      continue;
+      return [];
     const scope = findCourse(id);
-    if (!scope) continue;
-    try {
-      const matches = await retrieveWorkspaceCourseEvidence(
-        { course: id, ...scope },
-        query,
-        include,
-        semantic,
-        signal,
-        input.tutorPrompt,
-      );
-      for (const match of matches) {
-        candidates.push({
-          score: match.score,
-          sourceId: id + ":" + match.source.documentId,
-          label: match.source.label,
-          href: sourceLink(id, match.source),
-          text: match.text,
-        });
-      }
-    } catch {
-      signal.throwIfAborted();
-      input.onStatus("Some course materials are temporarily unavailable.");
-    }
-  }
+    return scope ? [{ id, include, scope }] : [];
+  });
+  const forcedIds = files
+    .filter(({ id }) => selected.has(id) || chosen.has(id))
+    .map(({ id }) => id);
+  const [courseResults, { chunks, hits, matchedMedia }, forced, history] =
+    await Promise.all([
+      Promise.all(
+        courseTasks.map(async ({ id, include, scope }) => {
+          try {
+            const matches = await retrieveWorkspaceCourseEvidence(
+              { course: id, ...scope },
+              query,
+              include,
+              semantic,
+              signal,
+              input.tutorPrompt,
+            );
+            return matches.map((match) => ({
+              score: match.score,
+              sourceId: id + ":" + match.source.documentId,
+              label: match.source.label,
+              href: sourceLink(id, match.source),
+              text: match.text,
+            }));
+          } catch {
+            signal.throwIfAborted();
+            input.onStatus("Some course materials are temporarily unavailable.");
+            return [] as Candidate[];
+          }
+        }),
+      ),
+      privateSearch(thread, owner, files, fts, semantic, signal),
+      chunksAt(thread, owner, forcedIds, ""),
+      !input.evidenceOnly
+        ? searchHistory(thread, input.history, fts, semantic)
+        : Promise.resolve([] as string[]),
+    ]);
+  signal.throwIfAborted();
+  for (const matches of courseResults) candidates.push(...matches);
 
-  const { chunks, hits, matchedMedia } = await privateSearch(
-    thread,
-    owner,
-    files,
-    fts,
-    semantic,
-    signal,
-  );
-  const forced = await chunksAt(
-    thread,
-    owner,
-    files
-      .filter(({ id }) => selected.has(id) || chosen.has(id))
-      .map(({ id }) => id),
-    "",
-  );
   const existing = new Set(chunks.map(({ id }) => id));
   chunks.push(...forced.results.filter(({ id }) => !existing.has(id)));
   for (const chunk of chunks) {
@@ -567,6 +576,11 @@ export async function retrieveContext(input: {
   const mediaParts: ChatContent[] = [];
   const preprocessingDeadline = Date.now() + 54_000;
   let mediaBytes = 0;
+  const acceptedMedia: {
+    attachment: Attachment;
+    kind: MediaKind;
+    explicitlySelected: boolean;
+  }[] = [];
   for (const attachment of referenced) {
     const kind = mediaKind(attachment);
     const explicitlySelected = selected.has(attachment.id) || chosen.has(attachment.id);
@@ -584,7 +598,15 @@ export async function retrieveContext(input: {
       continue;
     }
     mediaBytes += attachment.size;
-    const part = await toMedia(attachment, signal);
+    acceptedMedia.push({ attachment, kind, explicitlySelected });
+  }
+  const loadedMedia = await Promise.all(
+    acceptedMedia.map(async (item) => ({
+      ...item,
+      part: await toMedia(item.attachment, signal),
+    })),
+  );
+  for (const { attachment, kind, explicitlySelected, part } of loadedMedia) {
     const { href } = fileLink(thread, attachment, undefined, input.course);
     if (input.model.media.includes(kind)) {
       mediaParts.push(
@@ -696,9 +718,6 @@ export async function retrieveContext(input: {
       href,
       text,
     }));
-  const history = !input.evidenceOnly
-    ? await searchHistory(thread, input.history, fts, semantic)
-    : [];
   return {
     evidence,
     mediaParts,
