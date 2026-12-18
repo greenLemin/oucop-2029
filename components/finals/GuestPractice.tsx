@@ -332,12 +332,12 @@ export function GuestPractice({
         if (!attempt) throw new Error("This saved guest attempt is unavailable in this browser.");
         return attempt;
       },
-      reportQuestion: async ({ qid, category }) => {
+      reportQuestion: async ({ qid, category, comment }) => {
         const source = await guestQuestionReportSource(course, selectedId, qid);
         if (!source) throw new Error("This saved question is no longer available in this browser.");
         return readData<{ id: string; status: string; detail: string | null }>(await fetch(courseApi(course) + "/guest-ai", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "report-question", category, attemptId: selectedId, source }),
+          body: JSON.stringify({ action: "report-question", category, attemptId: selectedId, source, ...(comment ? { comment } : {}) }),
           cache: "no-store",
         }));
       },

@@ -533,3 +533,17 @@
     gap: .3rem;
   }
 }
+
+.confidenceRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .45rem;
+  margin-top: .9rem;
+}
+.confidenceLabel {
+  color: var(--muted);
+  font-size: .875rem;
+  font-weight: 600;
+  margin-right: .2rem;
+}
