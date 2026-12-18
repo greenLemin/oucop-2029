@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Flag } from "lucide-react";
+import { handoffFocus } from "@/hooks/focus-handoff";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { ModalDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
@@ -99,6 +100,7 @@ export function QuestionReport({
   const [report, setReport] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const confirmationRef = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
     if (!report || !["reviewing", "pending"].includes(report.status)) return;
@@ -130,6 +132,7 @@ export function QuestionReport({
       });
       setReport(next);
       setOpen(false);
+      handoffFocus(confirmationRef);
     } catch (cause) {
       setError(messageFrom(cause));
     } finally {
@@ -140,7 +143,7 @@ export function QuestionReport({
   if (report) {
     return (
       <div style={{ width: "100%", marginTop: ".5rem" }}>
-        <Notice>{report.detail ?? "The report is being reviewed."}</Notice>
+        <Notice ref={confirmationRef} tabIndex={-1}>{report.detail ?? "The report is being reviewed."}</Notice>
         {report.status === "corrected" && (
           <a
             className="text-link"
@@ -185,6 +188,7 @@ export function GuestQuestionReport({
   const [report, setReport] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const confirmationRef = useRef<HTMLParagraphElement>(null);
 
   async function submit() {
     setBusy(true);
@@ -193,6 +197,7 @@ export function GuestQuestionReport({
       const next = await send(questionId, category);
       setReport(next);
       setOpen(false);
+      handoffFocus(confirmationRef);
     } catch (cause) {
       setError(messageFrom(cause));
     } finally {
@@ -203,7 +208,7 @@ export function GuestQuestionReport({
   if (report) {
     return (
       <div style={{ width: "100%", marginTop: ".5rem" }}>
-        <Notice>{report.detail ?? "Report submitted for owner review."}</Notice>
+        <Notice ref={confirmationRef} tabIndex={-1}>{report.detail ?? "Report submitted for owner review."}</Notice>
       </div>
     );
   }

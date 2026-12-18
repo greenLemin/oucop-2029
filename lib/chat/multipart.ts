@@ -32,7 +32,7 @@ async function session(thread: string, user: string, id: string) {
   if (!r) throw new FinalsError("Upload not found.", 404);
   return r;
 }
-const LEASE_MS = 60 * 60 * 1000;
+export const LEASE_MS = 2 * 60 * 1000;
 export async function acquireUpload(id: string, state: string) {
   const token = crypto.randomUUID(),
     now = Date.now();
@@ -179,24 +179,23 @@ export async function uploadPart(
     !request.body
   )
     throw new FinalsError("Invalid upload part.");
-  const token = await acquireUpload(id, "part");
-  try {
-    const fixed = new FixedLengthStream(expected);
-    const upload = bucket().resumeMultipartUpload(r.object_key, r.upload_id);
-    const [part] = await Promise.all([
-      upload.uploadPart(number, fixed.readable),
-      request.body.pipeTo(fixed.writable),
-    ]);
-    await db()
-      .prepare(
-        "INSERT INTO chat_upload_parts (attachment_id,part_number,etag) VALUES (?,?,?) ON CONFLICT (attachment_id,part_number) DO UPDATE SET etag=excluded.etag",
-      )
-      .bind(id, number, part.etag)
-      .run();
-    return part;
-  } finally {
-    await releaseUpload(id, token);
-  }
+  if (r.state !== "open")
+    throw new FinalsError("Another upload operation is in progress.", 409);
+  const fixed = new FixedLengthStream(expected);
+  const upload = bucket().resumeMultipartUpload(r.object_key, r.upload_id);
+  const [part] = await Promise.all([
+    upload.uploadPart(number, fixed.readable),
+    request.body.pipeTo(fixed.writable),
+  ]);
+  const saved = await db()
+    .prepare(
+      "INSERT INTO chat_upload_parts (attachment_id,part_number,etag) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM chat_upload_sessions WHERE attachment_id=? AND state='open') ON CONFLICT (attachment_id,part_number) DO UPDATE SET etag=excluded.etag",
+    )
+    .bind(id, number, part.etag, id)
+    .run();
+  if (!saved.meta.changes)
+    throw new FinalsError("Another upload operation is in progress.", 409);
+  return part;
 }
 export async function completeMultipart(
   thread: string,
