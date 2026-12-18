@@ -241,7 +241,6 @@
   html {
     background: var(--paper);
     scroll-padding-top: 4.5rem;
-    scrollbar-gutter: stable;
   }
 
   body {
@@ -429,7 +428,7 @@
 
   .wordmark {
     flex: none;
-    min-height: 2.35rem;
+    min-height: 2.75rem;
     display: inline-flex;
     align-items: center;
     gap: .55rem;
@@ -477,7 +476,7 @@
     flex: 0 1 auto;
     min-width: 0;
     max-width: min(21rem, 100%);
-    min-height: 2.15rem;
+    min-height: 2.75rem;
     display: inline-flex;
     align-items: center;
     gap: .4rem;
@@ -488,6 +487,10 @@
     color: var(--ink);
     font-size: .84rem;
     font-weight: 500;
+  }
+
+  .course-switcher-trigger svg {
+    flex: none;
   }
 
   .course-switcher-trigger:hover {
@@ -558,8 +561,8 @@
 
   /* Compact Theme Popover Control */
   .theme-trigger {
-    width: 2.25rem;
-    height: 2.25rem;
+    width: 2.75rem;
+    height: 2.75rem;
     display: inline-grid;
     place-items: center;
     flex: none;
@@ -779,7 +782,7 @@
 
   .focus-back-link {
     min-width: 0;
-    min-height: 2.25rem;
+    min-height: 2.75rem;
     display: inline-flex;
     align-items: center;
     gap: .45rem;
@@ -885,8 +888,8 @@
   }
 
   .icon-button {
-    width: 2.4rem;
-    height: 2.4rem;
+    width: 2.75rem;
+    height: 2.75rem;
     display: inline-grid;
     place-items: center;
     flex: none;
@@ -1767,13 +1770,16 @@
 
   .course-header-band {
     display: flex;
-    flex-direction: column;
-    gap: .4rem;
-    padding-bottom: .75rem;
+    flex-direction: row;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: .5rem 1.5rem;
+    border-bottom: 1px solid var(--line);
+    padding-bottom: 0;
   }
 
   .back-link {
-    min-height: 2rem;
+    min-height: 2.75rem;
     display: inline-flex;
     align-items: center;
     gap: .35rem;
@@ -1788,10 +1794,12 @@
   }
 
   .course-heading {
+    min-width: 0;
+    flex: 1 1 auto;
     display: flex;
     align-items: center;
-    gap: .85rem;
-    padding-block: .15rem .15rem;
+    gap: .75rem;
+    padding-block: 0 .45rem;
   }
 
   .course-heading-copy {
@@ -1799,11 +1807,11 @@
     display: flex;
     align-items: baseline;
     flex-wrap: wrap;
-    gap: .35rem .7rem;
+    gap: .25rem .65rem;
   }
 
   .course-heading h1 {
-    font-size: clamp(1.5rem, 2.8vw, 1.875rem);
+    font-size: clamp(1.35rem, 2.2vw, 1.75rem);
     font-weight: 500;
     line-height: 1.15;
     letter-spacing: -0.02em;
@@ -1812,10 +1820,16 @@
   .course-nav {
     display: flex;
     align-items: stretch;
-    gap: .65rem;
+    gap: .45rem;
     overflow-x: auto;
     border-bottom: 1px solid var(--line);
     scrollbar-width: none;
+  }
+
+  .course-header-band > .course-nav {
+    flex: none;
+    border-bottom: 0;
+    margin-bottom: -1px;
   }
 
   .course-nav::-webkit-scrollbar {
@@ -1823,7 +1837,7 @@
   }
 
   .course-nav a, .course-nav button {
-    min-height: 2.65rem;
+    min-height: 2.75rem;
     flex: none;
     display: inline-flex;
     align-items: center;
@@ -3429,15 +3443,15 @@
     }
 
     .masthead-actions .button.small {
-      min-height: 2.1rem;
-      padding: .28rem .55rem;
-      font-size: .78rem;
+      min-height: 2.75rem;
+      padding: .28rem .65rem;
+      font-size: .8125rem;
     }
 
     .theme-trigger,
     .icon-button {
-      width: 2.15rem;
-      height: 2.15rem;
+      width: 2.75rem;
+      height: 2.75rem;
     }
 
     .has-course + .masthead-actions .header-chat-pill span { display: none; }
@@ -3471,12 +3485,20 @@
 
     .field :where(input, select, textarea) { font-size: 1rem; }
 
+    .course-header-band {
+      flex-direction: column;
+      align-items: stretch;
+      gap: .1rem;
+    }
+
     .course-heading {
       align-items: center;
+      padding-block: 0;
     }
 
     .course-heading h1 {
-      font-size: clamp(1.375rem, 6vw, 1.75rem);
+      font-size: clamp(1.18rem, 4.8vw, 1.45rem);
+      line-height: 1.12;
     }
 
     .course-nav {
@@ -3484,7 +3506,7 @@
     }
 
     .course-nav a, .course-nav button {
-      min-height: 2.6rem;
+      min-height: 2.75rem;
       padding: .45rem clamp(.3rem, 2.3vw, .65rem);
       font-size: .875rem;
     }
@@ -3581,12 +3603,13 @@
   .import-status summary { padding: .65rem .85rem; color: var(--caution); background: var(--caution-bg); border-radius: var(--radius-sm); cursor: pointer; }
   .import-status summary strong { text-decoration: underline; }
   .import-status details[open] .notice { margin-block: .6rem; }
-  .theme-trigger, .header-quiet-link, .course-switcher-trigger, .course-nav a, .filter-chip, .button.small, .segmented-control button { min-height: 2.75rem; }
-  .course-page:not(.focus-page, .ask-course-page) { padding-top: clamp(1rem, 2vw, 1.6rem); }
+  .theme-trigger, .icon-button, .header-quiet-link, .course-switcher-trigger, .course-nav a, .filter-chip, .button.small, .segmented-control button { min-height: 2.75rem; }
+  .theme-trigger, .icon-button { min-width: 2.75rem; }
+  .course-page:not(.focus-page, .ask-course-page) { padding-top: clamp(.65rem, 1.25vw, 1rem); }
   .course-nav a { font-size: .95rem; font-weight: 550; }
   .external-icon { display: none; }
   .external-hint { font-size: .8125rem; text-transform: none; }
-  .course-header-band { padding-bottom: .6rem; }
+  .course-header-band { padding-bottom: 0; }
   .workspace { gap: 1rem; margin-top: 1.15rem; grid-template-columns: minmax(0, 1fr); }
   .workspace > *, .practice-primary .form-stack > * { min-width: 0; }
   .workspace > .segmented-control { padding: .22rem; border-radius: .8rem; }
@@ -3629,6 +3652,8 @@
   .ai-workspace .panel p { margin: .4rem 0 1rem; }
   .course-page :is(button, a, input, summary, select, textarea, [tabindex]) { scroll-margin-block: 5rem 6rem; }
   @media(max-width: 52rem) {
+    .course-header-band { flex-direction: column; align-items: stretch; gap: .25rem; }
+    .course-heading { padding-bottom: 0; }
     .practice-primary .form-stack { grid-template-columns: minmax(0,1fr); gap: .85rem; margin-top: .75rem; }
     .practice-primary .version-groups { gap: .75rem; }
     .practice-primary .version-grid { margin-top: .3rem; }
@@ -3649,7 +3674,8 @@
     .course-nav a { font-size: .875rem; padding: .4rem .25rem; gap: .15rem; }
     .external-hint { font-size: 0; }
     .external-icon { display: inline; }
-    .course-header-band { padding-bottom: .25rem; }
+    .course-header-band { padding-bottom: 0; }
+    .course-page:not(.focus-page, .ask-course-page) { padding-top: .45rem; }
     .workspace { margin-top: .9rem; gap: .9rem; }
     .workspace > .segmented-control button { font-size: .84rem; padding-inline: .15rem; }
     .resume { font-size: .9rem; }
