@@ -12,7 +12,7 @@ import { loadTutorContext, type TutorCourse } from "./tutorContext";
 import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { AppearanceControl } from "@/components/finals/Appearance";
-import { uploadExtraction, videoDuration } from "./extract";
+import { runWithConcurrency, uploadExtraction, videoDuration } from "./extract";
 import { uploadFile, clearUpload } from "./upload";
 import { ChatSidebar } from "./ChatSidebar";
 import { ChatMessageList } from "./ChatMessageList";
@@ -314,18 +314,27 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
       setLiveUsage(null);
       thinkingStartRef.current = null;
       if (files.length) setStatus("Uploading files…");
-      const uploaded: string[] = [];
-      for (const f of files) {
+      const activeThread = thread;
+      const uploaded: string[] = new Array(files.length);
+      await runWithConcurrency(files, 2, async (f, index) => {
         const duration = await videoDuration(f);
-        const attachmentId = await uploadFile(thread.id, f, duration, apiBase);
-        uploaded.push(attachmentId);
+        const attachmentId = await uploadFile(
+          activeThread.id,
+          f,
+          duration,
+          apiBase,
+        );
+        uploaded[index] = attachmentId;
         setStatus("Reading " + f.name + "…");
-        await uploadExtraction(thread.id, attachmentId, f, apiBase,{ocr,progress:setStatus});
+        await uploadExtraction(activeThread.id, attachmentId, f, apiBase, {
+          ocr,
+          progress: setStatus,
+        });
         void (async () => {
           try {
             for (let n = 0; n < 20; n++) {
               const result = await api(
-                "/threads/" + thread!.id + "/index",
+                "/threads/" + activeThread.id + "/index",
                 jsonReq({ id: attachmentId }),
               );
               if (!result.more) break;
@@ -334,7 +343,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
             /* lexical retrieval remains available */
           }
         })();
-      }
+      });
       setFiles([]);
       setStatus("Preparing response…");
       const controller = new AbortController();
