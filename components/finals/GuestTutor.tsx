@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import {
   ArrowUp,
   BookOpen,
@@ -27,7 +28,7 @@ import { AskResponse } from "./AskResponse";
 import { AskWorkspace } from "./AskWorkspace";
 import askStyles from "./AskWorkspace.module.css";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 import { Notice, SourceLinks } from "./Shared";
 import { CourseGlyph } from "./Shell";
 import { TutorCard } from "./Tutor";
@@ -58,6 +59,7 @@ export function GuestTutor({
   initialQuestion?: string;
   focus?: string;
 }) {
+  const announce = useAnnounce();
   const [chats, setChats] = useState<GuestTutorChat[]>([]);
   const [chat, setChat] = useState<GuestTutorChat>();
   const [mode, setMode] = useState<TutorMode>(
@@ -80,9 +82,11 @@ export function GuestTutor({
   const running = useRef(false);
   const followLatest = useRef(true);
   const {
+    id: optionsId,
+    triggerRef: optionsTriggerRef,
+    popoverRef: optionsPopoverRef,
+    open: optionsOpen,
     close: closeOptionsMenu,
-    triggerProps: optionsTriggerProps,
-    popoverProps: optionsPopoverProps,
   } = useAnchoredMenu("top", "start");
 
   const refresh = useCallback(async () => setChats(await listGuestTutorChats(course)), [course]);
@@ -155,6 +159,7 @@ export function GuestTutor({
     scrollToLatest(true);
     running.current = true;
     setError("");
+    announce("Thinking…", "polite");
     try {
       const current = chat ?? {
         id: crypto.randomUUID(),
@@ -241,6 +246,7 @@ export function GuestTutor({
       };
       await putGuestTutorChat(next);
       setChat(next);
+      announce("Reply available.", "polite");
       await Promise.all([refresh(), refreshAttempts()]);
       scrollToLatest();
     } catch (cause) {
@@ -366,9 +372,11 @@ export function GuestTutor({
         <div className={askStyles.composerActions}>
           <div className={askStyles.composerLeft}>
             <button
-              {...optionsTriggerProps}
+              ref={optionsTriggerRef}
               type="button"
               className={askStyles.optionsTrigger}
+              popoverTarget={optionsId}
+              aria-expanded={optionsOpen}
               aria-label="Study options"
             >
               <SlidersHorizontal size={14} aria-hidden="true" />
@@ -376,8 +384,13 @@ export function GuestTutor({
             </button>
 
             <div
-              {...optionsPopoverProps("dialog")}
+              ref={optionsPopoverRef}
+              id={optionsId}
+              popover="auto"
               className={"app-popover " + askStyles.optionsPopover}
+              data-placement="top"
+              data-align="start"
+              role="dialog"
               aria-label="Study options"
             >
               <label className="field">
@@ -508,7 +521,7 @@ export function GuestTutor({
                 </div>
                 <h2>What are you studying?</h2>
                 <p>Ask a question, quiz yourself, or build a study plan using {title} materials.</p>
-                <div className={askStyles.starters} role="group" aria-label="Suggested tutor actions">
+                <div className={askStyles.starters} aria-label="Suggested tutor actions">
                   <button
                     type="button"
                     onClick={() => {
@@ -547,7 +560,7 @@ export function GuestTutor({
             )}
 
             {(Boolean(chat?.messages.length) || busy) && (
-              <ol className={askStyles.thread} aria-label="Conversation">
+              <ol className={askStyles.thread} role="log" aria-busy={busy && Boolean(pendingText)} aria-label="Conversation">
                 {chat?.messages.map((message) =>
                   message.role === "student" ? (
                     <li key={message.id} className={askStyles.userRow}>
@@ -588,11 +601,9 @@ export function GuestTutor({
                   </li>
                 )}
                 {busy && pendingText && (
-                  <li>
-                    <div className={askStyles.working} role="status">
-                      <LoaderCircle size={17} aria-hidden="true" />
-                      <span>Thinking…</span>
-                    </div>
+                  <li className={askStyles.working}>
+                    <LoaderCircle size={17} aria-hidden="true" />
+                    <span>Thinking…</span>
                   </li>
                 )}
               </ol>

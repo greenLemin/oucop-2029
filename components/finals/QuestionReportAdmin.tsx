@@ -6,7 +6,7 @@ import type { QuestionView, Source } from "@/lib/finals/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Notice, SourceLinks } from "./Shared";
 
-type Report = { id: string; course: string; question_id: string; category: string; status: string; detail: string | null; shared: number };
+type Report = { id: string; course: string; question_id: string; category: string; comment: string | null; status: string; detail: string | null; shared: number };
 type ReportDetail = { proposal?: { prior: { answer: string; rationale: string }; revision: { answer: string; rationale: string }; proofs: { source: Source; quote: string }[] }; question: QuestionView; rationale: string; answer?: string; sources: Source[]; proof?: {
   prior: { answer: string }; revision: { answer: string }; sources: Source[];
 } };
@@ -115,6 +115,7 @@ export function QuestionReportAdmin() {
           <div>
             <strong>{report.question_id}</strong>
             <p>{report.course} · {report.shared ? "Shared bank" : "Private question"} · {report.status.replaceAll("_", " ")}</p>
+            {report.comment && <p style={{ whiteSpace: "pre-wrap" }}><strong>Student note:</strong> {report.comment}</p>}
             {report.detail && <p>{report.detail}</p>}
             {detail && <div id={detailId}>
               <p><strong>{detail.question.stem}</strong></p>

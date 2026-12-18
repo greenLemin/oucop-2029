@@ -5,7 +5,8 @@ import { ChevronDown, Download, ExternalLink, FileText, Search, X, Sparkles } fr
 import { sourceLink } from "@/lib/finals/links";
 import type { DocumentSummary, Source } from "@/lib/finals/types";
 import { getData, messageFrom } from "./client";
-import { Empty, Notice, SourceLinks, sanitizeDisplaySnippet } from "./Shared";
+import { SourceLinks, sanitizeDisplaySnippet } from "./Shared";
+import { ActionEmptyState, AsyncLoadingState, RecoverableErrorBanner } from "@/components/ui/async-state";
 import styles from "./Materials.module.css";
 
 type SearchMatch = { id: string; text: string; source: Source };
@@ -42,7 +43,8 @@ function HighlightText({ text, query }: { text: string; query: string }) {
 export function Materials({ course, documents }: { course: string; documents: DocumentSummary[] }) {
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
-  const [search, setSearch] = useState<{ query: string; group: string; matches: SearchMatch[]; error?: string }>();
+  const [searchRetry, setSearchRetry] = useState(0);
+  const [search, setSearch] = useState<{ query: string; group: string; retry: number; matches: SearchMatch[]; error?: string }>();
   const normalized = query.trim().toLowerCase();
   const docs = documents.filter(
     (doc) =>
@@ -63,18 +65,18 @@ export function Materials({ course, documents }: { course: string; documents: Do
     const controller = new AbortController();
     const timeout = window.setTimeout(() => {
       void getData<{ matches: SearchMatch[] }>(course, { view: "materials", q: normalized, ...(groupFilter !== "all" ? { group: groupFilter } : {}) }, controller.signal)
-        .then(({ matches }) => setSearch({ group: groupFilter, query: normalized, matches }))
+        .then(({ matches }) => setSearch({ group: groupFilter, query: normalized, retry: searchRetry, matches }))
         .catch((cause) => {
-          if (!controller.signal.aborted) setSearch({ group: groupFilter, query: normalized, matches: [], error: messageFrom(cause) });
+          if (!controller.signal.aborted) setSearch({ group: groupFilter, query: normalized, retry: searchRetry, matches: [], error: messageFrom(cause) });
         });
     }, 230);
     return () => {
       window.clearTimeout(timeout);
       controller.abort();
     };
-  }, [course, normalized, groupFilter]);
+  }, [course, normalized, groupFilter, searchRetry]);
 
-  const active = search?.query === normalized && search.group === groupFilter && normalized.length >= 2 ? search : undefined;
+  const active = search?.query === normalized && search.group === groupFilter && search.retry === searchRetry && normalized.length >= 2 ? search : undefined;
 
   return (
     <div className={`workspace ${styles.materials}`}>
@@ -132,9 +134,13 @@ export function Materials({ course, documents }: { course: string; documents: Do
               {active && !active.error ? active.matches.length + " matching course text excerpts." : ""}
             </p>
             {!active ? (
-              <Notice>Searching course text…</Notice>
+              <AsyncLoadingState label="Searching course text…" compact lines={2} />
             ) : active.error ? (
-              <Notice error>{active.error}</Notice>
+              <RecoverableErrorBanner
+                message={active.error}
+                retryLabel="Retry"
+                onRetry={() => setSearchRetry((count) => count + 1)}
+              />
             ) : active.matches.length ? (
               <div className="excerpt-cards">
                 {active.matches.map((match) => (
@@ -147,9 +153,30 @@ export function Materials({ course, documents }: { course: string; documents: Do
                 ))}
               </div>
             ) : docs.length === 0 ? (
-              <Empty title="No matching materials">
-                <p>Try another phrase or topic.</p>
-              </Empty>
+              <ActionEmptyState
+                title="No matching materials"
+                description={
+                  groupFilter !== "all"
+                    ? "No document titles or lecture passages matched in this material group."
+                    : "No document titles or lecture passages matched this search."
+                }
+                action={
+                  groupFilter !== "all"
+                    ? {
+                        label: "Reset filters",
+                        onClick: () => {
+                          setQuery("");
+                          setGroupFilter("all");
+                        },
+                        variant: "secondary",
+                      }
+                    : {
+                        label: "Clear search",
+                        onClick: () => setQuery(""),
+                        variant: "secondary",
+                      }
+                }
+              />
             ) : (
               <p className="muted" style={{ marginTop: ".5rem" }}>
                 No matching excerpts in course text.
@@ -159,9 +186,26 @@ export function Materials({ course, documents }: { course: string; documents: Do
         )}
 
         {docs.length === 0 && normalized.length < 2 && (
-          <Empty title="No matching document titles">
-            <p>Try a lecture topic or search for a phrase inside the PDFs.</p>
-          </Empty>
+          <ActionEmptyState
+            title={documents.length ? "No matching document titles" : "No course materials yet"}
+            description={
+              documents.length
+                ? "Try a lecture topic, or reset your current search and group filter."
+                : "Course PDFs and study guides will appear here once added."
+            }
+            action={
+              documents.length
+                ? {
+                    label: groupFilter !== "all" ? "Reset filters" : "Clear search",
+                    onClick: () => {
+                      setQuery("");
+                      setGroupFilter("all");
+                    },
+                    variant: "secondary",
+                  }
+                : undefined
+            }
+          />
         )}
 
         <div className="material-groups">
@@ -169,10 +213,26 @@ export function Materials({ course, documents }: { course: string; documents: Do
             const pairExams = ["Practice exams", "Earlier practice exams", "Mock exams"].includes(group);
             const items = docs.filter((doc) => doc.group === group);
             if (!items.length) return null;
-            const sorted = [...items].sort((a, b) => {
-              const order = ["slide", "handout", "assignment", "assignment-key", "case", "reference", "drugs"];
-              return pairExams ? a.id.localeCompare(b.id) : order.indexOf(a.kind) - order.indexOf(b.kind);
-            });
+            const order = [
+              "slide",
+              "handout",
+              "assignment",
+              "assignment-key",
+              "case",
+              "supplement",
+              "study-guide",
+              "scope-guide",
+              "calculation-reference",
+              "reference",
+              "drugs",
+            ];
+            const kindRank = (kind: string) => {
+              const idx = order.indexOf(kind);
+              return idx === -1 ? order.length : idx;
+            };
+            const sorted = [...items].sort((a, b) =>
+              pairExams ? a.id.localeCompare(b.id) : kindRank(a.kind) - kindRank(b.kind) || a.title.localeCompare(b.title),
+            );
             const pairs =
               pairExams
                 ? sorted

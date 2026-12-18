@@ -2,7 +2,7 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { Check, Monitor, Moon, Sun } from "lucide-react";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 import { themePreference, themeStorageKey, type ThemePreference } from "./theme-preference";
 
 const changeEvent = "p2-appearance-change";
@@ -60,7 +60,7 @@ export function AppearanceControl({
 }) {
   const preference = useSyncExternalStore<ThemePreference | null>(subscribe, currentPreference, () => null);
   const osDark = useSyncExternalStore(subscribeOsDark, currentOsDark, () => false);
-  const { close, triggerProps, popoverProps } = useAnchoredMenu(placement, align);
+  const { id, triggerRef, popoverRef, open, close, onKeyDown } = useAnchoredMenu(placement, align);
 
   function choose(next: ThemePreference) {
     applyPreference(next);
@@ -83,33 +83,14 @@ export function AppearanceControl({
     { value: "dark", label: "Dark", icon: Moon },
   ];
 
-  function onMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") {
-      return;
-    }
-    const items = Array.from(
-      event.currentTarget.querySelectorAll<HTMLButtonElement>("button.app-popover-item:not(:disabled)"),
-    );
-    if (!items.length) return;
-    event.preventDefault();
-    const index = items.indexOf(document.activeElement as HTMLButtonElement);
-    const nextIndex =
-      event.key === "Home"
-        ? 0
-        : event.key === "End"
-          ? items.length - 1
-          : event.key === "ArrowDown"
-            ? (index + 1 + items.length) % items.length
-            : (index - 1 + items.length) % items.length;
-    items[nextIndex]?.focus();
-  }
-
   return (
     <>
       <button
-        {...triggerProps}
+        ref={triggerRef}
         type="button"
         className={variant === "sidebar" ? "theme-sidebar-row" : "theme-trigger"}
+        popoverTarget={id}
+        aria-expanded={open}
         aria-label={variant === "sidebar" ? `Appearance: ${activeLabel}` : "Appearance"}
         title="Appearance"
         disabled={preference === null}
@@ -124,10 +105,15 @@ export function AppearanceControl({
       </button>
 
       <div
-        {...popoverProps("group")}
+        ref={popoverRef}
+        id={id}
+        popover="auto"
         className="app-popover app-popover-menu"
+        data-placement={placement}
+        data-align={align}
+        role="dialog"
         aria-label="Theme preference"
-        onKeyDown={onMenuKeyDown}
+        onKeyDown={onKeyDown}
       >
         {options.map(({ value, label, hint, icon: Icon }) => {
           const selected = preference === value;

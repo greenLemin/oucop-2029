@@ -1,12 +1,14 @@
 "use client";
 import StudyDesk from "./StudyDesk";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Bookmark, ChevronDown, MessageCircle, RotateCcw } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
+import { DEFAULT_DAILY_REVIEW_CAP } from "@/lib/finals/study-plan";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { Empty, Notice, PracticeChoices, type PracticeTool } from "./Shared";
+import { AsyncLoadingState, RecoverableErrorBanner } from "@/components/ui/async-state";
 import { CustomExams } from "./CustomExams";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
@@ -168,6 +170,11 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   const flagLock = useRef(false);
   const [historyRetry, setHistoryRetry] = useState(0);
   const [paging, setPaging] = useState(false);
+  const [pagingError, setPagingError] = useState("");
+  const [dailyReviewCap, setDailyReviewCap] = useState(DEFAULT_DAILY_REVIEW_CAP);
+  const handlePlanChange = useCallback(({ dailyReviewCap: cap }: { dailyReviewCap: number }) => {
+    setDailyReviewCap(cap);
+  }, []);
   const start = useStart(course);
   useEffect(() => {
     const controller = new AbortController();
@@ -226,11 +233,15 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   async function moreHistory() {
     if (paging) return;
     setPaging(true);
+    setPagingError("");
     try {
       const next = await getData<AttemptsData>(course, { view: "attempts", offset: String(history?.attempts.length ?? 0) });
       setHistory((current) => ({ ...next, attempts: [...(current?.attempts ?? []), ...next.attempts] }));
-    } catch (cause) { setHistoryError(messageFrom(cause)); }
-    finally { setPaging(false); }
+    } catch (cause) {
+      setPagingError(messageFrom(cause));
+    } finally {
+      setPaging(false);
+    }
   }
 
   const items = review?.items.filter((item) => filter === "all" || (filter === "missed" && item.missed) || (filter === "flagged" && item.flagged)) ?? [];
@@ -243,7 +254,6 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
     <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
-    {section==="queue" && review && <StudyDesk course={course} coverage={coverage} misses={review.items} dueCount={review.dueCount} onDue={()=>{if(!start.busy)void start.start({mode:"study",focus:"due"})}}/>}
     {section === "queue" && <section className="panel" aria-labelledby="review-title">
       <div className="panel-split">
         <div>
@@ -261,8 +271,8 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                   </button>
                 )}
                 <button className="button primary" type="button" disabled={start.busy}
-                  onClick={() => void start.start({ mode: "study", focus: "due" })}>
-                  Spaced review ({Math.min(5, review.dueCount)})
+                  onClick={() => void start.start({ mode: "study", focus: "due", dailyReviewCap })}>
+                  Spaced review ({Math.min(dailyReviewCap, review.dueCount)})
                 </button>
               </>
             ) : (
@@ -275,7 +285,16 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
         )}
       </div>
 
-      {reviewError ? <><Notice error>{reviewError}</Notice><button className="button secondary small" style={{ marginTop: ".65rem" }} type="button" onClick={refreshReview}>Retry review queue</button></> : !review ? <Notice>Loading your review queue…</Notice> : <>
+      {reviewError ? (
+        <RecoverableErrorBanner
+          message={reviewError}
+          retryLabel="Retry review queue"
+          retrying={reviewLoading}
+          onRetry={refreshReview}
+        />
+      ) : !review ? (
+        <AsyncLoadingState label="Loading your review queue…" />
+      ) : <>
         {flagError && <Notice error>{flagError}</Notice>}
         {review.importingHistory && <div className="panel-split" style={{ marginTop: ".65rem" }}>
           <p className="muted">Earlier practice is still being added to this queue.</p>
@@ -286,7 +305,9 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
         {review.items.length === 0 ? <Empty title="No missed or flagged questions">
           {!review.hasSubmissions ? <><p>Submit a practice session to add questions to your queue.</p>
             <a href={courseLink(course) + "?view=practice"} className="text-link">Go to practice</a></>
-            : <p>You’re caught up. <a className="text-link" href={courseLink(course) + "?tool=drills"}>Start a quick drill</a></p>}
+            : <p>You’re caught up. {!customOnly && hasPreset
+              ? <a className="text-link" href={courseLink(course) + "?tool=drills"}>Start a quick drill</a>
+              : <a className="text-link" href={courseLink(course) + "?tool=ai"}>Open AI exam builder</a>}</p>}
         </Empty> : <>
           <div className="filter-chips" role="group" aria-label="Filter review questions">
             {([["all", "All"], ["missed", "Missed"], ["flagged", "Flagged"]] as const).map(([value, label]) => {
@@ -334,7 +355,21 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
 
     }
     <div>
-      {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}
+      {section === "objectives" && !review && (
+        <section className="panel" aria-labelledby="objectives-title">
+          <h2 id="objectives-title">Objective coverage</h2>
+          {reviewError ? (
+            <RecoverableErrorBanner
+              message={reviewError}
+              retryLabel="Retry objectives"
+              retrying={reviewLoading}
+              onRetry={refreshReview}
+            />
+          ) : (
+            <AsyncLoadingState label="Loading objectives…" />
+          )}
+        </section>
+      )}
       {section === "objectives" && review && <section className="panel" aria-labelledby="objectives-title">
         <div className="panel-split">
           <div>
@@ -382,7 +417,36 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
         </div>
       </section>}
 
-      {section === "history" && (historyError ? <section className="panel"><Notice error>{historyError}</Notice><button className="button secondary small" type="button" onClick={() => { setHistoryError(""); setHistoryRetry((n) => n + 1); }}>Retry history</button></section> : !history ? <Notice>Loading attempt history…</Notice> : <ReviewHistory attempts={history.attempts} more={history.more} paging={paging} loadMore={() => void moreHistory()} action={(entry) => <a className="button secondary small" href={attemptLink(course, entry.id) + "&section=history&filter=" + filter}>{entry.submittedAt ? "Results" : "Resume"}</a>} />)}
+      {section === "history" && (historyError && !history ? (
+        <section className="panel" aria-labelledby="review-history-title">
+          <h2 id="review-history-title">Attempt history</h2>
+          <RecoverableErrorBanner
+            message={historyError}
+            retryLabel="Retry history"
+            onRetry={() => {
+              setHistoryError("");
+              setPagingError("");
+              setHistoryRetry((n) => n + 1);
+            }}
+          />
+        </section>
+      ) : !history ? (
+        <ReviewHistory loading attempts={[]} action={() => null} />
+      ) : (
+        <ReviewHistory
+          attempts={history.attempts}
+          more={history.more}
+          paging={paging}
+          pagingError={pagingError}
+          loadMore={() => void moreHistory()}
+          startPracticeHref={courseLink(course) + "?view=practice"}
+          action={(entry) => <a className="button secondary small" href={attemptLink(course, entry.id) + "&section=history&filter=" + filter}>{entry.submittedAt ? "Results" : "Resume"}</a>}
+        />
+      ))}
+
+      {section === "tools" && (!review
+        ? (reviewError ? <section className="panel"><RecoverableErrorBanner message={reviewError} retryLabel="Retry study tools" retrying={reviewLoading} onRetry={refreshReview} /></section> : <section className="panel"><AsyncLoadingState label="Loading study tools…" /></section>)
+        : <StudyDesk course={course} coverage={coverage} misses={review.items} canDrill={!customOnly && hasPreset} customOnly={customOnly} filter={filter} onOpenQueue={() => navigate("queue", filter)} dueCount={Math.min(dailyReviewCap, review.dueCount)} onPlanChange={handlePlanChange} onDue={() => { if (!start.busy) void start.start({ mode: "study", focus: "due", dailyReviewCap }); }} />)}
     </div>
   </div>;
 }

@@ -1,7 +1,8 @@
 "use client";
 
 import { Check, ChevronDown, Sparkles } from "lucide-react";
-import { useAnchoredPopover } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
+import { useRovingRadioGroup } from "@/hooks/use-roving-radio-group";
 import {
   compactModelName,
   effortLabel,
@@ -15,6 +16,7 @@ type Props = {
   effort: string;
   onSelect: (modelKey: string, effort: string) => void;
   disabled?: boolean;
+  loading?: boolean;
 };
 
 export function ModelThinkingPicker({
@@ -23,8 +25,9 @@ export function ModelThinkingPicker({
   effort,
   onSelect,
   disabled,
+  loading = false,
 }: Props) {
-  const { close, triggerProps, popoverProps } = useAnchoredPopover("end");
+  const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu("top", "end");
   const verified = models.filter((m) => m.status === "verified");
   const active =
     verified.find((m) => m.key === modelKey) ?? verified[0];
@@ -32,21 +35,48 @@ export function ModelThinkingPicker({
     ? effort
     : (active?.defaultEffort ?? effort);
 
+  const selectModel = (nextModelKey: string) => {
+    const target = verified.find((m) => m.key === nextModelKey);
+    if (!target) return;
+    const nextEffort = target.efforts.includes(activeEffort)
+      ? activeEffort
+      : target.defaultEffort;
+    onSelect(target.key, nextEffort);
+  };
+
+  const modelRadio = useRovingRadioGroup({
+    values: verified.map((m) => m.key),
+    selectedValue: active?.key,
+    onSelect: selectModel,
+  });
+
+  const effortRadio = useRovingRadioGroup({
+    values: active?.efforts ?? [],
+    selectedValue: activeEffort,
+    onSelect: (level) => {
+      if (active) onSelect(active.key, level);
+    },
+  });
+
   return (
     <div className="chat-picker-wrap">
       <button
-        {...triggerProps}
+        ref={triggerRef}
         type="button"
         className="chat-model-pill"
-        disabled={disabled || verified.length === 0}
+        popoverTarget={id}
+        aria-expanded={open}
+        disabled={disabled || loading || verified.length === 0}
         title={
-          active
-            ? `${active.label} · Thinking: ${effortLabel(activeEffort)}`
-            : "Select model"
+          loading
+            ? "Loading models…"
+            : active
+              ? `${active.label} · Thinking: ${effortLabel(activeEffort)}`
+              : "Select model"
         }
       >
         <span className="chat-model-pill-name">
-          {active ? compactModelName(active.label) : "No model ready"}
+          {loading ? "Loading models…" : active ? compactModelName(active.label) : "No model ready"}
         </span>
         {active && activeEffort && (
           <>
@@ -62,8 +92,12 @@ export function ModelThinkingPicker({
       </button>
 
       <div
-        {...popoverProps("dialog")}
+        id={id}
+        ref={popoverRef}
+        popover="auto"
         className="chat-popover chat-model-popover"
+        data-align="end"
+        role="dialog"
         aria-label="Model and thinking level"
       >
         <div className="chat-popover-section">
@@ -80,17 +114,11 @@ export function ModelThinkingPicker({
                   <button
                     key={m.key}
                     type="button"
-                    role="radio"
-                    aria-checked={selected}
+                    {...modelRadio.getItemProps(m.key)}
                     className={
                       "chat-model-option" + (selected ? " is-selected" : "")
                     }
-                    onClick={() => {
-                      const nextEffort = m.efforts.includes(activeEffort)
-                        ? activeEffort
-                        : m.defaultEffort;
-                      onSelect(m.key, nextEffort);
-                    }}
+                    onClick={() => selectModel(m.key)}
                   >
                     <span className="chat-model-option-main">
                       <span className="chat-model-option-name">{m.label}</span>
@@ -125,8 +153,7 @@ export function ModelThinkingPicker({
                   <button
                     key={level}
                     type="button"
-                    role="radio"
-                    aria-checked={selected}
+                    {...effortRadio.getItemProps(level)}
                     className={
                       "chat-effort-chip" + (selected ? " is-selected" : "")
                     }
