@@ -3,7 +3,7 @@ import { database } from "@/db";
 
 import { z } from "zod";
 import { config, FinalsError } from "./db";
-import { askTerms, tokens, excerpt, overlappingPassages } from "./evidence";
+import { askTerms, searchTerms, tokens, excerpt, overlappingPassages } from "./evidence";
 import { fileAvailable } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
@@ -22,7 +22,27 @@ type RetrievalOptions = {
   materialsGroup?: string;
   documentIds?: string[];
 };
-const model = config.FINALS_EMBEDDING_MODEL?.trim() || "Qwen3 VL Embedding 8B";
+export const DEFAULT_EMBEDDING_MODEL = "Qwen3 VL Embedding 8B";
+export function corpusEmbeddingModel() {
+  return config.FINALS_EMBEDDING_MODEL?.trim() || DEFAULT_EMBEDDING_MODEL;
+}
+export function normalizeEmbeddingAlias(alias: string | undefined | null) {
+  return (alias ?? "")
+    .normalize("NFKC")
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]+/g, " ");
+}
+export function embeddingAliasCompatible(
+  alias: string | undefined | null,
+  expected = corpusEmbeddingModel(),
+) {
+  const normalizedAlias = normalizeEmbeddingAlias(alias);
+  const normalizedExpected = normalizeEmbeddingAlias(expected);
+  return Boolean(normalizedAlias && normalizedExpected && normalizedAlias === normalizedExpected);
+}
+const HYBRID_RRF_SCALE = 180;
+const MIN_SEMANTIC_MEANING = 1;
 const embeddingEndpoint = config.FINALS_EMBEDDING_ENDPOINT?.trim() || config.OU_LITELLM_BASE_URL?.replace(/\/$/,"") + "/embeddings";
 const requestedDimensions = Math.max(128, Math.min(1_024,
   Number.parseInt(config.FINALS_EMBEDDING_DIMENSIONS ?? "512", 10) || 512));
@@ -322,14 +342,15 @@ function modelsEndpoint() {
 }
 
 function modelListed(value: unknown) {
+  const expected = corpusEmbeddingModel();
   const object = value && typeof value === "object" ? value as Record<string, unknown> : {};
   const entries = Array.isArray(object.data) ? object.data : Array.isArray(object.models) ? object.models : null;
   if (!entries) return null;
   return entries.some((entry) => {
-    if (typeof entry === "string") return entry === model;
+    if (typeof entry === "string") return entry === expected;
     if (!entry || typeof entry !== "object") return false;
     const item = entry as Record<string, unknown>;
-    return ["id", "name", "model", "model_name", "profile", "profile_name"].some((key) => item[key] === model);
+    return ["id", "name", "model", "model_name", "profile", "profile_name"].some((key) => item[key] === expected);
   });
 }
 
@@ -380,7 +401,7 @@ async function requestEmbeddings(input: string[], signal: AbortSignal|undefined,
     response = await fetch(embeddingEndpoint, {
       method: "POST", signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       headers: { "User-Agent": "P2-Finals-Launcher/1.0", "X-Request-Id": crypto.randomUUID(), Authorization: "Bearer " + config.OU_LITELLM_API_KEY.trim(), "Content-Type": "application/json" },
-      body: JSON.stringify({ model, input }),
+      body: JSON.stringify({ model: corpusEmbeddingModel(), input }),
     });
   } catch {
     signal?.throwIfAborted();
@@ -425,7 +446,7 @@ export async function embeddingProbe() {
     const error = embeddingAttempt.error ?? new EmbeddingError();
     return {
       available: false,
-      model,
+      model: corpusEmbeddingModel(),
       endpoint: safeEndpoint(embeddingEndpoint),
       status: error.status ?? null,
       contentType: error.contentType,
@@ -437,7 +458,7 @@ export async function embeddingProbe() {
   return {
     available: true,
     dimensions: embeddingAttempt.value.vectors[0].length,
-    model,
+    model: corpusEmbeddingModel(),
     endpoint: safeEndpoint(embeddingEndpoint),
     status: 200,
     contentType: embeddingAttempt.value.contentType,
@@ -471,18 +492,18 @@ export async function indexEmbeddingBatch(course: string) {
 }
 
 async function hybridRanks(course:string,index:Index,query:string,vector?:number[],docs?:string[]) {
-  const {data,error}=await database().rpc("hybrid_search",{course_id:course,keywords:askTerms(query).slice(0,16).join(" OR "),
-    query_vector:vector??null,doc_ids:docs??null,limit_count:60});
+  const {data,error}=await database().rpc("hybrid_search",{course_id:course,keywords:searchTerms(query).slice(0,16).join(" OR "),
+    query_vector:vector??null,doc_ids:docs?.length?docs:null,limit_count:60});
   if(error||!data?.length)return null;
   const scores=new Map<string,number>();
-  for(const hit of data)scores.set(hit.document_id+":"+hit.page,Number(hit.score)*140);
+  for(const hit of data)scores.set(hit.document_id+":"+hit.page,Number(hit.score)*HYBRID_RRF_SCALE);
   return (i:number)=>scores.get(index.pages[i].documentId+":"+index.pages[i].page)??0;
 }
 
-async function semanticQuery(course:string,index:Index,query:string,signal?:AbortSignal,identity?:AdmissionInput) {
+async function semanticQuery(course:string,index:Index,query:string,signal?:AbortSignal,identity?:AdmissionInput,docs?:string[]) {
   const result=await embeddings([query.slice(0,1100)],signal,6000,identity).catch(()=>null);
   signal?.throwIfAborted();
-  return hybridRanks(course,index,query,result?Array.from(result.vectors[0]):undefined);
+  return hybridRanks(course,index,query,result?Array.from(result.vectors[0]):undefined,docs);
 }
 
 function questionLabel(n: number) {
@@ -686,7 +707,14 @@ export async function retrieveEvidence(
   }
   const semantic = purpose === "materials" || variant || !words.length
     ? null
-    : await semanticQuery(scope.course, index, query, signal,scope.user?{user:scope.user,clientIp:scope.clientIp,pool:scope.anonymous?"anonymous":"learner"}:undefined).catch(() => null);
+    : await semanticQuery(
+        scope.course,
+        index,
+        query,
+        signal,
+        scope.user ? { user: scope.user, clientIp: scope.clientIp, pool: scope.anonymous ? "anonymous" : "learner" } : undefined,
+        opts.documentIds?.length ? opts.documentIds : undefined,
+      ).catch(() => null);
   signal?.throwIfAborted();
   const weight = (term: string) => Math.log(1 + index.pages.length / (2 + (index.frequencies.get(term) ?? 0)));
   const wantsMatzkeResult = isOrdinaryAsk && scope.course === "pharmacokinetics" && /\bmatzke\b/i.test(query) &&
@@ -716,8 +744,8 @@ export async function retrieveEvidence(
     const objectiveMatches = objectiveTerms ? [...objectiveTerms].filter((term) => page.terms.has(term) && weight(term) > 1.55) : [];
     const meaning = semantic?.(i) ?? 0;
     const anchor = anchorPages.has(page.documentId + ":" + page.page);
-    if (purpose === "generation" && objectiveTerms && !objectiveMatches.length && !verified && meaning < 2) return [];
-    if (!hits.length && !opts.survey && !versionMatch && !verified && !anchor && !lectureDocs && meaning < 2) return [];
+    if (purpose === "generation" && objectiveTerms && !objectiveMatches.length && !verified && meaning < MIN_SEMANTIC_MEANING) return [];
+    if (!hits.length && !opts.survey && !versionMatch && !verified && !anchor && !lectureDocs && meaning < MIN_SEMANTIC_MEANING) return [];
     const questionAt = numberedQuestion && versionMatch ? page.text.search(numberedQuestion) : -1;
     // The Matzke worked example spans several nearly identical slides; prefer
     // its completed calculation when the student asks for the worked result.
@@ -796,8 +824,8 @@ export async function retrieveWorkspaceCourseEvidence(
   }) : [];
   const terms = askTerms([query, ...exact.map(({ text }) => text)].join(" ")).slice(0, 24);
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
-  const ranks=await hybridRanks(scope.course,corpus,query,embedding?.alias===model&&embedding.values.length>=requestedDimensions
-    ?Array.from(embedding.values.slice(0,requestedDimensions)):undefined,selected?[...selected]:undefined).catch(()=>null);
+  const ranks=await hybridRanks(scope.course,corpus,query,embeddingAliasCompatible(embedding?.alias)&&embedding!.values.length>=requestedDimensions
+    ?Array.from(embedding!.values.slice(0,requestedDimensions)):undefined,selected?[...selected]:undefined).catch(()=>null);
 
   const hint=/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt??query);
   const weights=new Map(terms.map(term=>[term,Math.min(5,Math.log(1+corpus.pages.length/(1+(corpus.frequencies.get(term)??0))))]));

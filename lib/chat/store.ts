@@ -121,17 +121,21 @@ export async function createThread(owner: string, title = "New chat") {
 }
 
 export function fullTextQuery(query: string) {
-  return (query.normalize("NFKC").match(/[\p{L}\p{N}]{2,}/gu) ?? [])
-    .slice(0, 18)
-    .map((word) => '"' + word + '"*')
-    .join(" OR ");
+  const words = [
+    ...new Set(
+      (query.normalize("NFKC").match(/[\p{L}\p{N}]{2,}/gu) ?? [])
+        .map((word) => word.toLowerCase())
+        .filter((word) => word !== "or"),
+    ),
+  ];
+  return words.slice(0, 18).join(" OR ");
 }
 
 export async function listThreads(owner: string, q = "") {
   const match = fullTextQuery(q);
   const like = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
   const where = match
-    ? " AND (title ILIKE ? ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_search WHERE to_tsvector('simple',content) @@ websearch_to_tsquery('simple',?) AND kind='message'))"
+    ? " AND (title ILIKE ? ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_messages WHERE search @@ websearch_to_tsquery('english',?)))"
     : q
       ? " AND title ILIKE ? ESCAPE '\\'"
       : "";
