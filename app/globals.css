@@ -107,6 +107,7 @@
     --radius-pill: 9999px;
     --pad: clamp(1rem, 2.2vw, 1.5rem);
     --gutter: clamp(1rem, 4vw, 2rem);
+    --touch-target: 2.75rem;
 
     font-family: var(--font-sans), -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     font-size: 100%;
@@ -477,9 +478,11 @@
 
   .wordmark {
     flex: none;
-    min-height: 2.75rem;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: .55rem;
     color: var(--ink);
     font-family: var(--font-display), var(--font-sans), sans-serif;
@@ -564,9 +567,11 @@
 
   .header-chat-pill {
     box-shadow: inset 0 0 0 1px var(--line-strong);
-    min-height: 2.15rem;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: .4rem;
     padding: .28rem .75rem;
     border: 1px solid transparent;
@@ -610,8 +615,10 @@
 
   /* Compact Theme Popover Control */
   .theme-trigger {
-    width: 2.75rem;
-    height: 2.75rem;
+    width: var(--touch-target);
+    height: var(--touch-target);
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
     display: inline-grid;
     place-items: center;
     flex: none;
@@ -937,8 +944,10 @@
   }
 
   .icon-button {
-    width: 2.75rem;
-    height: 2.75rem;
+    width: var(--touch-target);
+    height: var(--touch-target);
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
     display: inline-grid;
     place-items: center;
     flex: none;
@@ -977,7 +986,12 @@
   }
 
   .inline-action {
-    padding: .2rem .35rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+    padding: .25rem .45rem;
     border: 0;
     border-radius: var(--radius-xs);
     background: none;
@@ -998,7 +1012,8 @@
   }
 
   button.text-link {
-    min-height: 2.35rem;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
     padding: .25rem .45rem;
     border: 0;
     border-radius: var(--radius-xs);
@@ -1024,9 +1039,11 @@
   .citation-pill {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: .32rem;
-    min-height: 1.85rem;
-    padding: .18rem .65rem;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+    padding: .25rem .7rem;
     border: 1px solid color-mix(in srgb, var(--info) 28%, var(--line));
     border-radius: var(--radius-pill);
     background: var(--info-tint);
@@ -1044,9 +1061,11 @@
   .citation-more {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: .25rem;
-    min-height: 1.85rem;
-    padding: .18rem .65rem;
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
+    padding: .25rem .7rem;
     border: 1px solid var(--control-line);
     border-radius: var(--radius-pill);
     background: var(--surface);
@@ -1751,9 +1770,39 @@
 
   .shelf-heading {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: .5rem;
     margin-bottom: clamp(1.15rem, 2vw, 1.9rem);
+  }
+
+  .shelf-heading .notebook-link {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    font-size: .94rem;
+    min-height: var(--touch-target);
+  }
+
+  .notebook-directory {
+    max-width: 44rem;
+    padding-block: clamp(2rem, 6vw, 5rem);
+  }
+
+  .notebook-directory h1 {
+    margin: 2rem 0 .5rem;
+    font-family: var(--font-title), serif;
+    font-size: clamp(1.9rem, 5vw, 2.6rem);
+  }
+
+  .notebook-directory nav {
+    margin-top: 2rem;
+  }
+
+  .notebook-directory .book-link {
+    padding-block: 1rem;
   }
 
   .shelf-heading h1 {
@@ -2244,7 +2293,7 @@
   }
 
   .builder-options summary {
-    min-height: 2.5rem;
+    min-height: var(--touch-target);
     display: inline-flex;
     align-items: center;
     gap: .4rem;
@@ -2264,6 +2313,42 @@
 
   .builder-options .form-stack {
     padding-block: .25rem .6rem;
+  }
+
+  .replace-copy {
+    margin-top: .25rem;
+  }
+
+  .replace-copy-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: .65rem;
+    padding-block: .4rem .25rem;
+  }
+
+  .replace-copy-controls .field {
+    flex: 0 1 11rem;
+  }
+
+  .focus-picker > input {
+    width: 100%;
+    min-width: 0;
+    min-height: var(--touch-target);
+    margin-top: .35rem;
+    padding: .5rem .75rem;
+    border: 1px solid var(--control-line);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: .9375rem;
+    font-weight: 450;
+  }
+
+  .focus-picker > input:focus {
+    border-color: var(--accent-line);
+    outline: none;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent);
   }
 
   .focus-picker .muted {
@@ -2457,7 +2542,7 @@
   .custom-options {
     max-height: 19rem;
     margin-top: .55rem;
-    padding: .75rem;
+    padding: .5rem .75rem;
     overflow: auto;
     border: 1px solid var(--control-line);
     border-radius: var(--radius-sm);
@@ -2466,15 +2551,21 @@
 
   .custom-options label {
     display: flex;
-    align-items: flex-start;
-    gap: .55rem;
-    margin: .42rem 0;
+    align-items: center;
+    gap: .6rem;
+    min-height: var(--touch-target);
+    padding-block: .25rem;
+    margin: 0;
     font-weight: 450;
+    cursor: pointer;
   }
 
   .custom-options input {
     flex: none;
-    margin-top: .22rem;
+    margin: 0;
+    width: 1.125rem;
+    height: 1.125rem;
+    accent-color: var(--accent-fill);
   }
 
   .custom-options fieldset + fieldset {
@@ -2818,8 +2909,8 @@
 
   .search-bar-wrap input {
     width: 100%;
-    min-height: 2.75rem;
-    padding: .5rem 2.5rem .5rem 2.5rem;
+    min-height: var(--touch-target);
+    padding: .5rem 2.85rem .5rem 2.5rem;
     border: 1px solid var(--control-line);
     border-radius: var(--radius-sm);
     background: var(--surface);
@@ -2839,9 +2930,11 @@
 
   .search-clear-btn {
     position: absolute;
-    right: .4rem;
-    width: 2rem;
-    height: 2rem;
+    right: 0;
+    width: var(--touch-target);
+    height: var(--touch-target);
+    min-width: var(--touch-target);
+    min-height: var(--touch-target);
     display: inline-grid;
     place-items: center;
     border: 0;
@@ -3716,7 +3809,112 @@
   }
 }
 
+/* The library and study desk share type, spacing and interaction surfaces. */
 @layer responsive {
+  .library-header { border-bottom: 1px solid var(--line); padding-block: .8rem; background: var(--surface); }
+  .library-header .wordmark { font-size: 1.25rem; }
+  .library-header .masthead-actions { gap: clamp(.5rem, 1.75vw, 1.5rem); }
+  .library-header :is(.header-chat-pill, .header-quiet-link, .theme-trigger) { font-size: .9375rem; }
+  .library-header :is(.header-chat-pill, .theme-trigger) svg { width: 1.25rem; height: 1.25rem; }
+  .launcher { padding-top: clamp(1.5rem, 3.2vw, 3rem); }
+  .shelf-heading { margin-bottom: 1.15rem; }
+  .shelf-heading h1 { font: 500 clamp(1.75rem, 3vw, 2.5rem)/1.18 var(--font-title), serif; letter-spacing: -.025em; }
+  .shelf-heading .notebook-link { color: var(--muted); text-decoration: none; font-weight: 500; padding-inline: .6rem; }
+  .shelf-heading .notebook-link:hover { color: var(--accent-ink); text-decoration: underline; }
+  .shelf-toggle { display: inline-flex; align-items: center; justify-content: center; width: auto; min-width: var(--touch-target); padding-inline: .65rem; font-size: .875rem; gap: .4rem; border: 1px solid var(--line); background: var(--surface); }
+  .shelf-entry { min-width: 0; }
+  .book-shelf { margin: 0; gap: clamp(.75rem, 1.65vw, 1.65rem); }
+  .book-shelf .book-link img { box-shadow: 0 2px 3px #0002, 0 9px 18px -8px #0004; }
+  .book-tools {
+    display: flex; align-items: center; justify-content: space-between; gap: .25rem;
+    min-height: var(--touch-target); min-width: var(--touch-target); width: 100%; margin-top: .35rem;
+    background: transparent; border: 0; border-radius: var(--radius-sm);
+    font-size: .875rem; color: var(--muted); font-weight: 500; padding: .35rem .25rem;
+  }
+  .book-tools svg { flex: none; color: var(--ink); }
+  .book-tools:is(:hover, [aria-expanded="true"]) { color: var(--accent-ink); background: var(--surface-subtle); }
+  .book-menu { max-height: min(24rem, 75dvh); }
+  .book-menu .app-popover-item { min-height: var(--touch-target); font-size: .9375rem; }
+  .book-menu .app-popover-item svg { color: var(--accent-ink); }
+  .book-menu .app-popover-heading { font-size: .875rem; text-transform: none; letter-spacing: normal; padding-block: .65rem; border-bottom: 1px solid var(--line); }
+  .book-list .shelf-entry { display: flex; align-items: center; gap: .75rem; border-top: 1px solid var(--line); }
+  .book-list .shelf-entry .book-link { flex: 1; border: none; }
+  .book-list .book-tools { width: auto; margin: 0; padding-inline: .75rem; gap: .75rem; }
+  .library-storage {
+    display: flex; align-items: center; gap: .6rem; border-top: 1px solid var(--line);
+    padding-top: 1.25rem; margin-top: 1.5rem; color: var(--muted); font-size: .875rem;
+  }
+  .library-storage svg { flex: none; }
+  .owner-tools { margin-top: 2.25rem; border-top: 1px solid var(--line); padding-top: 1rem; }
+  .continue-study {
+    gap: 1.25rem; background: var(--surface); border: 1px solid var(--line);
+    padding: 1.15rem 1.4rem; border-radius: var(--radius); margin-bottom: 1.5rem;
+  }
+  .continue-study h2 { font-size: clamp(1.25rem, 2vw, 1.6rem); margin: .25rem 0 .7rem; }
+  .continue-study .progress-track { height: .32rem; background: var(--paper-raised); }
+  .resume-label { font: 600 .875rem/1.4 var(--font-sans); color: var(--accent-ink); }
+  .resume-count { font-size: .875rem; margin-top: .35rem; }
+  .button.resume-action { border-radius: var(--radius-sm); font-size: 1rem; min-height: 2.875rem; background: var(--accent-fill); color: var(--on-accent); }
+  .button.resume-action:hover { background: var(--accent-fill-hover); }
+  .last-result { display: flex; align-items: center; gap: .55rem; width: fit-content; max-width: 100%; font-size: .925rem;
+    text-decoration: none; color: var(--muted); min-height: var(--touch-target); margin-bottom: 1.4rem; }
+  .last-result span { flex: none; }
+  .last-result strong { color: var(--accent-ink); font-weight: 550; overflow-wrap: anywhere; }
+  .last-result:hover strong { text-decoration: underline; }
+  .continue-study + .last-result { margin-top: -1.15rem; }
+  .import-status { color: var(--muted); font-size: .925rem; margin: .65rem 0; }
+  .import-status summary { padding: .65rem .85rem; color: var(--caution); background: var(--caution-bg); border-radius: var(--radius-sm); cursor: pointer; }
+  .import-status summary strong { text-decoration: underline; }
+  .import-status details[open] .notice { margin-block: .6rem; }
+  .theme-trigger, .header-quiet-link, .course-switcher-trigger, .course-nav a, .filter-chip, .button.small, .segmented-control button { min-height: var(--touch-target); }
+  .button.small { min-width: var(--touch-target); }
+  .course-page:not(.focus-page, .ask-course-page) { padding-top: clamp(1rem, 2vw, 1.6rem); }
+  .course-nav a { font-size: .95rem; font-weight: 550; }
+  .external-icon { display: none; }
+  .external-hint { font-size: .8125rem; text-transform: none; }
+  .course-header-band { padding-bottom: .6rem; }
+  .workspace { gap: 1rem; margin-top: 1.15rem; grid-template-columns: minmax(0, 1fr); }
+  .workspace > *, .practice-primary .form-stack > * { min-width: 0; }
+  .workspace > .segmented-control { padding: .22rem; border-radius: .8rem; }
+  .segmented-control button { font-size: .9rem; font-weight: 550; }
+  .segmented-control button:is([aria-current="true"],[aria-pressed="true"]) { color: var(--accent-ink); box-shadow: 0 1px 4px #0002; }
+  .resume { background: transparent; padding: 0 0 0 .9rem; border: 0; border-left: 3px solid var(--accent); border-radius: 0; gap: .5rem; flex-wrap: nowrap; }
+  .resume > div { overflow-wrap: anywhere; min-width: 0; }
+  .resume .button { flex-shrink: 0; }
+  .practice-primary { height: auto; box-shadow: var(--shadow-card); }
+  .practice-primary h2 { font-size: 1.25rem; letter-spacing: -.025em; }
+  .practice-primary .version-card { min-height: 3rem; font-size: .9375rem; }
+  .practice-primary .version-grid { grid-template-columns: repeat(5, minmax(0,1fr)); max-width: none; }
+  .practice-primary .version-groups:has(> :only-child) { max-width: 32rem; }
+  .practice-primary .exam-summary { font-size: .9375rem; }
+  .exam-summary strong { font-weight: 600; }
+  .exam-summary .text-link { font-size: .875rem; min-height: var(--touch-target); color: var(--accent-ink); }
+  .practice-primary .form-stack { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 1.25rem 2rem; }
+  .practice-primary .version-groups { grid-template-columns: minmax(0,1fr); }
+  .practice-primary .version-card { flex-direction: column; gap: .1rem; line-height: 1.25; }
+  .version-card span { display: inline-flex; align-items: center; gap: .2rem; }
+  .version-card small { color: var(--muted); font-size: .75rem; font-weight: 500; }
+  .version-card:has(:checked) small { color: inherit; }
+  .practice-primary .exam-summary {
+    grid-column: 1; align-self: end; display: grid; border: 0; padding: .85rem 0 0;
+    border-top: 1px solid var(--line); gap: .15rem;
+  }
+  .ledger-heading .history-link { font-size: .875rem; min-height: var(--touch-target); display: inline-flex; align-items: center; }
+  .exam-summary .version-attempt { text-decoration: underline; text-underline-offset: .2rem; }
+  .exam-preferences {
+    display: grid; grid-area: 1 / 2 / 3 / 3; gap: 1.1rem; padding: 1.25rem;
+    grid-template-columns: minmax(0, 1fr); align-content: space-between;
+    background: var(--surface-subtle); border-radius: var(--radius);
+  }
+  .exam-preferences .field { display: grid; gap: .45rem; }
+  .exam-preferences select { min-height: 3rem; }
+  .exam-preferences legend { margin-bottom: .45rem; }
+  .exam-preferences .segmented-control { width: 100%; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); background: var(--paper-raised); }
+  .exam-preferences button { justify-content: center; text-align: center; padding: .35rem; }
+  .launch-bar .button { width: 100%; min-height: 3rem; font-size: 1rem; white-space: normal; }
+  .ai-workspace .panel p { margin: .4rem 0 1rem; }
+  .course-page :is(button, a, input, summary, select, textarea, [tabindex]) { scroll-margin-block: 5rem 6rem; }
+
   @media (min-width: 54rem) {
     .exam-grid {
       grid-template-columns: minmax(0, 1fr) 17.5rem;
@@ -3797,12 +3995,14 @@
     }
   }
 
-  @media (max-width: 23rem) {
-    .header-chat-pill span { display: none; }
-    .library-header .header-chat-pill span { display: inline; }
-    .library-header .header-chat-pill svg { display: none; }
-    .library-header .masthead-actions { gap: .2rem; }
-    .library-header .wordmark { font-size: 1.06rem; }
+  @media (max-width: 52rem) {
+    .practice-primary .form-stack { grid-template-columns: minmax(0,1fr); gap: .85rem; margin-top: .75rem; }
+    .practice-primary .version-groups { gap: .75rem; }
+    .practice-primary .version-grid { margin-top: .3rem; }
+    .practice-primary .exam-summary { padding: 0; border: none; }
+    .exam-preferences { grid-area: auto; padding: .8rem 0 0; border-top: 1px solid var(--line); background: transparent; border-radius: 0; gap: .75rem; }
+    .exam-preferences .field { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 1rem; }
+    .exam-preferences select { min-height: var(--touch-target); }
   }
 
   @media (max-width: 42rem) {
@@ -3847,7 +4047,8 @@
 
     .header-chat-pill {
       padding: .28rem .55rem;
-      min-width: 2.15rem;
+      min-width: var(--touch-target);
+      min-height: var(--touch-target);
       justify-content: center;
       font-size: .78rem;
       gap: .3rem;
@@ -3859,15 +4060,18 @@
     }
 
     .masthead-actions .button.small {
-      min-height: 2.75rem;
-      padding: .28rem .65rem;
+      min-width: var(--touch-target);
+      min-height: var(--touch-target);
+      padding: .28rem .75rem;
       font-size: .8125rem;
     }
 
     .theme-trigger,
     .icon-button {
-      width: 2.75rem;
-      height: 2.75rem;
+      width: var(--touch-target);
+      height: var(--touch-target);
+      min-width: var(--touch-target);
+      min-height: var(--touch-target);
     }
 
     .has-course + .masthead-actions .header-chat-pill span { display: none; }
@@ -3899,7 +4103,8 @@
       line-height: 1.15;
     }
 
-    .field :where(input, select, textarea) { font-size: 1rem; }
+    .field :where(input, select, textarea),
+    .focus-picker > input { font-size: 1rem; }
 
     .course-header-band {
       flex-direction: column;
@@ -3918,12 +4123,14 @@
     }
 
     .course-nav {
-      gap: .1rem;
+      justify-content: space-between;
+      gap: 0;
     }
 
     .course-nav a, .course-nav button {
-      min-height: 2.75rem;
-      padding: .45rem clamp(.3rem, 2.3vw, .65rem);
+      min-height: var(--touch-target);
+      padding: .4rem .25rem;
+      gap: .15rem;
       font-size: .875rem;
     }
 
@@ -4126,11 +4333,11 @@
     .library-header .header-chat-pill svg { display: block; }
     .library-header .header-chat-pill { padding-inline: .55rem; border: 0; }
     .library-header .header-quiet-link { font-size: .875rem; }
+    .library-header .wordmark { font-size: 1.1rem; }
+    .library-header .masthead-actions { gap: .25rem; }
     .continue-study { grid-template-columns: 1fr; gap: .8rem; padding: 1rem; }
     .last-result { flex-wrap: wrap; gap: .3rem .5rem; }
     .last-result strong { flex-basis: 100%; }
-    .course-nav { justify-content: space-between; gap: 0; }
-    .course-nav a { font-size: .875rem; padding: .4rem .25rem; gap: .15rem; }
     .external-hint { font-size: 0; }
     .external-icon { display: inline; }
     .course-header-band { padding-bottom: 0; }
@@ -4139,13 +4346,14 @@
     .workspace > .segmented-control button { font-size: .84rem; padding-inline: .15rem; }
     .resume { font-size: .9rem; }
     .resume .button { font-size: .875rem; padding-inline: .625rem; max-width: 42%; white-space: normal; }
-    .practice-primary .version-card { min-height: 2.75rem; gap: .15rem; }
+    .practice-primary .version-card { min-height: var(--touch-target); gap: .15rem; }
     .practice-primary .version-card svg { width: .8rem; }
     .exam-preferences button { font-size: .875rem; }
     .exam-summary .button-row { column-gap: .7rem; }
     .exam-summary .button-row:has(.version-attempt) svg { display: none; }
     .practice-primary .exam-summary { gap: 0; }
     .practice-primary .form-stack { gap: .75rem; }
+    .book-list .book-tools span { display: none; }
   }
   @media(max-width: 23rem) {
     .course-nav a { padding-inline: .1rem; }
@@ -4191,6 +4399,7 @@
   .library-storage svg { flex: none; }
   @media (max-width: 42rem) {
     .book-list .shelf-entry { gap: .45rem; }
+    .book-list .book-tools span { display: none; }
     .book-list .shelf-entry .book-link { gap: .75rem; padding-inline: 0; }
     .book-list .book-tools { padding-inline: .5rem; gap: .35rem; font-size: .8125rem; }
     .book-shelf { gap: 1.35rem .85rem; }
@@ -4201,6 +4410,23 @@
     .shelf-heading .notebook-link { padding-inline: .1rem; font-size: .84rem; white-space: nowrap; }
     .library-header .wordmark { font-size: 1.1rem; }
     .library-header .masthead-actions { gap: .25rem; }
+  }
+
+  @media (max-width: 25rem) {
+    .shelf-heading .notebook-link { font-size: .85rem; }
+    .notebook-link svg { display: none; }
+  }
+
+  @media (max-width: 23rem) {
+    .header-chat-pill span { display: none; }
+    .library-header .header-chat-pill span { display: inline; }
+    .library-header .header-chat-pill svg { display: none; }
+    .library-header .masthead-actions { gap: .2rem; }
+    .library-header .wordmark { font-size: 1.06rem; }
+    .course-nav a { padding-inline: .1rem; }
+    .practice-primary .version-card:has(:checked) svg { display: none; }
+    .practice-primary .version-card:has(:checked) { border-width: 2px; font-weight: 750; }
+
   }
 }
 
