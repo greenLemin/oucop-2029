@@ -1,7 +1,7 @@
 import { requireChat } from "@/lib/chat/access";
 import { backfillPublicHealthScores } from "@/lib/finals/attempts";
 import { findCourse, findDocument } from "@/lib/finals/catalog";
-import { config, errorResponse, FinalsError, json, requireOwner } from "@/lib/finals/db";
+import { config, errorResponse, FinalsError, json, requireOwner, requireSameOrigin } from "@/lib/finals/db";
 import { corpusStatus, embeddingProbe, importCorpus, indexEmbeddingBatch } from "@/lib/finals/corpus";
 import { probeBuilderProfile } from "@/lib/finals/custom-generator";
 import { decideQuestionReport, inspectQuestionReport, listQuestionReports, probeQuestionReport, retryQuestionReport, rollbackQuestionReport } from "@/lib/finals/question-reports";
@@ -14,6 +14,7 @@ export const dynamic = "force-dynamic";
 async function access(request: Request) {
   if (config.FINALS_MAINTENANCE !== "true") throw new FinalsError("Maintenance is closed.", 404);
   const user = await requireOwner(request);
+  requireSameOrigin(request, { rejectMissingBrowserOrigin: true });
   const search = new URL(request.url).searchParams;
   const course = findCourse(search.get("course") ?? "pharmacy-practice-iii");
   if (!course) throw new FinalsError("This course is unavailable.", 404);
@@ -58,12 +59,14 @@ export async function POST(request: Request) {
     const action = params.get("action");
     if (action === "question-report-probe" || action === "retry-question-report" || action === "rollback-question-report" || action === "approve-question-report" || action === "reject-question-report") {
       const owner = await requireChat(request);
+      requireSameOrigin(request, { rejectMissingBrowserOrigin: true });
       if (action === "question-report-probe") return json(await probeQuestionReport(owner.userId));
       const id = reportId(params);
       return json(action === "retry-question-report" ? await retryQuestionReport(id) : action === "rollback-question-report" ? await rollbackQuestionReport(id) : await decideQuestionReport(id, action === "approve-question-report"));
     }
     if (action === "builder-probe") {
       const owner = await requireOwner(request);
+      requireSameOrigin(request, { rejectMissingBrowserOrigin: true });
       const profile = params.get("profile");
       if (profile !== "primary" && profile !== "alternate")
         throw new FinalsError("Choose the primary or alternate builder profile.", 400);
@@ -75,6 +78,7 @@ export async function POST(request: Request) {
     }
     if (action === "regrade-php-q11") {
       await requireOwner(request);
+      requireSameOrigin(request, { rejectMissingBrowserOrigin: true });
       const cursor = params.get("cursor");
       if (cursor && !/^[0-9a-f-]{36}$/i.test(cursor)) throw new FinalsError("Invalid results cursor.");
       return json(await backfillPublicHealthScores(cursor ?? undefined));

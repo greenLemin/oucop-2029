@@ -36,9 +36,46 @@ export const config = env as typeof env & {
 export function db() { return study; }
 export function bucket() { return env.COURSE_PDFS; }
 
-export async function requireApiUser(request?: Request) {
-  if (request?.method === "POST" && request.headers.get("Sec-Fetch-Site") === "cross-site")
+const SIMPLE_FORM_CONTENT_TYPES = [
+  "application/x-www-form-urlencoded",
+  "multipart/form-data",
+  "text/plain",
+];
+
+function isBrowserOrFormPost(request: Request) {
+  if (
+    request.headers.get("Referer") !== null ||
+    request.headers.get("Sec-Fetch-Mode") !== null ||
+    request.headers.get("Sec-Fetch-Dest") !== null ||
+    request.headers.get("Sec-CH-UA") !== null
+  ) {
+    return true;
+  }
+  const userAgent = request.headers.get("User-Agent") ?? "";
+  if (/\b(Mozilla|Chrome|Safari|Firefox|Edg)\b/i.test(userAgent)) return true;
+  const contentType = (request.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
+  return SIMPLE_FORM_CONTENT_TYPES.includes(contentType);
+}
+
+export function requireSameOrigin(
+  request: Request,
+  options: { rejectMissingBrowserOrigin?: boolean } = {},
+) {
+  const method = request.method.toUpperCase();
+  if (method === "GET" || method === "HEAD") return;
+  const url = new URL(request.url);
+  const origin = request.headers.get("Origin");
+  const fetchSite = request.headers.get("Sec-Fetch-Site");
+  if (origin !== null && origin.trim() !== url.origin)
     throw new FinalsError("Open this action from P2 Finals Launcher.", 403);
+  if (fetchSite !== null && fetchSite.trim().toLowerCase() !== "same-origin")
+    throw new FinalsError("Open this action from P2 Finals Launcher.", 403);
+  if (options.rejectMissingBrowserOrigin && origin === null && fetchSite === null && isBrowserOrFormPost(request))
+    throw new FinalsError("Open this action from P2 Finals Launcher.", 403);
+}
+
+export async function requireApiUser(request?: Request) {
+  if (request) requireSameOrigin(request);
   const user = await getAccount();
   if (!user) throw new FinalsError("Sign in to continue.", 401);
   return user;
@@ -46,7 +83,8 @@ export async function requireApiUser(request?: Request) {
 
 export function isOwner(user: { admin?: boolean }) { return user.admin === true; }
 
-export async function ownerAskEnabled(userId: string | undefined) {
+export async function ownerAskEnabled(userId: string | undefined, admin?: boolean) {
+  if (typeof admin === "boolean") return Boolean(userId && admin);
   const user = await getAccount();
   return Boolean(user && user.userId === userId && user.admin);
 }
