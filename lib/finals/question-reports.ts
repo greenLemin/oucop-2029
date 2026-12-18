@@ -333,6 +333,52 @@ export async function questionReportStatus(scope: Scope, id: string, attemptId: 
   return publicReport(row);
 }
 
+export const REPORT_ARTIFACT_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+
+export type PruneReportArtifactsResult = {
+  snapshotsDeleted: number;
+  proposalsDeleted: number;
+};
+
+export async function pruneResolvedReportArtifacts(
+  now: number,
+  retentionMs: number,
+  limit = 100,
+): Promise<PruneReportArtifactsResult> {
+  if (!Number.isFinite(now) || !Number.isFinite(retentionMs)) {
+    throw new RangeError("now and retentionMs must be finite numbers.");
+  }
+  const safeLimit = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
+  if (safeLimit === 0) return { snapshotsDeleted: 0, proposalsDeleted: 0 };
+  const cutoff = Math.floor(now - Math.max(0, retentionMs));
+  const [snapshots, proposals] = await db().batch([
+    db().prepare(`DELETE FROM finals_report_snapshots
+      WHERE report_id IN (
+        SELECT s.report_id
+        FROM finals_report_snapshots s
+        LEFT JOIN finals_question_reports r ON r.id = s.report_id
+        WHERE r.id IS NULL
+          OR (r.status IN ('corrected', 'no_change', 'rolled_back') AND r.updated_at <= ?)
+        ORDER BY COALESCE(r.updated_at, 0) ASC, s.report_id ASC
+        LIMIT ?
+      )`).bind(cutoff, safeLimit),
+    db().prepare(`DELETE FROM finals_report_proposals
+      WHERE report_id IN (
+        SELECT p.report_id
+        FROM finals_report_proposals p
+        LEFT JOIN finals_question_reports r ON r.id = p.report_id
+        WHERE r.id IS NULL
+          OR (r.status IN ('corrected', 'no_change', 'rolled_back') AND r.updated_at <= ?)
+        ORDER BY COALESCE(r.updated_at, 0) ASC, p.report_id ASC
+        LIMIT ?
+      )`).bind(cutoff, safeLimit),
+  ]);
+  return {
+    snapshotsDeleted: Number(snapshots?.meta?.changes ?? 0),
+    proposalsDeleted: Number(proposals?.meta?.changes ?? 0),
+  };
+}
+
 export async function inspectQuestionReport(id: string) {
   const row = await findReport(id);
   const catalog = findCourse(row.course);
