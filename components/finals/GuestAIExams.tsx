@@ -99,6 +99,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const [mode, setMode] = useState<CustomSettings["mode"]>("exam");
   const [minutes, setMinutes] = useState("");
   const [error, setError] = useState("");
+  const [invalid, setInvalid] = useState(false);
   const [busy, setBusy] = useState("");
   const [activeId, setActiveId] = useState("");
   const [pausingId, setPausingId] = useState("");
@@ -124,6 +125,13 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const countChoices = [...new Set([total, 1, ...defaultCounts.filter((count) => count <= questionLimit), questionLimit])].sort((a, b) => a - b);
   const boundedTotal = Math.min(total, questionLimit);
   const effectiveCalculations = canCalculate ? Math.min(calculations, boundedTotal) : 0;
+  const totalExceedsLimit = total > questionLimit;
+  const calcExceedsTotal = canCalculate && calculations > boundedTotal;
+  const focusInvalid = invalid && !selectionValid;
+  const focusDescribedBy = [
+    focusInvalid ? "guest-ai-focus-error" : "",
+    "guest-ai-focus-hint",
+  ].filter(Boolean).join(" ");
   const currentRef = useRef<GuestAIRecord | undefined>(undefined);
   useEffect(() => { currentRef.current = current; }, [current]);
 
@@ -173,7 +181,8 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   }, []);
 
   const create = async () => {
-    if (busy || activeId || availability?.available !== true || !selectionValid) return;
+    setInvalid(true);
+    if (busy || activeId || availability?.available !== true || !selectionValid || totalExceedsLimit || calcExceedsTotal) return;
     pauseRequested.current = false;
     setBusy("create"); setError("");
     let draft: GuestAIRecord | undefined;
@@ -194,6 +203,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       const result = await post(course, { action: "create", id, title: cleanTitle, settings });
       const row = await saveResponse(placeholder, result);
       setTitle("");
+      setInvalid(false);
       if (row.status === "building") { autoStarted.current.add(row.id); setActiveId(row.id); }
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Could not start AI exam generation.";
@@ -416,17 +426,19 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
           <label className="field">Focus<select value={scope} onChange={(event) => { setScope(event.target.value as CustomFocus["kind"]); setFocusIds([]); }}>
             <option value="all">All materials</option><option value="lectures">Selected lecture topics</option><option value="objectives">Selected learning objectives</option>
           </select></label>
-          <label className="field">Question count<select value={boundedTotal} onChange={(event) => { const value = Number(event.target.value); setTotal(value); setCalculations((before) => Math.min(before, value)); }}>{countChoices.map((count) => <option key={count} value={count}>{count} {count === 1 ? "question" : "questions"}</option>)}</select></label>
-          {canCalculate && <label className="field">Calculation questions<select value={effectiveCalculations} onChange={(event) => setCalculations(Number(event.target.value))}>{Array.from({ length: boundedTotal + 1 }, (_, value) => value).map((count) => <option key={count} value={count}>{count}</option>)}</select></label>}
+          <label className="field">Question count<select value={boundedTotal} aria-invalid={totalExceedsLimit ? true : undefined} aria-describedby={totalExceedsLimit ? "guest-ai-limit-error" : undefined} onChange={(event) => { const value = Number(event.target.value); setTotal(value); setCalculations((before) => Math.min(before, value)); }}>{countChoices.map((count) => <option key={count} value={count}>{count} {count === 1 ? "question" : "questions"}</option>)}</select></label>
+          {canCalculate && <label className="field">Calculation questions<select value={effectiveCalculations} aria-invalid={calcExceedsTotal ? true : undefined} aria-describedby={calcExceedsTotal ? "guest-ai-calc-error" : undefined} onChange={(event) => setCalculations(Number(event.target.value))}>{Array.from({ length: boundedTotal + 1 }, (_, value) => value).map((count) => <option key={count} value={count}>{count}</option>)}</select></label>}
         </div>
-        {scope !== "all" && <fieldset className="focus-picker"><legend>{scope === "lectures" ? "Lecture topics" : "Learning objectives"}</legend>
+        {scope !== "all" && <fieldset className="focus-picker" aria-invalid={focusInvalid ? true : undefined} aria-describedby={focusDescribedBy}><legend>{scope === "lectures" ? "Lecture topics" : "Learning objectives"}</legend>
           <input placeholder="Search lectures or objectives" aria-label="Search lectures or objectives" value={focusSearch} onChange={(event) => setFocusSearch(event.target.value)} />
           <div className="custom-options">{topics.filter((topic) => scope === "lectures" ? topic.toLowerCase().includes(focusSearch.toLowerCase()) : objectives.some((objective) => objective.topic === topic && (objective.title + " " + topic).toLowerCase().includes(focusSearch.toLowerCase()))).map((topic) => scope === "lectures"
             ? <label key={topic}><input type="checkbox" checked={focusIds.includes(topic)} onChange={() => toggleFocus(topic)} />{topic}</label>
             : <fieldset key={topic}><legend>{topic}</legend>{objectives.filter(({ topic: group }) => group === topic && (objectives.find((objective) => objective.topic === group && (objective.title + " " + topic).toLowerCase().includes(focusSearch.toLowerCase())) !== undefined)).map(({ id, title: label }) =>
               <label key={id}><input type="checkbox" checked={focusIds.includes(id)} onChange={() => toggleFocus(id)} />{label}</label>)}</fieldset>)}</div>
-          <p className="muted">{focusIds.length ? `${focusIds.length} selected` : "Select at least one item to generate an exam."}</p>
+          <p id="guest-ai-focus-hint" className="muted">{focusIds.length ? `${focusIds.length} selected` : "Select at least one item to generate an exam."}</p>
         </fieldset>}
+        {totalExceedsLimit && <Notice id="guest-ai-limit-error" error>Choose at most {questionLimit} questions for this focus.</Notice>}
+        {calcExceedsTotal && <Notice id="guest-ai-calc-error" error>Calculation questions cannot exceed the total question count.</Notice>}
         <details className="builder-options">
           <summary>
             <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
@@ -444,8 +456,9 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
             </div>
           </div>
         </details>
+        {focusInvalid && <Notice id="guest-ai-focus-error" error>Choose at least one lecture or objective.</Notice>}
         <div className="custom-actions">
-          <button className="button primary" type="button" disabled={Boolean(busy) || Boolean(activeId) || !selectionValid} onClick={() => void create()}>{busy === "create" ? "Starting…" : "Generate exam"}</button>
+          <button className="button primary" type="button" disabled={Boolean(busy) || Boolean(activeId)} onClick={() => void create()}>{busy === "create" ? "Starting…" : "Generate exam"}</button>
         </div>
       </div>}
       <div role="status" aria-live="polite" aria-atomic="true">

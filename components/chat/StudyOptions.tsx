@@ -1,3 +1,6 @@
+"use client";
+import { useEffect, useRef } from "react";
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import {modes, type Preferences} from "@/lib/chat/study";
 import type {Message} from "./types";
 import type {useStudy} from "../finals/useStudy";
@@ -21,6 +24,14 @@ export const cardLines=(m:Message)=>m.text.split("\n").flatMap(line=>{
   return match?[{title:match[1],body:match[2]}]:[];
 });
 export function SaveResponse({m,library,follow}:{m:Message;library?:Library;follow:(prompt:string)=>void}){
+  const announce = useAnnounce();
+  const prevStatus = useRef(library?.status);
+  useEffect(() => {
+    const status = library?.status;
+    if (prevStatus.current === status) return;
+    prevStatus.current = status;
+    if (status && status !== "Loading…") announce(status, "polite");
+  }, [library?.status, announce]);
   const cards=cardLines(m);
   const id="answer-"+m.id;
   const saved=library?.items.some(i=>i.id===id)||(cards.length>0&&cards.every(c=>library?.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase())));

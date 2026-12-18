@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useAnnounce } from "@/components/a11y/LiveAnnouncer";
 import { syncGuestTutor } from "@/components/chat/tutorSync";
 import { useRouter } from "next/navigation";
 import type { GuestExportRecord } from "@/lib/finals/guest-store";
@@ -32,12 +33,17 @@ function clearBlockedFingerprint() {
 
 export function GuestMerge() {
   useEffect(()=>{void import("./useStudy").then(m=>m.importStudy()).catch(()=>{/* Keep local entries for the next sync. */});},[]);
+  const announce = useAnnounce();
   const router = useRouter();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(0);
   const [confirmClear, setConfirmClear] = useState(false);
   const running = useRef(false);
+
+  useEffect(() => {
+    if (status) announce(status, "polite");
+  }, [status, announce]);
   const run = useCallback(async (force = false) => {
     if (running.current) return;
     running.current = true;
@@ -65,6 +71,9 @@ export function GuestMerge() {
       if (!force && blocked === fingerprint && pendingCount) {
         setError("Some guest records could not be imported. The local copy remains available to export or remove.");
         return;
+      }
+      if (pendingCount > 0) {
+        announce(`Syncing ${pendingCount} guest ${pendingCount === 1 ? "record" : "records"} to your account…`, "polite");
       }
       let rejected = false;
       async function importBatch<T extends ExportRecord | GuestDrillExportRecord>(
@@ -220,7 +229,7 @@ export function GuestMerge() {
       setError(message + (unfinished ? ` ${unfinished} unfinished AI ${unfinished === 1 ? "build remains" : "builds remain"} locally. Retry the import while its session is still active.` : ""));
       writeBlockedFingerprint(currentFingerprint || blockedFingerprint({ message }));
     } finally { running.current = false; }
-  }, [router]);
+  }, [router, announce]);
   useEffect(() => { const timer = window.setTimeout(() => void run(), 0); return () => window.clearTimeout(timer); }, [run]);
 
   async function download() {
@@ -244,7 +253,7 @@ export function GuestMerge() {
 
   if (!pending && !status && !error) return null;
   return <>
-    <section className="import-status" aria-live="polite">
+    <section className="import-status">
       {error ? <details>
         <summary>Some progress is still on this device. <strong>Manage sync</strong></summary>
         <Notice error>{error}</Notice>
@@ -254,7 +263,7 @@ export function GuestMerge() {
           <button className="text-link" type="button" onClick={() => setConfirmClear(true)}>Remove browser guest data</button>
         </div>
       </details>
-        : status ? <p role="status">{status}</p> : <p role="status">Syncing {pending} guest {pending === 1 ? "record" : "records"} to your account…</p>}
+        : status ? <p>{status}</p> : <p>Syncing {pending} guest {pending === 1 ? "record" : "records"} to your account…</p>}
     </section>
     <ConfirmDialog
       open={confirmClear}

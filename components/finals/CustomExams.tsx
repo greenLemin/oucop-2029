@@ -78,6 +78,23 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const typesMatch = multipleChoice + calculations === total;
   const { questionLimit: limit } = buildLimits(selection, customOnly);
   const ready = created && library?.exams.find(({ id, status }) => id === created && status === "ready");
+  const totalExceedsLimit = total > limit;
+  const totalOutOfRange = invalid && (total < 1 || total > limit);
+  const mixInvalid = invalid && !typesMatch;
+  const focusInvalid = invalid && !selection.length;
+  const calcNoteVisible = Boolean(library && calculations > 0 && !canCalculate && selection.length > 0);
+  const totalDescribedBy = [
+    totalExceedsLimit ? "custom-exam-limit-error" : "",
+    mixInvalid ? "custom-exam-mix-error" : "",
+  ].filter(Boolean).join(" ") || undefined;
+  const calcDescribedBy = [
+    mixInvalid ? "custom-exam-mix-error" : "",
+    calcNoteVisible ? "custom-exam-calc-note" : "",
+  ].filter(Boolean).join(" ") || undefined;
+  const focusDescribedBy = [
+    focusInvalid ? "custom-exam-focus-error" : "",
+    "custom-exam-focus-hint",
+  ].filter(Boolean).join(" ");
 
   useEffect(() => { libraryRef.current = library; }, [library]);
 
@@ -289,7 +306,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             formId.current = undefined;
           }}><option value="all">All materials</option><option value="lectures">Selected lecture topics</option>
             <option value="objectives">Selected learning objectives</option></select></label>
-          <label className="field">Question count <input type="number" min={1} max={limit} required value={form.total} onChange={(event) => {
+          <label className="field">Question count <input type="number" min={1} max={limit} required value={form.total} aria-invalid={totalExceedsLimit || totalOutOfRange || mixInvalid ? true : undefined} aria-describedby={totalDescribedBy} onChange={(event) => {
             const value = event.target.value;
             setForm((current) => ({
               ...current,
@@ -298,7 +315,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             }));
             formId.current = undefined;
           }} /></label>
-          {!customOnly && (canCalculate || calculations > 0) && <label className="field">Calculation questions <input type="number" min={0} max={Math.max(0, total)} required value={form.calculations} onChange={(event) => {
+          {!customOnly && (canCalculate || calculations > 0) && <label className="field">Calculation questions <input type="number" min={0} max={Math.max(0, total)} required value={form.calculations} aria-invalid={mixInvalid ? true : undefined} aria-describedby={calcDescribedBy} onChange={(event) => {
             const value = event.target.value;
             setForm((current) => ({
               ...current,
@@ -308,7 +325,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             formId.current = undefined;
           }} /></label>}
         </div>
-        {form.scope !== "all" && <fieldset className="focus-picker"><legend>{form.scope === "lectures" ? "Lecture topics" : "Learning objectives"}</legend>
+        {form.scope !== "all" && <fieldset className="focus-picker" aria-invalid={focusInvalid ? true : undefined} aria-describedby={focusDescribedBy}><legend>{form.scope === "lectures" ? "Lecture topics" : "Learning objectives"}</legend>
           <input placeholder="Search lectures or objectives" aria-label="Search lectures or objectives" value={focusSearch} onChange={(event) => setFocusSearch(event.target.value)} />
           <div className="custom-options">
             {topics.filter((topic) => form.scope === "lectures" ? topic.toLowerCase().includes(focusSearch.toLowerCase()) : objectives.some((objective) => objective.topic === topic && (objective.title + " " + topic).toLowerCase().includes(focusSearch.toLowerCase()))).map((topic) => form.scope === "lectures" ? <label key={topic}>
@@ -319,11 +336,11 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
               </label>)}
             </fieldset>)}
           </div>
-          <p className="muted">{form.ids.length ? `${form.ids.length} selected` : "Select at least one item to generate an exam."}</p>
+          <p id="custom-exam-focus-hint" className="muted">{form.ids.length ? `${form.ids.length} selected` : "Select at least one item to generate an exam."}</p>
         </fieldset>}
-        {total > limit && <Notice error>Choose at most {limit} questions for this focus.</Notice>}
-        {library && calculations > 0 && !canCalculate && selection.length > 0 &&
-          <p className="muted" style={{ fontSize: ".86rem" }}>This focus has no calculation problems yet. Adjust your selection or mix.</p>}
+        {totalExceedsLimit && <Notice id="custom-exam-limit-error" error>Choose at most {limit} questions for this focus.</Notice>}
+        {calcNoteVisible &&
+          <p id="custom-exam-calc-note" className="muted" style={{ fontSize: ".86rem" }}>This focus has no calculation problems yet. Adjust your selection or mix.</p>}
         <details className="builder-options">
           <summary>
             <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
@@ -341,8 +358,8 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             </div>
           </div>
         </details>
-        {invalid && !typesMatch && <Notice error>Set the question counts so they add up to your total.</Notice>}
-        {invalid && !selection.length && <Notice error>Choose at least one lecture or objective.</Notice>}
+        {mixInvalid && <Notice id="custom-exam-mix-error" error>Set the question counts so they add up to your total.</Notice>}
+        {focusInvalid && <Notice id="custom-exam-focus-error" error>Choose at least one lecture or objective.</Notice>}
         <div className="custom-actions">
           <button className="button primary" type="submit" disabled={Boolean(busy || active) || !library}>{busy === "create" ? "Starting…" : "Generate exam"}</button>
         </div>
