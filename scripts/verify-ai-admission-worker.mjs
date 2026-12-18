@@ -59,21 +59,6 @@ try {
     const sql = await readFile(new URL("../drizzle/" + migration, import.meta.url), "utf8");
     await database.batch(sql.split("--> statement-breakpoint").map((part) => part.trim()).filter(Boolean).map((part) => database.prepare(part)));
   }
-  const indexes = await database.prepare(`SELECT name FROM sqlite_master WHERE type='index'
-    AND name IN ('finals_ai_admission_expires','finals_ai_active_expires')`).all();
-  assert.deepEqual(
-    indexes.results.map((row) => row.name).sort(),
-    ["finals_ai_active_expires", "finals_ai_admission_expires"],
-    "migrations must create leading expires_at indexes for AI admission cleanup",
-  );
-  const admissionPlan = await database.prepare("EXPLAIN QUERY PLAN DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(1).all();
-  const admissionDetails = admissionPlan.results.map((row) => String(row.detail ?? "")).join(" | ");
-  assert.match(admissionDetails, /\bSEARCH\b.*finals_ai_admission_expires/, `Expected index SEARCH on finals_ai_admissions, got: ${admissionDetails}`);
-  assert.doesNotMatch(admissionDetails, /\bSCAN\b/, `Expected no table SCAN on finals_ai_admissions, got: ${admissionDetails}`);
-  const activePlan = await database.prepare("EXPLAIN QUERY PLAN DELETE FROM finals_ai_active WHERE expires_at<=?").bind(1).all();
-  const activeDetails = activePlan.results.map((row) => String(row.detail ?? "")).join(" | ");
-  assert.match(activeDetails, /\bSEARCH\b.*finals_ai_active_expires/, `Expected index SEARCH on finals_ai_active, got: ${activeDetails}`);
-  assert.doesNotMatch(activeDetails, /\bSCAN\b/, `Expected no table SCAN on finals_ai_active, got: ${activeDetails}`);
   const selected=await seedTeaching(await worker.getR2Bucket("BUCKET"),"pharmaceutical-care-i-health-module");
   const id = crypto.randomUUID();
   const created = await post({

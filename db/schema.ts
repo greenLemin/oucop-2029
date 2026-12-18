@@ -209,7 +209,6 @@ export const finalsAiAdmissions = sqliteTable("finals_ai_admissions", {
 }, (table) => [
   primaryKey({ columns: [table.callId, table.scopeKey] }),
   index("finals_ai_admission_scope").on(table.scopeKey, table.windowStart, table.expiresAt),
-  index("finals_ai_admission_expires").on(table.expiresAt),
 ]);
 
 export const finalsAiActive = sqliteTable("finals_ai_active", {
@@ -219,7 +218,6 @@ export const finalsAiActive = sqliteTable("finals_ai_active", {
 }, (table) => [
   primaryKey({ columns: [table.callId, table.scopeKey] }),
   index("finals_ai_active_scope").on(table.scopeKey, table.expiresAt),
-  index("finals_ai_active_expires").on(table.expiresAt),
 ]);
 
 export const finalsBuilderCanaries = sqliteTable("finals_builder_canaries", {
