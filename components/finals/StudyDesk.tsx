@@ -102,7 +102,8 @@ export function MistakeNoteDrawer({
   const itemId = `mistake:${attemptId}:${questionId}`;
   const note = study.items.find(i => i.id === itemId);
   const [localBody, setLocalBody] = useState<string | null>(null);
-  const pendingRef = useRef<{ timer: ReturnType<typeof setTimeout>; item: StudyItem } | null>(null);
+  const [localCategory, setLocalCategory] = useState<string | null>(null);
+  const pendingRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; item: StudyItem } | null>(null);
   const saveRef = useRef(study.save);
 
   useEffect(() => {
@@ -110,10 +111,23 @@ export function MistakeNoteDrawer({
   }, [study.save]);
 
   useEffect(() => {
+    if (!study.ready) return;
+    const pending = pendingRef.current;
+    if (!pending || pending.timer) return;
+    pendingRef.current = null;
+    if (saveRef.current(pending.item)) {
+      setLocalBody(prev => (prev === pending.item.body ? null : prev));
+      setLocalCategory(prev => (prev === pending.item.category ? null : prev));
+    } else {
+      pendingRef.current = pending;
+    }
+  }, [study.ready]);
+
+  useEffect(() => {
     return () => {
       const pending = pendingRef.current;
       if (!pending) return;
-      clearTimeout(pending.timer);
+      if (pending.timer) clearTimeout(pending.timer);
       pendingRef.current = null;
       saveRef.current(pending.item);
     };
@@ -122,22 +136,28 @@ export function MistakeNoteDrawer({
   const flush = (clearDraft: boolean) => {
     const pending = pendingRef.current;
     if (pending) {
-      clearTimeout(pending.timer);
+      if (pending.timer) clearTimeout(pending.timer);
       pendingRef.current = null;
-      saveRef.current(pending.item);
+      if (!saveRef.current(pending.item)) {
+        pendingRef.current = { timer: null, item: pending.item };
+        return false;
+      }
+      if (clearDraft) {
+        setLocalBody(prev => (prev === pending.item.body ? null : prev));
+      }
+    } else if (clearDraft) {
+      setLocalBody(null);
     }
-    if (clearDraft) setLocalBody(null);
+    return true;
   };
 
   const handleCategoryChange = (category: string) => {
+    setLocalCategory(category);
     const pending = pendingRef.current;
     const body = pending?.item.body ?? localBody ?? note?.body ?? '';
-    if (pending) {
-      clearTimeout(pending.timer);
-      pendingRef.current = null;
-    }
-    setLocalBody(null);
-    study.save({
+    if (pending?.timer) clearTimeout(pending.timer);
+    pendingRef.current = null;
+    const nextItem: StudyItem = {
       id: itemId,
       kind: 'note',
       title: stem,
@@ -145,7 +165,13 @@ export function MistakeNoteDrawer({
       body,
       category,
       updatedAt: timestamp(),
-    });
+    };
+    if (saveRef.current(nextItem)) {
+      setLocalBody(null);
+      setLocalCategory(null);
+    } else {
+      pendingRef.current = { timer: null, item: nextItem };
+    }
   };
 
   const handleBodyChange = (nextBody: string) => {
@@ -155,10 +181,11 @@ export function MistakeNoteDrawer({
       kind: 'note',
       title: stem,
       ...note,
+      category: localCategory ?? note?.category,
       body: nextBody,
       updatedAt: timestamp(),
     };
-    if (pendingRef.current) clearTimeout(pendingRef.current.timer);
+    if (pendingRef.current?.timer) clearTimeout(pendingRef.current.timer);
     const timer = setTimeout(() => {
       flush(true);
     }, NOTE_DEBOUNCE_MS);
@@ -176,7 +203,8 @@ export function MistakeNoteDrawer({
           Error category
           <select
             id={categoryId}
-            value={note?.category || ''}
+            value={localCategory ?? note?.category ?? ''}
+            disabled={!study.ready}
             onChange={e => handleCategoryChange(e.target.value)}
           >
             <option value="">Choose a category</option>
@@ -191,9 +219,10 @@ export function MistakeNoteDrawer({
             id={noteInputId}
             rows={2}
             value={currentBody}
+            disabled={!study.ready}
             onChange={e => handleBodyChange(e.target.value)}
             onBlur={() => flush(true)}
-            placeholder="What will you remember?"
+            placeholder={study.ready ? 'What will you remember?' : 'Loading notes…'}
           />
         </label>
       </div>

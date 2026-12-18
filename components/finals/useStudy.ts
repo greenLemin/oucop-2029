@@ -64,21 +64,29 @@ export async function importStudy(){
   for(const course of courses)await serialize(course,()=>sync(course));
 }
 export function useStudy(course:string){
-  const [items,setItems]=useState<StudyItem[]>([]),[status,setStatus]=useState("Loading…");
+  const [items,setItems]=useState<StudyItem[]>([]),[status,setStatus]=useState("Loading…"),[ready,setReady]=useState(false);
   const owner=useRef(""),dirty=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+  const queued=useRef(new Map<string,StudyItem>());
+  const saveRef=useRef<(item:StudyItem)=>boolean>(()=>false);
   const refresh=useCallback(()=>{
     if(!course)return;
     const revision=dirty.current;
     void serialize(course,()=>sync(course,(account,values)=>{
-      owner.current=account;if(dirty.current===revision)setItems(values);
+      owner.current=account;setReady(true);
+      if(dirty.current===revision)setItems(values);
     })).then(message=>{if(revision===dirty.current)setStatus(message)}).catch(()=>setStatus(owner.current?"Saved locally · retry when online":"Study storage unavailable. Reload to retry."));
   },[course]);
   useEffect(()=>{
     refresh(); window.addEventListener("online",refresh);
     return ()=>window.removeEventListener("online",refresh);
   },[refresh]);
-  function save(item:StudyItem){
-    if(!owner.current){setStatus("Still loading. Try again shortly.");return}
+  function save(item:StudyItem):boolean{
+    if(!owner.current){
+      queued.current.set(item.id,item);
+      setStatus("Still loading. Your changes will save when ready.");
+      return false;
+    }
+    queued.current.delete(item.id);
     const revision=++dirty.current,account=owner.current;
     const next={...item,updatedAt:Math.max(Date.now(),(items.find(i=>i.id===item.id)?.updatedAt??0)+1)};
     setItems(prev=>[next,...prev.filter(i=>i.id!==item.id)].filter(i=>!i.deleted));
@@ -88,7 +96,16 @@ export function useStudy(course:string){
       setStatus("Saved on this device");
       if(account!==guest){clearTimeout(timer.current);timer.current=setTimeout(refresh,450)}
     }).catch(()=>setStatus("Could not save. Check device storage."));
+    return true;
   }
+  useEffect(()=>{saveRef.current=save;});
+  useEffect(()=>{
+    if(!ready)return;
+    const pending=[...queued.current.values()];
+    if(!pending.length)return;
+    queued.current.clear();
+    for(const item of pending)saveRef.current(item);
+  },[ready]);
   function remove(id:string){const item=items.find(i=>i.id===id);if(item)save({...item,deleted:true,title:"",body:"",sources:[],href:undefined})}
-  return {items,save,remove,status};
+  return {items,save,remove,status,ready};
 }

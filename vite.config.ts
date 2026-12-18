@@ -8,9 +8,71 @@ const VIRTUAL_PDFJS_ID = "\0ssr-stub:extraction-reader";
 const VIRTUAL_PDFJS_WORKER_URL_ID = "\0ssr-stub:extraction-worker-url";
 const VIRTUAL_PDFJS_SUBPATH_PREFIX = "\0ssr-stub:extraction-subpath:";
 const VIRTUAL_TESSERACT_ID = "\0ssr-stub:extraction-ocr";
+const VIRTUAL_REACT_MARKDOWN_ID = "\0ssr-stub:chat-react-markdown";
+const VIRTUAL_CHAT_PLUGIN_NOOP_ID = "\0ssr-stub:chat-plugin-noop";
+const VIRTUAL_CHAT_CSS_NOOP_ID = "\0ssr-stub:chat-css-noop";
+
+const CHAT_PLUGIN_STUB_IDS = new Set([
+  "remark-gfm",
+  "remark-math",
+  "rehype-katex",
+  "rehype-highlight",
+]);
+
+const CHAT_CSS_STUB_IDS = new Set([
+  "katex/dist/katex.min.css",
+  "highlight.js/styles/github.css",
+]);
 
 function isServerBuildEnvironment(name?: string): boolean {
   return name === "ssr" || name === "rsc";
+}
+
+function ssrChatRendererStubs(): Plugin {
+  return {
+    name: "ssr-chat-renderer-stubs",
+    enforce: "pre",
+    apply: "build",
+    resolveId: {
+      filter: {
+        id: /^(?:react-markdown|remark-gfm|remark-math|rehype-katex|rehype-highlight|katex\/dist\/katex\.min\.css|highlight\.js\/styles\/github\.css)$/,
+      },
+      handler(source) {
+        if (!isServerBuildEnvironment(this.environment?.name)) return;
+        if (source === "react-markdown") return VIRTUAL_REACT_MARKDOWN_ID;
+        if (CHAT_PLUGIN_STUB_IDS.has(source)) return VIRTUAL_CHAT_PLUGIN_NOOP_ID;
+        if (CHAT_CSS_STUB_IDS.has(source)) return VIRTUAL_CHAT_CSS_NOOP_ID;
+      },
+    },
+    load: {
+      filter: { id: /^\0ssr-stub:chat-/ },
+      handler(id) {
+        if (!isServerBuildEnvironment(this.environment?.name)) return;
+        if (id === VIRTUAL_REACT_MARKDOWN_ID) {
+          return {
+            code: `export default function ReactMarkdown({ children }) {
+  return children ?? null;
+}
+`,
+            map: null,
+          };
+        }
+        if (id === VIRTUAL_CHAT_PLUGIN_NOOP_ID) {
+          return {
+            code: `export default function noopPlugin() {}
+`,
+            map: null,
+          };
+        }
+        if (id === VIRTUAL_CHAT_CSS_NOOP_ID) {
+          return {
+            code: `export default "";\n`,
+            map: null,
+          };
+        }
+      },
+    },
+  };
 }
 
 function ssrExtractionStubs(): Plugin {
@@ -81,6 +143,7 @@ export default defineConfig({
   plugins: [
     courseData(),
     ssrExtractionStubs(),
+    ssrChatRendererStubs(),
     vinext(),
     cloudflare({
       viteEnvironment: { name: "rsc", childEnvironments: ["ssr"] },
