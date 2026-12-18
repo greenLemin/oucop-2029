@@ -54,6 +54,8 @@ export function courseSources(course?: string) {
       id: id + ":" + document.id,
       course: title,
       label: document.title,
+      kind: document.kind,
+      pages: document.pages,
     })),
   );
 }

@@ -41,7 +41,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
     const picked = [...new Set([search.document].flat())].flatMap(id=>{
       const doc=catalog.data.documents.find(d=>d.id===id);
       return doc?[{id:doc.id,title:doc.title,pages:doc.pages}]:[];
-    }).slice(0,2);
+    }).slice(0,6);
     const page=Number(get("page"));
     return <ChatDesk key={course} owner={false} tutor={{
       id: course, title: catalog.title, signedIn: Boolean(user),
