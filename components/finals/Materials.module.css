@@ -4,12 +4,15 @@
 
 .materials :global(.search-bar-wrap) {
   border-radius: 14px;
-  border-color: color-mix(in srgb, var(--material-accent) 24%, var(--line-strong));
-  box-shadow: 0 2px 10px rgb(26 54 45 / 5%);
+  border-color: color-mix(in srgb, var(--material-accent) 24%, var(--control-line));
+  box-shadow: var(--shadow-card);
 }
 
-.materials :global(.search-bar-wrap:focus-within) {
-  outline: 3px solid color-mix(in srgb, var(--material-accent) 23%, transparent);
+@layer components {
+  .materials :global(.search-bar-wrap:focus-within) {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
 }
 
 .groups {
@@ -46,8 +49,8 @@
 }
 
 .materials mark {
-  background: #fff0ae;
-  color: #30280c;
+  background: var(--caution-bg);
+  color: var(--ink);
   border-radius: 2px;
   padding: 0 1px;
 }
@@ -77,7 +80,9 @@
   color: var(--accent-ink);
 }
 .studyMenu > summary::-webkit-details-marker { display: none; }
-.studyMenu > summary:focus-visible, .studyMenu a:focus-visible { outline: 3px solid color-mix(in srgb, var(--material-accent) 35%, transparent); outline-offset: 2px; }
+@layer components {
+  .studyMenu > summary:focus-visible, .studyMenu a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+}
 .studyMenu nav {
   position: absolute;
   z-index: 10;
