@@ -1,3 +1,4 @@
+import { database } from "@/db";
 import { config, db, FinalsError } from "./db";
 
 export type AdmissionInput = { user: string; pool: string; clientIp?: string; unseededGuest?: boolean };
@@ -67,31 +68,24 @@ export async function admitProviderCall(input: AdmissionInput) {
       concurrent: Number(config.FINALS_AI_GLOBAL_CONCURRENT) || 96,
     },
   ];
-  await db().batch([
-    db().prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(now),
-    db().prepare("DELETE FROM finals_ai_active WHERE expires_at<=?").bind(now),
-  ]);
-  const statements = scopes.flatMap((scope) => [
-    db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
-      SELECT ?,?,?,? WHERE (
-        SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?
-      )<?`).bind(callId, scope.key, windowStart, expiresAt, scope.key, windowStart, now, scope.callsPerMinute),
-    db().prepare(`INSERT INTO finals_ai_active(call_id,scope_key,expires_at)
-      SELECT ?,?,? WHERE (
-        SELECT COUNT(*) FROM finals_ai_active WHERE scope_key=? AND expires_at>?
-      )<?`).bind(callId, scope.key, now + activeMs, scope.key, now, scope.concurrent),
-  ]);
-  const results = await db().batch(statements);
-  if (results.some((result) => Number(result.meta.changes ?? 0) !== 1)) {
-    const failed = results.findIndex((result) => Number(result.meta.changes ?? 0) !== 1);
+  const { data, error } = await database().rpc("admit_ai_call", {
+    p_call_id: callId,
+    p_now: now,
+    p_window_start: windowStart,
+    p_expires_at: expiresAt,
+    p_active_expires_at: now + activeMs,
+    p_scopes: scopes,
+  });
+  if (error) {
+    console.error("admit_ai_call", error.code);
+    throw Error(error.message);
+  }
+  const decision = data as { admitted?: boolean; scope?: string; kind?: string } | null;
+  if (!decision?.admitted) {
     console.warn("finals_ai_admission_denied", {
-      scope: scopes[Math.floor(failed / 2)]?.key.split(":")[0],
-      kind: failed % 2 === 0 ? "rate" : "concurrency",
+      scope: decision?.scope,
+      kind: decision?.kind,
     });
-    await db().batch([
-      db().prepare("DELETE FROM finals_ai_admissions WHERE call_id=?").bind(callId),
-      db().prepare("DELETE FROM finals_ai_active WHERE call_id=?").bind(callId),
-    ]);
     const retryAfter = Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000));
     throw new FinalsError("AI capacity is busy. Try again in a moment.", 429, { "Retry-After": String(retryAfter) });
   }
