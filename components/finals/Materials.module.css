@@ -12,11 +12,6 @@
   border-radius: inherit;
 }
 
-.materials :global(.search-bar-wrap:focus-within:has(input:focus-visible)) {
-  outline: var(--focus-ring-width) solid var(--focus);
-  outline-offset: var(--focus-ring-offset);
-}
-
 .groups {
   display: flex;
   flex-wrap: wrap;

@@ -252,6 +252,12 @@
     }
   }
 
+  @media (forced-colors: active) {
+    :root {
+      --focus: Highlight;
+    }
+  }
+
   html {
     background: var(--paper);
     scroll-padding-top: var(--sticky-header-offset);
