@@ -1,0 +1,556 @@
+import assert from "node:assert/strict";
+import { ExamSaveQueue, ensureExamQueueDrained, type ExamQueueSnapshot } from "../components/finals/exam-save-queue";
+import type { Answer, Attempt } from "../lib/finals/types";
+
+function makeAttempt(overrides: Partial<Attempt> = {}): Attempt {
+  return {
+    id: "att-1",
+    version: "V1",
+    kind: "premade",
+    title: "Practice Exam V1",
+    mode: "exam",
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    deadline: Date.now() + 60 * 60_000,
+    submittedAt: null,
+    score: null,
+    total: 3,
+    answered: 0,
+    serverTime: Date.now(),
+    revision: 0,
+    questions: [
+      { id: "q1", number: 1, stem: "Stem 1", options: ["A1", "B1", "C1", "D1"] },
+      { id: "q2", number: 2, stem: "Stem 2", options: ["A2", "B2", "C2", "D2"] },
+      {
+        id: "q3",
+        number: 3,
+        stem: "Stem 3",
+        options: [],
+        fields: [{ id: "f1", label: "Dose", unit: "mg" }],
+      },
+    ],
+    answers: {},
+    flags: [],
+    cursor: 0,
+    feedback: {},
+    objectives: [],
+    ...overrides,
+  };
+}
+
+function createDeferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+async function testSequentialCoalescingAndNoParallelSaves() {
+  let server = makeAttempt();
+  let inFlightCount = 0;
+  let maxConcurrent = 0;
+  const sentRevisions: number[] = [];
+  const calls: { body: Record<string, unknown>; deferred: ReturnType<typeof createDeferred<Attempt>> }[] = [];
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: server.id,
+    mutate: (body) => {
+      inFlightCount++;
+      maxConcurrent = Math.max(maxConcurrent, inFlightCount);
+      sentRevisions.push(Number(body.revision));
+      const deferred = createDeferred<Attempt>();
+      calls.push({ body, deferred });
+      return deferred.promise.finally(() => {
+        inFlightCount--;
+      });
+    },
+    onAttempt: (next) => {
+      server = next;
+    },
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(server, { reset: true });
+
+  // Rapid clicks on q1 (A -> B -> C) while first save is in flight
+  queue.enqueue({ qid: "q1", answer: "A" });
+  assert.equal(latestSnapshot?.optimisticAnswers.q1, "A");
+  assert.equal(calls.length, 1);
+
+  queue.enqueue({ qid: "q1", answer: "B" });
+  queue.enqueue({ qid: "q1", answer: "C" });
+  queue.enqueue({ qid: "q1", flagged: true });
+  queue.enqueue({ cursor: 1 });
+
+  // Never sends parallel saves while the first is in flight
+  assert.equal(calls.length, 1);
+  assert.equal(maxConcurrent, 1);
+  assert.equal(latestSnapshot?.optimisticAnswers.q1, "C");
+  assert.equal(latestSnapshot?.optimisticFlags.q1, true);
+
+  // Resolve first request (answer A, revision 0 -> 1)
+  calls[0].deferred.resolve({
+    ...server,
+    revision: 1,
+    answers: { ...server.answers, q1: "A" },
+  });
+  await new Promise((r) => setTimeout(r, 0));
+
+  // Second request should coalesce C + flagged:true + cursor:1 with revision 1
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.revision, 1);
+  assert.equal(calls[1].body.answer, "C");
+  assert.equal(calls[1].body.flagged, true);
+  assert.equal(calls[1].body.cursor, 1);
+  // Optimistic answer must remain C even after A returned
+  assert.equal(latestSnapshot?.optimisticAnswers.q1, "C");
+
+  calls[1].deferred.resolve({
+    ...server,
+    revision: 2,
+    answers: { ...server.answers, q1: "C" },
+    flags: ["q1"],
+    cursor: 1,
+  });
+  const drained = await queue.drain();
+  assert.equal(drained, true);
+  assert.equal(maxConcurrent, 1);
+  assert.deepEqual(sentRevisions, [0, 1]);
+  assert.equal(latestSnapshot?.saveStatus, "Saved");
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+  assert.deepEqual(latestSnapshot?.optimisticFlags, {});
+}
+
+async function testFailureRetainsSelectionAndRecoversOnRetry() {
+  let server = makeAttempt();
+  let shouldFail = true;
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: server.id,
+    mutate: async (body) => {
+      if (shouldFail) throw new Error("Network offline");
+      assert.equal(body.revision, server.revision);
+      const next: Attempt = {
+        ...server,
+        revision: server.revision + 1,
+        answers:
+          typeof body.qid === "string" && body.answer !== undefined
+            ? { ...server.answers, [body.qid]: body.answer as Answer }
+            : server.answers,
+        flags:
+          typeof body.qid === "string" && typeof body.flagged === "boolean"
+            ? body.flagged
+              ? [...new Set([...server.flags, body.qid])]
+              : server.flags.filter((f) => f !== body.qid)
+            : server.flags,
+      };
+      return next;
+    },
+    onAttempt: (next) => {
+      server = next;
+    },
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(server, { reset: true });
+  queue.enqueue({ qid: "q1", answer: "B" });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(latestSnapshot?.saveStatus, "Not saved");
+  assert.equal(latestSnapshot?.error, "Network offline");
+  assert.equal(latestSnapshot?.optimisticAnswers.q1, "B");
+  assert.equal(latestSnapshot?.hasPending, true);
+  assert.equal(latestSnapshot?.paused, true);
+
+  // Recover on Retry save
+  shouldFail = false;
+  const ok = await queue.retry();
+  assert.equal(ok, true);
+  assert.equal(server.answers.q1, "B");
+  assert.equal(server.revision, 1);
+  assert.equal(latestSnapshot?.saveStatus, "Saved");
+  assert.equal(latestSnapshot?.error, "");
+  assert.equal(latestSnapshot?.hasPending, false);
+}
+
+async function testFinalSyncIsolationAndDrainBeforeSubmit() {
+  let server = makeAttempt();
+  const payloads: Record<string, unknown>[] = [];
+
+  const queue = new ExamSaveQueue({
+    attemptId: server.id,
+    mutate: async (body) => {
+      payloads.push(body);
+      assert.equal(body.revision, server.revision);
+      const next: Attempt = {
+        ...server,
+        revision: server.revision + 1,
+        answers:
+          typeof body.qid === "string" && body.answer !== undefined
+            ? { ...server.answers, [body.qid]: body.answer as Answer }
+            : server.answers,
+        flags:
+          typeof body.qid === "string" && typeof body.flagged === "boolean"
+            ? body.flagged
+              ? [...new Set([...server.flags, body.qid])]
+              : server.flags.filter((f) => f !== body.qid)
+            : server.flags,
+        cursor: typeof body.cursor === "number" ? body.cursor : server.cursor,
+      };
+      return next;
+    },
+    onAttempt: (next) => {
+      server = next;
+    },
+    onStateChange: () => {},
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(server, { reset: true });
+  queue.enqueue({ qid: "q3", answer: { f1: "250" }, finalSync: true });
+  queue.enqueue({ qid: "q3", flagged: true });
+  queue.enqueue({ cursor: 2 });
+
+  const drained = await queue.drain();
+  assert.equal(drained, true);
+
+  // First payload must be isolated finalSync (no flagged, no cursor)
+  assert.equal(payloads.length, 2);
+  assert.equal(payloads[0].finalSync, true);
+  assert.equal(payloads[0].flagged, undefined);
+  assert.equal(payloads[0].cursor, undefined);
+  assert.deepEqual(payloads[0].answer, { f1: "250" });
+
+  // Second payload sends flagged + cursor on revision 1
+  assert.equal(payloads[1].revision, 1);
+  assert.equal(payloads[1].flagged, true);
+  assert.equal(payloads[1].cursor, 2);
+  assert.equal(server.revision, 2);
+}
+
+async function testRevisionConflictRetainsPendingAndRetriesOnLatestRevision() {
+  const server: Attempt = makeAttempt({ revision: 2 });
+  const sentRevisions: number[] = [];
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: server.id,
+    mutate: async (body) => {
+      sentRevisions.push(Number(body.revision));
+      if (body.revision !== server.revision) {
+        // Match lib/finals/attempts.ts: stale revision returns the latest stored attempt unchanged.
+        return { ...server };
+      }
+      const next: Attempt = {
+        ...server,
+        revision: server.revision + 1,
+        answers:
+          typeof body.qid === "string" && body.answer !== undefined
+            ? { ...server.answers, [body.qid]: body.answer as Answer }
+            : server.answers,
+      };
+      Object.assign(server, next);
+      return next;
+    },
+    onAttempt: (next) => {
+      Object.assign(server, next);
+    },
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(makeAttempt({ revision: 0 }), { reset: true });
+  queue.enqueue({ qid: "q1", answer: "C" });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(latestSnapshot?.saveStatus, "Not saved");
+  assert.equal(latestSnapshot?.paused, true);
+  assert.equal(latestSnapshot?.hasPending, true);
+  assert.equal(latestSnapshot?.optimisticAnswers.q1, "C");
+  assert.match(latestSnapshot?.error ?? "", /changed on another device/);
+
+  const ok = await queue.retry();
+  assert.equal(ok, true);
+  assert.deepEqual(sentRevisions, [0, 2], "retry replays the pending change on the latest server revision");
+  assert.equal(server.answers.q1, "C");
+  assert.equal(server.revision, 3);
+  assert.equal(latestSnapshot?.saveStatus, "Saved");
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+}
+
+async function testExpiryMismatchClearsPendingAndReportsExpired() {
+  const now = Date.now();
+  const expiredServer = makeAttempt({
+    revision: 2,
+    deadline: now,
+    serverTime: now,
+  });
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: expiredServer.id,
+    mutate: async () => ({ ...expiredServer }),
+    onAttempt: () => {},
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(makeAttempt({ revision: 0, deadline: now + 60_000 }), { reset: true });
+  queue.enqueue({ qid: "q1", answer: "B" });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(latestSnapshot?.paused, true);
+  assert.equal(latestSnapshot?.saveStatus, "Not saved");
+  assert.equal(latestSnapshot?.hasPending, false, "expired pending changes are not retried forever");
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+  assert.equal(latestSnapshot?.error, "Time ended before this change could be saved.");
+}
+
+async function testFinalSubmittedMismatchReportsLastAnswerNotSynced() {
+  const submittedServer = makeAttempt({ revision: 2, submittedAt: Date.now() });
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: submittedServer.id,
+    mutate: async () => ({ ...submittedServer }),
+    onAttempt: () => {},
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(makeAttempt({ revision: 0 }), { reset: true });
+  queue.enqueue({ qid: "q1", answer: "D" });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(latestSnapshot?.saveStatus, "");
+  assert.equal(latestSnapshot?.hasPending, false);
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+  assert.equal(
+    latestSnapshot?.error,
+    "Your last answer did not sync before time ended. The result uses your saved answers.",
+  );
+  assert.equal(await queue.drain(), false, "drain must fail when the queue retains a submitted-mismatch error");
+  await assert.rejects(
+    () => ensureExamQueueDrained(queue),
+    /did not sync before time ended/,
+    "timed exit helper surfaces the queue error and blocks navigation",
+  );
+  assert.equal(queue.getSnapshot().error, "Your last answer did not sync before time ended. The result uses your saved answers.");
+}
+
+async function testResetIgnoresStaleInFlightResolutionAndRejection() {
+  const staleResolve = createDeferred<Attempt>();
+  const freshResolve = createDeferred<Attempt>();
+  let calls = 0;
+  let onAttemptCount = 0;
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: "att-1",
+    mutate: () => {
+      calls += 1;
+      return calls === 1 ? staleResolve.promise : freshResolve.promise;
+    },
+    onAttempt: () => {
+      onAttemptCount += 1;
+    },
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(makeAttempt({ revision: 0 }), { reset: true });
+  queue.enqueue({ qid: "q1", answer: "A" });
+  assert.equal(calls, 1);
+  assert.equal(latestSnapshot?.saving, true);
+  assert.equal(latestSnapshot?.hasPending, true);
+  assert.equal(latestSnapshot?.optimisticAnswers.q1, "A");
+
+  // Reset while the old request is still in flight.
+  const fresh = makeAttempt({ revision: 5, answers: {}, cursor: 2 });
+  queue.syncAttempt(fresh, { reset: true });
+  assert.equal(latestSnapshot?.saving, false, "reset snapshot is not saving");
+  assert.equal(latestSnapshot?.hasPending, false, "reset snapshot has no pending work");
+  assert.equal(latestSnapshot?.paused, false);
+  assert.equal(latestSnapshot?.error, "");
+  assert.equal(latestSnapshot?.saveStatus, "");
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+  assert.equal(queue.getAttempt()?.revision, 5);
+
+  // A new save starts on the fresh attempt before the stale request settles.
+  queue.enqueue({ qid: "q2", answer: "B" });
+  assert.equal(calls, 2);
+  assert.equal(latestSnapshot?.saving, true);
+  assert.equal(latestSnapshot?.optimisticAnswers.q2, "B");
+
+  // Stale resolution is ignored completely and does not clear the new flush.
+  staleResolve.resolve(makeAttempt({ revision: 1, answers: { q1: "A" } }));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(onAttemptCount, 0, "stale response never calls onAttempt");
+  assert.equal(queue.getAttempt()?.revision, 5, "stale response never replaces the reset attempt");
+  assert.equal(latestSnapshot?.saving, true, "stale resolution does not clear the new in-flight save");
+  assert.equal(latestSnapshot?.saveStatus, "Saving…");
+  assert.equal(latestSnapshot?.error, "");
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, { q2: "B" });
+
+  const freshNext = makeAttempt({ revision: 6, answers: { q2: "B" }, cursor: 2 });
+  freshResolve.resolve(freshNext);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(onAttemptCount, 1);
+  assert.equal(queue.getAttempt()?.revision, 6);
+  assert.equal(await queue.drain(), true);
+  assert.equal(latestSnapshot?.saveStatus, "Saved");
+  assert.equal(latestSnapshot?.saving, false);
+  assert.deepEqual(latestSnapshot?.optimisticAnswers, {});
+
+  // Late rejection from a pre-reset request must also be ignored.
+  const staleReject = createDeferred<Attempt>();
+  let rejectionSnapshot: ExamQueueSnapshot | undefined;
+  let rejectionAttemptCalls = 0;
+  const rejectQueue = new ExamSaveQueue({
+    attemptId: "att-1",
+    mutate: () => staleReject.promise,
+    onAttempt: () => {
+      rejectionAttemptCalls += 1;
+    },
+    onStateChange: (snapshot) => {
+      rejectionSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+  rejectQueue.syncAttempt(makeAttempt({ revision: 0 }), { reset: true });
+  rejectQueue.enqueue({ qid: "q1", answer: "D" });
+  rejectQueue.syncAttempt(makeAttempt({ revision: 3 }), { reset: true });
+  staleReject.reject(new Error("stale network failure"));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(rejectionAttemptCalls, 0);
+  assert.equal(rejectQueue.getAttempt()?.revision, 3);
+  assert.equal(rejectionSnapshot?.saving, false);
+  assert.equal(rejectionSnapshot?.hasPending, false);
+  assert.equal(rejectionSnapshot?.paused, false);
+  assert.equal(rejectionSnapshot?.error, "", "late rejection never pauses or errors the reset queue");
+  assert.equal(rejectionSnapshot?.saveStatus, "");
+}
+
+async function testEnsureExamQueueDrainedHelper() {
+  await ensureExamQueueDrained(null);
+  await ensureExamQueueDrained({
+    drain: async () => true,
+    getSnapshot: () => ({
+      optimisticAnswers: {},
+      optimisticFlags: {},
+      saving: false,
+      hasPending: false,
+      paused: false,
+      checkingQid: null,
+      saveStatus: "",
+      error: "",
+    }),
+  });
+  await assert.rejects(
+    () => ensureExamQueueDrained({
+      drain: async () => false,
+      getSnapshot: () => ({
+        optimisticAnswers: {},
+        optimisticFlags: {},
+        saving: false,
+        hasPending: false,
+        paused: false,
+        checkingQid: null,
+        saveStatus: "Not saved",
+        error: "Time ended before this change could be saved.",
+      }),
+    }),
+    /Time ended before this change could be saved/,
+  );
+  await assert.rejects(
+    () => ensureExamQueueDrained({
+      drain: async () => false,
+      getSnapshot: () => ({
+        optimisticAnswers: {},
+        optimisticFlags: {},
+        saving: false,
+        hasPending: true,
+        paused: true,
+        checkingQid: null,
+        saveStatus: "Not saved",
+        error: "",
+      }),
+    }),
+    /pending answers could not be saved/,
+  );
+}
+
+async function testDrainFailureRetainsPendingUntilRetryable() {
+  let server = makeAttempt();
+  let shouldFail = true;
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: server.id,
+    mutate: async (body) => {
+      if (shouldFail) throw new Error("Save failed");
+      assert.equal(body.revision, server.revision);
+      const next: Attempt = {
+        ...server,
+        revision: server.revision + 1,
+        answers:
+          typeof body.qid === "string" && body.answer !== undefined
+            ? { ...server.answers, [body.qid]: body.answer as Answer }
+            : server.answers,
+      };
+      server = next;
+      return next;
+    },
+    onAttempt: (next) => {
+      server = next;
+    },
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+  });
+
+  queue.syncAttempt(server, { reset: true });
+  queue.enqueue({ qid: "q1", answer: "C" });
+  await new Promise((r) => setTimeout(r, 0));
+
+  assert.equal(await queue.drain(), false, "drain reports failure instead of discarding the queued answer");
+  assert.equal(latestSnapshot?.hasPending, true);
+  assert.equal(latestSnapshot?.optimisticAnswers.q1, "C");
+  assert.equal(latestSnapshot?.error, "Save failed");
+
+  shouldFail = false;
+  assert.equal(await queue.drain(), true);
+  assert.equal(server.answers.q1, "C");
+  assert.equal(latestSnapshot?.saveStatus, "Saved");
+}
+
+await testSequentialCoalescingAndNoParallelSaves();
+await testFailureRetainsSelectionAndRecoversOnRetry();
+await testFinalSyncIsolationAndDrainBeforeSubmit();
+await testRevisionConflictRetainsPendingAndRetriesOnLatestRevision();
+await testExpiryMismatchClearsPendingAndReportsExpired();
+await testFinalSubmittedMismatchReportsLastAnswerNotSynced();
+await testDrainFailureRetainsPendingUntilRetryable();
+await testResetIgnoresStaleInFlightResolutionAndRejection();
+await testEnsureExamQueueDrainedHelper();
+console.log("ExamSaveQueue verification passed.");
