@@ -101,7 +101,7 @@ export function useStudy(course:string){
     if(!owner.current){setStatus("Still loading. Try again shortly.");return}
     const targetCourse=course;
     const revision=++dirty.current,account=owner.current;
-    const next={...item,updatedAt:Math.max(Date.now(),(items.find(i=>i.id===item.id)?.updatedAt??0)+1)};
+    const next={...item,updatedAt:Math.max(Date.now(),item.updatedAt,(items.find(i=>i.id===item.id)?.updatedAt??0)+1)};
     setItems(prev=>[next,...prev.filter(i=>i.id!==item.id)].filter(i=>!i.deleted));
     setStatus("Saving…");
     void serialize(targetCourse,()=>put(account,targetCourse,next,true)).then(()=>{
