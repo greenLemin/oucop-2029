@@ -1,26 +1,83 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-const root = new URL("../dist/server/", import.meta.url);
-const limit = 3 * 1024 * 1024 - 300 * 1024; // retain 300 KiB for platform and release headroom
+const rootDir = process.argv[2]
+  ? path.resolve(process.argv[2])
+  : fileURLToPath(new URL("../dist/server/", import.meta.url));
+const limit = 2 * 1024 * 1024; // 2.0 MiB cap (retains >= 1,024 KiB headroom below Cloudflare's 3 MiB free-tier limit)
+const TRACKED_EXTENSIONS = [".js", ".mjs", ".wasm"];
+const ALLOWED_EXTENSIONS = new Set(TRACKED_EXTENSIONS);
+const TOP_MODULE_COUNT = 5;
 const modules = [];
+
+function formatKiB(bytes) {
+  return (bytes / 1024).toFixed(2);
+}
 
 function walk(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    const path = new URL(entry.name + (entry.isDirectory() ? "/" : ""), directory);
-    if (entry.isDirectory()) walk(path);
-    else if (entry.name.endsWith(".js")) {
-      const bytes = readFileSync(path);
-      modules.push({ path: path.pathname, bytes: bytes.length, gzip: gzipSync(bytes, { level: 9 }).length });
+    const fullPath = path.join(directory, entry.name);
+    if (entry.isDirectory()) {
+      walk(fullPath);
+    } else {
+      const extension = path.extname(entry.name).toLowerCase();
+      if (ALLOWED_EXTENSIONS.has(extension)) {
+        const bytes = readFileSync(fullPath);
+        const relativePath = path.relative(rootDir, fullPath).split(path.sep).join("/");
+        modules.push({
+          path: relativePath,
+          extension,
+          bytes: bytes.length,
+          gzip: gzipSync(bytes, { level: 9 }).length,
+        });
+      }
     }
   }
 }
 
-walk(root);
+assert.ok(
+  existsSync(rootDir),
+  `Worker build output directory not found: ${rootDir}. Run "npm run build" first.`,
+);
+
+walk(rootDir);
 modules.sort((left, right) => right.gzip - left.gzip);
-const total = modules.reduce((sum, module) => sum + module.gzip, 0);
-assert.ok(modules.length, "Worker module inventory is empty");
-assert.ok(total < limit, `Worker gzip total ${total} exceeds ${limit}`);
-assert.ok(modules[0].gzip < limit, `${modules[0].path} gzip ${modules[0].gzip} exceeds ${limit}`);
-console.log(`Worker gzip total: ${total} bytes; largest module: ${modules[0].gzip} bytes.`);
+assert.ok(modules.length > 0, `Worker module inventory is empty in ${rootDir}`);
+
+const total = modules.reduce((sum, mod) => sum + mod.gzip, 0);
+const headroom = limit - total;
+
+console.log(
+  `Worker gzip total: ${total} B (${formatKiB(total)} KiB) / ${limit} B (${formatKiB(limit)} KiB cap); headroom: ${formatKiB(headroom)} KiB.`,
+);
+console.log("Per-extension gzip breakdown:");
+for (const extension of TRACKED_EXTENSIONS) {
+  const matching = modules.filter((mod) => mod.extension === extension);
+  const subtotal = matching.reduce((sum, mod) => sum + mod.gzip, 0);
+  if (matching.length === 0) {
+    console.log(`  ${extension}: 0 files (0 B)`);
+  } else {
+    const label = matching.length === 1 ? "file" : "files";
+    console.log(`  ${extension}: ${matching.length} ${label} (${subtotal} B / ${formatKiB(subtotal)} KiB gzip)`);
+  }
+}
+
+const topModules = modules.slice(0, TOP_MODULE_COUNT);
+console.log(`Top ${topModules.length} largest modules (gzip):`);
+for (const [index, mod] of topModules.entries()) {
+  console.log(
+    `  ${index + 1}. ${mod.path} — ${mod.gzip} B (${formatKiB(mod.gzip)} KiB gzip, ${mod.bytes} B raw)`,
+  );
+}
+
+assert.ok(
+  total < limit,
+  `Worker gzip total ${total} B (${formatKiB(total)} KiB) exceeds ${limit} B (${formatKiB(limit)} KiB) cap (remaining headroom: ${formatKiB(headroom)} KiB)`,
+);
+assert.ok(
+  modules[0].gzip < limit,
+  `${modules[0].path} gzip ${modules[0].gzip} B (${formatKiB(modules[0].gzip)} KiB) exceeds ${limit} B (${formatKiB(limit)} KiB) cap (remaining headroom: ${formatKiB(limit - modules[0].gzip)} KiB)`,
+);
