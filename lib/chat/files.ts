@@ -1,4 +1,14 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
+import {
+  GUEST_MAX_CHUNKS,
+  GUEST_MAX_EXTRACT_OFFSET,
+  GUEST_MAX_EXTRACT_PAGES,
+  GUEST_MAX_FILE_BYTES,
+  GUEST_MAX_FILES,
+  GUEST_MAX_OWNER_BYTES,
+  GUEST_OWNER_LIKE,
+  guestMaxGlobalBytes,
+} from "./guest-limits";
 
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 50;
@@ -43,6 +53,7 @@ export async function uploadAttachment(
   request: Request,
   thread: string,
   user: string,
+  guest = false,
 ) {
   await owned(thread, user);
   const url = new URL(request.url);
@@ -66,35 +77,85 @@ export async function uploadAttachment(
   if (!name || !allowed || !request.body)
     throw new FinalsError("Choose a supported file.", 415);
   const length = Number(request.headers.get("content-length"));
-  if (/\.(png|jpe?g|webp|gif)$/i.test(name) && length > 8 * 1024 * 1024)
-    throw new FinalsError("Images must be 8 MiB or smaller.", 413);
-  if (!Number.isSafeInteger(length) || length <= 0 || length > MAX_FILE)
-    throw new FinalsError("Files must be between 1 byte and 25 MiB.", 413);
+  const maxFile = guest ? GUEST_MAX_FILE_BYTES : MAX_FILE;
+  if (
+    /\.(png|jpe?g|webp|gif)$/i.test(name) &&
+    length > Math.min(8 * 1024 * 1024, maxFile)
+  )
+    throw new FinalsError(
+      guest
+        ? "Guest files must be 5 MiB or smaller."
+        : "Images must be 8 MiB or smaller.",
+      413,
+    );
+  if (!Number.isSafeInteger(length) || length <= 0 || length > maxFile)
+    throw new FinalsError(
+      guest
+        ? "Guest files must be between 1 byte and 5 MiB."
+        : "Files must be between 1 byte and 25 MiB.",
+      413,
+    );
   const id = crypto.randomUUID(),
-    key = `private-chat/${crypto.randomUUID()}/${id}`;
+    key = `${guest ? "guest-chat" : "private-chat"}/${crypto.randomUUID()}/${id}`;
   const created = Date.now();
-  const reservation = await db()
-    .prepare(
-      "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at) SELECT ?, ?, ?, ?, ?, ?, ?, 'uploading', NULL, ? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id = ? AND user_id = ?) < ?",
-    )
-    .bind(
-      id,
-      thread,
-      user,
-      name,
-      mime,
-      length,
-      key,
-      created,
-      thread,
-      user,
-      thread,
-      user,
-      MAX_FILES,
-    )
-    .run();
+  const reservation = guest
+    ? await db()
+        .prepare(
+          `INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at)
+           SELECT ?, ?, ?, ?, ?, ?, ?, 'uploading', NULL, ?
+           WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting')
+             AND (SELECT COUNT(*) FROM chat_attachments WHERE user_id = ?) < ?
+             AND (SELECT COALESCE(SUM(size), 0) FROM chat_attachments WHERE user_id = ?) + ? <= ?
+             AND (SELECT COALESCE(SUM(size), 0) FROM chat_attachments WHERE user_id LIKE ?) + ? <= ?`,
+        )
+        .bind(
+          id,
+          thread,
+          user,
+          name,
+          mime,
+          length,
+          key,
+          created,
+          thread,
+          user,
+          user,
+          GUEST_MAX_FILES,
+          user,
+          length,
+          GUEST_MAX_OWNER_BYTES,
+          GUEST_OWNER_LIKE,
+          length,
+          guestMaxGlobalBytes(),
+        )
+        .run()
+    : await db()
+        .prepare(
+          "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at) SELECT ?, ?, ?, ?, ?, ?, ?, 'uploading', NULL, ? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id = ? AND user_id = ?) < ?",
+        )
+        .bind(
+          id,
+          thread,
+          user,
+          name,
+          mime,
+          length,
+          key,
+          created,
+          thread,
+          user,
+          thread,
+          user,
+          MAX_FILES,
+        )
+        .run();
   if (!reservation.meta.changes)
-    throw new FinalsError("A chat can have up to 50 files.", 400);
+    throw new FinalsError(
+      guest
+        ? "Guest file storage limit reached. Delete an existing file or sign in for more space."
+        : "A chat can have up to 50 files.",
+      guest ? 429 : 400,
+    );
   try {
     if (length <= 8 * 1024 * 1024) {
       const fixed = new FixedLengthStream(length);
@@ -148,7 +209,12 @@ export async function uploadAttachment(
         reader.releaseLock();
       }
     }
-    const status = await indexTextAttachment(id, key, name);
+    const status = await indexTextAttachment(
+      id,
+      key,
+      name,
+      guest ? { owner: user, maxChunks: GUEST_MAX_CHUNKS } : undefined,
+    );
     return present({
       id,
       name,
@@ -352,6 +418,7 @@ export async function saveExtractedPages(
   pages: ExtractPage[],
   offset: number,
   done: boolean,
+  guest = false,
 ) {
   await owned(thread, user);
   if (
@@ -376,6 +443,16 @@ export async function saveExtractedPages(
     )
   )
     throw new FinalsError("Invalid extracted pages.");
+  if (
+    guest &&
+    (offset > GUEST_MAX_EXTRACT_OFFSET ||
+      pages.length > GUEST_MAX_EXTRACT_PAGES ||
+      offset + pages.length > GUEST_MAX_CHUNKS)
+  )
+    throw new FinalsError(
+      "Guest document extraction limit exceeded. Sign in to upload larger documents.",
+      403,
+    );
   const row = await db()
     .prepare(
       "SELECT id FROM chat_attachments WHERE id = ? AND thread_id = ? AND user_id = ? AND status != 'uploading'",
@@ -383,6 +460,23 @@ export async function saveExtractedPages(
     .bind(id, thread, user)
     .first();
   if (!row) throw new FinalsError("File not found.", 404);
+  if (guest) {
+    const existing = await db()
+      .prepare(
+        `SELECT COUNT(*) AS count
+         FROM chat_attachment_chunks c
+         JOIN chat_attachments a ON a.id = c.attachment_id
+         WHERE a.user_id = ?
+           AND NOT (c.attachment_id = ? AND c.ordinal >= ? AND c.ordinal < ?)`,
+      )
+      .bind(user, id, offset, offset + pages.length)
+      .first<{ count: number }>();
+    if (Number(existing?.count ?? 0) + pages.length > GUEST_MAX_CHUNKS)
+      throw new FinalsError(
+        "Guest document extraction limit reached. Delete an existing file or sign in for more space.",
+        429,
+      );
+  }
   const statements = pages.map((page, i) =>
     db()
       .prepare(
@@ -410,6 +504,7 @@ export async function indexTextAttachment(
   id: string,
   key: string,
   name: string,
+  guestQuota?: { owner: string; maxChunks: number },
 ) {
   if (!/\.(txt|md|csv)$/i.test(name)) {
     await db()
@@ -423,7 +518,28 @@ export async function indexTextAttachment(
   });
   if (!object) throw new FinalsError("File not found.", 404);
   const text = (await object.text()).slice(0, 1000000);
-  const chunks = text.match(/[\s\S]{1,4000}/g) ?? [];
+  let chunks: string[] = text.match(/[\s\S]{1,4000}/g) ?? [];
+  if (guestQuota) {
+    const existing = await db()
+      .prepare(
+        `SELECT COUNT(*) AS count
+         FROM chat_attachment_chunks c
+         JOIN chat_attachments a ON a.id = c.attachment_id
+         WHERE a.user_id = ? AND c.attachment_id != ?`,
+      )
+      .bind(guestQuota.owner, id)
+      .first<{ count: number }>();
+    const remaining = Math.max(
+      0,
+      guestQuota.maxChunks - Number(existing?.count ?? 0),
+    );
+    if (chunks.length > remaining)
+      throw new FinalsError(
+        "Guest document extraction limit reached. Delete an existing file or sign in for more space.",
+        429,
+      );
+    chunks = chunks.slice(0, remaining);
+  }
   const statements = chunks.map((content, ordinal) =>
     db()
       .prepare(

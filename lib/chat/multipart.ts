@@ -1,5 +1,13 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import { indexTextAttachment } from "@/lib/chat/files";
+import {
+  GUEST_MAX_CHUNKS,
+  GUEST_MAX_FILE_BYTES,
+  GUEST_MAX_FILES,
+  GUEST_MAX_OWNER_BYTES,
+  GUEST_OWNER_LIKE,
+  guestMaxGlobalBytes,
+} from "./guest-limits";
 const PART = 8 * 1024 * 1024;
 type Upload = {
   id: string;
@@ -74,6 +82,7 @@ export async function startMultipart(
     size?: number;
     duration?: number;
   },
+  guest = false,
 ) {
   if (input.attachmentId) {
     const r = await session(thread, user, input.attachmentId);
@@ -87,17 +96,26 @@ export async function startMultipart(
       typeof input.mimeType === "string"
         ? input.mimeType.split(";")[0].slice(0, 200)
         : "application/octet-stream";
+  const maxFile = guest ? GUEST_MAX_FILE_BYTES : 25 * 1024 * 1024;
   if (
     !/\.(pdf|pptx|docx|txt|md|csv|png|jpe?g|webp|gif|mp4|webm|mov)$/i.test(
       name,
     ) ||
     !Number.isSafeInteger(size) ||
     !size ||
-    size > 25 * 1024 * 1024 ||
-    size < 1 ||
-    (/\.(png|jpe?g|webp|gif)$/i.test(name) && size > PART)
+    size < 1
   )
     throw new FinalsError("Choose a supported file within the size limit.");
+  if (
+    size > maxFile ||
+    (/\.(png|jpe?g|webp|gif)$/i.test(name) && size > Math.min(PART, maxFile))
+  )
+    throw new FinalsError(
+      guest
+        ? "Guest files must be 5 MiB or smaller."
+        : "Choose a supported file within the size limit.",
+      guest ? 413 : 400,
+    );
   if (
     /\.(mp4|mov|webm)$/i.test(name) &&
     (!Number.isFinite(input.duration) ||
@@ -107,29 +125,65 @@ export async function startMultipart(
   )
     throw new FinalsError("Video duration must be between 0 and 600 seconds.");
   const id = crypto.randomUUID(),
-    key = `private-chat/${crypto.randomUUID()}/${id}`,
+    key = `${guest ? "guest-chat" : "private-chat"}/${crypto.randomUUID()}/${id}`,
     now = Date.now();
-  const result = await db()
-    .prepare(
-      "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at) SELECT ?,?,?,?,?,?,?,'uploading',? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id=? AND user_id=?)<50",
-    )
-    .bind(
-      id,
-      thread,
-      user,
-      name,
-      mime,
-      size,
-      key,
-      now,
-      thread,
-      user,
-      thread,
-      user,
-    )
-    .run();
+  const result = guest
+    ? await db()
+        .prepare(
+          `INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at)
+           SELECT ?,?,?,?,?,?,?,'uploading',?
+           WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting')
+             AND (SELECT COUNT(*) FROM chat_attachments WHERE user_id=?)<?
+             AND (SELECT COALESCE(SUM(size),0) FROM chat_attachments WHERE user_id=?)+?<=?
+             AND (SELECT COALESCE(SUM(size),0) FROM chat_attachments WHERE user_id LIKE ?)+?<=?`,
+        )
+        .bind(
+          id,
+          thread,
+          user,
+          name,
+          mime,
+          size,
+          key,
+          now,
+          thread,
+          user,
+          user,
+          GUEST_MAX_FILES,
+          user,
+          size,
+          GUEST_MAX_OWNER_BYTES,
+          GUEST_OWNER_LIKE,
+          size,
+          guestMaxGlobalBytes(),
+        )
+        .run()
+    : await db()
+        .prepare(
+          "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at) SELECT ?,?,?,?,?,?,?,'uploading',? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id=? AND user_id=?)<50",
+        )
+        .bind(
+          id,
+          thread,
+          user,
+          name,
+          mime,
+          size,
+          key,
+          now,
+          thread,
+          user,
+          thread,
+          user,
+        )
+        .run();
   if (!result.meta.changes)
-    throw new FinalsError("Chat unavailable or file limit reached.", 400);
+    throw new FinalsError(
+      guest
+        ? "Guest file storage limit reached. Delete an existing file or sign in for more space."
+        : "Chat unavailable or file limit reached.",
+      guest ? 429 : 400,
+    );
   let upload: R2MultipartUpload | undefined;
   try {
     upload = await bucket().createMultipartUpload(key, {
@@ -202,6 +256,7 @@ export async function completeMultipart(
   thread: string,
   user: string,
   id: string,
+  guest = false,
 ) {
   const r = await session(thread, user, id);
   if (r.state === "complete") return display(r);
@@ -218,7 +273,12 @@ export async function completeMultipart(
       await bucket()
         .resumeMultipartUpload(r.object_key, r.upload_id)
         .complete(ps);
-    await indexTextAttachment(id, r.object_key, r.name);
+    await indexTextAttachment(
+      id,
+      r.object_key,
+      r.name,
+      guest ? { owner: user, maxChunks: GUEST_MAX_CHUNKS } : undefined,
+    );
     await releaseUpload(id, token, "complete");
     return display({
       ...r,

@@ -1,4 +1,12 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
+import {
+  GUEST_CHAT_TTL_MS,
+  GUEST_MAX_SKILLS,
+  GUEST_MAX_THREADS,
+  GUEST_OWNER_LIKE,
+  guestMaxGlobalSkills,
+  guestMaxGlobalThreads,
+} from "./guest-limits";
 
 export type Citation = { id: string; label: string; href: string; excerpt?:string };
 export type Usage = {
@@ -108,16 +116,70 @@ export async function getThread(owner: string, id: string) {
   return threadView(row);
 }
 
-export async function createThread(owner: string, title = "New chat") {
+export async function createThread(
+  owner: string,
+  title = "New chat",
+  guest = false,
+) {
   const id = crypto.randomUUID();
   const now = Date.now();
-  await db()
-    .prepare(
-      "INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at) VALUES(?,?,?,?,?)",
-    )
-    .bind(id, owner, title, now, now)
-    .run();
+  if (guest) {
+    await purgeExpiredGuestChats().catch(() => {});
+    const result = await db()
+      .prepare(
+        `INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at)
+         SELECT ?,?,?,?,?
+         WHERE (SELECT COUNT(*) FROM chat_threads WHERE owner_id=?)<?
+           AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ?)<?`,
+      )
+      .bind(
+        id,
+        owner,
+        title,
+        now,
+        now,
+        owner,
+        GUEST_MAX_THREADS,
+        GUEST_OWNER_LIKE,
+        guestMaxGlobalThreads(),
+      )
+      .run();
+    if (!result.meta.changes)
+      throw new FinalsError(
+        "Guest chat limit reached. Delete an existing chat or sign in for unlimited chats.",
+        429,
+      );
+  } else {
+    await db()
+      .prepare(
+        "INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at) VALUES(?,?,?,?,?)",
+      )
+      .bind(id, owner, title, now, now)
+      .run();
+  }
   return getThread(owner, id);
+}
+
+export async function purgeExpiredGuestChats(
+  maxAgeMs = GUEST_CHAT_TTL_MS,
+  limit = 5,
+) {
+  const cutoff = Date.now() - maxAgeMs;
+  const { results } = await db()
+    .prepare(
+      "SELECT id, owner_id FROM chat_threads WHERE owner_id LIKE ? AND updated_at<? ORDER BY updated_at LIMIT ?",
+    )
+    .bind(GUEST_OWNER_LIKE, cutoff, limit)
+    .all<{ id: string; owner_id: string }>();
+  for (const row of results) {
+    await deleteThread(row.owner_id, row.id).catch(() => {});
+  }
+  await db()
+    .prepare("DELETE FROM chat_skills WHERE owner_id LIKE ? AND updated_at<?")
+    .bind(GUEST_OWNER_LIKE, cutoff)
+    .run()
+    .catch(() => {});
+  return results.length;
 }
 
 export function fullTextQuery(query: string) {
@@ -596,7 +658,12 @@ export async function listSkills(owner: string) {
   return results;
 }
 
-export async function putSkill(owner: string, input: SkillInput, id?: string) {
+export async function putSkill(
+  owner: string,
+  input: SkillInput,
+  id?: string,
+  guest = false,
+) {
   const conflict = await db()
     .prepare("SELECT id FROM chat_skills WHERE owner_id=? AND slug=? AND id<>?")
     .bind(owner, input.slug, id ?? "")
@@ -622,20 +689,49 @@ export async function putSkill(owner: string, input: SkillInput, id?: string) {
     if (meta.changes !== 1) throw new FinalsError("Skill not found.", 404);
   } else {
     id = crypto.randomUUID();
-    await db()
-      .prepare(
-        "INSERT INTO chat_skills(id,owner_id,name,slug,description,instructions,updated_at) VALUES(?,?,?,?,?,?,?)",
-      )
-      .bind(
-        id,
-        owner,
-        input.name,
-        input.slug,
-        input.description,
-        input.instructions,
-        now,
-      )
-      .run();
+    if (guest) {
+      const result = await db()
+        .prepare(
+          `INSERT INTO chat_skills(id,owner_id,name,slug,description,instructions,updated_at)
+           SELECT ?,?,?,?,?,?,?
+           WHERE (SELECT COUNT(*) FROM chat_skills WHERE owner_id=?)<?
+             AND (SELECT COUNT(*) FROM chat_skills WHERE owner_id LIKE ?)<?`,
+        )
+        .bind(
+          id,
+          owner,
+          input.name,
+          input.slug,
+          input.description,
+          input.instructions,
+          now,
+          owner,
+          GUEST_MAX_SKILLS,
+          GUEST_OWNER_LIKE,
+          guestMaxGlobalSkills(),
+        )
+        .run();
+      if (!result.meta.changes)
+        throw new FinalsError(
+          "Guest skill limit reached. Delete an existing skill or sign in for more.",
+          429,
+        );
+    } else {
+      await db()
+        .prepare(
+          "INSERT INTO chat_skills(id,owner_id,name,slug,description,instructions,updated_at) VALUES(?,?,?,?,?,?,?)",
+        )
+        .bind(
+          id,
+          owner,
+          input.name,
+          input.slug,
+          input.description,
+          input.instructions,
+          now,
+        )
+        .run();
+    }
   }
   return { id, ...input };
 }
