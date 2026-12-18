@@ -1773,7 +1773,7 @@
   }
 
   .book-spine-title {
-    font-family: var(--font-title), Georgia, serif;
+    font-family: var(--font-title), Palatino, serif;
     font-size: clamp(.92rem, 1.3vw, 1.12rem);
     font-weight: 500;
     line-height: 1.25;
