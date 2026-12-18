@@ -245,107 +245,41 @@ try {
     return manifest;
   }
 
-  // 1. Corrupt, oversized, malformed, tampered, and mismatched snapshots fall back to Postgres.
-  const fallbackCases: Array<{
-    label: string;
-    build: (
-      course: string,
-      manifest: string,
-      revision: string,
-      valid: ReturnType<typeof validSnapshot>,
-    ) => unknown;
-  }> = [
-    {
-      label: "corrupt-json",
-      build: (_course, manifest, revision, valid) =>
-        snapshotObject(valid.body, {
-          customMetadata: { course: _course, manifest, revision },
-          json: async () => { throw new SyntaxError("bad json"); },
-        }),
-    },
-    {
-      label: "oversized",
-      build: (course, manifest, revision, valid) =>
-        snapshotObject(valid.body, {
-          size: 9_000_001,
-          customMetadata: { course, manifest, revision },
-        }),
-    },
-    {
-      label: "invalid-shape",
-      build: (course, manifest, revision) =>
-        snapshotObject(
-          { course, manifest, documents: [], pages: [{ nope: true }] },
-          { customMetadata: { course, manifest, revision } },
-        ),
-    },
-    {
-      label: "wrong-course",
-      build: (course, manifest, revision, valid) =>
-        snapshotObject(
-          { ...valid.body, course: "other-course" },
-          { customMetadata: { course, manifest, revision } },
-        ),
-    },
-    {
-      label: "wrong-revision",
-      build: (course, manifest, _revision, valid) =>
-        snapshotObject(valid.body, {
-          customMetadata: { course, manifest, revision: "stale-revision" },
-        }),
-    },
-    {
-      label: "wrong-metadata-course",
-      build: (_course, manifest, revision, valid) =>
-        snapshotObject(valid.body, {
-          customMetadata: { course: "other-course", manifest, revision },
-        }),
-    },
-    {
-      label: "tampered-content",
-      build: (course, manifest, revision, valid) =>
-        snapshotObject(
-          {
-            ...valid.body,
-            pages: [
-              {
-                ...(valid.body as { pages: Record<string, unknown>[] }).pages[0],
-                text: "Tampered content not matching the revision hash.",
-              },
-            ],
-          },
-          { customMetadata: { course, manifest, revision } },
-        ),
-    },
-    {
-      label: "wrong-manifest",
-      build: (course, manifest, revision, valid) =>
-        snapshotObject(
-          { ...valid.body, manifest: "b".repeat(64) },
-          { customMetadata: { course, manifest, revision } },
-        ),
-    },
-  ] as const;
-
-  for (const { label, build } of fallbackCases) {
+  // 1. Workspace course retrieval uses Postgres search_course_pages RPC directly
+  // without reading R2 snapshots or issuing OFFSET range() pagination on pages.
+  {
+    const course = "narrow-rpc-course";
     const data = makeData(["Fallback database marker text."]);
     const manifest = await manifestDigest(data);
-    const valid = validSnapshot(label, data, manifest);
-    await setupCourse(label, valid.revision, data);
-    const readBody = build(label, manifest, valid.revision, valid);
-    const reads: string[] = [];
+    const valid = validSnapshot(course, data, manifest);
+    await setupCourse(course, valid.revision, data);
+    const r2Reads: string[] = [];
+    const rpcCalls: { name: string; args: Record<string, unknown> }[] = [];
     globalFixture.__corpusFixture.bucket = {
       get: async (key: string) => {
-        reads.push(key);
-        assert.equal(key, `finals/${label}/corpus-${valid.revision}.json`);
-        return readBody;
+        r2Reads.push(key);
+        return valid.object;
       },
       head: async () => null,
       put: async () => {},
       delete: async () => {},
     };
+    globalFixture.__corpusFixture.rpc = async (name, args) => {
+      rpcCalls.push({ name, args });
+      if (name === "search_course_pages") {
+        const rows = (globalFixture.__corpusFixture.pages.get(String(args.course_id)) ?? []).map((row) => ({
+          document_id: row.documentId,
+          page: row.page,
+          purpose: row.purpose,
+          body: row.text,
+          score: 0.02,
+        }));
+        return { data: rows, error: null };
+      }
+      return { data: null, error: null };
+    };
     const found = await retrieveWorkspaceCourseEvidence(
-      { course: label, data },
+      { course, data },
       "fallback database marker",
       undefined,
       undefined,
@@ -353,62 +287,36 @@ try {
       undefined,
       valid.revision,
     );
-    assert.equal(reads.length, 1, `${label}: should attempt snapshot read`);
+    assert.equal(r2Reads.length, 0, "workspace retrieval should not download R2 snapshots");
+    assert.equal(rpcCalls.length, 1, "workspace retrieval should issue one search_course_pages RPC");
+    assert.equal(rpcCalls[0]?.name, "search_course_pages");
     assert.ok(
       found.some((entry) => entry.text.includes("Fallback database marker")),
-      `${label}: invalid snapshot must fall back to Postgres corpus`,
+      "candidate search RPC should return matching evidence",
     );
   }
 
-  // Valid seed-style snapshot without customMetadata still validates manifest + content hash.
-  {
-    const course = "seed-style";
-    const data = makeData(["Snapshot marker r2-only text."]);
-    const manifest = await manifestDigest(data);
-    const valid = validSnapshot(course, data, manifest, { omitMetadata: true });
-    await setupCourse(course, valid.revision, data);
-    globalFixture.__corpusFixture.pages.set(course, [
-      { documentId: "doc-1", page: 1, purpose: "teaching", text: "Database fallback should not win." },
-    ]);
-    globalFixture.__corpusFixture.bucket = {
-      get: async (key: string) => {
-        assert.equal(key, valid.key);
-        return valid.object;
-      },
-      head: async () => null,
-      put: async () => {},
-      delete: async () => {},
-    };
-    const found = await retrieveWorkspaceCourseEvidence(
-      { course, data },
-      "snapshot marker r2 only",
-      undefined,
-      undefined,
-      new AbortController().signal,
-      undefined,
-      valid.revision,
-    );
-    assert.ok(found.some((entry) => entry.text.includes("Snapshot marker r2-only text.")));
-    assert.ok(!found.some((entry) => entry.text.includes("Database fallback should not win")));
-  }
-
-  // 2. Cache TTL/revision freshness: new revision bypasses warm cache and uses new snapshot.
+  // 2. Revision freshness: missing/stale revision rejects immediately without RPC or R2 reads.
   {
     const course = "freshness-course";
     const dataV1 = makeData(["alpha-only marker"]);
     const manifestV1 = await manifestDigest(dataV1);
     const v1 = validSnapshot(course, dataV1, manifestV1);
     await setupCourse(course, v1.revision, dataV1);
-    const reads: string[] = [];
-    let current = v1.object;
-    globalFixture.__corpusFixture.bucket = {
-      get: async (key: string) => {
-        reads.push(key);
-        return current;
-      },
-      head: async () => null,
-      put: async () => {},
-      delete: async () => {},
+    let rpcCount = 0;
+    globalFixture.__corpusFixture.rpc = async (name, args) => {
+      rpcCount++;
+      if (name === "search_course_pages") {
+        const rows = (globalFixture.__corpusFixture.pages.get(String(args.course_id)) ?? []).map((row) => ({
+          document_id: row.documentId,
+          page: row.page,
+          purpose: row.purpose,
+          body: row.text,
+          score: 0.02,
+        }));
+        return { data: rows, error: null };
+      }
+      return { data: null, error: null };
     };
     const first = await retrieveWorkspaceCourseEvidence(
       { course, data: dataV1 },
@@ -420,19 +328,24 @@ try {
       v1.revision,
     );
     assert.ok(first.some((entry) => entry.text.includes("alpha-only marker")));
-    assert.equal(reads.length, 1);
-    // Warm cache with same revision avoids a second R2 read.
-    await retrieveWorkspaceCourseEvidence(
-      { course, data: dataV1 },
-      "alpha-only marker",
-      undefined,
-      undefined,
-      new AbortController().signal,
-      undefined,
-      v1.revision,
+    assert.equal(rpcCount, 1);
+
+    // A null knownRevision immediately rejects with 503 without calling the RPC.
+    await assert.rejects(
+      () => retrieveWorkspaceCourseEvidence(
+        { course, data: dataV1 },
+        "alpha-only marker",
+        undefined,
+        undefined,
+        new AbortController().signal,
+        undefined,
+        null,
+      ),
+      (error: unknown) => Boolean(error && typeof error === "object" && "status" in error && (error as { status?: number }).status === 503),
     );
-    assert.equal(reads.length, 1, "warm snapshot cache should avoid duplicate R2 read");
-    // A new revision must bypass the 30s TTL cache immediately.
+    assert.equal(rpcCount, 1, "unavailable revision must not invoke search_course_pages");
+
+    // Implicit revision lookup reads courses once and serves latest Postgres pages without stale cache.
     const dataV2 = makeData(["beta-only replacement marker"]);
     const manifestV2 = await manifestDigest(dataV2);
     const v2 = validSnapshot(course, dataV2, manifestV2);
@@ -441,34 +354,15 @@ try {
       course,
       dataV2.pages.map(({ documentId, page, text }) => ({ documentId, page, purpose: "teaching", text })),
     );
-    current = v2.object;
     const second = await retrieveWorkspaceCourseEvidence(
       { course, data: dataV2 },
       "beta-only replacement marker",
       undefined,
       undefined,
       new AbortController().signal,
-      undefined,
-      v2.revision,
     );
-    assert.equal(reads.length, 2, "new revision must read the new snapshot");
     assert.ok(second.some((entry) => entry.text.includes("beta-only replacement marker")));
     assert.ok(!second.some((entry) => entry.text.includes("alpha-only marker")));
-    // Also verify implicit revision lookup (no knownRevision) does not serve stale cache.
-    globalFixture.__corpusFixture.courses.set(course, { id: course, manifest: manifestV1, revision: v1.revision });
-    globalFixture.__corpusFixture.pages.set(
-      course,
-      dataV1.pages.map(({ documentId, page, text }) => ({ documentId, page, purpose: "teaching", text })),
-    );
-    current = v1.object;
-    const third = await retrieveWorkspaceCourseEvidence(
-      { course, data: dataV1 },
-      "alpha-only marker",
-      undefined,
-      undefined,
-      new AbortController().signal,
-    );
-    assert.ok(third.some((entry) => entry.text.includes("alpha-only marker")));
   }
 
   // 3. Failed re-import rollback preserves pre-existing snapshot, deletes newly created snapshot.

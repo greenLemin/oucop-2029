@@ -26,31 +26,33 @@ registerHooks({
           export const study = () => { throw new Error("stub"); };
           export const database = () => ({
             from(table) {
-              return {
-                select() {
-                  return {
-                    eq() {
-                      if (table === "courses") {
-                        return { maybeSingle: async () => ({ data: { manifest: "m1", revision: "r1" }, error: null }) };
-                      }
-                      if (table === "documents") {
-                        return Promise.resolve({ data: [{ id: "practice-v1-key", sha256: "abc", pages: 1 }], error: null });
-                      }
-                      return {
-                        order() {
-                          return {
-                            order() {
-                              return {
-                                range: async () => ({ data: globalThis.__mockKeyPages, error: null }),
-                              };
-                            },
-                          };
-                        },
-                      };
-                    },
-                  };
+              const filters = [];
+              const builder = {
+                select() { return builder; },
+                eq(column, value) { filters.push([column, value]); return builder; },
+                in(column, values) { filters.push([column, values]); return builder; },
+                order() { return builder; },
+                range() { throw new Error("Unexpected OFFSET range() pagination on " + table); },
+                async maybeSingle() {
+                  if (table === "courses") {
+                    return { data: { manifest: "m1", revision: "r1" }, error: null };
+                  }
+                  return { data: null, error: null };
+                },
+                then(resolve, reject) {
+                  if (table === "pages") {
+                    const rows = globalThis.__mockKeyPages
+                      .filter((row) => filters.every(([col, val]) => {
+                        const actual = col === "document_id" ? row.documentId : col === "course" ? "test-course" : row[col];
+                        return Array.isArray(val) ? val.includes(actual) : actual === val;
+                      }))
+                      .map((row) => ({ document_id: row.documentId, page: row.page, purpose: row.purpose, body: row.text }));
+                    return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
+                  }
+                  return Promise.resolve({ data: [], error: null }).then(resolve, reject);
                 },
               };
+              return builder;
             },
           });
         `,

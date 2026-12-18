@@ -745,6 +745,20 @@ try {
         const name = url.pathname.slice("/rest/v1/rpc/".length);
         if (name === "admit_ai_call") return Response.json({ admitted: true });
         if (name === "hybrid_search") return Response.json([]);
+        if (name === "search_course_pages") {
+          const args = bodyText ? JSON.parse(bodyText) as { course_id?: string; doc_ids?: string[] | null } : {};
+          const found = state.courses.find((row) => row.id === args.course_id);
+          const rows = (found?.data.pages ?? [])
+            .filter((page) => !args.doc_ids || args.doc_ids.includes(page.documentId))
+            .map(({ documentId, page, text }) => ({
+              document_id: documentId,
+              page,
+              purpose: "teaching",
+              body: text,
+              score: 0.02,
+            }));
+          return Response.json(rows);
+        }
         if (name === "replace_corpus") return Response.json(null);
         return Response.json(null);
       }
@@ -1176,7 +1190,8 @@ try {
     assert.ok(coldTotal < SUBREQUEST_LIMIT, `cold 6-course chat used ${coldTotal}`);
     console.log(`cold 6-course chat=${coldTotal}`);
     warmChatTotal = await runTurn({ label: "warm-chat", owner: "owner-warm", threadId: "thread-warm-chat" });
-    assert.ok(warmChatTotal < coldTotal, `warm chat (${warmChatTotal}) should use fewer subrequests than cold (${coldTotal})`);
+    assert.ok(warmChatTotal <= coldTotal, `warm chat (${warmChatTotal}) should not exceed cold (${coldTotal})`);
+    assert.ok(coldTotal <= 20, `cold 6-course chat (${coldTotal}) should avoid R2 snapshot downloads`);
     assert.ok(warmChatTotal < SUBREQUEST_LIMIT);
     const tutorCourse = warmCourses.at(-1)!;
     const tutorTotal = await runTurn({
