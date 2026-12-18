@@ -1,3 +1,4 @@
+import { desc } from "drizzle-orm";
 import {
   integer,
   sqliteTable,
@@ -138,6 +139,7 @@ export const finalsQuestionReports = sqliteTable("finals_question_reports", {
   basedOn: text("based_on").notNull(),
   category: text("category").notNull(),
   note: text("note"),
+  comment: text("comment"),
   status: text("status").notNull(),
   lease: text("lease"),
   leaseUntil: integer("lease_until").notNull().default(0),
@@ -177,11 +179,21 @@ export const finalsReviewState = sqliteTable("finals_review_state", {
   dueAt: integer("due_at"),
   dueFromFlag: integer("due_from_flag").notNull().default(0),
   streak: integer("streak").notNull().default(0),
+  easeX100: integer("ease_x100").notNull().default(250),
+  intervalMinutes: integer("interval_minutes").notNull().default(0),
+  lapses: integer("lapses").notNull().default(0),
   lastSubmissionAt: integer("last_submission_at").notNull().default(0),
   lastSubmissionId: text("last_submission_id").notNull().default(""),
 }, (table) => [
   primaryKey({ columns: [table.userId, table.course, table.questionId] }),
   index("finals_review_due").on(table.userId, table.course, table.dueAt, table.questionId),
+  index("finals_review_order").on(
+    table.userId,
+    table.course,
+    desc(table.lastSubmissionAt),
+    desc(table.lastSubmissionId),
+    table.questionId,
+  ),
 ]);
 
 export const finalsGuestSteps = sqliteTable("finals_guest_steps", {

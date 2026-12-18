@@ -2,14 +2,9 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Check, Flag } from "lucide-react";
+import { handoffFocus } from "@/hooks/focus-handoff";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { ModalDialog } from "./ConfirmDialog";
-import {
-  isAbortError,
-  isPendingReportStatus,
-  nextPollDelayMs,
-  shouldStopPollingOnError,
-} from "./question-report-polling";
 import { Notice } from "./Shared";
 
 const categories = {
@@ -20,16 +15,15 @@ const categories = {
 };
 type Category = keyof typeof categories;
 type Report = { id: string; status: string; detail: string | null };
-type PollState = "active" | "timed_out" | "error";
 
 function ReportModal({
   open,
   busy,
   error,
   category,
-  note,
+  comment,
   onCategoryChange,
-  onNoteChange,
+  onCommentChange,
   onClose,
   onSubmit,
 }: {
@@ -37,9 +31,9 @@ function ReportModal({
   busy: boolean;
   error: string;
   category: Category;
-  note: string;
+  comment: string;
   onCategoryChange: (next: Category) => void;
-  onNoteChange: (next: string) => void;
+  onCommentChange: (next: string) => void;
   onClose: () => void;
   onSubmit: () => void;
 }) {
@@ -83,15 +77,20 @@ function ReportModal({
           })}
         </fieldset>
         <label className="field">
-          <span>Details (optional)</span>
+          <span>
+            Details <span className="muted">(optional)</span>
+          </span>
           <textarea
             rows={3}
-            maxLength={500}
+            maxLength={600}
             disabled={busy}
-            placeholder="Share what looks wrong or which slide or page disagrees."
-            value={note}
-            onChange={(event) => onNoteChange(event.target.value)}
+            value={comment}
+            placeholder="Cite a lecture slide, page number, or explain why the key or rationale seems off…"
+            onChange={(event) => onCommentChange(event.target.value)}
           />
+          <small className="muted" style={{ textAlign: "right" }}>
+            {comment.length}/600
+          </small>
         </label>
         {error && <Notice error>{error}</Notice>}
         <div className="app-dialog-actions">
@@ -118,188 +117,46 @@ export function QuestionReport({
 }) {
   const [open, setOpen] = useState(false);
   const [category, setCategory] = useState<Category>("answer_key");
-  const [note, setNote] = useState("");
+  const [comment, setComment] = useState("");
   const [report, setReport] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [pollState, setPollState] = useState<PollState>("active");
-  const [pollError, setPollError] = useState("");
-  const [checking, setChecking] = useState(false);
-  const activeControllerRef = useRef<AbortController | null>(null);
-
-  const reportId = report?.id;
-  const reportStatus = report?.status;
+  const confirmationRef = useRef<HTMLParagraphElement>(null);
 
   useEffect(() => {
-    return () => {
-      activeControllerRef.current?.abort();
-      activeControllerRef.current = null;
-    };
-  }, [course, attemptId, questionId, reportId]);
-
-  useEffect(() => {
-    if (!reportId || !isPendingReportStatus(reportStatus)) return;
-    const currentReportId = reportId;
-
-    let cancelled = false;
-    let stopped = false;
-    let attempts = 0;
-    let timer: number | null = null;
-    let visibleElapsedMs = 0;
-    let visibleSince: number | null = document.visibilityState === "hidden" ? null : Date.now();
-    let effectController: AbortController | null = null;
-
-    function currentElapsedMs() {
-      return visibleElapsedMs + (visibleSince === null ? 0 : Date.now() - visibleSince);
-    }
-
-    function clearPendingTimer() {
-      if (timer !== null) {
-        window.clearTimeout(timer);
-        timer = null;
-      }
-    }
-
-    function scheduleNext() {
-      if (cancelled || stopped || timer !== null || document.visibilityState === "hidden") {
-        return;
-      }
-      const delay = nextPollDelayMs(attempts, currentElapsedMs());
-      if (delay === null) {
-        stopped = true;
-        setPollState("timed_out");
-        return;
-      }
-      timer = window.setTimeout(() => {
-        timer = null;
-        void runPoll();
-      }, delay);
-    }
-
-    async function runPoll() {
-      if (cancelled || stopped || document.visibilityState === "hidden") return;
-      if (activeControllerRef.current) return;
-
-      const controller = new AbortController();
-      effectController = controller;
-      activeControllerRef.current = controller;
-      attempts += 1;
-
-      try {
-        const next = await getData<Report>(
-          course,
-          { view: "question-report", id: currentReportId, attemptId, qid: questionId },
-          controller.signal,
-        );
-        if (cancelled) return;
-        setReport(next);
-        if (!isPendingReportStatus(next.status)) {
-          stopped = true;
-          return;
-        }
-        if (next.status !== reportStatus) {
-          return;
-        }
-      } catch (cause) {
-        if (cancelled || isAbortError(cause)) return;
-        if (shouldStopPollingOnError(cause)) {
-          stopped = true;
-          setPollError(messageFrom(cause));
-          setPollState("error");
-          return;
-        }
-      } finally {
-        if (activeControllerRef.current === controller) {
-          activeControllerRef.current = null;
-        }
-        if (effectController === controller) {
-          effectController = null;
-        }
-      }
-
-      scheduleNext();
-    }
-
-    function onVisibilityChange() {
-      if (cancelled || stopped) return;
-      if (document.visibilityState === "hidden") {
-        if (visibleSince !== null) {
-          visibleElapsedMs += Date.now() - visibleSince;
-          visibleSince = null;
-        }
-        clearPendingTimer();
-      } else {
-        if (visibleSince === null) {
-          visibleSince = Date.now();
-        }
-        if (!activeControllerRef.current) {
-          scheduleNext();
-        }
-      }
-    }
-
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    scheduleNext();
-
-    return () => {
-      cancelled = true;
-      clearPendingTimer();
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      if (effectController) {
-        effectController.abort();
-        if (activeControllerRef.current === effectController) {
-          activeControllerRef.current = null;
-        }
-      }
-    };
-  }, [course, attemptId, questionId, reportId, reportStatus]);
-
-  async function checkStatus() {
-    if (!report || activeControllerRef.current) return;
+    if (!report || !["reviewing", "pending"].includes(report.status)) return;
     const controller = new AbortController();
-    activeControllerRef.current = controller;
-    setChecking(true);
-    setPollError("");
-    try {
-      const next = await getData<Report>(
+    const timer = window.setInterval(() => {
+      void getData<Report>(
         course,
         { view: "question-report", id: report.id, attemptId, qid: questionId },
         controller.signal,
-      );
-      setReport(next);
-      if (!isPendingReportStatus(next.status) || next.status !== report.status) {
-        setPollState("active");
-      } else {
-        setPollState("timed_out");
-      }
-    } catch (cause) {
-      if (isAbortError(cause)) return;
-      setPollError(messageFrom(cause));
-      setPollState("error");
-    } finally {
-      if (activeControllerRef.current === controller) {
-        activeControllerRef.current = null;
-      }
-      setChecking(false);
-    }
-  }
+      )
+        .then(setReport)
+        .catch(() => undefined);
+    }, 3000);
+    return () => {
+      window.clearInterval(timer);
+      controller.abort();
+    };
+  }, [course, attemptId, questionId, report]);
 
   async function send() {
     setBusy(true);
     setError("");
     try {
-      const trimmedNote = note.trim();
+      const trimmed = comment.trim();
       const next = await postData<Report>(course, {
         action: "report-question",
         attemptId,
         qid: questionId,
         category,
-        ...(trimmedNote ? { note: trimmedNote } : {}),
+        ...(trimmed ? { comment: trimmed, note: trimmed.slice(0, 500) } : {}),
       });
-      setPollState("active");
-      setPollError("");
       setReport(next);
+      setComment("");
       setOpen(false);
+      handoffFocus(confirmationRef);
     } catch (cause) {
       setError(messageFrom(cause));
     } finally {
@@ -308,27 +165,9 @@ export function QuestionReport({
   }
 
   if (report) {
-    const pollingStopped = isPendingReportStatus(report.status) && pollState !== "active";
     return (
       <div style={{ width: "100%", marginTop: ".5rem" }}>
-        <Notice>{report.detail ?? "The report is being reviewed."}</Notice>
-        {pollingStopped && (
-          <div style={{ marginTop: ".45rem", display: "grid", gap: ".45rem", justifyItems: "start" }}>
-            <Notice error={pollState === "error"}>
-              {pollState === "error"
-                ? pollError || "Automatic status checks paused."
-                : "Review is taking longer than expected. Automatic status checks have paused."}
-            </Notice>
-            <button
-              type="button"
-              className="button ghost small"
-              disabled={checking}
-              onClick={() => void checkStatus()}
-            >
-              {checking ? "Checking…" : "Check status"}
-            </button>
-          </div>
-        )}
+        <Notice ref={confirmationRef} tabIndex={-1}>{report.detail ?? "The report is being reviewed."}</Notice>
         {report.status === "corrected" && (
           <a
             className="text-link"
@@ -353,10 +192,14 @@ export function QuestionReport({
         busy={busy}
         error={error}
         category={category}
-        note={note}
+        comment={comment}
         onCategoryChange={setCategory}
-        onNoteChange={setNote}
-        onClose={() => setOpen(false)}
+        onCommentChange={setComment}
+        onClose={() => {
+          setOpen(false);
+          setComment("");
+          setError("");
+        }}
         onSubmit={() => void send()}
       />
     </>
@@ -368,23 +211,26 @@ export function GuestQuestionReport({
   send,
 }: {
   questionId: string;
-  send: (questionId: string, category: Category, note?: string) => Promise<Report>;
+  send: (questionId: string, category: Category, comment?: string) => Promise<Report>;
 }) {
   const [open, setOpen] = useState(false);
   const [category, setCategory] = useState<Category>("answer_key");
-  const [note, setNote] = useState("");
+  const [comment, setComment] = useState("");
   const [report, setReport] = useState<Report>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const confirmationRef = useRef<HTMLParagraphElement>(null);
 
   async function submit() {
     setBusy(true);
     setError("");
     try {
-      const trimmedNote = note.trim();
-      const next = await send(questionId, category, trimmedNote || undefined);
+      const trimmed = comment.trim();
+      const next = await send(questionId, category, trimmed || undefined);
       setReport(next);
+      setComment("");
       setOpen(false);
+      handoffFocus(confirmationRef);
     } catch (cause) {
       setError(messageFrom(cause));
     } finally {
@@ -395,7 +241,7 @@ export function GuestQuestionReport({
   if (report) {
     return (
       <div style={{ width: "100%", marginTop: ".5rem" }}>
-        <Notice>{report.detail ?? "Report submitted for owner review."}</Notice>
+        <Notice ref={confirmationRef} tabIndex={-1}>{report.detail ?? "Report submitted for owner review."}</Notice>
       </div>
     );
   }
@@ -411,10 +257,14 @@ export function GuestQuestionReport({
         busy={busy}
         error={error}
         category={category}
-        note={note}
+        comment={comment}
         onCategoryChange={setCategory}
-        onNoteChange={setNote}
-        onClose={() => setOpen(false)}
+        onCommentChange={setComment}
+        onClose={() => {
+          setOpen(false);
+          setComment("");
+          setError("");
+        }}
         onSubmit={() => void submit()}
       />
     </>

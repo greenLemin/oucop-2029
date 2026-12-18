@@ -16,19 +16,31 @@ export default async function SourcePage({ params, searchParams }: Props) {
   if (!user || !chatAllowed(user)) notFound();
   const { thread, id } = await params;
   const { chunk, t } = await searchParams;
-  const file = await db()
-    .prepare(
-      "SELECT a.name, a.mime_type FROM chat_attachments a JOIN chat_threads t ON t.id = a.thread_id WHERE a.id = ? AND a.thread_id = ? AND a.user_id = ? AND t.owner_id = ?",
-    )
-    .bind(id, thread, user.userId, user.userId)
-    .first<{ name: string; mime_type: string }>();
+  let file: { name: string; mime_type: string } | null;
+  try {
+    file = await db()
+      .prepare(
+        "SELECT a.name, a.mime_type FROM chat_attachments a JOIN chat_threads t ON t.id = a.thread_id WHERE a.id = ? AND a.thread_id = ? AND a.user_id = ? AND t.owner_id = ?",
+      )
+      .bind(id, thread, user.userId, user.userId)
+      .first<{ name: string; mime_type: string }>();
+  } catch (error) {
+    console.error("SourcePage attachment lookup failed:", error);
+    throw new Error("Unable to load source attachment.");
+  }
   if (!file) notFound();
-  const part = chunk
-    ? await db()
+  let part: { content: string; locator: string | null } | null = null;
+  if (chunk) {
+    try {
+      part = await db()
         .prepare("SELECT content, locator FROM chat_attachment_chunks WHERE id = ? AND attachment_id = ?")
         .bind(chunk, id)
-        .first<{ content: string; locator: string | null }>()
-    : null;
+        .first<{ content: string; locator: string | null }>();
+    } catch (error) {
+      console.error("SourcePage chunk lookup failed:", error);
+      throw new Error("Unable to load source excerpt.");
+    }
+  }
   if (chunk && !part) notFound();
   let locator: { page?: number; slide?: number; section?: string } = {};
   try {
