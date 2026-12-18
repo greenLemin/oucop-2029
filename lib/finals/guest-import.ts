@@ -38,6 +38,7 @@ type StoredAttempt = {
   updated_at: number;
   deadline: number | null;
   submitted_at: number | null;
+  score: number | null;
   state: string;
   review_synced: number;
 };
@@ -89,47 +90,67 @@ export async function importGuestRecords(userId: string, value: unknown) {
     throw new FinalsError("A guest record contains an invalid timestamp.", 422);
   }
 
-  await database.batch(prepared.map(({ record, state }) => {
+  const graded = await Promise.all(prepared.map(async (entry) => {
+    if (entry.record.submittedAt === null) {
+      return { ...entry, correctedQuestions: entry.questions as Question[], score: null as number | null };
+    }
+    const corrected = await applyQuestionCorrections({ user: userId, course: entry.record.course }, entry.questions as Question[]);
+    const score = corrected.questions.filter((question) => gradeAnswer(question, entry.state.answers[question.id])).length;
+    return { ...entry, correctedQuestions: corrected.questions, score };
+  }));
+
+  await database.batch(graded.flatMap(({ record, state, correctedQuestions, score }) => {
     const created = record.createdAt;
     const updated = record.updatedAt;
     const deadline = record.deadline;
     const submittedAt = record.submittedAt;
     const title = versionTitle(record.version);
-    return database.prepare(`INSERT INTO finals_attempts
+    const insert = database.prepare(`INSERT INTO finals_attempts
       (id,user_id,course,version,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
       .bind(record.id, userId, record.course, record.version, title,
-        record.mode, created, updated, deadline, submittedAt, null, 0, JSON.stringify(state), submittedAt === null ? 0 : 2);
+        record.mode, created, updated, deadline, submittedAt, score, 0, JSON.stringify(state), submittedAt === null ? 0 : 2);
+    if (submittedAt === null) return [insert];
+    return [
+      insert,
+      ...reviewSubmissionStatements({ user: userId, course: record.course }, {
+        id: record.id, submittedAt, isDueDrill: false, state, questions: correctedQuestions,
+      }),
+    ];
   }));
 
   const owned: StoredAttempt[] = [];
   for (let offset = 0; offset < records.length; offset += 50) {
     const ids = records.slice(offset, offset + 50).map(({ id }) => id);
-    const result = await database.prepare(`SELECT id,course,version,mode,created_at,updated_at,deadline,submitted_at,state,review_synced
+    const result = await database.prepare(`SELECT id,course,version,mode,created_at,updated_at,deadline,submitted_at,score,state,review_synced
       FROM finals_attempts WHERE user_id=? AND id IN (${ids.map(() => "?").join(",")})`)
       .bind(userId, ...ids).all<StoredAttempt>();
     owned.push(...result.results);
   }
-  const preparedById = new Map(prepared.map((entry) => [entry.record.id, entry]));
+  const gradedById = new Map(graded.map((entry) => [entry.record.id, entry]));
   const compatible = new Map(owned.filter((row) => {
-    const source = preparedById.get(row.id);
+    const source = gradedById.get(row.id);
     return source && isSameGuestAttempt(row, source.record, source.state);
   }).map((row) => [row.id, row]));
 
-  const reviewWrites = [];
+  const repairWrites: import("@/db").Statement[] = [];
   for (const row of compatible.values()) {
-    if (row.submitted_at === null || row.review_synced === 1) continue;
-    const source = prepared.find(({ record }) => record.id === row.id)!;
-    const state = JSON.parse(row.state) as AttemptState;
-    const corrected = await applyQuestionCorrections({ user: userId, course: row.course }, source.questions as Question[]);
-    const score = corrected.questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
-    await database.prepare(`UPDATE finals_attempts SET score=?,review_synced=2 WHERE id=? AND user_id=? AND course=? AND submitted_at=?`)
-      .bind(score, row.id, userId, row.course, row.submitted_at).run();
-    reviewWrites.push(...reviewSubmissionStatements({ user: userId, course: row.course }, {
-      id: row.id, submittedAt: row.submitted_at, isDueDrill: false, state, questions: corrected.questions,
-    }));
+    if (row.submitted_at === null) continue;
+    const needsScoreRepair = row.score === null;
+    const needsReviewSync = row.review_synced !== 1;
+    if (!needsScoreRepair && !needsReviewSync) continue;
+    const source = gradedById.get(row.id)!;
+    if (needsScoreRepair) {
+      repairWrites.push(database.prepare(`UPDATE finals_attempts SET score=? WHERE id=? AND user_id=? AND course=? AND submitted_at=? AND score IS NULL`)
+        .bind(source.score, row.id, userId, row.course, row.submitted_at));
+    }
+    if (needsReviewSync) {
+      repairWrites.push(...reviewSubmissionStatements({ user: userId, course: row.course }, {
+        id: row.id, submittedAt: row.submitted_at, isDueDrill: false, state: source.state, questions: source.correctedQuestions,
+      }));
+    }
   }
-  if (reviewWrites.length) await database.batch(reviewWrites);
+  if (repairWrites.length) await database.batch(repairWrites);
 
   return { acknowledgedIds: records.map(({ id }) => id).filter((id) => compatible.has(id)) };
 }

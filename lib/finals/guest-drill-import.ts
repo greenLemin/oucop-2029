@@ -107,7 +107,10 @@ async function prepareRecord(record: RecordInput, userId: string) {
     requiredFields: Object.fromEntries(corrected.questions.map(({ id, fields }) => [id, fields?.map(({ id: field }) => field) ?? []])),
     ...(record.kind !== "catalog" ? { snapshot: corrected.questions } : {}),
   };
-  return { record, catalog, questions: corrected.questions, state };
+  const score = record.submittedAt === null
+    ? null
+    : corrected.questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
+  return { record, catalog, questions: corrected.questions, state, score };
 }
 
 export async function importGuestDrillRecords(userId: string, value: unknown) {
@@ -118,20 +121,26 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
   if (records.some(({ createdAt, updatedAt }) => createdAt > now + 5 * 60_000 || updatedAt > now + 5 * 60_000))
     throw new FinalsError("A guest drill contains an invalid timestamp.", 422);
 
-  await database.batch(prepared.map(({ record, catalog, state }) => {
+  await database.batch(prepared.flatMap(({ record, catalog, questions, state, score }) => {
     const title = record.title;
-    const score = record.submittedAt === null ? null : 0;
-    return database.prepare(`INSERT INTO finals_attempts
+    const insert = database.prepare(`INSERT INTO finals_attempts
       (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
       .bind(record.id, userId, catalog.id, null, null, title, record.mode, record.createdAt, record.updatedAt, record.deadline,
         record.submittedAt, score, 0, JSON.stringify(state), record.submittedAt === null ? 0 : 2);
+    if (record.submittedAt === null) return [insert];
+    return [
+      insert,
+      ...reviewSubmissionStatements({ user: userId, course: catalog.id }, {
+        id: record.id, submittedAt: record.submittedAt, isDueDrill: false, state, questions,
+      }),
+    ];
   }));
 
   const acknowledgedIds: string[] = [];
-  const reviewWrites: import("@/db").Statement[] = [];
+  const repairWrites: import("@/db").Statement[] = [];
   for (const entry of prepared) {
-    const { record, catalog, state, questions } = entry;
+    const { record, catalog, state, questions, score } = entry;
     const stored = await database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,
       submitted_at,score,state,review_synced FROM finals_attempts WHERE id=? AND user_id=?`)
       .bind(record.id, userId).first<StoredAttempt>();
@@ -139,15 +148,18 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
       stored.mode !== record.mode || stored.created_at !== record.createdAt || stored.updated_at !== record.updatedAt || stored.deadline !== record.deadline ||
       stored.submitted_at !== record.submittedAt || stable(JSON.parse(stored.state)) !== stable(state)) continue;
     if (record.submittedAt !== null) {
-      const score = questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
-      await database.prepare("UPDATE finals_attempts SET score=? WHERE id=? AND user_id=? AND submitted_at=?")
-        .bind(score, record.id, userId, record.submittedAt).run();
-      if (stored.review_synced !== 1) reviewWrites.push(...reviewSubmissionStatements({ user: userId, course: catalog.id }, {
-        id: record.id, submittedAt: record.submittedAt, isDueDrill: false, state, questions,
-      }));
+      if (stored.score === null || stored.score !== score) {
+        repairWrites.push(database.prepare("UPDATE finals_attempts SET score=? WHERE id=? AND user_id=? AND course=? AND submitted_at=?")
+          .bind(score, record.id, userId, catalog.id, record.submittedAt));
+      }
+      if (stored.review_synced !== 1) {
+        repairWrites.push(...reviewSubmissionStatements({ user: userId, course: catalog.id }, {
+          id: record.id, submittedAt: record.submittedAt, isDueDrill: false, state, questions,
+        }));
+      }
     }
     acknowledgedIds.push(record.id);
   }
-  if (reviewWrites.length) await database.batch(reviewWrites);
+  if (repairWrites.length) await database.batch(repairWrites);
   return { acknowledgedIds };
 }

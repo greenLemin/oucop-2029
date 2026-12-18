@@ -27,5 +27,17 @@ try {
  const open={...record,id:crypto.randomUUID(),submittedAt:null,answers:{},flags:[],updatedAt:now};
  const openResult=await request('/api/guest/import','alice',{version:1,records:[open]}); assert.deepEqual((await openResult.json()).acknowledgedIds,[open.id]);
  const opened=await (await request('/api/finals/pharmacokinetics?view=attempt&id='+open.id,'alice')).json(); assert.equal(opened.deadline,open.deadline); assert.equal(opened.submittedAt,null);
- console.log('Guest import worker: authentication, regrading, review, retries, conflict isolation and deadline passed.');
+ const legacy={...record,id:crypto.randomUUID(),createdAt:now-2000,updatedAt:now-200,submittedAt:now-200};
+ const legacyState={questionIds:data.exams.V1.map(({id})=>id),answers:legacy.answers,flags:legacy.flags,checked:legacy.checked,cursor:legacy.cursor,requiredFields:Object.fromEntries(data.exams.V1.map(({id,fields})=>[id,fields?.map(({id:field})=>field)??[]]))};
+ await db.prepare(`INSERT INTO finals_attempts (id,user_id,course,version,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+  .bind(legacy.id,'alice',legacy.course,legacy.version,'Practice Exam V1',legacy.mode,legacy.createdAt,legacy.updatedAt,legacy.deadline,legacy.submittedAt,null,0,JSON.stringify(legacyState),1).run();
+ const legacyOther=await request('/api/guest/import','bob',{version:1,records:[legacy]}); assert.deepEqual((await legacyOther.json()).acknowledgedIds,[]);
+ const beforeHeal=await db.prepare('SELECT score,review_synced FROM finals_attempts WHERE id=? AND user_id=?').bind(legacy.id,'alice').first();
+ assert.equal(beforeHeal.score,null); assert.equal(beforeHeal.review_synced,1);
+ const healed=await request('/api/guest/import','alice',{version:1,records:[legacy]}); assert.equal(healed.status,200,await healed.clone().text()); assert.deepEqual((await healed.json()).acknowledgedIds,[legacy.id]);
+ const healedAttempt=await (await request('/api/finals/pharmacokinetics?view=attempt&id='+legacy.id,'alice')).json(); assert.equal(healedAttempt.score,1);
+ const afterHeal=await db.prepare('SELECT score,review_synced FROM finals_attempts WHERE id=? AND user_id=?').bind(legacy.id,'alice').first();
+ assert.equal(afterHeal.score,1); assert.equal(afterHeal.review_synced,1);
+ assert.equal((await request('/api/finals/pharmacokinetics?view=attempt&id='+legacy.id,'bob')).status,404);
+ console.log('Guest import worker: authentication, regrading, review, retries, legacy score repair, conflict isolation and deadline passed.');
 } finally {await worker.dispose();}

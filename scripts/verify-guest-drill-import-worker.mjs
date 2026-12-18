@@ -72,5 +72,33 @@ try {
   assert.deepEqual((await otherUser.json()).acknowledgedIds, []);
   assert.equal((await worker.dispatchFetch('http://localhost/api/finals/pharmacokinetics?view=attempt&id=' + catalogRecord.id,
     { headers: headers('bob') })).status, 404);
-  console.log('Guest drill import worker: auth, catalog IDs, server reconstruction and regrading, validation, review state and retries passed.');
+  const legacyDrill = { ...catalogRecord, id: crypto.randomUUID(), createdAt: now - 2000, updatedAt: now - 200, submittedAt: now - 200 };
+  const legacyDrillState = {
+    questionIds: legacyDrill.questionIds, answers: legacyDrill.answers, flags: legacyDrill.flags, checked: legacyDrill.checked,
+    cursor: legacyDrill.cursor, requiredFields: { [catalogQuestion.id]: catalogQuestion.fields?.map(({ id }) => id) ?? [] },
+  };
+  await database.prepare(`INSERT INTO finals_attempts
+    (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .bind(legacyDrill.id, 'alice', legacyDrill.course, null, null, legacyDrill.title, legacyDrill.mode, legacyDrill.createdAt,
+      legacyDrill.updatedAt, legacyDrill.deadline, legacyDrill.submittedAt, null, 0, JSON.stringify(legacyDrillState), 1).run();
+  const legacyOther = await request({ version: 1, records: [legacyDrill] }, 'bob');
+  assert.deepEqual((await legacyOther.json()).acknowledgedIds, []);
+  const legacyBefore = await database.prepare('SELECT score,review_synced FROM finals_attempts WHERE id=? AND user_id=?')
+    .bind(legacyDrill.id, 'alice').first();
+  assert.equal(legacyBefore.score, null);
+  assert.equal(legacyBefore.review_synced, 1);
+  const legacyHealed = await request({ version: 1, records: [legacyDrill] }, 'alice');
+  assert.equal(legacyHealed.status, 200, await legacyHealed.clone().text());
+  assert.deepEqual((await legacyHealed.json()).acknowledgedIds, [legacyDrill.id]);
+  const legacyAttempt = await (await worker.dispatchFetch('http://localhost/api/finals/pharmacokinetics?view=attempt&id=' + legacyDrill.id,
+    { headers: headers('alice') })).json();
+  assert.equal(legacyAttempt.score, 1);
+  const legacyAfter = await database.prepare('SELECT score,review_synced FROM finals_attempts WHERE id=? AND user_id=?')
+    .bind(legacyDrill.id, 'alice').first();
+  assert.equal(legacyAfter.score, 1);
+  assert.equal(legacyAfter.review_synced, 1);
+  assert.equal((await worker.dispatchFetch('http://localhost/api/finals/pharmacokinetics?view=attempt&id=' + legacyDrill.id,
+    { headers: headers('bob') })).status, 404);
+  console.log('Guest drill import worker: auth, catalog IDs, server reconstruction and regrading, validation, review state, legacy score repair and retries passed.');
 } finally { await worker.dispose(); }
