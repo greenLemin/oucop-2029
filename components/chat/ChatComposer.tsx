@@ -298,6 +298,9 @@ export function ChatComposer(props: Props) {
           ref={textareaRef}
           rows={1}
           value={props.text}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={showSkillSuggestions}
           aria-controls={showSkillSuggestions ? skillListboxId : undefined}
           aria-activedescendant={
             activeSkill ? `${skillListboxId}-${activeSkill.id}` : undefined

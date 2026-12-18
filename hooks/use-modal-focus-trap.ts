@@ -73,7 +73,14 @@ export function useModalFocusTrap({
   inertSelectors?: readonly string[];
 }) {
   const wasActiveRef = useRef(false);
+  const onEscapeRef = useRef(onEscape);
   const inertKey = inertSelectors.join("\0");
+
+  // Keep the latest Escape handler without re-running trap setup, which would
+  // otherwise steal focus back to the initial target on every parent render.
+  useEffect(() => {
+    onEscapeRef.current = onEscape;
+  }, [onEscape]);
 
   useEffect(() => {
     if (!active) {
@@ -84,6 +91,7 @@ export function useModalFocusTrap({
       return;
     }
 
+    const firstActivation = !wasActiveRef.current;
     wasActiveRef.current = true;
     const container = containerRef.current;
     if (!container) return;
@@ -98,12 +106,25 @@ export function useModalFocusTrap({
       }
     }
 
-    const initialTarget =
-      initialFocusRef?.current ?? getVisibleFocusableElements(container)[0];
-    initialTarget?.focus();
+    if (firstActivation) {
+      const initialTarget =
+        initialFocusRef?.current ?? getVisibleFocusableElements(container)[0];
+      initialTarget?.focus();
+    }
+
+    return () => {
+      for (const { el, prev } of inertRecords) {
+        el.inert = prev;
+      }
+    };
+  }, [active, containerRef, initialFocusRef, returnFocusRef, inertKey]);
+
+  useEffect(() => {
+    if (!active) return;
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (hasExternalOpenDialog(container)) return;
+      const container = containerRef.current;
+      if (!container || hasExternalOpenDialog(container)) return;
 
       if (event.key === "Escape") {
         if (
@@ -112,9 +133,10 @@ export function useModalFocusTrap({
         ) {
           return;
         }
-        if (onEscape) {
+        const handleEscape = onEscapeRef.current;
+        if (handleEscape) {
           event.preventDefault();
-          onEscape();
+          handleEscape();
         }
         return;
       }
@@ -146,9 +168,6 @@ export function useModalFocusTrap({
     document.addEventListener("keydown", onKeyDown);
     return () => {
       document.removeEventListener("keydown", onKeyDown);
-      for (const { el, prev } of inertRecords) {
-        el.inert = prev;
-      }
     };
-  }, [active, containerRef, initialFocusRef, returnFocusRef, onEscape, inertKey]);
+  }, [active, containerRef]);
 }
