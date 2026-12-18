@@ -4,7 +4,7 @@ import StudyDesk from "./StudyDesk";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, Bookmark, CheckCircle2, ChevronDown, MessageCircle, RotateCcw } from "lucide-react";
-import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
+import type { Attempt, Choice, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemptContext } from "@/lib/finals/guest-store";
 import { calculationDrill, eligibleTemplates } from "@/lib/finals/calculation-templates";
@@ -245,6 +245,7 @@ export function GuestPractice({
           qid,
           ...(body.answer !== undefined ? { answer: body.answer as Attempt["answers"][string] } : {}),
           ...(typeof body.flagged === "boolean" ? { flagged: body.flagged } : {}),
+          ...(Array.isArray(body.eliminated) ? { eliminated: body.eliminated as Choice[] } : {}),
           ...(typeof body.cursor === "number" ? { cursor: body.cursor } : {}),
           ...(body.check === true ? { check: true } : {}),
           ...(body.action === "submit" ? { submit: true } : {}),

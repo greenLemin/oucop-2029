@@ -1,8 +1,128 @@
 .exam { padding-bottom: calc(4rem + env(safe-area-inset-bottom)); }
 .exam :global(.exam-grid) { align-items: start; }
 .exam :global(.question-panel .question-stem) { max-width: 72ch; font-size: 1.1rem; line-height: 1.6; }
-.exam :global(.answer) { min-height: 3.5rem; font-size: 1rem; line-height: 1.5; }
+.exam :global(.answer) { min-height: 3.5rem; font-size: 1rem; line-height: 1.5; align-items: center; }
+.exam :global(.answer:has(:focus-visible)) { outline: none; }
 .exam :global(.answer:has(input:focus-visible)) { outline: 3px solid var(--focus); outline-offset: 2px; }
+.answerSelect {
+  display: flex;
+  align-items: flex-start;
+  gap: .85rem;
+  flex: 1;
+  min-width: 0;
+  cursor: inherit;
+}
+.strikeButton {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.strikeButton:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+.strikeButton[aria-pressed="true"] {
+  background: var(--surface-raised);
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+.strikeButton:disabled {
+  opacity: .45;
+  cursor: default;
+}
+.eliminated {
+  background: var(--surface-subtle);
+  border-color: var(--line);
+}
+.eliminated :global(.answer-badge) {
+  opacity: .65;
+}
+.eliminatedText {
+  color: var(--muted);
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+}
+.shortcutsButton {
+  min-height: 2rem;
+  padding: .25rem .6rem;
+  font-size: .8rem;
+  gap: .35rem;
+}
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.35rem;
+  height: 1.35rem;
+  padding: 0 .35rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+  color: var(--muted);
+  font-size: .72rem;
+  font-weight: 600;
+  line-height: 1;
+}
+.kbdPrimary {
+  border-color: color-mix(in srgb, var(--on-accent) 28%, transparent);
+  background: color-mix(in srgb, var(--on-accent) 16%, transparent);
+  color: var(--on-accent);
+}
+.shortcutList {
+  margin: .9rem 0 0;
+  border-top: 1px solid var(--line);
+}
+.shortcutRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: .55rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: .9rem;
+}
+.shortcutRow dt {
+  color: var(--ink);
+  font-weight: 500;
+}
+.shortcutRow dd {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  justify-content: flex-end;
+  gap: .25rem;
+  color: var(--muted);
+  font-size: .82rem;
+}
+.dialogKbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.45rem;
+  height: 1.45rem;
+  padding: 0 .4rem;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: .78rem;
+  font-weight: 600;
+  line-height: 1;
+}
+@media (hover: none), (pointer: coarse), (max-width: 54rem) {
+  .kbd { display: none; }
+  .strikeButton { width: 2.75rem; height: 2.75rem; }
+}
 .exam :global(.score-panel) { border-left: 1px solid var(--line); }
 .exam :global(.score) { align-items: center; gap: 1.15rem; }
 .exam :global(.score strong) { color: var(--accent-ink); font-size: clamp(2.2rem, 4vw, 3rem); font-weight: 600; letter-spacing: -.04em; }

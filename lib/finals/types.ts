@@ -106,6 +106,7 @@ export type AttemptState = {
   questionIds: string[];
   answers: Record<string, Answer>;
   flags: string[];
+  eliminated?: Record<string, Choice[]>;
   checked: string[];
   cursor: number;
   requiredFields?: Record<string, string[]>;
@@ -138,6 +139,7 @@ export type Attempt = AttemptSummary & {
   questions: QuestionView[];
   answers: AttemptState["answers"];
   flags: string[];
+  eliminated?: Record<string, Choice[]>;
   cursor: number;
   feedback: Record<string, QuestionReview>;
   objectives: (Objective & { correct: number; total: number })[];
