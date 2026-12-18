@@ -1,0 +1,308 @@
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .4rem;
+  min-height: 2.5rem;
+  padding: .35rem .75rem;
+  border: 1px solid var(--control-line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: .85rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.trigger:hover:not(:disabled) {
+  background: var(--surface-subtle);
+}
+
+.trigger[aria-expanded="true"] {
+  border-color: var(--accent-line);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+}
+
+.trigger:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+.popover {
+  width: min(20.5rem, calc(100vw - 24px));
+  padding: .75rem;
+  border: 1px solid var(--control-line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+}
+
+.popover:is(:popover-open, .\:popover-open) {
+  display: flex;
+  flex-direction: column;
+  gap: .6rem;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+}
+
+.modeTrack {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+
+.modeTab,
+.modeActive {
+  min-height: 2rem;
+  padding: .25rem .65rem;
+  border: 0;
+  border-radius: 7px;
+  font-size: .8rem;
+  font-weight: 600;
+}
+
+.modeTab {
+  background: transparent;
+  color: var(--muted);
+}
+
+.modeTab:hover {
+  color: var(--ink);
+}
+
+.modeActive {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-card);
+}
+
+.closeBtn {
+  display: inline-grid;
+  place-items: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.closeBtn:hover {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.screen {
+  padding: .65rem .8rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  text-align: right;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.screenMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  min-height: 1.15rem;
+  margin-bottom: .2rem;
+  font-size: .76rem;
+  color: var(--muted);
+}
+
+.memoryBadge {
+  font-weight: 600;
+  color: var(--accent-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 7rem;
+}
+
+.expression {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.result {
+  display: block;
+  font-size: 1.35rem;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--ink);
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.resultError {
+  font-size: .9rem;
+  color: var(--danger);
+}
+
+.utilityRow {
+  display: flex;
+  align-items: center;
+  gap: .3rem;
+  flex-wrap: wrap;
+}
+
+.memBtn,
+.actionBtn,
+.insertBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: .25rem;
+  min-height: 2rem;
+  padding: .2rem .45rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: .76rem;
+  font-weight: 600;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.memBtn:hover,
+.actionBtn:hover {
+  background: var(--surface-subtle);
+}
+
+.actionBtn {
+  margin-left: auto;
+  font-family: var(--font-sans), sans-serif;
+}
+
+.insertBtn {
+  border-color: var(--accent-line);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-family: var(--font-sans), sans-serif;
+}
+
+.insertBtn:hover {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  border-color: var(--accent-fill);
+}
+
+.sciGrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: .3rem;
+}
+
+.sciKey {
+  min-height: 2.2rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  font-size: .8rem;
+  font-weight: 600;
+  font-family: var(--font-mono), ui-monospace, monospace;
+}
+
+.sciKey:hover {
+  background: var(--paper-raised);
+}
+
+.keypad {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .35rem;
+}
+
+.key,
+.keySubtle,
+.keyOp,
+.keyPrimary {
+  display: inline-grid;
+  place-items: center;
+  min-height: 2.55rem;
+  border-radius: 10px;
+  font-size: .95rem;
+  font-weight: 600;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.key {
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.key:hover {
+  background: var(--surface-subtle);
+}
+
+.keySubtle {
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.keySubtle:hover {
+  background: var(--paper-raised);
+}
+
+.keyOp {
+  border: 1px solid var(--accent-line);
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  font-size: 1.05rem;
+}
+
+.keyOp:hover {
+  background: var(--paper-raised);
+}
+
+.keyPrimary {
+  border: 1px solid var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: 1.05rem;
+}
+
+.keyPrimary:hover {
+  background: var(--accent-fill-hover);
+}
+
+@media (max-width: 54rem) {
+  .trigger {
+    min-height: 2.75rem;
+    padding: .3rem .55rem;
+    font-size: .8rem;
+    gap: .3rem;
+  }
+
+  .popover {
+    max-height: calc(100dvh - 11rem);
+  }
+
+  .key,
+  .keySubtle,
+  .keyOp,
+  .keyPrimary {
+    min-height: 2.75rem;
+  }
+}

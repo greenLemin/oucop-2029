@@ -13,7 +13,7 @@ import {
 import { accountSignInPath, accountSignOutPath } from "@/lib/account-links";
 import { courseLink } from "@/lib/finals/links";
 import { AppearanceControl } from "./Appearance";
-import { useAnchoredMenu } from "./popover";
+import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
 import { SrOnly } from "@/components/ui/sr-only";
 
 type FocusContext = { label: string; href: string };
@@ -26,26 +26,7 @@ function CourseSwitcher({
   currentCourse: HeaderCourseOption;
   courses: HeaderCourseOption[];
 }) {
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu("bottom", "start");
-
-  function onMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") {
-      return;
-    }
-    const items = Array.from(event.currentTarget.querySelectorAll<HTMLAnchorElement>("a.app-popover-item"));
-    if (!items.length) return;
-    event.preventDefault();
-    const index = items.indexOf(document.activeElement as HTMLAnchorElement);
-    const nextIndex =
-      event.key === "Home"
-        ? 0
-        : event.key === "End"
-          ? items.length - 1
-          : event.key === "ArrowDown"
-            ? (index + 1 + items.length) % items.length
-            : (index - 1 + items.length) % items.length;
-    items[nextIndex]?.focus();
-  }
+  const { id, triggerRef, popoverRef, open, close, onKeyDown } = useAnchoredMenu("bottom", "start");
 
   return (
     <>
@@ -65,12 +46,13 @@ function CourseSwitcher({
       <div
         ref={popoverRef}
         id={id}
+        role="dialog"
         popover="auto"
         className="app-popover app-popover-courses"
         data-placement="bottom"
         data-align="start"
         aria-label="Switch course"
-        onKeyDown={onMenuKeyDown}
+        onKeyDown={onKeyDown}
       >
         <div className="app-popover-heading">Courses</div>
         {courses.map((course) => {
