@@ -628,12 +628,17 @@ function createStudyStore() {
     return { admitted: true };
   }
 
+  function releaseAiCall(callId: string) {
+    active = active.filter((r) => r.call_id !== callId);
+  }
+
   return {
     threads,
     runs,
     messages,
     getActiveCount: () => active.length,
     admitAiCall,
+    releaseAiCall,
     batch(statements: { query: string; args: unknown[] }[]) {
       return statements.map(({ query, args }) => execute(query, args));
     },
@@ -729,6 +734,11 @@ export default {
         if (url.pathname === "/rest/v1/rpc/admit_ai_call") {
           const body = (await request.json()) as Record<string, unknown>;
           return Response.json(store.admitAiCall(body));
+        }
+        if (url.pathname === "/rest/v1/rpc/release_ai_call") {
+          const body = (await request.json()) as { p_call_id?: string };
+          if (body.p_call_id) store.releaseAiCall(String(body.p_call_id));
+          return Response.json(null);
         }
         if (url.pathname === "/rest/v1/rpc/course_question_bank") {
           const body = (await request.json()) as { course_id?: string; exam_version?: string | null };

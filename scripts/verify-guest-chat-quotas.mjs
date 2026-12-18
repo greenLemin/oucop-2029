@@ -360,6 +360,17 @@ const server = createServer(async (req, res) => {
     res.end(JSON.stringify(admitAiCall(body)));
     return;
   }
+  if (url.pathname === "/rest/v1/rpc/release_ai_call" && req.method === "POST") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (body.p_call_id) {
+      sqlite.prepare("DELETE FROM finals_ai_active WHERE call_id=?").run(String(body.p_call_id));
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end("null");
+    return;
+  }
   if (url.pathname === "/rest/v1/rpc/course_question_bank" && req.method === "POST") {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
