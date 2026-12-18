@@ -34,8 +34,9 @@ function StudyTools({ book, list }: { book: Book; list: boolean }) {
   const label = "Study tools for " + book.title;
   return <>
     <button type="button" className="book-tools" ref={triggerRef} popoverTarget={id}
-      aria-label={label} title={label} aria-expanded={open}>
+      title={label} aria-expanded={open}>
       <span>{list ? "Study tools" : `${book.exams} exams · ${book.documents} PDFs`}</span>
+      <span className="sr-only">{list ? ` for ${book.title}` : `, study tools for ${book.title}`}</span>
       <Ellipsis size={20} aria-hidden />
     </button>
     <div ref={popoverRef} id={id} popover="auto" className="app-popover app-popover-menu book-menu"
