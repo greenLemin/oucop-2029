@@ -8,6 +8,7 @@ import { applyQuestionCorrections, loadQuestionCorrections, publicHealthRepair }
 import { dueDrillTitle, listDueReview, listReviewState, reviewSubmissionStatements, setReviewFlag,
   syncReviewHistory } from "./review-state";
 import type { ReviewStateRow } from "./review-state";
+import { DEFAULT_DAILY_REVIEW_CAP, examDateCutoff, MAX_DAILY_REVIEW_CAP, normalizeDailyReviewCap } from "./study-plan";
 import { practiceKeySource } from "./tutor-study";
 import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, Question, ReviewItem, VersionActivity } from "./types";
 
@@ -29,7 +30,7 @@ type AttemptRow = {
 type ReviewFilter = "all" | "missed" | "flagged";
 type Start = {
   id: string; mode: AttemptRow["mode"]; version?: string; customExamId?: string; focus?: string; minutes?: number;
-  sourceAttemptId?: string; reviewFilter?: ReviewFilter; calculationFocus?: string;
+  sourceAttemptId?: string; reviewFilter?: ReviewFilter; calculationFocus?: string; dailyReviewCap?: number;
 };
 const FINAL_SYNC_MS = 2000;
 const calculationTitle = "PK calculation drill";
@@ -127,6 +128,22 @@ export async function submittedQuestions(scope: Scope, id: string) {
   return originalQuestions(scope, source, parse(source));
 }
 
+async function loadStudyPlanSettings(scope: { user: string; course: string }): Promise<{ dailyReviewCap: number; examDate?: string }> {
+  const row = await db().prepare(
+    "SELECT payload FROM finals_study_items WHERE user_id=? AND course=? AND id='study-plan'"
+  ).bind(scope.user, scope.course).first<{ payload: string }>().catch(() => null);
+  if (!row?.payload) return { dailyReviewCap: DEFAULT_DAILY_REVIEW_CAP };
+  try {
+    const parsed = JSON.parse(row.payload) as { dailyReviewCap?: number; examDate?: string };
+    return {
+      dailyReviewCap: normalizeDailyReviewCap(parsed.dailyReviewCap),
+      examDate: typeof parsed.examDate === "string" ? parsed.examDate : undefined,
+    };
+  } catch {
+    return { dailyReviewCap: DEFAULT_DAILY_REVIEW_CAP };
+  }
+}
+
 async function finalize(scope: Scope, row: AttemptRow) {
   if (row.submitted_at !== null) return row;
   const state = parse(row);
@@ -134,12 +151,14 @@ async function finalize(scope: Scope, row: AttemptRow) {
   const score = questions.filter((q) => gradeAnswer(q, state.answers[q.id])).length;
   if (Object.keys(revisions).length) state.gradingRevisions = revisions;
   const now = Date.now();
+  const plan = await loadStudyPlanSettings(scope);
   await db().batch([
     db().prepare(`UPDATE finals_attempts SET submitted_at=?,score=?,updated_at=?,state=?,review_synced=2,revision=revision+1
       WHERE id=? AND user_id=? AND course=? AND submitted_at IS NULL AND revision=?`)
       .bind(now, score, now, JSON.stringify(state), row.id, scope.user, scope.course, row.revision),
     ...reviewSubmissionStatements(scope, { id: row.id, submittedAt: now, state, questions,
-      isDueDrill: row.title === dueDrillTitle && row.version === null && row.custom_exam_id === null }),
+      isDueDrill: row.title === dueDrillTitle && row.version === null && row.custom_exam_id === null,
+      examCutoffAt: examDateCutoff(plan.examDate, now) }),
   ]);
   return required(scope, row.id);
 }
@@ -319,7 +338,7 @@ export async function reviewQueue(scope: Scope) {
   const { records, answered, hasSubmissions } = await reviewRecords(scope);
   const importingHistory = await importReviewHistory(scope);
   await refreshCorrectedReviewEntries(scope);
-  const [all, due] = await Promise.all([listReviewState(scope), listDueReview(scope)]);
+  const [all, due] = await Promise.all([listReviewState(scope), listDueReview(scope, Date.now(), MAX_DAILY_REVIEW_CAP)]);
   const details = await reviewDetails(scope, all);
   const items: ReviewItem[] = details.flatMap(({ entry, question, missed, response }) => {
     const flagged = Boolean(entry.flagged);
@@ -398,10 +417,13 @@ export async function startAttempt(scope: Scope, input: Start) {
     await finalizeExpired(scope);
     await importReviewHistory(scope);
     await refreshCorrectedReviewEntries(scope);
-    const entries = isDue ? await listDueReview(scope) : await listReviewState(scope);
+    const dueCap = isDue
+      ? normalizeDailyReviewCap(input.dailyReviewCap ?? (await loadStudyPlanSettings(scope)).dailyReviewCap)
+      : 15;
+    const entries = isDue ? await listDueReview(scope, Date.now(), dueCap) : await listReviewState(scope);
     const filter = input.reviewFilter ?? "all";
     const selected = entries.filter(({ flagged, missed }) =>
-      isDue || (filter !== "missed" && flagged) || (filter !== "flagged" && missed)).slice(0, isDue ? 5 : 15);
+      isDue || (filter !== "missed" && flagged) || (filter !== "flagged" && missed)).slice(0, dueCap);
     questions = (await reviewDetails(scope, selected)).map(({ question }, index) => ({ ...question, number: index + 1 }));
     title = isDue ? dueDrillTitle : "Review drill";
     mode = "study";

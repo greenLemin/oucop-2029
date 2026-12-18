@@ -1,5 +1,6 @@
 import { gradeAnswer } from "./answers";
 import { db } from "./db";
+import { DAY_MINUTES, DEFAULT_DAILY_REVIEW_CAP, MINUTE_MS, normalizeDailyReviewCap } from "./study-plan";
 import type { AttemptState, Question } from "./types";
 
 type Scope = { user: string; course: string };
@@ -9,6 +10,7 @@ type Submission = {
   isDueDrill: boolean;
   state: AttemptState;
   questions: Question[];
+  examCutoffAt?: number | null;
 };
 
 export type ReviewStateRow = {
@@ -18,6 +20,9 @@ export type ReviewStateRow = {
   flagged: 0 | 1;
   due_at: number | null;
   streak: number;
+  ease_x100?: number;
+  interval_minutes?: number;
+  lapses?: number;
 };
 
 type PendingAttempt = {
@@ -29,19 +34,23 @@ type PendingAttempt = {
   submitted_at: number;
 };
 
-const day = 86_400_000;
 const historyPageSize = 16;
 const historyBatchSize = 4;
+const UNCLAMPED_CUTOFF = Number.MAX_SAFE_INTEGER;
 export const dueDrillTitle = "Due review drill";
 
 export function reviewSubmissionStatements(scope: Scope, submission: Submission) {
   const database = db();
-  const { id, submittedAt, isDueDrill, questions, state } = submission;
+  const { id, submittedAt, isDueDrill, questions, state, examCutoffAt } = submission;
   const flagged = new Set(state.flags);
   const statements: import("@/db").Statement[] = [];
+  const examCutoff =
+    typeof examCutoffAt === "number" && Number.isFinite(examCutoffAt) && examCutoffAt > submittedAt
+      ? Math.floor(examCutoffAt)
+      : UNCLAMPED_CUTOFF;
 
-  // Keep each statement below D1's limit of 100 bound parameters.
-  const questionsPerStatement = 24;
+  // Keep each statement well below the 100 bound-parameter limit (20*3 + 8 = 68 params max).
+  const questionsPerStatement = 20;
   for (let offset = 0; offset < questions.length; offset += questionsPerStatement) {
     const group = questions.slice(offset, offset + questionsPerStatement);
     const legacyFlags = group.filter((question) => flagged.has(question.id)).map(({ id }) => id);
@@ -50,21 +59,41 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
       Number(flagged.has(question.id)),
       Number(!gradeAnswer(question, state.answers[question.id])),
     ]);
+    const prevIntervalSql = `CASE
+      WHEN finals_review_state.interval_minutes > 0 THEN finals_review_state.interval_minutes
+      WHEN finals_review_state.streak >= 2 THEN ${7 * DAY_MINUTES}
+      WHEN finals_review_state.streak = 1 THEN ${3 * DAY_MINUTES}
+      ELSE 0
+    END`;
+    const prevEaseSql = `COALESCE(NULLIF(finals_review_state.ease_x100, 0), 250)`;
+    const nextIntervalSql = `CASE
+      WHEN finals_review_state.streak = 0 THEN ${DAY_MINUTES}
+      WHEN finals_review_state.streak = 1 THEN GREATEST(${2 * DAY_MINUTES}, ((CASE WHEN finals_review_state.interval_minutes > 0 THEN finals_review_state.interval_minutes ELSE ${DAY_MINUTES} END) * ${prevEaseSql} + 50) / 100)
+      ELSE GREATEST((${prevIntervalSql}) + ${DAY_MINUTES}, ((${prevIntervalSql}) * ${prevEaseSql} + 50) / 100)
+    END`;
     statements.push(database.prepare(`
       WITH incoming(question_id, flagged, missed) AS (VALUES ${group.map(() => "(?, ?, ?)").join(",")}),
+      params(is_due, exam_cutoff) AS (VALUES (?, ?)),
       source AS (
         SELECT id, user_id, course, submitted_at FROM finals_attempts
         WHERE id=? AND user_id=? AND course=? AND submitted_at=? AND review_synced<>1
       )
       INSERT INTO finals_review_state (
-        user_id, course, question_id, attempt_id, flagged, missed, due_at, due_from_flag, streak, last_submission_at, last_submission_id
+        user_id, course, question_id, attempt_id, flagged, missed, due_at, due_from_flag, streak, ease_x100, interval_minutes, lapses, last_submission_at, last_submission_id
       )
       SELECT user_id, course, question_id, id, flagged, missed,
-        CASE WHEN missed=1 THEN submitted_at+? WHEN ?=1 THEN submitted_at+? WHEN flagged=1 THEN submitted_at END,
-        CASE WHEN missed=0 AND ?=0 THEN flagged ELSE 0 END,
-        CASE WHEN missed=0 AND ?=1 THEN 1 ELSE 0 END,
+        CASE
+          WHEN missed=1 THEN CASE WHEN params.is_due=1 THEN LEAST(submitted_at + ${DAY_MINUTES * MINUTE_MS}, params.exam_cutoff) ELSE submitted_at END
+          WHEN params.is_due=1 THEN LEAST(submitted_at + ${DAY_MINUTES * MINUTE_MS}, params.exam_cutoff)
+          WHEN flagged=1 THEN submitted_at
+        END,
+        CASE WHEN missed=0 AND params.is_due=0 THEN flagged ELSE 0 END,
+        CASE WHEN missed=0 AND params.is_due=1 THEN 1 ELSE 0 END,
+        CASE WHEN missed=1 AND params.is_due=1 THEN 230 ELSE 250 END,
+        CASE WHEN missed=1 THEN CASE WHEN params.is_due=1 THEN ${DAY_MINUTES} ELSE 0 END WHEN params.is_due=1 THEN ${DAY_MINUTES} ELSE 0 END,
+        CASE WHEN missed=1 THEN 1 ELSE 0 END,
         submitted_at, id
-      FROM incoming CROSS JOIN source WHERE true
+      FROM incoming CROSS JOIN params CROSS JOIN source WHERE true
       ON CONFLICT(user_id, course, question_id) DO UPDATE SET
         attempt_id=excluded.attempt_id,
         flagged=CASE
@@ -74,7 +103,7 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
         missed=excluded.missed,
         due_at=CASE
           WHEN excluded.missed=1 THEN excluded.due_at
-          WHEN excluded.streak=1 THEN excluded.last_submission_at + CASE WHEN finals_review_state.streak=0 THEN ? ELSE ? END
+          WHEN excluded.streak=1 THEN LEAST(excluded.last_submission_at + (${nextIntervalSql}) * ${MINUTE_MS}, ?)
           WHEN finals_review_state.flagged=0 AND finals_review_state.explicit_flag=1 THEN finals_review_state.due_at
           ELSE COALESCE(finals_review_state.due_at, excluded.due_at)
         END,
@@ -85,15 +114,28 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
         END,
         streak=CASE
           WHEN excluded.missed=1 THEN 0
-          WHEN excluded.streak=1 THEN LEAST(finals_review_state.streak+1, 2)
+          WHEN excluded.streak=1 THEN finals_review_state.streak + 1
           ELSE finals_review_state.streak
+        END,
+        ease_x100=CASE
+          WHEN excluded.missed=1 THEN GREATEST(130, ${prevEaseSql} - 20)
+          WHEN excluded.streak=1 THEN LEAST(350, GREATEST(130, ${prevEaseSql}))
+          ELSE ${prevEaseSql}
+        END,
+        interval_minutes=CASE
+          WHEN excluded.missed=1 THEN excluded.interval_minutes
+          WHEN excluded.streak=1 THEN GREATEST(10, (LEAST(excluded.last_submission_at + (${nextIntervalSql}) * ${MINUTE_MS}, ?) - excluded.last_submission_at) / ${MINUTE_MS})
+          ELSE finals_review_state.interval_minutes
+        END,
+        lapses=CASE
+          WHEN excluded.missed=1 THEN COALESCE(finals_review_state.lapses, 0) + 1
+          ELSE COALESCE(finals_review_state.lapses, 0)
         END,
         last_submission_at=excluded.last_submission_at,
         last_submission_id=excluded.last_submission_id
       WHERE (finals_review_state.last_submission_at, finals_review_state.last_submission_id)
         < (excluded.last_submission_at, excluded.last_submission_id)
-    `).bind(...values, id, scope.user, scope.course, submittedAt, isDueDrill ? day : 0, Number(isDueDrill), 3 * day,
-      Number(isDueDrill), Number(isDueDrill), 3 * day, 7 * day));
+    `).bind(...values, Number(isDueDrill), examCutoff, id, scope.user, scope.course, submittedAt, examCutoff, examCutoff));
 
     // A newer answer owns the grading state. Import older flags independently.
     if (legacyFlags.length) statements.push(database.prepare(`
@@ -154,19 +196,20 @@ export async function syncReviewHistory(scope: Scope, loadQuestions: (attemptId:
 
 export async function listReviewState(scope: Scope) {
   const { results } = await db().prepare(`
-    SELECT question_id, attempt_id, missed, flagged, due_at, streak FROM finals_review_state
+    SELECT question_id, attempt_id, missed, flagged, due_at, streak, ease_x100, interval_minutes, lapses FROM finals_review_state
     WHERE user_id=? AND course=? AND (missed=1 OR flagged=1)
     ORDER BY last_submission_at DESC, last_submission_id DESC, question_id
   `).bind(scope.user, scope.course).all<ReviewStateRow>();
   return results;
 }
 
-export async function listDueReview(scope: Scope, now = Date.now()) {
+export async function listDueReview(scope: Scope, now = Date.now(), limit = DEFAULT_DAILY_REVIEW_CAP) {
+  const safeLimit = normalizeDailyReviewCap(limit);
   const { results } = await db().prepare(`
-    SELECT question_id, attempt_id, missed, flagged, due_at, streak FROM finals_review_state
+    SELECT question_id, attempt_id, missed, flagged, due_at, streak, ease_x100, interval_minutes, lapses FROM finals_review_state
     WHERE user_id=? AND course=? AND due_at<=?
-    ORDER BY due_at, question_id LIMIT 5
-  `).bind(scope.user, scope.course, now).all<ReviewStateRow>();
+    ORDER BY due_at, question_id LIMIT ?
+  `).bind(scope.user, scope.course, now, safeLimit).all<ReviewStateRow>();
   return results;
 }
 
