@@ -243,7 +243,6 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
     <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
-    {section==="queue" && review && <StudyDesk course={course} coverage={coverage} misses={review.items} dueCount={review.dueCount} onDue={()=>{if(!start.busy)void start.start({mode:"study",focus:"due"})}}/>}
     {section === "queue" && <section className="panel" aria-labelledby="review-title">
       <div className="panel-split">
         <div>
@@ -286,7 +285,9 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
         {review.items.length === 0 ? <Empty title="No missed or flagged questions">
           {!review.hasSubmissions ? <><p>Submit a practice session to add questions to your queue.</p>
             <a href={courseLink(course) + "?view=practice"} className="text-link">Go to practice</a></>
-            : <p>You’re caught up. <a className="text-link" href={courseLink(course) + "?tool=drills"}>Start a quick drill</a></p>}
+            : <p>You’re caught up. {!customOnly && hasPreset
+              ? <a className="text-link" href={courseLink(course) + "?tool=drills"}>Start a quick drill</a>
+              : <a className="text-link" href={courseLink(course) + "?tool=ai"}>Open AI exam builder</a>}</p>}
         </Empty> : <>
           <div className="filter-chips" role="group" aria-label="Filter review questions">
             {([["all", "All"], ["missed", "Missed"], ["flagged", "Flagged"]] as const).map(([value, label]) => {
@@ -383,6 +384,10 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
       </section>}
 
       {section === "history" && (historyError ? <section className="panel"><Notice error>{historyError}</Notice><button className="button secondary small" type="button" onClick={() => { setHistoryError(""); setHistoryRetry((n) => n + 1); }}>Retry history</button></section> : !history ? <Notice>Loading attempt history…</Notice> : <ReviewHistory attempts={history.attempts} more={history.more} paging={paging} loadMore={() => void moreHistory()} action={(entry) => <a className="button secondary small" href={attemptLink(course, entry.id) + "&section=history&filter=" + filter}>{entry.submittedAt ? "Results" : "Resume"}</a>} />)}
+
+      {section === "tools" && (!review
+        ? (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button className="button secondary small" type="button" onClick={refreshReview}>Retry study tools</button></section> : <Notice>Loading study tools…</Notice>)
+        : <StudyDesk course={course} coverage={coverage} misses={review.items} canDrill={!customOnly && hasPreset} customOnly={customOnly} filter={filter} onOpenQueue={() => navigate("queue", filter)} />)}
     </div>
   </div>;
 }
