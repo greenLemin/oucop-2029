@@ -15,6 +15,7 @@ import {
   type RecallRating,
 } from '@/lib/finals/study-plan';
 import { useStudy } from './useStudy';
+import type { ReviewFilter } from './ReviewNavigation';
 import styles from './StudyDesk.module.css';
 
 const timestamp = () => Date.now();
@@ -32,11 +33,18 @@ type Props = {
   coverage:Coverage[];
   misses:Miss[];
   onDue?:()=>void;
-  dueCount:number;
+  dueCount?:number;
   onPlanChange?:(plan:{ dailyReviewCap:number; examDate?:string })=>void;
+  canDrill?:boolean;
+  customOnly?:boolean;
+  filter?:ReviewFilter;
+  onOpenQueue?:()=>void;
 };
 
-export default function StudyDesk({ course, coverage, misses, onDue, dueCount, onPlanChange }: Props) {
+export default function StudyDesk({ course, coverage, misses, onDue, dueCount = 0, onPlanChange, canDrill, customOnly, filter, onOpenQueue }: Props) {
+  const allowDrills = canDrill ?? !customOnly;
+  const tutorView = customOnly ? "ask" : "tutor";
+  const activeFilter: ReviewFilter = filter === "missed" || filter === "flagged" ? filter : "all";
   const { items, save, remove, status } = useStudy(course);
   const [clock, setClock] = useState(0);
   useEffect(() => { const refresh = () => setClock(Date.now()); const initial = window.setTimeout(refresh, 0); const interval = window.setInterval(refresh, 60000); return () => { window.clearTimeout(initial); window.clearInterval(interval); }; }, []);
@@ -92,13 +100,13 @@ export default function StudyDesk({ course, coverage, misses, onDue, dueCount, o
   const examDays = plan?.examDate && clock ? Math.ceil((new Date(`${plan.examDate}T23:59:59`).getTime() - clock) / 86400000) : null;
   const printGuide = (id:string) => { setPrintId(id); window.setTimeout(() => { window.print(); setPrintId(null); }, 50); };
   const sources = (item:StudyItem) => item.sources?.map((source,index) => <a key={index} href={source.href} target="_blank" rel="noreferrer">{source.label}</a>);
-  return <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
-    <div className={styles.heading}><div><h2>Study desk</h2><p>Your next steps, in one place.</p></div><small>{status}</small></div>
+  return <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study tools">
+    <div className={styles.heading}><div><h2>Study tools</h2><p>Study plans, mistake notes, flashcards, and saved guides in one place.</p></div><small>{status}</small></div>
     <div className={styles.grid}>
-      <article className={styles.panel}><h3>What to study next</h3>{focus ? <><strong>{focus.title}</strong><p>{focus.reason} · {focus.topic}</p><div className={styles.links}><a href={`?tool=drills&objective=${encodeURIComponent(focus.id)}`}>Practice</a><a href={`?view=tutor&objective=${encodeURIComponent(focus.id)}&mode=teach`}>Learn</a><a href={`?tool=ai&objective=${encodeURIComponent(focus.id)}`}>Build a quiz</a></div></> : <p>Answer questions to see personalized recommendations.</p>}{dueCount > 0 && onDue && <button onClick={onDue}>Review {dueCount} due question{dueCount === 1 ? '' : 's'}</button>}</article>
+      <article className={styles.panel}><h3>What to study next</h3>{focus ? <><strong>{focus.title}</strong><p>{focus.reason} · {focus.topic}</p><div className={styles.links}>{allowDrills && <a href={`?tool=drills&objective=${encodeURIComponent(focus.id)}`}>Practice</a>}<a href={`?view=${tutorView}&objective=${encodeURIComponent(focus.id)}&mode=teach`}>Learn</a><a href={`?tool=ai&objective=${encodeURIComponent(focus.id)}`}>AI exam builder</a></div></> : <p>Answer questions to see personalized recommendations.</p>}{dueCount > 0 && onDue && <button type="button" onClick={onDue}>Review {dueCount} due question{dueCount === 1 ? '' : 's'}</button>}</article>
       <article className={styles.panel}><h3>Make a study plan</h3><label>Exam date <input type="date" value={plan?.examDate || ''} onChange={e => setPlan({ examDate:e.target.value })}/></label>{examDays !== null && <p>{examDays < 0 ? 'Exam date has passed. Choose a new date for your next exam.' : examDays === 0 ? 'Exam day is here. Focus on recall and a short review.' : `${examDays} day${examDays === 1 ? '' : 's'} until your exam. ${examDays <= 2 ? 'Prioritize missed questions and recall.' : 'Make time for practice and review.'}`}</p>}<label>Time available <select value={minutes} onChange={e => setPlan({ minutes:Number(e.target.value), completed:[] })}>{[10,20,30,60].map(n => <option key={n} value={n}>{n} minutes</option>)}</select></label><label>Daily review cap <select value={dailyReviewCap} onChange={e => setPlan({ dailyReviewCap:Number(e.target.value) })}>{DAILY_REVIEW_CAP_PRESETS.map(n => <option key={n} value={n}>{n === 100 ? 'All (up to 100)' : `${n} questions`}</option>)}</select></label><p>{remaining} minutes remaining</p><ul className={styles.checks}>{steps.map((step,index) => <li key={step.label}><label><input type="checkbox" checked={(plan?.completed || []).includes(stepId(index))} onChange={e => setPlan({ completed:e.target.checked ? [...(plan?.completed || []), stepId(index)] : (plan?.completed || []).filter(x => x !== stepId(index)) })}/><span><a href={step.href}>{step.label}</a> · {step.minutes} min</span></label></li>)}</ul><button onClick={() => setPlan({ completed:[] })}>Reset plan</button></article>
     </div>
-    <details className={styles.panel}><summary>Mistake notebook · {misses.length}</summary><p>Keep a note about what you want to remember next time.</p>{!misses.length && <p>No mistakes or flagged questions yet.</p>}{misses.map(m => { const id = `mistake:${m.attemptId}:${m.id}`; const note = items.find(i => i.id === id); const put = (patch:Partial<StudyItem>) => save({ id, kind:'note', title:m.stem, body:'', ...note, ...patch, updatedAt:timestamp() }); return <details className={styles.entry} key={id}><summary>{m.stem}</summary>{m.response && <p>Your answer: {m.response}</p>}{m.rationale && <p>{m.rationale}</p>}<div className={styles.links}><a href={`?attempt=${encodeURIComponent(m.attemptId)}&question=${encodeURIComponent(m.id)}`}>Review question</a>{m.objectiveIds[0] && <a href={`?tool=drills&objective=${encodeURIComponent(m.objectiveIds[0])}`}>Practice similar questions</a>}{m.sourceHref && <a href={m.sourceHref}>{m.sourceLabel || 'Source'}</a>}</div><label>Error category <select value={note?.category || ''} onChange={e => put({category:e.target.value})}><option value="">Choose a category</option><option>Knowledge gap</option><option>Misread question</option><option>Calculation</option><option>Confused concepts</option><option>Other</option></select></label><label>My note <textarea value={note?.body || ''} onChange={e => put({body:e.target.value})} placeholder="What will you remember?"/></label></details>; })}</details>
+    <details className={styles.panel}><summary>Mistake notebook · {misses.length}</summary><p>Keep a note about what you want to remember next time.</p>{!misses.length && <div className={styles.actions}><p>No mistakes or flagged questions yet.</p>{onOpenQueue && <button type="button" onClick={onOpenQueue}>Open review queue</button>}</div>}{misses.map(m => { const id = `mistake:${m.attemptId}:${m.id}`; const note = items.find(i => i.id === id); const put = (patch:Partial<StudyItem>) => save({ id, kind:'note', title:m.stem, body:'', ...note, ...patch, updatedAt:timestamp() }); return <details className={styles.entry} key={id}><summary>{m.stem}</summary>{m.response && <p>Your answer: {m.response}</p>}{m.rationale && <p>{m.rationale}</p>}<div className={styles.links}><a href={`?view=practice&attempt=${encodeURIComponent(m.attemptId)}&question=${encodeURIComponent(m.id)}&section=queue&filter=${activeFilter}`}>Review question</a>{m.objectiveIds[0] && <a href={`?tool=${allowDrills ? 'drills' : 'ai'}&objective=${encodeURIComponent(m.objectiveIds[0])}`}>{allowDrills ? 'Practice similar questions' : 'AI exam builder'}</a>}{m.sourceHref && <a href={m.sourceHref}>{m.sourceLabel || 'Source'}</a>}</div><label>Error category <select value={note?.category || ''} onChange={e => put({category:e.target.value})}><option value="">Choose a category</option><option>Knowledge gap</option><option>Misread question</option><option>Calculation</option><option>Confused concepts</option><option>Other</option></select></label><label>My note <textarea value={note?.body || ''} onChange={e => put({body:e.target.value})} placeholder="What will you remember?"/></label></details>; })}</details>
     <details className={styles.panel} open={due.length > 0}><summary>Review cards · {due.length} due{relearning.length > 0 ? ` (${relearning.length} relearning)` : ''}</summary>{!due.length && <p>No cards due right now.</p>}{due.map(card => {
       const isRelearning = relearningIds.has(card.id);
       const previews = revealed[card.id] ? previewCardIntervals(card, { now: clock || undefined, examDate: plan?.examDate }) : null;
