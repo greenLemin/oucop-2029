@@ -902,7 +902,7 @@
   .button.secondary {
     color: var(--ink);
     background: var(--surface);
-    border-color: var(--line-strong);
+    border-color: var(--control-line);
   }
 
   .button.secondary:hover:not(:disabled),
@@ -1389,7 +1389,7 @@
   .progress-fill {
     height: 100%;
     border-radius: var(--radius-pill);
-    background: var(--accent-fill);
+    background: var(--accent);
   }
 
   .progress-fill.good {
@@ -1407,7 +1407,7 @@
     margin-block: .35rem .55rem;
     border: 0;
     border-radius: var(--radius-pill);
-    accent-color: var(--accent-fill);
+    accent-color: var(--accent);
   }
 
   .eyeline {
@@ -1444,7 +1444,7 @@
     flex-wrap: wrap;
     gap: .25rem;
     padding: .25rem;
-    border: 1px solid var(--line);
+    border: 1px solid var(--control-line);
     border-radius: var(--radius-sm);
     background: var(--surface-subtle);
     max-width: 100%;
@@ -1456,7 +1456,7 @@
     align-items: center;
     gap: .4rem;
     padding: .35rem .8rem;
-    border: 0;
+    border: 1px solid transparent;
     border-radius: 7px;
     background: transparent;
     color: var(--muted);
@@ -1473,6 +1473,7 @@
   .segmented-control button[aria-pressed="true"] {
     background: var(--surface);
     color: var(--ink);
+    border-color: var(--accent-line);
     box-shadow: 0 1px 2px rgba(17, 19, 24, 0.08);
   }
 
@@ -1486,7 +1487,7 @@
   .preset-pill {
     min-height: 2.25rem;
     padding: .32rem .75rem;
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--control-line);
     border-radius: var(--radius-sm);
     background: var(--surface);
     color: var(--ink);
@@ -1495,7 +1496,7 @@
   }
 
   .preset-pill:hover {
-    border-color: var(--line-strong);
+    border-color: var(--control-line);
     background: var(--surface-subtle);
   }
 
@@ -2202,7 +2203,7 @@
     min-height: 2.75rem;
     font-size: .875rem;
     font-weight: 500;
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--control-line);
     border-radius: var(--radius-sm);
     cursor: pointer;
   }
@@ -3312,7 +3313,7 @@
     gap: .85rem;
     padding: .85rem 1rem;
     overflow-wrap: anywhere;
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--control-line);
     border-radius: var(--radius-sm);
     background: var(--surface);
     cursor: pointer;
@@ -3328,7 +3329,7 @@
   }
 
   .answer:hover:not(:has(:disabled)) {
-    border-color: var(--line-strong);
+    border-color: var(--control-line);
     background: var(--surface-subtle);
   }
 
@@ -4368,7 +4369,7 @@
   .library-header .wordmark { font-size: 1.25rem; }
   .shelf-heading .notebook-link { color: var(--muted); text-decoration: none; font-weight: 500; padding-inline: .6rem; }
   .shelf-heading .notebook-link:hover { color: var(--accent-ink); text-decoration: underline; }
-  .shelf-toggle { min-width: 2.75rem; white-space: nowrap; flex-shrink: 0; border: 1px solid var(--line); background: var(--surface); }
+  .shelf-toggle { min-width: 2.75rem; white-space: nowrap; flex-shrink: 0; border: 1px solid var(--control-line); background: var(--surface); }
   .shelf-entry { min-width: 0; }
   .book-tools {
     position: relative; z-index: 1;
