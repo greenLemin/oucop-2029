@@ -1,11 +1,11 @@
 import {z} from "zod";
 import {FinalsError} from "@/lib/finals/db";
-import {normalizedQuote,quoteMatchesSource} from "@/lib/finals/source-quote";
 import {jsonOutput} from "./context";
 import type {QuizInput, Citation} from "./store";
 import type {ProviderMessage} from "./provider";
 
 const checks=z.object({checks:z.array(z.object({index:z.number().int(),answer:z.number().int(),unambiguous:z.boolean(),source:z.string(),quote:z.string().max(650)})).max(12)});
+const normalize=(s:string)=>s.normalize("NFKC").toLowerCase().replace(/\s+/g," ").trim();
 export async function verifyQuiz(questions:QuizInput["questions"],evidence:(Citation&{text:string})[],complete:(messages:ProviderMessage[])=>Promise<string>){
   const grounded=evidence.length>0;
   const answers=await complete([
@@ -17,10 +17,10 @@ export async function verifyQuiz(questions:QuizInput["questions"],evidence:(Cita
   return questions.map((q,index)=>{
     const check=results?.find(r=>r.index===index);
     const cited=evidence.find(s=>s.id===check?.source);
-    const quote=normalizedQuote(check?.quote??"");
-    const key=normalizedQuote(q.prompt).toLowerCase();
+    const quote=normalize(check?.quote??"");
+    const key=normalize(q.prompt);
     if(results?.length!==questions.length||!check?.unambiguous||check.answer!==q.answer||seen.has(key)||
-       (grounded&&(!cited||quote.length<18||!quoteMatchesSource(cited.text,check.quote,{caseInsensitive:true}))))
+       (grounded&&(!cited||quote.length<18||!normalize(cited.text).includes(quote))))
       throw new FinalsError("A second check could not confirm every answer. Narrow the topic, choose fewer questions or select a different lecture and retry.",422);
     seen.add(key);
     return {...q,source:cited?{id:cited.id,href:cited.href,label:cited.label,excerpt:check.quote}:undefined};

@@ -7,7 +7,6 @@ import { askTerms, tokens, excerpt, overlappingPassages } from "./evidence";
 import { fileAvailable } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
-import { normalizedQuote, quoteMatchesSource } from "./source-quote";
 import type { Evidence } from "./evidence";
 import type { CourseData, Source } from "./types";
 
@@ -204,7 +203,9 @@ export async function verifyTeachingQuote(scope: CorpusScope, source: Source, qu
   const document = scope.data.documents.find(({ id }) => id === source.documentId);
   if (!document || ["scope-guide", "exam", "exam-key", "assignment-key"].includes(document.kind) || !source.page ||
       !finalTeachingPage(scope.data, source.documentId, source.page)) return false;
-  if (!normalizedQuote(quote)) return false;
+  const normalize = (text: string) => text.normalize("NFKC").replace(/\s+/gu, " ").trim();
+  const expected = normalize(quote);
+  if (!expected) return false;
   try {
     const manifest = await manifestDigest(scope.data);
     const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal);
@@ -222,10 +223,8 @@ export async function verifyTeachingQuote(scope: CorpusScope, source: Source, qu
     );
     signal?.throwIfAborted();
     if (error || !page) return false;
-    const normalizeBody = (text: string) => text.normalize("NFKC").replace(/\s+/gu, " ").trim();
-    const expected = normalizeBody(quote);
     return !["noncontent", "practice", "key"].includes(String(page.purpose)) &&
-      normalizeBody(String(page.body)).includes(expected);
+      normalize(String(page.body)).includes(expected);
   } catch {
     signal?.throwIfAborted();
     return false;
@@ -628,7 +627,7 @@ export async function verifiedPracticeKeySource(
   if (!normalized?.question) return;
   const document = scope.data.documents.find(({ id, kind }) => id === examDocumentId(normalized.version, true) && kind === "exam-key");
   if (!document) return;
-  const proof = (text: string) => normalizedQuote(text.replace(/-\s*\n\s*/gu, "")).toLowerCase().replace(/\s+/gu, "");
+  const proof = (text: string) => text.normalize("NFKC").toLowerCase().replace(/-\s*\n\s*/g, "").replace(/\s+/g, "");
   const expected = proof(rationale);
   if (!expected) return;
   const { data, error } = await waitForRead(
