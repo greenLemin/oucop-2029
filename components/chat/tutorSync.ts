@@ -1,18 +1,101 @@
-// Only attempt a transfer after a guest has actually saved a chat or skill.
-// The server authenticates the signed guest cookie and the current account.
-const marker = "p2-tutor-sync";
-let pending: Promise<void> | undefined;
+import { isPermanentHttpStatus, PermanentMergeError, TransientMergeError } from "@/lib/finals/guest-merge";
 
-export function noteGuestTutorActivity() {
-  try { localStorage.setItem(marker, "pending"); } catch { /* optional storage */ }
+// Synchronize guest Tutor threads/skills into the signed-in account.
+// Checks once per browser session even if localStorage lost the marker, and preserves
+// the marker with an expiredSession warning when the signed guest cookie is missing/expired.
+const marker = "p2-tutor-sync";
+const sessionCheckedKey = "p2-tutor-sync-checked";
+let checkedInMemory = false;
+let pending: Promise<TutorSyncResult> | undefined;
+
+export type TutorSyncStatus = "imported" | "empty" | "missing_session" | "skipped";
+export type TutorSyncResult = {
+  status: TutorSyncStatus;
+  threads: number;
+  skills: number;
+  imported: number;
+  expiredSession: boolean;
+};
+
+export function hasGuestTutorMarker(): boolean {
+  try { return Boolean(localStorage.getItem(marker)); } catch { return false; }
 }
 
-export async function syncGuestTutor() {
-  try { if (!localStorage.getItem(marker)) return; } catch { return; }
+export function clearGuestTutorMarker(): void {
+  checkedInMemory = false;
+  try { localStorage.removeItem(marker); } catch { /* optional storage */ }
+  try { sessionStorage.removeItem(sessionCheckedKey); } catch { /* optional storage */ }
+}
+
+function isSessionChecked(): boolean {
+  if (checkedInMemory) return true;
+  try { return sessionStorage.getItem(sessionCheckedKey) === "1"; } catch { return false; }
+}
+
+function markSessionChecked(): void {
+  checkedInMemory = true;
+  try { sessionStorage.setItem(sessionCheckedKey, "1"); } catch { /* optional storage */ }
+}
+
+export function noteGuestTutorActivity() {
+  checkedInMemory = false;
+  try { localStorage.setItem(marker, "pending"); } catch { /* optional storage */ }
+  try { sessionStorage.removeItem(sessionCheckedKey); } catch { /* optional storage */ }
+}
+
+export async function syncGuestTutor(options?: { force?: boolean }): Promise<TutorSyncResult> {
+  const force = options?.force === true;
+  const hasMarker = hasGuestTutorMarker();
+  if (!force && !hasMarker && isSessionChecked()) {
+    return { status: "skipped", threads: 0, skills: 0, imported: 0, expiredSession: false };
+  }
   pending ??= fetch("/api/finals/tutor-import", { method: "POST" })
-    .then((response) => {
-      if (!response.ok) throw new Error("Guest Tutor chats couldn’t sync. Reload to try again.");
-      localStorage.removeItem(marker);
+    .catch(() => {
+      throw new TransientMergeError("Guest Tutor chats couldn’t sync. Check your connection and retry.");
+    })
+    .then(async (response): Promise<TutorSyncResult> => {
+      if (!response.ok) {
+        let message = "Guest Tutor chats couldn’t sync. Retry to try again.";
+        try {
+          const payload = await response.json() as { error?: unknown };
+          if (typeof payload?.error === "string" && payload.error) message = payload.error;
+        } catch { /* ignore non-JSON error bodies */ }
+        if (isPermanentHttpStatus(response.status)) {
+          throw new PermanentMergeError(message, response.status);
+        }
+        throw new TransientMergeError(message, response.status);
+      }
+      if (response.status === 204) {
+        try { localStorage.removeItem(marker); } catch { /* optional storage */ }
+        markSessionChecked();
+        return { status: "empty", threads: 0, skills: 0, imported: 0, expiredSession: false };
+      }
+      let payload: { status?: unknown; threads?: unknown; skills?: unknown; imported?: unknown };
+      try {
+        payload = await response.json() as typeof payload;
+      } catch {
+        throw new TransientMergeError("Guest Tutor sync returned an unreadable response. Retry to try again.");
+      }
+      if (!payload || typeof payload !== "object") {
+        throw new TransientMergeError("Guest Tutor sync returned an unreadable response. Retry to try again.");
+      }
+      const status = payload.status;
+      const threads = typeof payload.threads === "number" && Number.isFinite(payload.threads) && payload.threads >= 0 ? payload.threads : 0;
+      const skills = typeof payload.skills === "number" && Number.isFinite(payload.skills) && payload.skills >= 0 ? payload.skills : 0;
+      const imported = typeof payload.imported === "number" && Number.isFinite(payload.imported) && payload.imported >= 0 ? payload.imported : threads + skills;
+      if (status === "missing_session") {
+        if (hasGuestTutorMarker()) {
+          return { status: "missing_session", threads: 0, skills: 0, imported: 0, expiredSession: true };
+        }
+        markSessionChecked();
+        return { status: "missing_session", threads: 0, skills: 0, imported: 0, expiredSession: false };
+      }
+      if (status === "imported" || status === "empty") {
+        try { localStorage.removeItem(marker); } catch { /* optional storage */ }
+        markSessionChecked();
+        return { status, threads, skills, imported, expiredSession: false };
+      }
+      throw new TransientMergeError("Guest Tutor sync returned an unexpected response. Retry to try again.");
     })
     .finally(() => { pending = undefined; });
   return pending;

@@ -364,8 +364,8 @@ export async function startRun(
       };
       await emit("usage", usage);
 
-      let eligible = false;
-      let quiz = false;
+      let checkQuizEligibility = false;
+      let createdQuiz: Awaited<ReturnType<typeof saveQuiz>> | undefined;
       const wantsQuiz=!run.input.drillQuizId&&(run.input.quiz||run.input.quizFromId||quizIntent.test(run.text));
       const comparisonMissing=preference?.mode==="compare"&&run.input.sourceIds?.some(id=>!selectedSources(evidence).includes(id));
       if (comparisonMissing){
@@ -413,10 +413,9 @@ export async function startRun(
           messages,key:registry.key,alias:model.alias,effort:auxiliaryEffort(model),signal,includeUsage:model.includeUsage,maxTokens:5200
         }));
         // Keep all quotes and supporting links sealed with the answer key until grading.
-        await saveQuiz(owner, threadId, run.assistantId, {
+        createdQuiz = await saveQuiz(owner, threadId, run.assistantId, {
           ...parsed.data,questions,citations:[],
         });
-        quiz = true;
         text = parsed.data.title;
         await emit("delta", { text });
       } else {
@@ -469,10 +468,18 @@ export async function startRun(
             "The model stopped before finishing. The partial answer was saved.",
             502,
           );
-        eligible = await quizEligibility(model, registry.key, text, signal);
+        checkQuizEligibility = true;
       }
+      const eligible = checkQuizEligibility
+        ? await quizEligibility(model, registry.key, text, signal)
+        : false;
+      const quizEligible = !createdQuiz && eligible;
       signal.throwIfAborted();
-      const saved = await save("complete", !quiz && eligible);
+      const saved = await save("complete", quizEligible);
+      if (heartbeat !== undefined) {
+        clearInterval(heartbeat);
+        heartbeat = undefined;
+      }
       const message =
         saved.message ?? (await getMessage(threadId, run.assistantId));
       await emit("done", { message });
@@ -485,7 +492,7 @@ export async function startRun(
             { id: run.userId, text: run.text },
             { id: run.assistantId, text },
           ],
-          signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
+          signal: AbortSignal.any([timing, AbortSignal.timeout(3500)]),
         }).catch(() => {});
       }
     } catch (error) {

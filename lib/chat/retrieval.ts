@@ -25,7 +25,7 @@ import {
   type Turn,
 } from "./store";
 
-type Attachment = AttachmentRow;
+export type Attachment = AttachmentRow;
 type Chunk = {
   id: string;
   attachment_id: string;
@@ -59,7 +59,7 @@ export function courseSources(course?: string) {
   );
 }
 
-async function attachmentRows(owner: string, thread: string) {
+export async function attachmentRows(owner: string, thread: string) {
   const { results } = await db()
     .prepare(
       `SELECT id,name,mime_type,object_key,size,status FROM chat_attachments
@@ -348,7 +348,7 @@ function searchHistoryFromRows(
 ) {
   const ancestorIds = new Set(history.map(({ id }) => id));
   const semanticMatches: string[] = [];
-  if (semantic && history.length) {
+  if (semantic && vectorRows.length) {
     const query = vector(semantic.values);
     semanticMatches.push(
       ...vectorRows
@@ -434,8 +434,24 @@ export async function retrieveContext(input: {
   const fts = fullTextQuery(terms.join(" "));
   const chosen = new Set(input.sourceIds);
   const selected = new Set(input.attachments);
-  const all =
-    input.preloadedAttachments ?? (await attachmentRows(owner, thread));
+  const attachmentsPromise = input.preloadedAttachments
+    ? Promise.resolve(input.preloadedAttachments)
+    : attachmentRows(owner, thread);
+  const embedPromise =
+    embedding?.alias && terms.length
+      ? embedContent(
+          input.credential,
+          embedding.alias,
+          [query.slice(0, 4000)],
+          AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+        )
+          .then(([values]) => ({ alias: embedding.alias!, values }))
+          .catch(() => {
+            signal.throwIfAborted();
+            return undefined;
+          })
+      : Promise.resolve(undefined);
+  const [all, semantic] = await Promise.all([attachmentsPromise, embedPromise]);
   if ([...selected].some((id) => !all.some((file) => file.id === id)))
     throw new FinalsError("An attachment is unavailable in this thread.", 404);
   const restrict = chosen.size > 0 || (input.evidenceOnly && selected.size > 0);
@@ -443,30 +459,11 @@ export async function retrieveContext(input: {
     ({ id }) => !restrict || chosen.has(id) || selected.has(id),
   );
   const candidates: Candidate[] = [];
-  let semantic: { alias: string; values: number[] } | undefined;
-  if (embedding?.alias && terms.length) {
-    try {
-      const [values] = await embedContent(
-        input.credential,
-        embedding.alias,
-        [query.slice(0, 4000)],
-        AbortSignal.any([signal, AbortSignal.timeout(5000)]),
-      );
-      semantic = { alias: embedding.alias, values };
-    } catch {
-      signal.throwIfAborted();
-    }
-  }
   if (!semantic && (terms.length || files.length))
     input.onStatus("Full-text retrieval");
 
-  const courseTargets: {
-    id: string;
-    scope: NonNullable<ReturnType<typeof findCourse>>;
-    include: Set<string> | undefined;
-  }[] = [];
-  for (const { id } of courses) {
-    if (input.course && id !== input.course) continue;
+  const activeCourses = courses.flatMap(({ id }) => {
+    if (input.course && id !== input.course) return [];
     const include = restrict
       ? new Set(
           [...chosen]
@@ -475,54 +472,10 @@ export async function retrieveContext(input: {
         )
       : undefined;
     if ((include && !include.size) || (!terms.length && !include?.size))
-      continue;
+      return [];
     const scope = findCourse(id);
-    if (!scope) continue;
-    courseTargets.push({ id, scope, include });
-  }
-  let revisions: Map<string, string> | undefined;
-  if (courseTargets.length) {
-    signal.throwIfAborted();
-    try {
-      const manifests = await Promise.all(
-        courseTargets.map(async ({ id, scope }) => ({
-          course: id,
-          manifest: await manifestDigest(scope.data),
-        })),
-      );
-      revisions = await currentCorpusRevisions(manifests);
-    } catch {
-      signal.throwIfAborted();
-      input.onStatus("Some course materials are temporarily unavailable.");
-    }
-  }
-
-  for (const { id, scope, include } of courseTargets) {
-    signal.throwIfAborted();
-    try {
-      const matches = await retrieveWorkspaceCourseEvidence(
-        { course: id, ...scope },
-        query,
-        include,
-        semantic,
-        signal,
-        input.tutorPrompt,
-        revisions ? (revisions.get(id) ?? null) : null,
-      );
-      for (const match of matches) {
-        candidates.push({
-          score: match.score,
-          sourceId: id + ":" + match.source.documentId,
-          label: match.source.label,
-          href: sourceLink(id, match.source),
-          text: match.text,
-        });
-      }
-    } catch {
-      signal.throwIfAborted();
-      input.onStatus("Some course materials are temporarily unavailable.");
-    }
-  }
+    return scope ? [{ id, scope, include }] : [];
+  });
 
   const fileIds = files.map(({ id }) => id);
   const forcedIds = files
@@ -569,42 +522,97 @@ export async function retrieveContext(input: {
         ) - 1
       : -1;
 
-  const sqlResults = sqlStatements.length
-    ? await db().batch(sqlStatements)
-    : [];
-  const initialChunks =
-    privateChunksIdx >= 0
-      ? (sqlResults[privateChunksIdx]?.results as Chunk[])
-      : [];
-  const shards =
-    shardsIdx >= 0
-      ? (sqlResults[shardsIdx]?.results as { object_key: string }[])
-      : [];
-  const forcedResults =
-    forcedChunksIdx >= 0
-      ? (sqlResults[forcedChunksIdx]?.results as Chunk[])
-      : [];
-  const historyLexical =
-    historyLexicalIdx >= 0
-      ? (sqlResults[historyLexicalIdx]?.results as { id: string }[])
-      : [];
-  const historyVectors =
-    historySemanticIdx >= 0
-      ? (sqlResults[historySemanticIdx]?.results as {
-          id: string;
-          data: number[];
-        }[])
-      : [];
+  const coursesPromise = (async () => {
+    if (!activeCourses.length) return [] as PromiseSettledResult<Candidate[]>[];
+    signal.throwIfAborted();
+    let revisions: Map<string, string> | undefined;
+    try {
+      const manifests = await Promise.all(
+        activeCourses.map(async ({ id, scope }) => ({
+          course: id,
+          manifest: await manifestDigest(scope.data),
+        })),
+      );
+      revisions = await currentCorpusRevisions(manifests);
+    } catch {
+      signal.throwIfAborted();
+      input.onStatus("Some course materials are temporarily unavailable.");
+    }
+    return Promise.allSettled(
+      activeCourses.map(async ({ id, scope, include }) => {
+        signal.throwIfAborted();
+        const matches = await retrieveWorkspaceCourseEvidence(
+          { course: id, ...scope },
+          query,
+          include,
+          semantic,
+          signal,
+          input.tutorPrompt,
+          revisions ? (revisions.get(id) ?? null) : null,
+        );
+        return matches.map((match) => ({
+          score: match.score,
+          sourceId: id + ":" + match.source.documentId,
+          label: match.source.label,
+          href: sourceLink(id, match.source),
+          text: match.text,
+        }));
+      }),
+    );
+  })();
 
-  const { chunks, hits, matchedMedia } = await privateSearch(
-    thread,
-    owner,
-    files,
-    initialChunks,
-    shards,
-    semantic,
-    signal,
-  );
+  const sqlAndPrivatePromise = (async () => {
+    const sqlResults = sqlStatements.length
+      ? await db().batch(sqlStatements)
+      : [];
+    const initialChunks =
+      privateChunksIdx >= 0
+        ? (sqlResults[privateChunksIdx]?.results as Chunk[])
+        : [];
+    const shards =
+      shardsIdx >= 0
+        ? (sqlResults[shardsIdx]?.results as { object_key: string }[])
+        : [];
+    const forcedResults =
+      forcedChunksIdx >= 0
+        ? (sqlResults[forcedChunksIdx]?.results as Chunk[])
+        : [];
+    const historyLexical =
+      historyLexicalIdx >= 0
+        ? (sqlResults[historyLexicalIdx]?.results as { id: string }[])
+        : [];
+    const historyVectors =
+      historySemanticIdx >= 0
+        ? (sqlResults[historySemanticIdx]?.results as {
+            id: string;
+            data: number[];
+          }[])
+        : [];
+    const privateResult = await privateSearch(
+      thread,
+      owner,
+      files,
+      initialChunks,
+      shards,
+      semantic,
+      signal,
+    );
+    return { privateResult, forcedResults, historyLexical, historyVectors };
+  })();
+
+  const [courseResults, { privateResult, forcedResults, historyLexical, historyVectors }] =
+    await Promise.all([coursesPromise, sqlAndPrivatePromise]);
+
+  for (const result of courseResults) {
+    if (result.status === "fulfilled") {
+      candidates.push(...result.value);
+    } else {
+      signal.throwIfAborted();
+      input.onStatus("Some course materials are temporarily unavailable.");
+    }
+  }
+
+  const { chunks, hits, matchedMedia } = privateResult;
   const existing = new Set(chunks.map(({ id }) => id));
   chunks.push(...forcedResults.filter(({ id }) => !existing.has(id)));
   for (const chunk of chunks) {

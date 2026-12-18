@@ -1,4 +1,8 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
+import {
+  abortMultipartUploadIfExists,
+  UPLOAD_LEASE_MS,
+} from "@/lib/chat/multipart";
 
 export type Citation = { id: string; label: string; href: string; excerpt?:string };
 export type Usage = {
@@ -106,6 +110,8 @@ function threadView({ skillJson, ...row }: ThreadRow) {
   return { ...row, threadSkillIds: parse<string[]>(skillJson, []) };
 }
 
+export type ThreadView = ReturnType<typeof threadView>;
+
 export async function getThread(owner: string, id: string) {
   const row = await db()
     .prepare(
@@ -186,7 +192,8 @@ function reconcileRunStatements(owner: string, thread: string, now = Date.now())
 }
 
 async function reconcileRun(owner: string, thread: string) {
-  await db().batch(reconcileRunStatements(owner, thread));
+  const result = await db().batch(reconcileRunStatements(owner, thread));
+  return result[2]?.meta.changes === 1;
 }
 
 export async function updateThread(
@@ -215,15 +222,17 @@ export async function deleteThread(owner: string, id: string) {
       "Stop the active response before deleting this chat.",
       409,
     );
+  const cutoff = Date.now() - UPLOAD_LEASE_MS;
   const reserved = await db()
     .prepare(
       `UPDATE chat_threads SET active_run_id='deleting' WHERE id=? AND owner_id=?
      AND active_run_id IS NULL
      AND NOT EXISTS (SELECT 1 FROM chat_attachments a LEFT JOIN chat_upload_sessions s ON s.attachment_id=a.id
-       WHERE a.thread_id=chat_threads.id AND a.status='uploading' AND (s.state IS NULL OR s.state NOT IN ('open','complete')))
+       WHERE a.thread_id=chat_threads.id AND a.status='uploading'
+         AND ((s.state IS NULL AND a.created_at >= ?) OR (s.state NOT IN ('open','complete') AND s.lease_at >= ?)))
      RETURNING id`,
     )
-    .bind(id, owner)
+    .bind(id, owner, cutoff, cutoff)
     .first();
   if (!reserved && thread.activeRunId !== "deleting")
     throw new FinalsError("The chat is busy.", 409);
@@ -239,12 +248,14 @@ export async function deleteThread(owner: string, id: string) {
     const uploads = await db()
       .prepare(
         `SELECT a.object_key,s.upload_id FROM chat_upload_sessions s
-      JOIN chat_attachments a ON a.id=s.attachment_id WHERE a.thread_id=? AND a.user_id=? AND s.state='open'`,
+      JOIN chat_attachments a ON a.id=s.attachment_id WHERE a.thread_id=? AND a.user_id=? AND s.state != 'complete'`,
       )
       .bind(id, owner)
       .all<{ object_key: string; upload_id: string }>();
     for (const { object_key, upload_id } of uploads.results) {
-      await bucket().resumeMultipartUpload(object_key, upload_id).abort();
+      if (!(await bucket().head(object_key))) {
+        await abortMultipartUploadIfExists(object_key, upload_id);
+      }
     }
     for (let i = 0; i < results.length; i += 1000)
       await bucket().delete(
@@ -371,6 +382,10 @@ export async function beginRun(
   threadId: string,
   input: RunInput,
 ) {
+  if (input.editId && input.regenerateId)
+    throw new FinalsError(
+      "Choose either a message to edit or a response to regenerate.",
+    );
   const now = Date.now();
   const readStatements = [
     ...reconcileRunStatements(owner, threadId, now),
@@ -580,13 +595,13 @@ export async function beginRun(
   const owned =
     "EXISTS (SELECT id FROM chat_threads WHERE id=? AND owner_id=? AND active_run_id=?)";
   const { id: runId } = input;
-  const settings = JSON.stringify(
-    input.threadSkillIds ?? thread.threadSkillIds,
-  );
+  const threadSkillIds = input.threadSkillIds ?? thread.threadSkillIds;
+  const settings = JSON.stringify(threadSkillIds);
   const historyRows =
     historyRowsIdx >= 0 ? (readResults[historyRowsIdx]?.results ?? []) : [];
+  const hasHistory = historyRows.length > 0;
   const title =
-    thread.title === "New chat" && !historyRows.length && !input.regenerateId
+    thread.title === "New chat" && !hasHistory && !input.regenerateId
       ? text.slice(0, 75) || "Attachment chat"
       : thread.title;
   const writeStatements = [
@@ -682,6 +697,7 @@ export async function beginRun(
     input,
     text,
     thread,
+    threadSkillIds,
     skillSnapshot,
     attachments,
     checkpoints: threadCheckpoints,
