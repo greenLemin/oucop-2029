@@ -98,6 +98,16 @@ export async function createGuestStudyFixture() {
         if (beforeStudyBatch) await beforeStudyBatch(statements);
         return Response.json(runStudyBatch(statements));
       }
+      if (url.pathname === "/rest/v1/rpc/course_question_bank") {
+        const { course_id: course, exam_version: version } = await request.json();
+        try {
+          const data = JSON.parse(await readFile(new URL("../data/" + course + ".json", import.meta.url), "utf8"));
+          if (version) return Response.json({ exams: data.exams?.[version] ? { [version]: data.exams[version] } : {}, drills: [] });
+          return Response.json({ exams: data.exams ?? {}, drills: data.drills ?? [] });
+        } catch {
+          return Response.json({ exams: {}, drills: [] });
+        }
+      }
       if (url.pathname === "/auth/v1/user") {
         const auth = request.headers.get("authorization") ?? "";
         const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
