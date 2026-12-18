@@ -25,9 +25,9 @@ function CourseSwitcher({
   currentCourse: HeaderCourseOption;
   courses: HeaderCourseOption[];
 }) {
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu("bottom", "start");
+  const { id, triggerRef, popoverRef, open, close } = useAnchoredMenu<HTMLElement>("bottom", "start");
 
-  function onMenuKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+  function onMenuKeyDown(event: React.KeyboardEvent<HTMLElement>) {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp" && event.key !== "Home" && event.key !== "End") {
       return;
     }
@@ -61,7 +61,7 @@ function CourseSwitcher({
         <ChevronDown size={14} aria-hidden="true" />
       </button>
 
-      <div
+      <nav
         ref={popoverRef}
         id={id}
         popover="auto"
@@ -99,7 +99,7 @@ function CourseSwitcher({
             <strong>All courses</strong>
           </span>
         </a>
-      </div>
+      </nav>
     </>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
@@ -62,10 +62,12 @@ export function ChatComposer(props: Props) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [dragging, setDragging] = useState(false);
   const [skillIndex, setSkillIndex] = useState(0);
+  const listboxId = useId();
   const {
     id: ringPopoverId,
     triggerRef: ringTriggerRef,
     popoverRef: ringPopoverRef,
+    open: ringOpen,
   } = useAnchoredPopover("end");
 
   const triggerMatch = /(?:^|\s)[@/]([a-z0-9-]*)$/i.exec(props.text);
@@ -74,9 +76,13 @@ export function ChatComposer(props: Props) {
         s.slug.startsWith(triggerMatch[1].toLowerCase()),
       )
     : [];
-  const activeSkillIndex = matchingSkills.length
+  const hasSkillSuggestions = matchingSkills.length > 0;
+  const activeSkillIndex = hasSkillSuggestions
     ? skillIndex % matchingSkills.length
     : 0;
+  const activeOptionId = hasSkillSuggestions
+    ? `${listboxId}-option-${activeSkillIndex}`
+    : undefined;
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -156,14 +162,16 @@ export function ChatComposer(props: Props) {
           if (dropped.length) props.onAddFiles(dropped);
         }}
       >
-        {matchingSkills.length > 0 && (
+        {hasSkillSuggestions && (
           <div
+            id={listboxId}
             className="chat-skill-autocomplete"
             role="listbox"
             aria-label="Skill suggestions"
           >
             {matchingSkills.map((s, idx) => (
               <button
+                id={`${listboxId}-option-${idx}`}
                 key={s.id}
                 type="button"
                 role="option"
@@ -283,6 +291,11 @@ export function ChatComposer(props: Props) {
         <textarea
           ref={textareaRef}
           rows={1}
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={hasSkillSuggestions}
+          aria-controls={listboxId}
+          aria-activedescendant={activeOptionId}
           value={props.text}
           onChange={(e) => {
             setSkillIndex(0);
@@ -363,6 +376,7 @@ export function ChatComposer(props: Props) {
                 type="button"
                 className={"chat-context-ring " + ringTone}
                 popoverTarget={ringPopoverId}
+                aria-expanded={ringOpen}
                 aria-label={`Memory used: ${Math.round(clampedPct)}%`}
                 title={`Memory: ${Math.round(clampedPct)}% used`}
               >
@@ -394,6 +408,8 @@ export function ChatComposer(props: Props) {
                 id={ringPopoverId}
                 ref={ringPopoverRef}
                 popover="auto"
+                role="group"
+                aria-label="Conversation memory"
                 className="chat-popover chat-ring-popover"
                 data-align="end"
               >

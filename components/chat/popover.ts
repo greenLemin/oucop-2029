@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
+export const ANCHORED_POPOVER_ROLE = "group" as const;
+
 export function useAnchoredPopover(align: "start" | "end") {
   const id = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -68,5 +70,5 @@ export function useAnchoredPopover(align: "start" | "end") {
     }
   }, []);
 
-  return { id, triggerRef, popoverRef, open, close };
+  return { id, triggerRef, popoverRef, open, close, popoverRole: ANCHORED_POPOVER_ROLE };
 }

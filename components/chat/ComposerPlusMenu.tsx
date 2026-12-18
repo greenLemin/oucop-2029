@@ -66,6 +66,7 @@ export function ComposerPlusMenu({
         id={id}
         ref={popoverRef}
         popover="auto"
+        role="group"
         className="chat-popover chat-plus-popover"
         data-align="start"
         aria-label="Composer options"

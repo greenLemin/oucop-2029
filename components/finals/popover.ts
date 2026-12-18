@@ -2,13 +2,13 @@
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 
-export function useAnchoredMenu(
+export function useAnchoredMenu<T extends HTMLElement = HTMLDivElement>(
   placement: "top" | "bottom" = "bottom",
   align: "start" | "end" = "end",
 ) {
   const id = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const popoverRef = useRef<HTMLDivElement>(null);
+  const popoverRef = useRef<T>(null);
   const [open, setOpen] = useState(false);
 
   const placeFallback = useCallback(() => {
@@ -65,7 +65,7 @@ export function useAnchoredMenu(
   }, [open, placeFallback]);
 
   const close = useCallback(() => {
-    const panel = popoverRef.current as (HTMLDivElement & { hidePopover?: () => void }) | null;
+    const panel = popoverRef.current as (T & { hidePopover?: () => void }) | null;
     const hadFocus = Boolean(panel && document.activeElement && panel.contains(document.activeElement));
     if (panel?.matches(":popover-open")) {
       panel.hidePopover?.();
