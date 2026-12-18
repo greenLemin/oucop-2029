@@ -4,7 +4,7 @@ import { ChevronRight } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
 import { parseCoursePdfHref } from '@/lib/finals/links';
 import { nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
-import { useCitationDrawer } from './CitationDrawer';
+import { useCitationDrawer } from './citation-drawer-context';
 import { cleanSourceLabel, formatCitationLabel } from './Shared';
 import type { useStudy } from './useStudy';
 import { StatusAnnouncer } from '@/components/ui/status-announcer';

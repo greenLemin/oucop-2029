@@ -44,6 +44,8 @@ export async function servePdf(
   const etag = `"${document.sha256}"`;
   const match = range?.match(/^bytes=(\d*)-(\d*)$/);
   if (!match && matchesIfNoneMatch(ifNoneMatch, etag)) {
+    const existing = await bucket().head(objectKey(course, document));
+    if (!existing) throw new FinalsError("This PDF isn’t available yet.", 404);
     return new Response(null, {
       status: 304,
       headers: {

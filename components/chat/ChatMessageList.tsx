@@ -22,7 +22,7 @@ import {
 import { parseCoursePdfHref } from "@/lib/finals/links";
 import {SaveResponse,cardLines,type Library} from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
-import { useCitationDrawer } from "../finals/CitationDrawer";
+import { useCitationDrawer } from "../finals/citation-drawer-context";
 import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
 import {
@@ -442,7 +442,7 @@ export function ChatMessageList(props: Props) {
                   <div className="chat-citations" role="group" aria-label="Sources">
                     {m.citations.map((c) => {
                       const parsedPdf = parseCoursePdfHref(c.href);
-                      const label = formatCitationLabel(c.label, parsedPdf?.page);
+                      const label = formatCitationLabel(cleanSourceLabel(c.label) || "Source", parsedPdf?.page);
                       if (parsedPdf) {
                         return (
                           <button
@@ -571,7 +571,7 @@ export function ChatMessageList(props: Props) {
                               {result.rationale}
                               {result.source && (() => {
                                 const parsedPdf = parseCoursePdfHref(result.source.href);
-                                const label = formatCitationLabel(result.source.label, parsedPdf?.page);
+                                const label = formatCitationLabel(cleanSourceLabel(result.source.label) || "Source", parsedPdf?.page);
                                 return (
                                   <details>
                                     <summary>Check the evidence</summary>

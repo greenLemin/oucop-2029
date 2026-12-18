@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { ChevronDown, Download, FileText, Search, X, Sparkles } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
 import type { DocumentSummary, Source } from "@/lib/finals/types";
-import { useCitationDrawer } from "./CitationDrawer";
+import { useCitationDrawer } from "./citation-drawer-context";
 import { getData, messageFrom } from "./client";
 import { Empty, Notice, SourceLinks, sanitizeDisplaySnippet } from "./Shared";
 import styles from "./Materials.module.css";

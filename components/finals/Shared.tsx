@@ -3,7 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { ClipboardList, FileText, Sparkles, Zap } from "lucide-react";
 import type { Source } from "@/lib/finals/types";
-import { useCitationDrawer } from "./CitationDrawer";
+import { useCitationDrawer } from "./citation-drawer-context";
 
 export type PracticeTool = "premade" | "ai" | "drills";
 

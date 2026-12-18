@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import { clampPageNumber } from "@/lib/finals/citation-navigation";
 import styles from "./CitationDrawer.module.css";
 
 type PdfLoadError = {
@@ -133,7 +134,7 @@ export function PdfPageCanvas({
     async function renderPage() {
       if (!activeDoc || !canvas) return;
       try {
-        const safePage = Math.max(1, Math.min(page, activeDoc.numPages));
+        const safePage = clampPageNumber(page, activeDoc.numPages);
         const pdfPage = await activeDoc.getPage(safePage);
         if (cancelled) return;
 

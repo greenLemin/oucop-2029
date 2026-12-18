@@ -22,7 +22,7 @@ import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import type { Answer, Attempt, QuestionReview } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
-import { useCitationDrawer } from "./CitationDrawer";
+import { useCitationDrawer } from "./citation-drawer-context";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
 import styles from "./Exam.module.css";

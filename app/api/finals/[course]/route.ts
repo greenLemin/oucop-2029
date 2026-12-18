@@ -75,7 +75,7 @@ export async function GET(request: Request, context: Context) {
       const rawPage = search.get("page");
       const pageNum = rawPage === null || rawPage === "" ? 1 : Number(rawPage);
       if (!Number.isInteger(pageNum) || pageNum < 1 || pageNum > doc.pages) {
-        throw new FinalsError("That page is unavailable.", 404);
+        return json({ error: "That page is unavailable.", totalPages: doc.pages }, 404);
       }
       const entry = catalog.data.pages.find((item) => item.documentId === doc.id && item.page === pageNum);
       return new Response(
