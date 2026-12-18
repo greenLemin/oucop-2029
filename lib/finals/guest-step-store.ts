@@ -3,6 +3,8 @@ import { bucket, config, db, FinalsError } from "./db";
 const stepLeaseMs = 110_000;
 const stepTtlMs = 24 * 60 * 60 * 1000;
 const maxResultBytes = 1_800_000;
+const deleteBatchSize = 1_000;
+const rowDeleteBatchSize = 200;
 const encoder = new TextEncoder();
 
 async function digest(namespace: string, value: string) {
@@ -17,20 +19,62 @@ function resultKey(sessionHash: string, buildId: string, stepId: string) {
   return `guest-ai-steps/${sessionHash}/${buildId}/${stepId}.json`;
 }
 
-async function deleteResults(keys: string[]) {
-  await Promise.all(keys.filter(Boolean).map((key) => bucket().delete(key).catch(() => undefined)));
+async function deleteResults(keys: string[]): Promise<Set<string>> {
+  const unique = [...new Set(keys.filter(Boolean))];
+  const deleted = new Set<string>();
+  for (let i = 0; i < unique.length; i += deleteBatchSize) {
+    const chunk = unique.slice(i, i + deleteBatchSize);
+    try {
+      await bucket().delete(chunk);
+      for (const key of chunk) deleted.add(key);
+    } catch {
+      // Leave failed keys intact in the database so the next prune or sweep retries cleanup.
+    }
+  }
+  return deleted;
+}
+
+async function deleteStepRows(sessionHash: string, buildId: string, stepIds: string[], now?: number) {
+  for (let i = 0; i < stepIds.length; i += rowDeleteBatchSize) {
+    const chunk = stepIds.slice(i, i + rowDeleteBatchSize);
+    const placeholders = chunk.map(() => "?").join(",");
+    if (now === undefined) {
+      await db().prepare(`DELETE FROM finals_guest_steps
+        WHERE session_hash=? AND build_id=? AND step_id IN (${placeholders})`)
+        .bind(sessionHash, buildId, ...chunk).run();
+    } else {
+      await db().prepare(`DELETE FROM finals_guest_steps
+        WHERE session_hash=? AND build_id=? AND step_id IN (${placeholders})
+          AND (lease_token IS NULL OR lease_until<=?)`)
+        .bind(sessionHash, buildId, ...chunk, now).run();
+    }
+  }
 }
 
 async function prune(sessionHash: string, buildId: string, now: number) {
-  const expired = await db().prepare(`SELECT result_key FROM finals_guest_steps
-    WHERE session_hash=? AND build_id=? AND expires_at<=?`).bind(sessionHash, buildId, now).all<{ result_key: string | null }>();
-  await deleteResults(expired.results.flatMap(({ result_key }) => result_key ? [result_key] : []));
-  await db().prepare("DELETE FROM finals_guest_steps WHERE session_hash=? AND build_id=? AND expires_at<=?")
-    .bind(sessionHash, buildId, now).run();
-  const extra = await db().prepare(`SELECT result_key FROM finals_guest_steps
-    WHERE session_hash=? AND build_id=? ORDER BY updated_at DESC,step_id DESC OFFSET 2`)
-    .bind(sessionHash, buildId).all<{ result_key: string | null }>();
-  await deleteResults(extra.results.flatMap(({ result_key }) => result_key ? [result_key] : []));
+  const expired = await db().prepare(`SELECT step_id,result_key FROM finals_guest_steps
+    WHERE session_hash=? AND build_id=? AND expires_at<=?
+      AND (lease_token IS NULL OR lease_until<=?)`)
+    .bind(sessionHash, buildId, now, now).all<{ step_id: string; result_key: string | null }>();
+  if (expired.results.length > 0) {
+    const deletedExpired = await deleteResults(expired.results.flatMap(({ result_key }) => result_key ? [result_key] : []));
+    const expiredStepIds = expired.results
+      .filter(({ result_key }) => !result_key || deletedExpired.has(result_key))
+      .map(({ step_id }) => step_id);
+    await deleteStepRows(sessionHash, buildId, expiredStepIds, now);
+  }
+  const extra = await db().prepare(`SELECT step_id,result_key FROM finals_guest_steps
+    WHERE session_hash=? AND build_id=? AND result_key IS NOT NULL
+      AND (lease_token IS NULL OR lease_until<=?)
+    ORDER BY updated_at DESC,step_id DESC OFFSET 2`)
+    .bind(sessionHash, buildId, now).all<{ step_id: string; result_key: string | null }>();
+  if (extra.results.length > 0) {
+    const deletedExtra = await deleteResults(extra.results.flatMap(({ result_key }) => result_key ? [result_key] : []));
+    const extraStepIds = extra.results
+      .filter(({ result_key }) => Boolean(result_key && deletedExtra.has(result_key)))
+      .map(({ step_id }) => step_id);
+    await deleteStepRows(sessionHash, buildId, extraStepIds, now);
+  }
 }
 
 export type GuestStepClaim =
@@ -105,8 +149,15 @@ export async function releaseGuestStep(input: {
 
 export async function deleteGuestStepResults(sessionId: string, buildId: string) {
   const sessionHash = await digest("guest-step-session", sessionId);
-  const rows = await db().prepare("SELECT result_key FROM finals_guest_steps WHERE session_hash=? AND build_id=?")
-    .bind(sessionHash, buildId).all<{ result_key: string | null }>();
-  await deleteResults(rows.results.flatMap(({ result_key }) => result_key ? [result_key] : []));
-  await db().prepare("DELETE FROM finals_guest_steps WHERE session_hash=? AND build_id=?").bind(sessionHash, buildId).run();
+  const rows = await db().prepare("SELECT step_id,result_key FROM finals_guest_steps WHERE session_hash=? AND build_id=?")
+    .bind(sessionHash, buildId).all<{ step_id: string; result_key: string | null }>();
+  const deletedKeys = await deleteResults(rows.results.flatMap(({ result_key }) => result_key ? [result_key] : []));
+  const deletableStepIds = rows.results
+    .filter(({ result_key }) => !result_key || deletedKeys.has(result_key))
+    .map(({ step_id }) => step_id);
+  if (deletableStepIds.length === rows.results.length) {
+    await db().prepare("DELETE FROM finals_guest_steps WHERE session_hash=? AND build_id=?").bind(sessionHash, buildId).run();
+  } else {
+    await deleteStepRows(sessionHash, buildId, deletableStepIds);
+  }
 }

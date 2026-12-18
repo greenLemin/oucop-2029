@@ -246,7 +246,7 @@ export async function POST(request: Request, context: Context) {
       stepBuildId = build.id;
       stepId = action.stepId;
     }
-    const finishStep = async (payload: object) => {
+    const finishStep = async (payload: object, options?: { cleanupBuild?: boolean }) => {
       const body = JSON.stringify(payload);
       if (step) {
         stepCommitted = await completeGuestStep({
@@ -258,6 +258,9 @@ export async function POST(request: Request, context: Context) {
           response.headers.set("Retry-After", "1");
           return withCookie(response, session!.setCookie);
         }
+      }
+      if (options?.cleanupBuild) {
+        await deleteGuestStepResults(session!.id, build.id).catch(() => undefined);
       }
       return payloadResponse(body, session!.setCookie);
     };
@@ -296,7 +299,10 @@ export async function POST(request: Request, context: Context) {
     const buildSummary = summary(build.title, state);
     if (buildSummary.status === "ready") {
       const artifact = guestExamArtifact(build.id, course, build.title, state);
-      return await finishStep({ build: buildSummary, artifact: await signGuestExamArtifact(artifact) });
+      return await finishStep(
+        { build: buildSummary, artifact: await signGuestExamArtifact(artifact) },
+        { cleanupBuild: true },
+      );
     }
     const continuation = await signGuestBuild({ ...build, state });
     return await finishStep({ continuation, build: buildSummary });
