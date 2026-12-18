@@ -38,7 +38,7 @@ function ReportModal({
   onSubmit: () => void;
 }) {
   return (
-    <ModalDialog open={open} title="Report a question issue" onClose={() => !busy && onClose()}>
+    <ModalDialog open={open} title="Report a question issue" locked={busy} onClose={() => !busy && onClose()}>
       <form
         className="form-stack"
         style={{ marginTop: 0 }}
@@ -151,7 +151,7 @@ export function QuestionReport({
         attemptId,
         qid: questionId,
         category,
-        ...(trimmed ? { comment: trimmed } : {}),
+        ...(trimmed ? { comment: trimmed, note: trimmed.slice(0, 500) } : {}),
       });
       setReport(next);
       setComment("");
