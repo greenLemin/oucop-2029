@@ -1,17 +1,271 @@
-.panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: .9rem; color: var(--ink); }
-.panel p, .row span, .documents small { color: var(--muted); }
-.panel p { margin: .4rem 0; font-size: .875rem; }
-.presets, .row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; font-size: .875rem; }
-.presets strong { margin-right: .25rem; }
-.presets button { border: 1px solid var(--line-strong); border-radius: .6rem; padding: .55rem .8rem; background: var(--surface-subtle); color: var(--ink); font-weight: 600; }
-.presets button:hover, .presets button:focus-visible { background: var(--accent-tint); border-color: var(--accent-line); color: var(--accent-ink); }
-.row { align-items: end; column-gap: 1rem; }
-.row label { flex: 1 1 14rem; min-width: 0; }
-.row span { flex: 1 1 14rem; line-height: 1.5; padding-block: .65rem; }
-.panel details > input { width: 100%; margin-top: .5rem; background: var(--surface); color: var(--ink); border: 1px solid var(--control-line); padding: .65rem; border-radius: .5rem; }
-.documents { max-height: 14rem; overflow: auto; margin-top: .5rem; }
-.documents > div, .documents label { display: flex; align-items: baseline; gap: .6rem; font-size: .875rem; }
-.documents > div { padding: .5rem .25rem; justify-content: space-between; border-bottom: 1px solid var(--line); }
-.documents label { overflow-wrap: anywhere; cursor: pointer; }
-.documents small { display: block; }
-.documents a { color: var(--accent-ink); }
+.panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  color: var(--ink);
+}
+
+.presetBlock {
+  display: grid;
+  gap: .45rem;
+}
+
+.sectionLabel {
+  font-size: .82rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: .5rem;
+  font-size: .85rem;
+}
+
+.disabledPresetGroup {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: .25rem;
+}
+
+.presetButton {
+  min-width: var(--touch-target, 44px);
+  min-height: var(--touch-target, 44px);
+  border: 1px solid var(--line-strong);
+  border-radius: 9999px;
+  padding: .42rem .9rem;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: .82rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms cubic-bezier(0.2, 0, 0, 1), border-color 120ms cubic-bezier(0.2, 0, 0, 1), color 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.presetButton:hover:not(:disabled),
+.presetButton:focus-visible {
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+}
+
+.presetButton[aria-pressed="true"] {
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+  color: var(--on-accent);
+}
+
+.presetButton[aria-pressed="true"]:hover,
+.presetButton[aria-pressed="true"]:focus-visible {
+  background: var(--accent-fill-hover);
+  border-color: var(--accent-fill-hover);
+  color: var(--on-accent);
+}
+
+.presetButton:disabled {
+  background: var(--surface-subtle);
+  border-color: var(--line);
+  color: var(--muted);
+  opacity: .78;
+  cursor: not-allowed;
+}
+
+.presetHint {
+  font-size: .74rem;
+  color: var(--muted);
+  padding-left: .2rem;
+  line-height: 1.3;
+}
+
+.fallbackNote {
+  margin: 0;
+  font-size: .8rem;
+  color: var(--muted);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: .75rem 1rem;
+  font-size: .875rem;
+}
+
+.row > label {
+  flex: 0 1 13rem;
+  min-width: 10.5rem;
+}
+
+.docControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .6rem;
+  padding-bottom: .45rem;
+  font-size: .84rem;
+}
+
+.docToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: .3rem;
+  border: 0;
+  padding: .25rem 0;
+  background: transparent;
+  color: var(--accent-ink);
+  font-size: .84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.docToggle:hover {
+  text-decoration: underline;
+}
+
+.chevron,
+.chevronOpen {
+  flex: none;
+  color: var(--accent-ink);
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+}
+
+.divider {
+  color: var(--line-strong);
+  user-select: none;
+}
+
+.bulkActions {
+  display: inline-flex;
+  align-items: center;
+  gap: .65rem;
+}
+
+.bulkButton,
+.bulkButtonMuted {
+  border: 0;
+  padding: .2rem .1rem;
+  background: transparent;
+  font-size: .82rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.bulkButton {
+  color: var(--accent-ink);
+}
+
+.bulkButtonMuted {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.bulkButton:hover:not(:disabled),
+.bulkButtonMuted:hover:not(:disabled) {
+  text-decoration: underline;
+  color: var(--ink);
+}
+
+.bulkButton:disabled,
+.bulkButtonMuted:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+.docDrawer {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  padding: .85rem;
+  display: grid;
+  gap: .6rem;
+}
+
+.docHint {
+  margin: 0;
+  font-size: .82rem;
+  color: var(--muted);
+}
+
+.docToolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem .75rem;
+}
+
+.docToolbar input {
+  flex: 1 1 14rem;
+  min-width: 0;
+  min-height: var(--touch-target, 44px);
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--control-line);
+  padding: .5rem .75rem;
+  border-radius: var(--radius-sm);
+  font-size: .86rem;
+}
+
+.documents {
+  max-height: 14rem;
+  overflow: auto;
+}
+
+.documents > div,
+.documents label {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  font-size: .86rem;
+}
+
+.documents > div {
+  min-height: var(--touch-target, 44px);
+  padding: .25rem;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+}
+
+.documents > div:last-child {
+  border-bottom: 0;
+}
+
+.documents label {
+  flex: 1;
+  min-height: var(--touch-target, 44px);
+  padding-block: .25rem;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.documents input[type="checkbox"] {
+  flex: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  accent-color: var(--accent-fill);
+}
+
+.documents small {
+  display: block;
+  color: var(--muted);
+}
+
+.documents a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--touch-target, 44px);
+  min-height: var(--touch-target, 44px);
+  padding-inline: .5rem;
+  color: var(--accent-ink);
+  flex: none;
+  font-size: .82rem;
+  font-weight: 500;
+}

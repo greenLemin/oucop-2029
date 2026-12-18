@@ -51,7 +51,7 @@
   gap: .38rem;
   min-height: 2rem;
   padding: .2rem .55rem;
-  border: 1px solid var(--line);
+  border: 1px solid var(--control-line);
   border-radius: var(--radius-xs);
   background: var(--surface);
   color: var(--muted);
