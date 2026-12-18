@@ -1,3 +1,5 @@
+import { RouteLoadingStatus } from "@/components/finals/RouteStatus";
+
 const threadPlaceholders = [0, 1, 2, 3, 4];
 
 export default function ChatLoading() {
@@ -9,7 +11,6 @@ export default function ChatLoading() {
       aria-busy="true"
       aria-label="Loading Study Chat"
     >
-      <span className="sr-only">Loading Study Chat…</span>
       <aside className="chat-loading-sidebar" aria-hidden="true">
         <span className="skeleton-block skeleton-line is-short" />
         <span className="skeleton-block is-raised skeleton-button" style={{ width: "100%" }} />
@@ -17,14 +18,15 @@ export default function ChatLoading() {
           <span key={item} className="skeleton-block skeleton-line" style={{ height: "2.1rem" }} />
         ))}
       </aside>
-      <div className="chat-loading-main" aria-hidden="true">
+      <div className="chat-loading-main">
         <div className="chat-loading-thread">
-          <span className="skeleton-block skeleton-line is-heading" />
-          <span className="skeleton-block is-raised skeleton-line" />
-          <span className="skeleton-block is-raised skeleton-line is-medium" />
-          <span className="skeleton-block is-raised skeleton-line is-short" />
+          <RouteLoadingStatus label="Loading Study Chat…" />
+          <span className="skeleton-block skeleton-line is-heading" aria-hidden="true" />
+          <span className="skeleton-block is-raised skeleton-line" aria-hidden="true" />
+          <span className="skeleton-block is-raised skeleton-line is-medium" aria-hidden="true" />
+          <span className="skeleton-block is-raised skeleton-line is-short" aria-hidden="true" />
         </div>
-        <div className="chat-loading-composer" />
+        <div className="chat-loading-composer" aria-hidden="true" />
       </div>
     </main>
   );

@@ -2,7 +2,7 @@
 
 import { useParams } from "next/navigation";
 import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
-import { RouteErrorCard, RouteErrorFrame } from "@/components/finals/RouteError";
+import { RouteErrorCard, RouteErrorFrame } from "@/components/finals/RouteStatus";
 import { activeCourses, findCourseSummary } from "@/lib/finals/course-meta";
 import { courseLink } from "@/lib/finals/links";
 
@@ -32,14 +32,12 @@ export default function CourseError({
       />
       <RouteErrorFrame className="course-page">
         {course && path && (
-          <>
-            <div className="course-header-band" data-course={course.id}>
-              <div className="course-heading">
-                <CourseGlyph course={course.id} />
-                <div className="course-heading-copy">
-                  <h1>{course.title}</h1>
-                  {course.code && <span className="course-code">{course.code}</span>}
-                </div>
+          <div className="course-header-band" data-course={course.id}>
+            <div className="course-heading">
+              <CourseGlyph course={course.id} />
+              <div className="course-heading-copy">
+                <h1>{course.title}</h1>
+                {course.code && <span className="course-code">{course.code}</span>}
               </div>
             </div>
             <nav aria-label="Course navigation" className="course-nav">
@@ -53,19 +51,20 @@ export default function CourseError({
                 </a>
               ))}
             </nav>
-          </>
+          </div>
         )}
         <RouteErrorCard
           headingLevel={course ? 2 : 1}
-          title="Could not load this study view"
+          alertMessage="Connection to the study server was interrupted. You can retry now or open course materials."
+          title="Course activity could not load"
           description={
             course
-              ? `A temporary connection issue interrupted ${course.title}. Your saved progress on this device is safe.`
-              : "A temporary connection issue interrupted this course view. Your saved progress on this device is safe."
+              ? `We could not reach the study server for ${course.title} right now. Your saved answers on this device are safe.`
+              : "We could not reach the study server for this course right now. Your saved answers on this device are safe."
           }
           reset={reset}
           secondaryAction={
-            path ? { label: "Open Materials", href: path + "?view=materials" } : undefined
+            path ? { label: "Open course materials", href: path + "?view=materials" } : undefined
           }
         />
       </RouteErrorFrame>

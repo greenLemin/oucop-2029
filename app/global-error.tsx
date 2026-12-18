@@ -1,7 +1,7 @@
 "use client";
 
 import { GraduationCap } from "lucide-react";
-import { RouteErrorCard, RouteErrorFrame } from "@/components/finals/RouteError";
+import { RouteErrorCard, RouteErrorFrame } from "@/components/finals/RouteStatus";
 import { themeBootstrap } from "@/components/finals/theme-preference";
 import "./globals.css";
 

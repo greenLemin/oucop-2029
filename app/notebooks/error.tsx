@@ -1,7 +1,7 @@
 "use client";
 
 import { SiteHeader } from "@/components/finals/Shell";
-import { RouteErrorCard, RouteErrorFrame } from "@/components/finals/RouteError";
+import { RouteErrorCard, RouteErrorFrame } from "@/components/finals/RouteStatus";
 
 export default function NotebooksError({
   reset,
