@@ -16,6 +16,7 @@ import { eligibleTemplates } from "@/lib/finals/calculation-templates";
 import { config, isOwner } from "@/lib/finals/db";
 import { guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
 import { courseLink, sourceLink } from "@/lib/finals/links";
+import { hasPracticeDrills, resolvePracticeTool } from "@/lib/finals/practice-tools";
 
 
 export const dynamic = "force-dynamic";
@@ -41,7 +42,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
     const picked = [...new Set([search.document].flat())].flatMap(id=>{
       const doc=catalog.data.documents.find(d=>d.id===id);
       return doc?[{id:doc.id,title:doc.title,pages:doc.pages}]:[];
-    }).slice(0,2);
+    }).slice(0,6);
     const page=Number(get("page"));
     return <ChatDesk key={course} owner={false} tutor={{
       id: course, title: catalog.title, signedIn: Boolean(user),
@@ -49,7 +50,12 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
       page:Number.isInteger(page)&&page>0&&page<=picked[0]?.pages?page:undefined,
       thread:get("thread"),objective:get("objective"),
       attempt: get("attempt"), question: get("question"), focus: get("focus"),
-      objectives: catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic })),
+      objectives: catalog.data.objectives.map(({ id, title, topic, coveragePriority }) => ({
+        id,
+        title,
+        topic,
+        ...(coveragePriority ? { coveragePriority } : {}),
+      })),
     }} />;
   }
   const tabs = catalog.customOnly
@@ -124,9 +130,20 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
       label: practiceDocument.title,
       page: null,
     });
+  const hasPremade = versions.length > 0;
+  const hasDrills = hasPracticeDrills(hasPremade, calculationTopics);
   const tool = get("tool");
-  const practiceTool =
-    tool === "ai" || tool === "drills" || tool === "premade" ? tool : undefined;
+  if (current === "practice" && !attemptId && tool === "drills" && !hasDrills) {
+    const nextParams = new URLSearchParams();
+    for (const [key, value] of Object.entries(search)) {
+      if (key === "tool") continue;
+      if (typeof value === "string") nextParams.set(key, value);
+      else if (Array.isArray(value)) for (const item of value) nextParams.append(key, item);
+    }
+    nextParams.set("tool", resolvePracticeTool(tool, hasPremade, calculationTopics));
+    redirect(path + "?" + nextParams.toString());
+  }
+  const practiceTool = resolvePracticeTool(tool, hasPremade, calculationTopics);
   const guestPractice = !user && (current === "practice" || current === "review");
   const revisions = guestPractice ? await guestRevisions(course, catalog.data, versions).catch(() => null) : null;
   const drillableIds = guestPractice && !attemptId && revisions
@@ -165,14 +182,12 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
         id="main-content"
       >
         {!attemptId && (
-          <>
-            <div className="course-header-band" data-course={course}>
-              <div className="course-heading">
-                <CourseGlyph course={course} />
-                <div className="course-heading-copy">
-                  <h1>{catalog.title}</h1>
-                  {catalog.code && <span className="course-code">{catalog.code}</span>}
-                </div>
+          <div className="course-header-band" data-course={course}>
+            <div className="course-heading">
+              <CourseGlyph course={course} />
+              <div className="course-heading-copy">
+                <h1>{catalog.title}</h1>
+                {catalog.code && <span className="course-code">{catalog.code}</span>}
               </div>
             </div>
             <nav aria-label="Course navigation" className="course-nav">
@@ -182,7 +197,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                 </a>
               ))}
             </nav>
-          </>
+          </div>
         )}
 
         {user ? (
@@ -228,20 +243,17 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                 revisions={revisions}
                 drillableIds={drillableIds}
                 calculationDocuments={catalog.data.documents.map(({ id, title }) => ({ id, title }))}
+                calculationTopics={calculationTopics}
                 objectives={guestObjectives.filter(o => activeIds.has(o.id))}
                 historicalObjectives={catalog.data.finalScope ? guestObjectives : undefined}
-                hasPremade={versions.length > 0}
+                hasPremade={hasPremade}
                 practicePdf={offlineHealthExams ? undefined : practicePdf}
                 formulaPages={format.formulaPages}
                 suggestedMinutes={format.suggestedMinutes}
                 pointsPerQuestion={format.pointsPerQuestion}
                 initialAttempt={attemptId}
                 initialQuestion={get("question")}
-                initialSection={
-                  current === "review"
-                    ? "review"
-                    : practiceTool ?? (versions.length ? "premade" : "ai")
-                }
+                initialSection={current === "review" ? "review" : practiceTool}
               />
             )}
           </>

@@ -4,9 +4,9 @@ import { getAccount } from "@/app/account";
 import { saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
 import { drillPool, findCourse, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
-import { calculationObjectives } from "@/lib/finals/custom-capabilities";
+import { calculationCapabilities, calculationObjectives } from "@/lib/finals/custom-capabilities";
 import { advanceGuestBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
-import type { BuildState } from "@/lib/finals/custom-store";
+import { summarizeBuildProgress, type BuildState } from "@/lib/finals/custom-store";
 import { providerAttemptLimit } from "@/lib/finals/custom-types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import { generationCorpusReady } from "@/lib/finals/corpus";
@@ -68,7 +68,7 @@ const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("pause"), continuation: z.string().min(1).max(1_850_000) }),
   z.object({ action: z.literal("delete"), continuation: z.string().min(1).max(1_850_000) }),
   z.object({ action: z.literal("report-question"), category: z.enum(reportCategories), attemptId: z.string().uuid(),
-    source: reportSource }),
+    source: reportSource, note: z.string().trim().max(500).optional(), comment: z.string().trim().max(600).optional() }),
   z.object({ action: z.literal("tutor"), mode: z.enum(tutorModes), text: z.string().trim().max(1100), topic: z.string().trim().min(1).max(115).optional(),
     history: tutorHistory.optional(), explanation: guestExplanation.optional(), objectiveResults: objectiveResults.optional() }),
 ]);
@@ -112,9 +112,11 @@ function payloadResponse(body: string, setCookie?: string) {
 function summary(title: string, state: BuildState) {
   const calculationsReady = state.questions.filter((question) => question.fields?.length).length;
   const failed = state.providerFailure;
+  const status = state.questions.length === state.settings.total ? "ready" : state.pause || state.issue ? "paused" : "building";
+  const progress = summarizeBuildProgress(status, state);
   return {
-    stage:state.questions.length===state.settings.total?"ready":state.pending?"verifying":"drafting",
-    title, status: state.questions.length === state.settings.total ? "ready" : state.pause || state.issue ? "paused" : "building",
+    ...progress,
+    title, status,
     settings: state.settings, readyCount: state.questions.length,
     calculationsReady, multipleChoiceReady: state.questions.length - calculationsReady,
     issue: state.issue, pause: state.pause,
@@ -137,9 +139,11 @@ export async function GET(request: Request, context: Context) {
       await generationCorpusReady({ course, data: catalog.data }).catch(() => false);
     const signingAvailable = Boolean(config.FINALS_GUEST_SIGNING_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim());
     const available = providerAvailable() && signingAvailable;
-    return json({ available, generationReady: available,
+    const session = signingAvailable ? await guestSession(request) : undefined;
+    return withCookie(json({ available, generationReady: available,
       corpusReady, generationMode: corpusReady ? "grounded" : "hybrid",
-      calculationObjectives: calculationObjectives(course) });
+      calculationObjectives: calculationObjectives(course),
+      calculationTemplates: calculationCapabilities(course) }), session?.setCookie);
   } catch (error) { return errorResponse(error); }
 }
 
@@ -161,8 +165,8 @@ export async function POST(request: Request, context: Context) {
     const action = parsed.data;
     const scope = {
       user: guestQuotaId(session), course, courseTitle: catalog.title, data: catalog.data,
-      customOnly: catalog.customOnly, anonymous: true as const,
-      clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+      customOnly: catalog.customOnly, anonymous: true as const, unseededGuest: !session.reused,
+      clientIp: request.headers.get("cf-connecting-ip")?.trim() || undefined,
     };
 
     if (action.action === "tutor") {
@@ -187,10 +191,12 @@ export async function POST(request: Request, context: Context) {
       const revision=effective.revisions[item.id]??originalRevision(course,item.id);
       const id = crypto.randomUUID();
       const now = Date.now();
+      const note = action.note?.trim().slice(0, 500) || null;
+      const comment = action.comment?.trim().slice(0, 600) || null;
       await db().prepare(`INSERT INTO finals_question_reports
-        (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
-        .bind(id, course, identity, question.id, reporterId, action.attemptId, revision, action.category,
+        (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,note,comment,status,lease,lease_until,detail,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
+        .bind(id, course, identity, question.id, reporterId, action.attemptId, revision, action.category, note, comment,
           "needs_owner", null, 0, "Guest report · " + question.stem.slice(0, 500), now, now).run();
       const saved = await db().prepare(`SELECT id,status,detail FROM finals_question_reports
         WHERE course=? AND subject=? AND question_id=? AND based_on=?`)

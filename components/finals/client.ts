@@ -33,7 +33,7 @@ export async function readData<T>(response: Response): Promise<T> {
   catch {
     const retryable = response.status >= 500 || [408, 429].includes(response.status) ||
       !response.headers.get("content-type")?.toLowerCase().includes("application/json");
-    throw requestError(response.ok ? "The Site returned an unreadable response. Try again." : "Sign in or reload the Site to continue.",
+    throw requestError(response.ok ? "The site returned an unreadable response. Try again." : "Sign in or reload the site to continue.",
       response.status, retryable);
   }
   if (!response.ok) {
