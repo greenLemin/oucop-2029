@@ -1,4 +1,7 @@
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 const db = createClient(
@@ -52,6 +55,7 @@ for (const [i, p] of rows.entries()) {
     if (j + 1800 >= chars.length) break;
   }
 }
+const snapshots = [];
 for (const course of new Set(docs.map((d) => d.course))) {
   const data = read("data/" + course + ".json");
   const manifest = hash(
@@ -59,13 +63,30 @@ for (const course of new Set(docs.map((d) => d.course))) {
       .sort((a, b) => a.id.localeCompare(b.id))
       .map((d) => [d.id, d.sha256, d.pages]),
   );
+  const courseDocs = docs.filter((d) => d.course === course);
+  const courseRows = rows.filter((p) => p.course === course);
+  const corpus = {
+    course,
+    manifest,
+    documents: courseDocs.map(({ id, sha256, pages }) => ({ id, sha256, pages })),
+    pages: courseRows.map(({ documentId, page, text, purpose }) => ({
+      documentId,
+      page,
+      text,
+      purpose,
+    })),
+  };
+  // Revision is the SHA-256 of the exact canonical snapshot uploaded to R2 so
+  // readCorpus can verify content integrity against courses.revision.
+  const revision = hash(corpus);
+  snapshots.push({ course, revision, corpus });
   tables.courses.push({
     id: course,
     manifest,
-    revision: hash(rows.filter((p) => p.course === course)),
+    revision,
     final_scope: data.finalScope ?? null,
   });
-  for (const d of docs.filter((d) => d.course === course)) {
+  for (const d of courseDocs) {
     const { source, r2_key, ...metadata } = d;
     if (!fs.existsSync(source) && !fs.existsSync(root + d.sha256))
       throw Error(d.file);
@@ -92,6 +113,33 @@ for (const course of new Set(docs.map((d) => d.course))) {
       tables.practice_questions.push({ course, version, ordinal, payload }),
     );
   }
+}
+const snapshotDir = fs.mkdtempSync(path.join(os.tmpdir(), "oucop-corpus-"));
+try {
+  for (const { course, revision, corpus } of snapshots) {
+    const file = path.join(snapshotDir, `${course}-${revision}.json`);
+    fs.writeFileSync(file, JSON.stringify(corpus));
+    const key = `course-pdfs/finals/${course}/corpus-${revision}.json`;
+    execFileSync(
+      "node",
+      [
+        "node_modules/wrangler/bin/wrangler.js",
+        "r2",
+        "object",
+        "put",
+        key,
+        "--file",
+        file,
+        "--remote",
+        "--content-type",
+        "application/json",
+      ],
+      { stdio: "inherit" },
+    );
+    console.log("snapshot", key);
+  }
+} finally {
+  fs.rmSync(snapshotDir, { recursive: true, force: true });
 }
 for (const [table, items] of Object.entries(tables)) {
   for (let i = 0; i < items.length; i += 150) {

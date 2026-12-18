@@ -1,6 +1,7 @@
 import { study } from "@/db";
 import { env } from "cloudflare:workers";
 import { getAccount } from "@/app/account";
+import { meteredBucket } from "@/lib/subrequest-budget";
 
 export const config = env as typeof env & {
   OU_LITELLM_API_KEY?: string;
@@ -49,7 +50,10 @@ export const config = env as typeof env & {
 };
 
 export function db() { return study; }
-export function bucket() { return env.COURSE_PDFS; }
+export function bucket() {
+  const value = env.COURSE_PDFS;
+  return value ? meteredBucket(value) : value;
+}
 
 export function assertSameOrigin(request: Request) {
   const method = request.method.toUpperCase();
