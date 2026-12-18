@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import { nextMenuItemIndex } from "../hooks/use-anchored-popover";
 import { nextRovingRadioIndex } from "../hooks/use-roving-radio";
 import { resolveNextTrapFocusIndex } from "../hooks/use-modal-focus-trap";
+import {
+  EXAM_SHORTCUT_BLOCK_SELECTOR,
+  isExamShortcutBlockedTarget,
+  parseShortcutPreference,
+} from "../lib/finals/exam-shortcuts";
 
 // 1. Anchored popover menu item navigation (ArrowDown, ArrowUp, Home, End)
 assert.equal(nextMenuItemIndex(-1, 6, "ArrowDown"), 0);
@@ -43,5 +48,31 @@ assert.equal(resolveNextTrapFocusIndex(-1, 5, true), 4); // escaped focus -> las
 assert.equal(resolveNextTrapFocusIndex(0, 1, false), 0); // single item stays trapped
 assert.equal(resolveNextTrapFocusIndex(0, 1, true), 0);
 assert.equal(resolveNextTrapFocusIndex(0, 0, false), null);
+
+// 4. Exam single-key shortcuts: form/interactive controls suppress shortcuts and
+//    the character-shortcut preference has an explicit persisted opt-out.
+for (const token of ["input", "textarea", "select", "button", "a[href]", "summary", "[contenteditable", "[role]", "dialog[open]"]) {
+  assert.ok(EXAM_SHORTCUT_BLOCK_SELECTOR.includes(token), `shortcut blocker includes ${token}`);
+}
+assert.equal(
+  isExamShortcutBlockedTarget({ closest: (selector) => selector === EXAM_SHORTCUT_BLOCK_SELECTOR ? {} : null }),
+  true,
+  "form controls, links, buttons, summaries, contenteditable and role elements block shortcuts",
+);
+assert.equal(
+  isExamShortcutBlockedTarget({ isContentEditable: true }),
+  true,
+  "contenteditable descendants block shortcuts",
+);
+assert.equal(
+  isExamShortcutBlockedTarget({ parentElement: { closest: () => ({}) } }),
+  true,
+  "non-element keydown targets traverse to their parent element",
+);
+assert.equal(isExamShortcutBlockedTarget({ closest: () => null }), false);
+assert.equal(isExamShortcutBlockedTarget(null), false);
+assert.equal(parseShortcutPreference(null), true, "shortcuts are enabled by default");
+assert.equal(parseShortcutPreference("on"), true);
+assert.equal(parseShortcutPreference("off"), false, "explicit opt-out persists");
 
 console.log("All accessibility hook unit assertions passed.");
