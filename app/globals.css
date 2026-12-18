@@ -3712,6 +3712,6 @@
   .brand-emblem { width: 3.8rem; height: 3.2rem; object-fit: contain; flex: none; }
   .brand-copy { display: flex; flex-direction: column; line-height: 1.08; }
   .brand-subtitle { font-family: var(--font-sans), sans-serif; font-size: .61rem; font-weight: 500; letter-spacing: .025em; color: var(--muted); margin-top: .28rem; white-space: nowrap; }
-  .library-header .brand-emblem { width: clamp(4.5rem, 6vw, 6rem); height: 4.8rem; }
-  @media (max-width: 600px) { .brand-subtitle { display: none; } .library-header .brand-emblem { width: 3.8rem; height: 3.2rem; } }
+  .library-header .brand-emblem { width: clamp(6rem, 8vw, 7.5rem); height: 6rem; }
+  @media (max-width: 600px) { .brand-subtitle { display: none; } .library-header .brand-emblem { width: 5rem; height: 4rem; } }
 }
