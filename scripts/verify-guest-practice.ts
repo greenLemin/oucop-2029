@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { findCourse, reviewQuestion } from "../lib/finals/catalog";
-import { calculationDrill } from "../lib/finals/calculation-templates";
-import { selectGuestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
+import { courses, drillPool, findCourse, reviewQuestion } from "../lib/finals/catalog";
+import { calculationDrill, calculationDrillCapabilities } from "../lib/finals/calculation-templates";
+import { calculationObjectives } from "../lib/finals/custom-capabilities";
+import { finalObjectives } from "../lib/finals/final-scope";
+import { guestDrillPool, selectGuestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
 import { reconcileGuestPreset, reviewItems } from "../lib/finals/guest-store";
 import type { GuestRecord, GuestReviewItem } from "../lib/finals/guest-store";
 import type { Choice, Question } from "../lib/finals/types";
@@ -138,5 +140,46 @@ assert.equal(byId.has(qNotDue3.id), false, "not-yet-due unflagged question is ex
 assert.equal(byId.has(qNeverMissed.id), false, "never-missed unflagged question is excluded and unsubmitted attempts are ignored");
 
 }
+
+for (const summary of courses) {
+  const entry = findCourse(summary.id);
+  assert.ok(entry, `course ${summary.id} exists`);
+  const allowedIds = new Set(drillPool(entry.data).map(({ id }) => id));
+  const guestPool = guestDrillPool(entry.data, Object.keys(entry.data.exams));
+  const outOfScope = guestPool.filter(({ id }) => !allowedIds.has(id)).map(({ id }) => id);
+  assert.deepEqual(outOfScope, [], `${summary.id} guestDrillPool matches drillPool scope`);
+  const drillsOnly = guestDrillPool(entry.data, []);
+  const drillsOnlyOutOfScope = drillsOnly.filter(({ id }) => !allowedIds.has(id)).map(({ id }) => id);
+  assert.deepEqual(drillsOnlyOutOfScope, [], `${summary.id} guestDrillPool with empty versions matches drillPool scope`);
+}
+
+const biotech = findCourse("pharmaceutical-biotechnology");
+assert.ok(biotech, "Pharmaceutical Biotechnology course exists");
+const excludedBiotechObjectives = new Set([
+  "L26-LO1", "L26-LO2", "L26-LO3",
+  "L27-LO1", "L27-LO2", "L27-LO3",
+]);
+for (const versions of [Object.keys(biotech.data.exams), []]) {
+  const biotechPool = guestDrillPool(biotech.data, versions);
+  const leaked = biotechPool.filter((question) =>
+    question.objectiveIds.some((id) => excludedBiotechObjectives.has(id)),
+  );
+  assert.deepEqual(leaked.map(({ id }) => id), [], "Pharmaceutical Biotechnology omits excluded L26/L27 objectives from guestDrillPool");
+}
+
+const pp3 = findCourse("pharmacy-practice-iii");
+assert.ok(pp3, "Pharmacy Practice III course exists");
+const pp3Capabilities = calculationDrillCapabilities(pp3.id, finalObjectives(pp3.data));
+assert.equal(pp3Capabilities.supported, true, "Pharmacy Practice III supports calculation drills");
+assert.ok(pp3Capabilities.topics.length > 0, "Pharmacy Practice III exposes calculation drill topics");
+
+const biotechCapabilities = calculationDrillCapabilities(biotech.id, finalObjectives(biotech.data));
+assert.equal(biotechCapabilities.supported, false, "courses without calculation templates report unsupported");
+assert.deepEqual(biotechCapabilities.topics, [], "courses without calculation templates return empty topics");
+
+const pkCalculationObjectives = calculationObjectives("pharmacokinetics");
+assert.ok(!pkCalculationObjectives.includes("L2-LO3"), "disabled warfarin objective L2-LO3 is excluded from calculationObjectives");
+assert.ok(pkCalculationObjectives.includes("L1-LO5"), "supported pharmacokinetics calculation objectives remain included");
+assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Pharmacy Practice III calculation objective L2-LO4 is included");
 
 console.log("Guest quick-drill and calculation checks passed.");

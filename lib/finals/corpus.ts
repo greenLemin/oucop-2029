@@ -7,6 +7,7 @@ import { askTerms, tokens, excerpt, overlappingPassages } from "./evidence";
 import { fileAvailable } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
+import { canonicalQuote, normalizedQuote, quoteMatchesSource } from "./source-quote";
 import type { Evidence } from "./evidence";
 import type { CourseData, Source } from "./types";
 
@@ -203,9 +204,7 @@ export async function verifyTeachingQuote(scope: CorpusScope, source: Source, qu
   const document = scope.data.documents.find(({ id }) => id === source.documentId);
   if (!document || ["scope-guide", "exam", "exam-key", "assignment-key"].includes(document.kind) || !source.page ||
       !finalTeachingPage(scope.data, source.documentId, source.page)) return false;
-  const normalize = (text: string) => text.normalize("NFKC").replace(/\s+/gu, " ").trim();
-  const expected = normalize(quote);
-  if (!expected) return false;
+  if (!normalizedQuote(quote)) return false;
   try {
     const manifest = await manifestDigest(scope.data);
     const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal);
@@ -224,7 +223,7 @@ export async function verifyTeachingQuote(scope: CorpusScope, source: Source, qu
     signal?.throwIfAborted();
     if (error || !page) return false;
     return !["noncontent", "practice", "key"].includes(String(page.purpose)) &&
-      normalize(String(page.body)).includes(expected);
+      quoteMatchesSource(String(page.body), quote);
   } catch {
     signal?.throwIfAborted();
     return false;
@@ -627,9 +626,19 @@ export async function verifiedPracticeKeySource(
   if (!normalized?.question) return;
   const document = scope.data.documents.find(({ id, kind }) => id === examDocumentId(normalized.version, true) && kind === "exam-key");
   if (!document) return;
-  const proof = (text: string) => text.normalize("NFKC").toLowerCase().replace(/-\s*\n\s*/g, "").replace(/\s+/g, "");
-  const expected = proof(rationale);
-  if (!expected) return;
+  const compactProof = (text: string) => canonicalQuote(text).toLowerCase().replace(/\s+/gu, "");
+  const proofVariants = (text: string) => {
+    const variants = [compactProof(text)];
+    if (/[-\u2010-\u2015\u2212]\s*\n\s*/u.test(text)) {
+      variants.push(
+        compactProof(text.replace(/[-\u2010-\u2015\u2212]\s*\n\s*/gu, "")),
+        compactProof(text.replace(/[-\u2010-\u2015\u2212]\s*\n\s*/gu, "-")),
+      );
+    }
+    return variants;
+  };
+  const expectedVariants = proofVariants(rationale).filter(Boolean);
+  if (!expectedVariants.length) return;
   const { data, error } = await waitForRead(
     database()
       .from("pages")
@@ -652,7 +661,9 @@ export async function verifiedPracticeKeySource(
     inQuestion = true;
     const section = page.text.slice(start);
     const boundary = section.search(next);
-    if (proof(boundary < 0 ? section : section.slice(0, boundary)).includes(expected)) {
+    const slice = boundary < 0 ? section : section.slice(0, boundary);
+    const sectionVariants = proofVariants(slice);
+    if (expectedVariants.some((expected) => sectionVariants.some((candidate) => candidate.includes(expected)))) {
       return { documentId: document.id, page: page.page, label: document.title + " · p. " + page.page };
     }
     if (boundary >= 0) break;
