@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { OuError, parseOuJson } from "./ou-provider";
 import { tokens, type Evidence } from "./evidence";
-import { normalizedQuote, quoteMatchesSource } from "./source-quote";
 import type { TutorCitation, TutorItem, TutorMessage, TutorMode } from "./types";
 
 export type TutorReply = Pick<TutorMessage, "title" | "text" | "sources" | "citations" | "blocks" | "basis" | "unanswered" | "items" | "status" | "graded" | "retryable" | "retryAt">;
@@ -40,6 +39,10 @@ export function noTutorEvidence(): TutorReply {
   };
 }
 
+function normalizedQuote(text: string) {
+  return text.normalize("NFC").replace(/\s+/gu, " ").trim();
+}
+
 export function validateTutorCitations(
   entries: z.infer<typeof citationInput>, text: string, evidenceById: Map<string, Evidence>,
 ) {
@@ -49,7 +52,7 @@ export function validateTutorCitations(
     const result = evidenceById.get(id);
     if (!result) throw new OuError("invalid_output", undefined, undefined, "unknown_citation");
     const quote = normalizedQuote(entry.quote);
-    if (quote.length < 15 || !quoteMatchesSource(result.text, entry.quote))
+    if (quote.length < 15 || !normalizedQuote(result.text).includes(quote))
       throw new OuError("invalid_output", undefined, undefined, "quote_mismatch");
     if (!supported.has(id)) supported.set(id, { ...result, quote });
   }
