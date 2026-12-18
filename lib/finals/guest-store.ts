@@ -24,6 +24,12 @@ export type GuestAIRecord = {
   continuation?: string; artifact?: string; status: string; build?: unknown; settings?: unknown; lastError?: string; manualPause?: boolean; lease?: { owner: string; until: number };
   pendingStep?: { id: string; action: "advance" | "resume"; createdAt: number };
 };
+export type GuestAIAttemptLinks = {
+  openAttemptId: string | null;
+  latestSubmittedAttemptId: string | null;
+  hasAttempts: boolean;
+};
+export type GuestAISummary = GuestAIRecord & GuestAIAttemptLinks;
 export type GuestAIImportAttempt = {
   id: string; guestAIId: string; mode: "exam" | "study"; createdAt: number; updatedAt: number;
   deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
@@ -550,9 +556,100 @@ function aiTransact<T>(mode: IDBTransactionMode, operation: (store: IDBObjectSto
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest study data could not be saved.")); };
   }));
 }
+export function summarizeGuestAIAttempts(
+  attempts: readonly Pick<GuestRecord, "id" | "submittedAt" | "deadline" | "updatedAt">[],
+  now = Date.now(),
+): GuestAIAttemptLinks {
+  let openAttempt: Pick<GuestRecord, "id" | "updatedAt"> | undefined;
+  let latestSubmitted: Pick<GuestRecord, "id" | "submittedAt"> | undefined;
+  for (const attempt of attempts) {
+    if (attempt.submittedAt === null) {
+      if (attempt.deadline === null || attempt.deadline > now) {
+        if (
+          !openAttempt ||
+          attempt.updatedAt > openAttempt.updatedAt ||
+          (attempt.updatedAt === openAttempt.updatedAt && attempt.id > openAttempt.id)
+        ) {
+          openAttempt = attempt;
+        }
+      }
+    } else if (
+      !latestSubmitted ||
+      attempt.submittedAt > (latestSubmitted.submittedAt ?? 0) ||
+      (attempt.submittedAt === latestSubmitted.submittedAt && attempt.id > latestSubmitted.id)
+    ) {
+      latestSubmitted = attempt;
+    }
+  }
+  return {
+    openAttemptId: openAttempt?.id ?? null,
+    latestSubmittedAttemptId: latestSubmitted?.id ?? null,
+    hasAttempts: attempts.length > 0,
+  };
+}
+
 export async function listGuestAI(course: string): Promise<GuestAIRecord[]> {
   const rows = await aiTransact("readonly", (store) => store.index("course").getAll(course));
   return (rows as GuestAIRecord[]).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function listGuestAISummaries(course: string): Promise<GuestAISummary[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([aiStoreName, storeName], "readonly");
+    const aiStore = tx.objectStore(aiStoreName);
+    const attemptStore = tx.objectStore(storeName);
+    const guestAIIndex = attemptStore.index("guestAIId");
+    const summaries: GuestAISummary[] = [];
+    const now = Date.now();
+    const request = aiStore.index("course").getAll(course);
+    request.onsuccess = () => {
+      const records = (request.result as GuestAIRecord[]).sort((a, b) => b.updatedAt - a.updatedAt);
+      for (const record of records) {
+        const entry: GuestAISummary = {
+          ...record,
+          openAttemptId: null,
+          latestSubmittedAttemptId: null,
+          hasAttempts: false,
+        };
+        summaries.push(entry);
+        const attemptsRequest = guestAIIndex.getAll(record.id);
+        attemptsRequest.onsuccess = () => {
+          const linked = (attemptsRequest.result as GuestRecord[]).filter((item) => item.course === course);
+          Object.assign(entry, summarizeGuestAIAttempts(linked, now));
+        };
+      }
+    };
+    request.onerror = () => reject(request.error ?? new Error("Could not load saved guest AI exams."));
+    tx.oncomplete = () => { db.close(); resolve(summaries); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not load saved guest AI exams.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest AI exam read was interrupted.")); };
+  });
+}
+
+export async function renameGuestAI(id: string, title: string): Promise<GuestAIRecord | undefined> {
+  const trimmed = title.trim().slice(0, 80);
+  if (!trimmed) throw new Error("Enter an exam title.");
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(aiStoreName, "readwrite");
+    const store = tx.objectStore(aiStoreName);
+    let saved: GuestAIRecord | undefined;
+    const request = store.get(id);
+    request.onsuccess = () => {
+      const current = request.result as GuestAIRecord | undefined;
+      if (!current) return;
+      const build = current.build && typeof current.build === "object"
+        ? { ...(current.build as Record<string, unknown>), title: trimmed }
+        : current.build;
+      saved = { ...current, title: trimmed, build, updatedAt: Date.now() };
+      store.put(saved);
+    };
+    request.onerror = () => reject(request.error ?? new Error("Could not rename this AI exam."));
+    tx.oncomplete = () => { db.close(); resolve(saved); };
+    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not rename this AI exam.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Rename was interrupted.")); };
+  });
 }
 export async function listAllGuestAI(): Promise<GuestAIRecord[]> {
   const rows = await aiTransact("readonly", (store) => store.getAll());

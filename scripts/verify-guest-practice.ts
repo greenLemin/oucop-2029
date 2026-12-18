@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { findCourse, reviewQuestion } from "../lib/finals/catalog";
 import { calculationDrill } from "../lib/finals/calculation-templates";
 import { selectGuestDrillQuestions } from "../lib/finals/guest-practice";
-import { reconcileGuestPreset } from "../lib/finals/guest-store";
+import { hasPracticeDrills, resolvePracticeTool } from "../lib/finals/practice-tools";
+import { reconcileGuestPreset, summarizeGuestAIAttempts } from "../lib/finals/guest-store";
 import type { GuestReviewItem } from "../lib/finals/guest-store";
 
 const course = findCourse("pharmacokinetics");
@@ -38,4 +39,30 @@ const legacy = reconcileGuestPreset({
 assert.equal(legacy?.kind, "drill");
 assert.equal(legacy?.version, null);
 assert.equal(legacy?.questions.length, 33);
+
+assert.equal(hasPracticeDrills(false, []), false, "custom-only courses without calculation templates hide drills");
+assert.equal(hasPracticeDrills(true, []), true, "courses with premade exams allow drills");
+assert.equal(hasPracticeDrills(false, ["Clearance"]), true, "courses with calculation templates allow drills");
+assert.equal(resolvePracticeTool("drills", false, []), "ai", "stale ?tool=drills falls back to ai when no premade or calculations exist");
+assert.equal(resolvePracticeTool("drills", true, []), "drills", "drills tool resolves when premade exists");
+assert.equal(resolvePracticeTool("premade", false, []), "ai", "premade falls back to ai when no premade exists");
+assert.equal(resolvePracticeTool(undefined, true, []), "premade", "default tool is premade when premade exists");
+
+const now = 10_000;
+const aiSummary = summarizeGuestAIAttempts([
+  { id: "att-expired", submittedAt: null, deadline: now - 1, updatedAt: now - 10 },
+  { id: "att-open-older", submittedAt: null, deadline: now + 5000, updatedAt: now - 50 },
+  { id: "att-open-latest", submittedAt: null, deadline: null, updatedAt: now - 5 },
+  { id: "att-sub-older", submittedAt: now - 500, deadline: null, updatedAt: now - 500 },
+  { id: "att-sub-latest", submittedAt: now - 100, deadline: null, updatedAt: now - 100 },
+], now);
+assert.equal(aiSummary.openAttemptId, "att-open-latest", "links latest unexpired open attempt");
+assert.equal(aiSummary.latestSubmittedAttemptId, "att-sub-latest", "links latest submitted attempt");
+assert.equal(aiSummary.hasAttempts, true, "marks hasAttempts true when linked attempts exist");
+assert.deepEqual(summarizeGuestAIAttempts([], now), {
+  openAttemptId: null,
+  latestSubmittedAttemptId: null,
+  hasAttempts: false,
+});
+
 console.log("Guest quick-drill and calculation checks passed.");

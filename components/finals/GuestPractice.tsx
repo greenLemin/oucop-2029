@@ -3,12 +3,13 @@ import {sourceLink as reviewSourceLink} from "@/lib/finals/links";
 import StudyDesk from "./StudyDesk";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, Bookmark, CheckCircle2, ChevronDown, MessageCircle, RotateCcw } from "lucide-react";
+import { AlertCircle, Bookmark, CheckCircle2, ChevronDown, MessageCircle } from "lucide-react";
 import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemptContext } from "@/lib/finals/guest-store";
 import { calculationDrill, eligibleTemplates } from "@/lib/finals/calculation-templates";
 import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
+import { resolvePracticeTool, type PracticeTool } from "@/lib/finals/practice-tools";
 import { Exam, type GuestExamTransport } from "./Exam";
 import { courseApi, courseLink } from "@/lib/finals/links";
 import {
@@ -17,8 +18,8 @@ import {
 } from "@/lib/finals/guest-store";
 import { messageFrom, readData } from "./client";
 import { GuestAIExams } from "./GuestAIExams";
-import { ExamSettings, PremadePicker } from "./PremadePicker";
-import { Notice, PracticeChoices, type PracticeTool } from "./Shared";
+import { PracticeWorkspace, type PracticeAdapter } from "./PracticeWorkspace";
+import { Notice } from "./Shared";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 
@@ -46,31 +47,37 @@ function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestB
 }
 
 export function GuestPractice({
-  documents, course, examDetails, revisions, drillableIds, calculationDocuments = [], objectives, historicalObjectives = objectives, formulaPages, pointsPerQuestion, suggestedMinutes, customOnly,
+  documents, course, examDetails, revisions, drillableIds, calculationDocuments = [], calculationTopics, objectives, historicalObjectives = objectives, formulaPages, pointsPerQuestion, suggestedMinutes, customOnly,
   hasPremade, practicePdf, initialAttempt, initialQuestion, initialSection,
 }: {
   documents: import("@/lib/finals/types").DocumentSummary[]; course: string; examDetails: PracticeFormat["versions"]; revisions: GuestBanks["revisions"]; drillableIds: string[];
   calculationDocuments?: { id: string; title: string }[];
+  calculationTopics?: string[];
   objectives: Objective[]; historicalObjectives?: Objective[]; formulaPages: Record<string, number>; pointsPerQuestion?: number; suggestedMinutes?: number; customOnly?: boolean;
   hasPremade: boolean; practicePdf?: string;
   initialAttempt?: string; initialQuestion?: string; initialSection: Section;
 }) {
   const versions = Object.keys(examDetails);
+  const resolvedCalculationTopics = useMemo(
+    () =>
+      calculationTopics ??
+      [...new Set(objectives.map(({ topic }) => topic))].filter(
+        (topic) => eligibleTemplates(course, objectives.filter((item) => item.topic === topic)).length > 0,
+      ),
+    [calculationTopics, course, objectives],
+  );
   const correctionsUnavailable = !revisions;
   const currentBanks = useMemo(() => courseBanks(course, revisions), [course, revisions]);
-  const [version, setVersion] = useState(versions[0] ?? "");
-  const [mode, setMode] = useState<"exam" | "study">("exam");
-  const [minutes, setMinutes] = useState("");
-  const [focus, setFocus] = useState("mixed");
-  useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
-  const [calculationFocus, setCalculationFocus] = useState("mixed");
   const { section: reviewSection, filter, navigate } = useReviewNavigation();
   const [visibleReviewCount, setVisibleReviewCount] = useState(10);
   const [onlyUnpracticed, setOnlyUnpracticed] = useState(false);
-  const [section, setSection] = useState<Section>(initialSection);
+  const [section, setSection] = useState<Section>(() =>
+    initialSection === "review" ? "review" : resolvePracticeTool(initialSection, hasPremade, resolvedCalculationTopics),
+  );
   const [selectedId, setSelectedId] = useState(initialAttempt ?? "");
   const [selectedQuestion, setSelectedQuestion] = useState(initialQuestion ?? "");
   const [unfinished, setUnfinished] = useState<GuestAttemptSummary>();
+  const [expiredAttempt, setExpiredAttempt] = useState<GuestAttemptSummary>();
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [history, setHistory] = useState<GuestAttemptSummary[]>([]);
   const [reviewItems, setReviewItems] = useState<GuestReviewItem[]>([]);
@@ -106,7 +113,7 @@ export function GuestPractice({
     location.assign(url);
   }, [course]);
 
-  const chooseSection = useCallback((next: Section) => {
+  const choosePracticeTool = useCallback((next: PracticeTool) => {
     setSelectedQuestion("");
     setSelectedId("");
     setSection(next);
@@ -118,13 +125,15 @@ export function GuestPractice({
       const params = new URLSearchParams(window.location.search);
       setSelectedId(params.get("attempt") ?? "");
       setSelectedQuestion(params.get("question") ?? "");
-      const tool = params.get("tool");
-      setSection(params.get("view") === "review" ? "review" :
-        tool === "ai" || tool === "drills" || tool === "premade" ? tool : !hasPremade ? "ai" : "premade");
+      setSection(
+        params.get("view") === "review"
+          ? "review"
+          : resolvePracticeTool(params.get("tool"), hasPremade, resolvedCalculationTopics),
+      );
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [hasPremade]);
+  }, [hasPremade, resolvedCalculationTopics]);
 
   // The exam owns its current attempt. Loading history here would regrade the
   // entire course in the background on every answer and cursor change.
@@ -134,8 +143,10 @@ export function GuestPractice({
     const refresh = () => {
       void guestDashboard(course, objectives, currentBanks).then(({ attempts, review, contexts, staleCount }) => {
         if (!active) return;
+        const now = Date.now();
         setHistory(attempts);
-        setUnfinished(attempts.find(item => !item.submittedAt && (!item.deadline || item.deadline > Date.now())));
+        setUnfinished(attempts.find(item => !item.submittedAt && (!item.deadline || item.deadline > now)));
+        setExpiredAttempt(attempts.find(item => !item.submittedAt && item.deadline !== null && item.deadline <= now));
         setReviewItems(review);
         setStaleReviewCount(staleCount);
         setContexts(contexts);
@@ -153,12 +164,12 @@ export function GuestPractice({
     };
   }, [course, currentBanks, objectives, selectedId]);
 
-  const openExam = async () => {
+  const openExam = async ({ version, mode, minutes }: { version: string; mode: "exam" | "study"; minutes?: number }) => {
     if (!version || busy || correctionsUnavailable) return;
     setBusy(true); setError("");
     try {
       const bank = await currentBanks.load(version);
-      const item = await startGuestAttempt(course, version, bank.questions, mode, minutes ? Number(minutes) : undefined, bank.revision);
+      const item = await startGuestAttempt(course, version, bank.questions, mode, minutes, bank.revision);
       openAttempt(item.id);
     } catch (cause) { setError("Could not start this exam. Try again. " + messageFrom(cause)); }
     finally { setBusy(false); }
@@ -185,9 +196,9 @@ export function GuestPractice({
     } catch (cause) { setError("Could not start this drill. Try again. " + messageFrom(cause)); }
     finally { setBusy(false); }
   };
-  const startQuickDrill = (topic: string) => {
+  const startQuickDrill = async (topic: string) => {
     const title = topic === "mixed" ? "Mixed practice" : objectives.find(o => o.id === topic)?.title ?? topic;
-    void makeDrill("Quick drill · " + title, "catalog", async () => {
+    await makeDrill("Quick drill · " + title, "catalog", async () => {
       const response = await fetch(courseApi(course) + "/guest-bank?pool=drills", {
         cache: "no-store", signal: AbortSignal.timeout(15000),
       });
@@ -195,11 +206,10 @@ export function GuestPractice({
       return selectGuestDrillQuestions({}, questions, objectives, topic, reviewItems);
     });
   };
-  const startCalculationDrill = () => {
-    void makeDrill("Calculation drill · " + (calculationFocus === "mixed" ? "Mixed calculations" : calculationFocus),
+  const startCalculationDrill = async (calculationFocus: string) => {
+    await makeDrill("Calculation drill · " + (calculationFocus === "mixed" ? "Mixed calculations" : calculationFocus),
       "calculation", () => calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []));
   };
-  const hasCalculationDrills = eligibleTemplates(course, objectives).length > 0;
   const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));
   const visibleReview = filteredReview.slice(0, visibleReviewCount);
   const objectiveCoverage = useMemo(() => {
@@ -273,67 +283,74 @@ export function GuestPractice({
     .sort((a, b) => Number(Boolean(a.submittedAt)) - Number(Boolean(b.submittedAt)) ||
       (b.submittedAt ?? b.updatedAt) - (a.submittedAt ?? a.updatedAt));
 
+  if (section !== "review") {
+    const format: PracticeFormat = {
+      versions: examDetails,
+      suggestedMinutes,
+      formulaPages,
+      pointsPerQuestion,
+    };
+    const adapter: PracticeAdapter = {
+      data: {
+        open: unfinished ?? null,
+        expired: expiredAttempt ?? null,
+        versionActivity,
+        history,
+        loadingHistory,
+      },
+      error,
+      premadeUnavailable: correctionsUnavailable ? (
+        <Notice error>
+          Exam corrections are temporarily unavailable. Your saved work is still here.{" "}
+          <button className="inline-action" type="button" onClick={() => location.reload()}>
+            Try again
+          </button>
+          {practicePdf && (
+            <>
+              {" "}·{" "}
+              <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">
+                Open practice PDF
+              </a>
+            </>
+          )}
+        </Notice>
+      ) : undefined,
+      startPremade: openExam,
+      startQuickDrill,
+      startCalculationDrill,
+      openAttempt: (id) => openAttempt(id),
+      onToolChange: choosePracticeTool,
+      aiWorkspace: ({ onPremade }) => (
+        <GuestAIExams
+          documents={documents}
+          coverage={objectiveCoverage}
+          course={course}
+          objectives={objectives}
+          customOnly={customOnly}
+          onLaunch={launchAIExam}
+          onPremade={onPremade}
+        />
+      ),
+    };
+
+    return (
+      <PracticeWorkspace
+        course={course}
+        documents={calculationDocuments}
+        objectives={objectives}
+        versions={versions}
+        format={format}
+        calculationTopics={resolvedCalculationTopics}
+        initialTool={section}
+        premadeName="guest-version"
+        adapter={adapter}
+      />
+    );
+  }
+
   return <div className="workspace">
-    {section !== "review" && <PracticeChoices selected={section} onSelect={chooseSection} hasPremade={hasPremade} hasDrills />}
     {error && <Notice error>{error}</Notice>}
-    {section !== "review" && unfinished && <div className="resume">
-      <div><strong>{unfinished.title}</strong><p>{unfinished.answered} of {unfinished.total} answered</p></div>
-      <button className="button secondary" type="button" onClick={() => openAttempt(unfinished.id)}>Resume</button>
-    </div>}
-    {section === "premade" &&
-      <section className="panel practice-primary guest-primary" aria-labelledby="guest-practice-title">
-        <h2 id="guest-practice-title">Choose an exam</h2>
-        {correctionsUnavailable ? <Notice error>Exam corrections are temporarily unavailable. Your saved work is still here.{" "}
-          <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
-          {practicePdf && <> · <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a></>}
-        </Notice> : !versions.length ? <Notice>No premade exams are available for this course yet.</Notice> : <div className="form-stack">
-          <PremadePicker activity={versionActivity} course={course} versions={versions} details={examDetails}
-            minutes={suggestedMinutes} points={pointsPerQuestion}
-            value={version} onSelect={setVersion} documents={calculationDocuments} name="guest-version" />
-          <ExamSettings version={version} mode={mode} minutes={minutes}
-            setMode={setMode} setMinutes={setMinutes} busy={busy} onStart={() => void openExam()} />
-        </div>}
-      </section>}
-
-    {section !== "review" && <div className="ai-workspace" hidden={section !== "ai"}>
-      <GuestAIExams documents={documents} coverage={objectiveCoverage} course={course} objectives={objectives} customOnly={customOnly} onLaunch={launchAIExam}
-        onPremade={hasPremade ? () => chooseSection("premade") : undefined} />
-    </div>}
-
-    {(section === "premade" || section === "ai") &&
-      <AttemptHistory course={course} loading={loadingHistory} attempts={history} open={openAttempt} />
-    }
-
-    {section === "drills" && <>
-      <section className="panel" aria-labelledby="guest-drill-title">
-        <div className="panel-heading"><RotateCcw size={20} aria-hidden="true" /><h2 id="guest-drill-title">Quick drills</h2></div>
-        <p>Practice up to 10 questions with immediate feedback. Recently missed questions appear first.</p>
-        <div className="form-stack">
-          <label className="field">What to practice<select value={focus} onChange={(event) => setFocus(event.target.value)}>
-            <option value="mixed">Mixed practice</option>
-            {[...new Set(objectives.map(({ topic }) => topic))].map((topic) => <optgroup key={topic} label={topic}>
-              <option value={topic}>All {topic}</option>
-              {objectives.filter((item) => item.topic === topic).map((item) => <option key={item.id} value={item.id}>{item.id} · {item.title}</option>)}
-            </optgroup>)}
-          </select></label>
-          <button className="button primary" type="button" disabled={busy} onClick={() => startQuickDrill(focus)}>{busy ? "Starting…" : "Start quick drill"}</button>
-        </div>
-        {hasCalculationDrills && <div className="calculation-drill" aria-labelledby="guest-calculation-title">
-          <h3 id="guest-calculation-title">Practice calculations</h3>
-          <p>Three written problems with fresh values and immediate feedback.</p>
-          <label className="field narrow">Calculation topic<select value={calculationFocus} onChange={(event) => setCalculationFocus(event.target.value)}>
-            <option value="mixed">Mixed calculations</option>
-            {[...new Set(objectives.map(({ topic }) => topic))].filter((topic) => eligibleTemplates(course, objectives.filter((item) => item.topic === topic)).length > 0)
-              .map((topic) => <option key={topic} value={topic}>{topic}</option>)}
-          </select></label>
-          <button className="button secondary" type="button" disabled={busy} onClick={startCalculationDrill}>{busy ? "Starting…" : "Start calculation drill"}</button>
-        </div>}
-      </section>
-      <AttemptHistory course={course} loading={loadingHistory} attempts={history.filter(({ kind }) => kind === "drill")} open={openAttempt} />
-    </>}
-
-    {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} historyCount={history.length} objectives={objectiveCoverage.length} />
+    <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} historyCount={history.length} objectives={objectiveCoverage.length} />
       {reviewSection === "queue" && <>
       {!loadingHistory && <StudyDesk course={course} coverage={objectiveCoverage} dueCount={due.length}
         onDue={async()=>{if(busy)return;setBusy(true);try{openAttempt((await startGuestReview(course,due.map(i=>({attemptId:i.attemptId,qid:i.question.id})),currentBanks)).id)}catch(e){setError(messageFrom(e))}finally{setBusy(false)}}}
@@ -448,37 +465,5 @@ export function GuestPractice({
 
         {reviewSection === "history" && <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
       </div>
-    </>}
   </div>;
-}
-
-function AttemptHistory({ attempts, open, course, loading }: {
-  attempts: GuestAttemptSummary[]; open: (id: string) => void; course: string; loading: boolean;
-}) {
-  if (loading) return <p role="status" className="muted">Checking for saved attempts…</p>;
-  if (!attempts.length) return null;
-  return <section className="ledger-section" aria-labelledby="guest-history-title">
-    <div className="ledger-heading">
-      <div className="ledger-heading-title">
-        <h2 id="guest-history-title">Recent attempts</h2>
-      </div>
-      <a className="text-link history-link" href={courseLink(course) + "?view=review&section=history"}>View all history</a>
-    </div>
-    <ul className="content-list">{attempts.slice(0, 3).map((item) => {
-      const pct = item.submittedAt && item.total ? Math.round(((item.score ?? 0) / item.total) * 100) : null;
-      const tone = pct === null ? "" : pct >= 80 ? "correct" : pct >= 60 ? "missed" : "danger";
-      return <li className="content-row" key={item.id}>
-        <div>
-          <strong>{item.title}</strong>
-          <p>{item.needsRefresh ? "Could not verify the answer key. Your progress is saved." : item.submittedAt ? `${item.score ?? 0}/${item.total} correct` : `${item.answered}/${item.total} answered`}</p>
-        </div>
-        <div className="button-row" style={{ flex: "none" }}>
-          {pct !== null && !item.needsRefresh && <span className={"status-tag " + tone}>{pct}%</span>}
-          <button className="button secondary small" type="button" onClick={() => open(item.id)}>
-            {item.needsRefresh && item.submittedAt ? "Retry" : item.submittedAt ? "Results" : "Resume"}
-          </button>
-        </div>
-      </li>;
-    })}</ul>
-  </section>;
 }
