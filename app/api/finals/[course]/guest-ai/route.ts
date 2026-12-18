@@ -68,7 +68,7 @@ const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("pause"), continuation: z.string().min(1).max(1_850_000) }),
   z.object({ action: z.literal("delete"), continuation: z.string().min(1).max(1_850_000) }),
   z.object({ action: z.literal("report-question"), category: z.enum(reportCategories), attemptId: z.string().uuid(),
-    source: reportSource }),
+    source: reportSource, comment: z.string().trim().max(600).optional() }),
   z.object({ action: z.literal("tutor"), mode: z.enum(tutorModes), text: z.string().trim().max(1100), topic: z.string().trim().min(1).max(115).optional(),
     history: tutorHistory.optional(), explanation: guestExplanation.optional(), objectiveResults: objectiveResults.optional() }),
 ]);
@@ -187,10 +187,11 @@ export async function POST(request: Request, context: Context) {
       const revision=effective.revisions[item.id]??originalRevision(course,item.id);
       const id = crypto.randomUUID();
       const now = Date.now();
+      const comment = action.comment?.trim() || null;
       await db().prepare(`INSERT INTO finals_question_reports
-        (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
-        .bind(id, course, identity, question.id, reporterId, action.attemptId, revision, action.category,
+        (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,comment,status,lease,lease_until,detail,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`)
+        .bind(id, course, identity, question.id, reporterId, action.attemptId, revision, action.category, comment,
           "needs_owner", null, 0, "Guest report · " + question.stem.slice(0, 500), now, now).run();
       const saved = await db().prepare(`SELECT id,status,detail FROM finals_question_reports
         WHERE course=? AND subject=? AND question_id=? AND based_on=?`)

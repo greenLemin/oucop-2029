@@ -51,12 +51,13 @@ export type GuestExamTransport = {
   retryMissed?: () => Promise<void>;
   load: (signal?: AbortSignal) => Promise<Attempt>;
   mutate: (body: Record<string, unknown>) => Promise<Attempt>;
-  reportQuestion: (body: { qid: string; category: string }) => Promise<{ id: string; status: string; detail: string | null }>;
+  reportQuestion: (body: { qid: string; category: string; comment?: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
 export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, guestTransport }: {
   customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; guestTransport?: GuestExamTransport;
 }) {
+  const { items: studyItems, save: saveStudy, status: studyStatus } = useStudy(course);
   const [attempt, setAttempt] = useState<Attempt>();
   const [index, setIndex] = useState(0);
   const [now, setNow] = useState(0);
@@ -617,6 +618,33 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             Check answer
           </button>
         )}
+        <div className={styles.confidenceRow} role="group" aria-label="Confidence">
+          <span className={styles.confidenceLabel}>Confidence</span>
+          {(["Unsure", "Getting there", "Confident"] as const).map((label, levelIndex) => {
+            const confidenceId = "confidence:" + current.id;
+            const level = levelIndex + 1;
+            return (
+              <button
+                key={label}
+                type="button"
+                className="filter-chip"
+                disabled={studyStatus === "Loading…"}
+                aria-pressed={studyItems.some((item) => item.id === confidenceId && item.confidence === level)}
+                onClick={() => saveStudy({
+                  kind: "note",
+                  id: confidenceId,
+                  confidence: level,
+                  title: label,
+                  body: "",
+                  ...(review?.objectiveIds ? { objectiveIds: review.objectiveIds } : {}),
+                  updatedAt: Date.now(),
+                })}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
         {review && <Feedback guest={guest} course={course} review={review} question={current.id}
           attempt={attempt.id} tutor={tutor + "&question=" + encodeURIComponent(current.id)}
@@ -756,8 +784,6 @@ function Feedback({ guest, course, review, question, attempt, tutor, guestReport
   guestReport?: GuestExamTransport["reportQuestion"];
 }) {
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
-  const {items,save,status}=useStudy(course);
-  const confidenceId="confidence:"+question;
   const tone = review.correct ? "good" : review.response ? "wrong" : "caution";
   const Icon = review.correct ? CheckCircle2 : review.response ? XCircle : AlertCircle;
 
@@ -784,9 +810,6 @@ function Feedback({ guest, course, review, question, attempt, tutor, guestReport
         <a className="button secondary small" href={tutor+"&mode=quiz"}>Similar questions</a>
         <a className="button secondary small" href={tutor+"&mode=cards"}>Make flashcards</a>
       </div>
-      <div className="button-row" role="group" aria-label="Confidence"><span>Confidence</span>
-        {["Unsure","Getting there","Confident"].map((label,index)=><button key={label} className="filter-chip" disabled={status==="Loading…"} aria-pressed={items.some(i=>i.id===confidenceId&&i.confidence===index+1)} onClick={()=>save({kind:"note",id:confidenceId,confidence:index+1,title:label,body:"",objectiveIds:review.objectiveIds,updatedAt:Date.now()})}>{label}</button>)}
-      </div>
     </details>
     <div className="feedback-footer">
       {(
@@ -796,7 +819,7 @@ function Feedback({ guest, course, review, question, attempt, tutor, guestReport
         </a>
       )}
       {guest && guestReport
-        ? <GuestQuestionReport key={question} questionId={question} send={(qid, category) => guestReport({ qid, category })} />
+        ? <GuestQuestionReport key={question} questionId={question} send={(qid, category, comment) => guestReport({ qid, category, comment })} />
         : <QuestionReport key={question} course={course} attemptId={attempt} questionId={question} />}
     </div>
   </div>;

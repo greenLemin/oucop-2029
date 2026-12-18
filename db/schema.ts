@@ -137,6 +137,7 @@ export const finalsQuestionReports = sqliteTable("finals_question_reports", {
   attemptId: text("attempt_id").notNull(),
   basedOn: text("based_on").notNull(),
   category: text("category").notNull(),
+  comment: text("comment"),
   status: text("status").notNull(),
   lease: text("lease"),
   leaseUntil: integer("lease_until").notNull().default(0),

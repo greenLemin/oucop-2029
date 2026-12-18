@@ -17,5 +17,7 @@
 .checks label { display:flex; align-items:center; gap:.6rem; min-height:44px; }
 .checks input { width:20px; height:20px; }
 .pre { white-space:pre-wrap; }
+.undoToast { display:flex; align-items:center; justify-content:space-between; gap:.75rem; flex-wrap:wrap; padding:.75rem 1rem; border:1px solid var(--line-strong, var(--line)); border-radius:12px; background:var(--surface); box-shadow:0 6px 20px rgba(0,0,0,.08); }
+.undoToast button { cursor:pointer; min-height:44px; padding:.45rem .9rem; border:1px solid var(--accent, var(--control-line)); border-radius:8px; background:var(--surface); color:var(--accent, inherit); font:inherit; font-weight:600; }
 @media(max-width:700px) { .grid { grid-template-columns:1fr; } .heading { flex-wrap:wrap; } }
 @media print { :global(body):has(.printing) * { visibility:hidden; } .printing .printSelected,.printing .printSelected * { visibility:visible; } .printing .printSelected { position:absolute; inset:0; border:0; background:var(--surface); } .printing .printSelected button { display:none; } }

@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { StudyItem } from '@/lib/finals/study-items';
 import { nextReview, planSteps, studyPriorities, type Coverage } from '@/lib/finals/study-plan';
 import { useStudy } from './useStudy';
@@ -18,6 +18,22 @@ export default function StudyDesk({ course, coverage, misses, onDue, dueCount }:
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [printId, setPrintId] = useState<string | null>(null);
+  const [undoEntry, setUndoEntry] = useState<{ item: StudyItem; deletedAt: number } | null>(null);
+  const undoTimer = useRef<number | null>(null);
+  useEffect(() => () => { if (undoTimer.current !== null) window.clearTimeout(undoTimer.current); }, []);
+  const deleteSaved = (item: StudyItem) => {
+    const deletedAt = Math.max(timestamp(), item.updatedAt + 1);
+    if (undoTimer.current !== null) window.clearTimeout(undoTimer.current);
+    remove(item.id);
+    setUndoEntry({ item: { ...item }, deletedAt });
+    undoTimer.current = window.setTimeout(() => { setUndoEntry(null); undoTimer.current = null; }, 6000);
+  };
+  const undoDelete = () => {
+    if (!undoEntry) return;
+    if (undoTimer.current !== null) { window.clearTimeout(undoTimer.current); undoTimer.current = null; }
+    save({ ...undoEntry.item, deleted: false, updatedAt: Math.max(timestamp(), undoEntry.deletedAt + 1) });
+    setUndoEntry(null);
+  };
   const confidence = Object.fromEntries(items.filter(i => i.id.startsWith('confidence:')).map(i => [i.id.slice(11), i.confidence || 0]));
   const priorities = studyPriorities(coverage, misses, confidence);
   const focus = priorities[0];
@@ -44,6 +60,7 @@ export default function StudyDesk({ course, coverage, misses, onDue, dueCount }:
     </div>
     <details className={styles.panel}><summary>Mistake notebook · {misses.length}</summary><p>Keep a note about what you want to remember next time.</p>{!misses.length && <p>No mistakes or flagged questions yet.</p>}{misses.map(m => { const id = `mistake:${m.attemptId}:${m.id}`; const note = items.find(i => i.id === id); const put = (patch:Partial<StudyItem>) => save({ id, kind:'note', title:m.stem, body:'', ...note, ...patch, updatedAt:timestamp() }); return <details className={styles.entry} key={id}><summary>{m.stem}</summary>{m.response && <p>Your answer: {m.response}</p>}{m.rationale && <p>{m.rationale}</p>}<div className={styles.links}><a href={`?attempt=${encodeURIComponent(m.attemptId)}&question=${encodeURIComponent(m.id)}`}>Review question</a>{m.objectiveIds[0] && <a href={`?tool=drills&objective=${encodeURIComponent(m.objectiveIds[0])}`}>Practice similar questions</a>}{m.sourceHref && <a href={m.sourceHref}>{m.sourceLabel || 'Source'}</a>}</div><label>Error category <select value={note?.category || ''} onChange={e => put({category:e.target.value})}><option value="">Choose a category</option><option>Knowledge gap</option><option>Misread question</option><option>Calculation</option><option>Confused concepts</option><option>Other</option></select></label><label>My note <textarea value={note?.body || ''} onChange={e => put({body:e.target.value})} placeholder="What will you remember?"/></label></details>; })}</details>
     <details className={styles.panel} open={due.length > 0}><summary>Review cards · {due.length} due</summary>{!due.length && <p>No cards due right now.</p>}{due.map(card => <div className={styles.entry} key={card.id}><strong>{card.title}</strong>{revealed[card.id] && <><p>{card.body}</p><div className={styles.links}>{sources(card)}</div></>}<div className={styles.actions}><button onClick={() => setRevealed({...revealed,[card.id]:!revealed[card.id]})}>{revealed[card.id] ? 'Hide answer' : 'Reveal answer'}</button>{revealed[card.id] && <><button onClick={() => update(card,{streak:0,dueAt:nextReview(0)})}>Review again</button><button onClick={() => update(card,{streak:(card.streak || 0)+1,dueAt:nextReview((card.streak || 0)+1)})}>Remembered</button></>}<button onClick={() => { setEditing(card.id); setDraft(card.body); }}>Edit</button><button onClick={() => update(card,{suspended:true})}>Suspend</button></div>{editing === card.id && <><textarea aria-label="Edit card answer" value={draft} onChange={e => setDraft(e.target.value)}/><button onClick={() => { update(card,{body:draft}); setEditing(null); }}>Save card</button></>}</div>)}<details><summary>Upcoming cards · {future.length}</summary>{future.map(card => <p key={card.id}>{card.title} · {new Date(card.dueAt!).toLocaleDateString()} {sources(card)}</p>)}</details><details><summary>Suspended cards · {items.filter(i => i.kind === 'card' && i.suspended).length}</summary>{items.filter(i => i.kind === 'card' && i.suspended).map(i => <p key={i.id}>{i.title} <button onClick={() => update(i,{suspended:false})}>Resume</button></p>)}</details></details>
-    <details className={styles.panel}><summary>Saved guides and quizzes · {saved.length}</summary>{!saved.length && <p>Saved guides and quizzes will appear here.</p>}{saved.map(i => <div className={`${styles.entry} ${printId === i.id ? styles.printSelected : ''}`} key={i.id}><strong>{i.title}</strong><p>{i.kind === 'guide' ? 'Study guide' : 'Quiz'}</p>{i.body && <p className={styles.pre}>{i.body}</p>}<div className={styles.links}>{sources(i)}</div><div className={styles.actions}>{i.href && <a href={i.href}>Open</a>}{i.kind === 'guide' && <button onClick={() => printGuide(i.id)}>Print guide</button>}<button onClick={() => remove(i.id)}>Delete</button></div></div>)}</details>
+    <details className={styles.panel}><summary>Saved guides and quizzes · {saved.length}</summary>{!saved.length && <p>Saved guides and quizzes will appear here.</p>}{saved.map(i => <div className={`${styles.entry} ${printId === i.id ? styles.printSelected : ''}`} key={i.id}><strong>{i.title}</strong><p>{i.kind === 'guide' ? 'Study guide' : 'Quiz'}</p>{i.body && <p className={styles.pre}>{i.body}</p>}<div className={styles.links}>{sources(i)}</div><div className={styles.actions}>{i.href && <a href={i.href}>Open</a>}{i.kind === 'guide' && <button onClick={() => printGuide(i.id)}>Print guide</button>}<button type="button" onClick={() => deleteSaved(i)}>Delete</button></div></div>)}</details>
+    {undoEntry && <div className={styles.undoToast} role="status" aria-live="polite"><span>Deleted “{undoEntry.item.title || (undoEntry.item.kind === 'guide' ? 'Study guide' : 'Quiz')}”.</span><button type="button" onClick={undoDelete}>Undo</button></div>}
   </section>;
 }
