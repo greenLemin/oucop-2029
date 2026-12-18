@@ -23,6 +23,7 @@ export async function uploadFile(
   file: File,
   duration?: number,
   apiBase = "/api/chat",
+  signal?: AbortSignal,
 ): Promise<string> {
   const base =
     apiBase + "/threads/" + encodeURIComponent(thread) + "/attachments";
@@ -36,6 +37,7 @@ export async function uploadFile(
         method: "POST",
         headers: { "Content-Type": file.type || "application/octet-stream" },
         body: file,
+        signal,
       },
     );
     return r.attachment!.id;
@@ -47,6 +49,7 @@ export async function uploadFile(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   if (id) {
     try {
@@ -88,9 +91,10 @@ export async function uploadFile(
       method: "PUT",
       headers: { "Content-Type": "application/octet-stream" },
       body: file.slice(offset, Math.min(offset + PART, file.size)),
+      signal,
     });
   }
-  await request(base + "/" + id + "/complete", json({}));
+  await request(base + "/" + id + "/complete", { ...json({}), signal });
   localStorage.removeItem(key);
   return id;
 }
