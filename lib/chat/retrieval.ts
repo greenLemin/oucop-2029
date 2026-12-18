@@ -293,23 +293,28 @@ async function privateSearch(
   semantic: { alias: string; values: number[] } | undefined,
   signal: AbortSignal,
 ) {
-  const { results } = await chunksAt(
+  const chunksPromise = chunksAt(
     thread,
     owner,
     files.map(({ id }) => id),
     termQuery,
   );
   const hits = new Map<string, number>();
-  if (!semantic || !files.length)
+  if (!semantic || !files.length) {
+    const { results } = await chunksPromise;
     return { chunks: results, hits, matchedMedia: [] as string[] };
+  }
   const scope = files.map(() => "?").join(",");
-  const { results: shards } = await db()
-    .prepare(
-      `SELECT object_key FROM chat_vector_shards
+  const [{ results }, { results: shards }] = await Promise.all([
+    chunksPromise,
+    db()
+      .prepare(
+        `SELECT object_key FROM chat_vector_shards
     WHERE model=? AND attachment_id IN (${scope}) ORDER BY ordinal LIMIT 48`,
-    )
-    .bind(semantic.alias, ...files.map(({ id }) => id))
-    .all<{ object_key: string }>();
+      )
+      .bind(semantic.alias, ...files.map(({ id }) => id))
+      .all<{ object_key: string }>(),
+  ]);
   const query = vector(semantic.values);
   for (let i = 0; i < shards.length; i += 4) {
     signal.throwIfAborted();
@@ -359,27 +364,32 @@ async function searchHistory(
   semantic: { alias: string; values: number[] } | undefined,
 ) {
   const ancestorIds = new Set(history.map(({ id }) => id));
-  const lexical = fts
-    ? (
-        await db()
+  const [lexical, vectorRows] = await Promise.all([
+    fts
+      ? db()
           .prepare(
             `SELECT id FROM chat_messages WHERE search @@ websearch_to_tsquery('english',?) AND thread_id=?
       ORDER BY id LIMIT 30`,
           )
           .bind(fts, thread)
           .all<{ id: string }>()
-      ).results
-    : [];
-  const semanticMatches: string[] = [];
-  if (semantic && history.length) {
-    const query = vector(semantic.values);
-    const { results } = await db()
-      .prepare(
-        `SELECT v.message_id AS id,v."values" AS data FROM chat_history_vectors v
+          .then(({ results }) => results)
+      : Promise.resolve([] as { id: string }[]),
+    semantic && history.length
+      ? db()
+          .prepare(
+            `SELECT v.message_id AS id,v."values" AS data FROM chat_history_vectors v
       JOIN chat_messages m ON m.id=v.message_id WHERE v.thread_id=? AND v.model=? ORDER BY m.created_at DESC LIMIT 700`,
-      )
-      .bind(thread, semantic.alias)
-      .all<{ id: string; data: number[] }>();
+          )
+          .bind(thread, semantic.alias)
+          .all<{ id: string; data: number[] }>()
+          .then(({ results }) => results)
+      : Promise.resolve([] as { id: string; data: number[] }[]),
+  ]);
+  const semanticMatches: string[] = [];
+  if (semantic && vectorRows.length) {
+    const query = vector(semantic.values);
+    const results = vectorRows;
     semanticMatches.push(
       ...results
         .filter(({ id }) => ancestorIds.has(id))
@@ -608,6 +618,11 @@ export async function retrieveContext(input: {
   const mediaParts: ChatContent[] = [];
   const preprocessingDeadline = Date.now() + 54_000;
   let mediaBytes = 0;
+  const acceptedMedia: {
+    attachment: Attachment;
+    kind: MediaKind;
+    explicitlySelected: boolean;
+  }[] = [];
   for (const attachment of referenced) {
     const kind = mediaKind(attachment);
     const explicitlySelected = selected.has(attachment.id) || chosen.has(attachment.id);
@@ -625,7 +640,15 @@ export async function retrieveContext(input: {
       continue;
     }
     mediaBytes += attachment.size;
-    const part = await toMedia(attachment, signal);
+    acceptedMedia.push({ attachment, kind, explicitlySelected });
+  }
+  const loadedMedia = await Promise.all(
+    acceptedMedia.map(async (item) => ({
+      ...item,
+      part: await toMedia(item.attachment, signal),
+    })),
+  );
+  for (const { attachment, kind, explicitlySelected, part } of loadedMedia) {
     const { href } = fileLink(thread, attachment, undefined, input.course);
     if (input.model.media.includes(kind)) {
       mediaParts.push(
