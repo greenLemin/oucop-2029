@@ -227,6 +227,88 @@ function runStudyBatch(statements) {
   return out;
 }
 
+function admitAiCall(params) {
+  const now = Number(params.p_now);
+  const windowStart = Number(params.p_window_start);
+  const callId = String(params.p_call_id);
+  const admissionExpires = Number(params.p_admission_expires_at);
+  const activeExpires = Number(params.p_active_expires_at);
+  let hash = 0;
+  for (const ch of callId) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
+  const stripe = hash & 15;
+  const checks = [];
+  const addExact = (scopeKey, perMinute, concurrent, deniedScope) => {
+    if (scopeKey == null) return;
+    const key = String(scopeKey);
+    checks.push({
+      scopeKey: key,
+      legacy: key,
+      exact: true,
+      perMinute: Number(perMinute),
+      concurrent: Number(concurrent),
+      deniedScope,
+    });
+  };
+  addExact(params.p_user_scope, params.p_user_per_minute, params.p_user_concurrent, "user");
+  addExact(params.p_anon_ip_scope, params.p_anon_ip_per_minute, params.p_anon_ip_concurrent, "anon-ip");
+  addExact(params.p_ip_scope, params.p_ip_per_minute, params.p_ip_concurrent, "ip");
+  if (params.p_anon_global_per_minute != null) {
+    checks.push({
+      scopeKey: `anon-global:${stripe}`,
+      legacy: "anon-global",
+      exact: false,
+      perMinute: Number(params.p_anon_global_per_minute),
+      concurrent: Number(params.p_anon_global_concurrent),
+      deniedScope: "anon-global",
+    });
+  }
+  checks.push({
+    scopeKey: `global:${stripe}`,
+    legacy: "global",
+    exact: false,
+    perMinute: Number(params.p_global_per_minute),
+    concurrent: Number(params.p_global_concurrent),
+    deniedScope: "global",
+  });
+
+  sqlite.prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").run(now);
+  sqlite.prepare("DELETE FROM finals_ai_active WHERE expires_at<=?").run(now);
+  const rateCount = (check) =>
+    check.exact
+      ? sqlite.prepare(
+          "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?",
+        ).get(check.scopeKey, windowStart, now).c
+      : sqlite.prepare(
+          "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE (scope_key=? OR scope_key LIKE ?) AND window_start=? AND expires_at>?",
+        ).get(check.legacy, check.legacy + ":%", windowStart, now).c;
+  const concurrentCount = (check) =>
+    check.exact
+      ? sqlite.prepare(
+          "SELECT COUNT(*) AS c FROM finals_ai_active WHERE scope_key=? AND expires_at>?",
+        ).get(check.scopeKey, now).c
+      : sqlite.prepare(
+          "SELECT COUNT(*) AS c FROM finals_ai_active WHERE (scope_key=? OR scope_key LIKE ?) AND expires_at>?",
+        ).get(check.legacy, check.legacy + ":%", now).c;
+
+  for (const check of checks) {
+    if (Number(rateCount(check)) >= check.perMinute) {
+      return { admitted: false, scope: check.deniedScope, kind: "rate" };
+    }
+    if (Number(concurrentCount(check)) >= check.concurrent) {
+      return { admitted: false, scope: check.deniedScope, kind: "concurrency" };
+    }
+  }
+  for (const check of checks) {
+    sqlite.prepare(
+      "INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) VALUES (?,?,?,?)",
+    ).run(callId, check.scopeKey, windowStart, admissionExpires);
+    sqlite.prepare(
+      "INSERT INTO finals_ai_active(call_id,scope_key,expires_at) VALUES (?,?,?)",
+    ).run(callId, check.scopeKey, activeExpires);
+  }
+  return { admitted: true };
+}
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
   if (url.pathname === "/auth/v1/user") {
@@ -267,6 +349,14 @@ const server = createServer(async (req, res) => {
       res.writeHead(400, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ message: error.message, code: "P0001" }));
     }
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/admit_ai_call" && req.method === "POST") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(admitAiCall(body)));
     return;
   }
   if (url.pathname === "/chat/completions" && req.method === "POST") {
@@ -1335,6 +1425,30 @@ try {
     await limitsWorker.dispose();
   }
   console.log("PASS 17: invalid/negative write-limit env values are parsed with finite floor fallback");
+
+  // 18. The 0007 study_batch rewrite preserves the 0004 advisory lock marker
+  // used by guestQuotaLock() and guest report admission batches.
+  const migrationSource = readFileSync(
+    "supabase/migrations/202612180007_ai_admission_and_study_batch.sql",
+    "utf8",
+  );
+  const batchStart = migrationSource.indexOf(
+    "create or replace function public.study_batch",
+  );
+  const batchSql = migrationSource.slice(batchStart);
+  assert.match(
+    batchSql,
+    /if statements::text like '%INSERT INTO finals_ai_admissions%' then\s+perform pg_advisory_xact_lock\(290010\);/,
+    "0007 study_batch must keep the 0004 admission marker lock",
+  );
+  assert.ok(
+    batchSql.indexOf("pg_advisory_xact_lock(290010)") <
+      batchSql.indexOf("for item in select * from jsonb_array_elements(statements)"),
+    "admission marker lock must be acquired before statement execution",
+  );
+  assert.match(batchSql, /revoke all on function public\.study_batch\(jsonb\) from public, anon, authenticated;/);
+  assert.match(batchSql, /grant execute on function public\.study_batch\(jsonb\) to service_role;/);
+  console.log("PASS 18: 0007 study_batch retains guest admission advisory-lock marker and grants");
   console.log("ALL GUEST CHAT QUOTA & RATE LIMIT CHECKS PASSED");
 } finally {
   await mf.dispose();
