@@ -14,6 +14,7 @@ import { accountSignInPath, accountSignOutPath } from "@/lib/account-links";
 import { courseLink } from "@/lib/finals/links";
 import { AppearanceControl } from "./Appearance";
 import { useAnchoredMenu } from "@/hooks/use-anchored-menu";
+import { SrOnly } from "@/components/ui/sr-only";
 
 type FocusContext = { label: string; href: string };
 export type HeaderCourseOption = { id: string; title: string; code?: string };
@@ -36,9 +37,9 @@ function CourseSwitcher({
         className="course-switcher-trigger"
         popoverTarget={id}
         aria-expanded={open}
-        aria-label={`Switch course, current: ${currentCourse.title}`}
       >
-        <span className="course-switcher-label">{currentCourse.title}</span>
+        <span className="course-switcher-label">Courses</span>
+        <SrOnly>{`, current: ${currentCourse.title}`}</SrOnly>
         <ChevronDown size={14} aria-hidden="true" />
       </button>
 

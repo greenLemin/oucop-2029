@@ -91,14 +91,14 @@ export function AppearanceControl({
         className={variant === "sidebar" ? "theme-sidebar-row" : "theme-trigger"}
         popoverTarget={id}
         aria-expanded={open}
-        aria-label={variant === "sidebar" ? `Appearance: ${activeLabel}` : "Appearance"}
+        aria-label={variant === "icon" ? "Appearance" : undefined}
         title="Appearance"
         disabled={preference === null}
       >
         <TriggerIcon size={variant === "sidebar" ? 15 : 18} aria-hidden="true" />
         {variant === "sidebar" && (
           <>
-            <span>Appearance</span>
+            <span>Appearance</span>{" "}
             <span className="theme-sidebar-hint">{activeLabel}</span>
           </>
         )}
