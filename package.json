@@ -14,12 +14,13 @@
     "verify:final-sync": "npx tsx scripts/verify-final-exam-sync.ts",
     "verify:pda": "npx tsx scripts/verify-pda.ts data/principles-of-drug-action-ii.json",
     "verify:guest-practice": "npx tsx scripts/verify-guest-practice.ts",
+    "verify:storage-gc": "npx tsx scripts/verify-storage-gc.ts",
     "verify:waituntil-cleanup": "npx tsx scripts/verify-waituntil-cleanup.ts",
     "verify:chat": "node --env-file=.dev.vars scripts/migration/verify.mjs https://migration-oucop-2029.jacobalmeida200211.workers.dev --embedding",
     "verify:worker-size": "node scripts/verify-worker-size.mjs",
     "verify:body-caps": "npx tsx scripts/verify-body-caps.ts",
     "verify:contrast": "node scripts/verify-contrast-tokens.mjs",
-    "verify:ai-exam": "npm run build && npm run verify:contrast && npm run verify:final-sync && npm run verify:pda && npm run verify:guest-practice && npm run verify:waituntil-cleanup && npm run verify:worker-size && npm run verify:body-caps && tsx scripts/verify-quote-quality.ts && tsc --noEmit && npm run lint && wrangler deploy --dry-run",
+    "verify:ai-exam": "npm run build && npm run verify:contrast && npm run verify:final-sync && npm run verify:pda && npm run verify:guest-practice && npm run verify:storage-gc && npm run verify:waituntil-cleanup && npm run verify:worker-size && npm run verify:body-caps && tsx scripts/verify-quote-quality.ts && tsc --noEmit && npm run lint && wrangler deploy --dry-run",
     "verify:preview": "npm run verify:classmate && npm run verify:chat && node scripts/migration/guest.mjs https://migration-oucop-2029.jacobalmeida200211.workers.dev"
   },
   "dependencies": {
