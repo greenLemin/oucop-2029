@@ -306,7 +306,7 @@
   gap: 0.75rem;
   padding: 0 1rem;
   background: color-mix(in srgb, var(--paper) 92%, transparent);
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(14px);
 }
 
 .chat-topbar-left,
@@ -327,6 +327,8 @@
   font-weight: 650;
   color: var(--ink);
   margin: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .chat-title-btn {
@@ -420,9 +422,9 @@
 }
 
 .chat-welcome h2 {
-  font-family: var(--font-display), var(--font-sans), sans-serif;
+  font-family: var(--font-title), serif;
   font-size: clamp(1.75rem, 3.6vw, 2.35rem);
-  font-weight: 700;
+  font-weight: 500;
   line-height: 1.15;
   letter-spacing: -0.02em;
   color: var(--ink);
@@ -2053,6 +2055,7 @@
 }
 
 .chat-course-link {
+  flex: 0 1 auto;
   min-width: 0;
   max-width: min(46vw, 32rem);
   overflow: hidden;
