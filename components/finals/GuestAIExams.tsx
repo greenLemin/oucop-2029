@@ -3,7 +3,8 @@
 const currentTimestamp = () => Date.now();
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CheckCircle2, Clock, Eye, LoaderCircle, Pause, Play, Sparkles, Trash2 } from "lucide-react";
+import { CheckCircle2, ChevronDown, Clock, Eye, LoaderCircle, Pause, Play, Sparkles, Trash2 } from "lucide-react";
+import { handoffFocus } from "@/hooks/focus-handoff";
 import type { DocumentSummary, Objective, Question } from "@/lib/finals/types";
 import type { CustomFocus, CustomSettings, ProviderProgress } from "@/lib/finals/custom-types";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
@@ -98,6 +99,9 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(item => item.id === id)) { setScope("objectives"); setFocusIds([id]); } }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [mode, setMode] = useState<CustomSettings["mode"]>("exam");
   const [minutes, setMinutes] = useState("");
+  const builderHeadingRef = useRef<HTMLHeadingElement>(null);
+  const settingsDetailsRef = useRef<HTMLDetailsElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState("");
   const [activeId, setActiveId] = useState("");
@@ -377,7 +381,9 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     setScope(settings.focus.kind); setFocusIds(settings.focus.kind === "all" ? [] : settings.focus.ids);
     setMode(settings.mode); setMinutes(settings.minutes ? String(settings.minutes) : "");
     setExtras({ preset: settings.preset, difficulty: settings.difficulty, documentIds: settings.documentIds });
+    if (settingsDetailsRef.current) settingsDetailsRef.current.open = true;
     document.getElementById("guest-ai-title")?.scrollIntoView({ behavior: "smooth" });
+    handoffFocus(() => titleInputRef.current ?? builderHeadingRef.current);
   };
 
   const launch = async (row: GuestAIRecord) => {
@@ -422,7 +428,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     <section className="panel ai-builder-panel" aria-labelledby="guest-ai-title">
       <div className="panel-heading">
         <Sparkles size={20} aria-hidden="true" />
-        <h2 id="guest-ai-title">Build an AI practice exam</h2>
+        <h2 id="guest-ai-title" ref={builderHeadingRef} tabIndex={-1}>Build an AI practice exam</h2>
       </div>
       <p>Generate custom questions from course materials. Drafts save in this browser.</p>
       {error && <Notice error>{error}</Notice>}
@@ -440,15 +446,23 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
           <label className="field">Question count<select value={boundedTotal} onChange={(event) => { const value = Number(event.target.value); setExtras((current) => ({ ...current, preset: "custom" })); setTotal(value); setCalculations((before) => Math.min(before, value)); }}>{countChoices.map((count) => <option key={count} value={count}>{count} {count === 1 ? "question" : "questions"}</option>)}</select></label>
           {canCalculate && <label className="field">Calculation questions<select value={effectiveCalculations} onChange={(event) => { setExtras((current) => ({ ...current, preset: "custom" })); setCalculations(Number(event.target.value)); }}>{Array.from({ length: boundedTotal + 1 }, (_, value) => value).map((count) => <option key={count} value={count}>{count}</option>)}</select></label>}
         </div>
-        <div className="form-pair">
-          <label className="field">Feedback<select value={mode} onChange={(event) => { setExtras((current) => ({ ...current, preset: "custom" })); setMode(event.target.value === "study" ? "study" : "exam"); }}>
-            <option value="exam">After submission</option><option value="study">After each question</option>
-          </select></label>
-          <label className="field">Timer<select value={minutes} onChange={(event) => { setExtras((current) => ({ ...current, preset: "custom" })); setMinutes(event.target.value); }}>
-            <option value="">Untimed</option>{[15, 30, 45, 60, 75, 90, 100, 120, 180, 240].map((value) => <option key={value} value={value}>{value} minutes</option>)}
-          </select></label>
-        </div>
-        <label className="field">Exam title (optional)<input maxLength={80} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="AI practice exam" /></label>
+        <details ref={settingsDetailsRef} className="builder-options">
+          <summary>
+            <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
+            Exam settings
+          </summary>
+          <div className="form-stack">
+            <label className="field">Exam title (optional)<input ref={titleInputRef} maxLength={80} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="AI practice exam" /></label>
+            <div className="form-pair">
+              <label className="field">Feedback<select value={mode} onChange={(event) => { setExtras((current) => ({ ...current, preset: "custom" })); setMode(event.target.value === "study" ? "study" : "exam"); }}>
+                <option value="exam">After submission</option><option value="study">After each question</option>
+              </select></label>
+              <label className="field">Timer<select value={minutes} onChange={(event) => { setExtras((current) => ({ ...current, preset: "custom" })); setMinutes(event.target.value); }}>
+                <option value="">Untimed</option>{[15, 30, 45, 60, 75, 90, 100, 120, 180, 240].map((value) => <option key={value} value={value}>{value} minutes</option>)}
+              </select></label>
+            </div>
+          </div>
+        </details>
         <div className="custom-actions">
           <button className="button primary" type="button" disabled={Boolean(busy) || Boolean(activeId) || !selectionValid} onClick={() => void create()}>{busy === "create" ? "Starting…" : "Generate exam"}</button>
         </div>
