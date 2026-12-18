@@ -10,11 +10,11 @@ import { attemptLink, getData, messageFrom, postData } from "./client";
 import { Empty, Notice, type PracticeTool } from "./Shared";
 import { AsyncLoadingState, RecoverableErrorBanner } from "@/components/ui/async-state";
 import { CustomExams } from "./CustomExams";
+import { ObjectivesPanel } from "./ObjectivesPanel";
 import { PracticeWorkspace, type PracticeAdapter } from "./PracticeWorkspace";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 import { SrOnly } from "@/components/ui/sr-only";
-import { ObjectivesList } from "./ObjectivesList";
 
 function useStart(course: string) {
   const request = useRef<{ key: string; id: string } | undefined>(undefined);
@@ -120,8 +120,8 @@ type ReviewData = {
 };
 type AttemptsData = { attempts: AttemptSummary[]; more: boolean };
 
-export function Review({ customOnly, hasPreset, course, objectives }: {
-  customOnly?: boolean; hasPreset: boolean; course: string; objectives: Objective[];
+export function Review({ customOnly, hasPreset, course, documents, objectives }: {
+  customOnly?: boolean; hasPreset: boolean; course: string; documents: DocumentSummary[]; objectives: Objective[];
 }) {
   const [review, setReview] = useState<ReviewData>();
   const [history, setHistory] = useState<AttemptsData>();
@@ -334,13 +334,19 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
         </section>
       )}
       {section === "objectives" && review && (
-        <ObjectivesList
-          coverage={coverage}
+        <ObjectivesPanel
+          course={course}
+          objectives={coverage}
+          documents={documents}
+          hasPreset={hasPreset}
+          busy={start.busy}
+          onPractice={(objectiveId) => void start.start({ mode: "study", focus: objectiveId })}
+          headerAction={
+            <a className="button secondary small" href={courseLink(course) + "?view=tutor&focus=plan"}>
+              Study plan
+            </a>
+          }
           titleId="objectives-title"
-          studyPlanHref={courseLink(course) + "?view=tutor&focus=plan"}
-          canPractice={hasPreset}
-          practiceBusy={start.busy}
-          onPractice={(id) => void start.start({ mode: "study", focus: id })}
         />
       )}
 

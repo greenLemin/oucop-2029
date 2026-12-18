@@ -19,12 +19,12 @@ import {
 } from "@/lib/finals/guest-store";
 import { messageFrom, readData } from "./client";
 import { GuestAIExams } from "./GuestAIExams";
+import { ObjectivesPanel } from "./ObjectivesPanel";
 import { PracticeWorkspace, type PracticeAdapter } from "./PracticeWorkspace";
 import { Notice } from "./Shared";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 import { ActionEmptyState, AsyncLoadingState } from "@/components/ui/async-state";
-import { ObjectivesList } from "./ObjectivesList";
 
 type Section = PracticeTool | "review";
 
@@ -515,12 +515,14 @@ export function GuestPractice({
       </section>}
       <div>
         {reviewSection === "objectives" && (
-          <ObjectivesList
-            coverage={objectiveCoverage}
-            titleId="guest-objectives-title"
-            canPractice
-            practiceBusy={busy}
+          <ObjectivesPanel
+            course={course}
+            objectives={objectiveCoverage}
+            documents={documents}
+            hasPreset={hasPremade}
+            busy={busy}
             onPractice={startQuickDrill}
+            titleId="guest-objectives-title"
           />
         )}
 
