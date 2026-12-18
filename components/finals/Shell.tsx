@@ -49,7 +49,6 @@ function CourseSwitcher({
         className="app-popover app-popover-courses"
         data-placement="bottom"
         data-align="start"
-        role="dialog"
         aria-label="Switch course"
         onKeyDown={onKeyDown}
       >
