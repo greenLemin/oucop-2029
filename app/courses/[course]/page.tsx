@@ -13,7 +13,7 @@ import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestCoursePractice } from "@/lib/finals/attempts";
 import { eligibleTemplates } from "@/lib/finals/calculation-templates";
-import { config, isOwner } from "@/lib/finals/db";
+import { isOwner } from "@/lib/finals/db";
 import { guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
 import { courseLink, sourceLink } from "@/lib/finals/links";
 
@@ -144,7 +144,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
         signedIn={Boolean(user)}
         showChat={canChat}
         returnTo={returnTo}
-        owner={Boolean(user && config.FINALS_MAINTENANCE === "true" && isOwner(user))}
+        owner={Boolean(user && isOwner(user))}
         currentCourse={{ id: course, title: catalog.title, code: catalog.code }}
         courses={courseList}
         focus={attemptId ? { label: catalog.title, href: get("section") === "history" || get("section") === "queue"

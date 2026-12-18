@@ -1,4 +1,4 @@
-import { requireChat } from "@/lib/chat/access";
+import { COPY } from "@/lib/copy";
 import { backfillPublicHealthScores } from "@/lib/finals/attempts";
 import { findCourse, findDocument } from "@/lib/finals/catalog";
 import { config, errorResponse, FinalsError, json, requireOwner } from "@/lib/finals/db";
@@ -30,7 +30,7 @@ export async function GET(request: Request) {
   try {
     const search = new URL(request.url).searchParams;
     if (search.get("view") === "question-reports" || search.get("view") === "question-report") {
-      await requireChat(request);
+      await requireOwner(request);
       return json(search.get("view") === "question-reports" ? await listQuestionReports() : await inspectQuestionReport(reportId(search)));
     }
     if (search.get("view") === "verify-files") {
@@ -57,7 +57,7 @@ export async function POST(request: Request) {
     const params = new URL(request.url).searchParams;
     const action = params.get("action");
     if (action === "question-report-probe" || action === "retry-question-report" || action === "rollback-question-report" || action === "approve-question-report" || action === "reject-question-report") {
-      const owner = await requireChat(request);
+      const owner = await requireOwner(request);
       if (action === "question-report-probe") return json(await probeQuestionReport(owner.userId));
       const id = reportId(params);
       return json(action === "retry-question-report" ? await retryQuestionReport(id) : action === "rollback-question-report" ? await rollbackQuestionReport(id) : await decideQuestionReport(id, action === "approve-question-report"));
@@ -68,7 +68,7 @@ export async function POST(request: Request) {
       if (profile !== "primary" && profile !== "alternate")
         throw new FinalsError("Choose the primary or alternate builder profile.", 400);
       const cycle = Number.parseInt(params.get("cycle") ?? "1", 10);
-      if (![1, 2, 3].includes(cycle)) throw new FinalsError("Choose a builder canary cycle from one to three.", 400);
+      if (![1, 2, 3].includes(cycle)) throw new FinalsError(COPY.examBuilder.invalidTestCycle, 400);
       return json(await probeBuilderProfile(owner.userId, profile,
         AbortSignal.any([request.signal, AbortSignal.timeout(160_000)]),
         request.headers.get("cf-connecting-ip") ?? undefined, cycle));

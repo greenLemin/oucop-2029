@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { COPY } from "@/lib/copy";
 import { messageFrom, readData } from "./client";
 import type { QuestionView, Source } from "@/lib/finals/types";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -40,8 +41,8 @@ export function QuestionReportAdmin() {
       if (id) params.set("id", id);
       const result = await readData<{ detail?: string }>(await fetch("/api/finals-admin?" + params, { method: "POST" }));
       setMessage(result.detail ?? (action === "question-report-probe"
-        ? "LiteLLM selected the expected answer and verified its citations."
-        : "Report status refreshed."));
+        ? COPY.questionMaintenance.testReviewSuccess
+        : COPY.questionMaintenance.reportRefreshed));
       setOpenReport(undefined);
       await load();
     } catch (cause) {
@@ -62,39 +63,7 @@ export function QuestionReportAdmin() {
     }
   }
 
-  async function regrade() {
-    setBusy(true);
-    setError("");
-    setMessage("");
-    let cursor: string | null = null;
-    let scanned = 0;
-    let updated = 0;
-    try {
-      do {
-        const params = new URLSearchParams({ action: "regrade-php-q11" });
-        if (cursor) params.set("cursor", cursor);
-        const response = await fetch("/api/finals-admin?" + params, { method: "POST" });
-        const batch = await readData<{ scanned: number; updated: number; next: string | null }>(response);
-        cursor = batch.next;
-        scanned += batch.scanned;
-        updated += batch.updated;
-        setMessage(`${scanned} attempts checked · ${updated} scores refreshed`);
-      } while (cursor);
-    } catch (cause) {
-      setError(messageFrom(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return <div className="workspace">
-    <section className="panel">
-    <h2>Public Health &amp; Policy grading repair</h2>
-    <p>Refresh submitted scores for starter question 11.</p>
-    <button type="button" className="button secondary" disabled={busy} onClick={() => void regrade()}>
-      {busy ? "Checking attempts…" : "Refresh affected scores"}
-    </button>
-    </section>
     <section className="panel">
       <div className="panel-split">
         <div><h2>Question reports</h2>
@@ -102,7 +71,7 @@ export function QuestionReportAdmin() {
         </div>
         <div className="button-row">
           <button type="button" className="button secondary small" disabled={busy} onClick={() => void load()}>Refresh reports</button>
-          <button type="button" className="button secondary" disabled={busy} onClick={() => void reportAction("question-report-probe")}>Run LiteLLM check</button>
+          <button type="button" className="button secondary" disabled={busy} onClick={() => void reportAction("question-report-probe")}>{COPY.questionMaintenance.testReviewButton}</button>
         </div>
       </div>
       {message && <Notice>{message}</Notice>}

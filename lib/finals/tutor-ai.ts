@@ -1,3 +1,4 @@
+import { COPY } from "../copy";
 import { completeWithOu, OuError, ouBytes } from "./ou-provider";
 import type { OuRequest } from "./ou-provider";
 import { config, db, FinalsError } from "./db";
@@ -188,7 +189,7 @@ export async function generateTutorReply(input: TutorPrompt & {
   input.signal?.throwIfAborted();
   if (input.pool === "diagnostic") {
     const detail = failure instanceof OuError ? failure.kind + (failure.status ? " (" + failure.status + ")" : "") + (failure.serviceCode ? " · " + failure.serviceCode : "") : "unavailable";
-    throw new FinalsError("OU LiteLLM check failed: " + detail, 503);
+    throw new FinalsError(COPY.courseSetup.probeFailed(detail), 503);
   }
   throw failure ?? new OuError("unavailable");
 }

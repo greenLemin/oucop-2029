@@ -3284,6 +3284,63 @@
     margin: .85rem 0;
     list-style: none;
   }
+
+  .owner-settings-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: .25rem;
+    padding: .25rem;
+    margin-bottom: 1.25rem;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--surface-subtle);
+    max-width: 100%;
+  }
+
+  .owner-settings-tabs a {
+    min-height: 2.75rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: .5rem 1rem;
+    border-radius: 8px;
+    color: var(--muted);
+    font-family: var(--font-display), var(--font-sans), sans-serif;
+    font-size: .92rem;
+    font-weight: 550;
+    line-height: 1.2;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: background-color 120ms cubic-bezier(0.2, 0, 0, 1), color 120ms cubic-bezier(0.2, 0, 0, 1);
+  }
+
+  .owner-settings-tabs a:hover {
+    color: var(--ink);
+  }
+
+  .owner-settings-tabs a[aria-current="page"] {
+    background: var(--surface);
+    color: var(--accent-ink);
+    box-shadow: 0 1px 3px rgba(17, 19, 24, 0.08);
+  }
+
+  .owner-settings-tabs a:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  @media (max-width: 40rem) {
+    .owner-settings-tabs {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      width: 100%;
+    }
+
+    .owner-settings-tabs a {
+      padding-inline: .6rem;
+      font-size: .875rem;
+    }
+  }
 }
 
 @layer responsive {

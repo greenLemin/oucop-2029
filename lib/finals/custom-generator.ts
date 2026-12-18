@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COPY } from "../copy";
 import { allQuestions, findCourse } from "./catalog";
 import { calculationQuestion, calculationSignature, eligibleTemplates } from "./calculation-templates";
 import { lecturePages, retrieveEvidence } from "./corpus";
@@ -867,7 +868,7 @@ function resolveBuilderFailure(
       kind: "provider-throttled",
       retryAt: providerRetryAt(Math.max(1, state.providerFailure?.attempts ?? 1), error.retryAfterMs ?? 30_000),
     };
-    issue = "OU LiteLLM paused the build temporarily. Your verified questions and pending batch are saved.";
+    issue = COPY.examBuilder.rateLimitPause;
   } else if (hardPause && !providerKind && !issue) {
     issue = error.kind === "credentials" || error.kind === "budget"
       ? "The AI service configuration needs attention. Your verified questions and pending batch are saved."
@@ -886,7 +887,7 @@ export async function probeBuilderProfile(
   const courses = ["pharmaceutical-care-i-health-module", "public-health-policy", "pharmacokinetics"];
   const course = findCourse(courses[(Math.max(1, Math.min(3, cycle)) - 1) % courses.length]);
   const objective = course?.data.objectives[0];
-  if (!course || !objective) throw new FinalsError("The builder canary course is unavailable.", 503);
+  if (!course || !objective) throw new FinalsError(COPY.examBuilder.testCourseUnavailable, 503);
   const sampleHash = canarySampleHash(cycle, course.id, objective.id);
   const scope: Scope = {
     user, course: course.id, courseTitle: course.title, data: course.data, customOnly: course.customOnly, clientIp,
@@ -898,7 +899,7 @@ export async function probeBuilderProfile(
     const evidence = (await retrieveEvidence(scope, objective.title, objective.id, {
       purpose: "generation", maxExcerptChars: 470, signal,
     })).slice(0, 3);
-    if (!evidence.length) throw new FinalsError("The builder canary found no course evidence.", 503);
+    if (!evidence.length) throw new FinalsError(COPY.examBuilder.testEvidenceUnavailable, 503);
     const plan = {
       attempt: 0, model: sourceProfile.model, reasoningOptions: sourceProfile.reasoningOptions,
       jsonOnly: false, label: profileName, strategy: "json-schema", itemLimit: 1,

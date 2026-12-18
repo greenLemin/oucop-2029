@@ -720,6 +720,7 @@ export function ChatDesk({ owner, tutor }: { owner: boolean; tutor?: TutorCourse
         )}
         <StudyOptions value={preferences} set={setPreferences} busy={busy} ocr={ocr} setOcr={setOcr}/>
         <ChatComposer
+          owner={owner}
           courseTitle={tutor?.title}
           text={text}
           onTextChange={setText}

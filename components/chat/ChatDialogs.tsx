@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { COPY } from "@/lib/copy";
 import {
   skillSlug,
   type AttachmentItem,
@@ -681,11 +682,15 @@ export function ModelStatusDialog({
   onProbe: (key: string) => Promise<void>;
 }) {
   return (
-    <ModalDialog open={open} title="Model status" onClose={onClose} wide>
+    <ModalDialog
+      open={open}
+      title={COPY.chat.statusDialog.title}
+      onClose={onClose}
+      wide
+    >
       <div className="chat-dialog-stack">
         <p className="chat-dialog-copy">
-          Owner check for OU LiteLLM availability. Checks can take up to a
-          minute per model.
+          {COPY.chat.statusDialog.description}
         </p>
         <div className="chat-status-list">
           {models.map((m) => (
@@ -695,10 +700,10 @@ export function ModelStatusDialog({
                   <strong>{m.label}</strong>
                   <span className={"chat-status-pill is-" + m.status}>
                     {m.status === "verified"
-                      ? "Available"
+                      ? COPY.chat.statusDialog.available
                       : m.status === "unavailable"
-                        ? "Unavailable"
-                        : "Unchecked"}
+                        ? COPY.chat.statusDialog.unavailable
+                        : COPY.chat.statusDialog.unchecked}
                   </span>
                 </div>
                 {m.reason && <p className="chat-status-reason">{m.reason}</p>}
@@ -709,7 +714,9 @@ export function ModelStatusDialog({
                 disabled={Boolean(probingKey)}
                 onClick={() => void onProbe(m.key)}
               >
-                {probingKey === m.key ? "Checking…" : "Check"}
+                {probingKey === m.key
+                  ? COPY.chat.statusDialog.checkingButton
+                  : COPY.chat.statusDialog.checkButton}
               </button>
             </div>
           ))}
@@ -717,14 +724,16 @@ export function ModelStatusDialog({
           <div className="chat-status-row">
             <div className="chat-status-info">
               <div className="chat-status-title">
-                <strong>Semantic search (Embeddings)</strong>
+                <strong>{COPY.chat.statusDialog.smartSearchLabel}</strong>
                 <span
                   className={
                     "chat-status-pill " +
                     (embedding?.alias ? "is-verified" : "is-unavailable")
                   }
                 >
-                  {embedding?.alias ? embedding.alias : "Keyword fallback"}
+                  {embedding?.alias
+                    ? embedding.alias
+                    : COPY.chat.statusDialog.textSearchFallback}
                 </span>
               </div>
               {embedding?.reason && (
@@ -737,7 +746,9 @@ export function ModelStatusDialog({
               disabled={Boolean(probingKey)}
               onClick={() => void onProbe("embeddings")}
             >
-              {probingKey === "embeddings" ? "Checking…" : "Check"}
+              {probingKey === "embeddings"
+                ? COPY.chat.statusDialog.checkingButton
+                : COPY.chat.statusDialog.checkButton}
             </button>
           </div>
         </div>

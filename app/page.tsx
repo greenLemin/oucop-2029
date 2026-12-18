@@ -5,7 +5,7 @@ import { Bookshelf } from "@/components/finals/Bookshelf";
 import { activeCourses, findCourse } from "@/lib/finals/catalog";
 import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestLauncherPractice, latestLauncherResult } from "@/lib/finals/attempts";
-import { config, isOwner } from "@/lib/finals/db";
+import { isOwner } from "@/lib/finals/db";
 import { GuestMerge } from "@/components/finals/GuestMerge";
 
 export const dynamic = "force-dynamic";
@@ -34,16 +34,11 @@ export default async function Launcher() {
         library
         signedIn={Boolean(user)}
         showChat={canChat}
-        owner={Boolean(user && config.FINALS_MAINTENANCE === "true" && isOwner(user))}
+        owner={Boolean(user && isOwner(user))}
       />
       <main className="frame launcher" id="main-content">
         {user && <GuestMerge />}
         <Bookshelf courses={courses} signedIn={Boolean(user)} resume={resume} recent={recent} />
-        {canChat && (
-          <div className="owner-tools">
-            <a className="text-link" href={"/settings/question-reports"} rel="noreferrer">Question maintenance</a>
-          </div>
-        )}
       </main>
     </>
   );

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { COPY } from "../copy";
 import { gradedQuestion } from "./attempts";
 import { drillPool, findCourse } from "./catalog";
 import { questionTeachingPages, retrieveEvidence, verifyTeachingQuote } from "./corpus";
@@ -315,10 +316,10 @@ export async function probeQuestionReport(user: string) {
     if (decision?.correction?.answer !== publicHealthRepair.answer) throw new FinalsError("The provider check did not reach the expected verified correction.", 503);
   } catch (cause) {
     if (isFinalsError(cause)) throw cause;
-    if (cause instanceof OuError) throw new FinalsError("LiteLLM provider check failed (" + cause.kind + ").", 503);
+    if (cause instanceof OuError) throw new FinalsError(COPY.questionMaintenance.reviewCheckFailed(cause.kind), 503);
     if (cause instanceof z.ZodError) {
       const fields = [...new Set(cause.issues.map((issue) => issue.path[0]).filter((value): value is string => typeof value === "string"))];
-      throw new FinalsError("LiteLLM returned an invalid review" + (fields.length ? " (" + fields.join(", ") + ")." : "."), 503);
+      throw new FinalsError(COPY.questionMaintenance.invalidReview(fields), 503);
     }
     throw cause;
   }

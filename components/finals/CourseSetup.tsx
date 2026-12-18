@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { COPY } from "@/lib/copy";
 import { messageFrom, readData } from "./client";
 import { Notice } from "./Shared";
 
@@ -79,7 +80,7 @@ export function CourseSetup({ course, customOnly, documents }: {
     const label = profile === "primary" ? "Primary model" : "Alternate model";
     setWorking(true);
     setError("");
-    setNote("Checking the " + profile + " OU LiteLLM model…");
+    setNote(COPY.courseSetup.checkingModel(profile));
     try {
       const result = await readData<{ sources: unknown[] }>(await fetch(url + "&action=probe&profile=" + profile, { method: "POST" }));
       setNote(label + " returned a grounded answer with " + result.sources.length + " verified course " +
@@ -91,7 +92,7 @@ export function CourseSetup({ course, customOnly, documents }: {
   }
 
   async function probeBuilder(profile: "primary" | "alternate") {
-    const label = profile === "primary" ? "Primary builder" : "Alternate builder";
+    const label = COPY.courseSetup.builderLabel(profile);
     setWorking(true);
     setError("");
     const started = Date.now();
@@ -101,7 +102,7 @@ export function CourseSetup({ course, customOnly, documents }: {
     let result: { valid: boolean; streak?: number; eligible?: boolean } | undefined;
     try {
       for (let cycle = 1; cycle <= 3; cycle++) {
-        setNote(label + " canary · cycle " + cycle + " of 3…");
+        setNote(COPY.courseSetup.testingBuilderCycle(label, cycle));
         result = await readData<{ valid: boolean; streak?: number; eligible?: boolean }>(await fetch(
           url + "&action=builder-probe&profile=" + profile + "&cycle=" + cycle,
           { method: "POST", signal: controller.signal }));
@@ -146,7 +147,7 @@ export function CourseSetup({ course, customOnly, documents }: {
       } else if (action === "embed-corpus") {
         for (;;) {
           const result = await readData<CorpusStatus>(await fetch(url + "&action=embed-corpus", { method: "POST" }));
-          setNote(result.embedded + " of " + result.chunks + " chunks embedded.");
+          setNote(COPY.courseSetup.embeddedProgress(result.embedded, result.chunks));
           if (result.vectorReady) break;
           await new Promise<void>((resolve) => setTimeout(resolve, 300));
         }
@@ -177,15 +178,15 @@ export function CourseSetup({ course, customOnly, documents }: {
     </section>
     <section className="panel"><h2>Course search index</h2>
       <p>{status?.corpus ? status.corpus.documents + " documents · " + status.corpus.searchable + " searchable pages of " + status.corpus.pages +
-        " · " + (status.corpus.vectorReady ? "semantic and full-text search" : "full-text search") : "Import the verified page index to enable full-course search."}</p>
+        " · " + (status.corpus.vectorReady ? COPY.courseSetup.searchModes.smartAndText : COPY.courseSetup.searchModes.textOnly) : "Import the verified page index to enable full-course search."}</p>
       <div className="form-stack">
-        <label className="field">Course corpus JSON <input type="file" accept=".json,application/json" disabled={working}
+        <label className="field">{COPY.courseSetup.indexFileLabel} <input type="file" accept=".json,application/json" disabled={working}
           onChange={(event) => setCorpusFile(event.target.files?.[0])} /></label>
         <div className="custom-actions">
-          <button className="button primary" type="button" disabled={!corpusFile || working} onClick={() => void indexAction("import-corpus")}>Import course index</button>
-          <button className="button secondary" type="button" disabled={working} onClick={() => void indexAction("probe-embedding")}>Check OU embeddings</button>
+          <button className="button primary" type="button" disabled={!corpusFile || working} onClick={() => void indexAction("import-corpus")}>{COPY.courseSetup.importIndexButton}</button>
+          <button className="button secondary" type="button" disabled={working} onClick={() => void indexAction("probe-embedding")}>{COPY.courseSetup.checkSmartSearchButton}</button>
           {status?.corpus && !status.corpus.vectorReady && <button className="button secondary" type="button" disabled={working}
-            onClick={() => void indexAction("embed-corpus")}>Build semantic index</button>}
+            onClick={() => void indexAction("embed-corpus")}>{COPY.courseSetup.buildSmartSearchButton}</button>}
         </div>
       </div>
     </section>
@@ -195,10 +196,10 @@ export function CourseSetup({ course, customOnly, documents }: {
         <button className="button secondary" disabled={working} type="button" onClick={() => void probe("alternate")}>Check alternate model</button>
       </div>
     </section>}
-    <section className="panel"><h2>Builder verification</h2><p>Run three structured proposal and verification cycles before enabling an alternate builder model.</p>
+    <section className="panel"><h2>{COPY.courseSetup.builderHeading}</h2><p>{COPY.courseSetup.builderDescription}</p>
       <div className="button-row">
-        <button className="button secondary" disabled={working} type="button" onClick={() => void probeBuilder("primary")}>Canary primary builder</button>
-        <button className="button secondary" disabled={working} type="button" onClick={() => void probeBuilder("alternate")}>Canary alternate builder</button>
+        <button className="button secondary" disabled={working} type="button" onClick={() => void probeBuilder("primary")}>{COPY.courseSetup.testPrimaryBuilderButton}</button>
+        <button className="button secondary" disabled={working} type="button" onClick={() => void probeBuilder("alternate")}>{COPY.courseSetup.testAlternateBuilderButton}</button>
       </div>
     </section>
   </div>;

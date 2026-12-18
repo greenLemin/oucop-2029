@@ -11,6 +11,7 @@ import {
   MessageCircle,
 } from "lucide-react";
 import { accountSignInPath, accountSignOutPath } from "@/lib/account-links";
+import { COPY } from "@/lib/copy";
 import { courseLink } from "@/lib/finals/links";
 import { AppearanceControl } from "./Appearance";
 import { useAnchoredMenu } from "./popover";
@@ -168,8 +169,8 @@ export function SiteHeader({
                 </a>
               )}
               {owner && (
-                <a className="header-quiet-link hide-mobile" href="/settings/course-files">
-                  Course setup
+                <a className="header-quiet-link" href="/settings">
+                  {COPY.ownerSettings.navLabel}
                 </a>
               )}
               <AppearanceControl />

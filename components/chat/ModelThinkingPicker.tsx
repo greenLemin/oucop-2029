@@ -1,6 +1,7 @@
 "use client";
 
 import { Check, ChevronDown, Sparkles } from "lucide-react";
+import { COPY } from "@/lib/copy";
 import { useAnchoredPopover } from "./popover";
 import {
   compactModelName,
@@ -10,6 +11,7 @@ import {
 } from "./types";
 
 type Props = {
+  owner?: boolean;
   models: Model[];
   modelKey: string;
   effort: string;
@@ -18,6 +20,7 @@ type Props = {
 };
 
 export function ModelThinkingPicker({
+  owner = false,
   models,
   modelKey,
   effort,
@@ -40,15 +43,17 @@ export function ModelThinkingPicker({
         className="chat-model-pill"
         popoverTarget={id}
         aria-expanded={open}
-        disabled={disabled || verified.length === 0}
+        disabled={disabled}
         title={
           active
             ? `${active.label} · Thinking: ${effortLabel(activeEffort)}`
-            : "Select model"
+            : COPY.chat.modelPicker.unavailablePill
         }
       >
         <span className="chat-model-pill-name">
-          {active ? compactModelName(active.label) : "No model ready"}
+          {active
+            ? compactModelName(active.label)
+            : COPY.chat.modelPicker.unavailablePill}
         </span>
         {active && activeEffort && (
           <>
@@ -75,7 +80,9 @@ export function ModelThinkingPicker({
           <div className="chat-popover-heading">Model</div>
           {verified.length === 0 ? (
             <p className="chat-popover-empty">
-              No models verified yet. Check Model status in the sidebar.
+              {owner
+                ? COPY.chat.modelPicker.emptyOwner
+                : COPY.chat.modelPicker.emptyStudent}
             </p>
           ) : (
             <div className="chat-model-list" role="radiogroup" aria-label="Model">

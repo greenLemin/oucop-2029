@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { AppearanceControl } from "@/components/finals/Appearance";
+import { COPY } from "@/lib/copy";
 import type { Model, Thread } from "./types";
 
 type Props = {
@@ -195,7 +196,7 @@ export function ChatSidebar({
               onClick={onOpenModelStatus}
             >
               <Activity size={15} aria-hidden="true" />
-              <span>Model status</span>
+              <span>{COPY.chat.statusDialog.title}</span>
               <span
                 className={
                   "chat-status-dot " +

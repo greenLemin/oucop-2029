@@ -2,12 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
+import { COPY } from "@/lib/copy";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
 import { useAnchoredPopover } from "./popover";
 import type { AttachmentItem, Model, Skill } from "./types";
 
 type Props = {
+  owner?: boolean;
   courseTitle?: string;
   text: string;
   onTextChange: (value: string) => void;
@@ -363,8 +365,12 @@ export function ChatComposer(props: Props) {
                 type="button"
                 className={"chat-context-ring " + ringTone}
                 popoverTarget={ringPopoverId}
-                aria-label={`Memory used: ${Math.round(clampedPct)}%`}
-                title={`Memory: ${Math.round(clampedPct)}% used`}
+                aria-label={COPY.chat.conversationSpace.ariaLabel(
+                  Math.round(clampedPct),
+                )}
+                title={COPY.chat.conversationSpace.title(
+                  Math.round(clampedPct),
+                )}
               >
                 <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
                   <circle
@@ -397,18 +403,18 @@ export function ChatComposer(props: Props) {
                 className="chat-popover chat-ring-popover"
                 data-align="end"
               >
-                <strong>Conversation memory</strong>
+                <strong>{COPY.chat.conversationSpace.heading}</strong>
                 <p>
-                  {Math.round(clampedPct)}% of this chat’s memory window is in
-                  use.{" "}
-                  {props.hasCompacted
-                    ? "Earlier messages were automatically summarized so you can keep going."
-                    : "Older turns are summarized automatically when needed."}
+                  {COPY.chat.conversationSpace.summary(
+                    Math.round(clampedPct),
+                    props.hasCompacted,
+                  )}
                 </p>
               </div>
             </div>
 
             <ModelThinkingPicker
+              owner={props.owner}
               models={props.models}
               modelKey={props.model}
               effort={props.effort}
