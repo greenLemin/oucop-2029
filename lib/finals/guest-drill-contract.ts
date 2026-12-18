@@ -10,7 +10,7 @@ export const calculationImportItemSchema = z.object({
 }).strict();
 
 export type GuestDrillExportRecord = {
-  id: string; course: string; kind: "catalog" | "calculation"; title: string; mode: "exam" | "study";
+  id: string; course: string; kind: "catalog" | "calculation" | "review"; reviewSources?: string[]; title: string; mode: "exam" | "study";
   createdAt: number; updatedAt: number; deadline: number | null; submittedAt: number | null;
   answers: Record<string, string | Record<string, string>>; flags: string[]; checked: string[]; cursor: number;
 } & ({ questionIds: string[]; calculations?: never } | { calculations: CalculationImportItem[]; questionIds?: never });

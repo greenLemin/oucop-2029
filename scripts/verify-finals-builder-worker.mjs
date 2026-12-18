@@ -18,6 +18,7 @@ const students = Array.from({ length: 25 }, (_, i) => "fixture-student-" + i);
 const proof = "The blue classroom card is the marked reference.";
 const correct = "Blue classroom card";
 const options = [correct, "Red classroom card", "Green classroom card", "Purple classroom card"];
+const biotechOptions = [...options, "Orange classroom card"];
 const stems = [
   "Which classroom card is the marked reference for this example?",
   "Identify the official sample using the instructors’ observed label.",
@@ -29,6 +30,9 @@ const stems = [
 ];
 let providerCalls = 0;
 let proposalCount = 0;
+let fullLectureTest = false;
+const readPages = new Set();
+let longExam = false;
 let nextFailure;
 let nextVerification;
 let fixtureError;
@@ -44,7 +48,12 @@ const responseFormats = [];
 const thinkingOptions = [];
 const writeCounts = [];
 const proposalObjectives = [];
+const proposalStyles = [];
+const proposalPriorStems = [];
+const proposalCallsByObjective = new Map();
 const unavailableObjectives = new Set();
+let emptyAfterProposalCount = Number.POSITIVE_INFINITY;
+let forcedBankStem;
 
 const worker = new Miniflare({
   modules: ["index.js", ...chunks].map((file) => ({ type: "ESModule", path: fileURLToPath(new URL(file, server)) })),
@@ -71,7 +80,11 @@ const worker = new Miniflare({
       const input = JSON.parse(messages[1].content);
       if (input.task?.startsWith("Write ")) {
         proposalObjectives.push(input.objective);
-        writeCounts.push(Number(input.task.split(" ")[1]));
+        proposalStyles.push(input.style);
+        proposalPriorStems.push(...(input.priorStems ?? []));
+        const proposalNumber = (proposalCallsByObjective.get(input.objective) ?? 0) + 1;
+        proposalCallsByObjective.set(input.objective, proposalNumber);
+        writeCounts.push(Number(/^Write (?:exactly )?(\d+)/.exec(input.task)?.[1]));
         if (unavailableObjectives.has(input.objective))
           return new Response("Provider connection denied", { status: 403, headers: { "Content-Type": "text/html" } });
       }
@@ -129,7 +142,10 @@ const worker = new Miniflare({
         if (modelFailure === "shape")
           return Response.json({ choices: [{ message: { content: JSON.stringify({ unexpected: true }) }, finish_reason: "stop" }] });
       }
-      if (nextFailure) {
+      if (input.task?.startsWith("Read every")) {
+        for (const [id] of input.evidence) readPages.add(id);
+        output = { notes: "Study each lecture and its distinctions." };
+      } else if (nextFailure) {
         const { type, retryAfter } = nextFailure;
         nextFailure = undefined;
         if (type === "throttle") {
@@ -141,18 +157,31 @@ const worker = new Miniflare({
         assert.match(input.task, /^Write /);
         output = { items: [] };
       } else if (input.task?.startsWith("Write ")) {
-        const count = Number(input.task.split(" ")[1]);
+        const count = Number(/^Write (?:exactly )?(\d+)/.exec(input.task)?.[1]);
+        const proposalNumber = proposalCallsByObjective.get(input.objective) ?? 0;
         if (input.evidence) {
-          const [citation, excerpt] = input.evidence[0];
-          if (excerpt.includes(proof)) {
+          if (fullLectureTest) {
+            assert.equal(input.evidence.length, 17);
+            assert.ok(input.evidence.every(([,text,label]) => label.includes("Lecture 29") && !text.includes("EXCLUDED")));
+            assert.ok(input.evidence.some(([id]) => id === "S17"));
+          }
+          const [citation, excerpt] = fullLectureTest ? input.evidence.find(([id]) => id === "S17") : input.evidence[0];
+          const outputOptions = input.course === "Pharmaceutical Biotechnology" ? biotechOptions : options;
+          if (proposalNumber > emptyAfterProposalCount) {
+            output = { items: [] };
+          } else if (forcedBankStem) {
+            output = { items: [{ stem: forcedBankStem, options: outputOptions, answer: 0, citation }] };
+          } else if (excerpt.includes(proof)) {
             output = { items: Array.from({ length: count }, () => ({
-              stem: stems[proposalCount++ % stems.length], options, answer: 0, citation,
+              stem: longExam ? "Which observation supports the classroom result in case " + (++proposalCount) + " of series " + (100+proposalCount) + "?" : stems[proposalCount++ % stems.length], options: outputOptions, answer: 0, citation,
             })) };
           } else {
             const excerptOption = excerpt.slice(0, 70);
             output = { items: Array.from({ length: count }, () => ({
               stem: "Which statement is directly supported by the supplied course excerpt?",
-              options: [excerptOption, "An unrelated conflicting statement", "A fabricated course claim", "A citation-free assumption"],
+              options: input.course === "Pharmaceutical Biotechnology"
+                ? [excerptOption, "An unrelated conflicting statement", "A fabricated course claim", "A citation-free assumption", "A distractor not supported by the excerpt"]
+                : [excerptOption, "An unrelated conflicting statement", "A fabricated course claim", "A citation-free assumption"],
               answer: 0, citation,
             })) };
           }
@@ -175,9 +204,19 @@ const worker = new Miniflare({
           assert.ok(excerpt);
           const expected = excerpt.includes(proof) ? correct
             : item.options.find((option) => option.length >= 15 && excerpt.includes(option));
-          const answer = "ABCD"[item.options.indexOf(expected)];
+          const answer = "ABCDE"[item.options.indexOf(expected)];
           assert.ok(answer);
-          return { i: item.i, answer, quote: excerpt.includes(proof) ? proof : excerpt.slice(0, 100) };
+          const detailed = input.task.includes("Include three additional fields per item");
+          return {
+            i: item.i, answer, quote: excerpt.includes(proof) ? proof : excerpt.slice(0, 100),
+            ...(detailed ? {
+              reasoning: "The cited course evidence directly supports the selected answer.",
+              trap: "A related concept from another pathway is not the answer to this scenario.",
+              explanations: item.options.map((option) => option === expected
+                ? "This option is directly supported by the cited course evidence."
+                : "This option is not the relationship supported by the cited course evidence."),
+            } : {}),
+          };
         }) };
         nextVerification = undefined;
       } else {
@@ -219,12 +258,31 @@ async function call(user, url, { payload, status = 200 } = {}) {
 }
 
 const builder = (user, payload, status = 200, selectedCourse = course) => call(user, endpoint(selectedCourse, true), { payload, status });
-const create = (user, total, focus, status = 201, selectedCourse = course) => builder(user, {
+// Simulate drafts created by the previous release. The current grounded defaults
+// are exercised separately by verify-four-course-worker and guest-ai-worker.
+const create = async (user, total, focus, status = 201, selectedCourse = course) => {
+  const row=await builder(user, {
   action: "create", id: crypto.randomUUID(), title: "Fixture exercise",
   settings: { total, multipleChoice: total, calculations: 0, mode: "study", focus },
 }, status, selectedCourse);
-const advance = (user, { id, revision }) => builder(user, { action: "advance", id, revision }, [200, 202]);
+  if(row.id && status===201){
+    const db=await worker.getD1Database("DB");
+    await db.prepare("UPDATE finals_custom_exams SET state=json_remove(state,'$.settings.grounded') WHERE id=?").bind(row.id).run();
+    delete row.settings.grounded;
+  }
+  return row;
+};
+const advance = (user, { id, revision }, selectedCourse = course) =>
+  builder(user, { action: "advance", id, revision }, [200, 202], selectedCourse);
 const resume = (user, { id }) => builder(user, { action: "resume", id });
+const createGrounded = (user, total, focus, selectedCourse) => builder(user, {
+  action: "create", id: crypto.randomUUID(), title: "Grounded fixture exercise",
+  settings: { total, multipleChoice: total, calculations: 0, mode: "study", focus, grounded: true },
+}, 201, selectedCourse);
+async function advanceUntilSettled(user, row, selectedCourse, limit = 12) {
+  for (let step = 0; step < limit && row.status === "building"; step++) row = await advance(user, row, selectedCourse);
+  return row;
+}
 
 async function seedCorpus(bucket) {
   const data = JSON.parse(await readFile(new URL("../data/" + course + ".json", import.meta.url), "utf8"));
@@ -239,12 +297,31 @@ async function seedCorpus(bucket) {
   return { kind: "objectives", ids: [objective.id] };
 }
 
+async function seedBiotechnologyPrecisionCorpus(bucket) {
+  const courseId = customCourses[0];
+  const data = JSON.parse(await readFile(new URL("../data/" + courseId + ".json", import.meta.url), "utf8"));
+  const objectives = data.objectives.filter(({ topic }) => topic === "Precision Cancer Medicine");
+  const documents = data.documents.map(({ id, sha256, pages }) => ({ id, sha256, pages })).sort((a, b) => a.id.localeCompare(b.id));
+  const pages = Array.from({length:17}, (_,i) => ({
+    documentId: "l29-precision-cancer", page: i+1, purpose: "teaching",
+    text: proof + " marker " + (i+1) + " context".repeat(100),
+  }));
+  pages.push({documentId:"l29-precision-cancer",page:18,purpose:"practice",text:"EXCLUDED"});
+  for (let i=1;i<=6;i++) pages.push({documentId:"l28-antibodies",page:i,purpose:"teaching",text:proof+" context".repeat(6000)});
+  const manifest = createHash("sha256").update(JSON.stringify(documents.map(({ id, sha256, pages }) => [id, sha256, pages]))).digest("hex");
+  await bucket.put("finals-index/" + courseId + "/corpus.json", JSON.stringify({ course: courseId, documents, pages }), {
+    customMetadata: { revision: "builder-biotech-precision-fixture", manifest },
+  });
+  return objectives;
+}
+
 async function count(db, pool) {
   return (await db.prepare("SELECT COUNT(*) AS total FROM finals_ai_calls WHERE pool=?").bind(pool).first()).total;
 }
 
 try {
   const db = await worker.getD1Database("DB");
+  const savedState = async (row) => JSON.parse((await db.prepare("SELECT state FROM finals_custom_exams WHERE id=?").bind(row.id).first()).state);
   for (const migration of (await readdir(new URL("../drizzle/", import.meta.url)))
     .filter((name) => /^\d{4}_.*\.sql$/.test(name) && name >= "0004_").sort()) {
     const sql = await readFile(new URL("../drizzle/" + migration, import.meta.url), "utf8");
@@ -257,6 +334,82 @@ try {
   assert.equal(hybridStatus.corpusReady, false);
   assert.equal(hybridStatus.generationMode, "hybrid");
   assert.equal(hybridStatus.generationIssue, undefined);
+  const bucket = await worker.getR2Bucket("BUCKET");
+  const precisionObjectives = await seedBiotechnologyPrecisionCorpus(bucket);
+  assert.equal((await call("fixture-precision-corpus", endpoint(customCourses[0], true))).corpusReady, true,
+    "The precision fixture corpus must match the compiled course manifest");
+  const biotechData = JSON.parse(await readFile(new URL("../data/" + customCourses[0] + ".json", import.meta.url), "utf8"));
+  const precisionFocus = { kind: "lectures", ids: ["Precision Cancer Medicine"] };
+  proposalStyles.length = 0;
+  proposalPriorStems.length = 0;
+  proposalCallsByObjective.clear();
+  fullLectureTest = true;
+  let precision = await createGrounded("fixture-precision-coverage", 5, precisionFocus, customCourses[0]);
+  precision = await advanceUntilSettled("fixture-precision-coverage", precision, customCourses[0]);
+  assert.equal(precision.status, "ready", JSON.stringify(precision));
+  assert.equal(precision.readyCount, 5);
+  const precisionQuestions = (await savedState(precision)).questions;
+  const precisionCounts = precisionObjectives.map(({ id }) => precisionQuestions.filter(({ objectiveIds }) => objectiveIds.includes(id)).length);
+  assert.deepEqual(precisionCounts, [2, 2, 1], "Five questions should be distributed approximately evenly across three objectives");
+  assert.ok(precisionQuestions.every(({ id, provenance, sources }) =>
+    id.startsWith("custom-") && provenance === "course-evidence" && sources.length > 0));
+  assert.deepEqual(proposalStyles.slice(0, 3), ["mechanism", "application", "comparison"],
+    "Successive source-grounded proposals should use different question structures");
+  const catalogStems = new Set(Object.values(biotechData.exams).flat().map(({ stem }) => stem));
+  assert.ok(proposalPriorStems.every((stem) => !catalogStems.has(stem)),
+    "Catalog question stems must not be sent to the model as generation material");
+
+  proposalCallsByObjective.clear();
+  longExam = true;
+  let twenty = await createGrounded("fixture-precision-twenty", 20, precisionFocus, customCourses[0]);
+  twenty = await advanceUntilSettled("fixture-precision-twenty", twenty, customCourses[0], 32);
+  assert.equal(twenty.readyCount, 20, JSON.stringify(twenty));
+  const authored = (await savedState(twenty)).questions;
+  assert.deepEqual(precisionObjectives.map(o => authored.filter(q => q.objectiveIds.includes(o.id)).length), [7,7,6]);
+  assert.ok(authored.every(q => q.sources[0].page === 17));
+  fullLectureTest = false;
+  longExam = false;
+  let multi = await createGrounded("fixture-multi-lecture", 1,
+    {kind:"lectures",ids:["Precision Cancer Medicine","Bispecific Antibodies and T-cell Engagers"]},customCourses[0]);
+  multi = await advanceUntilSettled("fixture-multi-lecture",multi,customCourses[0]);
+  assert.equal(multi.status,"ready", JSON.stringify(multi));
+  assert.equal(readPages.size,23);
+  proposalCallsByObjective.clear();
+  forcedBankStem = Object.values(biotechData.exams).flat().find(({ stem }) => stem.length <= 275).stem;
+  let bankAttempt = await createGrounded("fixture-bank-exclusion", 1,
+    { kind: "objectives", ids: [precisionObjectives[0].id] }, customCourses[0]);
+  assert.match(bankAttempt.id, /^[0-9a-f-]{36}$/i, JSON.stringify(bankAttempt));
+  assert.ok(Number.isSafeInteger(bankAttempt.revision), JSON.stringify(bankAttempt));
+  bankAttempt = await advance("fixture-bank-exclusion", bankAttempt, customCourses[0]);
+  bankAttempt = await advance("fixture-bank-exclusion", bankAttempt, customCourses[0]);
+  assert.equal(bankAttempt.status, "paused");
+  assert.equal(bankAttempt.pause.kind, "evidence");
+  assert.equal(bankAttempt.readyCount, 0, "A pre-existing bank stem must not enter an AI exam");
+  forcedBankStem = undefined;
+
+  proposalCallsByObjective.clear();
+  emptyAfterProposalCount = 1;
+  let partialSource = await createGrounded("fixture-source-partial", 5,
+    { kind: "objectives", ids: [precisionObjectives[1].id] }, customCourses[0]);
+  partialSource = await advance("fixture-source-partial", partialSource, customCourses[0]);
+  partialSource = await advance("fixture-source-partial", partialSource, customCourses[0]);
+  partialSource = await advance("fixture-source-partial", partialSource, customCourses[0]);
+  partialSource = await advance("fixture-source-partial", partialSource, customCourses[0]);
+  assert.equal(partialSource.status, "paused");
+  assert.equal(partialSource.readyCount, 2);
+  assert.equal(partialSource.pause.kind, "evidence");
+  assert.match(partialSource.issue, /Generated 2 of 5 questions/);
+  const acceptedPartial = await builder("fixture-source-partial", {
+    action: "shorten", id: partialSource.id, revision: partialSource.revision,
+  }, 201, customCourses[0]);
+  assert.equal(acceptedPartial.status, "ready");
+  assert.equal(acceptedPartial.readyCount, 2);
+  assert.equal(acceptedPartial.settings.total, 2);
+  const originalPartial = (await savedState(partialSource));
+  assert.equal(originalPartial.questions.length, 2);
+  assert.equal(originalPartial.pause.kind, "evidence", "Keeping a partial copy must preserve the retryable source draft");
+  emptyAfterProposalCount = Number.POSITIVE_INFINITY;
+  proposalCallsByObjective.clear();
   const all = { kind: "all" };
   for (const selectedCourse of customCourses) {
     const blocked = await create(user, 73, all, 400, selectedCourse);
@@ -272,18 +425,18 @@ try {
   assert.equal(legacy.settings.total, 100);
 
   const six = await create(user, 6, focus);
+  const beforeConcurrent = providerCalls;
   const overlap = await Promise.all(Array.from({ length: 6 }, () => advance(user, six)));
-  assert.equal(providerCalls, 1, "Concurrent requests acquired the same draft twice");
+  assert.equal(providerCalls - beforeConcurrent, 1, "Concurrent requests acquired the same draft twice");
   const current = overlap.find(({ revision }) => revision === six.revision + 1);
   assert.ok(current);
   assert.equal((await advance(user, six)).revision, current.revision);
-  assert.equal(providerCalls, 1, "A replay of an older revision ran another model call");
+  assert.equal(providerCalls - beforeConcurrent, 1, "A replay of an older revision ran another model call");
   const verified = await advance(user, current);
   assert.equal(verified.readyCount, 2);
   assert.equal(thinkingOptions[0], true, "The configured study profile must disable hidden thinking on the first builder call");
   let pending = await advance(user, verified);
   assert.equal(pending.readyCount, 2);
-  const savedState = async (row) => JSON.parse((await db.prepare("SELECT state FROM finals_custom_exams WHERE id=?").bind(row.id).first()).state);
   const draft = await savedState(pending);
 
   for (const retryAfter of ["1.5", undefined]) {
@@ -630,7 +783,7 @@ try {
   assert.equal(alternateCanary.valid, true);
   assert.equal(alternateCanary.streak, 3);
   assert.equal(alternateCanary.eligible, true, "three distinct structured cycles should pass the alternate gate");
-  console.log("Verified streamed structured schema fallback, same-request JSON repair, six-step provider recovery, one-question shrinking, output-limit hybrid fallback, primary and alternate builder canaries, hybrid-ready APIs, concurrent learners, legacy pauses, and lease replays.");
+  console.log("Verified balanced objective coverage, source-grounded variation, source exhaustion, bank exclusion, partial-exam acceptance, structured-output recovery, builder canaries, concurrent learners, legacy pauses, and lease replays.");
 } finally {
   await worker.dispose();
 }

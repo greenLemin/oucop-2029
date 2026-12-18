@@ -1,10 +1,12 @@
 "use client";
+import {useStudy} from "./useStudy";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowLeft,
-  ArrowRight,
+  Check,
+  Minus,
   Bookmark,
   CheckCircle2,
   ChevronDown,
@@ -17,14 +19,36 @@ import {
 import { courseLink, sourceLink } from "@/lib/finals/links";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
 import { choices } from "@/lib/finals/types";
+import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import type { Answer, Attempt, QuestionReview } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
+import styles from "./Exam.module.css";
+
+const resultFilters = ["all", "missed", "flagged", "correct", "incorrect", "unanswered"] as const;
+type ResultFilter = typeof resultFilters[number];
+
+function hasResponse(answer: Answer | undefined) {
+  return typeof answer === "string" ? Boolean(answer.trim()) : Boolean(answer && Object.values(answer).some(v => v.trim()));
+}
+
+function resultGroups(attempt: Attempt) {
+  const all = attempt.questions;
+  const missed = all.filter(q => attempt.feedback[q.id]?.correct === false);
+  return {
+    all, missed,
+    flagged: all.filter(q => attempt.flags.includes(q.id)),
+    correct: all.filter(q => attempt.feedback[q.id]?.correct),
+    incorrect: missed.filter(q => hasResponse(attempt.answers[q.id])),
+    unanswered: all.filter(q => !hasResponse(attempt.answers[q.id])),
+  };
+}
 
 type Draft = { qid: string; values: Record<string, string> };
 type Changes = { finalSync?: boolean; qid?: string; answer?: Answer; cursor?: number; flagged?: boolean; check?: boolean };
 export type GuestExamTransport = {
+  retryMissed?: () => Promise<void>;
   load: (signal?: AbortSignal) => Promise<Attempt>;
   mutate: (body: Record<string, unknown>) => Promise<Attempt>;
   reportQuestion: (body: { qid: string; category: string }) => Promise<{ id: string; status: string; detail: string | null }>;
@@ -41,7 +65,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const [saveStatus, setSaveStatus] = useState("");
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
-  const [onlyMissed, setOnlyMissed] = useState(false);
+  const [resultFilter, setResultFilter] = useState<ResultFilter>("all");
   const lock = useRef(false);
   const [destination, setDestination] = useState<string>();
   const leaving = useRef(false);
@@ -54,6 +78,14 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const finalSyncDraft = useRef<Draft | undefined>(undefined);
   const syncClock = (data: Attempt) => { const received = performance.now(); setServerClock({ time: data.serverTime, received }); setNow(received); };
   const heading = useRef<HTMLHeadingElement>(null);
+  const focusQuestion = useCallback(() => requestAnimationFrame(() => {
+    heading.current?.focus({ preventScroll: true });
+    if (!heading.current) return;
+    const offset = [".site-header", ".exam-status-bar"].reduce((height, selector) =>
+      height + (document.querySelector(selector)?.getBoundingClientRect().height ?? 0), 24);
+    window.scrollBy({ top: heading.current.getBoundingClientRect().top - offset, behavior: "instant" });
+  }), []);
+  const summaryHeading = useRef<HTMLHeadingElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const navigator = useRef<HTMLDetailsElement>(null);
   const [draft, setDraft] = useState<Draft>();
@@ -71,10 +103,18 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       const initial = data.questions.findIndex((question) => question.id === initialQuestion);
       syncClock(data);
       setAttempt(data);
-      setIndex(initial >= 0 ? initial : data.submittedAt ? 0 : data.cursor);
+      setSaveStatus("");
+      const requested = new URLSearchParams(location.search).get("result");
+      const filter = resultFilters.find(value => value === requested) ?? "all";
+      const matches = resultGroups(data)[filter];
+      const first = data.questions.indexOf(matches[0]);
+      const selected = data.questions[initial];
+      setResultFilter(data.submittedAt && first >= 0 && (!selected || matches.includes(selected)) ? filter : "all");
+      setIndex(initial >= 0 ? initial : data.submittedAt ? Math.max(0, first) : data.cursor);
+      if (data.submittedAt && initial >= 0) focusQuestion();
     }).catch((cause) => { if (!controller.signal.aborted) setError(messageFrom(cause)); });
     return () => controller.abort();
-  }, [course, id, initialQuestion, reload, guestTransport]);
+  }, [course, id, initialQuestion, reload, guestTransport, focusQuestion]);
 
   const mutate = useCallback((body: Record<string, unknown>, signal?: AbortSignal) => guestTransport
     ? guestTransport.mutate(body) : postData<Attempt>(course, body, signal), [course, guestTransport]);
@@ -93,7 +133,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     syncNavigator();
     compact.addEventListener("change", syncNavigator);
     return () => compact.removeEventListener("change", syncNavigator);
-  }, [attempt]);
+  }, [attempt?.id]);
 
   const save = useCallback(async (changes: Changes) => {
     if (lock.current || !attempt || attempt.submittedAt) return false;
@@ -123,19 +163,19 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       }
       if (typeof changes.cursor === "number") {
         setIndex(next.cursor);
-        requestAnimationFrame(() => heading.current?.focus());
+        focusQuestion();
       }
       setSaveStatus("Saved");
       return !mismatch;
     } catch (cause) {
-      setSaveStatus("");
+      setSaveStatus("Not saved");
       setError(messageFrom(cause));
       return false;
     } finally {
       lock.current = false;
       setPending(false);
     }
-  }, [attempt, id, mutate]);
+  }, [attempt, id, mutate, focusQuestion]);
 
   useEffect(() => {
     if (!draft || pending || submittedAt || expired || triedDraft.current === draft) return;
@@ -174,7 +214,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       setSaveStatus("");
       setIndex(0);
       setDraft(undefined);
-      requestAnimationFrame(() => heading.current?.focus());
+      requestAnimationFrame(() => summaryHeading.current?.focus());
     } catch (cause) { setError(messageFrom(cause)); }
     finally { lock.current = false; setPending(false); setSubmitting(false); }
   }, [attempt, id, draft, mutate, gradingDeferred]);
@@ -201,7 +241,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             setError("Your last answer did not sync before time ended. The result uses your saved answers.");
           setDraft(undefined);
           dialog.current?.close();
-          requestAnimationFrame(() => heading.current?.focus());
+          requestAnimationFrame(() => summaryHeading.current?.focus());
         }
       } catch (cause) {
         if (!controller.signal.aborted) setError(messageFrom(cause));
@@ -275,6 +315,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             ? [...new Set([...current.flags, questionId])] : current.flags.filter((value) => value !== questionId),
         }));
       }
+      if (resultFilter === "flagged" && !flagged) {
+        const next = attempt?.questions.findIndex(q => q.id !== questionId && attempt.flags.includes(q.id)) ?? -1;
+        if (next >= 0) jump(next);
+        else selectFilter("all");
+      }
     } catch (cause) {
       setFlagError(messageFrom(cause));
     } finally {
@@ -283,11 +328,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   }
 
   async function retryMisses() {
-    if (guestTransport) return;
+    if (guestTransport && !guestTransport.retryMissed) return;
     if (retrying) return;
     setRetrying(true);
     setRetryError("");
     try {
+      if (guestTransport?.retryMissed) { await guestTransport.retryMissed(); return; }
       const next = await postData<Attempt>(course, {
         action: "start", id: retryId.current ??= crypto.randomUUID(), mode: "study", sourceAttemptId: id,
       });
@@ -305,7 +351,9 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
   const submitted = attempt.submittedAt !== null;
   const current = attempt.questions[index];
-  const scoreMultiplier = attempt.version && attempt.questions[0]?.id.startsWith("health-v") ? (pointsPerQuestion ?? 1) : 1;
+  const isMock = Boolean(attempt.version && isMockVersion(attempt.version));
+  const scoreMultiplier = isMock || (attempt.version && attempt.questions[0]?.id.startsWith("health-v"))
+    ? pointsPerQuestion ?? 1 : 1;
   const review = attempt.feedback[current.id];
   const saved = attempt.answers[current.id];
   const written = draft?.qid === current.id ? draft.values : typeof saved === "object" ? saved : {};
@@ -314,14 +362,37 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     Number(answerComplete(current, draftChanges.answer)) - Number(answerComplete(current, saved)));
   const isExam = attempt.kind ? attempt.kind !== "drill" : Boolean(attempt.version || attempt.customExamId);
   const formulaPage = attempt.version ? formulaPages[attempt.version] : undefined;
-  const missed = attempt.questions.filter((item) => attempt.feedback[item.id] && !attempt.feedback[item.id].correct);
-  const shown = onlyMissed && submitted ? missed : attempt.questions;
-  const jump = (at: number) => {
+  const groups = resultGroups(attempt);
+  const { missed, flagged } = groups;
+  const effectiveAnswer = (qid: string) => draft?.qid === qid ? writtenValues(draft.values) : attempt.answers[qid];
+  const unanswered = submitted ? groups.unanswered : attempt.questions.filter(q => !hasResponse(effectiveAnswer(q.id)));
+  const partiallyAnswered = attempt.questions.filter(q => hasResponse(effectiveAnswer(q.id)) && !answerComplete(q, effectiveAnswer(q.id)));
+  const shown = submitted ? groups[resultFilter] : attempt.questions;
+  const selectFilter = (filter: ResultFilter) => {
+    setResultFilter(filter);
+    const list = groups[filter];
+    if (list.length) {
+      const at = filter === "all" ? index : attempt.questions.findIndex(q => q.id === list[0].id);
+      jump(at, filter);
+    }
+  };
+  const jump = (at: number, filter = resultFilter) => {
+    if (navigator.current && window.matchMedia("(max-width: 54rem)").matches) navigator.current.open = false;
     if (!submitted) void save({ ...draftChanges, cursor: at });
     else {
+      const url = new URL(location.href);
+      url.searchParams.set("result", filter);
+      url.searchParams.set("question", attempt.questions[at].id);
+      history.replaceState(history.state, "", url);
       setIndex(at);
-      requestAnimationFrame(() => heading.current?.focus());
+      focusQuestion();
     }
+  };
+  const nextIndex = (questions: Attempt["questions"]) =>
+    attempt.questions.indexOf(questions.find(q => attempt.questions.indexOf(q) > index) ?? questions[0]);
+  const checkBeforeSubmit = (questions: Attempt["questions"]) => {
+    if (dialog.current?.open) dialog.current.close();
+    jump(nextIndex(questions));
   };
   const activeIndex = shown.findIndex((q) => q.id === current.id);
   const jumpTo = (offset: number) => {
@@ -329,55 +400,65 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     if (question) jump(attempt.questions.findIndex(({ id: key }) => key === question.id));
   };
   const guest = Boolean(guestTransport);
-  const tutorView = guest || customOnly ? "ask" : "tutor";
+  const tutorView = customOnly ? "ask" : "tutor";
   const tutor = courseLink(course) + "?view=" + tutorView + "&attempt=" + encodeURIComponent(attempt.id);
+  const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+  const section = params.get("section") === "history" ? "history" : "queue";
+  const returnFilter = ["all", "missed", "flagged"].includes(params.get("filter") || "") ? params.get("filter") : "all";
+  const reviewReturn = courseLink(course) + "?view=review&section=" + section + "&filter=" + returnFilter;
   const isFlagged = attempt.flags.includes(current.id);
-  const progressPct = Math.min(100, Math.round(((index + 1) / Math.max(1, attempt.total)) * 100));
+
+  const failedSave = saveStatus === "Not saved" || Boolean(dirty && error);
+  const saveLabel = failedSave ? "Not saved" : expired ? (gradingDeferred ? "Time ended" : "Finishing…")
+    : dirty || pending ? "Saving…" : "Saved";
   const answeredPct = Math.min(100, Math.round((answered / Math.max(1, attempt.total)) * 100));
 
   const navigatorPanel = <details className="panel navigator" ref={navigator}>
     <summary>
-      <span>Questions · {answered}/{attempt.total}</span>
+      <span>{submitted ? `Questions · ${shown.length} shown` : `Jump to question${flagged.length ? " · " + flagged.length + " flagged" : ""}`}</span>
       <ChevronDown size={16} className="accordion-chevron" aria-hidden="true" />
     </summary>
-    {!submitted && (
-      <>
-        <p>{answered} of {attempt.total} answered</p>
-        <div className="progress-track" style={{ marginTop: ".45rem" }} role="progressbar" aria-label="Questions answered" aria-valuenow={answered} aria-valuemin={0} aria-valuemax={attempt.total}>
-          <div className="progress-fill" style={{ width: `${answeredPct}%` }} />
-        </div>
-      </>
-    )}
-    {submitted && missed.length > 0 && <label className="check-label"><input type="checkbox" checked={onlyMissed} onChange={(event) => {
-      const on = event.target.checked;
-      setOnlyMissed(on);
-      if (on && !missed.some((q) => q.id === current.id)) jump(attempt.questions.findIndex((q) => q.id === missed[0].id));
-    }} /> Missed only ({missed.length})</label>}
+    {!submitted && <div className={styles.jumpLinks}>
+      {unanswered.length > 0 && <button type="button" disabled={pending || expired}
+        onClick={() => checkBeforeSubmit(unanswered)}>Unanswered ({unanswered.length})</button>}
+      {partiallyAnswered.length > 0 && <button type="button" disabled={pending || expired}
+        onClick={() => checkBeforeSubmit(partiallyAnswered)}>Partial ({partiallyAnswered.length})</button>}
+      {flagged.length > 0 && <button type="button" disabled={pending || expired}
+        onClick={() => checkBeforeSubmit(flagged)}>Flagged ({flagged.length})</button>}
+    </div>}
     <div className="question-numbers-scroll">
       <div className="question-numbers">{shown.map((question) => {
         const at = attempt.questions.findIndex(({ id: key }) => key === question.id);
         const result = attempt.feedback[question.id];
-        const state = submitted ? result.correct ? "correct" : "missed" : answerComplete(question, attempt.answers[question.id]) ? "answered" : attempt.answers[question.id] ? "partly answered" : "unanswered";
+        const answer = effectiveAnswer(question.id);
+        const state = submitted ? result?.correct ? "correct" : hasResponse(answer) ? "missed" : "unanswered"
+          : answerComplete(question, answer) ? "answered" : hasResponse(answer) ? "partly answered" : "unanswered";
         const flagged = attempt.flags.includes(question.id);
         return <button key={question.id} type="button" data-state={state} data-flagged={flagged} aria-current={at === index ? "step" : undefined}
-          aria-label={"Question " + (at + 1) + ", " + state + (flagged ? ", flagged" : "")} disabled={pending || expired} onClick={() => jump(at)}>{at + 1}</button>;
+          aria-label={"Question " + (at + 1) + ", " + state + (flagged ? ", flagged" : "")} disabled={pending || expired} onClick={() => jump(at)}>
+          {at + 1}
+          {state === "correct" || state === "answered" ? <Check size={11} aria-hidden /> :
+            state === "missed" ? <X size={11} aria-hidden /> : state === "partly answered" ? <Minus size={11} aria-hidden /> : null}
+        </button>;
       })}</div>
     </div>
     {!submitted && <button className="button secondary full" type="button" disabled={pending || expired || gradingDeferred} onClick={() => dialog.current?.showModal()}>Submit {isExam ? "exam" : "drill"}</button>}
   </details>;
 
-  return <div className="workspace" style={{ marginTop: 0 }}>
+  return <div className={`workspace ${styles.exam}`} style={{ marginTop: 0 }}>
     {!submitted ? (
       <div className="exam-status-bar" aria-label="Exam status">
         <div className="exam-status-row">
           <div className="exam-status-left">
             <strong style={{ fontSize: ".95rem" }}>{attempt.title}</strong>
+            <span>{answered}/{attempt.total} answered</span>
             <span className="meta-pill">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
           </div>
           <div className="exam-status-right">
             <span className="save-pill" role="status">
-              <span className={"save-dot" + (pending ? " is-saving" : "")} aria-hidden="true" />
-              {expired ? (gradingDeferred ? "Time ended · Saved" : "Finishing…") : saveStatus || "Saved"}
+              {failedSave ? <AlertCircle size={15} aria-hidden /> :
+                <span className={"save-dot" + (pending || dirty ? " is-saving" : "")} aria-hidden="true" />}
+              {saveLabel}
             </span>
             {seconds !== undefined && (
               <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
@@ -387,7 +468,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             )}
             {formulaPage && attempt.version && (
               <a className="citation-pill" target="_blank" rel="noreferrer"
-                href={sourceLink(course, { documentId: "practice-" + attempt.version.toLowerCase(), page: formulaPage, label: "" })}>
+                href={sourceLink(course, { documentId: examDocumentId(attempt.version), page: formulaPage, label: "" })}>
                 <FileText size={13} aria-hidden="true" />
                 Formula sheet
               </a>
@@ -402,15 +483,15 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             </button>
           </div>
         </div>
-        <div className="progress-track exam-top-progress" aria-hidden="true">
-          <div className="progress-fill" style={{ width: `${progressPct}%` }} />
+        <div className="progress-track exam-top-progress" role="progressbar" aria-label="Questions answered" aria-valuemin={0} aria-valuemax={attempt.total} aria-valuenow={answered}>
+          <div className="progress-fill" style={{ width: `${answeredPct}%` }} />
         </div>
       </div>
     ) : (
       <div className="panel-split">
         <div>
-          <a className="back-link" href={courseLink(course) + "?view=practice"}><ArrowLeft size={14} aria-hidden="true" />All practice</a>
-          <h2 style={{ marginTop: ".35rem" }}>Practice results</h2>
+          <a className="back-link" href={reviewReturn}><ArrowLeft size={14} aria-hidden="true" />{section === "history" ? "Back to history" : "Back to review"}</a>
+          <h2 tabIndex={-1} ref={summaryHeading} className={styles.title}>Practice results</h2>
           <p>{attempt.title}</p>
         </div>
       </div>
@@ -427,30 +508,37 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
     {submitted && <section className="panel score-panel" aria-label="Score summary">
       <div className="score">
-        <strong>{(attempt.score ?? 0) * scoreMultiplier}<span>/{attempt.total * scoreMultiplier}</span></strong>
-        <p>{Math.round((attempt.score ?? 0) * 100 / attempt.total)}% correct</p>
+        <strong>{Math.round((attempt.score ?? 0) * 100 / Math.max(1, attempt.total))}%</strong>
+        <div>
+          <b>{(attempt.score ?? 0) * scoreMultiplier} of {attempt.total * scoreMultiplier} points</b>
+          <p>{attempt.score ?? 0} correct · {groups.incorrect.length} incorrect · {unanswered.length} unanswered</p>
+        </div>
       </div>
       <div className="score-actions">
-        {!guest && missed.length > 0 && <button type="button" className="button primary" disabled={retrying} onClick={() => void retryMisses()}>
-          {retrying ? "Opening drill…" : `Retry ${missed.length} missed`}
-        </button>}
-        {guest && <a className={missed.length ? "button primary" : "button secondary"} href={courseLink(course) + "?view=review"}>
-          {missed.length ? "Review missed" : "Review queue"}
-        </a>}
-        {!guest && <a className={missed.length ? "button secondary" : "button primary"} href={courseLink(course) + "?view=review"}>Review queue</a>}
-        <a className="button secondary" href={tutor + "&focus=plan"}>Study plan</a>
-        {attempt.version && (!customOnly || scoreMultiplier > 1) && <a className="citation-pill" target="_blank" rel="noreferrer" href={sourceLink(course, { documentId: "practice-" + attempt.version.toLowerCase() + "-key", page: null, label: "" })}>
+        {missed.length ? <>
+          <button type="button" className="button primary" onClick={() => selectFilter("missed")}>Review {missed.length} missed</button>
+          {(!guest || guestTransport?.retryMissed) && <button type="button" className="button secondary" disabled={retrying}
+            onClick={() => void retryMisses()}>{retrying ? "Opening drill…" : "Retry missed"}</button>}
+        </> : <a className="button primary" href={courseLink(course) + "?tool=drills"}>Start a new drill</a>}
+        {attempt.version && <a className="citation-pill" target="_blank" rel="noreferrer" href={sourceLink(course, { documentId: examDocumentId(attempt.version, true), page: null, label: "" })}>
           <FileText size={13} aria-hidden="true" />
           Answer key PDF
         </a>}
       </div>
     </section>}
 
+    {submitted && <div className={styles.filters} role="group" aria-label="Filter reviewed questions">
+      {resultFilters.map(filter => {
+        const count = groups[filter].length;
+        return <button type="button" key={filter} disabled={!count} aria-pressed={resultFilter === filter}
+          onClick={() => selectFilter(filter)}>{filter[0].toUpperCase() + filter.slice(1)} <span>{count}</span></button>;
+      })}
+    </div>}
     <div className="exam-grid">
       {navigatorPanel}
       <section className="panel question-panel" aria-labelledby="question-heading">
         <div className="question-meta-row">
-          <h3 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}</span></h3>
+          <h3 id="question-heading" tabIndex={-1} ref={heading}>Question {index + 1} <span>of {attempt.total}{submitted && resultFilter !== "all" ? ` · ${resultFilter} ${activeIndex + 1} of ${shown.length}` : ""}</span></h3>
           {!submitted ? (
             <button className="button secondary small" aria-pressed={isFlagged} type="button" disabled={pending || expired}
               onClick={() => void save({ qid: current.id, ...draftChanges, flagged: !isFlagged })}>
@@ -508,7 +596,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                 {isCorrectChoice && (
                   <span className="answer-note" style={{ marginTop: 0, flex: "none" }}>
                     <CheckCircle2 size={14} aria-hidden="true" />
-                    Correct answer
+                    {selected ? "Your answer · Correct" : "Correct answer"}
                   </span>
                 )}
                 {isWrongSelected && (
@@ -530,22 +618,22 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           </button>
         )}
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
-        {review && <Feedback guest={guest} customOnly={customOnly} course={course} review={review} question={current.id}
+        {review && <Feedback guest={guest} course={course} review={review} question={current.id}
           attempt={attempt.id} tutor={tutor + "&question=" + encodeURIComponent(current.id)}
           guestReport={guestTransport?.reportQuestion} />}
 
         <div className="question-controls">
           <button className="button secondary" type="button" disabled={activeIndex <= 0 || pending || expired} onClick={() => jumpTo(-1)}>
-            <ArrowLeft size={15} aria-hidden="true" />
             Previous
           </button>
           <div className="question-controls-right">
             {activeIndex < shown.length - 1 && (
               <button className="button primary" type="button" disabled={pending || expired} onClick={() => jumpTo(1)}>
                 Next question
-                <ArrowRight size={15} aria-hidden="true" />
               </button>
             )}
+            {submitted && activeIndex === shown.length - 1 &&
+              <a className="button primary" href={reviewReturn}>{section === "history" ? "Back to history" : "Finish review"}</a>}
             {!submitted && activeIndex === shown.length - 1 && (
               <button className="button primary" type="button" disabled={pending || expired || gradingDeferred} onClick={() => dialog.current?.showModal()}>
                 Submit {isExam ? "exam" : "drill"}
@@ -558,8 +646,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
     {submitted && !!attempt.objectives.length && (() => {
       const topics = [...new Set(attempt.objectives.map((objective) => objective.topic || "General"))];
-      return <section className="panel" aria-labelledby="performance-by-objective-title">
-        <h2 id="performance-by-objective-title">Performance by objective</h2>
+      return <details className={"panel " + styles.performance}>
+        <summary>Performance by objective</summary>
+        <div className="button-row">
+          <a className="text-link" href={courseLink(course) + "?view=review&section=objectives"}>Practice by objective</a>
+          <a className="text-link" href={tutor + "&focus=plan"} rel="noreferrer">Study plan</a>
+        </div>
         <div className="topic-group-list">
           {topics.map((topic) => {
             const group = attempt.objectives.filter((objective) => (objective.topic || "General") === topic);
@@ -592,7 +684,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             </div>;
           })}
         </div>
-      </section>;
+      </details>;
     })()}
 
     <dialog ref={dialog} className="app-dialog" aria-labelledby="finish-title" closedby="any"
@@ -610,10 +702,20 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       </div>
       <div className="app-dialog-body">
         <p className="app-dialog-copy">
-          {attempt.total - answered > 0
-            ? `${attempt.total - answered} unanswered. You can keep working or grade your saved answers now.`
-            : "All questions are answered and ready to grade."}
+          <strong>{answered} of {attempt.total} answered.</strong>{" "}
+          {unanswered.length || partiallyAnswered.length ? "Check unfinished answers before grading." : "Submit to grade your answers."}
         </p>
+        <div className={styles.checklist}>
+          {unanswered.length > 0 && <button type="button" disabled={pending || expired} onClick={() => checkBeforeSubmit(unanswered)}>
+            {unanswered.length} unanswered <span>Go to question {nextIndex(unanswered) + 1}</span>
+          </button>}
+          {partiallyAnswered.length > 0 && <button type="button" disabled={pending || expired} onClick={() => checkBeforeSubmit(partiallyAnswered)}>
+            {partiallyAnswered.length} partially answered <span>Check answers</span>
+          </button>}
+          {flagged.length > 0 && <button type="button" disabled={pending || expired} onClick={() => checkBeforeSubmit(flagged)}>
+            {flagged.length} flagged <span>Review flags</span>
+          </button>}
+        </div>
         <div className="app-dialog-actions">
           <form method="dialog"><button className="button secondary" autoFocus>Keep working</button></form>
           <button className="button primary" type="button" disabled={pending || expired || gradingDeferred} onClick={() => void submit()}>
@@ -649,11 +751,13 @@ function QuestionStem({ text }: { text: string }) {
   })}</div>;
 }
 
-function Feedback({ guest, customOnly, course, review, question, attempt, tutor, guestReport }: {
-  guest?: boolean; customOnly?: boolean; course: string; review: QuestionReview; question: string; attempt: string; tutor: string;
+function Feedback({ guest, course, review, question, attempt, tutor, guestReport }: {
+  guest?: boolean; course: string; review: QuestionReview; question: string; attempt: string; tutor: string;
   guestReport?: GuestExamTransport["reportQuestion"];
 }) {
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
+  const {items,save,status}=useStudy(course);
+  const confidenceId="confidence:"+question;
   const tone = review.correct ? "good" : review.response ? "wrong" : "caution";
   const Icon = review.correct ? CheckCircle2 : review.response ? XCircle : AlertCircle;
 
@@ -664,22 +768,33 @@ function Feedback({ guest, customOnly, course, review, question, attempt, tutor,
     </div>
     {review.fieldResults && <ul className="content-list">
       {review.fieldResults.map((field) => <li className="content-row" key={field.id}>
-        <div><strong>{field.label}</strong><p>Your answer: {field.response || "Blank"} · Key: {field.expected}{field.unit ? " " + field.unit : ""}</p></div>
+        <div><strong>{field.label}</strong><p>Your answer: {field.response || "Blank"} · Correct answer: {field.expected}{field.unit ? " " + field.unit : ""}</p></div>
         <span className={"status-tag " + (field.correct ? "correct" : field.response ? "danger" : "missed")}>
           {field.correct ? "Correct" : field.response ? "Review" : "Unanswered"}
         </span>
       </li>)}
     </ul>}
     {review.answerText && <p>{review.answerText}</p>}
-    <p>{rationale}</p>
+    {rationale && <p style={{whiteSpace:"pre-line"}}><strong>Explanation</strong><br />{rationale}</p>}
     <SourceLinks course={course} sources={review.sources} maxVisible={3} />
+    <details className="review-actions"><summary>Practice this concept</summary>
+      <div className="button-row">
+        <a className="button secondary small" href={tutor+"&mode=compare"}>Compare choices</a>
+        <a className="button secondary small" href={tutor+"&mode="+(review.fieldResults?"calculation":"teach")}>Walk through it</a>
+        <a className="button secondary small" href={tutor+"&mode=quiz"}>Similar questions</a>
+        <a className="button secondary small" href={tutor+"&mode=cards"}>Make flashcards</a>
+      </div>
+      <div className="button-row" role="group" aria-label="Confidence"><span>Confidence</span>
+        {["Unsure","Getting there","Confident"].map((label,index)=><button key={label} className="filter-chip" disabled={status==="Loading…"} aria-pressed={items.some(i=>i.id===confidenceId&&i.confidence===index+1)} onClick={()=>save({kind:"note",id:confidenceId,confidence:index+1,title:label,body:"",objectiveIds:review.objectiveIds,updatedAt:Date.now()})}>{label}</button>)}
+      </div>
+    </details>
     <div className="feedback-footer">
-      {!review.correct ? (
-        <a className="button secondary small" href={tutor}>
+      {(
+        <a className="button secondary small" href={tutor} rel="noreferrer">
           <MessageCircle size={14} aria-hidden="true" />
-          {customOnly ? "Explain this question" : "Explain with Tutor"}
+          Explain with Tutor
         </a>
-      ) : <span />}
+      )}
       {guest && guestReport
         ? <GuestQuestionReport key={question} questionId={question} send={(qid, category) => guestReport({ qid, category })} />
         : <QuestionReport key={question} course={course} attemptId={attempt} questionId={question} />}

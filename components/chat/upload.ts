@@ -22,9 +22,10 @@ export async function uploadFile(
   thread: string,
   file: File,
   duration?: number,
+  apiBase = "/api/chat",
 ): Promise<string> {
   const base =
-    "/api/chat/threads/" + encodeURIComponent(thread) + "/attachments";
+    apiBase + "/threads/" + encodeURIComponent(thread) + "/attachments";
   if (file.size <= PART) {
     const r = await request(
       base +

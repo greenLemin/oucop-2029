@@ -1,9 +1,10 @@
+import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
 import { findCourse } from "@/lib/finals/catalog";
 import { calculationObjectives } from "@/lib/finals/custom-capabilities";
 import { generationCorpusReady } from "@/lib/finals/corpus";
 import { advanceBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
-import { buildState, createSaved, customSummary, findSaved, listSaved, renameSaved, setSavedStatus } from "@/lib/finals/custom-store";
+import { buildState, createSaved, deleteSaved, customSummary, findSaved, listSaved, renameSaved, setSavedStatus } from "@/lib/finals/custom-store";
 import { errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { providerAvailable } from "@/lib/finals/tutor-ai";
 import type { CustomSummary } from "@/lib/finals/custom-types";
@@ -14,6 +15,10 @@ const uuid = z.string().uuid();
 const title = z.string().trim().min(1).max(80);
 const ids = z.array(z.string().trim().min(1).max(115)).min(1).max(90);
 const settings = z.object({
+  difficulty:z.enum(["foundational","applied","challenging","mixed"]).default("mixed"),
+  documentIds:z.array(z.string().min(1).max(150)).max(60).optional(),
+  preset:z.string().max(50).optional(),
+  grounded:z.literal(true).default(true),
   total: z.number().int().min(1).max(100),
   multipleChoice: z.number().int().min(0).max(100),
   calculations: z.number().int().min(0).max(100),
@@ -26,10 +31,13 @@ const settings = z.object({
   ]),
 });
 const actions = z.discriminatedUnion("action", [
+  z.object({action:z.literal("shorten"),id:uuid,revision:z.number().int()}),
+  z.object({action:z.literal("replace"),id:uuid,revision:z.number().int(),number:z.number().int().min(1).max(100)}),
   z.object({ action: z.literal("create"), id: uuid, title, settings }),
   z.object({ action: z.literal("advance"), id: uuid, revision: z.number().int().nonnegative().safe().optional() }),
   z.object({ action: z.literal("pause"), id: uuid, revision: z.number().int().nonnegative().safe().optional() }),
   z.object({ action: z.literal("resume"), id: uuid, revision: z.number().int().nonnegative().safe().optional(), automatic: z.boolean().optional() }),
+  z.object({ action: z.literal("delete"), id: uuid, revision: z.number().int().nonnegative().safe() }),
   z.object({ action: z.literal("rename"), id: uuid, title }),
 ]);
 
@@ -49,7 +57,7 @@ async function requireGenerationProvider() {
 }
 
 async function corpusReady(scope: Awaited<ReturnType<typeof getScope>>) {
-  return !scope.customOnly || generationCorpusReady(scope).catch(() => false);
+  return (!scope.customOnly && !scope.data.finalScope) || generationCorpusReady(scope).catch(() => false);
 }
 
 function builderResponse(summary: CustomSummary) {
@@ -114,6 +122,24 @@ export async function POST(request: Request, context: Context) {
     if (!parsed.success) throw new FinalsError("Check the exam settings and try again.");
     const action = parsed.data;
     switch (action.action) {
+      case "delete":
+        await deleteSaved(scope, action.id, action.revision);
+        return json({ deleted: true });
+      case "shorten":
+      case "replace": {
+        const row=await findSaved(scope,action.id);
+        if(row.revision!==action.revision)
+          throw new FinalsError("This exam changed. Refresh and try again.",409);
+        const original=buildState(row);
+        if(action.action==="shorten" && (row.status!=="paused" || original.pause?.kind!=="evidence" || !original.questions.length))
+          throw new FinalsError("Only a source-limited draft with generated questions can be kept as a partial exam.",409);
+        if(action.action==="replace" && row.status!=="ready")
+          throw new FinalsError("Finish building this exam before replacing a question.",409);
+        const state=copyExam(original.settings,original.questions,action.action==="replace"?action.number:undefined);
+        if(action.action==="replace"){validateSettings(scope,state.settings);await requireGenerationProvider()}
+        return json(customSummary(await createSaved(scope,crypto.randomUUID(),
+          row.title.slice(0,65)+(action.action==="replace"?" · revised":" · verified partial"),state)),201);
+      }
       case "create": {
         if (scope.customOnly && action.settings.calculations)
           throw new FinalsError("This course supports multiple-choice exams.");

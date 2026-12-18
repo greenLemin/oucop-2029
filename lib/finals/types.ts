@@ -23,8 +23,7 @@ export type CourseSummary = {
 };
 
 export type PracticeFormat = {
-  total: number;
-  written: number;
+  versions: Record<string, { total: number; written: number }>;
   suggestedMinutes?: number;
   formulaPages: Record<string, number>;
   pointsPerQuestion?: number;
@@ -43,7 +42,7 @@ export type Document = {
   formulaPage?: number;
 };
 
-export type DocumentSummary = Pick<Document, "id" | "title" | "pages" | "group" | "kind">;
+export type DocumentSummary = Pick<Document, "id" | "title" | "pages" | "group" | "kind"> & {teaching?:boolean};
 export type Source = { documentId: string; page: number | null; label: string };
 export type Objective = {
   id: string;
@@ -96,6 +95,11 @@ export type CourseData = {
   objectives: Objective[];
   exams: Record<string, Question[]>;
   drills?: Question[];
+  finalScope?: {
+    teaching: Record<string, true | number[]>;
+    excludedObjectiveIds: string[];
+    topics: { title: string; count: number; objectiveIds: string[]; math?: number; concept?: number }[];
+  };
 };
 
 export type AttemptState = {
@@ -125,6 +129,8 @@ export type AttemptSummary = {
   answered: number;
 };
 
+export type VersionActivity = Pick<AttemptSummary, "id" | "version" | "submittedAt">;
+
 export type Attempt = AttemptSummary & {
   gradingDeferred?: boolean;
   serverTime: number;
@@ -136,7 +142,7 @@ export type Attempt = AttemptSummary & {
   feedback: Record<string, QuestionReview>;
   objectives: (Objective & { correct: number; total: number })[];
 };
-export type ReviewItem = { id: string; stem: string; missed: boolean; flagged: boolean; objectiveIds: string[]; attemptId: string };
+export type ReviewItem = { dueAt?:number; response?:string; rationale?:string; sourceLabel?:string; sourceHref?:string; id: string; stem: string; missed: boolean; flagged: boolean; objectiveIds: string[]; attemptId: string };
 
 export const tutorModes = ["ask", "hint", "summary", "flashcards", "case", "quiz", "plan", "explain"] as const;
 export type TutorMode = typeof tutorModes[number];

@@ -6,6 +6,9 @@ import publicHealth from "../../data/public-health-policy.json";
 import drugAction from "../../data/principles-of-drug-action-ii.json";
 import { fieldCorrect, gradeAnswer } from "./answers";
 import { choices } from "./types";
+import { featuredVersions } from "./premade";
+import { finalObjectives } from "./final-scope";
+export { versionTitle } from "./premade";
 import type { AttemptState, CourseData, CourseSummary, Objective, Question, QuestionReview, QuestionView } from "./types";
 
 export const courses: CourseSummary[] = [
@@ -44,6 +47,12 @@ export function questionBank(data: CourseData) {
 }
 
 export function drillPool(data: CourseData) {
+  if (data.finalScope) {
+    const active = new Set(finalObjectives(data).map(({ id }) => id));
+    const exams = featuredVersions(Object.keys(data.exams)).flatMap((version) => data.exams[version]);
+    return [...exams, ...(data.drills ?? [])].filter((question) =>
+      !question.archived && question.objectiveIds.every((id) => active.has(id)));
+  }
   return questionBank(data).filter((question) => !question.archived);
 }
 
@@ -93,10 +102,6 @@ export function objectiveScores(objectives: Objective[], reviews: QuestionReview
       correct: matching.filter((item) => item.correct).length,
     }] : [];
   });
-}
-
-export function versionTitle(version: string) {
-  return "Practice exam " + version;
 }
 
 export function drillQuestions(data: CourseData, objective: string, count = 10, progress?: ReadonlyMap<string, boolean>) {

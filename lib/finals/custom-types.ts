@@ -2,6 +2,10 @@ import type { Objective } from "./types";
 
 export type CustomFocus = { kind: "all" } | { kind: "lectures" | "objectives"; ids: string[] };
 export type CustomSettings = {
+  difficulty?: "foundational"|"applied"|"challenging"|"mixed";
+  documentIds?: string[];
+  preset?: string;
+  grounded?: boolean;
   total: number;
   multipleChoice: number;
   calculations: number;
@@ -25,6 +29,7 @@ export type ProviderProgress = {
   serviceCode?: string;
 };
 export type CustomSummary = {
+  stage?: "drafting"|"verifying"|"ready";
   id: string;
   title: string;
   settings: CustomSettings;
@@ -50,6 +55,14 @@ export function selectedObjectives(objectives: Objective[], focus: CustomFocus):
     case "lectures": return objectives.filter(({ topic }) => focus.ids.includes(topic));
     case "objectives": return objectives.filter(({ id }) => focus.ids.includes(id));
   }
+}
+
+export function balancedObjectiveTargets(objectives: Objective[], total: number) {
+  if (objectives.length === 0) return [];
+  const count = Math.max(0, Math.trunc(total));
+  const base = Math.floor(count / objectives.length);
+  const remainder = count % objectives.length;
+  return objectives.map(({ id }, index) => ({ id, target: base + (index < remainder ? 1 : 0) }));
 }
 
 export function buildLimits(selection: Objective[], customOnly?: boolean) {

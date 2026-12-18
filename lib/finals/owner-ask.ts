@@ -144,7 +144,8 @@ export async function ownerAskReply(
   const anchors = followUp && !namedSource && previous?.status === "grounded"
     ? previous.citations?.filter(({ quote }) => Boolean(quote)).slice(0, 3) : undefined;
   const query = followUp && !namedSource && available ? await rewriteQuery(scope, question, recent, focus.query, signal) : focus.query;
-  const courseOnly = Boolean(focus.practiceReference || namedLectures(query).length || selectedSource.test(query) || selectedSource.test(question));
+  const courseOnly = !social && Boolean(scope.data.finalScope || focus.practiceReference ||
+    namedLectures(query).length || selectedSource.test(query) || selectedSource.test(question));
   const evidence = social ? [] : await retrieveEvidence(scope, query, topic, {
     purpose: "owner-ask", practiceReference: focus.practiceReference, anchorSources: anchors?.map(({ source }) => source), signal,
   });

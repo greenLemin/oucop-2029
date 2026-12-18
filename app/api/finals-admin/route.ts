@@ -4,7 +4,7 @@ import { findCourse, findDocument } from "@/lib/finals/catalog";
 import { config, errorResponse, FinalsError, json, requireOwner } from "@/lib/finals/db";
 import { corpusStatus, embeddingProbe, importCorpus, indexEmbeddingBatch } from "@/lib/finals/corpus";
 import { probeBuilderProfile } from "@/lib/finals/custom-generator";
-import { inspectQuestionReport, listQuestionReports, probeQuestionReport, retryQuestionReport, rollbackQuestionReport } from "@/lib/finals/question-reports";
+import { decideQuestionReport, inspectQuestionReport, listQuestionReports, probeQuestionReport, retryQuestionReport, rollbackQuestionReport } from "@/lib/finals/question-reports";
 import { generateTutorReply, recordCall } from "@/lib/finals/tutor-ai";
 import { findEvidence } from "@/lib/finals/evidence";
 import { fileAvailable, importPdf, verifyStoredPdf } from "@/lib/finals/files";
@@ -56,11 +56,11 @@ export async function POST(request: Request) {
   try {
     const params = new URL(request.url).searchParams;
     const action = params.get("action");
-    if (action === "question-report-probe" || action === "retry-question-report" || action === "rollback-question-report") {
+    if (action === "question-report-probe" || action === "retry-question-report" || action === "rollback-question-report" || action === "approve-question-report" || action === "reject-question-report") {
       const owner = await requireChat(request);
       if (action === "question-report-probe") return json(await probeQuestionReport(owner.userId));
       const id = reportId(params);
-      return json(action === "retry-question-report" ? await retryQuestionReport(id) : await rollbackQuestionReport(id));
+      return json(action === "retry-question-report" ? await retryQuestionReport(id) : action === "rollback-question-report" ? await rollbackQuestionReport(id) : await decideQuestionReport(id, action === "approve-question-report"));
     }
     if (action === "builder-probe") {
       const owner = await requireOwner(request);

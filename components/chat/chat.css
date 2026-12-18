@@ -2027,3 +2027,43 @@
     animation: none;
   }
 }
+
+.chat-course-link {
+  min-width: 0;
+  max-width: min(46vw, 32rem);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  font-size: .94rem;
+  color: var(--muted);
+  text-decoration: none;
+  border-right: 1px solid var(--line);
+  padding-right: .8rem;
+  margin-right: .25rem;
+}
+.chat-course-link:hover { color: var(--ink); }
+.chat-topbar-right { flex-shrink: 0; }
+.chat-welcome .chat-guest-note { font-size: .84rem; max-width: 27rem; margin-top: 1.65rem; }
+.chat-study-context {
+  width: min(46rem, calc(100% - 2rem));
+  margin: 0 auto .5rem;
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  padding: .25rem .4rem .25rem .85rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  overflow: auto;
+  max-height: 28dvh;
+  font-size: .9rem;
+  flex: none;
+}
+.chat-study-context details { min-width: 0; flex: 1; }
+.chat-study-context summary, .chat-saved-context summary { cursor: pointer; font-weight: 600; padding: .5rem 0; }
+.chat-study-context details > div, .chat-archive-turn p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.6; }
+.chat-saved-context { margin-top: .4rem; font-size: .88rem; color: var(--muted); }
+.chat-archive-turn { margin: 1.25rem 0; }
+.chat-status-btn { text-decoration: none; }

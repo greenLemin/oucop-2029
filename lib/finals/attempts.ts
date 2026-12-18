@@ -1,3 +1,4 @@
+import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
 import { activeCourses, drillPool, drillQuestions, findCourse, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, versionTitle } from "./catalog";
 import { calculationDrill } from "./calculation-templates";
@@ -8,7 +9,7 @@ import { dueDrillTitle, listDueReview, listReviewState, reviewSubmissionStatemen
   syncReviewHistory } from "./review-state";
 import type { ReviewStateRow } from "./review-state";
 import { practiceKeySource } from "./tutor-study";
-import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, Question, ReviewItem } from "./types";
+import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, Question, ReviewItem, VersionActivity } from "./types";
 
 type Scope = { user: string; course: string; data: CourseData; customOnly?: boolean };
 type AttemptRow = {
@@ -56,7 +57,11 @@ function summary(row: AttemptRow, data: CourseData): AttemptSummary {
 
 async function originalQuestions(scope: Scope, row: AttemptRow, state: AttemptState) {
   if (state.snapshot) return state.snapshot;
-  if (row.custom_exam_id) return (await readySet(scope, row.custom_exam_id)).questions;
+  if (row.custom_exam_id) {
+    const questions = (await readySets(scope, [row.custom_exam_id])).get(row.custom_exam_id);
+    if (!questions) throw new FinalsError("Exam questions are unavailable.", 404);
+    return questions;
+  }
   return resolveQuestions(scope.data, state.questionIds);
 }
 
@@ -116,6 +121,12 @@ async function required(scope: Scope, id: string) {
   return row;
 }
 
+export async function submittedQuestions(scope: Scope, id: string) {
+  const source = await required(scope, id);
+  if (source.submitted_at === null) throw new FinalsError("Complete the source session before importing this review.", 422);
+  return originalQuestions(scope, source, parse(source));
+}
+
 async function finalize(scope: Scope, row: AttemptRow) {
   if (row.submitted_at !== null) return row;
   const state = parse(row);
@@ -166,16 +177,31 @@ export async function latestOpen(scope: Scope) {
 
 export async function latestCoursePractice(scope: Scope) {
   await finalizeExpired(scope);
-  const [open, latestSubmitted] = await Promise.all([
+  const [open, latestSubmitted, versions] = await Promise.all([
     latestOpen(scope),
     db().prepare(`SELECT * FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
       ORDER BY submitted_at DESC, id DESC LIMIT 1`).bind(scope.user, scope.course).first<AttemptRow>(),
+    // One link per booklet, without fetching the answer snapshots or paginating history.
+    db().prepare(`SELECT id, version, submitted_at AS submittedAt FROM (
+      SELECT id, version, submitted_at, ROW_NUMBER() OVER (
+        PARTITION BY version ORDER BY (submitted_at IS NULL) DESC, submitted_at DESC, updated_at DESC, id DESC
+      ) AS rank FROM finals_attempts
+      WHERE user_id=? AND course=? AND version IS NOT NULL AND custom_exam_id IS NULL
+        AND (submitted_at IS NOT NULL OR deadline IS NULL OR deadline>?)
+    ) WHERE rank=1`).bind(scope.user, scope.course, Date.now()).all<VersionActivity>().catch(() => null),
   ]);
   const expired = latestSubmitted?.deadline != null && latestSubmitted.submitted_at != null &&
     latestSubmitted.submitted_at >= latestSubmitted.deadline
     ? summary(await reconcileScore(scope, latestSubmitted), scope.data)
     : null;
-  return { open, expired };
+  return { open, expired, versions: versions?.results ?? [] };
+}
+
+export async function latestLauncherResult(user: string) {
+  const ids = activeCourses.map(({ id }) => id);
+  return db().prepare(`SELECT id, course, title FROM finals_attempts WHERE user_id=? AND submitted_at IS NOT NULL
+    AND course IN (${ids.map(() => "?").join(",")}) ORDER BY submitted_at DESC, id DESC LIMIT 1`)
+    .bind(user, ...ids).first<{ id: string; course: string; title: string }>();
 }
 
 export async function latestLauncherPractice(user: string) {
@@ -260,7 +286,7 @@ async function reviewDetails(scope: Scope, entries: ReviewStateRow[]) {
   return entries.flatMap((entry) => {
     const attempt = attempts.get(entry.attempt_id);
     const question = attempt?.questions.find(({ id }) => id === entry.question_id);
-    return question && attempt ? [{ entry, question, missed: !gradeAnswer(question, attempt.state.answers[question.id]) }] : [];
+    return question && attempt ? [{ entry, question, response:attempt.state.answers[question.id], missed: !gradeAnswer(question, attempt.state.answers[question.id]) }] : [];
   });
 }
 
@@ -295,10 +321,12 @@ export async function reviewQueue(scope: Scope) {
   await refreshCorrectedReviewEntries(scope);
   const [all, due] = await Promise.all([listReviewState(scope), listDueReview(scope)]);
   const details = await reviewDetails(scope, all);
-  const items: ReviewItem[] = details.flatMap(({ entry, question, missed }) => {
+  const items: ReviewItem[] = details.flatMap(({ entry, question, missed, response }) => {
     const flagged = Boolean(entry.flagged);
     return missed || flagged ? [{ id: question.id, stem: question.stem, objectiveIds: question.objectiveIds,
-      missed, flagged, attemptId: entry.attempt_id }] : [];
+      missed, flagged, attemptId: entry.attempt_id, dueAt:entry.due_at??undefined,
+      response:typeof response==="string"?response:response?Object.values(response).join(", "):"Unanswered",
+      rationale:question.rationale,sourceLabel:question.sources[0]?.label,sourceHref:question.sources[0]?reviewSourceLink(scope.course,question.sources[0]):undefined }] : [];
   });
   const objectivePerformance = objectiveScores(scope.data.objectives, records.map(({ question, state }) => reviewQuestion(question, state)));
   const scores = new Map(objectiveScores(scope.data.objectives, answered.map(({ question, state }) =>

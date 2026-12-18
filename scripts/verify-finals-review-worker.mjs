@@ -109,7 +109,9 @@ try {
   await setFlag(legacyUser, newerCorrect.id, archivedFlag.id, true);
   assert.ok((await rowFor(legacyUser, archivedFlag.id)).due_at <= Date.now(), "manual flags are due immediately");
   const nextRead = await review(legacyUser);
-  assert.deepEqual(nextRead.items, queue.items);
+  const flaggedDue=(await rowFor(legacyUser,archivedFlag.id)).due_at;
+  assert.deepEqual(nextRead.items,queue.items.map(item=>item.id===archivedFlag.id?{...item,dueAt:flaggedDue}:item));
+  assert.deepEqual((await review(legacyUser)).items,nextRead.items,"a read must not reschedule an item");
   assert.equal((await review("review-stranger")).dueCount, 0);
   await setFlag(legacyUser, earliest.id, "not-a-question", true, 404);
 

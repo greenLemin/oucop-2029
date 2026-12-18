@@ -48,8 +48,8 @@ export type ContextSource = Citation & { text: string };
 const nativeBudget = 10 * 1024 * 1024;
 const vectorWidth = 256;
 
-export function courseSources() {
-  return courses.flatMap(({ id, title }) =>
+export function courseSources(course?: string) {
+  return courses.filter(({ id }) => !course || id === course).flatMap(({ id, title }) =>
     (findCourse(id)?.data.documents ?? []).map((document) => ({
       id: id + ":" + document.id,
       course: title,
@@ -98,8 +98,9 @@ function chunksAt(thread: string, owner: string, ids: string[], match: string) {
         .all<Chunk>();
 }
 
-function fileLink(thread: string, attachment: Attachment, chunk?: Chunk) {
-  const path = "/api/chat/threads/" + thread + "/attachments/" + attachment.id;
+function fileLink(thread: string, attachment: Attachment, chunk?: Chunk, course?: string) {
+  const base = course ? "/api/finals/" + course + "/tutor-chat" : "/api/chat";
+  const path = base + "/threads/" + thread + "/attachments/" + attachment.id;
   let locator: Location = {};
   if (chunk?.locator) {
     try {
@@ -123,7 +124,7 @@ function fileLink(thread: string, attachment: Attachment, chunk?: Chunk) {
   }
   return {
     href:
-      !chunk || mediaKind(attachment)
+      !chunk || mediaKind(attachment) || course
         ? path
         : "/chat/source/" +
           thread +
@@ -438,6 +439,8 @@ export async function indexHistory(input: {
 }
 
 export async function retrieveContext(input: {
+  course?: string;
+  tutorPrompt?: string;
   owner: string;
   thread: string;
   query: string;
@@ -483,6 +486,7 @@ export async function retrieveContext(input: {
     input.onStatus("Full-text retrieval");
 
   for (const { id } of courses) {
+    if (input.course && id !== input.course) continue;
     signal.throwIfAborted();
     const include = restrict
       ? new Set(
@@ -502,6 +506,7 @@ export async function retrieveContext(input: {
         include,
         semantic,
         signal,
+        input.tutorPrompt,
       );
       for (const match of matches) {
         candidates.push({
@@ -539,7 +544,7 @@ export async function retrieveContext(input: {
   for (const chunk of chunks) {
     const file = files.find(({ id }) => id === chunk.attachment_id);
     if (!file) continue;
-    const { href, position } = fileLink(thread, file, chunk);
+    const { href, position } = fileLink(thread, file, chunk, input.course);
     const score =
       scoreTerms(chunk.content, terms) +
       (hits.get(chunk.id) ?? 0) +
@@ -580,7 +585,7 @@ export async function retrieveContext(input: {
     }
     mediaBytes += attachment.size;
     const part = await toMedia(attachment, signal);
-    const { href } = fileLink(thread, attachment);
+    const { href } = fileLink(thread, attachment, undefined, input.course);
     if (input.model.media.includes(kind)) {
       mediaParts.push(
         { type: "text", text: "Attached source: " + attachment.name },
@@ -682,7 +687,7 @@ export async function retrieveContext(input: {
     .filter(({ sourceId }) => {
       const n = diverse.get(sourceId) ?? 0;
       diverse.set(sourceId, n + 1);
-      return n < 3;
+      return n < (chosen.size===1?8:chosen.size>1?6:3);
     })
     .slice(0, 14)
     .map(({ label, href, text }, i) => ({

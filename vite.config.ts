@@ -1,3 +1,5 @@
+import "./scripts/prepare-study-ocr.mjs";
+import { courseData } from "./scripts/vite/course-data";
 import vinext from "vinext";
 import { defineConfig } from "vite";
 import hostingConfig from "./.openai/hosting.json";
@@ -53,6 +55,7 @@ export default defineConfig(async ({ command }) => {
         : {}),
     },
     plugins: [
+      courseData(),
       vinext(),
       sites({ mockAuth: !managedLinux }),
       connectorPreview(),

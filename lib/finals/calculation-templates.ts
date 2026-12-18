@@ -62,7 +62,8 @@ const labels: Record<string, string> = {
 
 export function eligibleTemplates(course: string, objectives: Objective[]) {
   const allowed = new Set(objectives.map(({ id }) => id));
-  return templates.filter(({ courseId, objectiveIds }) => courseId === course && objectiveIds.some((id) => allowed.has(id)));
+  return templates.filter(({ id, courseId, objectiveIds }) => courseId === course &&
+    id !== "warfarin-weekly-dose-percentage" && objectiveIds.some((objective) => allowed.has(objective)));
 }
 
 export function evaluateCalculation(id: string, inputs: Record<string, number>, decimals: number) {

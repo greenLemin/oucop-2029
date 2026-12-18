@@ -16,7 +16,7 @@ try {
   }
   const courseData = JSON.parse(await readFile(new URL('../data/pharmacokinetics.json', import.meta.url), 'utf8'));
   const templateData = JSON.parse(await readFile(new URL('../data/calculation-templates.json', import.meta.url), 'utf8'));
-  const catalogQuestion = courseData.exams.V1[0];
+  const catalogQuestion = courseData.exams.V6.find(q => q.answer);
   const now = Date.now();
   const headers = (user) => ({ 'oai-authenticated-user-id': user, 'oai-authenticated-user-email': user + '@sites.test' });
   const request = (body, user = 'alice') => worker.dispatchFetch('http://localhost/api/guest/import-drill', {
@@ -53,6 +53,21 @@ try {
   assert.equal(calcAttempt.score, 0, 'server regrades calculation response from reconstructed template');
   assert.equal(calcAttempt.feedback[calculationId].fieldResults[0].expected, '384.0');
   assert.equal((await request({ version: 1, records: [{ ...calculationRecord, id: crypto.randomUUID(), calculations: [{ ...calculationRecord.calculations[0], inputs: { steadyConc: 16.1 } }] }] })).status, 422);
+  const mixed = { ...catalogRecord, id: crypto.randomUUID(), kind: 'review', title: 'Review drill', flags: [],
+    reviewSources: [catalogRecord.id, calculationRecord.id], questionIds: [catalogQuestion.id, calculationId] };
+  const mixedPayload = { version: 1, records: [mixed] };
+  for (let pass = 0; pass < 2; pass++) {
+    const response = await request(mixedPayload);
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.deepEqual((await response.json()).acknowledgedIds, [mixed.id]);
+  }
+  const mixedResult = await (await worker.dispatchFetch('http://localhost/api/finals/pharmacokinetics?view=attempt&id=' + mixed.id,
+    { headers: headers('alice') })).json();
+  assert.equal(mixedResult.total, 2);
+  assert.equal(mixedResult.score, 1);
+  assert.equal(mixedResult.feedback[calculationId].fieldResults[0].expected, '384.0');
+  assert.equal((await request(mixedPayload, 'bob')).status, 404);
+  assert.equal((await request({version: 1, records: [{...mixed, id: crypto.randomUUID(), reviewSources: [calculationRecord.id, catalogRecord.id]}]})).status, 422);
   const otherUser = await request(payload, 'bob');
   assert.deepEqual((await otherUser.json()).acknowledgedIds, []);
   assert.equal((await worker.dispatchFetch('http://localhost/api/finals/pharmacokinetics?view=attempt&id=' + catalogRecord.id,

@@ -1,3 +1,4 @@
+import { editionFile } from "./editions";
 import { bucket, FinalsError } from "./db";
 import type { Document } from "./types";
 
@@ -11,6 +12,8 @@ async function sha256Hex(bytes: BufferSource) {
 }
 
 export async function verifyStoredPdf(course: string, document: Document) {
+  // Edition assets are content-addressed and hashed by verify:final-sync before packaging.
+  if (editionFile(course, document)) return true;
   const object = await bucket().get(objectKey(course, document));
   if (!object) return false;
   if (object.size !== document.bytes) {
@@ -21,10 +24,13 @@ export async function verifyStoredPdf(course: string, document: Document) {
 }
 
 export async function fileAvailable(course: string, document: Document) {
+  if (editionFile(course, document)) return true;
   return Boolean(await bucket().head(objectKey(course, document)));
 }
 
 export async function servePdf(course: string, document: Document, download: boolean) {
+  const path = editionFile(course, document);
+  if (path) return new Response(null, { status: 307, headers: { Location: path, "Cache-Control": "no-store" } });
   const object = await bucket().get(objectKey(course, document));
   if (!object) throw new FinalsError("This PDF isn’t available yet.", 404);
   return new Response(object.body, {

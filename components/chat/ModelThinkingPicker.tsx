@@ -27,7 +27,7 @@ export function ModelThinkingPicker({
   const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover("end");
   const verified = models.filter((m) => m.status === "verified");
   const active =
-    verified.find((m) => m.key === modelKey) ?? verified[0] ?? models[0];
+    verified.find((m) => m.key === modelKey) ?? verified[0];
   const activeEffort = active?.efforts.includes(effort)
     ? effort
     : (active?.defaultEffort ?? effort);

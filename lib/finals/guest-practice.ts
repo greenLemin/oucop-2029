@@ -6,11 +6,19 @@ export function selectGuestDrillQuestions(exams: Record<string, Question[]>, dri
   const reviewMap = new Map(reviewItems.map(({ question, missed }) => [question.id, missed]));
   const unique = new Map<string, Question>();
   for (const question of [...Object.values(exams).flat(), ...drills]) {
-    if (focus !== "mixed" && !question.objectiveIds.some((id) => relevant.has(id))) continue;
+    if (!question.objectiveIds.some((id) => relevant.has(id))) continue;
     const key = question.stem.toLowerCase().replace(/\s+/g, " ").trim();
     const prior = unique.get(key);
     if (!prior || (reviewMap.get(question.id) ?? false) && !reviewMap.get(prior.id)) unique.set(key, question);
   }
   return [...unique.values()].map((question) => ({ question, rank: reviewMap.get(question.id) === true ? 0 : reviewMap.has(question.id) ? 2 : 1, tie: Math.random() }))
     .sort((a, b) => a.rank - b.rank || a.tie - b.tie).slice(0, 10).map(({ question }) => question);
+}
+
+export type GuestBank = { version: string; revision: string; questions: Question[] };
+
+export async function guestBankDigest(questions: Question[]) {
+  const bytes = new TextEncoder().encode(JSON.stringify(questions));
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return Array.from(hash, byte => byte.toString(16).padStart(2, "0")).join("");
 }

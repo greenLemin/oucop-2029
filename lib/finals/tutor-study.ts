@@ -1,5 +1,6 @@
-import { allQuestions, findDocument } from "./catalog";
+import { allQuestions, drillPool, findDocument } from "./catalog";
 import { choices } from "./types";
+import { examDocumentId, practiceVersionIn } from "./premade";
 import type { CourseData, Source, TutorItem, TutorMessage, TutorMode, TutorPracticeReference } from "./types";
 
 type QuizProgress = { id: string; missed: boolean };
@@ -51,10 +52,10 @@ function usesClarification(text: string, reply: TutorMessage | undefined) {
 const asksForHint = /\b(?:hint|nudge|without (?:giving|revealing|showing) the answer)\b/i;
 
 function explicitPracticeReference(text: string): TutorPracticeReference | undefined {
-  const version = /\b(?:v(?:ersion)?\s*[-#]?\s*|practice exam\s*)([1-5])\b/i.exec(text)?.[1];
+  const version = practiceVersionIn(text);
   if (!version) return;
   const question = /(?:\b(?:question|q)\s*|#\s*)(\d{1,3})\b/i.exec(text)?.[1];
-  return { version: "V" + version, question, wantsKey: asksForSolution.test(text) };
+  return { version, question, wantsKey: asksForSolution.test(text) };
 }
 
 export function tutorQuery(text: string, mode: TutorMode, focus: string | undefined, history: TutorMessage[]) {
@@ -94,13 +95,15 @@ export function tutorQuery(text: string, mode: TutorMode, focus: string | undefi
 }
 
 export function bankPracticeReference(questionId: string) {
+  const mock = /(?:^|-)mock-v([1-5])-q(\d+)$/i.exec(questionId);
+  if (mock) return { version: "V" + (Number(mock[1]) + 5), question: mock[2] };
   const match = /^(?:(?:pk|health|php)-)?(v[1-5])-q(\d+)$/i.exec(questionId);
   if (match) return { version: match[1].toUpperCase(), question: match[2] };
 }
 
 export function practiceKeySource(data: CourseData, questionId: string, sources: Source[]) {
   const reference = bankPracticeReference(questionId);
-  const key = reference && findDocument(data, "practice-" + reference.version.toLowerCase() + "-key");
+  const key = reference && findDocument(data, examDocumentId(reference.version, true));
   if (!key) return;
   return sources.find(({ documentId }) => documentId === key.id) ?? { documentId: key.id, page: null, label: key.title };
 }
@@ -115,7 +118,7 @@ export function bankQuiz(data: CourseData, focus: string | undefined, history: T
   const seen = new Set(history.flatMap(({ items }) => items?.flatMap(({ questionId }) => questionId ? [questionId] : []) ?? []));
   const prior = new Map(recentQuestions.map(({ id, missed }) => [id, missed]));
   const priority = (id: string) => Number(seen.has(id)) * 3 + (prior.get(id) ? 0 : prior.has(id) ? 2 : 1);
-  const sorted = allQuestions(data).filter(({ answer, options, objectiveIds }) =>
+  const sorted = (data.finalScope ? drillPool(data) : allQuestions(data)).filter(({ answer, options, objectiveIds }) =>
     answer && [4, 5].includes(options.length) && (!focus || objectiveIds.some((id) => selection.has(id))))
     .map((question) => ({ question, score: priority(question.id), tie: Math.random() }))
     .sort((a, b) => a.score - b.score || a.tie - b.tie);

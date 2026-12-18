@@ -1,3 +1,4 @@
+import { AiOverview } from "@/components/finals/AiOverview";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { getChatGPTUser } from "../../chatgpt-auth";
@@ -20,6 +21,7 @@ export default async function QuestionReportsPage() {
       </a>
       <header className="admin-heading"><Label>Owner tools</Label><h1>Question maintenance</h1><p>Review reported questions and verify course-grounded corrections.</p></header>
       <QuestionReportAdmin />
+      <AiOverview />
     </main>
   </>;
 }

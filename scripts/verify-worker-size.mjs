@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 
 const root = new URL("../dist/server/", import.meta.url);
-const limit = 3 * 1024 * 1024;
+const limit = 3 * 1024 * 1024 - 300 * 1024; // retain 300 KiB for platform and release headroom
 const modules = [];
 
 function walk(directory) {

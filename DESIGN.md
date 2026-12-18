@@ -2,51 +2,59 @@
 version: alpha
 name: Clarity Desk
 description: >-
-  Focused daylight and obsidian study workspace for college and graduate
-  students, pairing geometric-humanist typography, restrained cobalt-indigo
-  accents, tonal surface hierarchy, and fluid multi-surface continuity.
+  A study workspace with warm white surfaces in light mode, neutral
+  charcoal in dark mode, and quiet accents for selected actions.
 ---
 
 # Clarity Desk — P2 Finals Launcher Design System
 
 ## Overview
 
-Clarity Desk is a high-craft academic study and exam workspace built for college and graduate students in their 20s who live in Linear, ChatGPT, Gemini, Notion, Perplexity, and Apple HIG interfaces. It replaces the legacy burgundy, Georgia serif, and pale sage-gray portal aesthetic with a calm, precision-engineered environment designed for three-hour pharmacology study sessions, rapid active recall, and grounded course chat.
+The launcher shows the five active courses as clothbound books. The shelf uses five columns on desktop, three on tablet and two on phones. Each cover is one course link with an accessible text label. Beneath each cover, show exam and PDF counts with a menu for direct access to study tools. List view adds course codes and objective counts and remains available if the art cannot load.
 
-- **Target audience & tone:** Focused, modern, distraction-free, and intellectually serious without institutional or textbook stiffness.
-- **Core spatial philosophy:** Let content breathe directly on the canvas whenever possible; reserve bordered cards for discrete interactive modules, question stems, and reusable list items; keep one dominant primary action per task state; unify `/chat` and course `Ask / Tutor` under a shared full-bleed conversational language.
-- **Retired patterns:** Zero burgundy (`#7d2138`, `#f7e9ed`, `#f2a7ba`), zero `Georgia` or `Times New Roman` serif headings, zero sage-gray surfaces (`#f4f6f4`, `#eef2f0`, `#141918`), zero box-inside-box containers, and zero repetitive pill clutter.
+Show the most recent unfinished, unexpired exam above the books using account progress for signed-in students and browser storage for guests. Keep Study Chat and question maintenance limited to the owner. Use the same covers in course headings, the switcher and tutoring.
+
+Group practice and mock versions separately. Show the selected version’s question breakdown and PDF links once. The start button names both the exam type and version.
+
+## Student workflow
+
+- Keep the illustrated shelf as the course picker. A compact continue panel shows the current session and a separate link opens the latest submitted result. Sign-in establishes identity. Only confirmed saves and imports establish sync status.
+- Keep Practice, Review, Tutor and Materials in the same order. Keep AI exams and question-specific Tutor links in the course. Restrict Study Chat and maintenance to the owner.
+- Show the selected booklet, its matching PDFs, feedback timing and one timer selector. Place Start directly after the settings, in the right column on wide screens and in the document flow on phones. Mark saved and completed versions and open the matching attempt from the selected version.
+- Show Queue, History and Objectives before review content. Group objectives by lecture and distinguish coverage from accuracy. Historical results retain their original questions even when the final scope changes.
+- After grading, show points, percentage and separate correct, incorrect and unanswered counts. Missed includes unanswered. Incorrect includes only questions with a response. Offer jumps to unanswered, partial and flagged questions before submission. Keep filter controls visible above the navigator and give the focused question enough space below sticky controls.
+- Use a 44px minimum target for frequent actions. Honor reduced motion and system contrast. Keep focus order aligned with the current task, including return links from results and visible labels on mobile.
 
 ## Colors
 
-Clarity Desk uses crisp neutral slate surfaces in light mode (`#FAFAFC` canvas, `#FFFFFF` elevated sheet) and true obsidian-graphite surfaces in dark mode (`#0E1015` canvas, `#161922` elevated sheet) paired with a single cobalt-indigo primary interaction family (`#3B5BDB` light / `#4361EE` dark). Deep cyan-teal (`#0D6E7A` light / `#6AD4E2` dark) is reserved strictly for evidence-backed `#page=N` PDF citations and verified source chips. Interactive borders use dedicated high-contrast `--control-line` tokens (`#767E90` light / `#6E778E` dark, achieving >= 3.5:1 UI boundary contrast) rather than faint structural hairlines. All foreground/background pairs meet or exceed WCAG 2.1 AA contrast (`>= 4.5:1` for text, `>= 3.0:1` for non-text UI boundaries). Color never carries semantic meaning alone; status states always pair tint/fill with an icon and explicit text label.
+Light mode uses dark teal actions on warm white. Dark mode uses muted blue actions on neutral charcoal. Reserve green in dark mode for success, correct answers, and sync status. Pair color with text or a check mark for selection and feedback. The theme values in `app/globals.css` also cover browsers without `light-dark()` support.
 
 ```yaml
 colors:
-  primary: "#3B5BDB"
+  primary: "#235B56"
   on-primary: "#FFFFFF"
-  secondary: "#555B68"
+  secondary: "#596664"
   tertiary: "#0D6E7A"
   error: "#C1293E"
   surface: "#FFFFFF"
-  on-surface: "#111318"
-  neutral: "#FAFAFC"
+  on-surface: "#1C302F"
+  neutral: "#F8F9F7"
   light:
-    canvas: "#FAFAFC"
+    canvas: "#F8F9F7"
     surface: "#FFFFFF"
-    surface-subtle: "#F3F4F8"
-    surface-raised: "#EAECEF"
-    ink: "#111318"
-    muted: "#555B68"
-    line: "#E3E6EE"
-    line-strong: "#C5CAD6"
-    control-line: "#767E90"
-    primary: "#3B5BDB"
+    surface-subtle: "#EFF2EF"
+    surface-raised: "#E5EBE7"
+    ink: "#1C302F"
+    muted: "#596664"
+    line: "#DFE5E1"
+    line-strong: "#C5D0CA"
+    control-line: "#7C8984"
+    primary: "#235B56"
     on-primary: "#FFFFFF"
-    primary-hover: "#2F4BC4"
-    primary-ink: "#2B44B8"
-    primary-tint: "#EEF2FF"
-    primary-line: "#6884EB"
+    primary-hover: "#174844"
+    primary-ink: "#215A55"
+    primary-tint: "#E8F3EF"
+    primary-line: "#477D72"
     info: "#0D6E7A"
     info-tint: "#ECFAFC"
     good: "#166E4A"
@@ -59,30 +67,30 @@ colors:
     danger-bg: "#FDECEF"
     danger-fill: "#C1293E"
     on-danger-fill: "#FFFFFF"
-    course-phar3: "#3B5BDB"
-    course-pk: "#0D7A86"
-    course-biotech: "#6D4AFF"
-    course-care1: "#AE4714"
+    course-phar3: "#235B56"
+    course-pk: "#466A91"
+    course-biotech: "#73608D"
+    course-care1: "#A46143"
     course-php: "#1B7A56"
-    course-pda2: "#336699"
+    course-pda2: "#69783F"
   dark:
-    canvas: "#0E1015"
-    surface: "#161922"
-    surface-subtle: "#1D212C"
-    surface-raised: "#252A38"
-    ink: "#F3F5F9"
-    muted: "#9CA3B4"
-    line: "#272C3B"
-    line-strong: "#3E465C"
-    control-line: "#6E778E"
-    primary: "#4361EE"
+    canvas: "#141517"
+    surface: "#1D1E21"
+    surface-subtle: "#26282C"
+    surface-raised: "#313338"
+    ink: "#F1F2F5"
+    muted: "#B2B6C0"
+    line: "#33353B"
+    line-strong: "#50545D"
+    control-line: "#808691"
+    primary: "#506591"
     on-primary: "#FFFFFF"
-    primary-hover: "#3651D4"
-    primary-ink: "#A5B8FF"
-    primary-tint: "#1E2642"
-    primary-line: "#6A85F7"
-    info: "#6AD4E2"
-    info-tint: "#122D33"
+    primary-hover: "#5A709C"
+    primary-ink: "#B7CBF4"
+    primary-tint: "#28344B"
+    primary-line: "#8CA9E2"
+    info: "#B5CBEE"
+    info-tint: "#242F41"
     good: "#6EE0A8"
     good-bg: "#132E22"
     good-fill: "#1A7A50"
@@ -93,40 +101,40 @@ colors:
     danger-bg: "#3A1B22"
     danger-fill: "#C73248"
     on-danger-fill: "#FFFFFF"
-    course-phar3: "#8CA5FF"
-    course-pk: "#67D6E3"
-    course-biotech: "#B5A0FF"
-    course-care1: "#F6A67E"
-    course-php: "#72DFAF"
-    course-pda2: "#8BBCEB"
+    course-phar3: "#ABC3F2"
+    course-pk: "#9BC6DA"
+    course-biotech: "#C0ACDF"
+    course-care1: "#E2A68C"
+    course-php: "#AEBBD5"
+    course-pda2: "#DAC394"
 ```
 
 ## Typography
 
-All serif headings (`Georgia`) are retired across the entire product, including Home, Course Hubs, and `/chat` empty states. Clarity Desk pairs **Plus Jakarta Sans** for display titles, section headers, and UI controls with **Inter** for dense clinical stems, answer rationales, and streaming chat prose, and **JetBrains Mono** for course codes (`PHAR 7834`), countdown timers, `@skill` triggers, and pharmacokinetic calculations. All numeric metadata, exam timers, question counters, and label badges enforce tabular numerals (`font-feature-settings: "tnum"`). Fluid headings scale cleanly from mobile (`sm`) to desktop (`lg`) while keeping the maximum-to-minimum ratio within 2.5x for 200% browser zoom compliance.
+Use Lora at weight 500 for the launcher and course titles. Inter carries labels, questions, answers, and chat text. JetBrains Mono distinguishes course codes and timers. Keep counts aligned with tabular numerals.
 
 ```yaml
 typography:
   headline-display:
-    fontFamily: Plus Jakarta Sans
+    fontFamily: Lora
     fontSize: 40px
-    fontWeight: 700
+    fontWeight: 500
     lineHeight: 1.08
     letterSpacing: -0.025em
   headline-lg:
-    fontFamily: Plus Jakarta Sans
+    fontFamily: Lora
     fontSize: 28px
-    fontWeight: 700
+    fontWeight: 500
     lineHeight: 1.15
     letterSpacing: -0.02em
   headline-md:
-    fontFamily: Plus Jakarta Sans
+    fontFamily: Inter
     fontSize: 20px
     fontWeight: 600
     lineHeight: 1.25
     letterSpacing: -0.015em
   headline-sm:
-    fontFamily: Plus Jakarta Sans
+    fontFamily: Inter
     fontSize: 17px
     fontWeight: 600
     lineHeight: 1.3
@@ -150,14 +158,14 @@ typography:
     lineHeight: 1.5
     letterSpacing: 0em
   label-lg:
-    fontFamily: Plus Jakarta Sans
+    fontFamily: Inter
     fontSize: 14px
     fontWeight: 600
     lineHeight: 1.2
     letterSpacing: 0em
     fontFeature: tnum
   label-md:
-    fontFamily: Plus Jakarta Sans
+    fontFamily: Inter
     fontSize: 13px
     fontWeight: 600
     lineHeight: 1.2
@@ -186,19 +194,19 @@ typography:
     fontFeature: tnum
   sm:
     headline-display:
-      fontFamily: Plus Jakarta Sans
+      fontFamily: Lora
       fontSize: 30px
-      fontWeight: 700
+      fontWeight: 500
       lineHeight: 1.12
       letterSpacing: -0.02em
     headline-lg:
-      fontFamily: Plus Jakarta Sans
+      fontFamily: Lora
       fontSize: 24px
-      fontWeight: 700
+      fontWeight: 500
       lineHeight: 1.18
       letterSpacing: -0.02em
     headline-md:
-      fontFamily: Plus Jakarta Sans
+      fontFamily: Inter
       fontSize: 18px
       fontWeight: 600
       lineHeight: 1.25
@@ -211,19 +219,19 @@ typography:
       letterSpacing: 0em
   lg:
     headline-display:
-      fontFamily: Plus Jakarta Sans
+      fontFamily: Lora
       fontSize: 40px
-      fontWeight: 700
+      fontWeight: 500
       lineHeight: 1.08
       letterSpacing: -0.025em
     headline-lg:
-      fontFamily: Plus Jakarta Sans
+      fontFamily: Lora
       fontSize: 28px
-      fontWeight: 700
+      fontWeight: 500
       lineHeight: 1.15
       letterSpacing: -0.02em
     headline-md:
-      fontFamily: Plus Jakarta Sans
+      fontFamily: Inter
       fontSize: 20px
       fontWeight: 600
       lineHeight: 1.25
@@ -238,7 +246,7 @@ typography:
 
 ## Layout
 
-Clarity Desk is structured on a 4-point/8-point spatial rhythm inside a centered `76rem` (`1216px`) application frame, with prose and conversational reading width capped at `46rem` (`736px`) for comfortable scanning. Three structural fixes govern all viewports:
+Clarity Desk is structured on a 4-point/8-point spatial rhythm inside a centered `68rem` (`1088px`) application frame, with prose and conversational reading width capped at `46rem` (`736px`) for comfortable scanning. Three structural fixes govern all viewports:
 
 1. **Collapse the 4-layer course chrome stack:** On Course Hub pages, the sticky top bar (`56px`) already hosts the `CourseSwitcher` breadcrumb (`P2 Finals / Course ⌄`). Eliminate the redundant `← All courses` row beneath it and compact the course title and primary tab strip into one crisp sub-header band so study tasks sit immediately above the fold on both laptops (`1440×900`) and phones (`390×844`).
 2. **Eliminate nested card containers:** Never nest a `.panel` inside another `.panel` (such as `Recent attempts` inside `Quick drills`). Secondary sections beneath an active setup surface render as open, hairline-ruled list ledgers directly on the canvas.
@@ -255,7 +263,7 @@ spacing:
   scale-2xl: 64px
   gutter: 24px
   margin: 32px
-  max-width: 1216px
+  max-width: 1088px
   reading-measure: 736px
   sm:
     columns: 4
@@ -271,9 +279,9 @@ spacing:
 
 Hierarchy relies on **tonal layering** and crisp `1px` structural hairlines rather than heavy drop shadows or multi-layered outlines:
 
-- **Layer 0 — Canvas (`canvas`):** `#FAFAFC` in light mode, `#0E1015` in dark mode. Assistant prose in `/chat` and `Ask / Tutor`, open ledgers, and page headings sit directly on the canvas with zero card wrappers.
-- **Layer 1 — Primary Surface (`surface`):** `#FFFFFF` in light mode, `#161922` in dark mode. Used for interactive setup modules, active exam question panels, course cards, and dialogs, bounded by `1px solid line` (`#E3E6EE` light / `#272C3B` dark) and whisper-soft ambient elevation (`0 1px 2px rgba(17, 19, 24, 0.04), 0 8px 24px -12px rgba(17, 19, 24, 0.08)` in light mode; subtle inset highlight + `0 12px 28px -12px rgba(0, 0, 0, 0.45)` in dark mode).
-- **Layer 2 — Recessed & Track Surfaces (`surface-subtle`, `surface-raised`):** `#F3F4F8` / `#EAECEF` in light mode, `#1D212C` / `#252A38` in dark mode. Used for segmented control tracks, hover states, secondary fills, and option hover washes without extra borders.
+- **Layer 0 — Canvas (`canvas`):** `#F8F9F7` in light mode, `#141517` in dark mode. Assistant prose in `/chat` and `Ask / Tutor`, open ledgers, and page headings sit directly on the canvas with zero card wrappers.
+- **Layer 1 — Primary Surface (`surface`):** `#FFFFFF` in light mode, `#1D1E21` in dark mode. Used for interactive setup modules, active exam question panels, course cards, and dialogs, bounded by `1px solid line` (`#DFE5E1` light / `#33353B` dark) and a soft shadow (`0 2px 5px` with 3% opacity in light mode and 10% in dark mode).
+- **Layer 2 — Recessed & Track Surfaces (`surface-subtle`, `surface-raised`):** `#EFF2EF` / `#E5EBE7` in light mode, `#26282C` / `#313338` in dark mode. Used for segmented control tracks, hover states, secondary fills, and option hover washes without extra borders.
 - **Layer 3 — Floating Composer & Popovers:** Anchored chat composers, command menus, `<dialog>` modals, and `CourseSwitcher` popovers sit on `surface` with `1px solid control-line` (or `line-strong` on translucent bars) and elevated floating shadow (`0 12px 32px -8px rgba(17, 19, 24, 0.14)` light; `0 16px 40px -8px rgba(0, 0, 0, 0.65)` dark). Top navigation and sticky exam bars use translucent `backdrop-filter: blur(14px)` over `canvas`/`surface` at ~88% opacity.
 
 ## Shapes
@@ -324,13 +332,14 @@ motion:
 - **Tone of voice:** Calm, clinical, and encouraging without cheerleading. Write like a sharp study partner and reference desk: clear, direct, and free of exclamation marks, marketing hype, or filler copy.
 - **Capitalization:** Apply sentence case consistently across all headings, navigation tabs, segmented controls, button labels, form labels, and menu items (`Start practice`, `AI exam builder`, `Review queue`, `Study options`). Only official course names, acronyms (`PDF`, `AI`, `PK`), and proper nouns use capitals.
 - **Terminology:** Keep one canonical term per concept across the whole product: `Study Chat` for `/chat`, `Ask` / `Tutor` for course-scoped chat, `Premade exam` for faculty practice sets, `AI exam builder` for generated exams, `Quick drills` for targeted calculations/objectives, and `Review queue` for spaced/flagged items. Never mix `Quiz`, `Test`, and `Exam` for the same object.
-- **Button and action labels:** Use concise verb-first phrases naming the outcome (`Start V1`, `Resume attempt`, `Generate exam`, `Check answer`, `Explain with Tutor`, `Open PDF`), never vague labels (`OK`, `Submit`, `Go`). Reserve `Submit exam` solely for final grading confirmation.
+- **Button and action labels:** Use concise verb-first phrases naming the outcome (`Start practice exam V1`, `Resume attempt`, `Generate exam`, `Check answer`, `Explain with Tutor`, `Open PDF`), never vague labels (`OK`, `Submit`, `Go`). Reserve `Submit exam` solely for final grading confirmation.
 - **Empty, loading, and error states:** Empty states explain in one sentence what belongs in the view and offer one direct next action (`No missed or flagged items yet — start a premade exam or quick drill to populate your queue.`). Loading states show calm inline status (`Building 15 pharmacology questions…`) rather than bouncing spinners. Error states name what failed and provide the exact recovery action (`AI builder is unavailable right now — switch to Premade exams or retry in a moment.`).
 - **Numbers, dates, and units:** Use `tabular-nums` for all timers (`44:12`), counts (`Q 4 / 34`), percentages (`82%`), and page citations (`p. 14`). Format course codes in `JetBrains Mono` (`PHAR 7834`), keep units separated by a space where clinically standard (`50 mg/L`, `12 h`, `45 min`), and format relative dates concisely (`Today`, `2d ago`).
 
 ## Components
 
-Every interactive component specifies explicit light and dark variants with verified contrast. Border treatments (`1px solid control-line` on inputs, secondary buttons, segmented tracks, and question choices; `1px solid line` on surface cards; `2px solid primary` focus rings with `2px` offset) and hover/active states are paired directly with the tokens below.
+Use control-line for inputs and line-strong for secondary buttons and answer choices. Keep keyboard focus visible with a 2px outline and a 2px offset.
+
 
 - **Buttons (`button-primary`, `button-secondary`, `button-danger`):** Minimum `44px` interactive height (`40px` compact desktop toolbar controls), `10px` radius (`{rounded.md}`), `label-lg` typography. Never wrap primary task CTAs in full pills.
 - **Cards (`card-surface`):** `14px` radius (`{rounded.lg}`), `1px solid line` border, tonal shadow, `24px` desktop / `16px` mobile padding. Never nest inside another bordered card.
@@ -684,11 +693,11 @@ components:
 ## Do's and Don'ts
 
 - **Do** preserve WCAG AA contrast across every light and dark pairing (`>= 4.5:1` for text, `>= 3.0:1` for interactive borders using `control-line`), and pair every semantic color state with an icon and text label.
-- **Do** enforce a single primary cobalt-indigo CTA per task state (e.g., `Start V1` in Premade practice, `Generate exam` in AI builder, `Submit exam` in confirmation).
+- **Do** enforce a single primary action per task state (e.g., `Start practice exam V1` in Premade practice, `Generate exam` in AI builder, `Submit exam` in confirmation).
 - **Do** keep `Ask / Tutor` and `/chat` assistant prose unboxed directly on `canvas` within the `736px` (`46rem`) reading measure, anchored by a single elevated `composer-pill`.
 - **Do** keep Exam Focus mobile ergonomics unobstructed: keep `Submit exam` visible without opening a collapsed accordion, dock the status bar cleanly below the `56px` header without negative margins, and apply `env(safe-area-inset-bottom)` so sticky controls never cover answer choices.
 - **Do** group dense `Performance by objective` rows by topic and collapse excess `#page=N` citation chips behind a `+N more sources` disclosure when more than three sources apply.
-- **Don't** reintroduce burgundy (`#7d2138`), pastel pink dark accents (`#f2a7ba`), Georgia serif headings, or sage/olive-tinted neutral surfaces (`#f4f6f4`, `#141918`).
+- **Keep** dark backgrounds neutral, including panels, menus, and form fields.
 - **Don't** nest bordered cards inside bordered cards or wrap full-width layouts inside extra decorative containers.
 - **Don't** apply `9999px` pill radii to primary buttons, course cards, or filter rows when `10px` (`{rounded.md}`) creates cleaner hierarchy; reserve `full` for avatars, circular send buttons, and compact status/citation chips.
 - **Don't** add `* { transition-duration: 0.01ms !important }` in reduced-motion media queries; opt spatial transforms and view transitions into `@media (prefers-reduced-motion: no-preference)` instead.

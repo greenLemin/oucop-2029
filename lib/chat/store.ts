@@ -1,6 +1,6 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 
-export type Citation = { id: string; label: string; href: string };
+export type Citation = { id: string; label: string; href: string; excerpt?:string };
 export type Usage = {
   input: number;
   output?: number;
@@ -10,12 +10,14 @@ export type Usage = {
 export type RunInput = {
   id: string;
   text?: string;
+  studyContext?: { label: string; context: string };
   parentId?: string;
   editId?: string;
   regenerateId?: string;
   model: string;
   effort: string;
   study?: boolean;
+  preferences?:import("./study").Preferences;
   quiz?: boolean;
   quizFromId?: string;
   drillQuizId?: string;
@@ -46,6 +48,7 @@ export type QuizInput = {
     choices: string[];
     answer: number;
     rationale: string;
+    source?:Citation;
   }[];
   citations: Citation[];
 };
@@ -54,6 +57,7 @@ type Quiz = Omit<QuizInput, "questions"> & {
   questions: (QuizInput["questions"][number] & { id: string })[];
 };
 type ThreadRow = {
+  pinned:number;
   id: string;
   title: string;
   headId: string | null;
@@ -76,10 +80,10 @@ export type Checkpoint = {
   createdAt: number;
 };
 const threadColumns =
-  "id,title,head_id AS headId,updated_at AS updatedAt,revision,active_run_id AS activeRunId,thread_skill_ids AS skillJson";
+  "id,title,pinned,head_id AS headId,updated_at AS updatedAt,revision,active_run_id AS activeRunId,thread_skill_ids AS skillJson";
 const messageColumns =
   "id,parent_id AS parentId,role,text,status,citations,usage,quiz_eligible,payload";
-const leaseMs = 115_000;
+const leaseMs = 125_000;
 
 function parse<T>(value: string | null | undefined, fallback: T): T {
   try {
@@ -134,7 +138,7 @@ export async function listThreads(owner: string, q = "") {
   const { results } = await db()
     .prepare(
       `SELECT ${threadColumns} FROM chat_threads WHERE owner_id=?${where}
-    ORDER BY updated_at DESC LIMIT 200`,
+    ORDER BY pinned DESC,updated_at DESC LIMIT 200`,
     )
     .bind(owner, ...(match ? [like, match] : q ? [like] : []))
     .all<ThreadRow>();
@@ -176,17 +180,17 @@ async function reconcileRun(owner: string, thread: string) {
 export async function updateThread(
   owner: string,
   id: string,
-  patch: { title?: string; headId?: string },
+  patch: { title?: string; headId?: string; pinned?:boolean },
 ) {
   await getThread(owner, id);
   if (patch.headId && !(await getTurn(id, patch.headId)))
     throw new FinalsError("Branch not found.", 404);
   await db()
     .prepare(
-      `UPDATE chat_threads SET title=COALESCE(?,title),head_id=COALESCE(?,head_id),
+      `UPDATE chat_threads SET pinned=COALESCE(?,pinned),title=COALESCE(?,title),head_id=COALESCE(?,head_id),
     revision=revision+1,updated_at=? WHERE id=? AND owner_id=?`,
     )
-    .bind(patch.title ?? null, patch.headId ?? null, Date.now(), id, owner)
+    .bind(patch.pinned===undefined?null:Number(patch.pinned),patch.title ?? null, patch.headId ?? null, Date.now(), id, owner)
     .run();
   return getThread(owner, id);
 }
@@ -308,13 +312,18 @@ export async function branchHistory(
       SELECT id,parent_id,0 FROM chat_messages WHERE thread_id=? AND id=?
       UNION ALL SELECT m.id,m.parent_id,branch.depth+1 FROM chat_messages m
         JOIN branch ON m.id=branch.parent_id WHERE m.thread_id=? AND branch.depth<63)
-      SELECT m.id,m.parent_id AS parentId,m.role,m.text,m.status FROM branch
+      SELECT m.id,m.parent_id AS parentId,m.role,m.text,m.status,
+        json_extract(m.payload,'$.studyContext.context') AS studyText FROM branch
       JOIN chat_messages m ON m.id=branch.id ORDER BY branch.depth`,
       )
       .bind(thread, cursor, thread)
-      .all<Turn>();
+      .all<Turn & { studyText?: string }>();
     if (!page.results.length) break;
-    for (const turn of page.results) {
+    for (const { studyText, ...turn } of page.results) {
+      if (turn.role === "user" && studyText) {
+        turn.text = "Here is the specific material I am asking about:\n" + studyText +
+          "\n\nMy request about this exact material:\n" + turn.text;
+      }
       bytes += turn.text.length * 2;
       if (bytes > maxBytes && messages.length) return messages.reverse();
       messages.push(turn);
@@ -721,7 +730,8 @@ export async function gradeQuiz(
   ) {
     throw new FinalsError("Choose one answer for each question.");
   }
-  const results = quiz.questions.map(({ id, answer, rationale }) => ({
+  const results = quiz.questions.map(({ id, answer, rationale,source }) => ({
+    source,
     id,
     correct: answers[id] === answer,
     answer,
@@ -816,6 +826,7 @@ function messageView(
     role: row.role,
     text: row.text,
     status: row.status,
+    studyContext: row.role === "user" ? parse<RunInput | null>(row.payload, null)?.studyContext : undefined,
     reasoning: reasoning?.content || reasoning?.summary || undefined,
     reasoningSummary: reasoning?.summary || undefined,
     citations: parse<Citation[]>(row.citations, []),

@@ -423,6 +423,7 @@ export function SkillsDialog({
 }
 
 export function SourcesDialog({
+  courseTitle,
   open,
   onClose,
   sources,
@@ -434,6 +435,7 @@ export function SourcesDialog({
 }: {
   open: boolean;
   onClose: () => void;
+  courseTitle?: string;
   sources: CourseSource[];
   sourceIds: string[];
   evidenceOnly: boolean;
@@ -468,8 +470,7 @@ export function SourcesDialog({
     >
       <div className="chat-dialog-stack">
         <p className="chat-dialog-copy">
-          All course materials are searched automatically by default. Select
-          specific documents here only when you want to narrow the focus.
+          {courseTitle ? "Tutor searches " + courseTitle + " by default." : "All course materials are searched automatically by default."} Select specific documents to narrow the focus.
         </p>
 
         <label className="chat-switch-row">
@@ -522,7 +523,7 @@ export function SourcesDialog({
               className="chat-btn-secondary"
               onClick={onClear}
             >
-              Reset to all courses
+              {courseTitle ? "Reset to this course" : "Reset to all courses"}
             </button>
           )}
           <button type="button" className="chat-btn-primary" onClick={onClose}>

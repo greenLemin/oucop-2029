@@ -1,3 +1,4 @@
+import {measured} from "./meter";
 export type MediaKind = "image" | "video";
 export type ChatContent =
   | { type: "text"; text: string }
@@ -226,7 +227,8 @@ class LeadingReasoning {
   }
 }
 
-export async function streamCompletion(input: {
+export function streamCompletion(...args:Parameters<typeof streamCompletionRaw>){return measured('chat',()=>streamCompletionRaw(...args))}
+async function streamCompletionRaw(input: {
   key: string;
   alias: string;
   messages: ProviderMessage[];
@@ -362,7 +364,8 @@ export async function collectCompletion(
   return text.trim();
 }
 
-export async function embedContent(
+export function embedContent(...args:Parameters<typeof embedContentRaw>){return measured('embedding',()=>embedContentRaw(...args))}
+async function embedContentRaw(
   key: string,
   alias: string,
   input: string[] | ChatContent[][],

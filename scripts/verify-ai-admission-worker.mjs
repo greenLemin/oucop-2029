@@ -1,3 +1,4 @@
+import {seedTeaching} from "./fixture-course.mjs";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -25,7 +26,7 @@ const worker = new Miniflare({
     const output = input.task?.startsWith("Write ")
       ? { items: [{ stem: "Which classroom card is the marked reference?", options: [
         "Blue classroom card", "Red classroom card", "Green classroom card", "Purple classroom card",
-      ], answer: 0 }] }
+      ], answer: 0, citation: input.evidence[0][0] }] }
       : { items: [{ i: 0, decision: "verified", answer: "A", confidence: 0.99,
         rationale: "The foundational concept has one unambiguous correct answer.", }] };
     const content = JSON.stringify(output);
@@ -38,7 +39,8 @@ const worker = new Miniflare({
   },
 });
 
-const endpoint = "http://localhost/api/finals/pharmaceutical-biotechnology/custom-exams";
+// Seed a teaching page so a cold Worker makes a provider call.
+const endpoint = "http://localhost/api/finals/pharmaceutical-care-i-health-module/custom-exams";
 const headers = {
   "Content-Type": "application/json",
   "oai-authenticated-user-id": "admission-student",
@@ -57,10 +59,11 @@ try {
     const sql = await readFile(new URL("../drizzle/" + migration, import.meta.url), "utf8");
     await database.batch(sql.split("--> statement-breakpoint").map((part) => part.trim()).filter(Boolean).map((part) => database.prepare(part)));
   }
+  const selected=await seedTeaching(await worker.getR2Bucket("BUCKET"),"pharmaceutical-care-i-health-module");
   const id = crypto.randomUUID();
   const created = await post({
     action: "create", id, title: "Admission fixture",
-    settings: { total: 1, multipleChoice: 1, calculations: 0, mode: "study", focus: { kind: "all" } },
+    settings: { total: 1, multipleChoice: 1, calculations: 0, mode: "study", focus: { kind: "objectives",ids:[selected] } },
   });
   assert.equal(created.response.status, 201, created.text);
   const proposal = await post({ action: "advance", id, revision: created.body.revision });

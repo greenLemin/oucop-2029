@@ -2,34 +2,18 @@
 
 import type { ReactNode } from "react";
 import {
-  Activity,
   BookOpen,
   Check,
   ChevronDown,
   ChevronLeft,
-  ClipboardPlus,
-  Dna,
-  Globe2,
   GraduationCap,
-  HeartPulse,
   LayoutGrid,
-  Pill,
-  Sparkles,
-  type LucideIcon,
+  MessageCircle,
 } from "lucide-react";
 import { chatGPTSignInPath, chatGPTSignOutPath } from "@/app/chatgpt-auth";
 import { courseLink } from "@/lib/finals/links";
 import { AppearanceControl } from "./Appearance";
 import { useAnchoredMenu } from "./popover";
-
-const courseIcons: Record<string, LucideIcon> = {
-  "pharmacy-practice-iii": ClipboardPlus,
-  pharmacokinetics: Activity,
-  "pharmaceutical-biotechnology": Dna,
-  "pharmaceutical-care-i-health-module": HeartPulse,
-  "public-health-policy": Globe2,
-  "principles-of-drug-action-ii": Pill,
-};
 
 type FocusContext = { label: string; href: string };
 export type HeaderCourseOption = { id: string; title: string; code?: string };
@@ -73,8 +57,7 @@ function CourseSwitcher({
         aria-expanded={open}
         aria-label={`Switch course, current: ${currentCourse.title}`}
       >
-        <span className="course-switcher-label">{currentCourse.title}</span>
-        {currentCourse.code && <span className="course-switcher-code">{currentCourse.code}</span>}
+        <span className="course-switcher-label">Courses</span>
         <ChevronDown size={14} aria-hidden="true" />
       </button>
 
@@ -123,25 +106,25 @@ function CourseSwitcher({
 
 export function SiteHeader({
   owner = false,
+  library = false,
   signedIn = true,
   showChat = false,
-  hideChatOnMobile = false,
   returnTo = "/",
   focus,
   currentCourse,
   courses,
 }: {
   owner?: boolean;
+  library?: boolean;
   signedIn?: boolean;
   showChat?: boolean;
-  hideChatOnMobile?: boolean;
   returnTo?: string;
   focus?: FocusContext;
   currentCourse?: HeaderCourseOption;
   courses?: HeaderCourseOption[];
 }) {
   return (
-    <header className="site-header">
+    <header className={library ? "site-header library-header" : "site-header"}>
       <div className={"frame masthead" + (focus ? " focus-masthead" : "")}>
         {focus ? (
           <>
@@ -164,9 +147,7 @@ export function SiteHeader({
             <div className={"masthead-left" + (currentCourse && courses && courses.length > 0 ? " has-course" : "")}>
               {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- Use document navigation on the deployed Vinext router. */}
               <a href="/" className="wordmark" aria-label="P2 Finals Launcher home">
-                <span className="mark">
-                  <GraduationCap size={18} aria-hidden="true" />
-                </span>
+                <span className="mark"><GraduationCap size={18} aria-hidden="true" /></span>
                 <span className="wordmark-full">P2 Finals</span>
                 <span className="wordmark-short">P2 Finals</span>
               </a>
@@ -178,10 +159,11 @@ export function SiteHeader({
             <div className="masthead-actions">
               {showChat && (
                 <a
-                  className={"header-chat-pill" + (hideChatOnMobile ? " hide-mobile" : "")}
-                  href="/chat"
+                  className="header-chat-pill"
+                  aria-label="Study Chat" title="Open Study Chat"
+                  href={"/chat"} rel="noreferrer"
                 >
-                  <Sparkles size={15} aria-hidden="true" />
+                  <MessageCircle size={19} aria-hidden="true" />
                   <span>Study Chat</span>
                 </a>
               )}
@@ -193,17 +175,16 @@ export function SiteHeader({
               <AppearanceControl />
               <span
                 className={"persistence-badge hide-mobile" + (signedIn ? " account" : "")}
-                title={signedIn ? "Progress synced to your account" : "Saved locally in this browser"}
+                title={signedIn ? "Signed in to your account" : "Saved locally in this browser"}
               >
-                <span className="sync-dot" aria-hidden="true" />
-                {signedIn ? "Synced" : "Guest"}
+                {signedIn ? "Signed in" : "On this device"}
               </span>
               {signedIn ? (
                 <a className="header-quiet-link" href={chatGPTSignOutPath("/")} target="_top">
                   Sign out
                 </a>
               ) : (
-                <a className="button primary small" href={chatGPTSignInPath(returnTo)} target="_top">
+                <a className="button secondary small" href={chatGPTSignInPath(returnTo)} target="_top">
                   Sign in
                 </a>
               )}
@@ -224,15 +205,17 @@ export function CourseGlyph({
   large?: boolean;
   small?: boolean;
 }) {
-  const Icon = course ? courseIcons[course] ?? BookOpen : BookOpen;
-  const size = large ? 28 : small ? 16 : 21;
+  const cover = course && course !== "public-health-policy" ? "/finals/books/" + course + ".webp" : null;
   return (
     <span
       className={large ? "course-glyph large" : small ? "course-glyph small" : "course-glyph"}
       data-course={course}
       aria-hidden="true"
     >
-      <Icon size={size} strokeWidth={1.75} />
+      {cover ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={cover} width="32" height="50" alt="" />
+      ) : <BookOpen size={20} />}
     </span>
   );
 }

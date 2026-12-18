@@ -8,6 +8,7 @@ import { useAnchoredPopover } from "./popover";
 import type { AttachmentItem, Model, Skill } from "./types";
 
 type Props = {
+  courseTitle?: string;
   text: string;
   onTextChange: (value: string) => void;
   onSend: () => void;
@@ -80,8 +81,13 @@ export function ChatComposer(props: Props) {
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 200) + "px";
+    const fit = () => {
+      el.style.height = "auto";
+      el.style.height = Math.min(el.scrollHeight, 200) + "px";
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
   }, [props.text]);
 
   useEffect(() => {
@@ -314,7 +320,7 @@ export function ChatComposer(props: Props) {
               props.onAddFiles(Array.from(e.clipboardData.files));
             }
           }}
-          placeholder="Ask anything about your courses…"
+          placeholder={props.courseTitle ? "Ask about " + props.courseTitle + "…" : "Ask anything about your courses…"}
           aria-label="Message"
         />
 
@@ -333,6 +339,7 @@ export function ChatComposer(props: Props) {
         <div className="chat-composer-bar">
           <div className="chat-composer-left">
             <ComposerPlusMenu
+              courseTitle={props.courseTitle}
               study={props.study}
               onToggleStudy={props.onToggleStudy}
               quiz={props.quiz}

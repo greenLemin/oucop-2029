@@ -11,9 +11,9 @@ export class BuilderOutputError extends Error {
 const option = z.string().trim().min(1).max(100);
 export const mcq = z.object({
   stem: z.string().trim().min(25).max(275),
-  options: z.array(option).length(4),
-  answer: z.number().int().min(0).max(3),
-  citation: z.string().regex(/^S[1-6]$/),
+  options: z.array(option).min(4).max(5),
+  answer: z.number().int().min(0).max(4),
+  citation: z.string().regex(/^S[1-9][0-9]{0,5}$/),
 });
 export const knowledgeMcq = z.object({
   stem: z.string().trim().min(25).max(275),
@@ -25,6 +25,9 @@ export const itemIndex = z.object({ i: z.number().int().min(0).max(4) });
 export const solved = itemIndex.extend({
   answer: z.enum(choices),
   quote: z.string().trim().min(15).max(240),
+  reasoning:z.string().trim().min(12).max(600).optional(),
+  trap:z.string().trim().min(6).max(350).optional(),
+  explanations:z.array(z.string().trim().min(6).max(350)).min(4).max(5).optional(),
 });
 export const knowledgeDecision = z.discriminatedUnion("decision", [
   z.object({
@@ -34,32 +37,32 @@ export const knowledgeDecision = z.discriminatedUnion("decision", [
   z.object({ i: z.number().int().min(0).max(4), decision: z.literal("reject") }).strict(),
 ]);
 
-function questionDefinition(citation: boolean) {
+function questionDefinition(citation: boolean, width:number) {
   return {
     type: "object",
     additionalProperties: false,
     required: citation ? ["stem", "options", "answer", "citation"] : ["stem", "options", "answer"],
     properties: {
       stem: { type: "string", minLength: 25, maxLength: 275 },
-      options: { type: "array", minItems: 4, maxItems: 4, items: { type: "string", minLength: 1, maxLength: 100 } },
-      answer: { type: "integer", minimum: 0, maximum: 3 },
-      ...(citation ? { citation: { type: "string", pattern: "^S[1-6]$" } } : {}),
+      options: { type: "array", minItems: width, maxItems: width, items: { type: "string", minLength: 1, maxLength: 100 } },
+      answer: { type: "integer", minimum: 0, maximum: width-1 },
+      ...(citation ? { citation: { type: "string", pattern: "^S[1-9][0-9]{0,5}$" } } : {}),
     },
   };
 }
 
-export function proposalDefinition(count: number, citation: boolean) {
+export function proposalDefinition(count: number, citation: boolean, width=4) {
   return {
     type: "object",
     additionalProperties: false,
     required: ["items"],
     properties: {
-      items: { type: "array", minItems: 1, maxItems: Math.max(1, count), items: questionDefinition(citation) },
+      items: { type: "array", minItems: 1, maxItems: Math.max(1, count), items: questionDefinition(citation,width) },
     },
   };
 }
 
-export function verificationDefinition(count: number) {
+export function verificationDefinition(count: number, width=4, detailed=false) {
   return {
     type: "object",
     additionalProperties: false,
@@ -72,10 +75,11 @@ export function verificationDefinition(count: number) {
         items: {
           type: "object",
           additionalProperties: false,
-          required: ["i", "answer", "quote"],
+          required: ["i", "answer", "quote",...(detailed?["reasoning","trap","explanations"]:[])],
           properties: {
             i: { type: "integer", minimum: 0, maximum: 4 },
-            answer: { type: "string", enum: choices.slice(0, 4) },
+            answer: { type: "string", enum: choices.slice(0, width) },
+            ...(detailed?{reasoning:{type:"string"},trap:{type:"string"},explanations:{type:"array",minItems:width,maxItems:width,items:{type:"string"}}}:{}),
             quote: { type: "string", minLength: 15, maxLength: 240 },
           },
         },
@@ -135,18 +139,18 @@ function normalizeBatch(value: unknown): unknown {
 function normalizeAnswer(answer: unknown) {
   if (typeof answer === "string") {
     const trimmed = answer.trim();
-    if (/^[A-D]$/i.test(trimmed)) return "ABCD".indexOf(trimmed.toUpperCase());
-    if (/^[0-3]$/.test(trimmed)) return Number(trimmed);
+    if (/^[A-E]$/i.test(trimmed)) return "ABCDE".indexOf(trimmed.toUpperCase());
+    if (/^[0-4]$/.test(trimmed)) return Number(trimmed);
   }
   return answer;
 }
 
 function normalizeSolvedAnswer(answer: unknown) {
-  if (typeof answer === "number" && answer >= 0 && answer <= 3) return choices[answer];
+  if (typeof answer === "number" && answer >= 0 && answer <= 4) return choices[answer];
   if (typeof answer === "string") {
     const trimmed = answer.trim();
-    if (/^[A-D]$/i.test(trimmed)) return trimmed.toUpperCase();
-    if (/^[0-3]$/.test(trimmed)) return choices[Number(trimmed)];
+    if (/^[A-E]$/i.test(trimmed)) return trimmed.toUpperCase();
+    if (/^[0-4]$/.test(trimmed)) return choices[Number(trimmed)];
   }
   return answer;
 }
@@ -164,7 +168,7 @@ function normalizeProposalBatch(value: unknown) {
       if (item.options && typeof item.options === "object" && !Array.isArray(item.options)) {
         const keyed = item.options as Record<string, unknown>;
         if (["A", "B", "C", "D"].every((key) => typeof keyed[key] === "string"))
-          item.options = ["A", "B", "C", "D"].map((key) => keyed[key]);
+          item.options = choices.slice(0,typeof keyed.E==="string"?5:4).map((key) => keyed[key]);
       }
       if (item.citation && typeof item.citation === "object") {
         const citation = (item.citation as Record<string, unknown>).id;

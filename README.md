@@ -1,11 +1,3 @@
-# OUCOP 2029
-
-Independent starting point for the OUCOP Class of 2029 study and AI hub. The source snapshot came from P2 Finals Launcher v117. The semester launcher continues to run as its own ChatGPT Site.
-
-The inherited application runs locally with Vinext and a Cloudflare Worker. It uses D1 for application state, R2 for course files and retrieval indexes, and ChatGPT Sites for identity. Before enabling production builds for OUCOP 2029, port those runtime dependencies to Next.js on Netlify, Supabase Postgres and Storage, and a new identity provider. Use separate provider and signing credentials for the hub.
-
-Original launcher development notes follow.
-
 # vinext-starter
 
 A clean full-stack starter running on [vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and Drizzle support.
@@ -75,11 +67,11 @@ Semantic retrieval uses the OU LiteLLM `Qwen3 VL Embedding 8B` profile at `https
 
 Owner maintenance routes accept the stable `GUIDED_LEARNING_OWNER_ID` or any comma-separated verified email in `GUIDED_LEARNING_OWNER_EMAIL`.
 
-The exam builder drafts and verifies at most two questions per model call, honors the configured thinking-control profile, and uses a six-step structured-output ladder: primary schema, primary JSON mode, alternate schema, alternate JSON mode, then one-question variants. A complete malformed response gets one same-request repair; `length`, content filtering, abrupt streams, and empty proposals never receive that repair. Any `length` finish, including partial non-empty JSON, records `output_limit`, retries the same batch with one item, and queues the exact remaining count for general knowledge after a repeated limit. Batch identity and recovery counts persist across resume. Completions stream from LiteLLM and are bounded by a 75-second provider timeout, 85-second work deadline, 95-second request envelope, and 105-second lease.
+The exam builder drafts and verifies at most two questions per model call, honors the configured thinking-control profile, and uses a six-step structured-output ladder: primary schema, primary JSON mode, alternate schema, alternate JSON mode, then one-question variants. A complete malformed response gets one same-request repair; `length`, content filtering, abrupt streams, and empty proposals never receive that repair. Any `length` finish, including partial non-empty JSON, records `output_limit` and retries the same batch with one item. Batch identity and recovery counts persist across resume. Completions stream from LiteLLM and are bounded by a 75-second provider timeout, 85-second work deadline, 95-second request envelope, and 105-second lease.
 
 The owner Course Setup page can canary each configured builder profile through three grounded-course and general-knowledge proposal and verification cycles. Alternate builder selection is default-deny: `FINALS_AI_ALTERNATE_ENABLED` must be exactly `true` and a matching canary pass must be unexpired. A missing gate or D1 error never removes the primary profile.
 
-AI exam generation is intentionally hybrid. A current R2 corpus is used first, then bundled course pages, then a separately model-checked general-knowledge path. Course-evidence questions require an exact quote. General-knowledge questions have no citations and are labeled as model-checked rather than verified against course materials. A missing or stale corpus therefore disables grounded retrieval but does not disable the exam builder for custom-only courses.
+New AI exams are course-grounded. The builder balances the requested multiple-choice count across the selected learning objectives, varies question structures, and reallocates work when one objective repeatedly yields no verified source-supported question. It uses current R2 pages first and bundled teaching pages as the fallback. Course-evidence questions require an exact quote. Catalog exams, drills, and prior AI questions are duplicate-detection inputs only and are never returned as generated questions. If every source objective is exhausted, the draft pauses and the learner may retry or keep the verified questions as a separate ready exam.
 
 Provider admissions are enforced before each actual model call: anonymous sessions allow 120 calls/minute and one active call by default; signed-in users allow 180/minute and two active calls; trusted IP hashes allow 600/minute and 48 active; the global circuit allows 1,200/minute and 96 active. These values are configurable with `FINALS_AI_*` Worker variables. A denied request receives `429` with `Retry-After`, makes no provider request, and does not record provider usage.
 

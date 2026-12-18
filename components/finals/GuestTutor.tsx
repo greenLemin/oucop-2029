@@ -348,7 +348,7 @@ export function GuestTutor({
           rows={1}
           maxLength={1100}
           value={draft}
-          placeholder={mode === "ask" ? `Ask about ${title}…` : "Add instructions (optional)…"}
+          placeholder={mode === "ask" ? "Ask about this course…" : "Add instructions (optional)…"}
           disabled={busy}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {

@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ChevronDown, Download, ExternalLink, FileText, Search, X } from "lucide-react";
+import { ChevronDown, Download, ExternalLink, FileText, Search, X, Sparkles } from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
 import type { DocumentSummary, Source } from "@/lib/finals/types";
 import { getData, messageFrom } from "./client";
 import { Empty, Notice, SourceLinks, sanitizeDisplaySnippet } from "./Shared";
+import styles from "./Materials.module.css";
 
 type SearchMatch = { id: string; text: string; source: Source };
 const kinds: Record<string, string> = {
@@ -41,13 +42,17 @@ function HighlightText({ text, query }: { text: string; query: string }) {
 export function Materials({ course, documents }: { course: string; documents: DocumentSummary[] }) {
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
-  const [search, setSearch] = useState<{ query: string; matches: SearchMatch[]; error?: string }>();
+  const [search, setSearch] = useState<{ query: string; group: string; matches: SearchMatch[]; error?: string }>();
   const normalized = query.trim().toLowerCase();
   const docs = documents.filter(
     (doc) =>
       (groupFilter === "all" || doc.group === groupFilter) &&
       [doc.title, doc.group, kinds[doc.kind]].some((value) => value?.toLowerCase().includes(normalized)),
-  );
+  ).sort((a, b) => {
+    if (!normalized) return 0;
+    const rank = (title: string) => title.toLowerCase() === normalized ? 0 : title.toLowerCase().startsWith(normalized) ? 1 : title.toLowerCase().includes(normalized) ? 2 : 3;
+    return rank(a.title) - rank(b.title) || a.title.localeCompare(b.title);
+  });
   const groups = [...new Set(documents.map((doc) => doc.group))].sort(
     (a, b) => Number(b === "Practice exams") - Number(a === "Practice exams"),
   );
@@ -57,22 +62,22 @@ export function Materials({ course, documents }: { course: string; documents: Do
     if (normalized.length < 2) return;
     const controller = new AbortController();
     const timeout = window.setTimeout(() => {
-      void getData<{ matches: SearchMatch[] }>(course, { view: "materials", q: normalized }, controller.signal)
-        .then(({ matches }) => setSearch({ query: normalized, matches }))
+      void getData<{ matches: SearchMatch[] }>(course, { view: "materials", q: normalized, ...(groupFilter !== "all" ? { group: groupFilter } : {}) }, controller.signal)
+        .then(({ matches }) => setSearch({ group: groupFilter, query: normalized, matches }))
         .catch((cause) => {
-          if (!controller.signal.aborted) setSearch({ query: normalized, matches: [], error: messageFrom(cause) });
+          if (!controller.signal.aborted) setSearch({ group: groupFilter, query: normalized, matches: [], error: messageFrom(cause) });
         });
     }, 230);
     return () => {
       window.clearTimeout(timeout);
       controller.abort();
     };
-  }, [course, normalized]);
+  }, [course, normalized, groupFilter]);
 
-  const active = search?.query === normalized && normalized.length >= 2 ? search : undefined;
+  const active = search?.query === normalized && search.group === groupFilter && normalized.length >= 2 ? search : undefined;
 
   return (
-    <div className="workspace">
+    <div className={`workspace ${styles.materials}`}>
       <section className="panel" aria-labelledby="materials-heading">
         <div className="panel-split">
           <div>
@@ -90,7 +95,7 @@ export function Materials({ course, documents }: { course: string; documents: Do
           <input
             id="materials-search"
             type="search"
-            placeholder="Search slides, handouts, and lecture text…"
+            placeholder="Search titles and lecture text"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
@@ -106,27 +111,12 @@ export function Materials({ course, documents }: { course: string; documents: Do
           )}
         </div>
 
-        <div className="filter-chips" aria-label="Filter materials by group">
-          <button
-            type="button"
-            className="filter-chip"
-            aria-pressed={groupFilter === "all"}
-            onClick={() => setGroupFilter("all")}
-          >
-            All materials
-          </button>
-          {groups.map((group) => (
-            <button
-              type="button"
-              className="filter-chip"
-              key={group}
-              aria-pressed={groupFilter === group}
-              onClick={() => setGroupFilter(group)}
-            >
-              {group}
-            </button>
-          ))}
-        </div>
+        <label className={"field " + styles.groups}>Material group
+          <select value={groupFilter} onChange={event => setGroupFilter(event.target.value)}>
+            <option value="all">All materials</option>
+            {groups.map(group => <option key={group} value={group}>{group}</option>)}
+          </select>
+        </label>
 
         {normalized.length >= 2 && (
           <section aria-labelledby="materials-text-heading" style={{ marginTop: "1.1rem" }}>
@@ -176,14 +166,15 @@ export function Materials({ course, documents }: { course: string; documents: Do
 
         <div className="material-groups">
           {shownGroups.map((group) => {
+            const pairExams = ["Practice exams", "Earlier practice exams", "Mock exams"].includes(group);
             const items = docs.filter((doc) => doc.group === group);
             if (!items.length) return null;
             const sorted = [...items].sort((a, b) => {
               const order = ["slide", "handout", "assignment", "assignment-key", "case", "reference", "drugs"];
-              return group === "Practice exams" ? a.id.localeCompare(b.id) : order.indexOf(a.kind) - order.indexOf(b.kind);
+              return pairExams ? a.id.localeCompare(b.id) : order.indexOf(a.kind) - order.indexOf(b.kind);
             });
             const pairs =
-              group === "Practice exams"
+              pairExams
                 ? sorted
                     .filter((doc) => doc.kind === "exam")
                     .map((exam) => ({
@@ -192,13 +183,13 @@ export function Materials({ course, documents }: { course: string; documents: Do
                     }))
                 : [];
             const pairedIds = new Set(pairs.flatMap(({ exam, key }) => [exam.id, ...(key ? [key.id] : [])]));
-            const unpaired = group === "Practice exams" ? sorted.filter((doc) => !pairedIds.has(doc.id)) : sorted;
+            const unpaired = pairExams ? sorted.filter((doc) => !pairedIds.has(doc.id)) : sorted;
 
             return (
               <details
                 className="material-group"
                 key={group}
-                open={Boolean(normalized) || group === "Practice exams" || group === groups[0]}
+                open={Boolean(normalized) || pairExams || group === groups[0]}
               >
                 <summary>
                   <strong>{group}</strong>
@@ -229,7 +220,7 @@ export function Materials({ course, documents }: { course: string; documents: Do
                           Exam
                         </a>
                         <a
-                          className="icon-button material-download-btn"
+                          download className="icon-button material-download-btn"
                           href={sourceLink(course, { documentId: exam.id, page: null, label: exam.title }, true)}
                           title="Download exam"
                           aria-label={"Download practice exam: " + exam.title}
@@ -248,7 +239,7 @@ export function Materials({ course, documents }: { course: string; documents: Do
                               Key
                             </a>
                             <a
-                              className="icon-button material-download-btn"
+                              download className="icon-button material-download-btn"
                               href={sourceLink(course, { documentId: key.id, page: null, label: key.title }, true)}
                               title="Download answer key"
                               aria-label={"Download answer key: " + key.title}
@@ -262,6 +253,8 @@ export function Materials({ course, documents }: { course: string; documents: Do
                   ))}
                   {unpaired.map((doc) => {
                     const source = { documentId: doc.id, page: null, label: doc.title };
+                    const studyable = !["exam", "exam-key", "assignment-key"].includes(doc.kind);
+                    const tutorHref = (mode: string) => `/courses/${encodeURIComponent(course)}?view=tutor&document=${encodeURIComponent(doc.id)}&mode=${mode}`;
                     return (
                       <li className="content-row material-row" key={doc.id}>
                         <FileText className="file-icon" size={19} aria-hidden="true" />
@@ -272,7 +265,7 @@ export function Materials({ course, documents }: { course: string; documents: Do
                             {doc.pages === 1 ? "page" : "pages"}
                           </p>
                         </div>
-                        <span className="button-row">
+                        <span className={`button-row ${styles.rowActions}`}>
                           <a
                             className="button secondary small"
                             href={sourceLink(course, source)}
@@ -283,8 +276,24 @@ export function Materials({ course, documents }: { course: string; documents: Do
                             Open
                             <ExternalLink size={13} aria-hidden="true" />
                           </a>
+                          {studyable && <details className={styles.studyMenu}>
+                            <summary aria-label={`Study ${doc.title}`}><Sparkles size={14} aria-hidden="true" /> Study</summary>
+                            <nav aria-label={`Study actions for ${doc.title}`}>
+                              <a href={tutorHref("ask")}>Ask</a><a href={tutorHref("guide")}>Study guide</a>
+                              <a href={tutorHref("quiz")}>Quiz me</a><a href={tutorHref("cards")}>Flashcards</a>
+                              <a href={tutorHref("teach")}>Teach-back</a>
+                              <form action={"/courses/"+encodeURIComponent(course)} method="get">
+                                <input type="hidden" name="view" value="tutor"/><input type="hidden" name="document" value={doc.id}/>
+                                <label>Specific page<input type="number" min={1} max={doc.pages} name="page" placeholder={"1–"+doc.pages}/></label>
+                                <label>Compare with<select name="document" defaultValue=""><option value="">None</option>
+                                  {documents.filter(o=>o.id!==doc.id&&!["exam","exam-key","assignment-key"].includes(o.kind)).map(o=><option value={o.id} key={o.id}>{o.title}</option>)}
+                                </select></label>
+                                <button className="button secondary small">Open Tutor</button>
+                              </form>
+                            </nav>
+                          </details>}
                           <a
-                            className="icon-button material-download-btn"
+                            download className="icon-button material-download-btn"
                             href={sourceLink(course, source, true)}
                             title="Download PDF"
                             aria-label={"Download PDF: " + doc.title}

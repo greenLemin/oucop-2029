@@ -13,6 +13,7 @@ import {
 import { useAnchoredPopover } from "./popover";
 
 type Props = {
+  courseTitle?: string;
   study: boolean;
   onToggleStudy: () => void;
   quiz: boolean;
@@ -29,6 +30,7 @@ type Props = {
 };
 
 export function ComposerPlusMenu({
+  courseTitle,
   study,
   onToggleStudy,
   quiz,
@@ -148,7 +150,7 @@ export function ComposerPlusMenu({
           <BookOpen size={16} aria-hidden="true" />
           <span className="chat-menu-text">
             <strong>Focus on specific sources</strong>
-            <small>All courses are searched automatically</small>
+            <small>{courseTitle ? "Search this course’s materials" : "All courses are searched automatically"}</small>
           </span>
           {(focusedSourceCount > 0 || evidenceOnly) && (
             <span className="chat-menu-badge">

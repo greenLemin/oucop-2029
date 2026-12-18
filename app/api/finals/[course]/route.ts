@@ -60,8 +60,10 @@ export async function GET(request: Request, context: Context) {
       const catalog = findCourse(course);
       if (!catalog) throw new FinalsError("This course is unavailable.", 404);
       const query = (search.get("q") ?? "").trim().slice(0, 150);
+      const requestedGroup = (search.get("group") ?? "").trim().slice(0, 80);
+      const group = catalog.data.documents.some((doc) => doc.group === requestedGroup) ? requestedGroup : undefined;
       return json({ matches: query.length >= 2 ? await retrieveEvidence({ course, data: catalog.data }, query, undefined,
-        { purpose: "materials", signal: request.signal }) : [] });
+        { purpose: "materials", signal: request.signal, materialsGroup: group }) : [] });
     }
     const scope = await scopeFor(request, context);
     switch (view) {

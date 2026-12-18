@@ -5,6 +5,7 @@ type Page = {
   content: string;
   locator: { page?: number; slide?: number; section?: string };
 };
+export type ExtractionOptions = { ocr?: boolean; progress?: (message: string) => void };
 const LIMIT = 25 * 1024 * 1024;
 const MAX_EXPANDED = 100 * 1024 * 1024;
 function xmlText(xml: string): string {
@@ -19,7 +20,7 @@ function xmlText(xml: string): string {
     .filter(Boolean)
     .join("\n");
 }
-export async function extractDocument(file: File): Promise<Page[] | null> {
+export async function extractDocument(file: File, options: ExtractionOptions = {}): Promise<Page[] | null> {
   if (file.size > LIMIT) throw new Error("File exceeds the 25 MB limit");
   const name = file.name.toLowerCase();
   if (name.endsWith(".pdf") || file.type === "application/pdf") {
@@ -33,14 +34,42 @@ export async function extractDocument(file: File): Promise<Page[] | null> {
     if (pdf.numPages > 1000)
       throw new Error("PDF exceeds the 1,000 page limit");
     const pages: Page[] = [];
+    const emptyPages: { number: number; page: Awaited<ReturnType<typeof pdf.getPage>> }[] = [];
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i);
       const text = await page.getTextContent();
-      pages.push({
-        content: text.items.map((x) => ("str" in x ? x.str : "")).join(" "),
-        locator: { page: i },
-      });
+      const content = text.items.map((x) => ("str" in x ? x.str : "")).join(" ").trim();
+      pages.push({ content, locator: { page: i } });
+      if (!content) emptyPages.push({ number: i, page });
     }
+    if (options.ocr && emptyPages.length) {
+      const targets = emptyPages.slice(0, 12);
+      options.progress?.(`Running local English OCR on ${targets.length} scanned page${targets.length === 1 ? "" : "s"}…`);
+      const { createWorker } = await import("tesseract.js");
+      const worker = await createWorker("eng", 1, { workerPath: "/guided-ocr/worker.min.js", corePath: "/guided-ocr/tesseract-core-lstm.wasm.js", langPath: "/guided-ocr", gzip: true });
+      try {
+        for (const target of targets) {
+          options.progress?.(`Reading scanned page ${target.number} of ${pdf.numPages} locally…`);
+          const base=target.page.getViewport({scale:1});
+          const viewport = target.page.getViewport({ scale: Math.min(1.5,2600/Math.max(base.width,base.height)) });
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.ceil(viewport.width); canvas.height = Math.ceil(viewport.height);
+          const context = canvas.getContext("2d");
+          if (!context) continue;
+          await target.page.render({ canvas, canvasContext: context, viewport }).promise;
+          const result = await worker.recognize(canvas);
+          pages[target.number - 1].content = result.data.text.trim();
+          canvas.width = 0; canvas.height = 0;
+        }
+      } finally { await worker.terminate(); }
+      const unreadable = targets.filter(target => !pages[target.number - 1].content).map(target => target.number);
+      const omitted = emptyPages.length - targets.length;
+      options.progress?.(unreadable.length || omitted ? `OCR coverage incomplete. Unreadable pages: ${unreadable.length ? unreadable.join(", ") : "none"}${omitted ? `; OCR limit left ${omitted} pages unread` : ""}.` : `OCR read ${targets.length} scanned page${targets.length === 1 ? "" : "s"} locally.`);
+    } else {
+      const blank = pages.map((page, index) => page.content.trim() ? 0 : index + 1).filter(Boolean);
+      if (blank.length) options.progress?.(`No selectable text on page${blank.length === 1 ? "" : "s"} ${blank.join(", ")}.`);
+    }
+    await pdf.cleanup();
     return pages;
   }
   if (!name.endsWith(".docx") && !name.endsWith(".pptx")) return null;
@@ -119,8 +148,10 @@ export async function uploadExtraction(
   threadId: string,
   id: string,
   file: File,
+  apiBase = "/api/chat",
+  options: ExtractionOptions = {},
 ) {
-  const extracted = await extractDocument(file);
+  const extracted = await extractDocument(file, options);
   if (!extracted) return;
   const pages = extracted.flatMap((page) => {
     const pieces: Page[] = [];
@@ -134,7 +165,7 @@ export async function uploadExtraction(
   const batch = 20;
   for (let offset = 0; offset < pages.length || offset === 0; offset += batch) {
     const res = await fetch(
-      `/api/chat/threads/${threadId}/attachments/${id}/extract`,
+      `${apiBase}/threads/${threadId}/attachments/${id}/extract`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },

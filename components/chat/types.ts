@@ -1,6 +1,7 @@
 export type MediaKind = "image" | "video";
 
 export type Thread = {
+  pinned?:number;
   id: string;
   title: string;
   headId?: string;
@@ -23,6 +24,7 @@ export type QuizAttempt = {
     correct: boolean;
     answer: number;
     rationale: string;
+    source?:{label:string;href:string;excerpt?:string};
   }[];
 };
 
@@ -34,6 +36,7 @@ export type MessageUsage = {
 };
 
 export type Message = {
+  studyContext?: { label: string; context: string };
   id: string;
   parentId?: string | null;
   role: string;
@@ -41,7 +44,7 @@ export type Message = {
   status?: string;
   reasoning?: string;
   reasoningSummary?: string;
-  citations?: { id: string; label: string; href: string }[];
+  citations?: { id: string; label: string; href: string; excerpt?:string }[];
   usage?: MessageUsage;
   quizEligible?: boolean;
   thinkingSeconds?: number;
@@ -107,7 +110,7 @@ export type AttachmentItem = {
 };
 
 export const EFFORT_LABELS: Record<string, string> = {
-  off: "Off",
+  off: "Fast",
   low: "Low",
   medium: "Medium",
   high: "High",

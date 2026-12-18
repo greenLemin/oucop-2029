@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
@@ -133,14 +134,18 @@ try {
     if (index < 2 || course === "pharmaceutical-care-i-health-module") continue;
     const { objectives, documents, exams, drills } = examData[index];
     if (course === "pharmaceutical-biotechnology") {
-      assert.deepEqual(Object.keys(exams).sort(), ["V1", "V2", "V3", "V4", "V5"]);
+      const practice = ["V1", "V2", "V3", "V4", "V5"];
+      const mocks = ["V6", "V7", "V8", "V9", "V10"];
+      assert.deepEqual(new Set(Object.keys(exams)), new Set([...practice, ...mocks]));
       const objectiveIds = new Set(objectives.map(({ id }) => id));
+      const mockObjectives = new Set(examData[index].finalScope.topics.flatMap(topic => topic.objectiveIds));
       for (const [version, questions] of Object.entries(exams)) {
-        assert.equal(questions.length, 50, version);
+        const mock = mocks.includes(version);
+        assert.equal(questions.length, mock ? 30 : 50, version);
         const coverage = new Set(questions.flatMap((q) => q.objectiveIds));
-        assert.equal(coverage.size, 9, version);
-        assert.ok([...coverage].every((id) => id.startsWith("NEW-") && objectiveIds.has(id)), version);
-        assert.equal(new Set(questions.map((q) => q.id)).size, 50, version);
+        if (!mock) assert.equal(coverage.size, 9, version);
+        assert.ok([...coverage].every((id) => objectiveIds.has(id) && (mock ? mockObjectives.has(id) : id.startsWith("NEW-"))), version);
+        assert.equal(new Set(questions.map((q) => q.id)).size, questions.length, version);
         for (const q of questions) {
           assert.ok(q.rationale.trim() && q.sources.length, q.id);
           assert.ok(q.sources.every((source) => documents.some((doc) => doc.id === source.documentId && (source.page === null || doc.pages >= source.page))), q.id);
@@ -159,11 +164,15 @@ try {
         assert.ok(q.sources.every((source) => documents.some((doc) => doc.id === source.documentId && (source.page === null || doc.pages >= source.page))), q.id);
         assert.ok(q.sources.every((source) => source.quote === undefined || source.quote.trim().length > 0), q.id);
       }
-      assert.equal(objectives[0].id, "L26-LO1");
-      const drill = await getJson("/api/finals/" + course, "drill-fixture", 200,
-        { action: "start", mode: "study", id: crypto.randomUUID(), focus: objectives[0].id });
-      const eligible = drills.filter((item) => !item.archived && item.objectiveIds.includes(objectives[0].id));
-      assert.equal(eligible.length, 2);
+      const startDrill = (focus, status) => getJson("/api/finals/" + course, "drill-fixture", status,
+        { action: "start", mode: "study", id: crypto.randomUUID(), focus });
+      assert.ok(examData[index].finalScope.excludedObjectiveIds.includes("L26-LO1"));
+      await startDrill("L26-LO1", 404);
+      const focus = "L28-LO2";
+      const drill = await startDrill(focus, 200);
+      const eligible = [...mocks.flatMap(version => exams[version]), ...drills].filter(item =>
+        !item.archived && item.objectiveIds.includes(focus) && item.objectiveIds.every(id => mockObjectives.has(id)));
+      assert.equal(eligible.length, 7);
       assert.equal(drill.total, eligible.length);
       assert.deepEqual(drill.questions.map(({ id }) => id).sort(), eligible.map(({ id }) => id).sort());
       continue;
@@ -257,6 +266,52 @@ try {
   for (let offset = 0; offset < 100; offset += 25) {
     await Promise.all(Array.from({ length: 25 }, (_, index) => exerciseStudent(offset + index)));
   }
+  // A guest should only receive the selected bank. Check both the initial
+  // document and the focus view, including revisions after a correction.
+  const health = "pharmaceutical-care-i-health-module";
+  await getJson("/api/finals/" + health + "/guest-bank?version=V1", null, 503);
+  for (const file of examData[courses.indexOf(health)].documents.filter(d => ["exam", "exam-key"].includes(d.kind))) {
+    await bucket.put("finals/" + health + "/" + file.id + "/" + file.sha256 + ".pdf", bytes);
+  }
+  for (const [index, course] of courses.entries()) {
+    const { exams, drills } = examData[index];
+    const url = "/api/finals/" + course + "/guest-bank";
+    const picker = await (await request("/courses/" + course)).text();
+    const focus = await (await request("/courses/" + course + "?attempt=test")).text();
+    for (const html of [picker, focus]) {
+      assert.ok(Buffer.byteLength(html) < 150000, course + " embedded excess data");
+      assert.ok(!html.includes(exams.V1[0].id));
+    }
+    for (const [version, questions] of Object.entries(exams)) {
+      const response = await request(url + "?version=" + version);
+      assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+      const bank = await response.json();
+      assert.equal(bank.version, version);
+      assert.equal(bank.revision, createHash("sha256").update(JSON.stringify(bank.questions)).digest("hex"));
+      assert.ok(picker.includes(bank.revision) && focus.includes(bank.revision));
+      assert.deepEqual(bank.questions.map(q => q.id), questions.map(q => q.id));
+      assert.ok(bank.questions.every(q => q.rationale && !q.figures?.some(f => f.image)));
+    }
+    const pool = await getJson(url + "?pool=drills");
+    const selected = Object.values(exams).slice(exams.V6 ? 5 : 0).flat();
+    assert.deepEqual(pool.questions.map(q => q.id), [...selected, ...(drills ?? []).filter(q => !q.archived)].map(q => q.id));
+  }
+  const pk = "/api/finals/pharmacokinetics/guest-bank";
+  for (const query of ["", "?version=invalid", "?version=constructor", "?version=V1&pool=drills"])
+    await getJson(pk + query, null, 404);
+  const original = await getJson(pk + "?version=V1");
+  const correct = async (subject, rationale) => db.prepare(`INSERT INTO finals_question_corrections
+    (id, course, subject, question_id, previous_revision, prior, revision, proofs, created_at)
+    VALUES (?, 'pharmacokinetics', ?, ?, 'original', '{}', ?, '[]', 1)`)
+    .bind(crypto.randomUUID(), subject, original.questions[0].id, JSON.stringify({ answer: "A", rationale, sources: [] })).run();
+  await correct("student-0", "Personal correction");
+  assert.equal((await getJson(pk + "?version=V1", "student-0")).revision, original.revision);
+  await correct("", "Public correction");
+  const updated = await getJson(pk + "?version=V1");
+  assert.notEqual(updated.revision, original.revision);
+  assert.equal(updated.questions[0].rationale, "Public correction");
+  assert.ok((await (await request("/courses/pharmacokinetics")).text()).includes(updated.revision));
+  console.log("Verified guest payload budgets, version fingerprints, drill pools and public corrections.");
   console.log("Launch fallback verified across six courses and 100 identities with 25 concurrent students.");
 } finally {
   await worker.dispose();

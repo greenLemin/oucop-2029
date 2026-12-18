@@ -540,3 +540,27 @@
   .composerDock { padding: .2rem .65rem .6rem; }
   .userBubble { max-width: 90%; }
 }
+
+/* Keep first actions reachable above the composer on short screens. */
+.reading:has(.welcome) { padding-block: 1rem; }
+.welcome h2 { font: 500 clamp(1.55rem, 3vw, 2rem)/1.2 var(--font-title), serif; }
+.starters button, .optionsTrigger { min-height: 2.75rem; font-size: .875rem; }
+.sendCircle { width: 2.75rem; height: 2.75rem; }
+.composer textarea { font-size: 1rem; }
+.composerDock { padding-bottom: max(.75rem, env(safe-area-inset-bottom)); }
+@media (max-width: 34rem) {
+  .welcome { padding-block: 0; }
+  .starters { display: grid; grid-template-columns: minmax(0, 1fr); gap: .45rem; }
+  .starters button { justify-content: flex-start; border-radius: var(--radius-sm); gap: .75rem; }
+}
+@media (max-height: 48rem) {
+  .reading:has(.welcome) { padding-block: .6rem; }
+  .welcome { padding-block: 0; }
+  .welcomeGlyph { display: none; }
+  .welcome h2 { font-size: 1.35rem; }
+  .starters { margin-top: .75rem; }
+}
+@media (max-height: 43rem) and (max-width: 34rem) {
+  .welcome > p { display: none; }
+  .welcome h2 { font-size: 1.2rem; }
+}

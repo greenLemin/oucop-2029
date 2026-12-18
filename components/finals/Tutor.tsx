@@ -507,7 +507,7 @@ export function Tutor({
             linkedAsk
               ? "Ask a follow-up about this question…"
               : mode === "ask"
-                ? `Ask about ${title}…`
+                ? "Ask about this course…"
                 : "Add instructions (optional)…"
           }
           disabled={available === undefined || (busy && !running)}

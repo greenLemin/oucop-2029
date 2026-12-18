@@ -1,3 +1,4 @@
+import {seedTeaching,solution} from "./fixture-course.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
@@ -10,8 +11,11 @@ const course = "public-health-policy";
 const signingSecret = "guest-ai-worker-test-signing-secret";
 const proof = "The blue classroom card is the marked reference.";
 let modelCalls = 0;
+let bundledQuote, hybridObjective;
 let knowledgeVerificationMode = "correct";
 const thinkingOptions = [];
+const proposalCallsByObjective = new Map();
+let emptyAfterProposalCount = Number.POSITIVE_INFINITY;
 
 const worker = new Miniflare({
   modules: ["index.js", ...chunks].map((file) => ({ type: "ESModule", path: fileURLToPath(new URL(file, server)) })),
@@ -31,15 +35,22 @@ const worker = new Miniflare({
     thinkingOptions.push(Boolean(chat_template_kwargs));
     const input = JSON.parse(messages[1].content);
     let output;
-    if (input.task?.startsWith("Write ")) {
+    if (input.problems) {
+      output = { stems: input.problems.map(p => "A fictional study reports the measurements below. Calculate " + p.target + " using " + p.method + ".") };
+    } else if (input.task?.startsWith("Write ")) {
+      const proposalNumber = (proposalCallsByObjective.get(input.objective) ?? 0) + 1;
+      proposalCallsByObjective.set(input.objective, proposalNumber);
       if (!input.evidence) {
         output = { items: [{ stem: "Which statement best describes a receptor antagonist?", options: [
           "It blocks receptor activation without activating the receptor", "It activates the receptor fully", "It increases receptor number", "It irreversibly removes the receptor gene",
         ], answer: 0 }] };
+      } else if (proposalNumber > emptyAfterProposalCount) {
+        output = { items: [] };
       } else {
         const [citation, excerpt] = input.evidence[0];
         output = { items: [{ stem: "Which classroom card is identified in the teaching material?", options: ["Blue classroom card", "Red classroom card", "Green classroom card", "Purple classroom card"], answer: 0, citation }] };
-        assert.ok(excerpt.includes(proof));
+        if (input.objective === hybridObjective) bundledQuote = excerpt.slice(0, 90).trim();
+        else assert.ok(excerpt.includes(proof));
       }
     } else if (input.task?.startsWith("Independently check ")) {
       output = { items: input.items.map((item) => {
@@ -50,7 +61,10 @@ const worker = new Miniflare({
           rationale: "An antagonist blocks receptor activation without producing activation." };
       }) };
     } else if (input.task?.startsWith("Solve ")) {
-      output = { items: input.items.map((item) => ({ i: item.i, answer: "A", quote: proof })) };
+      output = { items: input.items.map((item) => ({
+        i: item.i,...solution(item.options), answer: "ABCDE"[item.options.indexOf("Blue classroom card")],
+        quote: input.objective === hybridObjective ? bundledQuote : proof,
+      })) };
     } else {
       const source = input.evidence[0];
       output = { status: "grounded", title: "Fixture answer", blocks: [{ text: "The course material identifies the card.", citations: [{ id: source.id, quote: source.text.slice(0, 80) }] }] };
@@ -102,7 +116,9 @@ try {
     customMetadata: { revision: "guest-ai-fixture", manifest },
   });
 
-  const hybridCourse = "pharmaceutical-biotechnology";
+  // Health has no bundled pages. Final-scoped Biotechnology
+  // cannot fall back to general knowledge for excluded objectives.
+  const hybridCourse = "pharmaceutical-care-i-health-module";
   const hybridStatus = await worker.dispatchFetch(guestEndpoint(hybridCourse), { headers: headers() });
   assert.equal(hybridStatus.status, 200);
   const hybridInfo = await hybridStatus.json();
@@ -111,6 +127,8 @@ try {
   assert.equal(hybridInfo.corpusReady, false);
   assert.equal(hybridInfo.generationMode, "hybrid", "An unindexed custom course remains available in hybrid mode");
   const hybridData = JSON.parse(await readFile(new URL(`../data/${hybridCourse}.json`, import.meta.url), "utf8"));
+  await seedTeaching(bucket,hybridCourse);
+  hybridObjective = hybridData.objectives[0].title;
   const hybridSettings = { total: 1, multipleChoice: 1, calculations: 0, mode: "study",
     focus: { kind: "objectives", ids: [hybridData.objectives[0].id] } };
   const hybridId = crypto.randomUUID();
@@ -125,11 +143,49 @@ try {
   const hybridReady = await post(guestEndpoint(hybridCourse), {
     action: "advance", continuation: hybridProposal.body.continuation,
   }, { cookie: hybridCookie, status: 200 });
-  assert.equal(hybridReady.body.build.status, "ready", "Hybrid generation completes without an R2 corpus");
+  assert.equal(hybridReady.body.build.status, "ready", "Grounded generation uses the indexed lecture");
   const hybridArtifact = JSON.parse(Buffer.from(hybridReady.body.artifact.split(".")[0], "base64url").toString("utf8"));
-  assert.equal(hybridArtifact.questions[0].provenance, "general-knowledge");
-  assert.deepEqual(hybridArtifact.questions[0].sources, []);
+  assert.equal(hybridArtifact.questions[0].provenance, "course-evidence");
+  assert.equal(hybridArtifact.questions[0].sources.length, 1);
+  assert.ok(hybridArtifact.questions[0].rationale.includes(bundledQuote.normalize("NFKC")));
   assert.equal(thinkingOptions[0], true, "Guest generation must honor the configured thinking-control profile");
+
+  proposalCallsByObjective.clear();
+  emptyAfterProposalCount = 1;
+  const partialSettings = { total: 5, multipleChoice: 5, calculations: 0, mode: "study",
+    focus: { kind: "objectives", ids: [hybridData.objectives[0].id] } };
+  const partialCreate = await post(guestEndpoint(hybridCourse), {
+    action: "create", id: crypto.randomUUID(), title: "Source-limited guest exam", settings: partialSettings,
+  }, { status: 201 });
+  const partialCookie = cookieFrom(partialCreate.response);
+  let partialContinuation = partialCreate.body.continuation;
+  for (let step = 0; step < 4; step++) {
+    const advanced = await post(guestEndpoint(hybridCourse), {
+      action: "advance", continuation: partialContinuation,
+    }, { cookie: partialCookie, status: 200 });
+    partialContinuation = advanced.body.continuation;
+    if (advanced.body.build.status === "paused") {
+      assert.equal(advanced.body.build.pause.kind, "evidence");
+      assert.equal(advanced.body.build.readyCount, 1);
+      assert.match(advanced.body.build.issue, /Generated 1 of 5 questions/);
+    }
+  }
+  const acceptedGuestPartial = await post(guestEndpoint(hybridCourse), {
+    action: "shorten", continuation: partialContinuation,
+  }, { cookie: partialCookie, status: 201 });
+  assert.equal(acceptedGuestPartial.body.build.status, "ready");
+  assert.equal(acceptedGuestPartial.body.build.readyCount, 1);
+  assert.equal(acceptedGuestPartial.body.build.settings.total, 1);
+  const guestPartialArtifact = JSON.parse(Buffer.from(acceptedGuestPartial.body.artifact.split(".")[0], "base64url").toString("utf8"));
+  assert.equal(guestPartialArtifact.questions.length, 1);
+  emptyAfterProposalCount = Number.POSITIVE_INFINITY;
+  proposalCallsByObjective.clear();
+
+  const biotech = JSON.parse(await readFile(new URL("../data/pharmaceutical-biotechnology.json", import.meta.url), "utf8"));
+  await post(guestEndpoint("pharmaceutical-biotechnology"), {
+    action: "create", id: crypto.randomUUID(), title: "Outside final scope",
+    settings: { ...hybridSettings, focus: { kind: "objectives", ids: [biotech.finalScope.excludedObjectiveIds[0]] } },
+  }, { status: 400 });
 
   const guestReportAttemptId = crypto.randomUUID();
   const guestReport = await post(guestEndpoint(course), {
@@ -140,7 +196,7 @@ try {
   const guestReportRow = await db.prepare("SELECT status,subject FROM finals_question_reports WHERE id=?")
     .bind(guestReport.body.id).first();
   assert.deepEqual({ status: guestReportRow.status, subject: guestReportRow.subject },
-    { status: "needs_owner", subject: "premade:V1" }, "guest reports enter the owner queue");
+    { status: "needs_owner", subject: "" }, "guest reports enter the owner queue");
   const aiReport = await post(guestEndpoint(hybridCourse), {
     action: "report-question", category: "rationale", attemptId: guestReportAttemptId,
     source: { kind: "ai", artifact: hybridReady.body.artifact, artifactId: hybridId, qid: hybridArtifact.questions[0].id },
@@ -297,7 +353,7 @@ try {
   const staleCompletion = await post(guestEndpoint("pharmacokinetics"),
     { ...completionPayload, stepId: crypto.randomUUID() }, { cookie: cookieA, status: 409 });
   assert.equal(staleCompletion.response.status, 409, "an already-consumed continuation cannot branch under a new step ID");
-  assert.equal(completed.body.build.status, "ready", "calculation-only guest exams finish without an OU call");
+  assert.equal(completed.body.build.status, "ready", "calculation-only guest exams finish with an AI-authored stem");
   const artifact = completed.body.artifact;
   assert.ok(artifact && artifact !== createdA.body.continuation, "completed artifact uses the separate durable signature domain");
   assert.equal((await post(guestEndpoint("pharmacokinetics"), { action: "advance", continuation: artifact }, { cookie: cookieA, status: 403 })).response.status, 403,
@@ -306,6 +362,7 @@ try {
     const payload = JSON.parse(Buffer.from(artifact.split(".")[0], "base64url").toString("utf8"));
     return payload.questions[0];
   })());
+  assert.match(question.stem, /^A fictional study reports/);
   const now = Date.now();
   const localAttempt = { id: crypto.randomUUID(), guestAIId: artifactId, mode: "exam", createdAt: now - 1000, updatedAt: now - 50,
     deadline: now + 60 * 60_000, submittedAt: now - 50,
@@ -333,12 +390,22 @@ try {
   const bobImport = await post(importUrl, { artifact }, { user: "bob", status: 201 });
   assert.notEqual(bobImport.body.exam.id, importedExamId, "artifact imports are isolated per account");
 
-  const generalObjective = courseData.objectives[1];
+  async function oldDraft(token) {
+    const obj=JSON.parse(Buffer.from(token.split(".")[0],"base64url").toString());
+    assert.equal(obj.state.settings.grounded,true);
+    delete obj.state.settings.grounded;
+    const text=canonical(obj);
+    const mac=await crypto.subtle.sign("HMAC",await crypto.subtle.importKey("raw",buildKey,{name:"HMAC",hash:"SHA-256"},false,["sign"]),new TextEncoder().encode(text));
+    return Buffer.from(text).toString("base64url")+"."+Buffer.from(mac).toString("base64url");
+  }
+  // A different lecture is required: every page in the first lecture is now available.
+  const generalObjective = courseData.objectives.find(o => o.topic !== objective.topic &&
+    !o.evidencePages.some(p => [pinned.documentId, premade.sources[0].documentId].includes(p.documentId)));
   const knowledgeSettings = { total: 1, multipleChoice: 1, calculations: 0, mode: "study", focus: { kind: "objectives", ids: [generalObjective.id] } };
   const knowledgeId = crypto.randomUUID();
   const knowledgeCreate = await post(guestEndpoint(course), { action: "create", id: knowledgeId, title: "Knowledge fallback", settings: knowledgeSettings }, { status: 201 });
   const knowledgeCookie = cookieFrom(knowledgeCreate.response);
-  const proposal = await post(guestEndpoint(course), { action: "advance", continuation: knowledgeCreate.body.continuation }, { cookie: knowledgeCookie, status: 200 });
+  const proposal = await post(guestEndpoint(course), { action: "advance", continuation: await oldDraft(knowledgeCreate.body.continuation) }, { cookie: knowledgeCookie, status: 200 });
   assert.equal(proposal.body.build.readyCount, 0, "a generated question is not public before its second check");
   const checked = await post(guestEndpoint(course), { action: "advance", continuation: proposal.body.continuation }, { cookie: knowledgeCookie, status: 200 });
   assert.equal(checked.body.build.status, "ready");
@@ -352,7 +419,7 @@ try {
   knowledgeVerificationMode = "mismatch";
   const rejectedCreate = await post(guestEndpoint(course), { action: "create", id: crypto.randomUUID(), title: "Rejected answer", settings: knowledgeSettings }, { status: 201 });
   const rejectedCookie = cookieFrom(rejectedCreate.response);
-  const rejectedProposal = await post(guestEndpoint(course), { action: "advance", continuation: rejectedCreate.body.continuation }, { cookie: rejectedCookie, status: 200 });
+  const rejectedProposal = await post(guestEndpoint(course), { action: "advance", continuation: await oldDraft(rejectedCreate.body.continuation) }, { cookie: rejectedCookie, status: 200 });
   const rejectedCheck = await post(guestEndpoint(course), { action: "advance", continuation: rejectedProposal.body.continuation }, { cookie: rejectedCookie, status: 200 });
   assert.equal(rejectedCheck.body.build.readyCount, 0, "mismatched second-model answers are not accepted");
   assert.equal(rejectedCheck.body.artifact, undefined, "unverified questions do not enter a signed artifact");
@@ -382,5 +449,5 @@ try {
     assert.equal(response.status, 201, "guest drafts can be signed with the existing server-only provider secret");
   } finally { await fallbackSecretWorker.dispose(); }
 
-  console.log("Guest AI worker checks passed: hybrid fallback, cross-origin, session capability, tampering, expiry, body bounds, quota concurrency, builder isolation, durable artifact, idempotent generated attempts, and per-account draft import.");
+  console.log("Guest AI worker checks passed: source exhaustion, partial-exam acceptance, legacy hybrid compatibility, cross-origin access, session capability, tampering, expiry, quota concurrency, durable artifacts, and per-account import.");
 } finally { await worker.dispose(); }

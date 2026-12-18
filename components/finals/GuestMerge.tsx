@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { syncGuestTutor } from "@/components/chat/tutorSync";
 import { useRouter } from "next/navigation";
 import type { GuestExportRecord } from "@/lib/finals/guest-store";
 import { acknowledgeGuestAIArtifact, acknowledgeGuestAIImports, acknowledgeUnchangedGuestAIDrafts, acknowledgeUnchangedGuestAttempts,
@@ -30,6 +31,7 @@ function clearBlockedFingerprint() {
 }
 
 export function GuestMerge() {
+  useEffect(()=>{void import("./useStudy").then(m=>m.importStudy()).catch(()=>{/* Keep local entries for the next sync. */});},[]);
   const router = useRouter();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -42,6 +44,7 @@ export function GuestMerge() {
     setError(""); setStatus("");
     let currentFingerprint = "";
     try {
+      void syncGuestTutor().catch((cause: Error) => setError(cause.message));
       const all = (await exportGuestAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const drills = (await exportGuestDrillAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
       const aiBatches = await exportGuestAIImports();
@@ -63,62 +66,38 @@ export function GuestMerge() {
         setError("Some guest records could not be imported. The local copy remains available to export or remove.");
         return;
       }
-      let imported = 0;
-      for (let offset = 0; offset < all.length;) {
-        const batch: ExportRecord[] = [];
-        while (offset < all.length && batch.length < maxRecords) {
-          const candidate = [...batch, all[offset]];
-          if (sizeOf(candidate) > maxBytes) {
-            if (!batch.length) throw new Error("One saved guest attempt is too large to import. It remains stored in this browser.");
-            break;
-          }
-          batch.push(all[offset++]);
-        }
-        const response = await fetch("/api/guest/import", { method: "POST", headers: { "Content-Type": "application/json" },
+      let rejected = false;
+      async function importBatch<T extends ExportRecord | GuestDrillExportRecord>(
+        route: string, batch: T[], acknowledge: (records: T[]) => Promise<string[]>,
+      ): Promise<number> {
+        if (!batch.length) return 0;
+        const split = async () => {
+          if (batch.length === 1) { rejected = true; return 0; }
+          const mid = Math.floor(batch.length / 2);
+          return await importBatch(route, batch.slice(0, mid), acknowledge) +
+            await importBatch(route, batch.slice(mid), acknowledge);
+        };
+        if (sizeOf(batch) > maxBytes) return split();
+        const response = await fetch(route, { method: "POST", headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ version: 1, records: batch }) });
-        let result: unknown;
-        try { result = await response.json(); } catch { throw new Error("The import service returned an unreadable response. Guest attempts remain in this browser."); }
-        if (!response.ok) {
-          const detail = result && typeof result === "object" && "error" in result && typeof result.error === "string" ? result.error : "The guest attempts could not be imported.";
-          throw new Error(detail + " Unimported attempts remain in this browser.");
-        }
-        const acknowledgedIds = result && typeof result === "object" && "acknowledgedIds" in result && Array.isArray(result.acknowledgedIds)
-          ? result.acknowledgedIds.filter((id): id is string => typeof id === "string") : [];
-        const acknowledged = new Set(acknowledgedIds);
-        const acknowledgedRows = batch.filter(({ id }) => acknowledged.has(id));
-        const deleted = await acknowledgeUnchangedGuestAttempts(acknowledgedRows);
-        imported += deleted.length;
-        setPending((count) => Math.max(0, count - deleted.length));
-        if (acknowledgedRows.length < batch.length) {
-          setError("Some guest attempts could not be synced yet. They remain saved in this browser.");
-        }
+        if ([400, 404, 409, 413, 422].includes(response.status)) return split();
+        if (!response.ok) throw new Error("Sync interrupted. Remaining progress is safe in this browser.");
+        const result = await response.json() as { acknowledgedIds?: unknown };
+        if (!Array.isArray(result?.acknowledgedIds)) throw new Error("Sync could not be confirmed. Your local copy was kept.");
+        const ids = new Set(result.acknowledgedIds);
+        const deleted = await acknowledge(batch.filter(record => ids.has(record.id)));
+        setPending(count => Math.max(0, count - deleted.length));
+        if (deleted.length < batch.length) rejected = true;
+        return deleted.length;
+      }
+      let imported = 0;
+      for (let i = 0; i < all.length; i += maxRecords) {
+        imported += await importBatch("/api/guest/import", all.slice(i, i + maxRecords), acknowledgeUnchangedGuestAttempts);
       }
       let drillsImported = 0;
-      for (let offset = 0; offset < drills.length;) {
-        const batch: GuestDrillExportRecord[] = [];
-        while (offset < drills.length && batch.length < maxRecords) {
-          const candidate = [...batch, drills[offset]];
-          if (sizeOf(candidate) > maxBytes) {
-            if (!batch.length) throw new Error("One saved guest drill is too large to import. It remains stored in this browser.");
-            break;
-          }
-          batch.push(drills[offset++]);
-        }
-        const response = await fetch("/api/guest/import-drill", { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ version: 1, records: batch }) });
-        let result: unknown;
-        try { result = await response.json(); } catch { throw new Error("The drill import service returned an unreadable response. Drills remain in this browser."); }
-        if (!response.ok) {
-          const detail = result && typeof result === "object" && "error" in result && typeof result.error === "string" ? result.error : "Guest drills could not be imported.";
-          throw new Error(detail + " Unimported drills remain in this browser.");
-        }
-        const ids = result && typeof result === "object" && "acknowledgedIds" in result && Array.isArray(result.acknowledgedIds)
-          ? result.acknowledgedIds.filter((id): id is string => typeof id === "string") : [];
-        const acknowledged = new Set(ids);
-        const deleted = await acknowledgeUnchangedGuestDrills(batch.filter(({ id }) => acknowledged.has(id)));
-        drillsImported += deleted.length;
-        setPending((count) => Math.max(0, count - deleted.length));
-        if (deleted.length < batch.length) setError("Some guest drills changed while syncing. Their local copies remain in this browser.");
+      const originals = drills.filter(record => record.kind !== "review");
+      for (let i = 0; i < originals.length; i += maxRecords) {
+        drillsImported += await importBatch("/api/guest/import-drill", originals.slice(i, i + maxRecords), acknowledgeUnchangedGuestDrills);
       }
       let aiImported = 0;
       let aiArtifactsImported = 0;
@@ -208,6 +187,15 @@ export function GuestMerge() {
         setPending((count) => Math.max(0, count - deleted.length));
         if (deleted.length < batch.length) setError("Some tutor conversations changed while syncing. Their local copies remain in this browser.");
       }
+      // A retry may reference a previous retry or AI attempt. Resolve dependencies before children.
+      const retries = new Map(drills.filter(record => record.kind === "review").map(row => [row.id, row]));
+      while (retries.size) {
+        const next = [...retries.values()].find(row => !row.reviewSources?.some(id => retries.has(id)));
+        if (!next) { rejected = true; break; }
+        retries.delete(next.id);
+        drillsImported += await importBatch("/api/guest/import-drill", [next], acknowledgeUnchangedGuestDrills);
+      }
+      if (rejected) setError("Some records could not be verified. Their local copies are safe. Retry sync or export a backup.");
       const totalImported = imported + drillsImported + aiImported;
       const unsupportedCount = await countUnimportableGuestAttempts();
       const unsupportedAIRecords = await countUnimportableGuestAIRecords();
@@ -223,7 +211,8 @@ export function GuestMerge() {
       }
       if (unsupportedAIRecords) setStatus((current) => current + (current ? " " : "") + `${unsupportedAIRecords} unfinished AI ${unsupportedAIRecords === 1 ? "build remains" : "builds remain"} in this browser because its session expired.`);
       else if (!totalImported && !chatsImported && !aiArtifactsImported && !aiDraftsImported && unsupportedCount) setStatus(`${unsupportedCount} local-only guest ${unsupportedCount === 1 ? "attempt remains" : "attempts remain"} in this browser and is not imported.`);
-      clearBlockedFingerprint();
+      if (rejected) writeBlockedFingerprint(currentFingerprint);
+      else clearBlockedFingerprint();
       if (totalImported || chatsImported || aiArtifactsImported || aiDraftsImported) router.refresh();
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Guest attempts could not be imported. They remain in this browser.";
@@ -255,14 +244,16 @@ export function GuestMerge() {
 
   if (!pending && !status && !error) return null;
   return <>
-    <section className="panel" aria-live="polite" style={{ marginBottom: "1rem" }}>
-      {error ? <><Notice error>{error}</Notice>
+    <section className="import-status" aria-live="polite">
+      {error ? <details>
+        <summary>Some progress is still on this device. <strong>Manage sync</strong></summary>
+        <Notice error>{error}</Notice>
         <div className="button-row" style={{ marginTop: ".75rem" }}>
           <button className="button secondary small" type="button" onClick={() => void run(true)}>Retry import</button>
           <button className="button secondary small" type="button" onClick={() => void download()}>Export backup</button>
           <button className="text-link" type="button" onClick={() => setConfirmClear(true)}>Remove browser guest data</button>
         </div>
-      </>
+      </details>
         : status ? <p role="status">{status}</p> : <p role="status">Syncing {pending} guest {pending === 1 ? "record" : "records"} to your account…</p>}
     </section>
     <ConfirmDialog

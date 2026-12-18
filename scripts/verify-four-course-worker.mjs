@@ -1,3 +1,4 @@
+import {solution} from "./fixture-course.mjs";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -65,7 +66,7 @@ const worker = new Miniflare({
         ] };
       } else if (kind === "explain" || kind === "explain-unavailable") {
         assert.match(context.task, /^Explain the reasoning/);
-        assert.equal(context.graded.correctChoice, "ABCD"[context.graded.options.indexOf(rightOption)]);
+        assert.equal(context.graded.correctChoice, "ABCDE"[context.graded.options.indexOf(rightOption)]);
         assert.ok(context.graded.learnerChoice && context.graded.learnerChoice !== context.graded.correctChoice);
         const sourceEvidence = context.evidence.find(({ text }) => text.includes(proof));
         assert.ok(sourceEvidence);
@@ -82,13 +83,13 @@ const worker = new Miniflare({
         assert.equal(kind, "knowledge-verification");
         assert.equal(context.objective, objective.title);
         content = { items: context.items.map((item) => {
-          const answer = "ABCD"[item.options.indexOf(rightOption)];
+          const answer = "ABCDE"[item.options.indexOf(rightOption)];
           assert.ok(answer);
           return { i: item.i, decision: "verified", answer, confidence: 1,
             rationale: "The classroom card is the marked foundational reference." };
         }) };
       } else if (kind === "proposal" || kind === "rate-limit") {
-        assert.match(context.task, /^Write 1 original/);
+        assert.match(context.task, /^Write (?:exactly )?1 original/);
         assert.equal(context.objective, objective.title);
         assert.equal(context.evidence.length, 1);
         const [[citation, snippet]] = context.evidence;
@@ -97,7 +98,7 @@ const worker = new Miniflare({
           return Response.json({ error: { code: "rate_limit", message: "Synthetic provider rate limit" } }, { status: 429, headers: { "Retry-After": "0" } });
         }
         content = { items: [{ stem: "Which classroom card is the marked reference for this example?",
-          options, answer: 0, citation }] };
+          options:context.task.includes("five-option")?[...options,"The orange classroom card"]:options, answer: 0, citation }] };
       } else {
         assert.ok(kind === "verification" || kind === "wrong-quote", kind);
         assert.match(context.task, /^Solve each question independently/);
@@ -106,9 +107,9 @@ const worker = new Miniflare({
         const [{ i, options: shuffled, citation }] = context.items;
         const snippet = context.evidence.find(([id]) => id === citation)?.[1];
         assert.ok(snippet?.includes(proof), snippet);
-        const answer = "ABCD"[shuffled.indexOf(rightOption)];
+        const answer = "ABCDE"[shuffled.indexOf(rightOption)];
         assert.ok(answer);
-        content = { items: [{ i, answer, quote: kind === "wrong-quote" ? "This excerpt was invented by the model." : proof }] };
+        content = { items: [{ i, answer,...solution(shuffled), quote: kind === "wrong-quote" ? "This excerpt was invented by the model." : proof }] };
       }
       return Response.json({ choices: [{ message: { content: JSON.stringify(content) }, finish_reason: "stop" }] });
     } catch (error) {
@@ -176,7 +177,7 @@ async function withProvider(kind, fixture, run, expectedCalls = 1) {
 
 async function importFixture(course, index, bucket, expectUnavailable = true) {
   const data = JSON.parse(await readFile(new URL("../data/" + course + ".json", import.meta.url), "utf8"));
-  const objective = data.objectives[0];
+  const objective = data.objectives.find(o => !data.finalScope?.excludedObjectiveIds.includes(o.id));
   const pinned = objective.evidencePages?.find(({ page }) => page > 1) ?? objective.evidencePages?.[0];
   const document = data.documents.find(({ id }) => id === pinned?.documentId) ??
     data.documents.find(({ kind, group }) => kind !== "scope-guide" && !kind.includes("key") && group === objective.topic);
@@ -361,14 +362,14 @@ try {
     assert.equal(pending.readyCount, 0);
     assert.equal(pending.status, "building");
     let ready;
-    if (index === 0) {
+    if (course === "pharmaceutical-care-i-health-module") {
       const unverified = await withProvider("wrong-quote", fixture, advance);
       assert.equal(unverified.status, "building");
       assert.equal(unverified.readyCount, 0);
-      const fallback = await withProvider("knowledge-proposal", fixture, advance);
+      const fallback = await withProvider("proposal", fixture, advance);
       assert.equal(fallback.status, "building");
       assert.equal(fallback.readyCount, 0);
-      ready = await withProvider("knowledge-verification", fixture, advance);
+      ready = await withProvider("verification", fixture, advance);
     } else {
       ready = await withProvider("verification", fixture, advance);
     }
@@ -390,7 +391,7 @@ try {
     assert.equal(calls, rejectedBefore, "Rejected requests must use zero upstream calls");
     await get(api(course) + "?view=attempt&id=" + id, 404, outsider);
     await get(api(adjacent.course) + "?view=attempt&id=" + id, 404);
-    const answer = "ABCD"[question.options.indexOf(rightOption)];
+    const answer = "ABCDE"[question.options.indexOf(rightOption)];
     assert.ok(answer);
     const wrongAnswer = [..."ABCD"].find((choice) => choice !== answer);
     const checked = await (await post(api(course), { action: "save", id, revision: attempt.revision,
@@ -415,7 +416,7 @@ try {
     assert.match((await askResult(course, explain(id, "unrelated-question"))).error, /Grade this question/);
     assert.equal(submitted.feedback[question.id].answer, answer);
     if (knowledgeQuestion) assert.match(submitted.feedback[question.id].rationale, /^General subject knowledge check:/);
-    else assert.equal(submitted.feedback[question.id].rationale, "“" + proof + "”");
+    else assert.ok(submitted.feedback[question.id].rationale.includes("“"+proof+"”"));
     assert.deepEqual(submitted.feedback[question.id].sources, knowledgeQuestion ? [] : [source]);
     assert.equal(submitted.objectives[0].id, objective.id);
     assert.equal((await get(custom(course) + "?id=" + create.id)).latestSubmittedAttemptId, id);
@@ -436,7 +437,7 @@ try {
     const marked = await (await post(api(course), { action: "save", id: drillId, revision: drill.revision,
       qid: question.id, answer: wrongAnswer, check: true })).json();
     if (knowledgeQuestion) assert.match(marked.feedback[question.id].rationale, /^General subject knowledge check:/);
-    else assert.equal(marked.feedback[question.id].rationale, "“" + proof + "”");
+    else assert.match(marked.feedback[question.id].rationale,/Common pitfall/);
     assert.deepEqual(marked.feedback[question.id].sources, knowledgeQuestion ? [] : [source]);
     assert.equal(calls, beforeReviewCalls, "Review drill must not call AI");
     const explainedStudy = knowledgeQuestion ? await ask(course, explain(drillId))
@@ -446,7 +447,7 @@ try {
     if (index === 0 && !knowledgeQuestion) {
       const unavailable = await withProvider("explain-unavailable", fixture, () => ask(course, explain()));
       assert.equal(unavailable.status, "unavailable");
-      assert.equal(unavailable.graded.feedback.rationale, "“" + proof + "”");
+      assert.ok(unavailable.graded.feedback.rationale.includes(proof));
     }
     const attempts = await get(api(course) + "?view=attempts");
     assert.ok(attempts.attempts.some((item) => item.id === id));
@@ -463,7 +464,8 @@ try {
       mode: "exam", version: "V1" })).json();
     assert.ok(attempt.total > 1, legacy);
   }
-  assert.equal(calls, courses.length * 5 + 3);
+  // Also cover the authored explanation, rate limit, failed quote retry, and both Health explanations.
+  assert.equal(calls, courses.length * 5 + 6);
   console.log("Verified both existing courses retain Materials, Tutor history, and preset exam APIs.");
 } finally {
   await worker.dispose();

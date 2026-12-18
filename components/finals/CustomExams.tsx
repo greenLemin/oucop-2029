@@ -2,13 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { CheckCircle2, ChevronDown, Clock, LoaderCircle, Pause, Pencil, Play, RotateCcw, Sparkles } from "lucide-react";
-import { courseApi, sourceLink } from "@/lib/finals/links";
+import { courseApi } from "@/lib/finals/links";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import type { CustomFocus, CustomSettings, CustomSummary } from "@/lib/finals/custom-types";
 import type { Attempt, DocumentSummary, Objective } from "@/lib/finals/types";
 import { attemptLink, dateLabel, getData, isTransientRequestError, messageFrom, postData, readData } from "./client";
-import { RenameDialog } from "./ConfirmDialog";
+import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
+import { ExamBlueprint } from "./ExamBlueprint";
 
 type Library = {
   exams: CustomSummary[]; more: boolean; calculationObjectives: string[]; generationReady: boolean;
@@ -16,7 +17,7 @@ type Library = {
 };
 type Form = { title: string; total: string; multipleChoice: string; calculations: string; scope: CustomFocus["kind"]; ids: string[]; mode: CustomSettings["mode"]; minutes: string };
 const blank: Form = { title: "", total: "5", multipleChoice: "5", calculations: "0", scope: "all", ids: [], mode: "study", minutes: "" };
-const timeOptions = [15, 30, 45, 60, 75, 90, 120, 180, 240];
+const timeOptions = [15, 30, 45, 60, 75, 90, 100, 120, 180, 240];
 const resumeTime = new Intl.DateTimeFormat(undefined, {
   month: "short", day: "numeric", hour: "numeric", minute: "numeric",
 });
@@ -25,7 +26,7 @@ const endpoint = (course: string) => courseApi(course) + "/custom-exams";
 function pausedLabel(pause?: CustomSummary["pause"]) {
   if (pause?.kind === "user") return "Paused";
   if (pause?.kind === "focus-changed") return "Needs a new focus";
-  if (pause?.kind === "evidence") return "Needs broader materials";
+  if (pause?.kind === "evidence") return "Verification paused";
   if (pause?.kind === "provider-configuration" || pause?.kind === "provider-policy") return "Needs attention";
   return "Waiting to retry";
 }
@@ -48,11 +49,17 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
 }) {
   const [library, setLibrary] = useState<Library>();
   const [form, setForm] = useState<Form>(blank);
+  const [extras, setExtras] = useState<Pick<CustomSettings, "difficulty" | "documentIds" | "preset">>({});
+  const [coverage, setCoverage] = useState<{ id: string; answered: number; correct: number }[]>([]);
+  const [focusSearch, setFocusSearch] = useState("");
+  useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some((item) => item.id === id)) setForm((current) => ({ ...current, scope: "objectives", ids: [id] })); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
+  useEffect(() => { void getData<{ coverage: { id: string; answered: number; correct: number }[] }>(course, { view: "review" }).then((result) => setCoverage(result.coverage)).catch(() => {}); }, [course]);
   const [active, setActive] = useState<{ id: string; revision: number }>();
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState("");
   const [invalid, setInvalid] = useState(false);
+  const [deleting, setDeleting] = useState<CustomSummary>();
   const [rename, setRename] = useState<{ id: string; title: string }>();
   const [reload, setReload] = useState(0);
   const [created, setCreated] = useState<string>();
@@ -189,7 +196,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
     try {
       const row = await action(course, {
         action: "create", id: formId.current ??= crypto.randomUUID(), title: form.title.trim() || "Custom exam · " + dateLabel(Date.now()),
-        settings: { total, multipleChoice, calculations, focus, mode: form.mode, ...(form.minutes ? { minutes: Number(form.minutes) } : {}) },
+        settings: { ...extras, total, multipleChoice, calculations, focus, mode: form.mode, ...(form.minutes ? { minutes: Number(form.minutes) } : {}) },
       });
       record(row);
       setCreated(row.id);
@@ -202,6 +209,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
 
   function prepareCopy(row: CustomSummary) {
     const { settings } = row;
+    setExtras({ difficulty: settings.difficulty, documentIds: settings.documentIds, preset: settings.preset });
     setForm({
       title: row.title.slice(0, 70) + " · new", total: String(settings.total), multipleChoice: String(customOnly ? settings.total : settings.multipleChoice),
       calculations: String(customOnly ? 0 : settings.calculations), scope: settings.focus.kind,
@@ -211,6 +219,16 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
     setError("");
     formId.current = undefined;
     formTitle.current?.focus();
+  }
+
+  async function copyAction(row: CustomSummary, operation: "shorten" | "replace", number?: number) {
+    if (busy || active) return;
+    setBusy(row.id); setError("");
+    try {
+      const copy = await action(course, { action: operation, id: row.id, revision: row.revision, ...(number ? { number } : {}) });
+      record(copy); setCreated(copy.id);
+      if (copy.status === "building") { autoStarted.current.add(copy.id); setActive({ id: copy.id, revision: copy.revision }); }
+    } catch (cause) { setError(messageFrom(cause)); } finally { setBusy(undefined); }
   }
 
   async function loadMore() {
@@ -223,21 +241,6 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
         ...next,
         exams: [...current.exams, ...next.exams.filter((row) => !current.exams.some(({ id }) => id === row.id))],
       } : next);
-    } catch (cause) { setError(messageFrom(cause)); }
-    finally { setBusy(undefined); }
-  }
-
-  async function weakSpots() {
-    setBusy("weak");
-    setError("");
-    try {
-      const result = await getData<{ coverage: (Objective & { correct: number; answered: number })[] }>(course, { view: "review" });
-      const weak = result.coverage.filter(({ correct, answered }) => answered > 0 && correct < answered)
-        .sort((a, b) => a.correct / a.answered - b.correct / b.answered || b.answered - a.answered).slice(0, 5);
-      if (!weak.length) { setError("Missed objectives from submitted attempts will appear here."); return; }
-      setForm({ ...blank, title: "Weak spots", scope: "objectives", ids: weak.map(({ id }) => id), mode: "study", total: "10", multipleChoice: "10" });
-      formId.current = undefined;
-      setInvalid(false);
     } catch (cause) { setError(messageFrom(cause)); }
     finally { setBusy(undefined); }
   }
@@ -270,31 +273,16 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
         <Sparkles size={20} aria-hidden="true" />
         <h2 id="custom-builder-title" tabIndex={-1} ref={formTitle}>Build an AI practice exam</h2>
       </div>
-      <p>Generate custom questions grounded in your course materials.</p>
+      <p>Choose which course materials to practice.</p>
       {library?.generationMode === "hybrid" && <Notice>
-        Some topics draw from general subject knowledge where course slides aren’t available — those questions are clearly labeled.
+        Some course materials are unavailable. New exams use verified course sources only and may pause if evidence is missing. You can continue saved work.
       </Notice>}
-      {customOnly && <>
-        <p className="muted" style={{ marginTop: ".5rem", fontSize: ".86rem" }}>
-          Covers {objectives.length} learning objectives across {topics.length} topics.
-        </p>
-        <details className="builder-options" style={{ marginTop: ".65rem" }}>
-          <summary>
-            <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
-            Course sources ({documents.length})
-          </summary>
-          <ul className="sources-pills" style={{ marginBottom: ".5rem" }}>
-            {documents.map((document) => <li key={document.id}>
-              <a className="citation-pill" href={sourceLink(course, { documentId: document.id, page: null, label: document.title })}
-                target="_blank" rel="noreferrer">{document.title}</a>
-            </li>)}
-          </ul>
-        </details>
-      </>}
+
       {library?.generationReady === false && <Notice>{library.generationIssue} Saved exams remain ready below.{" "}
         {onPremade && <button type="button" className="inline-action" onClick={onPremade}>Open premade exams</button>}
       </Notice>}
       {library?.generationReady !== false && <form className="form-stack ai-form" onSubmit={(event) => { event.preventDefault(); void create(); }}>
+        <ExamBlueprint course={course} documents={documents} coverage={coverage} objectives={objectives} total={total} calculations={calculations} settings={{ ...extras, total, multipleChoice, calculations, focus, mode: form.mode, ...(form.minutes ? { minutes: Number(form.minutes) } : {}) }} onChange={(next) => { setExtras({ preset: next.preset, difficulty: next.difficulty, documentIds: next.documentIds }); setForm((current) => ({ ...current, total: String(next.total), multipleChoice: String(next.multipleChoice), calculations: String(next.calculations), scope: next.focus.kind, ids: next.focus.kind === "all" ? [] : next.focus.ids, mode: next.mode, minutes: next.minutes ? String(next.minutes) : "" })); formId.current = undefined; }} />
         <div className="form-pair">
           <label className="field">Focus<select value={form.scope} onChange={(event) => {
             setForm((current) => ({ ...current, scope: event.target.value as CustomFocus["kind"], ids: [] }));
@@ -310,28 +298,29 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             }));
             formId.current = undefined;
           }} /></label>
+          {!customOnly && (canCalculate || calculations > 0) && <label className="field">Calculation questions <input type="number" min={0} max={Math.max(0, total)} required value={form.calculations} onChange={(event) => {
+            const value = event.target.value;
+            setForm((current) => ({
+              ...current,
+              calculations: value,
+              multipleChoice: String(Math.max(0, Number(current.total) - Number(value))),
+            }));
+            formId.current = undefined;
+          }} /></label>}
         </div>
         {form.scope !== "all" && <fieldset className="focus-picker"><legend>{form.scope === "lectures" ? "Lecture topics" : "Learning objectives"}</legend>
+          <input placeholder="Search lectures or objectives" aria-label="Search lectures or objectives" value={focusSearch} onChange={(event) => setFocusSearch(event.target.value)} />
           <div className="custom-options">
-            {topics.map((topic) => form.scope === "lectures" ? <label key={topic}>
+            {topics.filter((topic) => form.scope === "lectures" ? topic.toLowerCase().includes(focusSearch.toLowerCase()) : objectives.some((objective) => objective.topic === topic && (objective.title + " " + topic).toLowerCase().includes(focusSearch.toLowerCase()))).map((topic) => form.scope === "lectures" ? <label key={topic}>
               <input type="checkbox" checked={form.ids.includes(topic)} onChange={() => toggle(topic)} />{topic}
             </label> : <fieldset key={topic}><legend>{topic}</legend>
-              {objectives.filter((objective) => objective.topic === topic).map(({ id, title }) => <label key={id}>
+              {objectives.filter((objective) => objective.topic === topic && (objective.title + " " + topic).toLowerCase().includes(focusSearch.toLowerCase())).map(({ id, title }) => <label key={id}>
                 <input type="checkbox" checked={form.ids.includes(id)} onChange={() => toggle(id)} /><span>{title}</span>
               </label>)}
             </fieldset>)}
           </div>
           <p className="muted">{form.ids.length ? `${form.ids.length} selected` : "Select at least one item to generate an exam."}</p>
         </fieldset>}
-        {!customOnly && (canCalculate || calculations > 0) && <label className="field">Calculation questions <input type="number" min={0} max={Math.max(0, total)} required value={form.calculations} onChange={(event) => {
-          const value = event.target.value;
-          setForm((current) => ({
-            ...current,
-            calculations: value,
-            multipleChoice: String(Math.max(0, Number(current.total) - Number(value))),
-          }));
-          formId.current = undefined;
-        }} /></label>}
         {total > limit && <Notice error>Choose at most {limit} questions for this focus.</Notice>}
         {library && calculations > 0 && !canCalculate && selection.length > 0 &&
           <p className="muted" style={{ fontSize: ".86rem" }}>This focus has no calculation problems yet. Adjust your selection or mix.</p>}
@@ -356,7 +345,6 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
         {invalid && !selection.length && <Notice error>Choose at least one lecture or objective.</Notice>}
         <div className="custom-actions">
           <button className="button primary" type="submit" disabled={Boolean(busy || active) || !library}>{busy === "create" ? "Starting…" : "Generate exam"}</button>
-          {!customOnly && <button className="button secondary" type="button" onClick={() => void weakSpots()} disabled={Boolean(busy)}>Use my weak spots</button>}
         </div>
       </form>}
     </section>
@@ -418,9 +406,12 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
               <span>{row.readyCount}/{row.settings.total} ready</span>
             </div>
           )}
+          {row.stage && <p className="muted">{row.stage === "verifying" ? "Verifying questions" : row.stage === "drafting" ? "Drafting questions" : "Ready"}</p>}
           {row.issue && <p className="muted">{active?.id === row.id && row.status === "paused" ? "Paused briefly — your questions are saved and will resume automatically." : row.issue}</p>}
           {waiting && <p className="muted">{active?.id === row.id ? "Retrying automatically around " : "Retry available around "} <time dateTime={new Date(retryAt).toISOString()}>{resumeTime.format(retryAt)}</time>.</p>}
+          {row.status === "ready" && library.generationReady && <details><summary>Replace a question in a new copy</summary><label>Question number <select id={`replace-${row.id}`} defaultValue="1">{Array.from({ length: row.settings.total }, (_, index) => <option key={index + 1} value={index + 1}>{index + 1}</option>)}</select></label> <button type="button" disabled={Boolean(busy || active)} onClick={() => void copyAction(row, "replace", Number(((document.querySelector(`[id="replace-${row.id}"]`) as HTMLSelectElement|null)?.value ?? "1")))}>Create replacement copy</button></details>}
           <div className="custom-actions">
+            {row.status === "paused" && row.pause?.kind === "evidence" && row.readyCount > 0 && <button type="button" className="button secondary small" disabled={Boolean(busy || active)} onClick={() => void copyAction(row, "shorten")}>Keep {row.readyCount} generated {row.readyCount === 1 ? "question" : "questions"}</button>}
             {row.latestSubmittedAttemptId && <a className="button secondary small" href={attemptLink(course, row.latestSubmittedAttemptId)}>View result</a>}
             {row.status === "ready" ? <>
               {row.openAttemptId && <a className="button primary small" href={attemptLink(course, row.openAttemptId)}>Resume</a>}
@@ -442,6 +433,8 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
               </button>}
               {library.generationReady && <button className="button ghost small" type="button" onClick={() => prepareCopy(row)}>Copy settings</button>}
             </>}
+            <button type="button" className="button ghost small" disabled={Boolean(busy) || active?.id === row.id}
+              aria-label={`Delete ${row.title}`} onClick={() => setDeleting(row)}>Delete</button>
             <button className="icon-button ghost" type="button" aria-label={`Rename ${row.title}`} title="Rename" onClick={() => setRename({ id: row.id, title: row.title })}>
               <Pencil size={15} aria-hidden="true" />
             </button>
@@ -451,6 +444,23 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
       {library?.more && <button type="button" className="button secondary small" style={{ marginTop: ".75rem" }} disabled={Boolean(busy)} onClick={() => void loadMore()}>Load more exams</button>}
     </section>
 
+    <ConfirmDialog
+      open={Boolean(deleting)}
+      title={deleting?.status === "ready" ? "Delete AI exam?" : "Delete draft?"}
+      message={deleting ? `Remove “${deleting.title}” from your library? This cannot be undone. Existing attempts and results will stay available.` : ""}
+      confirmLabel="Delete"
+      onClose={() => setDeleting(undefined)}
+      onConfirm={async () => {
+        if (!deleting) return;
+        const { id, revision } = deleting;
+        await readData<{ deleted: boolean }>(await fetch(endpoint(course), {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "delete", id, revision }),
+        }));
+        setLibrary(before => before && { ...before, exams: before.exams.filter(row => row.id !== id) });
+        setError("");
+      }}
+    />
     <RenameDialog
       open={Boolean(rename)}
       title="Rename AI exam"

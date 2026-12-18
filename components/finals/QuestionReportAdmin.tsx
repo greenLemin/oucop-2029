@@ -7,7 +7,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { Notice, SourceLinks } from "./Shared";
 
 type Report = { id: string; course: string; question_id: string; category: string; status: string; detail: string | null; shared: number };
-type ReportDetail = { question: QuestionView; rationale: string; answer?: string; sources: Source[]; proof?: {
+type ReportDetail = { proposal?: { prior: { answer: string; rationale: string }; revision: { answer: string; rationale: string }; proofs: { source: Source; quote: string }[] }; question: QuestionView; rationale: string; answer?: string; sources: Source[]; proof?: {
   prior: { answer: string }; revision: { answer: string }; sources: Source[];
 } };
 
@@ -98,7 +98,7 @@ export function QuestionReportAdmin() {
     <section className="panel">
       <div className="panel-split">
         <div><h2>Question reports</h2>
-          <p>{queue?.autoPublish ? "Verified corrections publish automatically." : "Automatic publication is paused."}</p>
+          <p>{queue?.autoPublish ? "Shared corrections require approval; eligible private corrections may publish automatically." : "Corrections require owner approval."}</p>
         </div>
         <div className="button-row">
           <button type="button" className="button secondary small" disabled={busy} onClick={() => void load()}>Refresh reports</button>
@@ -121,6 +121,7 @@ export function QuestionReportAdmin() {
               {detail.answer && <p>Current key {detail.answer}</p>}
               <p>{detail.rationale}</p>
               <SourceLinks course={report.course} sources={detail.sources} />
+              {detail.proposal && <div><h4>Proposed correction</h4><p>Before: {detail.proposal.prior.answer} — {detail.proposal.prior.rationale}</p><p>After: {detail.proposal.revision.answer} — {detail.proposal.revision.rationale}</p>{detail.proposal.proofs.map((proof, index) => <blockquote key={index}><p>“{proof.quote}”</p><SourceLinks course={report.course} sources={[proof.source]} /></blockquote>)}{report.status === "needs_owner" && <div className="button-row"><button type="button" className="button small" disabled={busy} onClick={() => void reportAction("approve-question-report", report.id)}>Approve correction</button><button type="button" className="button secondary small" disabled={busy} onClick={() => void reportAction("reject-question-report", report.id)}>Reject correction</button></div>}</div>}
               {detail.proof && <p>Recorded key change {detail.proof.prior.answer} → {detail.proof.revision.answer}</p>}
             </div>}
           </div>

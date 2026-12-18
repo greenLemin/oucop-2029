@@ -80,7 +80,11 @@ try {
     assert.equal(response.status, 200);
     return response.text();
   };
-  assert.match(await workspace(owner), /data-owner-chat="true"/);
+  // The shared course Tutor now renders for every role. The archived Ask
+  // endpoint still enforces its original role and flag for saved chats.
+  const ownerTutor=await workspace(owner);
+  assert.match(ownerTutor,/chat-topbar-title[^>]*>Tutor/);
+  assert.doesNotMatch(ownerTutor,/data-owner-chat="true"/);
   assert.doesNotMatch(await workspace(other), /data-owner-chat="true"/);
   assert.doesNotMatch(await workspace(anonymous), /data-owner-chat="true"/);
 
@@ -114,12 +118,13 @@ try {
     assert.equal(context.searchQuery, "renal exposure in plain language");
     assert.deepEqual(context.evidence.map(({ page }) => page), ["Lecture 1 - Vancomycin Slides · p. 3"],
       "A dependent follow-up can recover the last cited physical page even when its search terms miss");
-    return { status: "answer", blocks: [grounded(context), general] };
+    assert.equal(context.courseOnly,true);
+    return { status: "answer", blocks: [grounded(context)] };
   });
   const second = turn("Can you explain that and tell me the capital of Vermont?", first.chatId);
   const mixed = await send(second);
-  assert.equal(mixed.basis, "mixed");
-  assert.deepEqual(mixed.blocks.map(({ basis }) => basis), ["course", "general"]);
+  assert.equal(mixed.basis, "course");
+  assert.deepEqual(mixed.blocks.map(({ basis }) => basis), ["course"]);
   assert.equal(mixed.citations.length, 1);
   const chatUrl = path + "?view=chat&id=" + first.chatId;
   assert.equal((await worker.dispatchFetch(chatUrl, { headers: other })).status, 404);
@@ -127,8 +132,21 @@ try {
   assert.deepEqual((await saved.json()).messages.at(-1), mixed);
   assert.deepEqual(await send({ ...second, runId: crypto.randomUUID() }), mixed, "A repeated turn ID reuses the stored reply");
 
+  // Preserve the general/mixed provenance checks in a course without final-only scope.
+  const openCourse="public-health-policy";
+  const openCatalog=JSON.parse(await readFile(new URL("../data/"+openCourse+".json",import.meta.url),"utf8"));
+  const teaching=openCatalog.documents.find(d=>d.kind==="slide");
+  const openManifest=hash(JSON.stringify([...openCatalog.documents].sort((a,b)=>a.id.localeCompare(b.id)).map(d=>[d.id,d.sha256,d.pages])));
+  await bucket.put("finals-index/"+openCourse+"/corpus.json",JSON.stringify({course:openCourse,documents:openCatalog.documents,
+    pages:[{documentId:teaching.id,page:3,purpose:"teaching",text:fact}]}),{customMetadata:{manifest:openManifest,revision:"unscoped-v1"}});
+  const unscoped=async text=>(await outcome(await post(turn(text),owner,"http://localhost/api/finals/"+openCourse))).chat.messages.at(-1);
+  expected.push(context=>({status:"answer",blocks:[grounded(context),general]}));
+  const combined=await unscoped("What is vancomycin AUC and the capital of Vermont?");
+  assert.equal(combined.basis,"mixed");
+  assert.deepEqual(combined.blocks.map(b=>b.basis),["course","general"]);
+  assert.equal(combined.citations.length,1);
   expected.push(() => ({ status: "answer", blocks: [general] }));
-  const outside = await send(turn("What is the capital of Vermont?"));
+  const outside = await unscoped("What is the capital of Vermont?");
   assert.equal(outside.basis, "general");
   assert.deepEqual(outside.citations, []);
 

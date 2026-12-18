@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { allQuestions, findDocument, publicQuestion, reviewQuestion, validateCourse } from "../lib/finals/catalog";
+import { bookletVersion, examDocumentId, featuredVersions, isMockVersion } from "../lib/finals/premade";
 import { findEvidence } from "../lib/finals/evidence";
 import type { Answer, AttemptState, CourseData, Question } from "../lib/finals/types";
 
@@ -22,17 +23,23 @@ const raw = readFileSync(outputPath);
 const data = JSON.parse(raw.toString("utf8")) as CourseData;
 
 validateCourse(data);
-assert.equal(data.documents.length, 25);
+const withMocks = Boolean(data.finalScope);
+const legacyVersions = ["V1", "V2", "V3", "V4", "V5"];
+const mockVersions = ["V6", "V7", "V8", "V9", "V10"];
+const versions = withMocks ? [...legacyVersions, ...mockVersions] : legacyVersions;
+const expectedDocumentCount = withMocks ? 36 : 25;
+assert.equal(data.documents.length, expectedDocumentCount);
 assert.equal(data.pages.length, 428);
 assert.equal(data.objectives.length, 32);
-assert.deepEqual(Object.keys(data.exams).sort(), ["V1", "V2", "V3", "V4", "V5"]);
-assert.equal(allQuestions(data).length, 250);
+assert.deepEqual(Object.keys(data.exams), versions);
+assert.deepEqual(featuredVersions(Object.keys(data.exams)), withMocks ? mockVersions : legacyVersions);
+assert.equal(allQuestions(data).length, 50 * versions.length);
 assert.equal(data.drills?.length, 96);
 
-const studyDocuments = data.documents.filter(({ kind }) => kind !== "exam" && kind !== "exam-key");
+const studyDocuments = data.documents.filter(({ kind }) => !["exam", "exam-key", "scope-guide"].includes(kind));
 const examDocuments = data.documents.filter(({ kind }) => kind === "exam" || kind === "exam-key");
 assert.equal(studyDocuments.length, 15);
-assert.equal(examDocuments.length, 10);
+assert.equal(examDocuments.length, versions.length * 2);
 assert.equal(studyDocuments.reduce((total, document) => total + document.pages, 0), 428);
 assert.equal(new Set(data.pages.map(({ documentId, page }) => `${documentId}:${page}`)).size, data.pages.length);
 for (const document of studyDocuments) {
@@ -46,12 +53,13 @@ const referencedDocuments = new Set<string>();
 const sourceObjectiveIds = new Set<string>();
 const sourceObjectiveTitles = new Map<string, string>();
 const siteObjectiveIds = new Set(data.objectives.map(({ id }) => id));
-const expectedFigureCounts: Record<string, number> = { V1: 12, V2: 12, V3: 12, V4: 12, V5: 11 };
+const expectedFigureCounts: Record<string, number> = { V1: 12, V2: 12, V3: 12, V4: 12, V5: 11, V6: 12, V7: 11, V8: 11, V9: 11, V10: 10 };
 let figureCount = 0;
 
 for (const [version, exam] of Object.entries(data.exams)) {
-  const questionPrefix = "pda-" + version.toLowerCase();
-  const sourcePrefix = "practice-" + version.toLowerCase();
+  const mock = isMockVersion(version);
+  const questionPrefix = (mock ? "pda-mock-" : "pda-") + bookletVersion(version).toLowerCase();
+  const sourcePrefix = examDocumentId(version);
   assert.equal(exam.length, 50);
   assert.deepEqual(
     exam.map(({ id }) => id),
@@ -68,16 +76,18 @@ for (const [version, exam] of Object.entries(data.exams)) {
     assert.ok(question.rationale.length > 40);
     assert.ok(question.objectiveIds.length);
     assert.ok(question.objectiveIds.every((id) => siteObjectiveIds.has(id)));
-    const imported = question as ImportedQuestion;
-    assert.ok(imported.sourceReference.startsWith("Slides:"));
-    assert.ok(imported.sourceObjectives.length);
-    assert.ok(imported.sourceObjectives.every(({ id, title }) => {
-      sourceObjectiveIds.add(id);
-      const prior = sourceObjectiveTitles.get(id);
-      if (prior) assert.equal(prior, title);
-      else sourceObjectiveTitles.set(id, title);
-      return id.length > 0 && title.length > 0;
-    }));
+    if (!mock) {
+      const imported = question as ImportedQuestion;
+      assert.ok(imported.sourceReference.startsWith("Slides:"));
+      assert.ok(imported.sourceObjectives.length);
+      assert.ok(imported.sourceObjectives.every(({ id, title }) => {
+        sourceObjectiveIds.add(id);
+        const prior = sourceObjectiveTitles.get(id);
+        if (prior) assert.equal(prior, title);
+        else sourceObjectiveTitles.set(id, title);
+        return id.length > 0 && title.length > 0;
+      }));
+    }
     for (const source of question.sources) {
       const document = findDocument(data, source.documentId);
       assert.ok(document);
@@ -86,7 +96,7 @@ for (const [version, exam] of Object.entries(data.exams)) {
     }
     assert.ok(question.sources.some(({ documentId }) => documentId === `${sourcePrefix}-key`));
     assert.ok(question.sources.some(({ documentId }) => documentId === sourcePrefix));
-    assert.ok(question.sources.some(({ documentId }) => !documentId.startsWith("practice-")));
+    assert.ok(question.sources.some(({ documentId }) => documentIds.has(documentId)));
     for (const figure of question.figures ?? []) {
       assert.equal(figure.documentId, sourcePrefix);
       assert.ok(figure.page >= 1 && figure.page <= findDocument(data, sourcePrefix)!.pages);
@@ -108,7 +118,7 @@ for (const [version, exam] of Object.entries(data.exams)) {
   assert.ok(exam.every((question) => reviewQuestion(question, state).correct));
 }
 
-assert.equal(figureCount, 59);
+assert.equal(figureCount, withMocks ? 114 : 59);
 assert.equal(sourceObjectiveIds.size, 47);
 assert.deepEqual([...referencedDocuments].sort(), [...documentIds].sort());
 assert.ok(data.objectives.every(({ evidencePages }) => evidencePages?.length));

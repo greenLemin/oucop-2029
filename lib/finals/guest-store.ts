@@ -2,6 +2,8 @@ import { answerComplete, fieldCorrect, gradeAnswer, sanitizeAnswer, writtenValue
 import type { Answer, Attempt, AttemptSummary, Objective, Question, QuestionReview, QuestionView } from "@/lib/finals/types";
 import type { CalculationImportItem } from "./calculation-templates";
 import type { GuestDrillExportRecord } from "./guest-drill-contract";
+import { guestBankDigest, type GuestBank } from "./guest-practice";
+import { versionTitle } from "./premade";
 
 const dbName = "p2-finals-guest-v1";
 const storeName = "attempts";
@@ -13,6 +15,8 @@ export type GuestRecord = {
   mode: "exam" | "study"; createdAt: number; updatedAt: number;
   deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
   questions: Question[];
+  bankRevision?: string;
+  reviewSources?: string[];
 };
 export type GuestExportRecord = Pick<GuestRecord, "id" | "course" | "version" | "mode" | "createdAt" | "updatedAt" | "deadline" | "submittedAt" | "answers" | "flags" | "checked" | "cursor"> & { version: string };
 export type GuestAIRecord = {
@@ -30,7 +34,7 @@ export type GuestTutorChat = { id: string; course: string; title: string; create
 export type GuestTutorAttemptContext = { id: string; title: string; mode: "exam" | "study"; version: string | null; guestAIId?: string;
   submittedAt: number | null; questions: { id: string; stem: string; correct: boolean; answered: Answer | null }[];
   objectives: { id: string; correct: number; total: number }[] };
-export type GuestReviewItem = { question: Question; review: QuestionReview; attemptId: string; flagged: boolean; missed: boolean; updatedAt: number };
+export type GuestReviewItem = { dueAt?:number; question: Question; review: QuestionReview; attemptId: string; flagged: boolean; missed: boolean; updatedAt: number };
 export type GuestAttemptSummary = AttemptSummary & { needsRefresh?: boolean };
 
 function openDb(): Promise<IDBDatabase> {
@@ -81,7 +85,7 @@ async function transact<T>(mode: IDBTransactionMode, operation: (store: IDBObjec
 
 function summary(item: GuestRecord, needsRefresh = false): GuestAttemptSummary {
   return { id: item.id, version: item.version, kind: item.kind ?? (item.version ? "premade" : "drill"),
-    title: item.title ?? (item.version ? "Practice exam " + item.version : "Quick drill"), mode: item.mode, createdAt: item.createdAt,
+    title: item.title ?? (item.version ? versionTitle(item.version) : "Quick drill"), mode: item.mode, createdAt: item.createdAt,
     updatedAt: item.updatedAt, deadline: item.deadline, submittedAt: item.submittedAt, score: item.submittedAt === null ? null : item.questions.filter((q) => review(q, item.answers[q.id]).correct).length,
     total: item.questions.length, answered: item.questions.filter((q) => answerComplete(q, item.answers[q.id])).length, ...(needsRefresh ? { needsRefresh: true } : {}) };
 }
@@ -134,33 +138,131 @@ export function reconcileGuestPreset(item: GuestRecord, banks?: Record<string, Q
     return archivePreset(item);
   return { ...item, kind: "premade", questions: item.questions.map(({ id }) => byId.get(id)!) };
 }
-export async function listGuestAttempts(course: string, banks?: Record<string, Question[]>): Promise<GuestAttemptSummary[]> {
-  const rows = await transact("readonly", (store) => store.index("course").getAll(course));
+// Read newest first so opening the launcher never loads or regrades the full exam history.
+export async function latestGuestResult(courses: string[]) {
+  const database = await openDb();
+  try {
+    return await new Promise<{ id: string; course: string; title: string } | null>((resolve, reject) => {
+      const tx = database.transaction(storeName, "readonly");
+      const request = tx.objectStore(storeName).index("updatedAt").openCursor(null, "prev");
+      let latest: GuestRecord | undefined;
+      tx.onabort = () => reject(tx.error);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor || (latest?.submittedAt && Number(cursor.key) < latest.submittedAt)) {
+          return resolve(latest ? { id: latest.id, course: latest.course, title: summary(latest).title } : null);
+        }
+        const item = cursor.value as GuestRecord;
+        if (courses.includes(item.course) && (item.submittedAt ?? 0) > (latest?.submittedAt ?? 0)) latest = item;
+        cursor.continue();
+      };
+    });
+  } finally { database.close(); }
+}
+
+export async function latestGuestPractice(courses: string[]) {
+  const db = await openDb();
+  try {
+    return await new Promise<{ course: string; attempt: GuestAttemptSummary; serverTime: number } | null>((resolve, reject) => {
+      const tx = db.transaction(storeName, "readonly");
+      const request = tx.objectStore(storeName).index("updatedAt").openCursor(null, "prev");
+      tx.onabort = () => reject(tx.error);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return resolve(null);
+        const item = cursor.value as GuestRecord;
+        const now = Date.now();
+        if (item.submittedAt !== null || (item.deadline !== null && item.deadline <= now) || !courses.includes(item.course)) {
+          cursor.continue();
+          return;
+        }
+        resolve({ course: item.course, attempt: summary(item), serverTime: now });
+      };
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export type GuestBanks = {
+  revisions: Record<string, string> | null;
+  load: (version: string) => Promise<GuestBank>;
+};
+
+// A fetch can overlap another tab's save or an account import. Apply only the
+// refreshed questions to the latest record and never recreate a deleted row.
+async function persistBank(item: GuestRecord, revision: string, questions?: Question[]) {
+  const db = await openDb();
+  return new Promise<GuestRecord | undefined>((resolve, reject) => {
+    const tx = db.transaction(storeName, "readwrite");
+    const store = tx.objectStore(storeName);
+    const request = store.get(item.id);
+    let result: GuestRecord | undefined;
+    request.onsuccess = () => {
+      const latest = request.result as GuestRecord | undefined;
+      if (!latest || latest.course !== item.course || latest.version !== item.version || !latest.version) return;
+      if (latest.bankRevision === revision) { result = latest; return; }
+      if (latest.bankRevision !== item.bankRevision) return;
+      const next = questions ? reconcileGuestPreset(latest, { [latest.version]: questions }) : latest;
+      if (next) {
+        result = { ...next, bankRevision: next.version ? revision : undefined };
+        store.put(result);
+      }
+    };
+    tx.oncomplete = () => { db.close(); resolve(result); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not refresh the saved questions.")); };
+  });
+}
+
+async function currentRecord(item: GuestRecord, banks: GuestBanks) {
+  if (!preset(item) || !item.version) return item;
+  const revision = banks.revisions?.[item.version];
+  if (!revision) return;
+  if (item.bankRevision === revision) return item;
+  // Existing v124 attempts have a full snapshot but no fingerprint.
+  if (!item.bankRevision && await guestBankDigest(item.questions) === revision)
+    return persistBank(item, revision);
+  const bank = await banks.load(item.version).catch(() => undefined);
+  if (!bank) return;
+  return persistBank(item, bank.revision, bank.questions);
+}
+
+export async function guestDashboard(course: string, objectives: Objective[], banks: GuestBanks) {
+  const rows = await transact("readonly", (store) => store.index("course").getAll(course)) as GuestRecord[];
   const attempts: GuestAttemptSummary[] = [];
-  for (const item of rows as GuestRecord[]) {
-    const current = reconcileGuestPreset(item, banks);
-    if (!current) attempts.push(summary(item, true));
-    else {
-      if (current !== item && JSON.stringify(current.questions) !== JSON.stringify(item.questions))
-        await transact("readwrite", (store) => store.put(current));
-      attempts.push(summary(current));
+  const reconciled: GuestRecord[] = [];
+  let staleCount = 0;
+  const current = await Promise.all(rows.map(row => currentRecord(row, banks)));
+  for (const [index, row] of rows.entries()) {
+    const item = current[index];
+    if (item) {
+      reconciled.push(item);
+      attempts.push(summary(item));
+    } else {
+      attempts.push(summary(row, true));
+      if (row.submittedAt !== null) staleCount++;
     }
   }
-  return attempts.sort((a, b) => b.updatedAt - a.updatedAt);
+  return {
+    attempts: attempts.sort((a, b) => b.updatedAt - a.updatedAt),
+    review: reviewItems(reconciled, new Set(rows.flatMap(({ flags }) => flags))),
+    staleCount,
+    contexts: tutorContexts(reconciled, objectives),
+  };
 }
-export async function getGuestAttempt(course: string, id: string, objectives: Objective[], banks?: Record<string, Question[]>, correctionsUnavailable = false): Promise<Attempt | undefined> {
-  let item = await transact("readonly", (store) => store.get(id)) as GuestRecord | undefined;
-  if (!item || item.course !== course) return;
-  const reconciled = reconcileGuestPreset(item, banks);
-  if (!reconciled) throw new Error("The exam questions or answer key have changed and this saved attempt cannot be safely reconciled. Start a new exam to use the current version.");
-  if (JSON.stringify(reconciled.questions) !== JSON.stringify(item.questions)) {
-    item = reconciled;
-    await transact("readwrite", (store) => store.put(item!));
-  }
-  const gradingDeferred = correctionsUnavailable && preset(item) && item.submittedAt === null;
-  if (!gradingDeferred && item.submittedAt === null && item.deadline !== null && item.deadline <= Date.now())
+
+export async function getGuestAttempt(course: string, id: string, objectives: Objective[], banks: GuestBanks): Promise<Attempt | undefined> {
+  const saved = await transact("readonly", (store) => store.get(id)) as GuestRecord | undefined;
+  if (!saved || saved.course !== course) return;
+  const current = await currentRecord(saved, banks);
+  if (!current && saved.submittedAt !== null)
+    throw new Error("Could not verify the current answer key. Your results are saved. Refresh to try again.");
+  const item = current ?? saved;
+  if (current && item.submittedAt === null && item.deadline !== null && item.deadline <= Date.now())
     return updateGuestAttempt(course, id, { submit: true }, objectives);
-  return toAttempt(item, objectives, gradingDeferred);
+  return toAttempt(item, objectives, !current);
 }
 
 export async function guestQuestionReportSource(course: string, attemptId: string, questionId: string) {
@@ -175,12 +277,43 @@ export async function guestQuestionReportSource(course: string, attemptId: strin
   if (item.version) return { kind: "premade" as const, version: item.version, qid: questionId };
   return { kind: "drill" as const, qid: questionId };
 }
-export async function startGuestAttempt(course: string, version: string, questions: Question[], mode: "exam" | "study", minutes?: number): Promise<AttemptSummary> {
-  return startGuestSession(course, version, "premade", "Practice exam " + version, questions, mode, minutes);
+export async function startGuestAttempt(course: string, version: string, questions: Question[], mode: "exam" | "study", minutes?: number, bankRevision?: string): Promise<AttemptSummary> {
+  const item = newGuestRecord(course, version, "premade", versionTitle(version), questions, mode, minutes);
+  item.bankRevision = bankRevision;
+  await transact("readwrite", (store) => store.add(item));
+  return summary(item);
 }
 export async function startGuestDrill(course: string, title: string, questions: Question[], drillType: "catalog" | "calculation" = "catalog"): Promise<AttemptSummary> {
   return startGuestSession(course, null, "drill", title, questions, "study", undefined, undefined, drillType);
 }
+// Rebuild a study set from the original submissions, including AI and written questions.
+export async function startGuestReview(course: string, sources: { attemptId: string; qid?: string }[],
+  banks: GuestBanks) {
+  const records = new Map<string, GuestRecord>();
+  const questions: Question[] = [];
+  const reviewSources: string[] = [];
+  for (const { attemptId, qid } of sources) {
+    let source = records.get(attemptId);
+    if (!source) {
+      const saved = await transact("readonly", store => store.get(attemptId)) as GuestRecord | undefined;
+      source = saved?.course === course ? await currentRecord(saved, banks) : undefined;
+      if (!source || source.course !== course || !source.submittedAt) throw new Error("Open a completed session to retry questions.");
+      records.set(attemptId, source);
+    }
+    const selected = source.questions.filter(question => qid ? question.id === qid : !gradeAnswer(question, source.answers[question.id]));
+    if (qid && !selected.length) throw new Error("This question is no longer available.");
+    for (const question of selected) {
+      questions.push({ ...question, number: questions.length + 1 });
+      reviewSources.push(source.id);
+    }
+  }
+  if (!questions.length) throw new Error("There are no missed questions to retry.");
+  const item = newGuestRecord(course, null, "drill", sources[0].qid ? "Review drill" : "Retry missed questions", questions, "study");
+  item.reviewSources = reviewSources;
+  await transact("readwrite", store => store.add(item));
+  return summary(item);
+}
+
 export async function startGuestAIExam(course: string, title: string, questions: Question[], mode: "exam" | "study", minutes?: number, guestAIId?: string): Promise<AttemptSummary> {
   if (!guestAIId) return startGuestSession(course, null, "ai", title, questions, mode, minutes);
   const item = newGuestRecord(course, null, "ai", title, questions, mode, minutes, guestAIId);
@@ -275,27 +408,24 @@ function queueGlobalFlagSync(store: IDBObjectStore, course: string, sourceId: st
   };
 }
 
-export async function listGuestReview(course: string, banks?: Record<string, Question[]>): Promise<{ items: GuestReviewItem[]; staleCount: number }> {
-  const rows = await transact("readonly", (store) => store.index("course").getAll(course)) as GuestRecord[];
-  const globalFlags = new Set(rows.flatMap(({ flags }) => flags));
+function reviewItems(rows: GuestRecord[], globalFlags: Set<string>): GuestReviewItem[] {
   const latest = new Map<string, { question: Question; item: GuestRecord }>();
-  let staleCount = 0;
   const submitted = rows.filter(({ submittedAt }) => submittedAt !== null)
     .sort((a, b) => (b.submittedAt ?? 0) - (a.submittedAt ?? 0) || b.updatedAt - a.updatedAt);
-  for (const saved of submitted) {
-    const item = reconcileGuestPreset(saved, banks);
-    if (!item) { staleCount++; continue; }
-    if (item !== saved && JSON.stringify(item.questions) !== JSON.stringify(saved.questions))
-      await transact("readwrite", (store) => store.put(item));
+  for (const item of submitted) {
     for (const question of item.questions) if (!latest.has(question.id)) latest.set(question.id, { question, item });
   }
   const items = [...latest.entries()].flatMap(([qid, { question, item }]) => {
     const result = review(question, item.answers[qid]);
     const flagged = globalFlags.has(qid);
     const missed = !result.correct;
-    return missed || flagged ? [{ question, review: result, attemptId: item.id, flagged, missed, updatedAt: item.submittedAt ?? item.updatedAt }] : [];
+    const history=submitted.filter(row=>row.questions.some(q=>q.id===qid));
+    const streak=history.findIndex(row=>!review(question,row.answers[qid]).correct);
+    const interval=missed?0:streak===1?3:streak>1?7:0;
+    const dueAt=(item.submittedAt??item.updatedAt)+interval*86400000;
+    return missed || flagged || (interval>0 && dueAt<=Date.now()) ? [{ question, dueAt, review: result, attemptId: item.id, flagged, missed, updatedAt: item.submittedAt ?? item.updatedAt }] : [];
   }).sort((a, b) => Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt);
-  return { items, staleCount };
+  return items;
 }
 export async function acknowledgeGuestAttempts(ids: string[]): Promise<void> {
   if (!ids.length) return;
@@ -349,9 +479,11 @@ export async function exportGuestAttempts(course?: string): Promise<GuestExportR
 }
 function toGuestDrillExport(row: GuestRecord): GuestDrillExportRecord | undefined {
   if (row.kind !== "drill" || !row.questions.length) return;
-  const common = { id: row.id, course: row.course, title: row.title ?? "Quick drill", mode: row.mode,
+  const common = { id: row.id, course: row.course, title: (row.title ?? "Quick drill").slice(0, 100), mode: row.mode,
     createdAt: row.createdAt, updatedAt: row.updatedAt, deadline: row.deadline, submittedAt: row.submittedAt,
     answers: row.answers, flags: row.flags, checked: row.checked, cursor: row.cursor };
+  if (row.reviewSources) return { ...common, kind: "review", questionIds: row.questions.map(q => q.id), reviewSources: row.reviewSources };
+  if (row.questions.length > 10) return;
   if (row.drillType === "calculation") {
     const calculations = row.questions.map((question) => question.calculationSource && ({
       id: question.id, templateId: question.calculationSource.templateId, inputs: question.calculationSource.inputs,
@@ -539,6 +671,15 @@ export async function acknowledgeGuestTutorChats(records: Pick<GuestTutorChat, "
 }
 export async function listGuestTutorAttemptContexts(course: string, objectives: Objective[], banks?: Record<string, Question[]>): Promise<GuestTutorAttemptContext[]> {
   const rows = await transact("readonly", (store) => store.index("course").getAll(course)) as GuestRecord[];
+  return tutorContexts(rows, objectives, banks);
+}
+// Expose only feedback already available to the learner, never the saved answer key.
+export async function getGuestTutorAttempt(course: string, id: string, objectives: Objective[]): Promise<Attempt | undefined> {
+  const item = await transact("readonly", (store) => store.get(id)) as GuestRecord | undefined;
+  if (!item || item.course !== course) return undefined;
+  return toAttempt(item, objectives);
+}
+function tutorContexts(rows: GuestRecord[], objectives: Objective[], banks?: Record<string, Question[]>) {
   const contexts: GuestTutorAttemptContext[] = [];
   for (const saved of rows) {
     const item = reconcileGuestPreset(saved, banks);
@@ -553,7 +694,7 @@ export async function listGuestTutorAttemptContexts(course: string, objectives: 
       if (result.correct) current.correct++;
       objectiveTotals.set(objectiveId, current);
     }
-    contexts.push({ id: item.id, title: item.title ?? (item.version ? "Practice exam " + item.version : "Quick drill"),
+    contexts.push({ id: item.id, title: item.title ?? (item.version ? versionTitle(item.version) : "Quick drill"),
       mode: item.mode, version: item.version, ...(item.guestAIId ? { guestAIId: item.guestAIId } : {}), submittedAt: item.submittedAt,
       questions: results.map(({ question, result }) => ({ id: question.id, stem: question.stem, correct: result.correct, answered: result.response })),
       objectives: [...objectiveTotals].flatMap(([id, score]) => objectives.some((objective) => objective.id === id) ? [{ id, ...score }] : []),

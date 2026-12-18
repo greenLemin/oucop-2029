@@ -1,0 +1,46 @@
+import { fileAvailable } from "./files";
+import { featuredVersions } from "./premade";
+import { applyQuestionCorrections, loadQuestionCorrections } from "./question-grading";
+import type { CourseData, Question } from "./types";
+import { guestBankDigest } from "./guest-practice";
+
+type Corrections = Awaited<ReturnType<typeof loadQuestionCorrections>>;
+
+export async function healthExamsUnavailable(course: string, data: CourseData) {
+  if (course !== "pharmaceutical-care-i-health-module") return false;
+  const files = data.documents.filter(doc => doc.kind === "exam" || doc.kind === "exam-key");
+  return files.length !== Object.keys(data.exams).length * 2 || !await Promise.all(files.map(doc => fileAvailable(course, doc)))
+    .then(found => found.every(Boolean)).catch(() => false);
+}
+
+export function guestDrillPool(data: CourseData, versions: string[]) {
+  return [
+    ...featuredVersions(versions).flatMap(version => data.exams[version]),
+    ...(data.drills ?? []).filter(question => !question.archived),
+  ];
+}
+
+export async function guestQuestions(course: string, questions: Question[], corrections: Corrections) {
+  const effective = await applyQuestionCorrections({ course, user: "" }, questions, corrections);
+  return effective.questions.map(question => ({
+    ...question,
+    figures: question.figures?.map(figure => ({ ...figure, image: "" })),
+  }));
+}
+
+// Authored arrays are immutable for the lifetime of a Worker. Cache only a
+// digest, never a student's data or an in-flight request from another context.
+const revisions = new WeakMap<Question[], { corrections: string; digest: string }>();
+
+export async function guestRevisions(course: string, data: CourseData, versions: string[]) {
+  const active = await loadQuestionCorrections({ course, user: "" });
+  return Object.fromEntries(await Promise.all(versions.map(async version => {
+    const questions = data.exams[version];
+    const key = active.size ? JSON.stringify(questions.map(q => active.get(q.id)?.revision)) : "";
+    const cached = revisions.get(questions);
+    if (cached?.corrections === key) return [version, cached.digest] as const;
+    const digest = await guestBankDigest(await guestQuestions(course, questions, active));
+    revisions.set(questions, { corrections: key, digest });
+    return [version, digest] as const;
+  })));
+}

@@ -32,12 +32,20 @@ export type KnowledgeDemand = {
 };
 export type BuildState = {
   stateVersion?: 2;
+  excluded?:Question[];
+  replacement?:number;
   settings: CustomSettings;
   questions: Question[];
   pending?: PendingBatch;
   stalls: number;
   failedProposalObjective?: string;
   unavailableProposalObjectives?: string[];
+  sectionLimit?: number;
+  reading?: { revision: string; notes: string[] };
+  retryHint?: Record<string, string>;
+  objectiveFailures?: Record<string, number>;
+  objectiveCooldowns?: string[];
+  objectiveProposalCounts?: Record<string, number>;
   recovery?: BuilderRecovery;
   knowledgeFallback?: KnowledgeDemand;
   providerFailure?: {
@@ -77,6 +85,25 @@ const activeAttempt = `(SELECT a.id FROM finals_attempts a
 
 export function buildState(row: SavedRow): BuildState {
   const parsed = JSON.parse(row.state) as BuildState;
+  if (parsed.objectiveFailures && typeof parsed.objectiveFailures === "object" && !Array.isArray(parsed.objectiveFailures)) {
+    parsed.objectiveFailures = Object.fromEntries(Object.entries(parsed.objectiveFailures)
+      .filter(([id, value]) => typeof id === "string" && Number.isInteger(value) && Number(value) >= 0)
+      .map(([id, value]) => [id, Math.max(0, Number(value))]));
+  } else {
+    delete parsed.objectiveFailures;
+  }
+  if (Array.isArray(parsed.objectiveCooldowns)) {
+    parsed.objectiveCooldowns = [...new Set(parsed.objectiveCooldowns.filter((id): id is string => typeof id === "string"))];
+  } else {
+    delete parsed.objectiveCooldowns;
+  }
+  if (parsed.objectiveProposalCounts && typeof parsed.objectiveProposalCounts === "object" && !Array.isArray(parsed.objectiveProposalCounts)) {
+    parsed.objectiveProposalCounts = Object.fromEntries(Object.entries(parsed.objectiveProposalCounts)
+      .filter(([id, value]) => typeof id === "string" && Number.isInteger(value) && Number(value) >= 0)
+      .map(([id, value]) => [id, Math.max(0, Number(value))]));
+  } else {
+    delete parsed.objectiveProposalCounts;
+  }
   const fallback = parsed.knowledgeFallback as (Partial<KnowledgeDemand> & { objectiveId?: unknown; count?: unknown }) | undefined;
   if (fallback && typeof fallback.objectiveId === "string" && Number.isInteger(fallback.count) && Number(fallback.count) > 0) {
     parsed.knowledgeFallback = {
@@ -96,6 +123,7 @@ export function customSummary(row: SavedRow): CustomSummary {
   const calculationsReady = state.questions.filter((item) => item.fields?.length).length;
   const failed = state.providerFailure;
   return {
+    stage: row.status==="ready"?"ready":state.pending?"verifying":"drafting",
     id: row.id, title: row.title, status: row.status, updatedAt: row.updated_at,
     settings: state.settings, issue: state.issue, pause: state.pause, revision: row.revision, readyCount: state.questions.length,
     calculationsReady, multipleChoiceReady: state.questions.length - calculationsReady,
@@ -112,14 +140,28 @@ export function customSummary(row: SavedRow): CustomSummary {
 
 export async function findSaved(scope: SavedScope, id: string) {
   const row = await db().prepare(`SELECT e.*, ${activeAttempt} FROM finals_custom_exams e
-    WHERE e.id=? AND e.user_id=? AND e.course=?`).bind(Date.now(), id, scope.user, scope.course).first<SavedRow>();
+    WHERE e.id=? AND e.user_id=? AND e.course=? AND e.status<>'deleted'`).bind(Date.now(), id, scope.user, scope.course).first<SavedRow>();
   if (!row) throw new FinalsError("This saved exam could not be found.", 404);
   return row;
 }
 
+// Attempts may still need the original question set for scoring and review.
+export async function deleteSaved(scope: SavedScope, id: string, revision: number) {
+  const where = "id=? AND user_id=? AND course=? AND revision=? AND lease_until<=?";
+  const args = [id, scope.user, scope.course, revision, Date.now()];
+  const [removed, retained] = await db().batch([
+    db().prepare(`DELETE FROM finals_custom_exams WHERE ${where} AND status<>'deleted'
+      AND NOT EXISTS (SELECT 1 FROM finals_attempts a WHERE a.custom_exam_id=finals_custom_exams.id
+        AND a.course=finals_custom_exams.course AND a.user_id=finals_custom_exams.user_id)`).bind(...args),
+    db().prepare(`UPDATE finals_custom_exams SET status='deleted',revision=revision+1 WHERE ${where} AND status='ready'`).bind(...args),
+  ]);
+  if (!removed.meta.changes && !retained.meta.changes)
+    throw new FinalsError("This exam changed or is still building. Refresh and try again.", 409);
+}
+
 export async function listSaved(scope: SavedScope, offset = 0) {
   const result = await db().prepare(`SELECT e.*, ${activeAttempt} FROM finals_custom_exams e
-    WHERE e.user_id=? AND e.course=? ORDER BY e.updated_at DESC,e.id DESC LIMIT 31 OFFSET ?`)
+    WHERE e.user_id=? AND e.course=? AND e.status<>'deleted' ORDER BY e.updated_at DESC,e.id DESC LIMIT 31 OFFSET ?`)
     .bind(Date.now(), scope.user, scope.course, offset).all<SavedRow>();
   return { exams: result.results.slice(0, 30).map(customSummary), more: result.results.length > 30 };
 }
@@ -127,7 +169,7 @@ export async function listSaved(scope: SavedScope, offset = 0) {
 export async function createSaved(scope: SavedScope, id: string, title: string, state: BuildState) {
   await db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,updated_at,state)
     VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-    .bind(id, scope.user, scope.course, title, state.issue ? "paused" : "building", Date.now(), JSON.stringify(state)).run();
+    .bind(id, scope.user, scope.course, title, state.questions.length===state.settings.total ? "ready" : state.issue ? "paused" : "building", Date.now(), JSON.stringify(state)).run();
   return findSaved(scope, id);
 }
 
@@ -152,6 +194,12 @@ export async function setSavedStatus(
       const now = Date.now();
       if (state.pause && "retryAt" in state.pause && state.pause.kind !== "daily-limit" && state.pause.retryAt && state.pause.retryAt > now) return row;
       if (!state.pause || state.pause.kind === "evidence") state.stalls = 0;
+      if (state.pause?.kind === "evidence") {
+        delete state.objectiveFailures;
+        delete state.objectiveCooldowns;
+        delete state.unavailableProposalObjectives;
+        delete state.failedProposalObjective;
+      }
       if (state.pause?.kind === "provider-output" || state.pause?.kind === "provider-access" || state.pause?.kind === "provider-timeout") {
         if (state.providerFailure) state.providerFailure.attempts = 0;
       }
@@ -212,7 +260,7 @@ export async function readySets(scope: SavedScope, ids: string[]) {
   const entries = new Map<string, Question[]>();
   for (let start = 0; start < ids.length; start += 50) {
     const chunk = ids.slice(start, start + 50);
-    const rows = await db().prepare(`SELECT * FROM finals_custom_exams WHERE user_id=? AND course=? AND status='ready'
+    const rows = await db().prepare(`SELECT * FROM finals_custom_exams WHERE user_id=? AND course=? AND status IN ('ready','deleted')
       AND id IN (${chunk.map(() => "?").join(",")})`).bind(scope.user, scope.course, ...chunk).all<SavedRow>();
     for (const row of rows.results) entries.set(row.id, buildState(row).questions);
   }

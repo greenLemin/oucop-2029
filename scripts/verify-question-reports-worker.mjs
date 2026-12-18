@@ -6,7 +6,8 @@ import { Miniflare } from "miniflare";
 const server = resolve("dist/server");
 const chunks = (await readdir(server, { recursive: true })).filter((file) => file !== "index.js" && /\.[cm]?js$/.test(file));
 const pk = JSON.parse(await readFile(new URL("../data/pharmacokinetics.json", import.meta.url), "utf8"));
-const [shared, noChange, conflict] = pk.exams.V1.filter((q) => q.options.length === 4);
+// Shared corrections apply to the active final drill pool (mock versions).
+const [shared, noChange, conflict, rejectedQuestion, staleQuestion] = pk.exams.V6.filter((q) => q.options.length === 4);
 let calls = 0;
 let mock = "fix";
 let expected = "A";
@@ -78,15 +79,48 @@ try {
   assert.equal(fixed.id, duplicate.id);
   assert.equal(calls, 2);
   const confirmed = await call(learner, api + "?view=question-report&id=" + fixed.id + "&attemptId=" + attempt + "&qid=" + shared.id);
-  assert.equal(confirmed.status, "corrected");
+  assert.equal(confirmed.status, "needs_owner");
+  assert.equal((await result(learner, attempt)).score, 0);
+  assert.equal((await result(other, duplicateAttempt)).score, 0);
+  await call(learner, admin + "?view=question-reports", undefined, 404);
+  await call(learner, admin + "?view=question-report&id=" + fixed.id, undefined, 404);
+  for (const action of ["approve-question-report", "reject-question-report", "retry-question-report", "rollback-question-report"]) {
+    await call(learner, admin + "?action=" + action + "&id=" + fixed.id, {}, 404);
+  }
+  const detail = await call("owner", admin + "?view=question-report&id=" + fixed.id);
+  assert.equal(detail.proposal.prior.answer, shared.answer);
+  assert.equal(detail.proposal.revision.answer, expected);
+  assert.ok(detail.proposal.proofs.length > 0);
+  assert.ok(detail.proposal.proofs.every(({ source, quote }) => source && quote.length >= 24));
+  assert.equal((await call("owner", admin + "?action=approve-question-report&id=" + fixed.id, {})).status, "corrected");
   assert.equal((await result(learner, attempt)).score, 1);
   assert.equal((await result(other, duplicateAttempt)).score, 1);
-  await call(learner, admin + "?view=question-reports", undefined, 404);
-  const detail = await call("owner", admin + "?view=question-report&id=" + fixed.id);
-  assert.equal(detail.proof.prior.answer, shared.answer);
-  assert.equal(detail.proof.revision.answer, expected);
-  await call("owner", admin + "?action=rollback-question-report&id=" + fixed.id, {});
+  await call("owner", admin + "?action=approve-question-report&id=" + fixed.id, {}, 409);
+  assert.equal((await call("owner", admin + "?action=rollback-question-report&id=" + fixed.id, {})).status, "rolled_back");
   assert.equal((await result(learner, attempt)).score, 0);
+  assert.equal((await result(other, duplicateAttempt)).score, 0);
+  await call("owner", admin + "?action=rollback-question-report&id=" + fixed.id, {}, 409);
+
+  expected = rejectedQuestion.answer === "A" ? "B" : "A";
+  const rejectedAttempt = await seed(learner, rejectedQuestion, expected);
+  const rejected = await call(learner, api, report(rejectedAttempt, rejectedQuestion.id));
+  assert.equal(rejected.status, "needs_owner");
+  assert.equal((await call("owner", admin + "?action=reject-question-report&id=" + rejected.id, {})).status, "no_change");
+  assert.equal((await result(learner, rejectedAttempt)).score, 0);
+  await call("owner", admin + "?action=approve-question-report&id=" + rejected.id, {}, 409);
+
+  expected = staleQuestion.answer === "A" ? "B" : "A";
+  const staleAttempt = await seed(learner, staleQuestion, expected);
+  const stale = await call(learner, api, report(staleAttempt, staleQuestion.id));
+  assert.equal(stale.status, "needs_owner");
+  const staleRow = await db.prepare("SELECT based_on FROM finals_question_reports WHERE id=?").bind(stale.id).first();
+  const prior = JSON.stringify({ answer: staleQuestion.answer, rationale: staleQuestion.rationale, sources: staleQuestion.sources });
+  await db.prepare(`INSERT INTO finals_question_corrections
+    (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
+    VALUES (?,'pharmacokinetics','',?,?,NULL,?,?, '[]',?)`)
+    .bind(crypto.randomUUID(), staleQuestion.id, staleRow.based_on, prior, prior, Date.now()).run();
+  await call("owner", admin + "?action=approve-question-report&id=" + stale.id, {}, 409);
+  assert.equal((await result(learner, staleAttempt)).score, 0);
 
   expected = noChange.answer;
   const second = await seed(learner, noChange);
@@ -111,7 +145,7 @@ try {
     assert.equal((await call("new-" + mode, api, report(sample, item.id))).status, "needs_owner");
     assert.equal((await result("new-" + mode, sample)).score, 1);
   }
-  console.log("Question report verification, disagreement, provider failure, learner isolation, duplicate suppression, and rollback passed.");
+  console.log("Question report approval, owner access, stale revisions, rejection, rollback, provider failure, and learner isolation passed.");
 } finally {
   await worker.dispose();
 }

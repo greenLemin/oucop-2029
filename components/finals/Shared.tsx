@@ -74,7 +74,7 @@ export function PracticeChoices({
   hasDrills: boolean;
 }) {
   const choices: { tool: PracticeTool; label: string; icon: typeof Sparkles }[] = [
-    { tool: "ai", label: "AI exam builder", icon: Sparkles },
+    { tool: "ai", label: "AI exams", icon: Sparkles },
   ];
   if (hasPremade) choices.unshift({ tool: "premade", label: "Premade exams", icon: ClipboardList });
   if (hasDrills) choices.push({ tool: "drills", label: "Quick drills", icon: Zap });

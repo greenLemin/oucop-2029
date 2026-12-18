@@ -81,28 +81,31 @@ export function overlappingPassages(text: string, limit = 560) {
 
 export function findEvidence(
   data: CourseData, query: string, topic?: string, survey = false,
-  opts: { maxExcerptChars?: number; includeDocument?: (doc: Document) => boolean } = {},
+  opts: { maxExcerptChars?: number; includeDocument?: (doc: Document) => boolean; includePage?: (page: CoursePage) => boolean } = {},
 ): Evidence[] {
   const docs = new Map(data.documents.map((doc) => [doc.id, doc]));
   const words = tokens(query);
   if (!survey && !words.length) return [];
   const objective = data.objectives.find((item) => item.id === topic);
   const group = objective?.topic ?? topic;
+  const anchored = new Set(objective?.evidencePages?.map(({ documentId, page }) => documentId + ":" + page));
   const scored = data.pages.flatMap((page) => {
     const doc = docs.get(page.documentId);
-    if (!doc || (group && doc.group !== group) || doc.kind === "exam" || doc.kind === "exam-key" ||
+    const anchor = anchored.has(page.documentId + ":" + page.page);
+    if (!doc || (group && doc.group !== group && !anchor) || doc.kind === "exam" || doc.kind === "exam-key" ||
       opts.includeDocument?.(doc) === false ||
+      opts.includePage?.(page) === false ||
       page.text.trim().length < 75) return [];
     const terms = new Set(tokens(page.text));
     const hits = words.reduce((total, word) => total + Number(terms.has(word)), 0);
-    if (!survey && words.length && !hits) return [];
+    if (!survey && words.length && !hits && !anchor) return [];
     const main = doc.kind === "slide" || doc.kind === "drugs";
     // Slide headings identify the subject even when a broad question uses
     // generic words that occur in unrelated body text. Longer queries carry
     // enough context to rely on full-page matches instead.
     const heading = main && words.length <= 3 ? new Set(tokens(page.text.split("\n", 1)[0])) : new Set<string>();
     const headingHits = words.reduce((total, word) => total + Number(heading.has(word)), 0);
-    const score = hits * 4 + headingHits * 5 + (main ? 1 : 0) + (survey && main && page.page < 8 ? 1 : 0);
+    const score = hits * 4 + headingHits * 5 + (main ? 1 : 0) + (survey && main && page.page < 8 ? 1 : 0) + (anchor ? 20 : 0);
     return [{ page, score, doc }];
   }).sort((a, b) => b.score - a.score || a.page.page - b.page.page);
   const chosen: typeof scored = [];

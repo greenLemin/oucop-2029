@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -17,6 +17,7 @@ import {
   Pencil,
   RotateCcw,
 } from "lucide-react";
+import {SaveResponse,cardLines,type Library} from "./StudyOptions";
 import { cleanSourceLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
 import {
@@ -28,6 +29,9 @@ import {
 } from "./types";
 
 type Props = {
+  library?:Library;onFollow:(p:string)=>void;
+  tutor?: { title: string; signedIn: boolean };
+  contextLabel?: string;
   messages: Message[];
   branches: BranchRef[];
   checkpoints: Checkpoint[];
@@ -159,6 +163,14 @@ const STARTERS = [
 ];
 
 export function ChatMessageList(props: Props) {
+  const pane = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  const lastId = props.messages.at(-1)?.id;
+  useEffect(() => { following.current = true; }, [lastId]);
+  useEffect(() => {
+    const el = pane.current;
+    if (el && following.current) el.scrollTop = el.scrollHeight;
+  }, [lastId, props.messages, props.liveReasoning, props.liveSummary]);
   const siblingMap = useMemo(
     () => buildSiblingMap(props.branches),
     [props.branches],
@@ -169,7 +181,10 @@ export function ChatMessageList(props: Props) {
     .slice(-1);
 
   return (
-    <div className="chat-scroll-region">
+    <div className="chat-scroll-region" ref={pane} onScroll={(event) => {
+      const el = event.currentTarget;
+      following.current = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+    }}>
       <div className="chat-column">
         {props.older && props.messages.length > 0 && (
           <div className="chat-older-wrap">
@@ -185,13 +200,14 @@ export function ChatMessageList(props: Props) {
 
         {props.messages.length === 0 && (
           <div className="chat-welcome">
-            <h2>What are you working through?</h2>
-            <p>
-              Ask a question, attach notes or slides, or start a practice quiz
-              from your courses.
-            </p>
+            <h2>{props.contextLabel || "What are you working through?"}</h2>
+            <p>{props.contextLabel
+              ? "Your study context is attached. Ask about any step or send the suggested question."
+              : props.tutor
+                ? "Ask a question, attach notes, or start a quiz. Tutor searches " + props.tutor.title + " materials."
+                : "Ask a question, attach notes or slides, or start a practice quiz from your courses."}</p>
             <div className="chat-prompts">
-              {STARTERS.map((prompt) => (
+              {(props.contextLabel ? ["Walk me through it step by step", "Give me a hint", "Quiz me on this"] : STARTERS).map((prompt) => (
                 <button
                   key={prompt}
                   type="button"
@@ -201,6 +217,9 @@ export function ChatMessageList(props: Props) {
                 </button>
               ))}
             </div>
+            {props.tutor && !props.tutor.signedIn && (
+              <p className="chat-guest-note">Guest chats and uploads are saved on the site for this browser and sync when you sign in.</p>
+            )}
           </div>
         )}
 
@@ -242,7 +261,11 @@ export function ChatMessageList(props: Props) {
                   </div>
                 ))}
                 <div className="chat-user-wrap">
-                  <div className="chat-user-bubble">{m.text}</div>
+                  <div className="chat-user-bubble">{m.text}
+                    {m.studyContext && <details className="chat-saved-context">
+                      <summary>{m.studyContext.label}</summary>{m.studyContext.context}
+                    </details>}
+                  </div>
                   <div className="chat-turn-actions is-user">
                     <BranchSwitcher
                       messageId={m.id}
@@ -312,7 +335,7 @@ export function ChatMessageList(props: Props) {
                   </details>
                 )}
 
-                {m.text && (
+                {m.text && !m.quiz && !(m.status==="complete"&&cardLines(m).length) && (
                   <div className="chat-markdown">
                     <ReactMarkdown
                       remarkPlugins={[
@@ -337,7 +360,7 @@ export function ChatMessageList(props: Props) {
                               className={
                                 isCitation ? "chat-inline-cite" : undefined
                               }
-                              target="_blank"
+                              target={isCitation || /\.pdf(?:[?#]|$)/i.test(href ?? "") ? "_blank" : undefined}
                               rel="noreferrer"
                             >
                               {children}
@@ -351,6 +374,7 @@ export function ChatMessageList(props: Props) {
                   </div>
                 )}
 
+                {m.status==="complete"&&m.text&&(!m.quiz||m.quiz.attempt)&&<SaveResponse library={props.library} m={m} follow={props.onFollow}/>}
                 {m.citations?.length ? (
                   <div className="chat-citations" aria-label="Sources">
                     {m.citations.map((c) => (
@@ -438,6 +462,7 @@ export function ChatMessageList(props: Props) {
                                   : `Answer: ${q.choices[result.answer]}.`}
                               </strong>{" "}
                               {result.rationale}
+                              {result.source&&<details><summary>Check the evidence</summary><a href={result.source.href} target="_blank" rel="noreferrer">{result.source.label}</a><p>{result.source.excerpt}</p></details>}
                             </p>
                           )}
                         </fieldset>

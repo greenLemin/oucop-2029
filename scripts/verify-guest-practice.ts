@@ -29,7 +29,7 @@ assert.ok(calculations.every((question) => question.fields?.length === 1 && ques
 assert.equal(new Set(calculations.map(({ id }) => id)).size, calculations.length, "generated calculation IDs are unique");
 
 const archived = (course.data.drills ?? []).filter(({ archived: value }) => value);
-assert.equal(archived.length, 23, "PK archived question snapshots exist");
+assert.equal(archived.length, 33, "PK archived question snapshots exist");
 const legacy = reconcileGuestPreset({
   id: "legacy-attempt", course: course.id, version: "V1", kind: "premade", mode: "exam",
   createdAt: 1, updatedAt: 1, deadline: null, submittedAt: 1, answers: {}, flags: [], checked: [], cursor: 0,
@@ -37,5 +37,5 @@ const legacy = reconcileGuestPreset({
 }, course.data.exams);
 assert.equal(legacy?.kind, "drill");
 assert.equal(legacy?.version, null);
-assert.equal(legacy?.questions.length, 23);
+assert.equal(legacy?.questions.length, 33);
 console.log("Guest quick-drill and calculation checks passed.");

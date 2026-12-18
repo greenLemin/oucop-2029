@@ -36,8 +36,8 @@ try {
       await db.prepare(statement).run();
     }
   }
-  assert.deepEqual(Object.keys(data.exams), ["V1", "V2", "V3", "V4", "V5"]);
-  assert.equal(data.documents.length, 34);
+  assert.deepEqual(Object.keys(data.exams), Array.from({length:10},(_,i)=>"V"+(i+1)));
+  assert.equal(data.documents.length, 44);
   await call("?view=attempts", undefined, {}, 401);
   assert.equal((await worker.dispatchFetch(url + "/file/practice-v1-key")).status, 404);
   const figure = data.exams.V1.find(({ figures }) => figures?.length).figures[0];
@@ -48,7 +48,7 @@ try {
 
   for (const [version, questions] of Object.entries(data.exams)) {
     assert.equal(questions.length, 65);
-    assert.equal(questions.filter(({ fields }) => fields?.length).length, 5);
+    assert.equal(questions.filter(({ fields }) => fields?.length).length, Number(version.slice(1))>5?10:5);
     const id = crypto.randomUUID();
     let attempt = await call("", { action: "start", id, version, mode: "exam" });
     assert.equal(attempt.total, 65);

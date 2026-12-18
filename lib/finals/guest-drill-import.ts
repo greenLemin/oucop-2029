@@ -1,3 +1,4 @@
+import { submittedQuestions } from "./attempts";
 import { z } from "zod";
 import { drillPool, findCourse } from "./catalog";
 import { applyQuestionCorrections } from "./question-grading";
@@ -22,7 +23,14 @@ const common = z.object({
 }).strict();
 const catalogRecordSchema = common.extend({ kind: z.literal("catalog"), questionIds: z.array(z.string().min(1).max(100)).min(1).max(10) }).strict();
 const calculationRecordSchema = common.extend({ kind: z.literal("calculation"), calculations: z.array(calculationImportItemSchema).min(1).max(10) }).strict();
-const batchSchema = z.object({ version: z.literal(1), records: z.array(z.discriminatedUnion("kind", [catalogRecordSchema, calculationRecordSchema])).min(1).max(20) }).strict();
+const reviewRecordSchema = common.extend({
+  kind: z.literal("review"), mode: z.literal("study"), deadline: z.null(),
+  questionIds: z.array(z.string().min(1).max(100)).min(1).max(200),
+  reviewSources: z.array(z.string().uuid()).min(1).max(200),
+  cursor: z.number().int().nonnegative().max(199),
+  flags: z.array(z.string().min(1).max(100)).max(200), checked: z.array(z.string().min(1).max(100)).max(200),
+}).strict();
+const batchSchema = z.object({ version: z.literal(1), records: z.array(z.discriminatedUnion("kind", [catalogRecordSchema, calculationRecordSchema, reviewRecordSchema])).min(1).max(20) }).strict();
 type RecordInput = z.infer<typeof batchSchema>["records"][number];
 
 type StoredAttempt = {
@@ -49,7 +57,18 @@ async function prepareRecord(record: RecordInput, userId: string) {
   const catalog = findCourse(record.course);
   if (!catalog) throw new FinalsError("A guest drill refers to an unavailable course.", 422);
   let questions: Question[];
-  if (record.kind === "catalog") {
+  if (record.kind === "review") {
+    const ids = [...new Set(record.reviewSources)];
+    if (record.reviewSources.length !== record.questionIds.length || ids.length > 15 || (ids.length > 1 && record.questionIds.length > 15))
+      throw new FinalsError("Invalid review session sources.", 422);
+    const scope = { course: catalog.id, user: userId, data: catalog.data };
+    const sources = new Map(await Promise.all(ids.map(async id => [id, await submittedQuestions(scope, id)] as const)));
+    questions = record.questionIds.map((qid, index) => {
+      const question = sources.get(record.reviewSources[index])?.find(q => q.id === qid);
+      if (!question) throw new FinalsError("Review question missing from the original session.", 422);
+      return { ...question, number: index + 1 };
+    });
+  } else if (record.kind === "catalog") {
     if (new Set(record.questionIds).size !== record.questionIds.length) throw new FinalsError("A guest drill contains duplicate questions.", 422);
     const bank = new Map(drillPool(catalog.data).map((question) => [question.id, question]));
     const originals = record.questionIds.map((id) => bank.get(id));
@@ -86,7 +105,7 @@ async function prepareRecord(record: RecordInput, userId: string) {
   const state: AttemptState = {
     questionIds, answers, flags: [...record.flags], checked: [...record.checked], cursor: record.cursor,
     requiredFields: Object.fromEntries(corrected.questions.map(({ id, fields }) => [id, fields?.map(({ id: field }) => field) ?? []])),
-    ...(record.kind === "calculation" ? { snapshot: corrected.questions } : {}),
+    ...(record.kind !== "catalog" ? { snapshot: corrected.questions } : {}),
   };
   return { record, catalog, questions: corrected.questions, state };
 }

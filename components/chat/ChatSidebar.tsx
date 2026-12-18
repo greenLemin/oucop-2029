@@ -5,7 +5,7 @@ import {
   Activity,
   ArrowLeft,
   PanelLeftClose,
-  Pencil,
+  Pencil,Pin,PinOff,
   Search,
   SquarePen,
   Trash2,
@@ -15,6 +15,9 @@ import { AppearanceControl } from "@/components/finals/Appearance";
 import type { Model, Thread } from "./types";
 
 type Props = {
+  children?: React.ReactNode;
+  backHref?: string;
+  busy?: boolean;
   open: boolean;
   mobileOpen: boolean;
   onClose: () => void;
@@ -24,6 +27,7 @@ type Props = {
   onSearchChange: (value: string) => void;
   onNewChat: () => void;
   onOpenThread: (id: string) => void;
+  onPin:(thread:Thread)=>void;
   onRequestRename: (thread: Thread) => void;
   onRequestDelete: (thread: Thread) => void;
   owner: boolean;
@@ -32,6 +36,7 @@ type Props = {
 };
 
 export function ChatSidebar({
+  children, backHref, busy,
   open,
   mobileOpen,
   onClose,
@@ -41,7 +46,7 @@ export function ChatSidebar({
   onSearchChange,
   onNewChat,
   onOpenThread,
-  onRequestRename,
+  onPin,onRequestRename,
   onRequestDelete,
   owner,
   models,
@@ -83,10 +88,9 @@ export function ChatSidebar({
       >
         <div className="chat-sidebar-top">
           {/* Plain <a> avoids Vinext 1.0.0-beta.5 <Link href="/"> RSC prefetch TypeError */}
-          {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
-          <a href="/" className="chat-back">
+          <a href={backHref ?? "/"} className="chat-back">
             <ArrowLeft size={16} aria-hidden="true" />
-            <span>Study desk</span>
+            <span>{backHref ? "Back to course" : "Study desk"}</span>
           </a>
           <button
             type="button"
@@ -108,7 +112,7 @@ export function ChatSidebar({
           </button>
         </div>
 
-        <button type="button" className="chat-new-btn" onClick={onNewChat}>
+        <button type="button" className="chat-new-btn" disabled={busy} onClick={onNewChat}>
           <SquarePen size={16} aria-hidden="true" />
           <span>New chat</span>
         </button>
@@ -139,7 +143,7 @@ export function ChatSidebar({
               >
                 <button
                   type="button"
-                  className="chat-thread-open"
+                  className="chat-thread-open" disabled={busy}
                   aria-current={t.id === currentId ? "page" : undefined}
                   onClick={() => {
                     onOpenThread(t.id);
@@ -149,13 +153,17 @@ export function ChatSidebar({
                   }}
                 >
                   <span className="chat-thread-title">
-                    {t.title || "New chat"}
+                    {t.pinned?<Pin size={13} aria-label="Pinned"/>:null} {t.title || "New chat"}
                   </span>
                 </button>
                 <div className="chat-thread-actions">
+                  <button type="button" className="chat-thread-action" disabled={busy} onClick={()=>onPin(t)}
+                    aria-label={(t.pinned?"Unpin ":"Pin ")+t.title} title={t.pinned?"Unpin":"Pin"}>
+                    {t.pinned?<PinOff size={14}/>:<Pin size={14}/>}
+                  </button>
                   <button
                     type="button"
-                    className="chat-thread-action"
+                    className="chat-thread-action" disabled={busy}
                     aria-label={"Rename " + (t.title || "chat")}
                     title="Rename"
                     onClick={() => onRequestRename(t)}
@@ -164,7 +172,7 @@ export function ChatSidebar({
                   </button>
                   <button
                     type="button"
-                    className="chat-thread-action is-danger"
+                    className="chat-thread-action is-danger" disabled={busy}
                     aria-label={"Delete " + (t.title || "chat")}
                     title="Delete"
                     onClick={() => onRequestDelete(t)}
@@ -178,6 +186,7 @@ export function ChatSidebar({
         </nav>
 
         <div className="chat-sidebar-footer">
+          {children}
           <AppearanceControl placement="top" align="start" variant="sidebar" />
           {owner && (
             <button

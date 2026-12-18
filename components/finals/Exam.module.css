@@ -1,0 +1,87 @@
+.exam { padding-bottom: calc(4rem + env(safe-area-inset-bottom)); }
+.exam :global(.exam-grid) { align-items: start; }
+.exam :global(.question-panel .question-stem) { max-width: 72ch; font-size: 1.1rem; line-height: 1.6; }
+.exam :global(.answer) { min-height: 3.5rem; font-size: 1rem; line-height: 1.5; }
+.exam :global(.answer:has(input:focus-visible)) { outline: 3px solid var(--focus); outline-offset: 2px; }
+.exam :global(.score-panel) { border-left: 1px solid var(--line); }
+.exam :global(.score) { align-items: center; gap: 1.15rem; }
+.exam :global(.score strong) { color: var(--accent-ink); font-size: clamp(2.2rem, 4vw, 3rem); font-weight: 600; letter-spacing: -.04em; }
+.exam :global(.score p) { font-size: .9rem; font-weight: 450; margin-top: .3rem; }
+.exam :global(.score-actions) { flex-wrap: wrap; }
+.exam :global(.score-actions .citation-pill) { min-height: 2.75rem; }
+.title { font: 500 clamp(1.6rem, 3vw, 2rem)/1.3 var(--font-title), serif; margin-block: .2rem; }
+.performance summary { cursor: pointer; font-weight: 600; font-size: 1.05rem; padding: .5rem 0; }
+.filters { display: flex; flex-wrap: wrap; gap: .4rem; }
+.filters button {
+  min-height: 2.75rem;
+  border: 1px solid var(--line-strong);
+  border-radius: 2rem;
+  padding: .45rem .9rem;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: .9rem;
+  font-weight: 500;
+}
+.filters button span { margin-left: .2rem; font-variant-numeric: tabular-nums; }
+.filters button[aria-pressed="true"] { background: var(--accent-fill); color: var(--on-accent); border-color: transparent; }
+.filters button:disabled { opacity: 1; color: var(--muted); background: transparent; border-color: var(--line); }
+@media (max-width: 54rem) {
+  .exam :global(.question-controls) { position: sticky; bottom: 0; z-index: 5; padding-bottom: calc(.75rem + env(safe-area-inset-bottom)); background: var(--surface); }
+  .exam :global(.navigator > .button.full) { display: none; }
+}
+@media (max-width: 40rem) {
+  .filters { display: grid; grid-template-columns: 1fr 1fr; }
+  .filters button { padding: .4rem .15rem; font-size: .875rem; }
+  .exam :global(.score-actions) { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .exam :global(.score-actions .button) { width: 100%; min-width: 0; white-space: normal; padding: .5rem; }
+  .exam :global(.score-actions .citation-pill) { grid-column: 1 / -1; justify-self: start; }
+  .exam :global(.score) { gap: .55rem; }
+  .exam :global(.question-panel .question-stem) { font-size: 1.025rem; }
+}
+
+.jumpLinks { display: flex; flex-wrap: wrap; gap: 0 1rem; }
+.jumpLinks button, .checklist button {
+  border: none; background: none; min-height: 2.75rem;
+  padding: .35rem 0; color: var(--accent-ink); font-size: .875rem; font-weight: 550;
+}
+.jumpLinks button:hover, .checklist button:hover span { text-decoration: underline; }
+.checklist:not(:empty) { margin-top: .8rem; border-bottom: 1px solid var(--line); }
+.checklist button {
+  display: flex; align-items: center; justify-content: space-between; width: 100%;
+  gap: .6rem; border-top: 1px solid var(--line); color: var(--ink); text-align: left;
+}
+.checklist span { color: var(--accent-ink); text-align: right; }
+.exam :global(.app-dialog-actions) { flex-wrap: wrap; }
+.exam :global(.exam-status-left) { flex-wrap: wrap; row-gap: .2rem; }
+.exam :global(.exam-status-left strong) { overflow-wrap: anywhere; }
+.exam :global(.question-numbers button) { min-height: 2.75rem; font-size: .875rem; padding: 0; }
+.exam :global(.question-numbers button svg) { position: absolute; bottom: .1rem; right: .15rem; stroke-width: 3; }
+.exam :global(.question-numbers-scroll) { max-height: clamp(7rem, calc(100dvh - 25rem), 24rem); }
+.exam :global(.navigator summary) { min-height: 2.75rem; }
+.exam :global(.navigator) { padding: .65rem .9rem .95rem; }
+.exam :global(.navigator:not([open])) { padding-block: 0; }
+.exam :global(.navigator[open] .accordion-chevron) { transform: rotate(180deg); }
+.exam :global(.navigator .accordion-chevron) { display: block; }
+.exam :global(.question-panel .question-stem) { font-weight: 500; }
+@media (max-width: 54rem) {
+  :global(.focus-page):has(.exam) { padding-top: .45rem; }
+  .exam { gap: .65rem; }
+  .exam :global(.exam-grid) { gap: .65rem; }
+  .exam :global(.exam-status-row) { gap: .4rem; }
+  .exam :global(.exam-status-left), .exam :global(.exam-status-right) { justify-content: space-between; width: 100%; gap: .35rem; font-size: .875rem; }
+  .exam :global(.exam-status-right .citation-pill) { min-height: 2.75rem; }
+  .exam :global(.question-numbers-scroll) { max-height: clamp(6rem, 30dvh, 15rem); }
+}
+@media (max-width: 40rem) {
+  .filters { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .filters button { border-radius: var(--radius-sm); padding: .35rem .1rem; line-height: 1.3; }
+  .filters button span { display: block; margin: .15rem 0 0; font-weight: 650; }
+}
+@media (max-width: 22.5rem) {
+  .filters { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .filters button span { display: inline; margin-left: .15rem; }
+}
+
+@media (min-width: 54.01rem) {
+  .exam:has(:global(.navigator:not([open]))) :global(.exam-mobile-submit) { display: inline-flex; }
+}

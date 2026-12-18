@@ -1,11 +1,16 @@
+import {admitProviderCall,releaseProviderCall,type AdmissionInput} from "./ai-admission";
+import { edition, editionPages } from "./editions";
+import { findCourse } from "./catalog";
 import { z } from "zod";
 import { bucket, config, FinalsError, isFinalsError } from "./db";
 import { askTerms, findEvidence, tokens, excerpt, overlappingPassages } from "./evidence";
 import { fileAvailable } from "./files";
+import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
+import { finalTeachingPage } from "./final-scope";
 import type { Evidence } from "./evidence";
 import type { CourseData, Source } from "./types";
 
-type CorpusScope = { course: string; data: CourseData; customOnly?: boolean };
+type CorpusScope = { user?:string; clientIp?:string; anonymous?:boolean; course: string; data: CourseData; customOnly?: boolean };
 type PracticeReference = { version: string; question?: string; wantsKey?: boolean };
 type RetrievalOptions = {
   survey?: boolean;
@@ -14,6 +19,8 @@ type RetrievalOptions = {
   anchorSources?: Source[];
   maxExcerptChars?: number;
   signal?: AbortSignal;
+  materialsGroup?: string;
+  documentIds?: string[];
 };
 const model = config.FINALS_EMBEDDING_MODEL?.trim() || "Qwen3 VL Embedding 8B";
 const embeddingEndpoint = config.FINALS_EMBEDDING_ENDPOINT?.trim() || "https://litellm.lib.ou.edu/v1/embeddings";
@@ -62,8 +69,29 @@ function manifestDigest(data: CourseData) {
   return hashBytes(new TextEncoder().encode(JSON.stringify(identity)));
 }
 
+// Apply only to the exact preceding R2 catalog. A fresh full import takes precedence.
+async function readCorpus(course: string, head = false) {
+  const object = head ? await bucket().head(corpusKey(course)) : await bucket().get(corpusKey(course));
+  const update = edition(course);
+  const previous = object?.customMetadata;
+  const patch = update && previous?.manifest === update.before && previous.revision ? update : undefined;
+  if (!object) return null;
+  return {
+    size: object.size,
+    customMetadata: patch ? { manifest: patch.after, revision: await hashBytes(new TextEncoder().encode(previous?.revision + patch.after)) } : previous,
+    async json(): Promise<Corpus> {
+      const base = await (object as R2ObjectBody).json<Corpus>();
+      if (!patch || base.course !== course) return base;
+      const data = findCourse(course)!.data;
+      if (await manifestDigest(data) !== patch.after) throw new Error("Mismatched course edition");
+      return { course, documents: data.documents.map(({id, sha256, pages}) => ({id, sha256, pages})),
+        pages: [...base.pages.filter(p => !Object.hasOwn(patch.files, p.documentId)), ...editionPages(data, patch)] };
+    },
+  };
+}
+
 async function currentCorpusRevision(course: string, manifest: string) {
-  const object = await bucket().head(corpusKey(course));
+  const object = await readCorpus(course, true);
   if (object && object.size <= maxCorpusBytes && object.customMetadata?.manifest === manifest)
     return object.customMetadata.revision || undefined;
 }
@@ -77,7 +105,8 @@ export async function generationCorpusReady(scope: CorpusScope) {
 export async function verifyTeachingQuote(scope: CorpusScope, source: Source, quote: string, signal?: AbortSignal): Promise<boolean> {
   signal?.throwIfAborted();
   const document = scope.data.documents.find(({ id }) => id === source.documentId);
-  if (!document || ["scope-guide", "exam", "exam-key", "assignment-key"].includes(document.kind) || !source.page) return false;
+  if (!document || ["scope-guide", "exam", "exam-key", "assignment-key"].includes(document.kind) || !source.page ||
+      !finalTeachingPage(scope.data, source.documentId, source.page)) return false;
   const normalize = (text: string) => text.normalize("NFKC").replace(/\s+/gu, " ").trim();
   const expected = normalize(quote);
   if (!expected) return false;
@@ -102,7 +131,8 @@ export async function questionTeachingPages(scope: CorpusScope, sources: Source[
   const words = tokens(query);
   return sources.slice(0, 12).flatMap((source) => {
     const doc = scope.data.documents.find(({ id }) => id === source.documentId);
-    if (!source.page || !doc || ["exam", "exam-key", "assignment-key", "scope-guide"].includes(doc.kind)) return [];
+    if (!source.page || !doc || ["exam", "exam-key", "assignment-key", "scope-guide"].includes(doc.kind) ||
+        !finalTeachingPage(scope.data, source.documentId, source.page)) return [];
     const page = index?.pages.find(({ documentId, page }) => documentId === source.documentId && page === source.page);
     const bundled = scope.customOnly ? undefined : scope.data.pages.find(({ documentId, page }) =>
       documentId === source.documentId && page === source.page);
@@ -174,11 +204,11 @@ async function getIndex(course: string, manifest?: string, currentRevision?: str
   const prior = cache.get(course);
   if (prior && prior.until > Date.now() && (!manifest || prior.index.manifest === manifest) &&
     (!currentRevision || prior.index.revision === currentRevision)) return prior.index;
-  const object = await bucket().get(corpusKey(course));
+  const object = await readCorpus(course);
   const revision = object?.customMetadata?.revision;
   if (!object || !revision || object.size > maxCorpusBytes || (manifest && object.customMetadata?.manifest !== manifest) ||
     (currentRevision && revision !== currentRevision)) return null;
-  const corpus = await object.json<Corpus>();
+  const corpus = await object.json();
   if (corpus.course !== course) return null;
   const frequencies = new Map<string, number>();
   const pages = corpus.pages.map((page) => {
@@ -348,7 +378,13 @@ async function discoverEmbeddingModel(): Promise<ModelDiscovery> {
   }
 }
 
-async function embeddings(input: string[], signal?: AbortSignal, timeoutMs = 25_000): Promise<EmbeddingResult> {
+async function embeddings(input: string[], signal?: AbortSignal, timeoutMs = 25_000, identity?:AdmissionInput): Promise<EmbeddingResult> {
+  const user=identity??{user:"index-service",pool:"diagnostic"};
+  if(!config.STUDY_AI_API_KEY?.trim()||config.FINALS_LIVE_AI==="false"||(timeoutMs<=10_000&&queryEmbeddingCooldownUntil>Date.now()))throw new EmbeddingError();
+  const lease=await admitProviderCall(user);
+  try{return await requestEmbeddings(input,signal,timeoutMs)}finally{await releaseProviderCall(lease).catch(()=>{})}
+}
+async function requestEmbeddings(input: string[], signal: AbortSignal|undefined, timeoutMs:number): Promise<EmbeddingResult> {
   signal?.throwIfAborted();
   if (config.FINALS_LIVE_AI === "false" || !config.STUDY_AI_API_KEY?.trim()) throw new EmbeddingError();
   const query = timeoutMs <= 10_000;
@@ -489,7 +525,7 @@ export async function indexEmbeddingBatch(course: string) {
   }
 }
 
-async function semanticQuery(course: string, index: Index, query: string, signal?: AbortSignal) {
+async function semanticQuery(course: string, index: Index, query: string, signal?: AbortSignal, identity?:AdmissionInput) {
   signal?.throwIfAborted();
   const prior = vectorCache.get(course);
   let value = prior?.value ?? null;
@@ -502,7 +538,7 @@ async function semanticQuery(course: string, index: Index, query: string, signal
   if (!value || !query.trim()) return null;
   const dimensions = value.length / index.pages.length;
   if (dimensions < 128 || dimensions > 1_024 || !Number.isInteger(dimensions)) return null;
-  const { vectors: [vector] } = await embeddings([query.slice(0, 1100)], signal, 6_000);
+  const { vectors: [vector] } = await embeddings([query.slice(0, 1100)], signal, 6_000,identity);
   if (vector.length !== dimensions) return null;
   const vectors = value;
   return (pageIndex: number) => {
@@ -515,21 +551,21 @@ async function semanticQuery(course: string, index: Index, query: string, signal
 
 function questionLabel(n: number) {
   return new RegExp(
-    "^[ \\t]*(?:(?:Question[ \\t]+|Q[ \\t]*)0*" + n + "(?=[. :)\\t]|$)|0*" + n + "[.)](?=[ \\t]))", "im",
+    "^[ \\t]*(?:(?:Question[ \\t]+|Q[ \\t]*)0*" + n + "(?=[. :)\\t]|$)|0*" + n + "[.)](?=[ \\t]|[A-Z]))", "im",
   );
 }
 
 function normalizePracticeReference(reference: PracticeReference | undefined) {
-  const version = /^v?([1-5])$/i.exec(reference?.version.trim() ?? "")?.[1];
+  const version = /^v?([1-9]|10)$/i.exec(reference?.version.trim() ?? "")?.[1];
   if (!version) return;
   const number = /^\d{1,3}$/.test(reference?.question ?? "") ? Number(reference?.question) : 0;
-  return { version, question: number >= 1 && number <= 100 ? String(number) : undefined, wantsKey: Boolean(reference?.wantsKey) };
+  return { version: "V" + version, question: number >= 1 && number <= 100 ? String(number) : undefined, wantsKey: Boolean(reference?.wantsKey) };
 }
 
 const keyIntent = /\b(?:answer|key|solution|correct|rationale|explain|grade)\b/i;
 
 function inferredPracticeReference(query: string) {
-  const version = /\b(?:v(?:ersion)?\s*[-#]?\s*|practice exam\s*)([1-5])\b/i.exec(query)?.[1];
+  const version = practiceVersionIn(query);
   const question = /(?:\b(?:question|q)|#)\s*(\d{1,3})\b/i.exec(query)?.[1];
   return version ? normalizePracticeReference({ version, question, wantsKey: keyIntent.test(query) }) : undefined;
 }
@@ -540,7 +576,7 @@ export async function verifiedPracticeKeySource(
   signal?.throwIfAborted();
   const normalized = normalizePracticeReference(reference);
   if (!normalized?.question) return;
-  const document = scope.data.documents.find(({ id, kind }) => id === "practice-v" + normalized.version + "-key" && kind === "exam-key");
+  const document = scope.data.documents.find(({ id, kind }) => id === examDocumentId(normalized.version, true) && kind === "exam-key");
   if (!document) return;
   const proof = (text: string) => text.normalize("NFKC").toLowerCase().replace(/-\s*\n\s*/g, "").replace(/\s+/g, "");
   const expected = proof(rationale);
@@ -567,7 +603,7 @@ export async function verifiedPracticeKeySource(
 }
 
 function practiceQuestion(
-  index: Index, scope: CorpusScope, version: string, question: string,
+  index: Pick<Corpus, "pages">, scope: CorpusScope, version: string, question: string,
   { includeKey, wantsKey, maxExcerptChars, physicalOnly }: {
     includeKey: boolean; wantsKey: boolean; maxExcerptChars?: number; physicalOnly: boolean;
   },
@@ -577,20 +613,23 @@ function practiceQuestion(
   const next = questionLabel(number + 1);
   const keyHeading = /^[ \t]*(?:correct answer|answer and rationale)\b[ \t:]*/im;
   const evidence: Evidence[] = [];
-  const add = (page: SearchPage, title: string, text: string) => {
+  const add = (page: Corpus["pages"][number], title: string, text: string) => {
     if (text.trim()) evidence.push({
       id: "S" + (evidence.length + 1), text: excerpt(text, [], maxExcerptChars ?? text.length),
       source: { documentId: page.documentId, page: page.page, label: title + " · p. " + page.page },
     });
   };
-  const book = "practice-v" + version;
-  const key = book + "-key";
+  const book = examDocumentId(version);
+  const key = examDocumentId(version, true);
+  const item = scope.data.exams[version]?.find((entry) => entry.number === number);
   const documentIds = includeKey ? wantsKey ? [key, book] : [book, key] : [book];
   for (const id of documentIds) {
     const document = scope.data.documents.find((item) => item.id === id);
     if (!document) continue;
     const pages = index.pages.filter(({ documentId, purpose }) => documentId === id && (purpose === "key" || purpose === "practice"));
-    const first = pages.find((page) => header.test(page.text));
+    const expectedPage = item?.sources.find(({ documentId }) => documentId === id)?.page;
+    const first = pages.find((page) => page.page === expectedPage && header.test(page.text)) ??
+      pages.find((page) => header.test(page.text));
     if (!first) continue;
     const heading = header.exec(first.text);
     if (!heading) continue;
@@ -620,7 +659,8 @@ function practiceQuestion(
 }
 
 export function namedLectures(query: string) {
-  return [...query.matchAll(/\b(?:lec(?:ture)?\.?\s*|l)(\d{1,3})\b/gi)].map((match) => Number(match[1]));
+  return [...query.matchAll(/(?:^|[^\p{L}\p{N}-])(?:lec(?:tures?)?\.?\s*|l)(\d{1,3})\b/giu)]
+    .map((match) => Number(match[1]));
 }
 
 export async function retrieveEvidence(
@@ -630,16 +670,23 @@ export async function retrieveEvidence(
   const started = Date.now();
   signal?.throwIfAborted();
   function result(strategy: "bundled" | "lexical" | "hybrid" | "exact" | "empty", evidence: Evidence[]) {
-    console.info("finals_retrieval", { course: scope.course, purpose, strategy, count: evidence.length, elapsedMs: Date.now() - started });
+    console.info("finals_retrieval", {
+      course: scope.course, purpose, objectiveId: topic, strategy, count: evidence.length, elapsedMs: Date.now() - started,
+    });
     return evidence;
   }
   const inferReference = purpose === "materials" || purpose === undefined;
   const ownerAsk = purpose === "owner-ask";
   const courseAsk = purpose === "course-ask" || ownerAsk;
   const teachingOnly = purpose === "generation" || purpose === "teaching" || courseAsk;
+  const activeTeaching = Boolean(scope.data.finalScope && !inferReference);
+  const earlierExam = scope.course === "pharmacokinetics" ? /\bexam\s+[1-4]\b/i :
+    scope.course === "pharmaceutical-biotechnology" ? /\bexam\s+[1-3]\b/i : undefined;
+  if (activeTeaching && earlierExam?.test(query)) return result("empty", []);
   const explicitHealthKey = courseAsk && scope.course === "pharmaceutical-care-i-health-module" &&
     Boolean(opts.practiceReference?.question && opts.practiceReference.wantsKey);
-  const reference = teachingOnly && !explicitHealthKey && !ownerAsk ? undefined : opts.practiceReference
+  const explicitMock = opts.practiceReference && isMockVersion(opts.practiceReference.version);
+  const reference = teachingOnly && !explicitHealthKey && !ownerAsk && !explicitMock ? undefined : opts.practiceReference
     ? normalizePracticeReference(opts.practiceReference)
     : inferReference ? inferredPracticeReference(query) : undefined;
   const variant = reference?.version;
@@ -647,7 +694,7 @@ export async function retrieveEvidence(
   const isOrdinaryAsk = (courseAsk || purpose === "tutor") && !variant && !opts.survey;
   const words = isOrdinaryAsk ? askTerms(query) : tokens(query);
   if (ownerAsk && /\bantibody[\s\p{Pd}]+drug[\s\p{Pd}]+conjugates?\b/iu.test(query) && !words.includes("adc")) words.push("adc");
-  const lectureNumbers = ownerAsk ? namedLectures(query) : [];
+  const lectureNumbers = ownerAsk || activeTeaching ? namedLectures(query) : [];
   const lectureDocs = lectureNumbers.length ? new Set(scope.data.documents.filter((doc) =>
     namedLectures(doc.title + " " + doc.id).some((number) => lectureNumbers.includes(number))).map(({ id }) => id)) : undefined;
   const requestedPage = lectureDocs ? Number(/\b(?:page\s+|p\.\s*)(\d+)\b/i.exec(query)?.[1]) : NaN;
@@ -669,7 +716,7 @@ export async function retrieveEvidence(
   // backed general-knowledge path. Tutor and materials views still require
   // a current source index because they present citations directly.
   const requiresCurrentIndex = courseAsk || (scope.customOnly && purpose === "materials");
-  const manifest = requiresCurrentIndex ? await manifestDigest(scope.data) : undefined;
+  const manifest = requiresCurrentIndex || purpose==="generation" ? await manifestDigest(scope.data) : undefined;
   const currentRevision = courseAsk && manifest
     ? await waitForRead(currentCorpusRevision(scope.course, manifest), signal).catch(() => undefined) : undefined;
   const index = courseAsk && !currentRevision ? null : await waitForRead(getIndex(scope.course, manifest, currentRevision), signal).catch(() => null);
@@ -683,7 +730,10 @@ export async function retrieveEvidence(
     if (question && !inferReference) return result("empty", []);
     return result("bundled", findEvidence(scope.data, query, topic, opts.survey, {
       maxExcerptChars,
-      includeDocument: (doc) => includeAssignmentKeys || doc.kind !== "assignment-key",
+      includeDocument: (doc) => (!opts.documentIds?.length||opts.documentIds.includes(doc.id)) && (purpose!=="generation"||!["exam","exam-key","scope-guide"].includes(doc.kind)) && (includeAssignmentKeys || doc.kind !== "assignment-key") &&
+        (purpose !== "materials" || !opts.materialsGroup || doc.group === opts.materialsGroup),
+      includePage: ({ documentId, page }) => (!activeTeaching || finalTeachingPage(scope.data, documentId, page)) &&
+        (!lectureDocs || lectureDocs.has(documentId) && (!Number.isFinite(requestedPage) || page === requestedPage)),
     }));
   }
   if (!opts.survey && !words.length && !variant) return result("empty", []);
@@ -695,8 +745,8 @@ export async function retrieveEvidence(
   const docs = new Map(scope.data.documents.map((document) => [document.id, document]));
   if (variant && question) {
     if (!ownerAsk && scope.course === "pharmaceutical-care-i-health-module" && wantsKey) {
-      const item = scope.data.exams["V" + variant]?.find(({ number }) => number === Number(question));
-      const source = item?.sources.find(({ documentId }) => documentId === "practice-v" + variant + "-key");
+      const item = scope.data.exams[variant]?.find(({ number }) => number === Number(question));
+      const source = item?.sources.find(({ documentId }) => documentId === examDocumentId(variant, true));
       if (item && source) {
         const answer = item.answer
           ? item.answer + ". " + item.options["ABCDE".indexOf(item.answer)]
@@ -712,32 +762,35 @@ export async function retrieveEvidence(
   }
   const semantic = purpose === "materials" || variant || !words.length
     ? null
-    : await semanticQuery(scope.course, index, query, signal).catch(() => null);
+    : await semanticQuery(scope.course, index, query, signal,scope.user?{user:scope.user,clientIp:scope.clientIp,pool:scope.anonymous?"anonymous":"learner"}:undefined).catch(() => null);
   signal?.throwIfAborted();
   const weight = (term: string) => Math.log(1 + index.pages.length / (2 + (index.frequencies.get(term) ?? 0)));
   const wantsMatzkeResult = isOrdinaryAsk && scope.course === "pharmacokinetics" && /\bmatzke\b/i.test(query) &&
     /\b(?:worked|example|schedule)\b/i.test(query) && /\b(?:dose|daily|amount|schedule|deliver|result)\b/i.test(query);
   const numberedQuestion = question ? questionLabel(Number(question)) : null;
-  const versionTitle = variant ? new RegExp("\\b(?:version\\s*|v)" + variant + "\\b", "i") : null;
+  const versionTitle = variant && !isMockVersion(variant) ? new RegExp("\\b(?:version\\s*|v)" + variant.slice(1) + "\\b", "i") : null;
   const relevant = index.pages.flatMap((page, i) => {
     const doc = docs.get(page.documentId);
     if (!doc || !page.text.trim() || page.purpose === "noncontent") return [];
+    if(opts.documentIds?.length && !opts.documentIds.includes(doc.id))return [];
+    if (purpose === "materials" && opts.materialsGroup && doc.group !== opts.materialsGroup) return [];
     if (lectureDocs && (!lectureDocs.has(doc.id) || (Number.isFinite(requestedPage) && page.page !== requestedPage))) return [];
+    if (activeTeaching && !finalTeachingPage(scope.data, doc.id, page.page)) return [];
     if ((purpose === "generation" || courseAsk) && doc.kind === "scope-guide") return [];
     if (courseAsk && doc.kind === "exam") return [];
     if (doc.kind === "assignment-key" && !includeAssignmentKeys) return [];
     if (doc.kind === "exam-key" && !allowKey) return [];
     const key = page.purpose === "key" || doc.kind === "exam-key" && page.purpose !== "formula";
     const practice = key || page.purpose === "practice" || doc.kind === "exam" && page.purpose !== "formula";
-    const versionId = /(?:^|[-_])v?([1-5])(?:[-_]|$)/i.exec(doc.id)?.[1];
-    const versionMatch = Boolean(variant && practice && (versionId === variant || versionTitle?.test(doc.title)));
-    if (group && doc.group !== group && !versionMatch && !lectureDocs) return [];
+    const versionMatch = Boolean(variant && practice && (doc.id === examDocumentId(variant, key) ||
+      (!doc.id.startsWith("mock-") && versionTitle?.test(doc.title))));
+    const verified = verifiedPages.has(page.documentId + ":" + page.page);
+    if (group && doc.group !== group && !versionMatch && !lectureDocs && !verified) return [];
     if (key && !allowKey || practice && !versionMatch && !(inferReference && !variant && wantsKey)) return [];
     if (teachingOnly && page.purpose === "formula" && (doc.kind === "exam" || doc.kind === "exam-key")) return [];
     const hits = words.filter((term) => page.terms.has(term));
     const objectiveMatches = objectiveTerms ? [...objectiveTerms].filter((term) => page.terms.has(term) && weight(term) > 1.55) : [];
     const meaning = semantic?.(i) ?? 0;
-    const verified = verifiedPages.has(page.documentId + ":" + page.page);
     const anchor = anchorPages.has(page.documentId + ":" + page.page);
     if (purpose === "generation" && objectiveTerms && !objectiveMatches.length && !verified && meaning < 2) return [];
     if (!hits.length && !opts.survey && !versionMatch && !verified && !anchor && !lectureDocs && meaning < 2) return [];
@@ -802,20 +855,33 @@ export async function retrieveEvidence(
 export async function retrieveWorkspaceCourseEvidence(
   scope: CorpusScope, query: string, selected: ReadonlySet<string> | undefined,
   embedding: { alias: string; values: number[] } | undefined, signal: AbortSignal,
+  tutorPrompt?: string,
 ) {
   signal.throwIfAborted();
   const required = await manifestDigest(scope.data);
-  const object = await bucket().get(corpusKey(scope.course));
-  const revision = object?.customMetadata?.revision;
-  if (!object || !revision || object.size > maxCorpusBytes || object.customMetadata?.manifest !== required) return [];
-  const corpus = await waitForRead(object.json<Corpus>(), signal);
-  if (corpus.course !== scope.course) return [];
+  const requestedPage=Number(/\b(?:page|slide|p\.)\s*#?\s*(\d{1,4})\b/i.exec(query)?.[1]);
+  const revision=await waitForRead(currentCorpusRevision(scope.course,required),signal);
+  const corpus=revision?await waitForRead(getIndex(scope.course,required,revision),signal):null;
+  if(!corpus){
+    // Only the catalog's own versioned text can be used during index downtime.
+    return findEvidence(scope.data,query,undefined,false,{
+      includeDocument:d=>(!selected||selected.has(d.id))&&!["exam","exam-key","assignment-key","scope-guide"].includes(d.kind),
+      includePage:p=>(!requestedPage||selected?.size!==1||p.page===requestedPage)&&finalTeachingPage(scope.data,p.documentId,p.page),maxExcerptChars:1250
+    }).map(({source,text},i)=>({source,text,score:6-i}));
+  }
 
-  const terms = askTerms(query).slice(0, 24);
+  // A named practice item is different from a general search of the
+  // teaching slides. Use the exact booklet and key from this same corpus.
+  const reference = tutorPrompt && !selected ? inferredPracticeReference(tutorPrompt) : undefined;
+  const exact = reference?.question ? practiceQuestion(corpus, scope, reference.version, reference.question, {
+    includeKey: reference.wantsKey && !/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt!),
+    wantsKey: reference.wantsKey, physicalOnly: true,
+  }) : [];
+  const terms = askTerms([query, ...exact.map(({ text }) => text)].join(" ")).slice(0, 24);
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
   let vector: Float32Array | undefined;
   let values: Float32Array | undefined;
-  if (embedding?.alias === model && embedding.values.length >= requestedDimensions) {
+  if (revision && embedding?.alias === model && embedding.values.length >= requestedDimensions) {
     const stored = await waitForRead(bucket().get(vectorKey(scope.course, revision)), signal);
     if (stored?.size === corpus.pages.length * requestedDimensions * 4) {
       vector = Float32Array.from(embedding.values.slice(0, requestedDimensions));
@@ -825,11 +891,26 @@ export async function retrieveWorkspaceCourseEvidence(
     }
   }
 
-  return corpus.pages.flatMap((page, i) => {
+  const hint=/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt??query);
+  const weights=new Map(terms.map(term=>[term,Math.min(5,Math.log(1+corpus.pages.length/(1+(corpus.frequencies.get(term)??0))))]));
+  const titles=new Map(scope.data.documents.map(d=>[d.id,new Set(tokens(d.title))]));
+  const teaching = corpus.pages.flatMap((page, i) => {
     const document = documents.get(page.documentId);
-    if (!document || page.purpose === "noncontent" || !page.text.trim() || (selected && !selected.has(page.documentId))) return [];
-    const searchable = page.text.toLowerCase() + " " + document.title.toLowerCase();
-    let score = terms.reduce((sum, term) => sum + (searchable.includes(term) ? 1 : 0), 0);
+    if (!document || page.purpose === "noncontent" || !page.text.trim() ||
+        (hint&&(page.purpose==="key"||document.kind.endsWith("-key")))||
+        (selected ? !selected.has(page.documentId) :
+          !finalTeachingPage(scope.data, page.documentId, page.page)||["exam","exam-key","assignment-key","scope-guide"].includes(document.kind))) return [];
+    if(selected?.size===1&&requestedPage&&page.page!==requestedPage)return [];
+    const title=titles.get(document.id)!;
+    let score=0,hits=0;
+    for(const term of terms){
+      const weight=weights.get(term)!;
+      if(page.terms.has(term)){score+=weight;hits++;}
+      if(title.has(term))score+=0.3*weight;
+      if(terms.length<=3&&page.lower.slice(0,48).includes(term)&&term.length>4)score+=weight;
+    }
+    score+=hits*hits/Math.max(terms.length,1);
+    if(requestedPage===page.page&&(selected||score>0))score+=12;
     if (values && vector) {
       let similarity = 0;
       for (let j = 0; j < vector.length; j++) similarity += values[i * vector.length + j] * vector[j];
@@ -837,9 +918,40 @@ export async function retrieveWorkspaceCourseEvidence(
     }
     if (!score && !selected) return [];
     return [{ page, document, score }];
-  }).sort((a, b) => b.score - a.score).slice(0, 6).map(({ page, document, score }) => ({
+  }).sort((a, b) => b.score - a.score);
+  const counts=new Map<string,number>();
+  const passages=teaching.filter(({document})=>{
+    const count=counts.get(document.id)??0;
+    counts.set(document.id,count+1);
+    return count<(selected?8:4);
+  }).sort((a,b)=>b.score-a.score).slice(0,selected?16:10).map(({ page, document, score }) => ({
     score,
     text: excerpt(page.text, terms, 1250),
     source: { documentId: document.id, page: page.page, label: document.title + " · p. " + page.page },
   }));
+  return [...exact.map(({ source, text }) => ({ source, text, score: 100 })), ...passages];
+}
+
+// Keep lecture order and page boundaries intact. Search rankings are inappropriate
+// here: the author needs the surrounding material as well as the citation.
+export async function lecturePages(scope: CorpusScope, objectives: CourseData["objectives"], ids: string[] | undefined, signal: AbortSignal) {
+  const { data } = scope;
+  const topics = new Set(objectives.map(o => o.topic));
+  const linked = new Set(objectives.flatMap(o => o.evidencePages?.map(p => p.documentId) ?? []));
+  const docs = new Map(data.documents.filter(d =>
+    !["exam", "exam-key", "assignment-key", "scope-guide"].includes(d.kind) &&
+    (ids?.length ? ids.includes(d.id) : topics.has(d.group) || linked.has(d.id))
+  ).map(d => [d.id, d]));
+  const manifest = await manifestDigest(data);
+  const index = await waitForRead(getIndex(scope.course, manifest), signal).catch(() => null);
+  signal.throwIfAborted();
+  const pages: Evidence[] = [];
+  for (const p of index?.pages ?? data.pages) {
+    const doc = docs.get(p.documentId);
+    if (!doc || !p.text.trim() || !finalTeachingPage(data, doc.id, p.page) ||
+        ("purpose" in p && ["practice", "key", "noncontent"].includes(String(p.purpose)))) continue;
+    pages.push({ id: "S" + (pages.length + 1), text: p.text,
+      source: { documentId: doc.id, page: p.page, label: doc.title + " · p. " + p.page } });
+  }
+  return { pages, revision: index?.revision ?? manifest };
 }

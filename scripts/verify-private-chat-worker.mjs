@@ -16,6 +16,7 @@ let providerFinished = false;
 let compactions = 0;
 let stopProviderFinished = false;
 const handoffModels = [];
+const outboundMessages = [];
 
 function reply(text, duration = 90, finish = () => {}) {
   let timer;
@@ -60,6 +61,7 @@ const worker = new Miniflare({
     GUIDED_LEARNING_OWNER_ID: "owner",
     GUIDED_LEARNING_OWNER_EMAIL: "owner@test.invalid",
     STUDY_AI_API_KEY: "fixture",
+    FINALS_GUEST_SIGNING_KEY: "fixture-guest-signing-key-for-worker-tests",
   },
   async outboundService(request) {
     const url = new URL(request.url);
@@ -68,6 +70,7 @@ const worker = new Miniflare({
     assert.equal(url.pathname, "/v1/chat/completions");
     const body = await request.json();
     assert.equal(request.headers.get("authorization"), "Bearer fixture");
+    outboundMessages.push(body.messages);
     const content = body.messages[0].content;
     const last = body.messages.at(-1).content;
     if (last === "Reply with exactly the word READY.") {
@@ -109,6 +112,10 @@ const worker = new Miniflare({
         10,
       );
     }
+    if (content.startsWith("Independently solve")) {
+      assert.equal(JSON.parse(last).questions[0].answer,undefined);
+      return reply(JSON.stringify({checks:[{index:0,answer:0,unambiguous:true,source:"S1",quote:"Bioavailability measures how much drug reaches the systemic circulation."}]}),10);
+    }
     if (typeof last === "string" && last.startsWith("Create a quiz using")) {
       return reply(
         JSON.stringify({
@@ -131,6 +138,8 @@ const worker = new Miniflare({
         { headers: { "content-type": "text/event-stream" } },
       );
     if (last === "Hello") return reply("Hi. What are you studying?", 10);
+    if (last === "How does that compare with IV?")
+      return reply("IV comparison with an invalid source [S99].", 10);
     return reply(
       main,
       last === "Stop after the first delta" ? 12_000 : 300,
@@ -219,7 +228,7 @@ try {
   const manifest = createHash("sha256")
     .update(JSON.stringify(identity))
     .digest("hex");
-  const document = documents[0].id;
+  const document = documents.find(({ id, pages }) => data.finalScope.teaching[id] === true && pages >= 7).id;
   const bucket = await worker.getR2Bucket("BUCKET");
   await bucket.put(
     `finals-index/${course}/corpus.json`,
@@ -233,6 +242,8 @@ try {
           text: "Bioavailability measures how much drug reaches the systemic circulation.",
           purpose: "teaching",
         },
+        { documentId: "practice-v1", page: 1, text: "Question 3. How does the route affect bioavailability?", purpose: "practice" },
+        { documentId: "practice-v1-key", page: 1, text: "Question 3. Route comparison.\nCorrect answer: IV reaches systemic circulation directly.", purpose: "key" },
       ],
     }),
     { customMetadata: { manifest, revision: "fixture" } },
@@ -258,6 +269,21 @@ try {
       .status,
     404,
   );
+  const study=(headers,payload,course="pharmacokinetics")=>worker.dispatchFetch("http://localhost/api/finals/"+course+"/study",{
+    headers,method:payload?"POST":"GET",body:payload?JSON.stringify(payload):undefined
+  });
+  const card={kind:"card",id:"test",title:"Recall",body:"Test the source",updatedAt:Date.now()};
+  const batch={account:"owner",items:[card]};
+  assert.equal((await study(guest,batch)).status,401);
+  assert.equal((await study(other,batch)).status,409);
+  assert.equal((await study(owner,batch)).status,200);
+  assert.equal((await result(await study(owner))).items[0].title,card.title);
+  assert.equal((await result(await study(other))).items.length,0);
+  assert.equal((await result(await study(owner,undefined,"pharmacy-practice-iii"))).items.length,0);
+  assert.equal((await study(owner,{...batch,items:[{...card,href:"https://invalid.example/"}]})).status,409);
+  await study(owner,{...batch,items:[{...card,deleted:true,updatedAt:card.updatedAt+1}]});
+  await study(owner,batch);
+  assert.equal((await result(await study(owner))).items[0].deleted,true);
   const initial = await result(await req("/models"));
   assert.equal(initial.models[0].status, "unverified");
   const { capability } = await result(
@@ -270,6 +296,98 @@ try {
   );
   assert.equal(embedding.capability.reason, "HTTP 403");
   assert.equal((await result(await req("/models"))).retrieval, "full-text");
+
+  // Course tutor conversations are available to guests and accounts, but stay
+  // isolated by principal and course and never expose owner-only model probes.
+  const tutorBase = `http://localhost/api/finals/${course}/tutor-chat`;
+  const tutor = (path, method = "GET", headers = guest, payload) =>
+    worker.dispatchFetch(tutorBase + path, {
+      method, headers,
+      ...(payload !== undefined && { body: JSON.stringify(payload) }),
+    });
+  for (const headers of [guest, other, owner]) {
+    assert.equal((await tutor("/models", "GET", headers)).status, 200);
+    assert.equal((await tutor("/models/probe", "POST", headers, { key: "deepseek" })).status, 404);
+  }
+  const createdGuest = await tutor("/threads", "POST", guest, { title: "Guest tutor" });
+  const cookie = createdGuest.headers.get("set-cookie");
+  assert.match(cookie || "", /HttpOnly/i);
+  const guestThread = (await result(createdGuest, 201)).thread;
+  const guestWithCookie = { ...guest, Cookie: cookie.split(";")[0] };
+  const pinned=await result(await tutor("/threads/"+guestThread.id,"PATCH",guestWithCookie,{pinned:true}));
+  assert.equal(pinned.thread.pinned,1);
+  assert.equal((await tutor("/threads/"+guestThread.id,"PATCH",other,{pinned:false})).status,404);
+  assert.equal((await tutor(`/threads/${guestThread.id}`, "GET", guestWithCookie)).status, 200);
+  assert.equal((await tutor(`/threads/${guestThread.id}`, "GET", other)).status, 404);
+  assert.equal((await tutor(`/threads/${guestThread.id}`, "GET", owner)).status, 404);
+  assert.equal((await req(`/threads/${guestThread.id}`, "GET", owner)).status, 404);
+  const otherThread = (await result(await tutor("/threads", "POST", other, { title: "Account tutor" }), 201)).thread;
+  assert.equal((await tutor(`/threads/${otherThread.id}`, "GET", guestWithCookie)).status, 404);
+  assert.equal((await tutor(`/threads/${otherThread.id}`, "GET", owner)).status, 404);
+  const tutorRun = (text, studyContext) => tutor(`/threads/${guestThread.id}/runs`, "POST", guestWithCookie, {
+    id: crypto.randomUUID(), model: "deepseek", effort: "off", text, studyContext,
+  });
+  const firstTutorEvents = await readStream(await tutorRun("Explain bioavailability.", { label: "Question 3", context: "Student chose B. Bioavailability is tested in this question." }));
+  const firstRequest = outboundMessages.find((messages) =>
+    messages[0].content.includes("Pharmacokinetics tutor") && messages.at(-1).role === "user");
+  assert.match(firstRequest.at(-1).content, /Student chose B[\s\S]*Explain bioavailability\.$/);
+  const tutorAnswer = firstTutorEvents.find(({ event }) => event === "done").data.message;
+  const followUp = await readStream(await tutorRun("How does that compare with IV?"));
+  const comparison = followUp.find(({ event }) => event === "done").data.message;
+  assert.equal(comparison.text, "IV comparison with an invalid source (source unverified).");
+  assert.deepEqual(comparison.citations, []);
+  const followUpRequest = outboundMessages.find((messages) => messages.at(-1).content === "How does that compare with IV?");
+  assert.doesNotMatch(followUpRequest.find(({ role }) => role === "assistant").content, /\[S1\]/);
+  const history = JSON.stringify(followUpRequest);
+  assert.match(history, /Student chose B/);
+  assert.match(history, /Explain bioavailability/);
+  assert.match(history, /How does that compare with IV/);
+  assert.match(history, /Bioavailability/i);
+  assert.match(history, /Bioavailability measures how much drug reaches the systemic circulation/i);
+  assert.match(history, /pharmacokinetics/i);
+  const quizEventsTutor = await readStream(await tutor(`/threads/${guestThread.id}/runs`, "POST", guestWithCookie, {
+    id: crypto.randomUUID(), model: "deepseek", effort: "off", quizFromId: tutorAnswer.id,
+  }));
+  const tutorQuiz = quizEventsTutor.find(({ event }) => event === "done").data.message.quiz;
+  assert.ok(tutorQuiz.questions.length);
+  const attachmentBytes = Buffer.from("Bioavailability study notes");
+  const tutorFile = await result(await worker.dispatchFetch(
+    `${tutorBase}/threads/${guestThread.id}/attachments?name=notes.txt`, {
+      method: "POST", headers: { Cookie: guestWithCookie.Cookie, "content-type": "text/plain", "content-length": String(attachmentBytes.length) }, body: attachmentBytes,
+    }), 201);
+  assert.ok(tutorFile.attachment.id);
+  assert.equal((await tutor(`/threads/${guestThread.id}/attachments/${tutorFile.attachment.id}`, "GET", other)).status, 404);
+  const signedRun = await tutor(`/threads/${otherThread.id}/runs`, "POST", other, {
+    id: crypto.randomUUID(), model: "deepseek", effort: "off", text: "Explain bioavailability.",
+  });
+  assert.ok((await readStream(signedRun)).some(({ event }) => event === "done"));
+  await readStream(await tutorRun("Explain V1 question 3."));
+  const lookup = outboundMessages.find((messages) => messages.at(-1).content === "Explain V1 question 3.");
+  assert.match(lookup[0].content, /How does the route affect bioavailability/);
+  assert.match(lookup[0].content, /IV reaches systemic circulation directly/);
+  const courseIds = ["pharmacokinetics", "pharmaceutical-biotechnology", "pharmaceutical-care-i-health-module", "pharmacy-practice-iii", "principles-of-drug-action-ii", "public-health-policy"];
+  for (const courseId of courseIds) {
+    const courseData = JSON.parse(await readFile(new URL(`../data/${courseId}.json`, import.meta.url), "utf8"));
+    const response = await result(await worker.dispatchFetch(`http://localhost/api/finals/${courseId}/tutor-chat/sources`, { headers: other }));
+    assert.deepEqual(new Set(response.sources.map(({ id }) => id)), new Set(courseData.documents.map(({ id }) => `${courseId}:${id}`)));
+    if (courseId !== course) {
+      assert.equal((await worker.dispatchFetch(`http://localhost/api/finals/${courseId}/tutor-chat/threads/${guestThread.id}`, { headers: guestWithCookie })).status, 404);
+      const rejected = await tutor(`/threads/${guestThread.id}/runs`, "POST", guestWithCookie, {
+        id: crypto.randomUUID(), model: "deepseek", effort: "off", text: "Explain this", sourceIds: [`${courseId}:${courseData.documents[0].id}`],
+      });
+      assert.equal(rejected.status, 400);
+    }
+  }
+
+
+  assert.equal((await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+    method: "POST", headers: { ...other, Cookie: guestWithCookie.Cookie },
+  })).status, 204);
+  assert.equal((await tutor(`/threads/${guestThread.id}`, "GET", guestWithCookie)).status, 404);
+  const imported = await result(await tutor(`/threads/${guestThread.id}`, "GET", other));
+  assert.equal(imported.attachments[0].id, tutorFile.attachment.id);
+  assert.equal(imported.messages.find((message) => message.quiz).quiz.id, tutorQuiz.id);
+  providerFinished = false;
 
   const { thread } = await result(
     await req("/threads", "POST", owner, { title: "Verification" }),
@@ -334,6 +452,7 @@ try {
     }),
   );
   assert.equal(attempt.score, 1);
+  assert.match(attempt.results[0].source.excerpt,/systemic circulation/);
   assert.equal((await threadResult()).messages.at(-1).quiz.attempt.score, 1);
 
   const branch = await readStream(
@@ -502,7 +621,7 @@ try {
   );
   await result(await req(`/threads/${long.id}`, "DELETE", owner), 204);
   console.log(
-    "Private Chat worker checks passed (gate, provider probes, live deltas, Stop, citations, branches, Skills, quizzes and usage).",
+    "Course Tutor and private Chat worker checks passed (six-course scope, guest sync, follow-ups, gate, provider probes, live deltas, Stop, citations, branches, Skills, quizzes and usage).",
   );
 } finally {
   await worker.dispose();

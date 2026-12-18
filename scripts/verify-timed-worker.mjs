@@ -27,7 +27,7 @@ try {
   const coursePage = async () => (await worker.dispatchFetch("http://localhost/courses/" + course, { headers })).text();
   const firstLaunch = await launcher();
   assert.match(firstLaunch, /Continue studying/);
-  assert.ok(firstLaunch.includes("?attempt=" + id));
+  assert.ok(firstLaunch.includes("?view=practice&amp;attempt=" + id));
   assert.match(firstLaunch, /remaining/);
   const another = crypto.randomUUID();
   const anotherResponse = await worker.dispatchFetch("http://localhost/api/finals/public-health-policy", {
@@ -35,14 +35,14 @@ try {
   });
   assert.equal(anotherResponse.status, 200, await anotherResponse.clone().text());
   const hiddenCourseLaunch = await launcher();
-  assert.ok(!hiddenCourseLaunch.includes("/courses/public-health-policy?attempt=" + another));
-  assert.ok(hiddenCourseLaunch.includes("/courses/" + course + "?attempt=" + id));
+  assert.ok(!hiddenCourseLaunch.includes("/courses/public-health-policy?view=practice&amp;attempt=" + another));
+  assert.ok(hiddenCourseLaunch.includes("/courses/" + course + "?view=practice&amp;attempt=" + id));
   const activeAnother = crypto.randomUUID();
   const activeAnotherResponse = await worker.dispatchFetch("http://localhost/api/finals/pharmacy-practice-iii", {
     method: "POST", headers, body: JSON.stringify({ action: "start", id: activeAnother, version: "V1", mode: "exam" }),
   });
   assert.equal(activeAnotherResponse.status, 200, await activeAnotherResponse.clone().text());
-  assert.ok((await launcher()).includes("/courses/pharmacy-practice-iii?attempt=" + activeAnother));
+  assert.ok((await launcher()).includes("/courses/pharmacy-practice-iii?view=practice&amp;attempt=" + activeAnother));
   const written = exam.questions.find((q) => q.fields?.length);
   const answer = { [written.fields[0].id]: "123" };
   await db.prepare("UPDATE finals_attempts SET deadline=? WHERE id=?").bind(Date.now() - 100, id).run();

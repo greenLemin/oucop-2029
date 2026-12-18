@@ -1,12 +1,16 @@
 "use client";
+import StudyDesk from "./StudyDesk";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, ArrowRight, Bookmark, CheckCircle2, ChevronDown, ClipboardList, Clock, MessageCircle, RotateCcw, Target } from "lucide-react";
+import { AlertCircle, Bookmark, ChevronDown, MessageCircle, RotateCcw } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
-import type { Attempt, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
-import { attemptLink, dateLabel, getData, messageFrom, postData } from "./client";
+import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
+import { attemptLink, getData, messageFrom, postData } from "./client";
 import { Empty, Notice, PracticeChoices, type PracticeTool } from "./Shared";
 import { CustomExams } from "./CustomExams";
+import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
+import { ReviewHistory } from "./ReviewHistory";
+import { ExamSettings, PremadePicker } from "./PremadePicker";
 
 function useStart(course: string) {
   const request = useRef<{ key: string; id: string } | undefined>(undefined);
@@ -32,34 +36,36 @@ function useStart(course: string) {
   return { start, busy, error };
 }
 
-const timerPresets = [
-  { value: "", label: "Untimed" },
-  { value: "45", label: "45m" },
-  { value: "60", label: "60m" },
-  { value: "75", label: "75m" },
-  { value: "90", label: "90m" },
-  { value: "120", label: "120m" },
-];
-
-export function Practice({ customOnly, documents, course, versions, objectives, open, expired, activityUnavailable, calculationTopics, format, initialTool }: {
+export function Practice({ customOnly, documents, course, versions, objectives, versionActivity, open, expired, activityUnavailable, calculationTopics, format, initialTool }: {
   customOnly?: boolean; documents: DocumentSummary[]; course: string; versions: string[]; objectives: Objective[];
+  versionActivity: VersionActivity[];
   open: AttemptSummary | null; expired: AttemptSummary | null; activityUnavailable: boolean; calculationTopics: string[]; format: PracticeFormat;
   initialTool?: PracticeTool;
 }) {
   const hasPreset = versions.length > 0;
   const hasDrills = hasPreset || calculationTopics.length > 0;
-  const [tool, setTool] = useState<PracticeTool>(initialTool ?? (customOnly || !hasPreset ? "ai" : "premade"));
+  const [tool, setTool] = useState<PracticeTool>(initialTool ?? (hasPreset ? "premade" : "ai"));
   const [version, setVersion] = useState(versions[0]);
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
   const [focus, setFocus] = useState("mixed");
+  useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
   const { start, busy, error } = useStart(course);
+
+  useEffect(() => {
+    const restore = () => {
+      const tool = new URLSearchParams(location.search).get("tool");
+      setTool(tool === "drills" && hasDrills ? "drills" : tool === "ai" || !hasPreset ? "ai" : "premade");
+    };
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [hasDrills, hasPreset]);
 
   function selectTool(next: PracticeTool) {
     const url = new URL(location.href);
     url.searchParams.set("tool", next);
-    window.history.replaceState(window.history.state, "", url);
+    window.history.pushState(window.history.state, "", url);
     setTool(next);
   }
 
@@ -73,63 +79,21 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
     </div>}
     {open && <div className="resume">
       <div><strong>{open.title} in progress</strong><p>{open.answered} of {open.total} answered</p></div>
-      <a className="button primary" href={attemptLink(course, open.id)}>Resume {open.version || open.customExamId ? "exam" : "practice"}</a>
+      <a className="button secondary" href={attemptLink(course, open.id)}>Resume {open.version || open.customExamId ? "exam" : "practice"}</a>
     </div>}
     {error && <Notice error>{error}</Notice>}
     {tool === "premade" && hasPreset &&
       <section className="panel practice-panel practice-primary" aria-labelledby="exam-launch-title">
-        <div className="panel-heading"><ClipboardList aria-hidden="true" size={20} /><h2 id="exam-launch-title" tabIndex={-1}>Premade practice exam</h2></div>
-        <p>{versions.length} {versions.length === 1 ? "version" : "versions"} · {format.total} questions{format.written ? " (" + (format.total - format.written) + " MC, " + format.written + " written)" : " with grading and rationales"}{format.pointsPerQuestion ? " · " + format.total * format.pointsPerQuestion + " pts" : ""}.</p>
+        <h2 id="exam-launch-title">Choose an exam</h2>
         <form className="form-stack" onSubmit={(event) => {
           event.preventDefault();
           void start({ version, mode, ...(minutes ? { minutes: Number(minutes) } : {}) });
         }}>
-          <fieldset>
-            <legend>Exam version</legend>
-            <div className="version-grid">
-              {versions.map((item) => {
-                const active = version === item;
-                return (
-                  <label className="version-card" key={item}>
-                    <input type="radio" name="version" value={item} checked={active} onChange={() => setVersion(item)} />
-                    <span>
-                      <span className="version-card-title">{item}</span>
-                      <span className="version-card-meta">{format.total} questions{format.suggestedMinutes ? ` · ${format.suggestedMinutes}m booklet` : ""}</span>
-                    </span>
-                    {active && <CheckCircle2 size={18} className="version-card-check" aria-hidden="true" />}
-                  </label>
-                );
-              })}
-            </div>
-          </fieldset>
+          <PremadePicker activity={versionActivity} course={course} versions={versions} details={format.versions} minutes={format.suggestedMinutes} points={format.pointsPerQuestion}
+            value={version} onSelect={setVersion} documents={documents} name="version" />
 
-          <div className="form-pair">
-            <div>
-              <span className="field" style={{ marginBottom: ".35rem" }}>Feedback</span>
-              <div className="segmented-control" role="group" aria-label="Feedback mode">
-                <button type="button" aria-pressed={mode === "exam"} onClick={() => setMode("exam")}>After submission</button>
-                <button type="button" aria-pressed={mode === "study"} onClick={() => setMode("study")}>After each question</button>
-              </div>
-            </div>
-            <div>
-              <span className="field" style={{ marginBottom: ".35rem" }}>Timer</span>
-              <div className="preset-pills" role="group" aria-label="Exam timer">
-                {timerPresets.map((preset) => (
-                  <button key={preset.value || "untimed"} type="button" className="preset-pill"
-                    aria-pressed={minutes === preset.value} onClick={() => setMinutes(preset.value)}>
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="custom-actions">
-            <button type="submit" className="button primary" disabled={busy}>
-              {busy ? "Opening practice…" : `Start ${version}`}
-              <ArrowRight size={16} aria-hidden="true" />
-            </button>
-          </div>
+          <ExamSettings version={version} mode={mode} minutes={minutes}
+            setMode={setMode} setMinutes={setMinutes} busy={busy} />
         </form>
       </section>}
 
@@ -192,7 +156,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
 }) {
   const [review, setReview] = useState<ReviewData>();
   const [history, setHistory] = useState<AttemptsData>();
-  const [filter, setFilter] = useState<"all" | "missed" | "flagged">("all");
+  const { section, filter, navigate } = useReviewNavigation();
   const [visibleCount, setVisibleCount] = useState(10);
   const [onlyUnpracticed, setOnlyUnpracticed] = useState(false);
   const [reviewError, setReviewError] = useState("");
@@ -271,46 +235,16 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
 
   const items = review?.items.filter((item) => filter === "all" || (filter === "missed" && item.missed) || (filter === "flagged" && item.flagged)) ?? [];
   const visibleItems = items.slice(0, visibleCount);
-  const coverage = review?.coverage ?? [];
+  const coverage = (review?.coverage ?? []).filter((item) => objectives.some((objective) => objective.id === item.id));
   const objectivesShown = coverage.filter((item) => !onlyUnpracticed || item.answered === 0);
   const practiced = coverage.filter((item) => item.answered > 0).length;
-  const practicedPct = coverage.length ? Math.round((practiced / coverage.length) * 100) : 0;
   const topics = [...new Set(objectivesShown.map((item) => item.topic))];
-  const missedCount = review?.items.filter((item) => item.missed).length ?? 0;
-  const flaggedCount = review?.items.filter((item) => item.flagged).length ?? 0;
 
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
-    {review && <section className="review-overview" aria-label="Review progress">
-      <div className="review-stat-card">
-        <div className="review-stat-top">
-          <span>Due for spaced review</span>
-          <span className="review-stat-icon is-due" aria-hidden="true"><Clock size={16} /></span>
-        </div>
-        <strong>{review.dueCount}</strong>
-        <span className="count">{flaggedCount} flagged · {missedCount} missed</span>
-      </div>
-      <div className="review-stat-card">
-        <div className="review-stat-top">
-          <span>Missed questions</span>
-          <span className="review-stat-icon is-missed" aria-hidden="true"><AlertCircle size={16} /></span>
-        </div>
-        <strong>{missedCount}</strong>
-        <span className="count">{review.items.length} in review queue</span>
-      </div>
-      <div className="review-stat-card">
-        <div className="review-stat-top">
-          <span>Objectives practiced</span>
-          <span className="review-stat-icon is-good" aria-hidden="true"><Target size={16} /></span>
-        </div>
-        <strong>{practiced}<span> / {coverage.length}</span></strong>
-        <div className="progress-track" aria-hidden="true">
-          <div className="progress-fill good" style={{ width: `${practicedPct}%` }} />
-        </div>
-      </div>
-    </section>}
-
-    <section className="panel" aria-labelledby="review-title">
+    <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
+    {section==="queue" && review && <StudyDesk course={course} coverage={coverage} misses={review.items} dueCount={review.dueCount} onDue={()=>{if(!start.busy)void start.start({mode:"study",focus:"due"})}}/>}
+    {section === "queue" && <section className="panel" aria-labelledby="review-title">
       <div className="panel-split">
         <div>
           <h2 id="review-title">Review queue</h2>
@@ -323,18 +257,18 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                 {review.items.length > 0 && (
                   <button className="button secondary" type="button" disabled={start.busy || items.length === 0}
                     onClick={() => void start.start({ mode: "study", focus: "review", reviewFilter: filter })}>
-                    Practice filtered
+                    Practice queue ({Math.min(15, items.length)})
                   </button>
                 )}
                 <button className="button primary" type="button" disabled={start.busy}
                   onClick={() => void start.start({ mode: "study", focus: "due" })}>
-                  Start due drill ({review.dueCount})
+                  Spaced review ({Math.min(5, review.dueCount)})
                 </button>
               </>
             ) : (
               <button className="button primary" type="button" disabled={start.busy || items.length === 0}
                 onClick={() => void start.start({ mode: "study", focus: "review", reviewFilter: filter })}>
-                Start review drill
+                Start review drill ({Math.min(15, items.length)})
               </button>
             )}
           </div>
@@ -352,15 +286,18 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
         {review.items.length === 0 ? <Empty title="No missed or flagged questions">
           {!review.hasSubmissions ? <><p>Submit a practice session to add questions to your queue.</p>
             <a href={courseLink(course) + "?view=practice"} className="text-link">Go to practice</a></>
-            : <p>No missed or flagged items right now — start a premade exam or quick drill to keep practicing.</p>}
+            : <p>You’re caught up. <a className="text-link" href={courseLink(course) + "?tool=drills"}>Start a quick drill</a></p>}
         </Empty> : <>
           <div className="filter-chips" role="group" aria-label="Filter review questions">
             {([["all", "All"], ["missed", "Missed"], ["flagged", "Flagged"]] as const).map(([value, label]) => {
               const count = value === "all" ? review.items.length : review.items.filter((item) => value === "missed" ? item.missed : item.flagged).length;
               return <button type="button" className="filter-chip" key={value} aria-pressed={filter === value}
-                onClick={() => { setFilter(value); setVisibleCount(10); }}>{label} · {count}</button>;
+                onClick={() => { navigate("queue", value); setVisibleCount(10); }}>{label} · {count}</button>;
             })}
           </div>
+          {!items.length && <Empty title="No questions match this filter">
+            <button type="button" className="button secondary" onClick={() => navigate("queue", "all")}>Show all questions</button>
+          </Empty>}
           <ul className="content-list">
             {visibleItems.map((item, index) => <li className="review-row" key={item.id} data-review-index={index} tabIndex={-1}>
               <div className="review-row-main">
@@ -372,7 +309,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                 <strong className="review-stem">{item.stem}</strong>
               </div>
               <div className="review-row-actions">
-                <a className="button secondary small" aria-label={"Review " + item.stem.slice(0, 100)} href={attemptLink(course, item.attemptId) + "&question=" + encodeURIComponent(item.id)}>Review</a>
+                <a className="button secondary small" aria-label={"Review " + item.stem.slice(0, 100)} href={attemptLink(course, item.attemptId) + "&section=queue&filter=" + filter + "&question=" + encodeURIComponent(item.id)}>Review answer</a>
                 <button className="icon-button" type="button" aria-pressed={item.flagged} title={item.flagged ? "Remove review flag" : "Flag for review"}
                   aria-label={(item.flagged ? "Remove flag from " : "Flag for review: ") + item.stem.slice(0, 100)}
                   disabled={reviewLoading || Boolean(flaggingId)} onClick={() => void toggleFlag(item)}>
@@ -385,7 +322,6 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                 </a>}
               </div>
             </li>)}
-            {items.length === 0 && <li className="content-row">No questions match this filter.</li>}
           </ul>
           {items.length > visibleCount && <button className="button secondary small" style={{ marginTop: ".75rem" }} type="button" onClick={() => {
             const next = visibleCount;
@@ -396,20 +332,22 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
       </>}
     </section>
 
-    <div className="review-lower-grid">
-      {review && <section className="panel" aria-labelledby="objectives-title">
+    }
+    <div>
+      {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}
+      {section === "objectives" && review && <section className="panel" aria-labelledby="objectives-title">
         <div className="panel-split">
           <div>
-            <h2 id="objectives-title">Objectives mastery</h2>
+            <h2 id="objectives-title">Objective coverage</h2>
             <p>{practiced} of {coverage.length} objectives practiced</p>
           </div>
-          {!customOnly && <a className="button secondary small" href={courseLink(course) + "?view=tutor&focus=plan"}>Study plan</a>}
+          <a className="button secondary small" href={courseLink(course) + "?view=tutor&focus=plan"}>Study plan</a>
         </div>
         <div className="filter-chips" role="group" aria-label="Filter objectives">
           <button type="button" className="filter-chip" aria-pressed={!onlyUnpracticed} onClick={() => setOnlyUnpracticed(false)}>All</button>
           <button type="button" className="filter-chip" aria-pressed={onlyUnpracticed} onClick={() => setOnlyUnpracticed(true)}>Unpracticed</button>
         </div>
-        {!topics.length && <p className="muted">You’ve practiced every objective.</p>}
+        {!topics.length && <div className="empty"><h3>{coverage.length ? "All objectives practiced" : "No objectives available"}</h3><p>{coverage.length ? "Choose All to see your progress." : "Current course objectives will appear here when available."}</p>{coverage.length > 0 && <button className="button secondary small" onClick={() => setOnlyUnpracticed(false)}>Show all objectives</button>}</div>}
         <div>
           {topics.map((topic, index) => {
             const groupItems = objectivesShown.filter((item) => item.topic === topic);
@@ -444,32 +382,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
         </div>
       </section>}
 
-      <section className="ledger-section" style={{ marginTop: 0 }} aria-labelledby="history-title">
-        <div className="ledger-heading">
-          <div className="ledger-heading-title">
-            <h2 id="history-title">Attempt history</h2>
-            {history && history.attempts.length > 0 && <span className="meta-pill">{history.attempts.length}</span>}
-          </div>
-        </div>
-        <p className="muted" style={{ fontSize: ".88rem" }}>Recent timed and study sessions.</p>
-        {historyError ? <><Notice error>{historyError}</Notice><button className="button secondary small" style={{ marginTop: ".65rem" }} type="button" onClick={() => { setHistoryError(""); setHistoryRetry((n) => n + 1); }}>Retry history</button></> : !history ? <Notice>Loading attempt history…</Notice> : <>
-          {history.attempts.length ? <ul className="content-list">{history.attempts.map((entry) => {
-            const pct = entry.submittedAt && entry.total ? Math.round(((entry.score ?? 0) / entry.total) * 100) : null;
-            const tone = pct === null ? "" : pct >= 80 ? "correct" : pct >= 60 ? "missed" : "danger";
-            return <li className="content-row" key={entry.id}>
-              <div>
-                <strong>{entry.title}</strong>
-                <p>{dateLabel(entry.updatedAt)} · {entry.submittedAt ? `${entry.score}/${entry.total}` : `${entry.answered}/${entry.total} answered`}</p>
-              </div>
-              <div className="button-row" style={{ flex: "none" }}>
-                {pct !== null && <span className={"status-tag " + tone}>{pct}%</span>}
-                <a className="button secondary small" href={attemptLink(course, entry.id)}>{entry.submittedAt ? "Results" : "Resume"}</a>
-              </div>
-            </li>;
-          })}</ul> : <p className="muted ledger-empty">Your attempts will appear here as you practice.</p>}
-          {history.more && <button className="button secondary small" style={{ marginTop: ".75rem" }} type="button" disabled={paging} onClick={() => void moreHistory()}>{paging ? "Loading…" : "Load more"}</button>}
-        </>}
-      </section>
+      {section === "history" && (historyError ? <section className="panel"><Notice error>{historyError}</Notice><button className="button secondary small" type="button" onClick={() => { setHistoryError(""); setHistoryRetry((n) => n + 1); }}>Retry history</button></section> : !history ? <Notice>Loading attempt history…</Notice> : <ReviewHistory attempts={history.attempts} more={history.more} paging={paging} loadMore={() => void moreHistory()} action={(entry) => <a className="button secondary small" href={attemptLink(course, entry.id) + "&section=history&filter=" + filter}>{entry.submittedAt ? "Results" : "Resume"}</a>} />)}
     </div>
   </div>;
 }

@@ -4,7 +4,7 @@ export type AdmissionInput = { user: string; pool: string; clientIp?: string };
 type Scope = { key: string; callsPerMinute: number; concurrent: number };
 
 const windowMs = 60_000;
-const activeMs = 110_000;
+const activeMs = 135_000;
 const encoder = new TextEncoder();
 
 function limitFor(pool: string) {

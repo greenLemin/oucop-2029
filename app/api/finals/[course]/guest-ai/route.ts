@@ -1,6 +1,9 @@
+import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
 import { getChatGPTUser } from "@/app/chatgpt-auth";
-import { drillPool, findCourse } from "@/lib/finals/catalog";
+import { saveGuestReportItem } from "@/lib/finals/question-reports";
+import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
+import { drillPool, findCourse, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
 import { calculationObjectives } from "@/lib/finals/custom-capabilities";
 import { advanceGuestBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
@@ -30,6 +33,10 @@ const reportSource = z.discriminatedUnion("kind", [
     qid: z.string().min(1).max(100) }).strict(),
 ]);
 const settings = z.object({
+  difficulty:z.enum(["foundational","applied","challenging","mixed"]).default("mixed"),
+  documentIds:z.array(z.string().min(1).max(150)).max(60).optional(),
+  preset:z.string().max(50).optional(),
+  grounded:z.literal(true).default(true),
   total: z.number().int().min(1).max(100),
   multipleChoice: z.number().int().min(0).max(100),
   calculations: z.number().int().min(0).max(100),
@@ -53,6 +60,8 @@ const guestExplanation = z.object({
 }).strict().refine((value) => [Boolean(value.version), Boolean(value.drill), Boolean(value.artifact && value.artifactId)].filter(Boolean).length === 1);
 const objectiveResults = z.array(z.object({ id: z.string().min(1).max(115), correct: z.number().int().nonnegative().max(1000), total: z.number().int().positive().max(1000) }).strict()).max(90);
 const actions = z.discriminatedUnion("action", [
+  z.object({action:z.literal("shorten"),continuation:z.string().min(1).max(1850000)}),
+  z.object({action:z.literal("replace"),artifact:z.string().min(1).max(1400000),number:z.number().int().min(1).max(100)}),
   z.object({ action: z.literal("create"), id: z.string().uuid(), title: titleSchema, settings }),
   z.object({ action: z.literal("advance"), continuation: z.string().min(1).max(1_850_000), stepId: z.string().uuid().optional() }),
   z.object({ action: z.literal("resume"), continuation: z.string().min(1).max(1_850_000), stepId: z.string().uuid().optional() }),
@@ -104,6 +113,7 @@ function summary(title: string, state: BuildState) {
   const calculationsReady = state.questions.filter((question) => question.fields?.length).length;
   const failed = state.providerFailure;
   return {
+    stage:state.questions.length===state.settings.total?"ready":state.pending?"verifying":"drafting",
     title, status: state.questions.length === state.settings.total ? "ready" : state.pause || state.issue ? "paused" : "building",
     settings: state.settings, readyCount: state.questions.length,
     calculationsReady, multipleChoiceReady: state.questions.length - calculationsReady,
@@ -123,7 +133,7 @@ export async function GET(request: Request, context: Context) {
     const { course } = await context.params;
     const catalog = findCourse(course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
-    const corpusReady = !catalog.customOnly ||
+    const corpusReady = (!catalog.customOnly && !catalog.data.finalScope) ||
       await generationCorpusReady({ course, data: catalog.data }).catch(() => false);
     const signingAvailable = Boolean(config.FINALS_GUEST_SIGNING_KEY?.trim() || config.STUDY_AI_API_KEY?.trim());
     const available = providerAvailable() && signingAvailable;
@@ -171,11 +181,10 @@ export async function POST(request: Request, context: Context) {
       const recent = await db().prepare(`SELECT COUNT(*) AS total FROM finals_question_reports
         WHERE reporter_id=? AND created_at>?`).bind(reporterId, Date.now() - 24 * 60 * 60 * 1000).first<{ total: number }>();
       if ((recent?.total ?? 0) >= 20) throw new FinalsError("Too many question reports were submitted from this browser. Try again tomorrow.", 429);
-      const identity = action.source.kind === "premade" ? "premade:" + action.source.version
-        : action.source.kind === "drill" ? "drill" : "ai:" + action.source.artifactId;
-      const basedOn = await crypto.subtle.digest("SHA-256",
-        new TextEncoder().encode(identity + "\0" + question.stem + "\0" + question.options.join("\0")));
-      const revision = [...new Uint8Array(basedOn)].map((value) => value.toString(16).padStart(2, "0")).join("").slice(0, 24);
+      const identity = action.source.kind==="ai" ? "ai:"+action.source.artifactId : "";
+      const effective=await applyQuestionCorrections(scope,[question]);
+      const item=effective.questions[0];
+      const revision=effective.revisions[item.id]??originalRevision(course,item.id);
       const id = crypto.randomUUID();
       const now = Date.now();
       await db().prepare(`INSERT INTO finals_question_reports
@@ -186,9 +195,27 @@ export async function POST(request: Request, context: Context) {
       const saved = await db().prepare(`SELECT id,status,detail FROM finals_question_reports
         WHERE course=? AND subject=? AND question_id=? AND based_on=?`)
         .bind(course, identity, question.id, revision).first<{ id: string; status: string; detail: string | null }>();
+      if(saved?.id===id) await saveGuestReportItem(id,{question:publicQuestion(item),feedback:reviewQuestion(item,{questionIds:[item.id],answers:{},checked:[],flags:[],cursor:0})});
       return withCookie(json(saved ?? { id, status: "needs_owner", detail: "Report submitted for owner review." }), session.setCookie);
     }
 
+    if(action.action==="shorten"||action.action==="replace"){
+      const id=crypto.randomUUID();
+      if(action.action==="shorten"){
+        const original=await verifyGuestBuild(action.continuation,course,session);
+        if(original.state.pause?.kind!=="evidence"||!original.state.questions.length)
+          throw new FinalsError("Only a source-limited draft with generated questions can be kept as a partial exam.",409);
+        const state=copyExam(original.state.settings,original.state.questions);
+        const title=original.title.slice(0,65)+" · verified partial";
+        return withCookie(json({id,build:summary(title,state),artifact:await signGuestExamArtifact(guestExamArtifact(id,course,title,state))},201),session.setCookie);
+      }
+      if(!providerAvailable())throw new FinalsError("AI exam generation is unavailable.",503);
+      const original=await verifyGuestExamArtifact(action.artifact,course);
+      const state=copyExam(original.settings,original.questions,action.number);
+      validateSettings(scope,state.settings);
+      const title=original.title.slice(0,65)+" · revised";
+      return withCookie(json({id,build:summary(title,state),continuation:await signGuestBuild({id,course,state,title,session:session.id,expiresAt:session.expiresAt,version:1})},201),session.setCookie);
+    }
     if (action.action === "create") {
       if (!providerAvailable()) throw new FinalsError("AI exam generation is unavailable.", 503);
       if (catalog.customOnly && action.settings.calculations)
@@ -237,6 +264,13 @@ export async function POST(request: Request, context: Context) {
     if (action.action === "resume") {
       if (build.state.pause && "retryAt" in build.state.pause && build.state.pause.kind !== "daily-limit" && build.state.pause.retryAt && build.state.pause.retryAt > Date.now())
         throw new FinalsError("This build can be resumed when its retry time arrives.", 429);
+      if (build.state.pause?.kind === "evidence") {
+        build.state.stalls = 0;
+        delete build.state.objectiveFailures;
+        delete build.state.objectiveCooldowns;
+        delete build.state.unavailableProposalObjectives;
+        delete build.state.failedProposalObjective;
+      }
       if (build.state.pause?.kind === "provider-output" || build.state.pause?.kind === "provider-access" ||
           build.state.pause?.kind === "provider-timeout") {
         if (build.state.providerFailure) build.state.providerFailure.attempts = 0;

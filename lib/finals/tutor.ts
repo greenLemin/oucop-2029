@@ -5,6 +5,7 @@ import { db, FinalsError, isFinalsError, ownerAskEnabled } from "./db";
 import { questionTeachingPages, retrieveEvidence, verifiedPracticeKeySource, verifyTeachingQuote } from "./corpus";
 import { excerpt } from "./evidence";
 import type { Evidence } from "./evidence";
+import { finalObjectives } from "./final-scope";
 import { OuError } from "./ou-provider";
 import { ownerAskReply } from "./owner-ask";
 import { generateTutorReply, providerAvailable } from "./tutor-ai";
@@ -137,7 +138,7 @@ async function explanationEvidence(scope: Scope, graded: Awaited<ReturnType<type
   }
 
   const source = scope.customOnly ? feedback.sources[0] : undefined;
-  const savedQuote = feedback.rationale.trim().replace(/^“([\s\S]+)”$/, "$1");
+  const savedQuote = feedback.rationale.trim().match(/(?:^|\nCourse evidence: )“([^”]+)”$/)?.[1] ?? feedback.rationale.trim();
   if (scope.customOnly && (!source || !await verifyTeachingQuote(scope, source, savedQuote, signal))) return [];
   const evidence = await retrieveEvidence(scope, question.stem, scope.customOnly ? feedback.objectiveIds[0] : undefined, {
     purpose: scope.customOnly ? "course-ask" : "teaching", maxExcerptChars: 520, signal,
@@ -173,7 +174,7 @@ async function studyReply(
 
   const survey = mode !== "ask" && mode !== "hint";
   const selected = topic ?? (survey ? performance[0]?.id : undefined);
-  const objective = scope.data.objectives.find(({ id }) => id === selected);
+  const objective = finalObjectives(scope.data).find(({ id }) => id === selected);
   const query = focus.query || objective?.title || "";
   let evidence: Evidence[] = [];
   try {
@@ -236,7 +237,7 @@ export async function guestTutorTurn(
 ) {
   if (!["ask", "hint", "summary", "flashcards", "case", "quiz", "plan", "explain"].includes(input.mode))
     throw new FinalsError("This tutor action is unavailable.", 403);
-  if (input.topic && !scope.data.objectives.some((objective) => objective.id === input.topic || objective.topic === input.topic))
+  if (input.topic && !finalObjectives(scope.data).some((objective) => objective.id === input.topic || objective.topic === input.topic))
     throw new FinalsError("Choose a topic in this course.");
   const question = input.text || defaultQuestions[input.mode];
   const history = (input.history ?? []).map((message) => ({ ...message })) as TutorMessage[];
@@ -292,7 +293,7 @@ export async function guestTutorTurn(
 export async function sendTurn(scope: Scope, input: TutorTurn, signal: AbortSignal) {
   const now = Date.now();
   const { chatId, turnId, runId, mode, text, topic } = input;
-  if (topic && !scope.data.objectives.some((objective) => objective.id === topic || objective.topic === topic))
+  if (topic && !finalObjectives(scope.data).some((objective) => objective.id === topic || objective.topic === topic))
     throw new FinalsError("Choose a topic in this course.");
   const current = await find(scope, chatId);
   if (current && messagesOf(current).some(({ id }) => id === turnId)) return publicChat(current);
