@@ -29,6 +29,7 @@ export const config = env as typeof env & {
   FINALS_CHAT_EMBEDDING_FALLBACK?: string;
   FINALS_MAINTENANCE?: string;
   FINALS_QUESTION_REPORT_AUTO?: string;
+  FINALS_STORAGE_GC_DRY_RUN?: string;
 };
 
 export function db() { return study; }

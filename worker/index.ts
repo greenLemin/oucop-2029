@@ -1,6 +1,8 @@
 import handler from "vinext/server/fetch-handler";
 import { createClient, type Session } from "@supabase/supabase-js";
+import { database, study } from "../db";
 import { safeRelativeReturnPath } from "../lib/account-links";
+import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
 
 function sessionCookies(headers: Headers, session?: Session) {
   for (const [key, value, ttl] of [
@@ -112,6 +114,34 @@ const worker = {
     const updated = new Response(response.body, response);
     sessionCookies(updated.headers, session);
     return updated;
+  },
+  async scheduled(
+    controller: ScheduledController,
+    env: Cloudflare.Env,
+    ctx: ExecutionContext,
+  ) {
+    const task = runStorageGc(
+      {
+        db: study,
+        bucket: env.COURSE_PDFS,
+        loadCatalogDocumentKeys: async (courseIds) => {
+          const { data, error } = await database()
+            .from("documents")
+            .select("r2_key")
+            .in("course", courseIds);
+          if (error) throw new Error(error.message);
+          return (data ?? [])
+            .map((row: { r2_key?: unknown }) => row.r2_key)
+            .filter((key): key is string => typeof key === "string");
+        },
+      },
+      {
+        cron: controller.cron,
+        dryRun: isDryRunEnabled(env.FINALS_STORAGE_GC_DRY_RUN),
+      },
+    );
+    ctx.waitUntil(task);
+    await task;
   },
 };
 export default worker;
