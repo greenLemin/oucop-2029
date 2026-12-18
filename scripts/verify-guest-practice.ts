@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { courses, drillPool, findCourse, reviewQuestion } from "../lib/finals/catalog";
 import { calculationDrill, calculationDrillCapabilities } from "../lib/finals/calculation-templates";
+import { resolvePracticeCapabilities, resolvePracticeTool } from "../lib/finals/practice-capabilities";
 import { calculationObjectives } from "../lib/finals/custom-capabilities";
 import { finalObjectives } from "../lib/finals/final-scope";
 import { guestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
@@ -99,6 +100,49 @@ assert.ok(pp3Capabilities.topics.length > 0, "Pharmacy Practice III exposes calc
 const biotechCapabilities = calculationDrillCapabilities(biotech.id, finalObjectives(biotech.data));
 assert.equal(biotechCapabilities.supported, false, "courses without calculation templates report unsupported");
 assert.deepEqual(biotechCapabilities.topics, [], "courses without calculation templates return empty topics");
+
+// Shared practice capability resolver & tool fallback rules
+const pda2 = findCourse("principles-of-drug-action-ii");
+assert.ok(pda2, "Principles of Drug Action II course exists");
+for (const customCourse of [biotech, pda2]) {
+  const caps = resolvePracticeCapabilities({
+    course: customCourse.id,
+    objectives: finalObjectives(customCourse.data),
+    hasPremade: false,
+    requestedTool: "drills",
+  });
+  assert.equal(caps.hasPremade, false, `${customCourse.id} without premade sets hasPremade=false`);
+  assert.equal(caps.hasDrills, false, `${customCourse.id} hides Quick drills when no pools exist`);
+  assert.deepEqual(caps.calculationTopics, [], `${customCourse.id} has no calculation topics`);
+  assert.equal(caps.initialTool, "ai", `${customCourse.id} falls back from ?tool=drills to ai`);
+  assert.equal(resolvePracticeTool("premade", caps), "ai", `${customCourse.id} falls back from ?tool=premade to ai`);
+}
+
+const pp3Practice = resolvePracticeCapabilities({
+  course: pp3.id,
+  objectives: finalObjectives(pp3.data),
+  hasPremade: true,
+  requestedTool: "drills",
+});
+assert.equal(pp3Practice.hasPremade, true, "Pharmacy Practice III exposes premade exams");
+assert.equal(pp3Practice.hasDrills, true, "Pharmacy Practice III exposes Quick drills");
+assert.ok(pp3Practice.calculationTopics.length > 0, "Pharmacy Practice III exposes calculation topics");
+assert.equal(pp3Practice.initialTool, "drills", "Pharmacy Practice III honors ?tool=drills");
+assert.equal(
+  resolvePracticeCapabilities({
+    course: pp3.id,
+    objectives: finalObjectives(pp3.data),
+    hasPremade: false,
+    requestedTool: "drills",
+  }).hasDrills,
+  true,
+  "courses with calculation templates keep Quick drills even without premade exams",
+);
+assert.equal(
+  resolvePracticeTool("drills", { hasPremade: true, hasDrills: false }),
+  "premade",
+  "?tool=drills falls back to premade when premade exists and drills are unavailable",
+);
 
 const pkCalculationObjectives = calculationObjectives("pharmacokinetics");
 assert.ok(!pkCalculationObjectives.includes("L2-LO3"), "disabled warfarin objective L2-LO3 is excluded from calculationObjectives");

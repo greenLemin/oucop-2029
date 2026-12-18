@@ -12,7 +12,7 @@ import { activeCourses, courseExamMeta, courseExamVersions, findCourse, hydrateC
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestCoursePractice } from "@/lib/finals/attempts";
-import { calculationDrillCapabilities } from "@/lib/finals/calculation-templates";
+import { resolvePracticeCapabilities } from "@/lib/finals/practice-capabilities";
 import { config, isOwner } from "@/lib/finals/db";
 import { guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
 import { courseLink, sourceLink } from "@/lib/finals/links";
@@ -149,12 +149,17 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
       ? await latestCoursePractice({ user: user.userId, course, data: catalog.data }).catch(() => undefined)
       : null;
   const objectives = finalObjectives(catalog.data);
-  const calculationTopics = calculationDrillCapabilities(course, objectives).topics;
   const examMeta = courseExamMeta(catalog.data);
   const examVersions = courseExamVersions(catalog.data);
   const offlineHealthExams = current === "practice" && !attemptId
     && await healthExamsUnavailable(course, catalog.data).catch(() => true);
   const versions = offlineHealthExams ? [] : examVersions;
+  const practiceCapabilities = resolvePracticeCapabilities({
+    course,
+    objectives,
+    hasPremade: versions.length > 0,
+    requestedTool: get("tool"),
+  });
   const hasMocks = versions.some(isMockVersion);
   const format = {
     ...(course === "pharmaceutical-care-i-health-module"
@@ -188,9 +193,6 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
       label: practiceDocument.title,
       page: null,
     });
-  const tool = get("tool");
-  const practiceTool =
-    tool === "ai" || tool === "drills" || tool === "premade" ? tool : undefined;
   const inactiveCourse = isInactiveCourseStub(catalog.data);
   const guestPractice = !user && !inactiveCourse && (current === "practice" || current === "review");
   const guestData = guestPractice ? await hydrateCourseData(course, catalog.data).catch(() => null) : null;
@@ -262,10 +264,9 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
               open={activity?.open ?? null}
               expired={activity?.expired ?? null}
               activityUnavailable={activity === undefined}
-              calculationTopics={calculationTopics}
+              capabilities={practiceCapabilities}
               attempt={attemptId}
               question={get("question")}
-              practiceTool={practiceTool}
             />
           </>
         ) : (
@@ -287,18 +288,14 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                 calculationDocuments={catalog.data.documents.map(({ id, title }) => ({ id, title }))}
                 objectives={guestObjectives.filter(o => activeIds.has(o.id))}
                 historicalObjectives={catalog.data.finalScope ? guestObjectives : undefined}
-                hasPremade={versions.length > 0}
+                capabilities={practiceCapabilities}
                 practicePdf={offlineHealthExams ? undefined : practicePdf}
                 formulaPages={format.formulaPages}
                 suggestedMinutes={format.suggestedMinutes}
                 pointsPerQuestion={format.pointsPerQuestion}
                 initialAttempt={attemptId}
                 initialQuestion={get("question")}
-                initialSection={
-                  current === "review"
-                    ? "review"
-                    : practiceTool ?? (versions.length ? "premade" : "ai")
-                }
+                initialSection={current === "review" ? "review" : practiceCapabilities.initialTool}
               />
             )}
           </>
