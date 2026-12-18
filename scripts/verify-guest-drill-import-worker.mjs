@@ -5,11 +5,46 @@ import { Miniflare } from 'miniflare';
 
 const server = new URL('../dist/server/', import.meta.url);
 const chunks = (await readdir(server, { recursive: true })).filter((file) => file !== 'index.js' && /\.[cm]?js$/.test(file));
+const supabaseOrigin = 'http://supabase.test';
+let database;
+async function handleSupabase(request) {
+  const url = new URL(request.url);
+  if (url.pathname === '/auth/v1/user') {
+    const token = request.headers.get('Authorization')?.replace(/^Bearer\s+/i, '').trim();
+    if (!token) return Response.json({ message: 'Unauthorized' }, { status: 401 });
+    return Response.json({ id: token, email: `${token}@sites.test`, email_confirmed_at: '2026-01-01T00:00:00Z', app_metadata: {} });
+  }
+  if (url.pathname === '/rest/v1/rpc/study_batch') {
+    const { statements } = await request.json();
+    const out = [];
+    for (const { query, args = [] } of statements) {
+      const bound = [];
+      const sql = query
+        .replace(/\bGREATEST\(/gi, 'MAX(')
+        .replace(/\bLEAST\(/gi, 'MIN(')
+        .replace(/\(\$1->>(\d+)\)(?:::bigint)?|\(\$1->(\d+)\)/g, (_, a, b) => {
+          const value = args[Number(a ?? b)];
+          bound.push(Array.isArray(value) ? new Uint8Array(value) : value);
+          return '?';
+        })
+        .replace(/jsonb_array_elements_text\(([^)]+)::jsonb\)/gi, 'json_each($1)');
+      const res = await database.prepare(sql).bind(...bound).all();
+      out.push({ results: res.results ?? [], meta: { changes: res.meta?.changes ?? 0 }, success: true });
+    }
+    return Response.json(out);
+  }
+  return new Response('Not found', { status: 404 });
+}
 const worker = new Miniflare({ modules: ['index.js', ...chunks].map((file) => ({ type: 'ESModule', path: fileURLToPath(new URL(file, server)) })),
   modulesRoot: fileURLToPath(server), compatibilityDate: '2026-05-15', compatibilityFlags: ['nodejs_compat'],
-  d1Databases: { DB: 'guest-drill-fixture' }, r2Buckets: ['BUCKET'] });
+  d1Databases: { DB: 'guest-drill-fixture' }, r2Buckets: ['COURSE_PDFS'],
+  bindings: { SUPABASE_URL: supabaseOrigin, SUPABASE_SECRET_KEY: 'fixture-supabase-key' },
+  async outboundService(request) {
+    if (request.url.startsWith(supabaseOrigin)) return handleSupabase(request);
+    return new Response('Unexpected outbound request', { status: 500 });
+  } });
 try {
-  const database = await worker.getD1Database('DB');
+  database = await worker.getD1Database('DB');
   for (const file of (await readdir(new URL('../drizzle/', import.meta.url))).filter((name) => name.endsWith('.sql')).sort()) {
     const sql = await readFile(new URL('../drizzle/' + file, import.meta.url), 'utf8');
     for (const statement of sql.split('--> statement-breakpoint').map((part) => part.trim()).filter(Boolean)) await database.prepare(statement).run();
@@ -18,7 +53,7 @@ try {
   const templateData = JSON.parse(await readFile(new URL('../data/calculation-templates.json', import.meta.url), 'utf8'));
   const catalogQuestion = courseData.exams.V6.find(q => q.answer);
   const now = Date.now();
-  const headers = (user) => ({ 'oai-authenticated-user-id': user, 'oai-authenticated-user-email': user + '@sites.test' });
+  const headers = (user) => ({ Cookie: `oucop_access=${user}` });
   const request = (body, user = 'alice') => worker.dispatchFetch('http://localhost/api/guest/import-drill', {
     method: 'POST', headers: { ...(user ? headers(user) : {}), 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });

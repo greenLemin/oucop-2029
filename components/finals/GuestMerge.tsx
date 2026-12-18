@@ -6,7 +6,8 @@ import { useRouter } from "next/navigation";
 import type { GuestExportRecord } from "@/lib/finals/guest-store";
 import { acknowledgeGuestAIArtifact, acknowledgeGuestAIImports, acknowledgeUnchangedGuestAIDrafts, acknowledgeUnchangedGuestAttempts,
   clearGuestBrowserData, countUnimportableGuestAIRecords, acknowledgeUnchangedGuestDrills, countUnimportableGuestAttempts, exportGuestAIDrafts,
-  exportGuestAIImports, exportGuestAttempts, exportGuestBrowserData, exportGuestDrillAttempts } from "@/lib/finals/guest-store";
+  exportGuestAIImports, exportGuestAttempts, exportGuestBrowserData, exportGuestDrillAttempts,
+  pruneGuestImportedIds, readGuestImportedIds, saveGuestImportedIds } from "@/lib/finals/guest-store";
 import { acknowledgeGuestTutorChats, exportGuestTutorChats } from "@/lib/finals/guest-store";
 import type { GuestDrillExportRecord } from "@/lib/finals/guest-drill-contract";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -28,6 +29,28 @@ function writeBlockedFingerprint(value: string) {
 }
 function clearBlockedFingerprint() {
   try { window.localStorage.removeItem(blockedKey); } catch {}
+}
+function parseImportedIds(result: unknown): Record<string, string> {
+  if (!result || typeof result !== "object" || !("importedIds" in result)) return {};
+  const raw = (result as { importedIds?: unknown }).importedIds;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const entries: Record<string, string> = {};
+  for (const [sourceId, importedId] of Object.entries(raw)) {
+    if (typeof sourceId === "string" && sourceId && typeof importedId === "string" && importedId) {
+      entries[sourceId] = importedId;
+    }
+  }
+  return entries;
+}
+function remapDrillReviewSources<T extends GuestDrillExportRecord>(record: T, importedIds: Record<string, string>): T {
+  if (record.kind !== "review" || !record.reviewSources?.length) return record;
+  let changed = false;
+  const reviewSources = record.reviewSources.map((sourceId) => {
+    const mapped = importedIds[sourceId];
+    if (mapped && mapped !== sourceId) { changed = true; return mapped; }
+    return sourceId;
+  });
+  return changed ? { ...record, reviewSources } : record;
 }
 
 export function GuestMerge() {
@@ -69,21 +92,29 @@ export function GuestMerge() {
       let rejected = false;
       async function importBatch<T extends ExportRecord | GuestDrillExportRecord>(
         route: string, batch: T[], acknowledge: (records: T[]) => Promise<string[]>,
+        preparePayload?: (records: T[]) => T[],
+        onImportedIds?: (importedIds: Record<string, string>) => void,
       ): Promise<number> {
         if (!batch.length) return 0;
         const split = async () => {
           if (batch.length === 1) { rejected = true; return 0; }
           const mid = Math.floor(batch.length / 2);
-          return await importBatch(route, batch.slice(0, mid), acknowledge) +
-            await importBatch(route, batch.slice(mid), acknowledge);
+          return await importBatch(route, batch.slice(0, mid), acknowledge, preparePayload, onImportedIds) +
+            await importBatch(route, batch.slice(mid), acknowledge, preparePayload, onImportedIds);
         };
-        if (sizeOf(batch) > maxBytes) return split();
+        const outbound = preparePayload ? preparePayload(batch) : batch;
+        if (sizeOf(outbound) > maxBytes) return split();
         const response = await fetch(route, { method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ version: 1, records: batch }) });
+          body: JSON.stringify({ version: 1, records: outbound }) });
         if ([400, 404, 409, 413, 422].includes(response.status)) return split();
         if (!response.ok) throw new Error("Sync interrupted. Remaining progress is safe in this browser.");
-        const result = await response.json() as { acknowledgedIds?: unknown };
+        const result = await response.json() as { acknowledgedIds?: unknown; importedIds?: unknown };
         if (!Array.isArray(result?.acknowledgedIds)) throw new Error("Sync could not be confirmed. Your local copy was kept.");
+        const importedIds = parseImportedIds(result);
+        if (Object.keys(importedIds).length) {
+          await saveGuestImportedIds(importedIds);
+          onImportedIds?.(importedIds);
+        }
         const ids = new Set(result.acknowledgedIds);
         const deleted = await acknowledge(batch.filter(record => ids.has(record.id)));
         setPending(count => Math.max(0, count - deleted.length));
@@ -120,6 +151,8 @@ export function GuestMerge() {
             ? result.acknowledgedIds.filter((id): id is string => typeof id === "string") : [];
           const acknowledgedArtifactIds = result && typeof result === "object" && "acknowledgedArtifactIds" in result && Array.isArray(result.acknowledgedArtifactIds)
             ? result.acknowledgedArtifactIds.filter((id): id is string => typeof id === "string") : [];
+          const importedIds = parseImportedIds(result);
+          if (Object.keys(importedIds).length) await saveGuestImportedIds(importedIds);
           const acknowledged = new Set(acknowledgedIds);
           const acknowledgedRows = batch.filter(({ id }) => acknowledged.has(id));
           const deleted = await acknowledgeGuestAIImports(acknowledgedRows);
@@ -189,12 +222,22 @@ export function GuestMerge() {
       }
       // A retry may reference a previous retry or AI attempt. Resolve dependencies before children.
       const retries = new Map(drills.filter(record => record.kind === "review").map(row => [row.id, row]));
-      while (retries.size) {
-        const next = [...retries.values()].find(row => !row.reviewSources?.some(id => retries.has(id)));
-        if (!next) { rejected = true; break; }
-        retries.delete(next.id);
-        drillsImported += await importBatch("/api/guest/import-drill", [next], acknowledgeUnchangedGuestDrills);
+      if (retries.size) {
+        const importedIds = await readGuestImportedIds();
+        while (retries.size) {
+          const next = [...retries.values()].find(row => !row.reviewSources?.some(id => retries.has(id)));
+          if (!next) { rejected = true; break; }
+          retries.delete(next.id);
+          drillsImported += await importBatch(
+            "/api/guest/import-drill",
+            [next],
+            acknowledgeUnchangedGuestDrills,
+            (records) => records.map((record) => remapDrillReviewSources(record, importedIds)),
+            (newMappings) => Object.assign(importedIds, newMappings),
+          );
+        }
       }
+      await pruneGuestImportedIds();
       if (rejected) setError("Some records could not be verified. Their local copies are safe. Retry sync or export a backup.");
       const totalImported = imported + drillsImported + aiImported;
       const unsupportedCount = await countUnimportableGuestAttempts();

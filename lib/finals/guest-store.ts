@@ -9,6 +9,7 @@ const dbName = "p2-finals-guest-v1";
 const storeName = "attempts";
 const aiStoreName = "guest-ai";
 const tutorStoreName = "guest-tutor";
+const importMapStoreName = "guest-import-map";
 const writtenSyncGraceMs = 2_000;
 export type GuestRecord = {
   id: string; course: string; version: string | null; kind?: "premade" | "drill" | "ai"; drillType?: "catalog" | "calculation"; title?: string; guestAIId?: string;
@@ -36,11 +37,12 @@ export type GuestTutorAttemptContext = { id: string; title: string; mode: "exam"
   objectives: { id: string; correct: number; total: number }[] };
 export type GuestReviewItem = { dueAt?:number; question: Question; review: QuestionReview; attemptId: string; flagged: boolean; missed: boolean; updatedAt: number };
 export type GuestAttemptSummary = AttemptSummary & { needsRefresh?: boolean };
+export type GuestImportIdMapping = { sourceId: string; importedId: string; updatedAt: number };
 
 function openDb(): Promise<IDBDatabase> {
   if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB is unavailable in this browser."));
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(dbName, 4);
+    const request = indexedDB.open(dbName, 5);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(storeName)) {
@@ -59,6 +61,9 @@ function openDb(): Promise<IDBDatabase> {
         const store = db.createObjectStore(tutorStoreName, { keyPath: "id" });
         store.createIndex("course", "course", { unique: false });
         store.createIndex("updatedAt", "updatedAt", { unique: false });
+      }
+      if (!db.objectStoreNames.contains(importMapStoreName)) {
+        db.createObjectStore(importMapStoreName, { keyPath: "sourceId" });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -811,6 +816,65 @@ export async function acknowledgeGuestAIImports(records: GuestAIImportAttempt[])
   });
 }
 
+export async function saveGuestImportedIds(mappings: Record<string, string>): Promise<void> {
+  const entries = Object.entries(mappings).filter(([sourceId, importedId]) =>
+    typeof sourceId === "string" && sourceId.length > 0 && typeof importedId === "string" && importedId.length > 0);
+  if (!entries.length) return;
+  const database = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = database.transaction(importMapStoreName, "readwrite");
+    const store = tx.objectStore(importMapStoreName);
+    const updatedAt = Date.now();
+    for (const [sourceId, importedId] of entries) {
+      store.put({ sourceId, importedId, updatedAt } satisfies GuestImportIdMapping);
+    }
+    tx.oncomplete = () => { database.close(); resolve(); };
+    tx.onerror = () => { database.close(); reject(tx.error ?? new Error("Could not save imported guest ID mappings.")); };
+    tx.onabort = () => { database.close(); reject(tx.error ?? new Error("Saving imported guest ID mappings was interrupted.")); };
+  });
+}
+
+export async function readGuestImportedIds(): Promise<Record<string, string>> {
+  const rows = await aiTransact("readonly", (store) => store.getAll(), importMapStoreName) as GuestImportIdMapping[];
+  return Object.fromEntries(rows
+    .filter((row) => typeof row?.sourceId === "string" && row.sourceId && typeof row?.importedId === "string" && row.importedId)
+    .map((row) => [row.sourceId, row.importedId]));
+}
+
+export async function pruneGuestImportedIds(): Promise<void> {
+  const database = await openDb();
+  await new Promise<void>((resolve, reject) => {
+    const tx = database.transaction([storeName, importMapStoreName], "readwrite");
+    const attemptStore = tx.objectStore(storeName);
+    const mapStore = tx.objectStore(importMapStoreName);
+    let attempts: GuestRecord[] | undefined;
+    let mappings: GuestImportIdMapping[] | undefined;
+    const maybePrune = () => {
+      if (!attempts || !mappings) return;
+      const referenced = new Set<string>();
+      for (const attempt of attempts) {
+        if (attempt.reviewSources?.length) {
+          for (const sourceId of attempt.reviewSources) referenced.add(sourceId);
+        }
+      }
+      for (const entry of mappings) {
+        if (!referenced.has(entry.sourceId)) mapStore.delete(entry.sourceId);
+      }
+    };
+    const attemptsReq = attemptStore.getAll();
+    attemptsReq.onsuccess = () => { attempts = attemptsReq.result as GuestRecord[]; maybePrune(); };
+    const mapsReq = mapStore.getAll();
+    mapsReq.onsuccess = () => { mappings = mapsReq.result as GuestImportIdMapping[]; maybePrune(); };
+    tx.oncomplete = () => { database.close(); resolve(); };
+    tx.onerror = () => { database.close(); reject(tx.error ?? new Error("Could not prune imported guest ID mappings.")); };
+    tx.onabort = () => { database.close(); reject(tx.error ?? new Error("Guest ID mapping cleanup was interrupted.")); };
+  });
+}
+
+export async function clearGuestImportedIds(): Promise<void> {
+  await aiTransact("readwrite", (store) => store.clear(), importMapStoreName);
+}
+
 export async function exportGuestBrowserData() {
   const [attempts, ai, tutor] = await Promise.all([
     transact("readonly", (store) => store.getAll()),
@@ -823,10 +887,11 @@ export async function exportGuestBrowserData() {
 export async function clearGuestBrowserData(): Promise<void> {
   const database = await openDb();
   await new Promise<void>((resolve, reject) => {
-    const tx = database.transaction([storeName, aiStoreName, tutorStoreName], "readwrite");
+    const tx = database.transaction([storeName, aiStoreName, tutorStoreName, importMapStoreName], "readwrite");
     tx.objectStore(storeName).clear();
     tx.objectStore(aiStoreName).clear();
     tx.objectStore(tutorStoreName).clear();
+    tx.objectStore(importMapStoreName).clear();
     tx.oncomplete = () => { database.close(); resolve(); };
     tx.onerror = () => { database.close(); reject(tx.error ?? new Error("Could not clear guest browser data.")); };
     tx.onabort = () => { database.close(); reject(tx.error ?? new Error("Guest browser cleanup was interrupted.")); };

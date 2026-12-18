@@ -17,19 +17,94 @@ const thinkingOptions = [];
 const proposalCallsByObjective = new Map();
 let emptyAfterProposalCount = Number.POSITIVE_INFINITY;
 
+const supabaseOrigin = "http://supabase.test";
+let db;
+let bucket;
+async function readFixtureCorpus(courseId) {
+  if (!bucket || !courseId) return null;
+  const obj = await bucket.get(`finals-index/${courseId}/corpus.json`);
+  if (!obj) return null;
+  const data = JSON.parse(await obj.text());
+  return { metadata: obj.customMetadata ?? {}, data };
+}
+async function handleSupabase(request) {
+  const url = new URL(request.url);
+  if (url.pathname === "/auth/v1/user") {
+    const token = request.headers.get("Authorization")?.replace(/^Bearer\s+/i, "").trim();
+    if (!token) return Response.json({ message: "Unauthorized" }, { status: 401 });
+    return Response.json({ id: token, email: `${token}@sites.test`, email_confirmed_at: "2026-01-01T00:00:00Z", app_metadata: {} });
+  }
+  if (url.pathname === "/rest/v1/courses") {
+    const courseId = url.searchParams.get("id")?.replace(/^eq\./, "");
+    const fixture = await readFixtureCorpus(courseId);
+    const wantsObject = (request.headers.get("Accept") ?? "").includes("application/vnd.pgrst.object+json");
+    if (!fixture) return wantsObject
+      ? Response.json({ code: "PGRST116", details: "The result contains 0 rows", message: "JSON object requested, multiple (or no) rows returned" }, { status: 406 })
+      : Response.json([]);
+    const row = { manifest: fixture.metadata.manifest ?? "", revision: fixture.metadata.revision ?? "" };
+    return Response.json(wantsObject ? row : [row]);
+  }
+  if (url.pathname === "/rest/v1/documents") {
+    const courseId = url.searchParams.get("course")?.replace(/^eq\./, "");
+    const fixture = await readFixtureCorpus(courseId);
+    return Response.json(fixture ? fixture.data.documents : []);
+  }
+  if (url.pathname === "/rest/v1/pages") {
+    const courseId = url.searchParams.get("course")?.replace(/^eq\./, "");
+    const fixture = await readFixtureCorpus(courseId);
+    if (!fixture) return Response.json([]);
+    const byKey = new Map(fixture.data.pages.map((p) => [`${p.documentId}:${p.page}`, p]));
+    const allPages = [];
+    for (const doc of fixture.data.documents) {
+      for (let page = 1; page <= doc.pages; page++) {
+        const found = byKey.get(`${doc.id}:${page}`);
+        allPages.push(found ?? { documentId: doc.id, page, purpose: "noncontent", text: "" });
+      }
+    }
+    allPages.sort((a, b) => a.documentId.localeCompare(b.documentId) || a.page - b.page);
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+    const limitParam = url.searchParams.get("limit");
+    const slice = limitParam !== null ? allPages.slice(offset, offset + Number(limitParam)) : allPages;
+    return Response.json(slice);
+  }
+  if (url.pathname === "/rest/v1/rpc/study_batch") {
+    const { statements } = await request.json();
+    const out = [];
+    for (const { query, args = [] } of statements) {
+      const bound = [];
+      const sql = query
+        .replace(/\bGREATEST\(/gi, "MAX(")
+        .replace(/\bLEAST\(/gi, "MIN(")
+        .replace(/(?<!LIMIT\s+-?\d+\s+)\bOFFSET\s+(\d+)\b/gi, "LIMIT -1 OFFSET $1")
+        .replace(/\(\$1->>(\d+)\)(?:::bigint)?|\(\$1->(\d+)\)/g, (_, a, b) => {
+          const value = args[Number(a ?? b)];
+          bound.push(Array.isArray(value) ? new Uint8Array(value) : value);
+          return "?";
+        })
+        .replace(/jsonb_array_elements_text\(([^)]+)::jsonb\)/gi, "json_each($1)");
+      const res = await db.prepare(sql).bind(...bound).all();
+      out.push({ results: res.results ?? [], meta: { changes: res.meta?.changes ?? 0 }, success: true });
+    }
+    return Response.json(out);
+  }
+  return new Response("Not found", { status: 404 });
+}
+
 const worker = new Miniflare({
   modules: ["index.js", ...chunks].map((file) => ({ type: "ESModule", path: fileURLToPath(new URL(file, server)) })),
   modulesRoot: fileURLToPath(server),
   compatibilityDate: "2026-05-15",
   compatibilityFlags: ["nodejs_compat"],
   d1Databases: { DB: "guest-ai-fixture" },
-  r2Buckets: ["BUCKET"],
+  r2Buckets: ["COURSE_PDFS"],
   bindings: {
-    STUDY_AI_API_KEY: "fixture-ou-key", FINALS_GUEST_SIGNING_KEY: signingSecret,
+    OU_LITELLM_API_KEY: "fixture-ou-key", OU_LITELLM_BASE_URL: "http://litellm.test", FINALS_GUEST_SIGNING_KEY: signingSecret,
+    SUPABASE_URL: supabaseOrigin, SUPABASE_SECRET_KEY: "fixture-supabase-key",
     FINALS_AI_SITE_TOTAL: "113", FINALS_AI_ANON_PER_USER: "30",
     GUIDED_LEARNING_TEXT_MODEL: "fixture-model",
   },
   async outboundService(request) {
+    if (request.url.startsWith(supabaseOrigin)) return handleSupabase(request);
     ++modelCalls;
     const { messages, chat_template_kwargs } = await request.json();
     thinkingOptions.push(Boolean(chat_template_kwargs));
@@ -75,12 +150,13 @@ const worker = new Miniflare({
 
 const origin = "http://localhost";
 const guestEndpoint = (id) => `${origin}/api/finals/${id}/guest-ai`;
-const authHeaders = (user) => ({ "oai-authenticated-user-id": user, "oai-authenticated-user-email": `${user}@sites.test` });
+const authHeaders = (user) => ({ Cookie: `oucop_access=${user}` });
 const headers = (cookie, extra = {}) => ({ "Content-Type": "application/json", Origin: origin, ...(cookie ? { Cookie: cookie } : {}), ...extra });
 async function post(path, body, { cookie, user, originHeader = origin, status } = {}) {
+  const cookies = [cookie, user ? `oucop_access=${user}` : null].filter(Boolean).join("; ");
   const response = await worker.dispatchFetch(path, {
     method: "POST", headers: { "Content-Type": "application/json", ...(originHeader ? { Origin: originHeader } : {}),
-      ...(cookie ? { Cookie: cookie } : {}), ...(user ? authHeaders(user) : {}) },
+      ...(cookies ? { Cookie: cookies } : {}) },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
   const text = await response.text();
@@ -94,7 +170,7 @@ function cookieFrom(response) {
   return setCookie.split(";")[0];
 }
 
-const db = await worker.getD1Database("DB");
+db = await worker.getD1Database("DB");
 try {
   for (const file of (await readdir(new URL("../drizzle/", import.meta.url))).filter((name) => name.endsWith(".sql")).sort()) {
     const sql = await readFile(new URL("../drizzle/" + file, import.meta.url), "utf8");
@@ -107,7 +183,7 @@ try {
   const premade = courseData.exams.V1[0];
   const documents = courseData.documents.map(({ id, sha256, pages }) => ({ id, sha256, pages })).sort((a, b) => a.id.localeCompare(b.id));
   const manifest = createHash("sha256").update(JSON.stringify(documents.map(({ id, sha256, pages }) => [id, sha256, pages]))).digest("hex");
-  const bucket = await worker.getR2Bucket("BUCKET");
+  bucket = await worker.getR2Bucket("COURSE_PDFS");
   await bucket.put(`finals-index/${course}/corpus.json`, JSON.stringify({ course, documents,
     pages: [
       { ...pinned, purpose: "teaching", text: objective.title + " " + proof },
@@ -264,6 +340,14 @@ try {
   const anonymousRows = await db.prepare("SELECT COUNT(*) AS total FROM finals_ai_calls").first();
   assert.equal(anonymousRows.total, beforeGuestReplyRows + 35, "recordCall records usage without capping guest requests");
 
+  const pkData = JSON.parse(await readFile(new URL("../data/pharmacokinetics.json", import.meta.url), "utf8"));
+  const pkDocuments = pkData.documents.map(({ id, sha256, pages }) => ({ id, sha256, pages })).sort((a, b) => a.id.localeCompare(b.id));
+  const pkManifest = createHash("sha256").update(JSON.stringify(pkDocuments.map(({ id, sha256, pages }) => [id, sha256, pages]))).digest("hex");
+  const pkDoc = pkData.documents.find((d) => !["exam", "exam-key", "assignment-key", "scope-guide"].includes(d.kind));
+  await bucket.put("finals-index/pharmacokinetics/corpus.json", JSON.stringify({
+    course: "pharmacokinetics", documents: pkDocuments,
+    pages: pkDoc ? [{ documentId: pkDoc.id, page: 1, purpose: "teaching", text: "Pharmacokinetics calculation reference." }] : [],
+  }), { customMetadata: { manifest: pkManifest, revision: "pk-fixture" } });
   const calcStatus = await worker.dispatchFetch(guestEndpoint("pharmacokinetics"), { headers: headers() });
   assert.equal(calcStatus.status, 200);
   const calcInfo = await calcStatus.json();
@@ -385,9 +469,36 @@ try {
   const savedAttempt = await worker.dispatchFetch(`${origin}/api/finals/pharmacokinetics?view=attempt&id=${retryA.body.acknowledgedIds[0]}`, { headers: authHeaders("alice") });
   assert.equal(savedAttempt.status, 404, "account imported attempt uses an account-scoped ID, not the browser ID");
   const internalAttempt = await db.prepare("SELECT id,score,review_synced FROM finals_attempts WHERE user_id='alice' AND custom_exam_id=?").bind(importedExamId).first();
+  assert.deepEqual(importA.body.importedIds, { [localAttempt.id]: internalAttempt.id }, "initial AI exam import returns browser-to-account attempt ID map");
+  assert.deepEqual(retryA.body.importedIds, { [localAttempt.id]: internalAttempt.id }, "idempotent AI exam retry returns the same attempt ID map");
   assert.equal(internalAttempt.score, 1, "imported generated attempt is regraded from artifact questions");
   assert.equal(internalAttempt.review_synced, 1, "submitted generated attempt is synced into account review state");
+  const aiReviewDrillBase = {
+    id: crypto.randomUUID(), course: "pharmacokinetics", kind: "review", title: "Retry missed questions", mode: "study",
+    createdAt: now - 40, updatedAt: now - 10, deadline: null, submittedAt: now - 10,
+    questionIds: [question.id],
+    answers: { [question.id]: { [question.fields[0].id]: question.fields[0].expected } },
+    flags: [], checked: [question.id], cursor: 0,
+  };
+  const unmappedAiReview = await post(`${origin}/api/guest/import-drill`, {
+    version: 1, records: [{ ...aiReviewDrillBase, reviewSources: [localAttempt.id] }],
+  }, { user: "alice", status: 404 });
+  assert.equal(unmappedAiReview.response.status, 404, "unmapped raw browser AI attempt IDs are rejected by drill import");
+  const mappedAiReviewPayload = {
+    version: 1, records: [{ ...aiReviewDrillBase, reviewSources: [importA.body.importedIds[localAttempt.id]] }],
+  };
+  const mappedAiReview = await post(`${origin}/api/guest/import-drill`, mappedAiReviewPayload, { user: "alice", status: 200 });
+  assert.deepEqual(mappedAiReview.body.acknowledgedIds, [aiReviewDrillBase.id], "AI-sourced review drill imports with remapped account attempt ID");
+  const savedAiReview = await (await worker.dispatchFetch(`${origin}/api/finals/pharmacokinetics?view=attempt&id=${aiReviewDrillBase.id}`,
+    { headers: authHeaders("alice") })).json();
+  assert.equal(savedAiReview.score, 1, "imported AI-sourced review drill is graded from stored AI attempt questions");
+  assert.equal(savedAiReview.total, 1);
+  const crossAccountAiReview = await post(`${origin}/api/guest/import-drill`, {
+    version: 1, records: [{ ...aiReviewDrillBase, id: crypto.randomUUID(), reviewSources: [importA.body.importedIds[localAttempt.id]] }],
+  }, { user: "bob", status: 404 });
+  assert.equal(crossAccountAiReview.response.status, 404, "remapped AI attempt IDs remain isolated per user account");
   const bobImport = await post(importUrl, { artifact }, { user: "bob", status: 201 });
+  assert.deepEqual(bobImport.body.importedIds, {}, "exam import without attempts returns an empty importedIds map");
   assert.notEqual(bobImport.body.exam.id, importedExamId, "artifact imports are isolated per account");
 
   async function oldDraft(token) {
@@ -436,8 +547,12 @@ try {
   const fallbackSecretWorker = new Miniflare({
     modules: ["index.js", ...chunks].map((file) => ({ type: "ESModule", path: fileURLToPath(new URL(file, server)) })),
     modulesRoot: fileURLToPath(server), compatibilityDate: "2026-05-15", compatibilityFlags: ["nodejs_compat"],
-    d1Databases: { DB: "guest-ai-fallback-signing" }, r2Buckets: ["BUCKET"],
-    bindings: { STUDY_AI_API_KEY: "fixture-ou-key" },
+    d1Databases: { DB: "guest-ai-fallback-signing" }, r2Buckets: ["COURSE_PDFS"],
+    bindings: { OU_LITELLM_API_KEY: "fixture-ou-key", SUPABASE_URL: supabaseOrigin, SUPABASE_SECRET_KEY: "fixture-supabase-key" },
+    async outboundService(request) {
+      if (request.url.startsWith(supabaseOrigin)) return handleSupabase(request);
+      return new Response("Unexpected outbound request", { status: 500 });
+    },
   });
   try {
     const status = await fallbackSecretWorker.dispatchFetch(guestEndpoint("pharmacokinetics"));
