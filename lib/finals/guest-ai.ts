@@ -10,7 +10,11 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const keyCache = new Map<string, Promise<CryptoKey>>();
 
-export type GuestSession = { id: string; expiresAt: number; setCookie?: string };
+export type GuestSession = {
+  id: string;
+  expiresAt: number;
+  setCookie?: string;
+};
 export type GuestBuild = {
   version: 1;
   id: string;
@@ -35,24 +39,39 @@ function base64url(bytes: Uint8Array) {
   let binary = "";
   for (let offset = 0; offset < bytes.length; offset += 0x8000)
     binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+  return btoa(binary)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
 }
 
 function fromBase64url(value: string) {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new FinalsError("This guest continuation is invalid: base64url", 400);
-  const padded = value.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - value.length % 4) % 4);
+  if (!/^[A-Za-z0-9_-]+$/.test(value))
+    throw new FinalsError("This guest continuation is invalid: base64url", 400);
+  const padded =
+    value.replace(/-/g, "+").replace(/_/g, "/") +
+    "=".repeat((4 - (value.length % 4)) % 4);
   const binary = atob(padded);
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
 function canonical(value: unknown): string {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
-  if (typeof value === "number" && Number.isFinite(value)) return JSON.stringify(value);
+  if (value === null || typeof value === "string" || typeof value === "boolean")
+    return JSON.stringify(value);
+  if (typeof value === "number" && Number.isFinite(value))
+    return JSON.stringify(value);
   if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
   if (typeof value === "object") {
     const record = value as Record<string, unknown>;
-    return "{" + Object.keys(record).filter((key) => record[key] !== undefined).sort()
-      .map((key) => JSON.stringify(key) + ":" + canonical(record[key])).join(",") + "}";
+    return (
+      "{" +
+      Object.keys(record)
+        .filter((key) => record[key] !== undefined)
+        .sort()
+        .map((key) => JSON.stringify(key) + ":" + canonical(record[key]))
+        .join(",") +
+      "}"
+    );
   }
   throw new FinalsError("This guest continuation is invalid: canonical", 400);
 }
@@ -60,21 +79,43 @@ function canonical(value: unknown): string {
 function key(domain: string) {
   const existing = keyCache.get(domain);
   if (existing) return existing;
-  const secret = config.FINALS_GUEST_SIGNING_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim();
-  if (!secret) throw new FinalsError("Anonymous AI is temporarily unavailable.", 503);
-  const pending = crypto.subtle.digest("SHA-256", encoder.encode("P2 Finals HMAC v1\0" + domain + "\0" + secret))
-    .then((digest) => crypto.subtle.importKey("raw", digest, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]));
+  const secret =
+    config.FINALS_GUEST_SIGNING_KEY?.trim() ||
+    config.OU_LITELLM_API_KEY?.trim();
+  if (!secret)
+    throw new FinalsError("Anonymous AI is temporarily unavailable.", 503);
+  const pending = crypto.subtle
+    .digest(
+      "SHA-256",
+      encoder.encode("P2 Finals HMAC v1\0" + domain + "\0" + secret),
+    )
+    .then((digest) =>
+      crypto.subtle.importKey(
+        "raw",
+        digest,
+        { name: "HMAC", hash: "SHA-256" },
+        false,
+        ["sign", "verify"],
+      ),
+    );
   keyCache.set(domain, pending);
   return pending;
 }
 
 async function mac(domain: string, value: string) {
-  return new Uint8Array(await crypto.subtle.sign("HMAC", await key(domain), encoder.encode(value)));
+  return new Uint8Array(
+    await crypto.subtle.sign("HMAC", await key(domain), encoder.encode(value)),
+  );
 }
 
 async function verified(domain: string, value: string, signature: string) {
   try {
-    return await crypto.subtle.verify("HMAC", await key(domain), fromBase64url(signature), encoder.encode(value));
+    return await crypto.subtle.verify(
+      "HMAC",
+      await key(domain),
+      fromBase64url(signature),
+      encoder.encode(value),
+    );
   } catch {
     return false;
   }
@@ -82,11 +123,16 @@ async function verified(domain: string, value: string, signature: string) {
 
 function cookie(request: Request) {
   const all = request.headers.get("Cookie") ?? "";
-  const found = all.split(";").map((part) => part.trim()).find((part) => part.startsWith(cookieName + "="));
+  const found = all
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(cookieName + "="));
   return found?.slice(cookieName.length + 1);
 }
 
-export async function readGuestSession(request: Request): Promise<GuestSession | null> {
+export async function readGuestSession(
+  request: Request,
+): Promise<GuestSession | null> {
   const value = cookie(request);
   if (!value) return null;
   const parts = value.split(".");
@@ -97,20 +143,30 @@ export async function readGuestSession(request: Request): Promise<GuestSession |
   const domain = modern ? "guest-session-v2" : "guest-session-v1";
   const body = `p2-finals-guest-session-${modern ? "v2" : "v1"}:${issued}.${nonce}`;
   const ttl = modern ? GUEST_TTL_MS : LEGACY_GUEST_TTL_MS;
-  const valid = !extra && Number.isSafeInteger(issuedAt) && issuedAt <= now + 60_000 && now < issuedAt + ttl &&
-    /^[A-Za-z0-9_-]{43}$/.test(nonce ?? "") && await verified(domain, body, signature ?? "");
+  const valid =
+    !extra &&
+    Number.isSafeInteger(issuedAt) &&
+    issuedAt <= now + 60_000 &&
+    now < issuedAt + ttl &&
+    /^[A-Za-z0-9_-]{43}$/.test(nonce ?? "") &&
+    (await verified(domain, body, signature ?? ""));
   return valid ? { id: nonce!, expiresAt: issuedAt + ttl } : null;
 }
 
 export async function guestSession(request: Request): Promise<GuestSession> {
   const existing = await readGuestSession(request);
   const now = Date.now();
-  const id = existing ? existing.id : base64url(crypto.getRandomValues(new Uint8Array(32)));
+  const id = existing
+    ? existing.id
+    : base64url(crypto.getRandomValues(new Uint8Array(32)));
   const freshIssued = String(now);
   const freshBody = `p2-finals-guest-session-v2:${freshIssued}.${id}`;
   const freshSignature = base64url(await mac("guest-session-v2", freshBody));
-  return { id, expiresAt: now + GUEST_TTL_MS,
-    setCookie: `${cookieName}=v2.${freshIssued}.${id}.${freshSignature}; Path=/api/finals/; Max-Age=${GUEST_TTL_MS / 1000}; HttpOnly; Secure; SameSite=Strict` };
+  return {
+    id,
+    expiresAt: now + GUEST_TTL_MS,
+    setCookie: `${cookieName}=v2.${freshIssued}.${id}.${freshSignature}; Path=/api/finals/; Max-Age=${GUEST_TTL_MS / 1000}; HttpOnly; Secure; SameSite=Strict`,
+  };
 }
 
 export function requireGuestSameOrigin(request: Request) {
@@ -119,35 +175,55 @@ export function requireGuestSameOrigin(request: Request) {
   const fetchSite = request.headers.get("Sec-Fetch-Site");
   if ((origin && origin !== url.origin) || fetchSite === "cross-site")
     throw new FinalsError("Open this action from P2 Finals Launcher.", 403);
-  if (request.method === "POST" && !origin && fetchSite && fetchSite !== "same-origin")
+  if (
+    request.method === "POST" &&
+    !origin &&
+    fetchSite &&
+    fetchSite !== "same-origin"
+  )
     throw new FinalsError("Open this action from P2 Finals Launcher.", 403);
 }
 
 function safeParseJson(bytes: Uint8Array) {
-  try { return JSON.parse(decoder.decode(bytes)) as Record<string, unknown>; }
-  catch { throw new FinalsError("This guest continuation is invalid.", 400); }
+  try {
+    return JSON.parse(decoder.decode(bytes)) as Record<string, unknown>;
+  } catch {
+    throw new FinalsError("This guest continuation is invalid.", 400);
+  }
 }
 
-async function signPayload<T extends object>(domain: string, payload: T, maxBytes: number) {
+async function signPayload<T extends object>(
+  domain: string,
+  payload: T,
+  maxBytes: number,
+) {
   const text = canonical(payload);
-  if (encoder.encode(text).byteLength > maxBytes) throw new FinalsError("This guest data is too large to sign.", 413);
+  if (encoder.encode(text).byteLength > maxBytes)
+    throw new FinalsError("This guest data is too large to sign.", 413);
   const signature = base64url(await mac(domain, text));
   return base64url(encoder.encode(text)) + "." + signature;
 }
 
-async function verifyPayload<T extends object>(domain: string, token: string, maxBytes: number): Promise<T> {
+async function verifyPayload<T extends object>(
+  domain: string,
+  token: string,
+  maxBytes: number,
+): Promise<T> {
   if (token.length > maxBytes * 2 || token.split(".").length !== 2)
     throw new FinalsError("This guest data is too large or invalid.", 413);
   const [body, signature] = token.split(".");
   let parsed: Record<string, unknown>;
-  try { parsed = safeParseJson(fromBase64url(body)); }
-  catch (error) {
+  try {
+    parsed = safeParseJson(fromBase64url(body));
+  } catch (error) {
     if (isFinalsError(error)) throw error;
     throw new FinalsError("This guest data is invalid.", 400);
   }
   const text = canonical(parsed);
-  if (!await verified(domain, text, signature)) throw new FinalsError("This guest data could not be verified.", 403);
-  if (encoder.encode(text).byteLength > maxBytes) throw new FinalsError("This guest data is too large.", 413);
+  if (!(await verified(domain, text, signature)))
+    throw new FinalsError("This guest data could not be verified.", 403);
+  if (encoder.encode(text).byteLength > maxBytes)
+    throw new FinalsError("This guest data is too large.", 413);
   return parsed as T;
 }
 
@@ -160,14 +236,27 @@ export async function signGuestBuild(build: GuestBuild) {
 }
 
 export async function verifyGuestBuildForImport(token: string, course: string) {
-  const build = await verifyPayload<GuestBuild>("guest-continuation-v1", token, 900_000);
-  if (build.version !== 1 || build.course !== course || Date.now() >= build.expiresAt ||
-    !build.state || typeof build.title !== "string")
+  const build = await verifyPayload<GuestBuild>(
+    "guest-continuation-v1",
+    token,
+    900_000,
+  );
+  if (
+    build.version !== 1 ||
+    build.course !== course ||
+    Date.now() >= build.expiresAt ||
+    !build.state ||
+    typeof build.title !== "string"
+  )
     throw new FinalsError("This guest draft expired or is invalid.", 403);
   return build;
 }
 
-export async function verifyGuestBuild(token: string, course: string, session: GuestSession) {
+export async function verifyGuestBuild(
+  token: string,
+  course: string,
+  session: GuestSession,
+) {
   const build = await verifyGuestBuildForImport(token, course);
   if (build.session !== session.id)
     throw new FinalsError("This guest draft belongs to another session.", 403);
@@ -179,29 +268,65 @@ export async function signGuestExamArtifact(artifact: GuestExamArtifact) {
 }
 
 export async function verifyGuestExamArtifact(token: string, course?: string) {
-  const artifact = await verifyPayload<GuestExamArtifact>("guest-durable-exam-artifact-v1", token, 1_000_000);
-  const calculations = artifact.questions?.filter((question) => question.fields?.length).length ?? -1;
-  const multipleChoice = artifact.questions ? artifact.questions.length - calculations : -1;
-  if (artifact.version !== 1 || artifact.kind !== "p2-finals-guest-exam" ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(artifact.id) ||
-    (course && artifact.course !== course) || !Array.isArray(artifact.questions) ||
+  const artifact = await verifyPayload<GuestExamArtifact>(
+    "guest-durable-exam-artifact-v1",
+    token,
+    1_000_000,
+  );
+  const calculations =
+    artifact.questions?.filter((question) => question.fields?.length).length ??
+    -1;
+  const multipleChoice = artifact.questions
+    ? artifact.questions.length - calculations
+    : -1;
+  if (
+    artifact.version !== 1 ||
+    artifact.kind !== "p2-finals-guest-exam" ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      artifact.id,
+    ) ||
+    (course && artifact.course !== course) ||
+    !Array.isArray(artifact.questions) ||
     artifact.questions.length !== artifact.settings?.total ||
-    artifact.settings.multipleChoice + artifact.settings.calculations !== artifact.questions.length ||
+    artifact.settings.multipleChoice + artifact.settings.calculations !==
+      artifact.questions.length ||
     multipleChoice !== artifact.settings.multipleChoice ||
     calculations !== artifact.settings.calculations ||
-    new Set(artifact.questions.map(({ id }) => id)).size !== artifact.questions.length ||
-    artifact.questions.some((question) =>
-      (question.provenance === "general-knowledge" && question.sources.length !== 0) ||
-      (question.provenance === "course-evidence" && question.sources.length === 0) ||
-      (question.provenance !== undefined && question.provenance !== "general-knowledge" && question.provenance !== "course-evidence")) ||
-    !artifact.title || artifact.title.length > 80)
+    new Set(artifact.questions.map(({ id }) => id)).size !==
+      artifact.questions.length ||
+    artifact.questions.some(
+      (question) =>
+        (question.provenance === "general-knowledge" &&
+          question.sources.length !== 0) ||
+        (question.provenance === "course-evidence" &&
+          question.sources.length === 0) ||
+        (question.provenance !== undefined &&
+          question.provenance !== "general-knowledge" &&
+          question.provenance !== "course-evidence"),
+    ) ||
+    !artifact.title ||
+    artifact.title.length > 80
+  )
     throw new FinalsError("This guest exam artifact is invalid.", 400);
   return artifact;
 }
 
-export function guestExamArtifact(id: string, course: string, title: string, state: BuildState): GuestExamArtifact {
+export function guestExamArtifact(
+  id: string,
+  course: string,
+  title: string,
+  state: BuildState,
+): GuestExamArtifact {
   if (state.questions.length !== state.settings.total)
     throw new FinalsError("Finish building this exam before saving it.", 409);
-  return { version: 1, kind: "p2-finals-guest-exam", id, course, createdAt: Date.now(), title,
-    settings: state.settings, questions: state.questions };
+  return {
+    version: 1,
+    kind: "p2-finals-guest-exam",
+    id,
+    course,
+    createdAt: Date.now(),
+    title,
+    settings: state.settings,
+    questions: state.questions,
+  };
 }

@@ -31,7 +31,14 @@ import type {
   TutorState,
   TutorSummary,
 } from "@/lib/finals/types";
-import { attemptLink, dateLabel, getData, messageFrom, postData, readData } from "./client";
+import {
+  attemptLink,
+  dateLabel,
+  getData,
+  messageFrom,
+  postData,
+  readData,
+} from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import { Notice, SourceLinks, sanitizeDisplaySnippet } from "./Shared";
@@ -64,7 +71,11 @@ type Send = {
 type Retry = { input: Send; retryAt?: number };
 
 async function readTurn(response: Response): Promise<TutorState> {
-  if (!response.ok || !response.body || !response.headers.get("Content-Type")?.includes("application/x-ndjson"))
+  if (
+    !response.ok ||
+    !response.body ||
+    !response.headers.get("Content-Type")?.includes("application/x-ndjson")
+  )
     return readData(response);
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -110,13 +121,23 @@ export function Tutor({
 }) {
   const askOnly = releasedDocuments !== undefined;
   const linkedAsk = askOnly && Boolean(initialAttempt && question);
-  const [context, setContext] = useState<{ key: string; attempt?: Attempt; error?: string }>();
-  const contextKey = course + ":" + (initialAttempt ?? "") + ":" + (question ?? "");
-  const linkedAttempt = context?.key === contextKey ? context.attempt : undefined;
+  const [context, setContext] = useState<{
+    key: string;
+    attempt?: Attempt;
+    error?: string;
+  }>();
+  const contextKey =
+    course + ":" + (initialAttempt ?? "") + ":" + (question ?? "");
+  const linkedAttempt =
+    context?.key === contextKey ? context.attempt : undefined;
   const contextError = context?.key === contextKey ? context.error : undefined;
-  const linkedQuestion = linkedAttempt?.questions.find((item) => item.id === question);
+  const linkedQuestion = linkedAttempt?.questions.find(
+    (item) => item.id === question,
+  );
   const linkedFeedback = linkedAttempt?.feedback[question ?? ""];
-  const validLinkedMiss = Boolean(linkedAsk && linkedQuestion && linkedFeedback && !linkedFeedback.correct);
+  const validLinkedMiss = Boolean(
+    linkedAsk && linkedQuestion && linkedFeedback && !linkedFeedback.correct,
+  );
 
   const [chat, setChat] = useState<TutorState>();
   const [chats, setChats] = useState<TutorSummary[]>([]);
@@ -125,11 +146,23 @@ export function Tutor({
   const [available, setAvailable] = useState<boolean>();
   const [corpusReady, setCorpusReady] = useState<boolean>();
   const [topic, setTopic] = useState(
-    askOnly && focus && objectives.some(({ id, topic }) => focus === id || focus === topic) ? focus : "",
+    askOnly &&
+      focus &&
+      objectives.some(({ id, topic }) => focus === id || focus === topic)
+      ? focus
+      : "",
   );
   const canAsk = corpusReady === true;
   const [mode, setMode] = useState<TutorMode>(
-    askOnly ? (linkedAsk ? "explain" : "ask") : question ? "explain" : focus === "plan" ? "plan" : "ask",
+    askOnly
+      ? linkedAsk
+        ? "explain"
+        : "ask"
+      : question
+        ? "explain"
+        : focus === "plan"
+          ? "plan"
+          : "ask",
   );
   const enhancedAsk = ownerAsk && !linkedAsk && mode === "ask";
   const [draft, setDraft] = useState("");
@@ -144,7 +177,11 @@ export function Tutor({
   const [showLatest, setShowLatest] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
-  const currentRun = useRef<{ controller: AbortController; runId: string; input: Send } | null>(null);
+  const currentRun = useRef<{
+    controller: AbortController;
+    runId: string;
+    input: Send;
+  } | null>(null);
   const chatScroll = useRef<HTMLDivElement>(null);
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const drafts = useRef(new Map<string, string>());
@@ -160,18 +197,27 @@ export function Tutor({
   useEffect(() => {
     const controller = new AbortController();
     void Promise.all([
-      getData<{ chats: TutorSummary[]; available: boolean; corpusReady?: boolean }>(
-        course,
-        { view: "chats" },
-        controller.signal,
-      ),
-      askOnly ? undefined : getData<{ attempts: AttemptSummary[] }>(course, { view: "attempts" }, controller.signal),
+      getData<{
+        chats: TutorSummary[];
+        available: boolean;
+        corpusReady?: boolean;
+      }>(course, { view: "chats" }, controller.signal),
+      askOnly
+        ? undefined
+        : getData<{ attempts: AttemptSummary[] }>(
+            course,
+            { view: "attempts" },
+            controller.signal,
+          ),
     ])
       .then(([loaded, results]) => {
         setChats(loaded.chats);
         setAvailable(loaded.available);
         setCorpusReady(loaded.corpusReady);
-        if (results) setAttempts(results.attempts.filter((attempt) => attempt.submittedAt !== null));
+        if (results)
+          setAttempts(
+            results.attempts.filter((attempt) => attempt.submittedAt !== null),
+          );
       })
       .catch((cause) => {
         if (!controller.signal.aborted) setError(messageFrom(cause));
@@ -182,17 +228,25 @@ export function Tutor({
   const retryAt = last?.retryAt;
   useEffect(() => {
     if (retryAt === undefined) return;
-    const timer = window.setTimeout(() => setRetryClock(Date.now()), Math.max(0, retryAt - Date.now()));
+    const timer = window.setTimeout(
+      () => setRetryClock(Date.now()),
+      Math.max(0, retryAt - Date.now()),
+    );
     return () => window.clearTimeout(timer);
   }, [retryAt]);
 
   useEffect(() => {
     if (!initialAttempt || !question) return;
     const controller = new AbortController();
-    void getData<Attempt>(course, { view: "attempt", id: initialAttempt }, controller.signal)
+    void getData<Attempt>(
+      course,
+      { view: "attempt", id: initialAttempt },
+      controller.signal,
+    )
       .then((attempt) => setContext({ key: contextKey, attempt }))
       .catch((cause) => {
-        if (!controller.signal.aborted) setContext({ key: contextKey, error: messageFrom(cause) });
+        if (!controller.signal.aborted)
+          setContext({ key: contextKey, error: messageFrom(cause) });
       });
     return () => controller.abort();
   }, [course, initialAttempt, question, contextKey]);
@@ -226,9 +280,15 @@ export function Tutor({
   function remember(result: TutorState) {
     if (!chat) drafts.current.delete("new");
     setChat(result);
-    const summary = { id: result.id, title: result.title, updatedAt: result.updatedAt };
+    const summary = {
+      id: result.id,
+      title: result.title,
+      updatedAt: result.updatedAt,
+    };
     setChats((current) =>
-      [summary, ...current.filter((item) => item.id !== result.id)].sort((a, b) => b.updatedAt - a.updatedAt),
+      [summary, ...current.filter((item) => item.id !== result.id)].sort(
+        (a, b) => b.updatedAt - a.updatedAt,
+      ),
     );
   }
 
@@ -241,7 +301,11 @@ export function Tutor({
     scrollToLatest(true);
     setError("");
     setLast(undefined);
-    const run = { controller: new AbortController(), runId: crypto.randomUUID(), input };
+    const run = {
+      controller: new AbortController(),
+      runId: crypto.randomUUID(),
+      input,
+    };
     currentRun.current = run;
     setRunning(true);
     try {
@@ -254,10 +318,16 @@ export function Tutor({
       const reply = await readTurn(response);
       if (currentRun.current !== run) return;
       remember(reply);
-      const completedIndex = reply.messages.findIndex(({ id }) => id === input.turnId);
-      const answer = completedIndex >= 0 ? reply.messages[completedIndex + 1] : undefined;
+      const completedIndex = reply.messages.findIndex(
+        ({ id }) => id === input.turnId,
+      );
+      const answer =
+        completedIndex >= 0 ? reply.messages[completedIndex + 1] : undefined;
       if (answer?.status === "unavailable" && answer.retryable) {
-        setLast({ input: { ...input, turnId: crypto.randomUUID() }, retryAt: answer.retryAt });
+        setLast({
+          input: { ...input, turnId: crypto.randomUUID() },
+          retryAt: answer.retryAt,
+        });
       }
       setDraft((value) => (value.trim() === input.text ? "" : value));
       scrollToLatest();
@@ -288,7 +358,11 @@ export function Tutor({
     setLast({ input: run.input });
     setError("");
     try {
-      await postData(course, { action: "stop", chatId: run.input.chatId, runId: run.runId }, AbortSignal.timeout(5000));
+      await postData(
+        course,
+        { action: "stop", chatId: run.input.chatId, runId: run.runId },
+        AbortSignal.timeout(5000),
+      );
     } catch (cause) {
       setError(messageFrom(cause));
     } finally {
@@ -303,15 +377,27 @@ export function Tutor({
   function send() {
     const text = draft.trim();
     const sendMode = linkedAsk ? "explain" : mode;
-    if (busy || !canSend || (sendMode === "ask" && !text) || (linkedAsk && !validLinkedMiss)) return;
+    if (
+      busy ||
+      !canSend ||
+      (sendMode === "ask" && !text) ||
+      (linkedAsk && !validLinkedMiss)
+    )
+      return;
     closeOptionsMenu();
     void launch({
       chatId: chat?.id ?? crypto.randomUUID(),
       turnId: crypto.randomUUID(),
-      text: linkedAsk && !text ? "Explain the reasoning for this graded question using course materials." : text,
+      text:
+        linkedAsk && !text
+          ? "Explain the reasoning for this graded question using course materials."
+          : text,
       mode: sendMode,
       topic: topic || undefined,
-      attemptId: (ownerAsk && sendMode === "ask") || (askOnly && !linkedAsk) ? undefined : attemptId || undefined,
+      attemptId:
+        (ownerAsk && sendMode === "ask") || (askOnly && !linkedAsk)
+          ? undefined
+          : attemptId || undefined,
       qid: sendMode === "explain" ? question : undefined,
     });
   }
@@ -321,7 +407,10 @@ export function Tutor({
     setBusy(true);
     setError("");
     try {
-      const data = await getData<TutorState>(course, { view: "chat", id: item.id });
+      const data = await getData<TutorState>(course, {
+        view: "chat",
+        id: item.id,
+      });
       drafts.current.set(chat?.id ?? "new", draft);
       setDraft(drafts.current.get(data.id) ?? "");
       setChat(data);
@@ -329,9 +418,12 @@ export function Tutor({
       const canRecover =
         student?.mode === "explain"
           ? Boolean(student.explanation)
-          : (askOnly && !linkedAsk || ownerAsk) && student?.mode === "ask";
+          : ((askOnly && !linkedAsk) || ownerAsk) && student?.mode === "ask";
       setLast(
-        canRecover && student?.role === "student" && answer?.status === "unavailable" && answer.retryable
+        canRecover &&
+          student?.role === "student" &&
+          answer?.status === "unavailable" &&
+          answer.retryable
           ? {
               input: {
                 chatId: data.id,
@@ -376,7 +468,15 @@ export function Tutor({
     setBusy(true);
     setError("");
     try {
-      remember(await postData<TutorState>(course, { action: "gradeTutor", chatId: chat.id, messageId, index, choice }));
+      remember(
+        await postData<TutorState>(course, {
+          action: "gradeTutor",
+          chatId: chat.id,
+          messageId,
+          index,
+          choice,
+        }),
+      );
     } catch (cause) {
       setError(messageFrom(cause));
     } finally {
@@ -384,7 +484,9 @@ export function Tutor({
     }
   }
 
-  const names = (Object.keys(modeLabels) as TutorMode[]).filter((key) => key !== "explain" || question);
+  const names = (Object.keys(modeLabels) as TutorMode[]).filter(
+    (key) => key !== "explain" || question,
+  );
   const waitingToRetry = retryAt !== undefined && retryAt > retryClock;
   const previousReply = chat?.messages.at(-1);
   const previousTurn = chat?.messages.at(-2);
@@ -417,18 +519,28 @@ export function Tutor({
   );
 
   const canAttach =
-    !askOnly && !(ownerAsk && mode === "ask") && (attempts.length > 0 || initialAttempt) && mode !== "explain";
+    !askOnly &&
+    !(ownerAsk && mode === "ask") &&
+    (attempts.length > 0 || initialAttempt) &&
+    mode !== "explain";
   const attemptControl = canAttach && (
     <label className="field">
       Attach practice results
-      <select value={attemptId} onChange={(event) => setAttemptId(event.target.value)}>
-        <option value="">{mode === "plan" ? "Use recent practice" : "No attachment"}</option>
-        {initialAttempt && !attempts.some(({ id }) => id === initialAttempt) && (
-          <option value={initialAttempt}>Linked attempt</option>
-        )}
+      <select
+        value={attemptId}
+        onChange={(event) => setAttemptId(event.target.value)}
+      >
+        <option value="">
+          {mode === "plan" ? "Use recent practice" : "No attachment"}
+        </option>
+        {initialAttempt &&
+          !attempts.some(({ id }) => id === initialAttempt) && (
+            <option value={initialAttempt}>Linked attempt</option>
+          )}
         {attempts.map((attempt) => (
           <option key={attempt.id} value={attempt.id}>
-            {attempt.title} · {attempt.score}/{attempt.total} · {dateLabel(attempt.updatedAt)}
+            {attempt.title} · {attempt.score}/{attempt.total} ·{" "}
+            {dateLabel(attempt.updatedAt)}
           </option>
         ))}
       </select>
@@ -438,19 +550,53 @@ export function Tutor({
   const sampleTopic = objectives[0]?.topic ?? title;
   const starters = askOnly
     ? [
-        { label: "Explain a concept", icon: BookOpen, mode: "ask" as TutorMode, text: `Explain the key ideas in ${sampleTopic} in plain language.` },
-        { label: "Compare concepts", icon: GitCompare, mode: "ask" as TutorMode, text: `Compare two concepts that are easy to confuse when studying ${sampleTopic}.` },
-        { label: "Worked example", icon: ListChecks, mode: "ask" as TutorMode, text: `Give me a worked example about ${sampleTopic} and walk me through the reasoning.` },
+        {
+          label: "Explain a concept",
+          icon: BookOpen,
+          mode: "ask" as TutorMode,
+          text: `Explain the key ideas in ${sampleTopic} in plain language.`,
+        },
+        {
+          label: "Compare concepts",
+          icon: GitCompare,
+          mode: "ask" as TutorMode,
+          text: `Compare two concepts that are easy to confuse when studying ${sampleTopic}.`,
+        },
+        {
+          label: "Worked example",
+          icon: ListChecks,
+          mode: "ask" as TutorMode,
+          text: `Give me a worked example about ${sampleTopic} and walk me through the reasoning.`,
+        },
       ]
     : [
-        { label: "Explain a concept", icon: MessageCircle, mode: "ask" as TutorMode, text: `Explain the high-yield concepts in ${sampleTopic}.` },
-        { label: "Quiz me", icon: ListChecks, mode: "quiz" as TutorMode, text: `Quiz me on ${sampleTopic}.` },
-        { label: "Make a study plan", icon: ClipboardList, mode: "plan" as TutorMode, text: "Build a study plan based on my weakest topics." },
+        {
+          label: "Explain a concept",
+          icon: MessageCircle,
+          mode: "ask" as TutorMode,
+          text: `Explain the high-yield concepts in ${sampleTopic}.`,
+        },
+        {
+          label: "Quiz me",
+          icon: ListChecks,
+          mode: "quiz" as TutorMode,
+          text: `Quiz me on ${sampleTopic}.`,
+        },
+        {
+          label: "Make a study plan",
+          icon: ClipboardList,
+          mode: "plan" as TutorMode,
+          text: "Build a study plan based on my weakest topics.",
+        },
       ];
 
-  const current = chat && { id: chat.id, title: chat.title, updatedAt: chat.updatedAt };
+  const current = chat && {
+    id: chat.id,
+    title: chat.title,
+    updatedAt: chat.updatedAt,
+  };
   const topicLabel = topic
-    ? objectives.find((item) => item.id === topic)?.title ?? topic
+    ? (objectives.find((item) => item.id === topic)?.title ?? topic)
     : "";
   const hasActivePills = mode !== "ask" || Boolean(topicLabel);
 
@@ -558,7 +704,9 @@ export function Tutor({
                       <select
                         value={mode}
                         disabled={busy}
-                        onChange={(event) => setMode(event.target.value as TutorMode)}
+                        onChange={(event) =>
+                          setMode(event.target.value as TutorMode)
+                        }
                       >
                         {names.map((key) => (
                           <option key={key} value={key}>
@@ -584,7 +732,9 @@ export function Tutor({
                     className="button secondary small full"
                     onClick={() => {
                       closeOptionsMenu();
-                      requestAnimationFrame(() => composerInput.current?.focus());
+                      requestAnimationFrame(() =>
+                        composerInput.current?.focus(),
+                      );
                     }}
                   >
                     Done
@@ -595,7 +745,8 @@ export function Tutor({
           </div>
 
           <span className="sr-only" id="course-chat-help">
-            Leave out personal or patient information. On desktop, Enter sends and Shift+Enter adds a line.
+            Leave out personal or patient information. On desktop, Enter sends
+            and Shift+Enter adds a line.
           </span>
 
           {busy ? (
@@ -613,9 +764,25 @@ export function Tutor({
             <button
               type="submit"
               className={askStyles.sendCircle}
-              aria-label={linkedAsk ? "Explain my miss" : mode === "ask" ? "Send message" : modeLabels[mode]}
-              title={linkedAsk ? "Explain my miss" : mode === "ask" ? "Send message" : modeLabels[mode]}
-              disabled={available === undefined || !canSend || (!linkedAsk && mode === "ask" && !draft.trim())}
+              aria-label={
+                linkedAsk
+                  ? "Explain my miss"
+                  : mode === "ask"
+                    ? "Send message"
+                    : modeLabels[mode]
+              }
+              title={
+                linkedAsk
+                  ? "Explain my miss"
+                  : mode === "ask"
+                    ? "Send message"
+                    : modeLabels[mode]
+              }
+              disabled={
+                available === undefined ||
+                !canSend ||
+                (!linkedAsk && mode === "ask" && !draft.trim())
+              }
             >
               <ArrowUp size={17} strokeWidth={2.25} aria-hidden="true" />
             </button>
@@ -645,7 +812,8 @@ export function Tutor({
           ref={chatScroll}
           onScroll={(event) => {
             const pane = event.currentTarget;
-            const atEnd = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 96;
+            const atEnd =
+              pane.scrollHeight - pane.clientHeight - pane.scrollTop < 96;
             followLatest.current = atEnd;
             setShowLatest(!atEnd);
           }}
@@ -662,7 +830,9 @@ export function Tutor({
                 ) : (
                   <>
                     <strong>Reviewing your missed question</strong>
-                    {!chat?.messages.some((message) => message.graded?.question.id === question) && (
+                    {!chat?.messages.some(
+                      (message) => message.graded?.question.id === question,
+                    ) && (
                       <GradedQuestion
                         course={course}
                         question={linkedQuestion!}
@@ -675,7 +845,11 @@ export function Tutor({
                 <a
                   className="text-link"
                   style={{ display: "inline-block", marginTop: ".45rem" }}
-                  href={attemptLink(course, initialAttempt!) + "&question=" + encodeURIComponent(question!)}
+                  href={
+                    attemptLink(course, initialAttempt!) +
+                    "&question=" +
+                    encodeURIComponent(question!)
+                  }
                 >
                   Back to this question’s feedback
                 </a>
@@ -688,20 +862,31 @@ export function Tutor({
                   <p>Could not load the linked question: {contextError}</p>
                 ) : !linkedAttempt ? (
                   <p>Loading linked question…</p>
-                ) : linkedAttempt.feedback[question] && linkedAttempt.questions.find((item) => item.id === question) ? (
+                ) : linkedAttempt.feedback[question] &&
+                  linkedAttempt.questions.find(
+                    (item) => item.id === question,
+                  ) ? (
                   <>
                     <strong>Explaining this graded question</strong>
-                    {!chat?.messages.some((message) => message.graded?.question.id === question) && (
+                    {!chat?.messages.some(
+                      (message) => message.graded?.question.id === question,
+                    ) && (
                       <GradedQuestion
                         course={course}
-                        question={linkedAttempt.questions.find((item) => item.id === question)!}
+                        question={linkedAttempt.questions.find(
+                          (item) => item.id === question,
+                        )!}
                         feedback={linkedAttempt.feedback[question]}
                       />
                     )}
                     <a
                       className="text-link"
                       style={{ display: "inline-block", marginTop: ".45rem" }}
-                      href={attemptLink(course, initialAttempt) + "&question=" + encodeURIComponent(question)}
+                      href={
+                        attemptLink(course, initialAttempt) +
+                        "&question=" +
+                        encodeURIComponent(question)
+                      }
                     >
                       Back to question feedback
                     </a>
@@ -723,22 +908,28 @@ export function Tutor({
                     ? `Ask a question about ${title} with exact-page citations from your course PDFs.`
                     : `Ask questions, quiz yourself, or map out a study plan for ${title}.`}
                 </p>
-                <div className={askStyles.starters} role="group" aria-label="Suggested prompts">
-                  {starters.map(({ label, icon: Icon, mode: starterMode, text }) => (
-                    <button
-                      key={label}
-                      type="button"
-                      disabled={busy || available === undefined}
-                      onClick={() => {
-                        setMode(starterMode);
-                        setDraft(text);
-                        composerInput.current?.focus();
-                      }}
-                    >
-                      <Icon size={15} aria-hidden="true" />
-                      <span>{label}</span>
-                    </button>
-                  ))}
+                <div
+                  className={askStyles.starters}
+                  role="group"
+                  aria-label="Suggested prompts"
+                >
+                  {starters.map(
+                    ({ label, icon: Icon, mode: starterMode, text }) => (
+                      <button
+                        key={label}
+                        type="button"
+                        disabled={busy || available === undefined}
+                        onClick={() => {
+                          setMode(starterMode);
+                          setDraft(text);
+                          composerInput.current?.focus();
+                        }}
+                      >
+                        <Icon size={15} aria-hidden="true" />
+                        <span>{label}</span>
+                      </button>
+                    ),
+                  )}
                 </div>
               </div>
             )}
@@ -761,10 +952,19 @@ export function Tutor({
                       </div>
                       {message.title && <h3>{message.title}</h3>}
                       {message.graded && (
-                        <GradedQuestion course={course} {...message.graded} courseSourceLabels={askOnly} />
+                        <GradedQuestion
+                          course={course}
+                          {...message.graded}
+                          courseSourceLabels={askOnly}
+                        />
                       )}
                       <AskResponse course={course} message={message} />
-                      {!message.citations?.length && <SourceLinks course={course} sources={message.sources ?? []} />}
+                      {!message.citations?.length && (
+                        <SourceLinks
+                          course={course}
+                          sources={message.sources ?? []}
+                        />
+                      )}
                       {!askOnly &&
                         message.items?.map((item, index) => (
                           <TutorCard
@@ -802,7 +1002,11 @@ export function Tutor({
                 <Notice error>
                   {error}
                   {available === undefined && (
-                    <button type="button" className="inline-action" onClick={reload}>
+                    <button
+                      type="button"
+                      className="inline-action"
+                      onClick={reload}
+                    >
                       Reload chat
                     </button>
                   )}
@@ -816,13 +1020,20 @@ export function Tutor({
               {askOnly && available !== undefined && !canAsk && (
                 <Notice>
                   Course search is temporarily unavailable.{" "}
-                  <button className="inline-action" type="button" onClick={reload}>
+                  <button
+                    className="inline-action"
+                    type="button"
+                    onClick={reload}
+                  >
                     Check again
                   </button>
                 </Notice>
               )}
               {available === false && (!askOnly || canAsk) && (
-                <Notice>AI generation is temporarily unavailable. Saved chats and sources remain accessible.</Notice>
+                <Notice>
+                  AI generation is temporarily unavailable. Saved chats and
+                  sources remain accessible.
+                </Notice>
               )}
               {legacyExplanation && (
                 <Notice>
@@ -830,12 +1041,19 @@ export function Tutor({
                   {initialAttempt && question ? (
                     <a
                       className="text-link"
-                      href={attemptLink(course, initialAttempt) + "&question=" + encodeURIComponent(question)}
+                      href={
+                        attemptLink(course, initialAttempt) +
+                        "&question=" +
+                        encodeURIComponent(question)
+                      }
                     >
                       Open question feedback
                     </a>
                   ) : (
-                    <a className="text-link" href={courseLink(course) + "?view=review"}>
+                    <a
+                      className="text-link"
+                      href={courseLink(course) + "?view=review"}
+                    >
                       Open Review
                     </a>
                   )}
@@ -846,14 +1064,21 @@ export function Tutor({
                   <button
                     type="button"
                     className="button secondary small"
-                    disabled={busy || (askOnly && !canAsk && !(ownerAsk && last.input.mode === "ask")) || waitingToRetry}
+                    disabled={
+                      busy ||
+                      (askOnly &&
+                        !canAsk &&
+                        !(ownerAsk && last.input.mode === "ask")) ||
+                      waitingToRetry
+                    }
                     onClick={() => void launch(last.input)}
                   >
                     Retry last request
                   </button>
                   {waitingToRetry && (
                     <span className="muted" style={{ fontSize: ".84rem" }}>
-                      Retry available at {new Date(retryAt).toLocaleTimeString()}.
+                      Retry available at{" "}
+                      {new Date(retryAt).toLocaleTimeString()}.
                     </span>
                   )}
                 </div>
@@ -892,7 +1117,13 @@ export function Tutor({
   );
 }
 
-export function CitedAnswer({ course, message }: { course: string; message: TutorMessage }) {
+export function CitedAnswer({
+  course,
+  message,
+}: {
+  course: string;
+  message: TutorMessage;
+}) {
   return <AskResponse course={course} message={message} />;
 }
 
@@ -917,10 +1148,18 @@ export function TutorCard({
       <details className="tutor-card">
         <summary>
           <span>{item.prompt}</span>
-          <ChevronDown size={16} className="accordion-chevron" aria-hidden="true" />
+          <ChevronDown
+            size={16}
+            className="accordion-chevron"
+            aria-hidden="true"
+          />
         </summary>
         <p>{item.reveal}</p>
-        <Evidence course={course} citations={item.citations} sources={item.sources} />
+        <Evidence
+          course={course}
+          citations={item.citations}
+          sources={item.sources}
+        />
       </details>
     );
   if (!item.options) return null;
@@ -964,7 +1203,7 @@ export function TutorCard({
                 ) : isWrongPicked ? (
                   <X size={13} strokeWidth={2.5} />
                 ) : (
-                  choices[choice] ?? choice + 1
+                  (choices[choice] ?? choice + 1)
                 )}
               </span>
               <span className="answer-body">{option}</span>
@@ -982,13 +1221,21 @@ export function TutorCard({
         </button>
       ) : (
         <p className={"checked-result" + (isCorrect ? "" : " is-wrong")}>
-          {isCorrect ? <Check size={16} aria-hidden="true" /> : <X size={16} aria-hidden="true" />}
+          {isCorrect ? (
+            <Check size={16} aria-hidden="true" />
+          ) : (
+            <X size={16} aria-hidden="true" />
+          )}
           <span>
             {isCorrect ? "Correct." : "Incorrect."} {item.explanation}
           </span>
         </p>
       )}
-      <Evidence course={course} citations={item.citations} sources={item.sources} />
+      <Evidence
+        course={course}
+        citations={item.citations}
+        sources={item.sources}
+      />
     </form>
   );
 }
@@ -1008,20 +1255,43 @@ export function Evidence({
   initiallyOpen?: boolean;
   showCitationLinks?: boolean;
 }) {
-  const cited = new Set((citations ?? []).map(({ source }) => source.documentId + ":" + source.page));
-  const otherSources = (sources ?? []).filter((source) => !cited.has(source.documentId + ":" + source.page));
+  const cited = new Set(
+    (citations ?? []).map(
+      ({ source }) => source.documentId + ":" + source.page,
+    ),
+  );
+  const otherSources = (sources ?? []).filter(
+    (source) => !cited.has(source.documentId + ":" + source.page),
+  );
   return (
     <>
       {citations?.length ? (
         <details open={initiallyOpen} style={{ marginTop: ".5rem" }}>
-          <summary style={{ fontSize: ".84rem", fontWeight: 600, color: "var(--muted)" }}>{summary}</summary>
+          <summary
+            style={{
+              fontSize: ".84rem",
+              fontWeight: 600,
+              color: "var(--muted)",
+            }}
+          >
+            {summary}
+          </summary>
           {citations.map((citation) => (
-            <div key={citation.id + ":" + (citation.quote ?? "")} style={{ marginTop: ".45rem" }}>
+            <div
+              key={citation.id + ":" + (citation.quote ?? "")}
+              style={{ marginTop: ".45rem" }}
+            >
               <p className="excerpt">
                 <strong>[{citation.id}]</strong>{" "}
-                {citation.quote ? <q>{sanitizeDisplaySnippet(citation.quote)}</q> : sanitizeDisplaySnippet(citation.text)}
+                {citation.quote ? (
+                  <q>{sanitizeDisplaySnippet(citation.quote)}</q>
+                ) : (
+                  sanitizeDisplaySnippet(citation.text)
+                )}
               </p>
-              {showCitationLinks && <SourceLinks course={course} sources={[citation.source]} />}
+              {showCitationLinks && (
+                <SourceLinks course={course} sources={[citation.source]} />
+              )}
             </div>
           ))}
         </details>
@@ -1044,7 +1314,9 @@ function GradedQuestion({
 }) {
   const choice = (value: string) => {
     const index = (choices as readonly string[]).indexOf(value);
-    return index >= 0 && question.options[index] ? value + " · " + question.options[index] : value;
+    return index >= 0 && question.options[index]
+      ? value + " · " + question.options[index]
+      : value;
   };
   const supporting = feedback.sources.filter(
     (source) =>
@@ -1053,11 +1325,21 @@ function GradedQuestion({
       source.page !== feedback.rationaleSource.page,
   );
   return (
-    <section className="feedback" style={{ marginTop: ".5rem" }} aria-label="Graded question">
+    <section
+      className="feedback"
+      style={{ marginTop: ".5rem" }}
+      aria-label="Graded question"
+    >
       <p>
         <strong>{question.stem}</strong>
       </p>
-      <p>{feedback.correct ? "Correct" : feedback.response ? "Incorrect" : "Unanswered"}</p>
+      <p>
+        {feedback.correct
+          ? "Correct"
+          : feedback.response
+            ? "Incorrect"
+            : "Unanswered"}
+      </p>
       {typeof feedback.response === "string" ? (
         <p>Your answer: {choice(feedback.response)}</p>
       ) : (
@@ -1066,8 +1348,13 @@ function GradedQuestion({
       {feedback.answer && <p>Correct answer: {choice(feedback.answer)}</p>}
       {feedback.fieldResults?.map((field) => (
         <p key={field.id}>
-          <strong>{field.label}</strong>: Your answer {field.response || "Blank"}; expected {field.expected}
-          {field.unit && !field.expected.trim().toLowerCase().endsWith(field.unit.trim().toLowerCase())
+          <strong>{field.label}</strong>: Your answer{" "}
+          {field.response || "Blank"}; expected {field.expected}
+          {field.unit &&
+          !field.expected
+            .trim()
+            .toLowerCase()
+            .endsWith(field.unit.trim().toLowerCase())
             ? " " + field.unit
             : ""}{" "}
           · {field.correct ? "Correct" : "Review"}

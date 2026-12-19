@@ -61,7 +61,11 @@ export function GuestTutor({
   const [chats, setChats] = useState<GuestTutorChat[]>([]);
   const [chat, setChat] = useState<GuestTutorChat>();
   const [mode, setMode] = useState<TutorMode>(
-    focus === "plan" ? "plan" : focus === "explain" || initialQuestion ? "explain" : "ask",
+    focus === "plan"
+      ? "plan"
+      : focus === "explain" || initialQuestion
+        ? "explain"
+        : "ask",
   );
   const [topic, setTopic] = useState("");
   const [attempts, setAttempts] = useState<GuestTutorAttemptContext[]>([]);
@@ -87,9 +91,13 @@ export function GuestTutor({
     close: closeOptionsMenu,
   } = useAnchoredPopover({ placement: "top", align: "start" });
 
-  const refresh = useCallback(async () => setChats(await listGuestTutorChats(course)), [course]);
+  const refresh = useCallback(
+    async () => setChats(await listGuestTutorChats(course)),
+    [course],
+  );
   const refreshAttempts = useCallback(
-    async () => setAttempts(await listGuestTutorAttemptContexts(course, objectives)),
+    async () =>
+      setAttempts(await listGuestTutorAttemptContexts(course, objectives)),
     [course, objectives],
   );
 
@@ -97,7 +105,11 @@ export function GuestTutor({
     const timer = window.setTimeout(
       () =>
         void Promise.all([refresh(), refreshAttempts()]).catch((cause) =>
-          setError(cause instanceof Error ? cause.message : "Browser storage is unavailable."),
+          setError(
+            cause instanceof Error
+              ? cause.message
+              : "Browser storage is unavailable.",
+          ),
         ),
       0,
     );
@@ -137,10 +149,18 @@ export function GuestTutor({
     setBusy(true);
     setError("");
     try {
-      setChat(await import("@/lib/finals/guest-store").then(({ getGuestTutorChat }) => getGuestTutorChat(id)));
+      setChat(
+        await import("@/lib/finals/guest-store").then(({ getGuestTutorChat }) =>
+          getGuestTutorChat(id),
+        ),
+      );
       scrollToLatest(true);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Saved conversation could not be opened.");
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Saved conversation could not be opened.",
+      );
     } finally {
       setBusy(false);
     }
@@ -149,7 +169,9 @@ export function GuestTutor({
   const send = async () => {
     const text = draft.trim();
     if ((!text && mode !== "explain") || busy || running.current) return;
-    const requestText = text || "Explain the reasoning for this missed question using course materials.";
+    const requestText =
+      text ||
+      "Explain the reasoning for this missed question using course materials.";
     closeOptionsMenu();
     setBusy(true);
     setPendingText(requestText);
@@ -166,10 +188,16 @@ export function GuestTutor({
         updatedAt: Date.now(),
         messages: [],
       };
-      const objectiveTotals = new Map<string, { correct: number; total: number }>();
+      const objectiveTotals = new Map<
+        string,
+        { correct: number; total: number }
+      >();
       for (const saved of attempts)
         for (const result of saved.objectives) {
-          const score = objectiveTotals.get(result.id) ?? { correct: 0, total: 0 };
+          const score = objectiveTotals.get(result.id) ?? {
+            correct: 0,
+            total: 0,
+          };
           score.correct += result.correct;
           score.total += result.total;
           objectiveTotals.set(result.id, score);
@@ -178,9 +206,15 @@ export function GuestTutor({
       if (mode === "explain") {
         const saved = attempts.find(({ id }) => id === attemptId);
         const question = saved?.questions.find(
-          ({ id, correct }) => id === questionId && !correct && (saved.guestAIId || !id.startsWith("custom-")),
+          ({ id, correct }) =>
+            id === questionId &&
+            !correct &&
+            (saved.guestAIId || !id.startsWith("custom-")),
         );
-        if (!saved || !question) throw new Error("Choose a saved missed question before asking for an explanation.");
+        if (!saved || !question)
+          throw new Error(
+            "Choose a saved missed question before asking for an explanation.",
+          );
         const base = {
           qid: question.id,
           mode: saved.mode,
@@ -190,9 +224,15 @@ export function GuestTutor({
         };
         if (saved.guestAIId) {
           const generated = await getGuestAI(saved.guestAIId);
-          if (!generated?.artifact) throw new Error("Saved exam data is unavailable in this browser.");
-          explanation = { ...base, artifact: generated.artifact, artifactId: saved.guestAIId };
-        } else if (saved.version) explanation = { ...base, version: saved.version };
+          if (!generated?.artifact)
+            throw new Error("Saved exam data is unavailable in this browser.");
+          explanation = {
+            ...base,
+            artifact: generated.artifact,
+            artifactId: saved.guestAIId,
+          };
+        } else if (saved.version)
+          explanation = { ...base, version: saved.version };
         else explanation = { ...base, drill: true };
       }
       const response = await fetch(courseApi(course) + "/guest-ai", {
@@ -205,22 +245,37 @@ export function GuestTutor({
           text: requestText,
           topic: topic || undefined,
           explanation,
-          objectiveResults: mode === "plan" ? [...objectiveTotals].map(([id, score]) => ({ id, ...score })) : undefined,
+          objectiveResults:
+            mode === "plan"
+              ? [...objectiveTotals].map(([id, score]) => ({ id, ...score }))
+              : undefined,
           history: current.messages
             .slice(-12)
-            .map(({ role, mode: previousMode, text: previousText, topic: previousTopic }) => ({
-              role,
-              mode: previousMode,
-              text: previousText.slice(0, 2200),
-              topic: previousTopic,
-            })),
+            .map(
+              ({
+                role,
+                mode: previousMode,
+                text: previousText,
+                topic: previousTopic,
+              }) => ({
+                role,
+                mode: previousMode,
+                text: previousText.slice(0, 2200),
+                topic: previousTopic,
+              }),
+            ),
         }),
       });
       const value = (await response.json()) as {
-        reply?: Omit<TutorMessage, "id" | "role" | "mode" | "text"> & { text?: string };
+        reply?: Omit<TutorMessage, "id" | "role" | "mode" | "text"> & {
+          text?: string;
+        };
         error?: string;
       };
-      if (!response.ok || !value.reply) throw new Error(value.error || "The tutor could not complete this request.");
+      if (!response.ok || !value.reply)
+        throw new Error(
+          value.error || "The tutor could not complete this request.",
+        );
       const student: TutorMessage = {
         id: crypto.randomUUID(),
         role: "student",
@@ -237,7 +292,9 @@ export function GuestTutor({
       };
       const next: GuestTutorChat = {
         ...current,
-        title: current.messages.length ? current.title : value.reply.title || requestText.slice(0, 68),
+        title: current.messages.length
+          ? current.title
+          : value.reply.title || requestText.slice(0, 68),
         updatedAt: Date.now(),
         messages: [...current.messages, student, answer].slice(-60),
       };
@@ -265,7 +322,9 @@ export function GuestTutor({
       if (message.id !== messageId || !message.items?.[index]) return message;
       return {
         ...message,
-        items: message.items.map((item, itemIndex) => (itemIndex === index ? { ...item, selected: choice } : item)),
+        items: message.items.map((item, itemIndex) =>
+          itemIndex === index ? { ...item, selected: choice } : item,
+        ),
       };
     });
     const next = { ...chat, updatedAt: Date.now(), messages };
@@ -275,7 +334,11 @@ export function GuestTutor({
       setChat(next);
       await refresh();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Quiz feedback could not be saved in this browser.");
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Quiz feedback could not be saved in this browser.",
+      );
     } finally {
       setBusy(false);
     }
@@ -293,20 +356,35 @@ export function GuestTutor({
     }
   };
 
-  const topicOptions = useMemo(() => [...new Set(objectives.map(({ topic: group }) => group))], [objectives]);
+  const topicOptions = useMemo(
+    () => [...new Set(objectives.map(({ topic: group }) => group))],
+    [objectives],
+  );
   const explainAttempts = attempts.filter(({ guestAIId, questions }) =>
-    questions.some(({ correct, id }) => !correct && (guestAIId || !id.startsWith("custom-"))),
+    questions.some(
+      ({ correct, id }) => !correct && (guestAIId || !id.startsWith("custom-")),
+    ),
   );
   const selectedAttempt = explainAttempts.find(({ id }) => id === attemptId);
   const explainQuestions =
     selectedAttempt?.questions.filter(
-      ({ correct, id }) => !correct && (selectedAttempt.guestAIId || !id.startsWith("custom-")),
+      ({ correct, id }) =>
+        !correct && (selectedAttempt.guestAIId || !id.startsWith("custom-")),
     ) ?? [];
 
-  const chatSummaries = chats.map(({ id, title: t, updatedAt }) => ({ id, title: t, updatedAt }));
-  const currentSummary = chat ? { id: chat.id, title: chat.title, updatedAt: chat.updatedAt } : undefined;
-  const activeModeLabel = modes.find((item) => item.value === mode)?.label ?? "Ask a question";
-  const topicLabel = topic ? objectives.find((item) => item.id === topic)?.title ?? topic : "";
+  const chatSummaries = chats.map(({ id, title: t, updatedAt }) => ({
+    id,
+    title: t,
+    updatedAt,
+  }));
+  const currentSummary = chat
+    ? { id: chat.id, title: chat.title, updatedAt: chat.updatedAt }
+    : undefined;
+  const activeModeLabel =
+    modes.find((item) => item.value === mode)?.label ?? "Ask a question";
+  const topicLabel = topic
+    ? (objectives.find((item) => item.id === topic)?.title ?? topic)
+    : "";
   const sampleTopic = objectives[0]?.topic ?? title;
 
   const composer = (
@@ -323,7 +401,11 @@ export function GuestTutor({
             {mode !== "ask" && (
               <span className={askStyles.activePill}>
                 <span>Mode: {activeModeLabel}</span>
-                <button type="button" aria-label="Reset mode to Ask" onClick={() => setMode("ask")}>
+                <button
+                  type="button"
+                  aria-label="Reset mode to Ask"
+                  onClick={() => setMode("ask")}
+                >
                   <X size={12} aria-hidden="true" />
                 </button>
               </span>
@@ -331,7 +413,11 @@ export function GuestTutor({
             {topicLabel && (
               <span className={askStyles.activePill + " " + askStyles.isTopic}>
                 <span>Topic: {topicLabel}</span>
-                <button type="button" aria-label="Clear topic filter" onClick={() => setTopic("")}>
+                <button
+                  type="button"
+                  aria-label="Clear topic filter"
+                  onClick={() => setTopic("")}
+                >
                   <X size={12} aria-hidden="true" />
                 </button>
               </span>
@@ -348,7 +434,11 @@ export function GuestTutor({
           rows={1}
           maxLength={1100}
           value={draft}
-          placeholder={mode === "ask" ? "Ask about this course…" : "Add instructions (optional)…"}
+          placeholder={
+            mode === "ask"
+              ? "Ask about this course…"
+              : "Add instructions (optional)…"
+          }
           disabled={busy}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
@@ -391,7 +481,10 @@ export function GuestTutor({
             >
               <label className="field">
                 Activity
-                <select value={mode} onChange={(event) => setMode(event.target.value as TutorMode)}>
+                <select
+                  value={mode}
+                  onChange={(event) => setMode(event.target.value as TutorMode)}
+                >
                   {modes.map(({ value, label }) => (
                     <option key={value} value={value}>
                       {label}
@@ -401,7 +494,10 @@ export function GuestTutor({
               </label>
               <label className="field">
                 Course focus
-                <select value={topic} onChange={(event) => setTopic(event.target.value)}>
+                <select
+                  value={topic}
+                  onChange={(event) => setTopic(event.target.value)}
+                >
                   <option value="">Whole course</option>
                   {topicOptions.map((group) => (
                     <optgroup key={group} label={group}>
@@ -435,7 +531,11 @@ export function GuestTutor({
             type="submit"
             aria-label={mode === "ask" ? "Send question" : activeModeLabel}
             title={mode === "ask" ? "Send question" : activeModeLabel}
-            disabled={busy || (mode !== "explain" && !draft.trim()) || (mode === "explain" && (!attemptId || !questionId))}
+            disabled={
+              busy ||
+              (mode !== "explain" && !draft.trim()) ||
+              (mode === "explain" && (!attemptId || !questionId))
+            }
           >
             <ArrowUp size={17} strokeWidth={2.25} aria-hidden="true" />
           </button>
@@ -464,15 +564,21 @@ export function GuestTutor({
           ref={chatScroll}
           onScroll={(event) => {
             const pane = event.currentTarget;
-            const atEnd = pane.scrollHeight - pane.clientHeight - pane.scrollTop < 96;
+            const atEnd =
+              pane.scrollHeight - pane.clientHeight - pane.scrollTop < 96;
             followLatest.current = atEnd;
             setShowLatest(!atEnd);
           }}
         >
           <div className={askStyles.reading}>
             {mode === "explain" && (
-              <div className="panel" style={{ marginBottom: "1rem", padding: ".95rem 1.1rem" }}>
-                <strong style={{ fontSize: ".9rem" }}>Choose a missed question to explain</strong>
+              <div
+                className="panel"
+                style={{ marginBottom: "1rem", padding: ".95rem 1.1rem" }}
+              >
+                <strong style={{ fontSize: ".9rem" }}>
+                  Choose a missed question to explain
+                </strong>
                 <div className="form-pair" style={{ marginTop: ".65rem" }}>
                   <label className="field">
                     Saved attempt
@@ -516,8 +622,15 @@ export function GuestTutor({
                   <CourseGlyph course={course} large />
                 </div>
                 <h2>What are you studying?</h2>
-                <p>Ask a question, quiz yourself, or build a study plan using {title} materials.</p>
-                <div className={askStyles.starters} role="group" aria-label="Suggested tutor actions">
+                <p>
+                  Ask a question, quiz yourself, or build a study plan using{" "}
+                  {title} materials.
+                </p>
+                <div
+                  className={askStyles.starters}
+                  role="group"
+                  aria-label="Suggested tutor actions"
+                >
                   <button
                     type="button"
                     onClick={() => {
@@ -544,7 +657,9 @@ export function GuestTutor({
                     type="button"
                     onClick={() => {
                       setMode("plan");
-                      setDraft("Make a study plan based on my recent attempts.");
+                      setDraft(
+                        "Make a study plan based on my recent attempts.",
+                      );
                       composerInput.current?.focus();
                     }}
                   >
@@ -573,7 +688,12 @@ export function GuestTutor({
                       </div>
                       {message.title && <h3>{message.title}</h3>}
                       <AskResponse course={course} message={message} />
-                      {!message.citations?.length && <SourceLinks course={course} sources={message.sources ?? []} />}
+                      {!message.citations?.length && (
+                        <SourceLinks
+                          course={course}
+                          sources={message.sources ?? []}
+                        />
+                      )}
                       {message.items?.map((item, index) => (
                         <TutorCard
                           key={index}

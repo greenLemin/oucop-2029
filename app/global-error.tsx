@@ -1,7 +1,10 @@
 "use client";
 
 import { GraduationCap } from "lucide-react";
-import { RouteErrorCard, RouteErrorFrame } from "@/components/finals/RouteError";
+import {
+  RouteErrorCard,
+  RouteErrorFrame,
+} from "@/components/finals/RouteError";
 import { themeBootstrap } from "@/components/finals/theme-preference";
 import "./globals.css";
 
@@ -14,7 +17,11 @@ export default function GlobalError({
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        <meta name="color-scheme" content="light dark" suppressHydrationWarning />
+        <meta
+          name="color-scheme"
+          content="light dark"
+          suppressHydrationWarning
+        />
         <script dangerouslySetInnerHTML={{ __html: themeBootstrap }} />
       </head>
       <body>
@@ -22,7 +29,11 @@ export default function GlobalError({
           <div className="frame masthead">
             <div className="masthead-left">
               {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- Vinext deployment uses document navigation. */}
-              <a href="/" className="wordmark" aria-label="P2 Finals Launcher home">
+              <a
+                href="/"
+                className="wordmark"
+                aria-label="P2 Finals Launcher home"
+              >
                 <span className="mark">
                   <GraduationCap size={18} aria-hidden="true" />
                 </span>

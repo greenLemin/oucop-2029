@@ -1,0 +1,21 @@
+# Generated directories (matching eslint.config.mjs and build outputs)
+dist/
+.next/
+.vinext/
+.wrangler/
+.sites-runtime/
+outputs/
+public/guided-ocr/
+work/
+
+# Lockfile
+package-lock.json
+
+# Generated data and migration snapshots
+data/**
+drizzle/meta/**
+
+# Vendored files
+components/ui/**
+hooks/use-mobile.ts
+vendor/**

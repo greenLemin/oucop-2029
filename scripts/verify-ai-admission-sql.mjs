@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
 const migrationSql = await readFile(
-  new URL("../supabase/migrations/202612180007_ai_admission_and_study_batch.sql", import.meta.url),
+  new URL(
+    "../supabase/migrations/202612180007_ai_admission_and_study_batch.sql",
+    import.meta.url,
+  ),
   "utf8",
 );
 const overviewSource = await readFile(
@@ -31,7 +34,13 @@ function classifyQuery(queryRaw) {
   const isWordStart = (ch) => /^[A-Za-z_]$/.test(ch);
   const isWordChar = (ch) => /^[A-Za-z0-9_$]$/.test(ch);
   const mainKeywords = new Set([
-    "select", "insert", "update", "delete", "values", "table", "merge",
+    "select",
+    "insert",
+    "update",
+    "delete",
+    "values",
+    "table",
+    "merge",
   ]);
   const dmlKeywords = new Set(["insert", "update", "delete", "merge"]);
 
@@ -82,18 +91,26 @@ function classifyQuery(queryRaw) {
       escapeSingle = false;
       if (i > 0) {
         const prev = query[i - 1];
-        if ((prev === "e" || prev === "E") &&
-          (i === 1 || !isWordChar(query[i - 2]))) {
+        if (
+          (prev === "e" || prev === "E") &&
+          (i === 1 || !isWordChar(query[i - 2]))
+        ) {
           escapeSingle = true;
-        } else if (prev === "&" && i > 1 && query[i - 2].toLowerCase() === "u" &&
-          (i === 2 || !isWordChar(query[i - 3]))) {
+        } else if (
+          prev === "&" &&
+          i > 1 &&
+          query[i - 2].toLowerCase() === "u" &&
+          (i === 2 || !isWordChar(query[i - 3]))
+        ) {
           escapeSingle = true;
         }
       }
       inSingle = true;
       i += 1;
     } else if (ch === '"') {
-      escapeDouble = i > 1 && query[i - 1] === "&" &&
+      escapeDouble =
+        i > 1 &&
+        query[i - 1] === "&" &&
         query[i - 2].toLowerCase() === "u" &&
         (i === 2 || !isWordChar(query[i - 3]));
       inDouble = true;
@@ -120,9 +137,14 @@ function classifyQuery(queryRaw) {
         expectCteBody = false;
         sawCteBody = true;
         parenDepth = 1;
-      } else if (parenDepth === 0 && sawCteBody && mainKw === "" &&
-        /^\s*(\(|(select|insert|update|delete|values|table|with|merge)(?![A-Za-z0-9_$]))/i
-          .test(query.slice(i + 1))) {
+      } else if (
+        parenDepth === 0 &&
+        sawCteBody &&
+        mainKw === "" &&
+        /^\s*(\(|(select|insert|update|delete|values|table|with|merge)(?![A-Za-z0-9_$]))/i.test(
+          query.slice(i + 1),
+        )
+      ) {
         return true;
       } else {
         parenDepth += 1;
@@ -139,7 +161,8 @@ function classifyQuery(queryRaw) {
         if (word === "as" && mainKw === "") expectCteBody = true;
         if (mainKw === "" && mainKeywords.has(word)) {
           mainKw = word;
-          if (word === "select" || word === "values" || word === "table") return true;
+          if (word === "select" || word === "values" || word === "table")
+            return true;
         } else if (word === "returning" && dmlKeywords.has(mainKw)) {
           return true;
         }
@@ -153,29 +176,83 @@ function classifyQuery(queryRaw) {
 }
 
 const classifierCases = [
-  ["WITH c(id) AS (VALUES (1)) UPDATE finals_probe SET value='sub' WHERE id IN (SELECT id FROM c)", false],
-  ["WITH c(id) AS (VALUES (1)) UPDATE finals_probe SET value=(SELECT 'x') WHERE id IN (SELECT id FROM c)", false],
-  ["WITH c(id) AS (VALUES (1)) UPDATE finals_probe SET value=(WITH d AS (SELECT 'y' AS v FROM finals_probe) SELECT v FROM d) WHERE id IN (SELECT id FROM c)", false],
-  ["WITH c(id) AS (VALUES (4)) INSERT INTO finals_probe(id,value) SELECT 40, 's' WHERE EXISTS (SELECT 1 FROM c)", false],
-  ["WITH c(id) AS (VALUES (40)) DELETE FROM finals_probe WHERE id IN (SELECT id FROM c)", false],
-  ["WITH c(id) AS (VALUES (1)) UPDATE finals_probe SET value='ret' WHERE id IN (SELECT id FROM c) RETURNING id", true],
-  ["WITH c(id) AS (VALUES (41)) INSERT INTO finals_probe(id,value) SELECT id, 'r' FROM c RETURNING id", true],
-  ["WITH c(id) AS (VALUES (42)) DELETE FROM finals_probe WHERE id IN (SELECT id FROM c) RETURNING id", true],
-  ["WITH c AS (SELECT id FROM finals_probe WHERE id=1) (SELECT id FROM c)", true],
-  ["WITH c AS (SELECT 1 AS x FROM finals_probe WHERE id=1) ((SELECT x FROM c))", true],
+  [
+    "WITH c(id) AS (VALUES (1)) UPDATE finals_probe SET value='sub' WHERE id IN (SELECT id FROM c)",
+    false,
+  ],
+  [
+    "WITH c(id) AS (VALUES (1)) UPDATE finals_probe SET value=(SELECT 'x') WHERE id IN (SELECT id FROM c)",
+    false,
+  ],
+  [
+    "WITH c(id) AS (VALUES (1)) UPDATE finals_probe SET value=(WITH d AS (SELECT 'y' AS v FROM finals_probe) SELECT v FROM d) WHERE id IN (SELECT id FROM c)",
+    false,
+  ],
+  [
+    "WITH c(id) AS (VALUES (4)) INSERT INTO finals_probe(id,value) SELECT 40, 's' WHERE EXISTS (SELECT 1 FROM c)",
+    false,
+  ],
+  [
+    "WITH c(id) AS (VALUES (40)) DELETE FROM finals_probe WHERE id IN (SELECT id FROM c)",
+    false,
+  ],
+  [
+    "WITH c(id) AS (VALUES (1)) UPDATE finals_probe SET value='ret' WHERE id IN (SELECT id FROM c) RETURNING id",
+    true,
+  ],
+  [
+    "WITH c(id) AS (VALUES (41)) INSERT INTO finals_probe(id,value) SELECT id, 'r' FROM c RETURNING id",
+    true,
+  ],
+  [
+    "WITH c(id) AS (VALUES (42)) DELETE FROM finals_probe WHERE id IN (SELECT id FROM c) RETURNING id",
+    true,
+  ],
+  [
+    "WITH c AS (SELECT id FROM finals_probe WHERE id=1) (SELECT id FROM c)",
+    true,
+  ],
+  [
+    "WITH c AS (SELECT 1 AS x FROM finals_probe WHERE id=1) ((SELECT x FROM c))",
+    true,
+  ],
   ["WITH c AS (SELECT 1 AS x FROM finals_probe WHERE id=1) (VALUES (1))", true],
   ["WITH c AS (SELECT id FROM finals_probe WHERE id=1) (TABLE c)", true],
   ["WITH c AS (SELECT id FROM finals_probe WHERE id=1) SELECT id FROM c", true],
-  ["WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r WHERE n<3) SEARCH DEPTH FIRST BY n SET seq CYCLE n SET is_cycle USING path SELECT n FROM r, finals_probe WHERE finals_probe.id=1 ORDER BY n", true],
-  ["WITH cte(x) AS MATERIALIZED (SELECT id FROM finals_probe WHERE id=1), cte2(y) AS NOT MATERIALIZED (SELECT x FROM cte) SELECT y FROM cte2", true],
+  [
+    "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM r WHERE n<3) SEARCH DEPTH FIRST BY n SET seq CYCLE n SET is_cycle USING path SELECT n FROM r, finals_probe WHERE finals_probe.id=1 ORDER BY n",
+    true,
+  ],
+  [
+    "WITH cte(x) AS MATERIALIZED (SELECT id FROM finals_probe WHERE id=1), cte2(y) AS NOT MATERIALIZED (SELECT x FROM cte) SELECT y FROM cte2",
+    true,
+  ],
   ["INSERT INTO finals_probe(id,value) VALUES (50, 'returning')", false],
-  ["INSERT INTO finals_probe(id,value) VALUES (51, $tag$returning$tag$)", false],
-  ["INSERT INTO finals_probe(id,value) VALUES (52, E'it\\'s returning')", false],
-  ["INSERT INTO finals_probe(id,value) SELECT 53, value FROM finals_probe WHERE id=1 AND EXISTS (SELECT 1 FROM finals_probe AS \"returning\" WHERE \"returning\".id=1)", false],
+  [
+    "INSERT INTO finals_probe(id,value) VALUES (51, $tag$returning$tag$)",
+    false,
+  ],
+  [
+    "INSERT INTO finals_probe(id,value) VALUES (52, E'it\\'s returning')",
+    false,
+  ],
+  [
+    'INSERT INTO finals_probe(id,value) SELECT 53, value FROM finals_probe WHERE id=1 AND EXISTS (SELECT 1 FROM finals_probe AS "returning" WHERE "returning".id=1)',
+    false,
+  ],
   ["INSERT INTO finals_probe(id,value) VALUES (54, 'x') RETURNING id", true],
-  ["WITH c AS (SELECT 'returning'::text AS v FROM finals_probe WHERE id=1) INSERT INTO finals_probe(id,value) SELECT 55, v FROM c", false],
-  ["WITH c AS (SELECT 'insert'::text AS v FROM finals_probe WHERE id=1) SELECT v, 'delete' AS k FROM c", true],
-  ["INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) SELECT ($1->>'0'),($1->>'1'),($1->>'2')::bigint,($1->>'3')::bigint WHERE FALSE", false],
+  [
+    "WITH c AS (SELECT 'returning'::text AS v FROM finals_probe WHERE id=1) INSERT INTO finals_probe(id,value) SELECT 55, v FROM c",
+    false,
+  ],
+  [
+    "WITH c AS (SELECT 'insert'::text AS v FROM finals_probe WHERE id=1) SELECT v, 'delete' AS k FROM c",
+    true,
+  ],
+  [
+    "INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) SELECT ($1->>'0'),($1->>'1'),($1->>'2')::bigint,($1->>'3')::bigint WHERE FALSE",
+    false,
+  ],
 ];
 for (const [query, expected] of classifierCases) {
   assert.equal(
@@ -185,15 +262,38 @@ for (const [query, expected] of classifierCases) {
   );
 }
 
-assert.match(overviewSource, /\.first<number>\("count"\)/, "AiOverview must read the count column");
-assert.ok(!overviewSource.includes('.first<number>("count(*)")'), "bare count(*) column alias is wrong");
-const overviewQueries = [...overviewSource.matchAll(/safeCount\("([^"]+)"\)/g)].map((match) => match[1]);
-assert.equal(overviewQueries.length, 2, "expected both AiOverview count queries");
+assert.match(
+  overviewSource,
+  /\.first<number>\("count"\)/,
+  "AiOverview must read the count column",
+);
+assert.ok(
+  !overviewSource.includes('.first<number>("count(*)")'),
+  "bare count(*) column alias is wrong",
+);
+const overviewQueries = [
+  ...overviewSource.matchAll(/safeCount\("([^"]+)"\)/g),
+].map((match) => match[1]);
+assert.equal(
+  overviewQueries.length,
+  2,
+  "expected both AiOverview count queries",
+);
 for (const query of overviewQueries) {
-  assert.match(query, /\bAS count\b/i, `AiOverview query must alias count: ${query}`);
+  assert.match(
+    query,
+    /\bAS count\b/i,
+    `AiOverview query must alias count: ${query}`,
+  );
 }
-assert.match(overviewSource, /const metricsUnavailable = active === null \|\| minute === null;/);
-assert.match(overviewSource, /\{active\} active requests · \{minute\} calls admitted this minute/);
+assert.match(
+  overviewSource,
+  /const metricsUnavailable = active === null \|\| minute === null;/,
+);
+assert.match(
+  overviewSource,
+  /\{active\} active requests · \{minute\} calls admitted this minute/,
+);
 
 let PGlite;
 try {
@@ -205,7 +305,7 @@ try {
 if (!PGlite) {
   console.log(
     `Verified ${classifierCases.length} study_batch scanner classifier cases and AiOverview SQL static contracts ` +
-    "(PGlite unavailable; executable SQL integration skipped).",
+      "(PGlite unavailable; executable SQL integration skipped).",
   );
 } else {
   const pg = new PGlite();
@@ -250,12 +350,28 @@ if (!PGlite) {
       return result.rows[0].out[0];
     }
     function assertWrite(result, changes, label) {
-      assert.equal(result.results.length, 0, `${label}: expected no result rows`);
-      assert.equal(result.meta.changes, changes, `${label}: unexpected changes count`);
+      assert.equal(
+        result.results.length,
+        0,
+        `${label}: expected no result rows`,
+      );
+      assert.equal(
+        result.meta.changes,
+        changes,
+        `${label}: unexpected changes count`,
+      );
     }
     function assertRows(result, rows, label) {
-      assert.equal(result.results.length, rows, `${label}: unexpected result rows`);
-      assert.equal(result.meta.changes, rows, `${label}: unexpected changes count`);
+      assert.equal(
+        result.results.length,
+        rows,
+        `${label}: unexpected result rows`,
+      );
+      assert.equal(
+        result.meta.changes,
+        rows,
+        `${label}: unexpected changes count`,
+      );
     }
 
     let result = await runStudyBatch(
@@ -293,7 +409,9 @@ if (!PGlite) {
     );
     assertRows(result, 1, "CTE INSERT RETURNING");
 
-    await pg.exec("insert into study.finals_probe(id,value) values (42,'delete-returning')");
+    await pg.exec(
+      "insert into study.finals_probe(id,value) values (42,'delete-returning')",
+    );
     result = await runStudyBatch(
       "WITH c(id) AS (VALUES (42)) DELETE FROM finals_probe WHERE id IN (SELECT id FROM c) RETURNING id",
     );
@@ -350,7 +468,7 @@ if (!PGlite) {
     assertWrite(result, 1, "E-string escaped returning keyword");
 
     result = await runStudyBatch(
-      "INSERT INTO finals_probe(id,value) SELECT 53, value FROM finals_probe WHERE id=1 AND EXISTS (SELECT 1 FROM finals_probe AS \"returning\" WHERE \"returning\".id=1)",
+      'INSERT INTO finals_probe(id,value) SELECT 53, value FROM finals_probe WHERE id=1 AND EXISTS (SELECT 1 FROM finals_probe AS "returning" WHERE "returning".id=1)',
     );
     assertWrite(result, 1, "quoted identifier returning keyword");
 
@@ -383,8 +501,15 @@ if (!PGlite) {
     `);
     for (const query of overviewQueries) {
       const { rows, fields } = await pg.query(query);
-      assert.deepEqual(fields.map((field) => field.name), ["count"], `unexpected column name for ${query}`);
-      assert.ok(!("count(*)" in rows[0]), "bare count(*) must not be assumed as the returned column name");
+      assert.deepEqual(
+        fields.map((field) => field.name),
+        ["count"],
+        `unexpected column name for ${query}`,
+      );
+      assert.ok(
+        !("count(*)" in rows[0]),
+        "bare count(*) must not be assumed as the returned column name",
+      );
       assert.equal(
         Number(rows[0].count),
         2,

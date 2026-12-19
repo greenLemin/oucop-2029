@@ -1,5 +1,8 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
-import { indexTextAttachment, purgeExpiredGuestUploads } from "@/lib/chat/files";
+import {
+  indexTextAttachment,
+  purgeExpiredGuestUploads,
+} from "@/lib/chat/files";
 import {
   GUEST_MAX_CHUNKS,
   GUEST_MAX_FILE_BYTES,

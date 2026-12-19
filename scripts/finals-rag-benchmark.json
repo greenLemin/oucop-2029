@@ -63,9 +63,7 @@
         {
           "documentId": "l2-slides",
           "page": 15,
-          "facts": [
-            "Ointment > cream > lotion"
-          ]
+          "facts": ["Ointment > cream > lotion"]
         }
       ]
     },
@@ -136,9 +134,7 @@
         {
           "documentId": "l4-slides",
           "page": 4,
-          "facts": [
-            "Does not babble or point"
-          ]
+          "facts": ["Does not babble or point"]
         }
       ]
     },
@@ -151,9 +147,7 @@
         {
           "documentId": "l2-slides",
           "page": 15,
-          "facts": [
-            "Selection based on type/location of lesion"
-          ]
+          "facts": ["Selection based on type/location of lesion"]
         }
       ],
       "clarification": "Which condition or lesion are you treating, where is it located, and what patient details are relevant?"
@@ -175,9 +169,7 @@
         {
           "documentId": "l1-handout",
           "page": 19,
-          "facts": [
-            "AUC:MIC Target is 400-600mg*hr/L:1mg/L"
-          ]
+          "facts": ["AUC:MIC Target is 400-600mg*hr/L:1mg/L"]
         }
       ]
     },
@@ -227,9 +219,7 @@
         {
           "documentId": "l2-slides",
           "page": 7,
-          "facts": [
-            "S isomer is 3-5x more potent"
-          ]
+          "facts": ["S isomer is 3-5x more potent"]
         }
       ]
     },
@@ -274,9 +264,7 @@
         {
           "documentId": "l1-handout",
           "page": 2,
-          "facts": [
-            "Dose Selection"
-          ]
+          "facts": ["Dose Selection"]
         }
       ],
       "clarification": "Which drug, patient context, and dosing objective do you mean?"
@@ -299,9 +287,7 @@
         {
           "documentId": "l26-antibodies",
           "page": 5,
-          "facts": [
-            "CD3 subunits"
-          ]
+          "facts": ["CD3 subunits"]
         }
       ]
     },
@@ -312,31 +298,23 @@
       "expected": "answerable",
       "query": "How are biosimilars assessed against an approved reference biologic?",
       "checks": [
-          {
-            "documentId": "l27-antibodies",
-            "page": 9,
-            "facts": [
-              "reference",
-              "product"
-            ],
-            "alternatives": [
-              {
-                "documentId": "l27-antibodies",
-                "page": 9,
-                "facts": [
-                  "reference",
-                  "product"
-                ]
-              },
-              {
-                "documentId": "l27-antibodies",
-                "page": 2,
-                "facts": [
-                  "original reference mAb"
-                ]
-              }
-            ]
-          }
+        {
+          "documentId": "l27-antibodies",
+          "page": 9,
+          "facts": ["reference", "product"],
+          "alternatives": [
+            {
+              "documentId": "l27-antibodies",
+              "page": 9,
+              "facts": ["reference", "product"]
+            },
+            {
+              "documentId": "l27-antibodies",
+              "page": 2,
+              "facts": ["original reference mAb"]
+            }
+          ]
+        }
       ]
     },
     {
@@ -349,35 +327,25 @@
         {
           "documentId": "l26-antibodies",
           "page": 5,
-          "facts": [
-            "CD3 subunits"
-          ]
+          "facts": ["CD3 subunits"]
         },
-          {
-            "documentId": "l27-antibodies",
-            "page": 9,
-            "facts": [
-              "reference",
-              "product"
-            ],
-            "alternatives": [
-              {
-                "documentId": "l27-antibodies",
-                "page": 9,
-                "facts": [
-                  "reference",
-                  "product"
-                ]
-              },
-              {
-                "documentId": "l27-antibodies",
-                "page": 2,
-                "facts": [
-                  "original reference mAb"
-                ]
-              }
-            ]
-          }
+        {
+          "documentId": "l27-antibodies",
+          "page": 9,
+          "facts": ["reference", "product"],
+          "alternatives": [
+            {
+              "documentId": "l27-antibodies",
+              "page": 9,
+              "facts": ["reference", "product"]
+            },
+            {
+              "documentId": "l27-antibodies",
+              "page": 2,
+              "facts": ["original reference mAb"]
+            }
+          ]
+        }
       ]
     },
     {
@@ -417,9 +385,7 @@
         {
           "documentId": "l1-slides",
           "page": 7,
-          "facts": [
-            "Difficulty concentrating"
-          ]
+          "facts": ["Difficulty concentrating"]
         }
       ]
     },
@@ -433,9 +399,7 @@
         {
           "documentId": "l2-slides",
           "page": 7,
-          "facts": [
-            "percentiles"
-          ]
+          "facts": ["percentiles"]
         }
       ]
     },
@@ -449,16 +413,12 @@
         {
           "documentId": "l1-slides",
           "page": 7,
-          "facts": [
-            "Difficulty concentrating"
-          ]
+          "facts": ["Difficulty concentrating"]
         },
         {
           "documentId": "l2-slides",
           "page": 7,
-          "facts": [
-            "percentiles"
-          ]
+          "facts": ["percentiles"]
         }
       ]
     },
@@ -499,9 +459,7 @@
         {
           "documentId": "l1-government-insurance",
           "page": 5,
-          "facts": [
-            "serve the public interest"
-          ]
+          "facts": ["serve the public interest"]
         }
       ]
     },
@@ -515,9 +473,7 @@
         {
           "documentId": "l2-medicare-medicaid",
           "page": 9,
-          "facts": [
-            "joint federal-state program"
-          ]
+          "facts": ["joint federal-state program"]
         }
       ]
     },
@@ -531,16 +487,12 @@
         {
           "documentId": "l1-government-insurance",
           "page": 5,
-          "facts": [
-            "serve the public interest"
-          ]
+          "facts": ["serve the public interest"]
         },
         {
           "documentId": "l2-medicare-medicaid",
           "page": 9,
-          "facts": [
-            "joint federal-state program"
-          ]
+          "facts": ["joint federal-state program"]
         }
       ]
     },
@@ -581,9 +533,7 @@
         {
           "documentId": "l20-histamine-kinins",
           "page": 9,
-          "facts": [
-            "gastric acid secretion"
-          ]
+          "facts": ["gastric acid secretion"]
         }
       ]
     },
@@ -597,9 +547,7 @@
         {
           "documentId": "l21-antihistamines-slides",
           "page": 5,
-          "facts": [
-            "ETHANOLAMINE link = O"
-          ]
+          "facts": ["ETHANOLAMINE link = O"]
         }
       ]
     },
@@ -612,15 +560,38 @@
       "checks": [
         {
           "alternatives": [
-            { "documentId": "l21-antihistamines-study-pack", "page": 4, "facts": ["Which link atom defines the alkylamine class?", "Oxygen gives the ethanolamines"] },
-            { "documentId": "l21-antihistamines-slides", "page": 5, "facts": ["ETHANOLAMINE link = O", "ALKYLAMINE link = C"] },
-            { "documentId": "l21-antihistamines-slides", "page": 20, "facts": ["O \u2192 ethanolamine", "C \u2192 alkylamine"] }
+            {
+              "documentId": "l21-antihistamines-study-pack",
+              "page": 4,
+              "facts": [
+                "Which link atom defines the alkylamine class?",
+                "Oxygen gives the ethanolamines"
+              ]
+            },
+            {
+              "documentId": "l21-antihistamines-slides",
+              "page": 5,
+              "facts": ["ETHANOLAMINE link = O", "ALKYLAMINE link = C"]
+            },
+            {
+              "documentId": "l21-antihistamines-slides",
+              "page": 20,
+              "facts": ["O \u2192 ethanolamine", "C \u2192 alkylamine"]
+            }
           ]
         },
         {
           "alternatives": [
-            { "documentId": "l21-antihistamines-study-pack", "page": 11, "facts": ["carboxylic acid", "permanent negative charge"] },
-            { "documentId": "l21-antihistamines-study-pack", "page": 5, "facts": ["carboxylic acid", "both charges at once"] }
+            {
+              "documentId": "l21-antihistamines-study-pack",
+              "page": 11,
+              "facts": ["carboxylic acid", "permanent negative charge"]
+            },
+            {
+              "documentId": "l21-antihistamines-study-pack",
+              "page": 5,
+              "facts": ["carboxylic acid", "both charges at once"]
+            }
           ]
         }
       ]

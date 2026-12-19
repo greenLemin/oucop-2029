@@ -1,16 +1,36 @@
 import { backfillPublicHealthScores } from "@/lib/finals/attempts";
 import { findCourse, findDocument } from "@/lib/finals/catalog";
-import { config, errorResponse, FinalsError, json, requireOwner } from "@/lib/finals/db";
-import { corpusStatus, embeddingProbe, importCorpus, indexEmbeddingBatch, retrieveEvidence } from "@/lib/finals/corpus";
+import {
+  config,
+  errorResponse,
+  FinalsError,
+  json,
+  requireOwner,
+} from "@/lib/finals/db";
+import {
+  corpusStatus,
+  embeddingProbe,
+  importCorpus,
+  indexEmbeddingBatch,
+  retrieveEvidence,
+} from "@/lib/finals/corpus";
 import { probeBuilderProfile } from "@/lib/finals/custom-generator";
-import { decideQuestionReport, inspectQuestionReport, listQuestionReports, probeQuestionReport, retryQuestionReport, rollbackQuestionReport } from "@/lib/finals/question-reports";
+import {
+  decideQuestionReport,
+  inspectQuestionReport,
+  listQuestionReports,
+  probeQuestionReport,
+  retryQuestionReport,
+  rollbackQuestionReport,
+} from "@/lib/finals/question-reports";
 import { generateTutorReply, recordCall } from "@/lib/finals/tutor-ai";
 import { fileAvailable, importPdf, verifyStoredPdf } from "@/lib/finals/files";
 
 export const dynamic = "force-dynamic";
 
 async function access(request: Request) {
-  if (config.FINALS_MAINTENANCE !== "true") throw new FinalsError("Maintenance is closed.", 404);
+  if (config.FINALS_MAINTENANCE !== "true")
+    throw new FinalsError("Maintenance is closed.", 404);
   const user = await requireOwner(request);
   const search = new URL(request.url).searchParams;
   const course = findCourse(search.get("course") ?? "pharmacy-practice-iii");
@@ -20,30 +40,51 @@ async function access(request: Request) {
 
 function reportId(params: URLSearchParams) {
   const id = params.get("id");
-  if (!id || !/^[0-9a-f-]{36}$/i.test(id)) throw new FinalsError("Invalid question report.");
+  if (!id || !/^[0-9a-f-]{36}$/i.test(id))
+    throw new FinalsError("Invalid question report.");
   return id;
 }
 
 export async function GET(request: Request) {
   try {
     const search = new URL(request.url).searchParams;
-    if (search.get("view") === "question-reports" || search.get("view") === "question-report") {
+    if (
+      search.get("view") === "question-reports" ||
+      search.get("view") === "question-report"
+    ) {
       await requireOwner(request);
-      return json(search.get("view") === "question-reports" ? await listQuestionReports() : await inspectQuestionReport(reportId(search)));
+      return json(
+        search.get("view") === "question-reports"
+          ? await listQuestionReports()
+          : await inspectQuestionReport(reportId(search)),
+      );
     }
     if (search.get("view") === "verify-files") {
       await requireOwner(request);
       const course = findCourse(search.get("course") ?? "");
       if (!course) throw new FinalsError("This course is unavailable.", 404);
       const id = search.get("file");
-      const documents = id === null ? course.data.documents : course.data.documents.filter((doc) => doc.id === id);
-      if (!documents.length) throw new FinalsError("This course file is unavailable.", 404);
+      const documents =
+        id === null
+          ? course.data.documents
+          : course.data.documents.filter((doc) => doc.id === id);
+      if (!documents.length)
+        throw new FinalsError("This course file is unavailable.", 404);
       const files = [];
-      for (const doc of documents) files.push({ id: doc.id, verified: await verifyStoredPdf(course.id, doc) });
+      for (const doc of documents)
+        files.push({
+          id: doc.id,
+          verified: await verifyStoredPdf(course.id, doc),
+        });
       return json({ files });
     }
     const { course } = await access(request);
-    const files = await Promise.all(course.data.documents.map(async (doc) => ({ id: doc.id, available: await fileAvailable(course.id, doc) })));
+    const files = await Promise.all(
+      course.data.documents.map(async (doc) => ({
+        id: doc.id,
+        available: await fileAvailable(course.id, doc),
+      })),
+    );
     return json({ files, corpus: await corpusStatus(course.id) });
   } catch (error) {
     return errorResponse(error);
@@ -54,51 +95,125 @@ export async function POST(request: Request) {
   try {
     const params = new URL(request.url).searchParams;
     const action = params.get("action");
-    if (action === "question-report-probe" || action === "retry-question-report" || action === "rollback-question-report" || action === "approve-question-report" || action === "reject-question-report") {
+    if (
+      action === "question-report-probe" ||
+      action === "retry-question-report" ||
+      action === "rollback-question-report" ||
+      action === "approve-question-report" ||
+      action === "reject-question-report"
+    ) {
       const owner = await requireOwner(request);
-      if (action === "question-report-probe") return json(await probeQuestionReport(owner.userId));
+      if (action === "question-report-probe")
+        return json(await probeQuestionReport(owner.userId));
       const id = reportId(params);
-      return json(action === "retry-question-report" ? await retryQuestionReport(id) : action === "rollback-question-report" ? await rollbackQuestionReport(id) : await decideQuestionReport(id, action === "approve-question-report"));
+      return json(
+        action === "retry-question-report"
+          ? await retryQuestionReport(id)
+          : action === "rollback-question-report"
+            ? await rollbackQuestionReport(id)
+            : await decideQuestionReport(
+                id,
+                action === "approve-question-report",
+              ),
+      );
     }
     if (action === "builder-probe") {
       const owner = await requireOwner(request);
       const profile = params.get("profile");
       if (profile !== "primary" && profile !== "alternate")
-        throw new FinalsError("Choose the primary or alternate builder profile.", 400);
+        throw new FinalsError(
+          "Choose the primary or alternate builder profile.",
+          400,
+        );
       const cycle = Number.parseInt(params.get("cycle") ?? "1", 10);
-      if (![1, 2, 3].includes(cycle)) throw new FinalsError("Choose a builder canary cycle from one to three.", 400);
-      return json(await probeBuilderProfile(owner.userId, profile,
-        AbortSignal.any([request.signal, AbortSignal.timeout(160_000)]),
-        request.headers.get("cf-connecting-ip") ?? undefined, cycle));
+      if (![1, 2, 3].includes(cycle))
+        throw new FinalsError(
+          "Choose a builder canary cycle from one to three.",
+          400,
+        );
+      return json(
+        await probeBuilderProfile(
+          owner.userId,
+          profile,
+          AbortSignal.any([request.signal, AbortSignal.timeout(160_000)]),
+          request.headers.get("cf-connecting-ip") ?? undefined,
+          cycle,
+        ),
+      );
     }
     if (action === "regrade-php-q11") {
       await requireOwner(request);
       const cursor = params.get("cursor");
-      if (cursor && !/^[0-9a-f-]{36}$/i.test(cursor)) throw new FinalsError("Invalid results cursor.");
+      if (cursor && !/^[0-9a-f-]{36}$/i.test(cursor))
+        throw new FinalsError("Invalid results cursor.");
       return json(await backfillPublicHealthScores(cursor ?? undefined));
     }
     const { search, course, user } = await access(request);
     if (search.get("action") === "probe") {
-      if (course.customOnly) throw new FinalsError("Use the custom exam builder to check this course.", 404);
+      if (course.customOnly)
+        throw new FinalsError(
+          "Use the custom exam builder to check this course.",
+          404,
+        );
       const profile = search.get("profile");
-      if (profile !== null && profile !== "primary" && profile !== "alternate") throw new FinalsError("Choose a configured model profile.");
-      const question = course.id === "pharmacokinetics" ? "How does the course define AUC in noncompartmental analysis?" : "What makes an ointment an occlusive vehicle in the course material?";
-      const evidence = (await retrieveEvidence({ course: course.id, data: course.data, customOnly: course.customOnly }, question, undefined, { purpose: "teaching", signal: request.signal })).slice(0, 3);
-      const reply = await generateTutorReply({ user: user.userId, courseTitle: course.title, mode: "ask", question, evidence, history: [], context: "",
-        signal: request.signal, pool: "diagnostic", diagnosticProfile: profile ?? undefined,
-        clientIp: request.headers.get("cf-connecting-ip") ?? undefined });
-      if (reply.status !== "grounded" || !reply.sources?.length) throw new FinalsError("The model did not return a grounded answer with a verified citation.", 503);
+      if (profile !== null && profile !== "primary" && profile !== "alternate")
+        throw new FinalsError("Choose a configured model profile.");
+      const question =
+        course.id === "pharmacokinetics"
+          ? "How does the course define AUC in noncompartmental analysis?"
+          : "What makes an ointment an occlusive vehicle in the course material?";
+      const evidence = (
+        await retrieveEvidence(
+          {
+            course: course.id,
+            data: course.data,
+            customOnly: course.customOnly,
+          },
+          question,
+          undefined,
+          { purpose: "teaching", signal: request.signal },
+        )
+      ).slice(0, 3);
+      const reply = await generateTutorReply({
+        user: user.userId,
+        courseTitle: course.title,
+        mode: "ask",
+        question,
+        evidence,
+        history: [],
+        context: "",
+        signal: request.signal,
+        pool: "diagnostic",
+        diagnosticProfile: profile ?? undefined,
+        clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+      });
+      if (reply.status !== "grounded" || !reply.sources?.length)
+        throw new FinalsError(
+          "The model did not return a grounded answer with a verified citation.",
+          503,
+        );
       return json(reply);
     }
     if (search.get("action") === "import-corpus")
-      return json(await importCorpus({ course: course.id, data: course.data, customOnly: course.customOnly }, request));
+      return json(
+        await importCorpus(
+          {
+            course: course.id,
+            data: course.data,
+            customOnly: course.customOnly,
+          },
+          request,
+        ),
+      );
     if (search.get("action") === "probe-embedding") {
       await recordCall(user.userId, "diagnostic");
       return json(await embeddingProbe());
     }
-    if (search.get("action") === "embed-corpus") return json(await indexEmbeddingBatch(course.id));
+    if (search.get("action") === "embed-corpus")
+      return json(await indexEmbeddingBatch(course.id));
     const document = findDocument(course.data, search.get("file") ?? "");
-    if (!document) throw new FinalsError("This course file is unavailable.", 404);
+    if (!document)
+      throw new FinalsError("This course file is unavailable.", 404);
     await importPdf(course.id, document, request);
     return json({ id: document.id, available: true });
   } catch (error) {

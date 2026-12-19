@@ -51,11 +51,27 @@ assert.equal(resolveNextTrapFocusIndex(0, 0, false), null);
 
 // 4. Exam single-key shortcuts: form/interactive controls suppress shortcuts and
 //    the character-shortcut preference has an explicit persisted opt-out.
-for (const token of ["input", "textarea", "select", "button", "a[href]", "summary", "[contenteditable", "[role]", "dialog[open]"]) {
-  assert.ok(EXAM_SHORTCUT_BLOCK_SELECTOR.includes(token), `shortcut blocker includes ${token}`);
+for (const token of [
+  "input",
+  "textarea",
+  "select",
+  "button",
+  "a[href]",
+  "summary",
+  "[contenteditable",
+  "[role]",
+  "dialog[open]",
+]) {
+  assert.ok(
+    EXAM_SHORTCUT_BLOCK_SELECTOR.includes(token),
+    `shortcut blocker includes ${token}`,
+  );
 }
 assert.equal(
-  isExamShortcutBlockedTarget({ closest: (selector) => selector === EXAM_SHORTCUT_BLOCK_SELECTOR ? {} : null }),
+  isExamShortcutBlockedTarget({
+    closest: (selector) =>
+      selector === EXAM_SHORTCUT_BLOCK_SELECTOR ? {} : null,
+  }),
   true,
   "form controls, links, buttons, summaries, contenteditable and role elements block shortcuts",
 );
@@ -71,8 +87,16 @@ assert.equal(
 );
 assert.equal(isExamShortcutBlockedTarget({ closest: () => null }), false);
 assert.equal(isExamShortcutBlockedTarget(null), false);
-assert.equal(parseShortcutPreference(null), true, "shortcuts are enabled by default");
+assert.equal(
+  parseShortcutPreference(null),
+  true,
+  "shortcuts are enabled by default",
+);
 assert.equal(parseShortcutPreference("on"), true);
-assert.equal(parseShortcutPreference("off"), false, "explicit opt-out persists");
+assert.equal(
+  parseShortcutPreference("off"),
+  false,
+  "explicit opt-out persists",
+);
 
 console.log("All accessibility hook unit assertions passed.");

@@ -14,7 +14,10 @@ export type SavedExamMenuItem = {
   separatorBefore?: boolean;
 };
 
-function focusMenuItem(panel: HTMLDivElement | null, direction: "first" | "last" | "next" | "prev") {
+function focusMenuItem(
+  panel: HTMLDivElement | null,
+  direction: "first" | "last" | "next" | "prev",
+) {
   if (!panel) return;
   const items = Array.from(
     panel.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])'),
@@ -45,7 +48,10 @@ export function SavedExamMenu({
   items: SavedExamMenuItem[];
   onSelect: (key: string) => void;
 }) {
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({ placement: "bottom", align: "end" });
+  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({
+    placement: "bottom",
+    align: "end",
+  });
   const label = `More actions for ${examTitle}`;
 
   useEffect(() => {
@@ -61,7 +67,8 @@ export function SavedExamMenu({
   function handleTriggerKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
-    const panel = popoverRef.current as (HTMLDivElement & { showPopover?: () => void }) | null;
+    const panel = popoverRef.current as
+      (HTMLDivElement & { showPopover?: () => void }) | null;
     if (!panel) return;
     if (!panel.matches(":popover-open")) {
       panel.showPopover?.();
@@ -118,10 +125,15 @@ export function SavedExamMenu({
       >
         {items.map((item) => (
           <div key={item.key} role="none">
-            {item.separatorBefore && <hr className="app-popover-sep" role="separator" />}
+            {item.separatorBefore && (
+              <hr className="app-popover-sep" role="separator" />
+            )}
             {item.href ? (
               <a
-                className={"app-popover-item" + (item.tone === "danger" ? " is-danger" : "")}
+                className={
+                  "app-popover-item" +
+                  (item.tone === "danger" ? " is-danger" : "")
+                }
                 href={item.href}
                 role="menuitem"
                 onClick={close}
@@ -131,7 +143,10 @@ export function SavedExamMenu({
             ) : (
               <button
                 type="button"
-                className={"app-popover-item" + (item.tone === "danger" ? " is-danger" : "")}
+                className={
+                  "app-popover-item" +
+                  (item.tone === "danger" ? " is-danger" : "")
+                }
                 role="menuitem"
                 disabled={item.disabled}
                 onClick={() => {
@@ -177,15 +192,19 @@ function ReplaceQuestionForm({
           await onConfirm(questionNumber);
           onClose();
         } catch (cause) {
-          setError(cause instanceof Error ? cause.message : "Could not create a replacement copy.");
+          setError(
+            cause instanceof Error
+              ? cause.message
+              : "Could not create a replacement copy.",
+          );
         } finally {
           setBusy(false);
         }
       }}
     >
       <p className="app-dialog-copy">
-        Choose a question in “{examTitle}” to replace. A new copy will be created with the updated
-        question.
+        Choose a question in “{examTitle}” to replace. A new copy will be
+        created with the updated question.
       </p>
       <label className="field">
         <span>Question number</span>
@@ -208,7 +227,12 @@ function ReplaceQuestionForm({
         </p>
       )}
       <div className="app-dialog-actions">
-        <button type="button" className="button secondary" disabled={busy} onClick={onClose}>
+        <button
+          type="button"
+          className="button secondary"
+          disabled={busy}
+          onClick={onClose}
+        >
           Cancel
         </button>
         <button type="submit" className="button primary" disabled={busy}>

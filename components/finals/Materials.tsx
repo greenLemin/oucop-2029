@@ -2,7 +2,14 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import { ChevronDown, Download, FileText, Search, X, Sparkles } from "lucide-react";
+import {
+  ChevronDown,
+  Download,
+  FileText,
+  Search,
+  X,
+  Sparkles,
+} from "lucide-react";
 import { sourceLink } from "@/lib/finals/links";
 import type { DocumentSummary, Source } from "@/lib/finals/types";
 import { useCitationDrawer } from "./citation-drawer-context";
@@ -52,13 +59,18 @@ function StudyMenu({
   documents: DocumentSummary[];
 }) {
   const router = useRouter();
-  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({ placement: "bottom", align: "end" });
+  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({
+    placement: "bottom",
+    align: "end",
+  });
   const [page, setPage] = useState("");
   const [compare, setCompare] = useState("");
   const tutorHref = (mode: string) =>
     `/courses/${encodeURIComponent(course)}?view=tutor&document=${encodeURIComponent(doc.id)}&mode=${mode}`;
   const compareOptions = documents.filter(
-    (other) => other.id !== doc.id && !["exam", "exam-key", "assignment-key"].includes(other.kind),
+    (other) =>
+      other.id !== doc.id &&
+      !["exam", "exam-key", "assignment-key"].includes(other.kind),
   );
 
   function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -95,13 +107,46 @@ function StudyMenu({
         aria-label={`Study menu for ${doc.title}`}
         role="group"
       >
-        <nav aria-label={`Study actions for ${doc.title}`} className={styles.studyNav}>
+        <nav
+          aria-label={`Study actions for ${doc.title}`}
+          className={styles.studyNav}
+        >
           <div className={styles.studyModes}>
-            <a className="app-popover-item" href={tutorHref("ask")} onClick={close}>Ask</a>
-            <a className="app-popover-item" href={tutorHref("guide")} onClick={close}>Study guide</a>
-            <a className="app-popover-item" href={tutorHref("quiz")} onClick={close}>Quiz me</a>
-            <a className="app-popover-item" href={tutorHref("cards")} onClick={close}>Flashcards</a>
-            <a className="app-popover-item" href={tutorHref("teach")} onClick={close}>Teach-back</a>
+            <a
+              className="app-popover-item"
+              href={tutorHref("ask")}
+              onClick={close}
+            >
+              Ask
+            </a>
+            <a
+              className="app-popover-item"
+              href={tutorHref("guide")}
+              onClick={close}
+            >
+              Study guide
+            </a>
+            <a
+              className="app-popover-item"
+              href={tutorHref("quiz")}
+              onClick={close}
+            >
+              Quiz me
+            </a>
+            <a
+              className="app-popover-item"
+              href={tutorHref("cards")}
+              onClick={close}
+            >
+              Flashcards
+            </a>
+            <a
+              className="app-popover-item"
+              href={tutorHref("teach")}
+              onClick={close}
+            >
+              Teach-back
+            </a>
           </div>
           <hr className="app-popover-sep" />
           <form className={styles.studyForm} onSubmit={onSubmit}>
@@ -126,11 +171,15 @@ function StudyMenu({
               >
                 <option value="">None</option>
                 {compareOptions.map((other) => (
-                  <option value={other.id} key={other.id}>{other.title}</option>
+                  <option value={other.id} key={other.id}>
+                    {other.title}
+                  </option>
                 ))}
               </select>
             </label>
-            <button type="submit" className="button secondary small">Open Tutor</button>
+            <button type="submit" className="button secondary small">
+              Open Tutor
+            </button>
           </form>
         </nav>
       </div>
@@ -138,34 +187,75 @@ function StudyMenu({
   );
 }
 
-export function Materials({ course, documents }: { course: string; documents: DocumentSummary[] }) {
+export function Materials({
+  course,
+  documents,
+}: {
+  course: string;
+  documents: DocumentSummary[];
+}) {
   const { openCitation, activeCitation, currentPage } = useCitationDrawer();
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
-  const [search, setSearch] = useState<{ query: string; group: string; matches: SearchMatch[]; error?: string }>();
+  const [search, setSearch] = useState<{
+    query: string;
+    group: string;
+    matches: SearchMatch[];
+    error?: string;
+  }>();
   const normalized = query.trim().toLowerCase();
-  const docs = documents.filter(
-    (doc) =>
-      (groupFilter === "all" || doc.group === groupFilter) &&
-      [doc.title, doc.group, kinds[doc.kind]].some((value) => value?.toLowerCase().includes(normalized)),
-  ).sort((a, b) => {
-    if (!normalized) return 0;
-    const rank = (title: string) => title.toLowerCase() === normalized ? 0 : title.toLowerCase().startsWith(normalized) ? 1 : title.toLowerCase().includes(normalized) ? 2 : 3;
-    return rank(a.title) - rank(b.title) || a.title.localeCompare(b.title);
-  });
+  const docs = documents
+    .filter(
+      (doc) =>
+        (groupFilter === "all" || doc.group === groupFilter) &&
+        [doc.title, doc.group, kinds[doc.kind]].some((value) =>
+          value?.toLowerCase().includes(normalized),
+        ),
+    )
+    .sort((a, b) => {
+      if (!normalized) return 0;
+      const rank = (title: string) =>
+        title.toLowerCase() === normalized
+          ? 0
+          : title.toLowerCase().startsWith(normalized)
+            ? 1
+            : title.toLowerCase().includes(normalized)
+              ? 2
+              : 3;
+      return rank(a.title) - rank(b.title) || a.title.localeCompare(b.title);
+    });
   const groups = [...new Set(documents.map((doc) => doc.group))].sort(
     (a, b) => Number(b === "Practice exams") - Number(a === "Practice exams"),
   );
-  const shownGroups = groupFilter === "all" ? groups : groups.filter((group) => group === groupFilter);
+  const shownGroups =
+    groupFilter === "all"
+      ? groups
+      : groups.filter((group) => group === groupFilter);
 
   useEffect(() => {
     if (normalized.length < 2) return;
     const controller = new AbortController();
     const timeout = window.setTimeout(() => {
-      void getData<{ matches: SearchMatch[] }>(course, { view: "materials", q: normalized, ...(groupFilter !== "all" ? { group: groupFilter } : {}) }, controller.signal)
-        .then(({ matches }) => setSearch({ group: groupFilter, query: normalized, matches }))
+      void getData<{ matches: SearchMatch[] }>(
+        course,
+        {
+          view: "materials",
+          q: normalized,
+          ...(groupFilter !== "all" ? { group: groupFilter } : {}),
+        },
+        controller.signal,
+      )
+        .then(({ matches }) =>
+          setSearch({ group: groupFilter, query: normalized, matches }),
+        )
         .catch((cause) => {
-          if (!controller.signal.aborted) setSearch({ group: groupFilter, query: normalized, matches: [], error: messageFrom(cause) });
+          if (!controller.signal.aborted)
+            setSearch({
+              group: groupFilter,
+              query: normalized,
+              matches: [],
+              error: messageFrom(cause),
+            });
         });
     }, 230);
     return () => {
@@ -174,7 +264,12 @@ export function Materials({ course, documents }: { course: string; documents: Do
     };
   }, [course, normalized, groupFilter]);
 
-  const active = search?.query === normalized && search.group === groupFilter && normalized.length >= 2 ? search : undefined;
+  const active =
+    search?.query === normalized &&
+    search.group === groupFilter &&
+    normalized.length >= 2
+      ? search
+      : undefined;
 
   return (
     <div className={`workspace ${styles.materials}`}>
@@ -182,7 +277,9 @@ export function Materials({ course, documents }: { course: string; documents: Do
         <div className="panel-split">
           <div>
             <h2 id="materials-heading">Course materials</h2>
-            <p>Search lecture text or open any PDF directly to the cited page.</p>
+            <p>
+              Search lecture text or open any PDF directly to the cited page.
+            </p>
           </div>
           <span className="meta-pill">{documents.length} PDFs</span>
         </div>
@@ -211,25 +308,39 @@ export function Materials({ course, documents }: { course: string; documents: Do
           )}
         </div>
 
-        <label className={"field " + styles.groups}>Material group
-          <select value={groupFilter} onChange={event => setGroupFilter(event.target.value)}>
+        <label className={"field " + styles.groups}>
+          Material group
+          <select
+            value={groupFilter}
+            onChange={(event) => setGroupFilter(event.target.value)}
+          >
             <option value="all">All materials</option>
-            {groups.map(group => <option key={group} value={group}>{group}</option>)}
+            {groups.map((group) => (
+              <option key={group} value={group}>
+                {group}
+              </option>
+            ))}
           </select>
         </label>
 
         {normalized.length >= 2 && (
-          <section aria-labelledby="materials-text-heading" style={{ marginTop: "1.1rem" }}>
+          <section
+            aria-labelledby="materials-text-heading"
+            style={{ marginTop: "1.1rem" }}
+          >
             <div className="panel-split">
               <h3 id="materials-text-heading">Matches in course text</h3>
               {active && !active.error && (
                 <span className="count">
-                  {active.matches.length} {active.matches.length === 1 ? "passage" : "passages"}
+                  {active.matches.length}{" "}
+                  {active.matches.length === 1 ? "passage" : "passages"}
                 </span>
               )}
             </div>
             <p className="sr-only" role="status">
-              {active && !active.error ? active.matches.length + " matching course text excerpts." : ""}
+              {active && !active.error
+                ? active.matches.length + " matching course text excerpts."
+                : ""}
             </p>
             {!active ? (
               <Notice>Searching course text…</Notice>
@@ -239,9 +350,16 @@ export function Materials({ course, documents }: { course: string; documents: Do
               <div className="excerpt-cards">
                 {active.matches.map((match) => (
                   <article className="excerpt-card" key={match.id}>
-                    <SourceLinks course={course} sources={[match.source]} highlightQuery={normalized} />
+                    <SourceLinks
+                      course={course}
+                      sources={[match.source]}
+                      highlightQuery={normalized}
+                    />
                     <p className="excerpt">
-                      <HighlightText text={sanitizeDisplaySnippet(match.text)} query={normalized} />
+                      <HighlightText
+                        text={sanitizeDisplaySnippet(match.text)}
+                        query={normalized}
+                      />
                     </p>
                   </article>
                 ))}
@@ -266,24 +384,47 @@ export function Materials({ course, documents }: { course: string; documents: Do
 
         <div className="material-groups">
           {shownGroups.map((group) => {
-            const pairExams = ["Practice exams", "Earlier practice exams", "Mock exams"].includes(group);
+            const pairExams = [
+              "Practice exams",
+              "Earlier practice exams",
+              "Mock exams",
+            ].includes(group);
             const items = docs.filter((doc) => doc.group === group);
             if (!items.length) return null;
             const sorted = [...items].sort((a, b) => {
-              const order = ["slide", "handout", "assignment", "assignment-key", "case", "reference", "drugs"];
-              return pairExams ? a.id.localeCompare(b.id) : order.indexOf(a.kind) - order.indexOf(b.kind);
+              const order = [
+                "slide",
+                "handout",
+                "assignment",
+                "assignment-key",
+                "case",
+                "reference",
+                "drugs",
+              ];
+              return pairExams
+                ? a.id.localeCompare(b.id)
+                : order.indexOf(a.kind) - order.indexOf(b.kind);
             });
-            const pairs =
-              pairExams
-                ? sorted
-                    .filter((doc) => doc.kind === "exam")
-                    .map((exam) => ({
-                      exam,
-                      key: sorted.find((doc) => doc.kind === "exam-key" && doc.id === exam.id + "-key"),
-                    }))
-                : [];
-            const pairedIds = new Set(pairs.flatMap(({ exam, key }) => [exam.id, ...(key ? [key.id] : [])]));
-            const unpaired = pairExams ? sorted.filter((doc) => !pairedIds.has(doc.id)) : sorted;
+            const pairs = pairExams
+              ? sorted
+                  .filter((doc) => doc.kind === "exam")
+                  .map((exam) => ({
+                    exam,
+                    key: sorted.find(
+                      (doc) =>
+                        doc.kind === "exam-key" && doc.id === exam.id + "-key",
+                    ),
+                  }))
+              : [];
+            const pairedIds = new Set(
+              pairs.flatMap(({ exam, key }) => [
+                exam.id,
+                ...(key ? [key.id] : []),
+              ]),
+            );
+            const unpaired = pairExams
+              ? sorted.filter((doc) => !pairedIds.has(doc.id))
+              : sorted;
 
             return (
               <details
@@ -296,89 +437,152 @@ export function Materials({ course, documents }: { course: string; documents: Do
                   <span className="meta-pill">
                     {items.length} {items.length === 1 ? "PDF" : "PDFs"}
                   </span>
-                  <ChevronDown size={17} className="accordion-chevron" aria-hidden="true" />
+                  <ChevronDown
+                    size={17}
+                    className="accordion-chevron"
+                    aria-hidden="true"
+                  />
                 </summary>
                 <ul className="content-list">
                   {pairs.map(({ exam, key }) => {
-                    const isExamActive = activeCitation?.course === course && activeCitation?.documentId === exam.id;
-                    const isKeyActive = Boolean(key && activeCitation?.course === course && activeCitation?.documentId === key.id);
+                    const isExamActive =
+                      activeCitation?.course === course &&
+                      activeCitation?.documentId === exam.id;
+                    const isKeyActive = Boolean(
+                      key &&
+                      activeCitation?.course === course &&
+                      activeCitation?.documentId === key.id,
+                    );
                     const isRowActive = isExamActive || isKeyActive;
-                    const activeLabel = isKeyActive && key ? key.title : exam.title;
+                    const activeLabel =
+                      isKeyActive && key ? key.title : exam.title;
                     return (
-                    <li className={`content-row material-row material-pair${isRowActive ? ` ${styles.activeRow}` : ""}`} key={exam.id}>
-                      <FileText className="file-icon" size={19} aria-hidden="true" />
-                      <div>
-                        <strong>{exam.title}</strong>
-                        {isRowActive && (
-                          <div>
-                            <span className={styles.activePill}>
-                              {activeLabel} · p. {currentPage}
-                            </span>
-                          </div>
-                        )}
-                        <p>
-                          Practice exam · {exam.pages} pages
-                          {key ? ` · Answer key · ${key.pages} pages` : ""}
-                        </p>
-                      </div>
-                      <span className="button-row material-pair-actions">
-                        <button
-                          type="button"
-                          className="button primary small"
-                          aria-label={"Open practice exam: " + exam.title}
-                          onClick={(event) =>
-                            openCitation(
-                              { course, documentId: exam.id, page: 1, label: exam.title },
-                              event.currentTarget,
-                            )
-                          }
-                        >
-                          Exam
-                        </button>
-                        <a
-                          download className="icon-button material-download-btn"
-                          href={sourceLink(course, { documentId: exam.id, page: null, label: exam.title }, true)}
-                          title="Download exam"
-                          aria-label={"Download practice exam: " + exam.title}
-                        >
-                          <Download size={16} aria-hidden="true" />
-                        </a>
-                        {key && (
-                          <>
-                            <button
-                              type="button"
-                              className="button secondary small"
-                              aria-label={"Open answer key: " + key.title}
-                              onClick={(event) =>
-                                openCitation(
-                                  { course, documentId: key.id, page: 1, label: key.title },
-                                  event.currentTarget,
-                                )
-                              }
-                            >
-                              Key
-                            </button>
-                            <a
-                              download className="icon-button material-download-btn"
-                              href={sourceLink(course, { documentId: key.id, page: null, label: key.title }, true)}
-                              title="Download answer key"
-                              aria-label={"Download answer key: " + key.title}
-                            >
-                              <Download size={16} aria-hidden="true" />
-                            </a>
-                          </>
-                        )}
-                      </span>
-                    </li>
-                  );
+                      <li
+                        className={`content-row material-row material-pair${isRowActive ? ` ${styles.activeRow}` : ""}`}
+                        key={exam.id}
+                      >
+                        <FileText
+                          className="file-icon"
+                          size={19}
+                          aria-hidden="true"
+                        />
+                        <div>
+                          <strong>{exam.title}</strong>
+                          {isRowActive && (
+                            <div>
+                              <span className={styles.activePill}>
+                                {activeLabel} · p. {currentPage}
+                              </span>
+                            </div>
+                          )}
+                          <p>
+                            Practice exam · {exam.pages} pages
+                            {key ? ` · Answer key · ${key.pages} pages` : ""}
+                          </p>
+                        </div>
+                        <span className="button-row material-pair-actions">
+                          <button
+                            type="button"
+                            className="button primary small"
+                            aria-label={"Open practice exam: " + exam.title}
+                            onClick={(event) =>
+                              openCitation(
+                                {
+                                  course,
+                                  documentId: exam.id,
+                                  page: 1,
+                                  label: exam.title,
+                                },
+                                event.currentTarget,
+                              )
+                            }
+                          >
+                            Exam
+                          </button>
+                          <a
+                            download
+                            className="icon-button material-download-btn"
+                            href={sourceLink(
+                              course,
+                              {
+                                documentId: exam.id,
+                                page: null,
+                                label: exam.title,
+                              },
+                              true,
+                            )}
+                            title="Download exam"
+                            aria-label={"Download practice exam: " + exam.title}
+                          >
+                            <Download size={16} aria-hidden="true" />
+                          </a>
+                          {key && (
+                            <>
+                              <button
+                                type="button"
+                                className="button secondary small"
+                                aria-label={"Open answer key: " + key.title}
+                                onClick={(event) =>
+                                  openCitation(
+                                    {
+                                      course,
+                                      documentId: key.id,
+                                      page: 1,
+                                      label: key.title,
+                                    },
+                                    event.currentTarget,
+                                  )
+                                }
+                              >
+                                Key
+                              </button>
+                              <a
+                                download
+                                className="icon-button material-download-btn"
+                                href={sourceLink(
+                                  course,
+                                  {
+                                    documentId: key.id,
+                                    page: null,
+                                    label: key.title,
+                                  },
+                                  true,
+                                )}
+                                title="Download answer key"
+                                aria-label={"Download answer key: " + key.title}
+                              >
+                                <Download size={16} aria-hidden="true" />
+                              </a>
+                            </>
+                          )}
+                        </span>
+                      </li>
+                    );
                   })}
                   {unpaired.map((doc) => {
-                    const source = { documentId: doc.id, page: null, label: doc.title };
-                    const studyable = !["exam", "exam-key", "assignment-key"].includes(doc.kind);
-                    const isDocActive = activeCitation?.course === course && activeCitation?.documentId === doc.id;
+                    const source = {
+                      documentId: doc.id,
+                      page: null,
+                      label: doc.title,
+                    };
+                    const studyable = ![
+                      "exam",
+                      "exam-key",
+                      "assignment-key",
+                    ].includes(doc.kind);
+                    const isDocActive =
+                      activeCitation?.course === course &&
+                      activeCitation?.documentId === doc.id;
                     return (
-                      <li className={`content-row material-row${isDocActive ? ` ${styles.activeRow}` : ""}`} key={doc.id}>
-                        <FileText className="file-icon" size={19} aria-hidden="true" />
+                      <li
+                        className={`content-row material-row${isDocActive ? ` ${styles.activeRow}` : ""}`}
+                        key={doc.id}
+                      >
+                        <FileText
+                          className="file-icon"
+                          size={19}
+                          aria-hidden="true"
+                        />
                         <div>
                           <strong>{doc.title}</strong>
                           {isDocActive && (
@@ -389,8 +593,10 @@ export function Materials({ course, documents }: { course: string; documents: Do
                             </div>
                           )}
                           <p>
-                            <span className="document-kind">{kinds[doc.kind] ?? "Course file"}</span> · {doc.pages}{" "}
-                            {doc.pages === 1 ? "page" : "pages"}
+                            <span className="document-kind">
+                              {kinds[doc.kind] ?? "Course file"}
+                            </span>{" "}
+                            · {doc.pages} {doc.pages === 1 ? "page" : "pages"}
                           </p>
                         </div>
                         <span className={`button-row ${styles.rowActions}`}>
@@ -400,16 +606,28 @@ export function Materials({ course, documents }: { course: string; documents: Do
                             aria-label={"Open PDF: " + doc.title}
                             onClick={(event) =>
                               openCitation(
-                                { course, documentId: doc.id, page: 1, label: doc.title },
+                                {
+                                  course,
+                                  documentId: doc.id,
+                                  page: 1,
+                                  label: doc.title,
+                                },
                                 event.currentTarget,
                               )
                             }
                           >
                             Open
                           </button>
-                          {studyable && <StudyMenu course={course} doc={doc} documents={documents} />}
+                          {studyable && (
+                            <StudyMenu
+                              course={course}
+                              doc={doc}
+                              documents={documents}
+                            />
+                          )}
                           <a
-                            download className="icon-button material-download-btn"
+                            download
+                            className="icon-button material-download-btn"
                             href={sourceLink(course, source, true)}
                             title="Download PDF"
                             aria-label={"Download PDF: " + doc.title}

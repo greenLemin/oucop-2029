@@ -11,7 +11,10 @@ export function normalizeClientTabId(clientTabId?: string): string | undefined {
   return CLIENT_TAB_ID_PATTERN.test(trimmed) ? trimmed : undefined;
 }
 
-export function encodeLeaseToken(clientTabId?: string, token = crypto.randomUUID()): string {
+export function encodeLeaseToken(
+  clientTabId?: string,
+  token = crypto.randomUUID(),
+): string {
   const normalized = normalizeClientTabId(clientTabId);
   return normalized ? `${normalized}:${token}` : token;
 }
@@ -30,7 +33,9 @@ export function leaseOwnerFromToken(
 export function getClientTabId(): string {
   if (typeof window !== "undefined") {
     try {
-      const existing = normalizeClientTabId(window.sessionStorage.getItem(TAB_ID_STORAGE_KEY) ?? undefined);
+      const existing = normalizeClientTabId(
+        window.sessionStorage.getItem(TAB_ID_STORAGE_KEY) ?? undefined,
+      );
       if (existing) return existing;
       const created = crypto.randomUUID();
       window.sessionStorage.setItem(TAB_ID_STORAGE_KEY, created);
@@ -42,13 +47,22 @@ export function getClientTabId(): string {
   return (fallbackTabId ??= crypto.randomUUID());
 }
 
-export function buildProgressPercent(readyCount: number, total: number): number {
+export function buildProgressPercent(
+  readyCount: number,
+  total: number,
+): number {
   if (!Number.isFinite(total) || total <= 0) return 0;
-  return Math.min(100, Math.max(0, Math.round((Math.max(0, readyCount) / total) * 100)));
+  return Math.min(
+    100,
+    Math.max(0, Math.round((Math.max(0, readyCount) / total) * 100)),
+  );
 }
 
 export function formatElapsedTime(elapsedSeconds: number): string {
-  const safe = Math.max(0, Math.floor(Number.isFinite(elapsedSeconds) ? elapsedSeconds : 0));
+  const safe = Math.max(
+    0,
+    Math.floor(Number.isFinite(elapsedSeconds) ? elapsedSeconds : 0),
+  );
   const hours = Math.floor(safe / 3600);
   const minutes = Math.floor((safe % 3600) / 60);
   const seconds = safe % 60;
@@ -76,7 +90,8 @@ export function formatProviderProgress(
       ? `${label} (attempt ${progress.attempts} of ${limit})`
       : `${label} (attempt ${progress.attempts})`;
   }
-  if (stage === "verifying") return "Checking questions against course evidence";
+  if (stage === "verifying")
+    return "Checking questions against course evidence";
   if (stage === "drafting") return "Drafting questions from course slides";
   if (stage === "ready") return "Ready";
   return "Building your exam";

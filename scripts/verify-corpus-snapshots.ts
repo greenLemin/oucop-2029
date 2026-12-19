@@ -15,11 +15,22 @@ type Fixture = {
   };
   courses: Map<string, { id: string; manifest: string; revision: string }>;
   documents: Map<string, { id: string; sha256: string; pages: number }[]>;
-  pages: Map<string, { documentId: string; page: number; purpose: string; text: string }[]>;
-  rpc: (name: string, args: Record<string, unknown>) => Promise<{ data?: unknown; error?: { message?: string; code?: string } | null }>;
+  pages: Map<
+    string,
+    { documentId: string; page: number; purpose: string; text: string }[]
+  >;
+  rpc: (
+    name: string,
+    args: Record<string, unknown>,
+  ) => Promise<{
+    data?: unknown;
+    error?: { message?: string; code?: string } | null;
+  }>;
 };
 
-const globalFixture = globalThis as typeof globalThis & { __corpusFixture: Fixture };
+const globalFixture = globalThis as typeof globalThis & {
+  __corpusFixture: Fixture;
+};
 globalFixture.__corpusFixture = {
   config: {},
   bucket: {
@@ -49,15 +60,23 @@ const bundled = await build({
       name: "corpus-fixture",
       setup(builder) {
         builder.onResolve({ filter: /^\.\/db$/ }, (args) => {
-          if (args.importer.includes("/lib/finals/")) return { path: "finals-db", namespace: "fixture" };
+          if (args.importer.includes("/lib/finals/"))
+            return { path: "finals-db", namespace: "fixture" };
           return undefined;
         });
-        builder.onResolve({ filter: /^@\/db$/ }, () => ({ path: "database", namespace: "fixture" }));
+        builder.onResolve({ filter: /^@\/db$/ }, () => ({
+          path: "database",
+          namespace: "fixture",
+        }));
         builder.onResolve({ filter: /^\.\/catalog$/ }, (args) => {
-          if (args.importer.endsWith("/lib/finals/evidence.ts")) return { path: "catalog", namespace: "fixture" };
+          if (args.importer.endsWith("/lib/finals/evidence.ts"))
+            return { path: "catalog", namespace: "fixture" };
           return undefined;
         });
-        builder.onResolve({ filter: /^\.\/ai-admission$/ }, () => ({ path: "admission", namespace: "fixture" }));
+        builder.onResolve({ filter: /^\.\/ai-admission$/ }, () => ({
+          path: "admission",
+          namespace: "fixture",
+        }));
         builder.onLoad({ filter: /^finals-db$/, namespace: "fixture" }, () => ({
           contents: `
             const fixture = () => globalThis.__corpusFixture;
@@ -143,43 +162,68 @@ try {
   const modulePath = join(directory, "corpus.mjs");
   await writeFile(modulePath, bundled.outputFiles[0].text);
   const corpusModule = await import(modulePath);
-  const { manifestDigest, retrieveWorkspaceCourseEvidence, importCorpus } = corpusModule as {
-    manifestDigest(data: unknown): Promise<string>;
-    retrieveWorkspaceCourseEvidence(
-      scope: { course: string; data: unknown },
-      query: string,
-      selected: ReadonlySet<string> | undefined,
-      embedding: undefined,
-      signal: AbortSignal,
-      tutorPrompt?: string,
-      knownRevision?: string | null,
-    ): Promise<{ text: string; source: { documentId: string; page: number } }[]>;
-    importCorpus(scope: { course: string; data: unknown }, request: Request): Promise<{ revision: string }>;
-  };
+  const { manifestDigest, retrieveWorkspaceCourseEvidence, importCorpus } =
+    corpusModule as {
+      manifestDigest(data: unknown): Promise<string>;
+      retrieveWorkspaceCourseEvidence(
+        scope: { course: string; data: unknown },
+        query: string,
+        selected: ReadonlySet<string> | undefined,
+        embedding: undefined,
+        signal: AbortSignal,
+        tutorPrompt?: string,
+        knownRevision?: string | null,
+      ): Promise<
+        { text: string; source: { documentId: string; page: number } }[]
+      >;
+      importCorpus(
+        scope: { course: string; data: unknown },
+        request: Request,
+      ): Promise<{ revision: string }>;
+    };
 
   const makeData = (texts: string[], sha = "a".repeat(64)) => ({
-    documents: [{
-      id: "doc-1",
-      title: "Fixture Lecture",
-      file: "doc-1.pdf",
-      bytes: 10,
-      sha256: sha,
-      pages: texts.length,
-      group: "fixture",
-      kind: "slide",
-      relativePath: "doc-1.pdf",
-    }],
-    pages: texts.map((text, index) => ({ documentId: "doc-1", page: index + 1, text })),
+    documents: [
+      {
+        id: "doc-1",
+        title: "Fixture Lecture",
+        file: "doc-1.pdf",
+        bytes: 10,
+        sha256: sha,
+        pages: texts.length,
+        group: "fixture",
+        kind: "slide",
+        relativePath: "doc-1.pdf",
+      },
+    ],
+    pages: texts.map((text, index) => ({
+      documentId: "doc-1",
+      page: index + 1,
+      text,
+    })),
     objectives: [],
-    finalScope: { teaching: { "doc-1": true }, excludedObjectiveIds: [], topics: [] },
+    finalScope: {
+      teaching: { "doc-1": true },
+      excludedObjectiveIds: [],
+      topics: [],
+    },
   });
   const makeCorpus = (course: string, data: ReturnType<typeof makeData>) => ({
     course,
-    documents: data.documents.map(({ id, sha256, pages }) => ({ id, sha256, pages })),
+    documents: data.documents.map(({ id, sha256, pages }) => ({
+      id,
+      sha256,
+      pages,
+    })),
     pages: data.documents.flatMap((document) =>
       data.pages
         .filter((page) => page.documentId === document.id)
-        .map(({ documentId, page, text }) => ({ documentId, page, text, purpose: "teaching" as const })),
+        .map(({ documentId, page, text }) => ({
+          documentId,
+          page,
+          text,
+          purpose: "teaching" as const,
+        })),
     ),
   });
   const snapshotBody = (
@@ -198,11 +242,14 @@ try {
   const hashText = (text: string) =>
     createHash("sha256").update(text).digest("hex");
   const bodyRevision = (body: unknown) => hashText(JSON.stringify(body));
-  const snapshotObject = (body: unknown, options: {
-    size?: number;
-    customMetadata?: Record<string, string>;
-    json?: () => Promise<unknown>;
-  } = {}) => {
+  const snapshotObject = (
+    body: unknown,
+    options: {
+      size?: number;
+      customMetadata?: Record<string, string>;
+      json?: () => Promise<unknown>;
+    } = {},
+  ) => {
     const serialized = JSON.stringify(body);
     return {
       size: options.size ?? Buffer.byteLength(serialized),
@@ -231,16 +278,29 @@ try {
     };
   };
 
-  async function setupCourse(course: string, revision: string, data: ReturnType<typeof makeData>) {
+  async function setupCourse(
+    course: string,
+    revision: string,
+    data: ReturnType<typeof makeData>,
+  ) {
     const manifest = await manifestDigest(data);
-    globalFixture.__corpusFixture.courses.set(course, { id: course, manifest, revision });
+    globalFixture.__corpusFixture.courses.set(course, {
+      id: course,
+      manifest,
+      revision,
+    });
     globalFixture.__corpusFixture.documents.set(
       course,
       data.documents.map(({ id, sha256, pages }) => ({ id, sha256, pages })),
     );
     globalFixture.__corpusFixture.pages.set(
       course,
-      data.pages.map(({ documentId, page, text }) => ({ documentId, page, purpose: "teaching", text })),
+      data.pages.map(({ documentId, page, text }) => ({
+        documentId,
+        page,
+        purpose: "teaching",
+        text,
+      })),
     );
     return manifest;
   }
@@ -260,7 +320,9 @@ try {
       build: (_course, manifest, revision, valid) =>
         snapshotObject(valid.body, {
           customMetadata: { course: _course, manifest, revision },
-          json: async () => { throw new SyntaxError("bad json"); },
+          json: async () => {
+            throw new SyntaxError("bad json");
+          },
         }),
     },
     {
@@ -309,7 +371,8 @@ try {
             ...valid.body,
             pages: [
               {
-                ...(valid.body as { pages: Record<string, unknown>[] }).pages[0],
+                ...(valid.body as { pages: Record<string, unknown>[] })
+                  .pages[0],
                 text: "Tampered content not matching the revision hash.",
               },
             ],
@@ -368,7 +431,12 @@ try {
     const valid = validSnapshot(course, data, manifest, { omitMetadata: true });
     await setupCourse(course, valid.revision, data);
     globalFixture.__corpusFixture.pages.set(course, [
-      { documentId: "doc-1", page: 1, purpose: "teaching", text: "Database fallback should not win." },
+      {
+        documentId: "doc-1",
+        page: 1,
+        purpose: "teaching",
+        text: "Database fallback should not win.",
+      },
     ]);
     globalFixture.__corpusFixture.bucket = {
       get: async (key: string) => {
@@ -388,8 +456,16 @@ try {
       undefined,
       valid.revision,
     );
-    assert.ok(found.some((entry) => entry.text.includes("Snapshot marker r2-only text.")));
-    assert.ok(!found.some((entry) => entry.text.includes("Database fallback should not win")));
+    assert.ok(
+      found.some((entry) =>
+        entry.text.includes("Snapshot marker r2-only text."),
+      ),
+    );
+    assert.ok(
+      !found.some((entry) =>
+        entry.text.includes("Database fallback should not win"),
+      ),
+    );
   }
 
   // 2. Cache TTL/revision freshness: new revision bypasses warm cache and uses new snapshot.
@@ -431,15 +507,28 @@ try {
       undefined,
       v1.revision,
     );
-    assert.equal(reads.length, 1, "warm snapshot cache should avoid duplicate R2 read");
+    assert.equal(
+      reads.length,
+      1,
+      "warm snapshot cache should avoid duplicate R2 read",
+    );
     // A new revision must bypass the 30s TTL cache immediately.
     const dataV2 = makeData(["beta-only replacement marker"]);
     const manifestV2 = await manifestDigest(dataV2);
     const v2 = validSnapshot(course, dataV2, manifestV2);
-    globalFixture.__corpusFixture.courses.set(course, { id: course, manifest: manifestV2, revision: v2.revision });
+    globalFixture.__corpusFixture.courses.set(course, {
+      id: course,
+      manifest: manifestV2,
+      revision: v2.revision,
+    });
     globalFixture.__corpusFixture.pages.set(
       course,
-      dataV2.pages.map(({ documentId, page, text }) => ({ documentId, page, purpose: "teaching", text })),
+      dataV2.pages.map(({ documentId, page, text }) => ({
+        documentId,
+        page,
+        purpose: "teaching",
+        text,
+      })),
     );
     current = v2.object;
     const second = await retrieveWorkspaceCourseEvidence(
@@ -452,13 +541,28 @@ try {
       v2.revision,
     );
     assert.equal(reads.length, 2, "new revision must read the new snapshot");
-    assert.ok(second.some((entry) => entry.text.includes("beta-only replacement marker")));
-    assert.ok(!second.some((entry) => entry.text.includes("alpha-only marker")));
+    assert.ok(
+      second.some((entry) =>
+        entry.text.includes("beta-only replacement marker"),
+      ),
+    );
+    assert.ok(
+      !second.some((entry) => entry.text.includes("alpha-only marker")),
+    );
     // Also verify implicit revision lookup (no knownRevision) does not serve stale cache.
-    globalFixture.__corpusFixture.courses.set(course, { id: course, manifest: manifestV1, revision: v1.revision });
+    globalFixture.__corpusFixture.courses.set(course, {
+      id: course,
+      manifest: manifestV1,
+      revision: v1.revision,
+    });
     globalFixture.__corpusFixture.pages.set(
       course,
-      dataV1.pages.map(({ documentId, page, text }) => ({ documentId, page, purpose: "teaching", text })),
+      dataV1.pages.map(({ documentId, page, text }) => ({
+        documentId,
+        page,
+        purpose: "teaching",
+        text,
+      })),
     );
     current = v1.object;
     const third = await retrieveWorkspaceCourseEvidence(
@@ -499,36 +603,66 @@ try {
             store.set(keyName, value);
             puts.push({ key: keyName, options });
           },
-          delete: async (keyName: string) => { deletes.push(keyName); store.delete(keyName); },
+          delete: async (keyName: string) => {
+            deletes.push(keyName);
+            store.delete(keyName);
+          },
         },
       };
     };
-    const request = () => new Request("https://example.test/import", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(corpus),
-    });
+    const request = () =>
+      new Request("https://example.test/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(corpus),
+      });
 
     const preserved = makeBucket(new Map([[key, existing]]));
     globalFixture.__corpusFixture.bucket = preserved.bucket;
-    globalFixture.__corpusFixture.rpc = async () => ({ data: null, error: { message: "replace failed" } });
-    await assert.rejects(() => importCorpus({ course, data }, request()), (error: unknown) =>
-      Boolean(error && typeof error === "object" && "status" in error && (error as { status?: number }).status === 503),
+    globalFixture.__corpusFixture.rpc = async () => ({
+      data: null,
+      error: { message: "replace failed" },
+    });
+    await assert.rejects(
+      () => importCorpus({ course, data }, request()),
+      (error: unknown) =>
+        Boolean(
+          error &&
+          typeof error === "object" &&
+          "status" in error &&
+          (error as { status?: number }).status === 503,
+        ),
     );
-    assert.equal(preserved.deletes.length, 0, "rollback must not delete a pre-existing snapshot");
-    assert.ok(preserved.store.has(key), "pre-existing snapshot artifact must be preserved");
-    const putMeta = (preserved.puts[0]?.options as { customMetadata?: Record<string, string> })?.customMetadata;
+    assert.equal(
+      preserved.deletes.length,
+      0,
+      "rollback must not delete a pre-existing snapshot",
+    );
+    assert.ok(
+      preserved.store.has(key),
+      "pre-existing snapshot artifact must be preserved",
+    );
+    const putMeta = (
+      preserved.puts[0]?.options as { customMetadata?: Record<string, string> }
+    )?.customMetadata;
     assert.deepEqual(putMeta, { course, manifest, revision });
 
     const created = makeBucket(new Map());
     globalFixture.__corpusFixture.bucket = created.bucket;
     await assert.rejects(() => importCorpus({ course, data }, request()));
-    assert.deepEqual(created.deletes, [key], "rollback must delete a snapshot newly created by the failed import");
+    assert.deepEqual(
+      created.deletes,
+      [key],
+      "rollback must delete a snapshot newly created by the failed import",
+    );
     assert.ok(!created.store.has(key));
 
     const succeeded = makeBucket(new Map());
     globalFixture.__corpusFixture.bucket = succeeded.bucket;
-    globalFixture.__corpusFixture.rpc = async () => ({ data: null, error: null });
+    globalFixture.__corpusFixture.rpc = async () => ({
+      data: null,
+      error: null,
+    });
     const result = await importCorpus({ course, data }, request());
     assert.equal(result.revision, revision);
     assert.ok(succeeded.store.has(key));
@@ -541,9 +675,13 @@ try {
     const other = makeData(["query other"]);
     const manifest = await setupCourse("batch-a", "rev-a", data);
     await setupCourse("batch-b", "rev-b", other);
-    const revisions = await (corpusModule as {
-      currentCorpusRevisions(scopes: { course: string; manifest: string }[]): Promise<Map<string, string>>;
-    }).currentCorpusRevisions([
+    const revisions = await (
+      corpusModule as {
+        currentCorpusRevisions(
+          scopes: { course: string; manifest: string }[],
+        ): Promise<Map<string, string>>;
+      }
+    ).currentCorpusRevisions([
       { course: "batch-a", manifest },
       { course: "batch-b", manifest: "wrong-manifest" },
     ]);
@@ -552,30 +690,52 @@ try {
   }
 
   // 5. Static guard: batched chat queries retain quoted dual FTS and purpose filtering.
-  const retrievalSource = await (await import("node:fs/promises")).readFile(
-    new URL("../lib/chat/retrieval.ts", import.meta.url),
-    "utf8",
+  const retrievalSource = await (
+    await import("node:fs/promises")
+  ).readFile(new URL("../lib/chat/retrieval.ts", import.meta.url), "utf8");
+  const corpusSource = await (
+    await import("node:fs/promises")
+  ).readFile(new URL("../lib/finals/corpus.ts", import.meta.url), "utf8");
+  const storeSource = await (
+    await import("node:fs/promises")
+  ).readFile(new URL("../lib/chat/store.ts", import.meta.url), "utf8");
+  assert.match(
+    retrievalSource,
+    /to_tsvector\('english'[\s\S]*to_tsvector\('simple'/,
+    "batched retrieval must use dual FTS",
   );
-  const corpusSource = await (await import("node:fs/promises")).readFile(
-    new URL("../lib/finals/corpus.ts", import.meta.url),
-    "utf8",
+  assert.match(
+    corpusSource,
+    /selectedSearchPurposes\(selectedDocs/,
+    "purpose filtering must stay wired to selected docs",
   );
-  const storeSource = await (await import("node:fs/promises")).readFile(
-    new URL("../lib/chat/store.ts", import.meta.url),
-    "utf8",
+  assert.match(
+    corpusSource,
+    /allowed_purposes\s*:\s*allowedPurposes/,
+    "hybrid_search must pass purpose allowlist",
   );
-  assert.match(retrievalSource, /to_tsvector\('english'[\s\S]*to_tsvector\('simple'/, "batched retrieval must use dual FTS");
-  assert.match(corpusSource, /selectedSearchPurposes\(selectedDocs/, "purpose filtering must stay wired to selected docs");
-  assert.match(corpusSource, /allowed_purposes\s*:\s*allowedPurposes/, "hybrid_search must pass purpose allowlist");
-  assert.match(storeSource, /ftsQuery\(words\)/, "fullTextQuery must keep safely quoted FTS output");
-  const seedSource = await (await import("node:fs/promises")).readFile(
-    new URL("../scripts/migration/seed.mjs", import.meta.url),
-    "utf8",
+  assert.match(
+    storeSource,
+    /ftsQuery\(words\)/,
+    "fullTextQuery must keep safely quoted FTS output",
   );
-  assert.match(seedSource, /\bmanifest,/, "seed snapshot payload includes manifest metadata");
-  assert.match(seedSource, /const revision = hash\(corpus\)/, "seed revision hashes canonical snapshot content");
+  const seedSource = await (
+    await import("node:fs/promises")
+  ).readFile(new URL("../scripts/migration/seed.mjs", import.meta.url), "utf8");
+  assert.match(
+    seedSource,
+    /\bmanifest,/,
+    "seed snapshot payload includes manifest metadata",
+  );
+  assert.match(
+    seedSource,
+    /const revision = hash\(corpus\)/,
+    "seed revision hashes canonical snapshot content",
+  );
 
-  console.log("Corpus snapshot, freshness, rollback, and dual-FTS/purpose checks passed.");
+  console.log(
+    "Corpus snapshot, freshness, rollback, and dual-FTS/purpose checks passed.",
+  );
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

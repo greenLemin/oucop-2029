@@ -21,7 +21,10 @@ export default function CourseLoading() {
         </div>
         <div className="skeleton-course-nav" aria-hidden="true">
           {tabs.map((tab) => (
-            <span key={tab} className="skeleton-block is-raised skeleton-course-tab" />
+            <span
+              key={tab}
+              className="skeleton-block is-raised skeleton-course-tab"
+            />
           ))}
         </div>
         <section className="panel skeleton-panel" aria-hidden="true">

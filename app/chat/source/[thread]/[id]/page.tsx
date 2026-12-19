@@ -51,7 +51,9 @@ export default async function SourcePage({ params, searchParams }: Props) {
   if (chunk) {
     try {
       part = await db()
-        .prepare("SELECT content, locator FROM chat_attachment_chunks WHERE id = ? AND attachment_id = ?")
+        .prepare(
+          "SELECT content, locator FROM chat_attachment_chunks WHERE id = ? AND attachment_id = ?",
+        )
         .bind(chunk, id)
         .first<{ content: string; locator: string | null }>();
     } catch (error) {
@@ -75,7 +77,10 @@ export default async function SourcePage({ params, searchParams }: Props) {
       : locator.section || "Source excerpt";
   const src = `/api/chat/threads/${encodeURIComponent(thread)}/attachments/${encodeURIComponent(id)}`;
   const seconds = Number(t);
-  const time = t && Number.isFinite(seconds) && seconds >= 0 && seconds <= 600 ? `#t=${seconds}` : "";
+  const time =
+    t && Number.isFinite(seconds) && seconds >= 0 && seconds <= 600
+      ? `#t=${seconds}`
+      : "";
   const video = /\.(mp4|mov|webm)$/i.test(file.name);
 
   return (
@@ -99,10 +104,15 @@ export default async function SourcePage({ params, searchParams }: Props) {
         </a>
       </header>
 
-      {video && <video className="source-viewer-video" controls src={`${src}${time}`} />}
+      {video && (
+        <video className="source-viewer-video" controls src={`${src}${time}`} />
+      )}
 
       {part && (
-        <section className="source-viewer-card" aria-labelledby="source-locator">
+        <section
+          className="source-viewer-card"
+          aria-labelledby="source-locator"
+        >
           <div className="source-viewer-card-head">
             <span className="source-viewer-badge" id="source-locator">
               <FileText size={14} aria-hidden="true" />
@@ -116,14 +126,17 @@ export default async function SourcePage({ params, searchParams }: Props) {
       {partUnavailable && (
         <section className="source-viewer-card" role="status">
           <p className="notice">
-            This source excerpt is temporarily unavailable. You can still download the original file above.
+            This source excerpt is temporarily unavailable. You can still
+            download the original file above.
           </p>
         </section>
       )}
 
       {!part && !partUnavailable && !video && (
         <div className="source-viewer-card">
-          <p className="muted">Download the original file above to view its full contents.</p>
+          <p className="muted">
+            Download the original file above to view its full contents.
+          </p>
         </div>
       )}
     </main>

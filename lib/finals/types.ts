@@ -1,5 +1,5 @@
 export const choices = ["A", "B", "C", "D", "E"] as const;
-export type Choice = typeof choices[number];
+export type Choice = (typeof choices)[number];
 export type Answer = Choice | Record<string, string>;
 export type WrittenField = {
   id: string;
@@ -11,7 +11,11 @@ export type WrittenField = {
   accepted?: string[];
 };
 export type WrittenFieldView = Omit<WrittenField, "expected" | "accepted">;
-export type WrittenFieldResult = WrittenFieldView & { expected: string; response: string; correct: boolean };
+export type WrittenFieldResult = WrittenFieldView & {
+  expected: string;
+  response: string;
+  correct: boolean;
+};
 
 export type CourseSummary = {
   id: string;
@@ -47,7 +51,10 @@ export type Document = {
   formulaPage?: number;
 };
 
-export type DocumentSummary = Pick<Document, "id" | "title" | "pages" | "group" | "kind"> & {teaching?:boolean};
+export type DocumentSummary = Pick<
+  Document,
+  "id" | "title" | "pages" | "group" | "kind"
+> & { teaching?: boolean };
 export type Source = { documentId: string; page: number | null; label: string };
 export type Objective = {
   id: string;
@@ -57,7 +64,13 @@ export type Objective = {
   evidencePages?: { documentId: string; page: number }[];
 };
 export type CoursePage = { documentId: string; page: number; text: string };
-export type QuestionFigure = { id: string; alt: string; documentId: string; page: number; image: string };
+export type QuestionFigure = {
+  id: string;
+  alt: string;
+  documentId: string;
+  page: number;
+  image: string;
+};
 export type QuestionProvenance = "course-evidence" | "general-knowledge";
 export type Question = {
   id: string;
@@ -76,7 +89,10 @@ export type Question = {
   archived?: boolean;
 };
 
-export type QuestionView = Pick<Question, "id" | "number" | "stem" | "options" | "provenance"> & {
+export type QuestionView = Pick<
+  Question,
+  "id" | "number" | "stem" | "options" | "provenance"
+> & {
   fields?: WrittenFieldView[];
   figures?: Omit<QuestionFigure, "image">[];
 };
@@ -106,7 +122,13 @@ export type CourseData = {
   finalScope?: {
     teaching: Record<string, true | number[]>;
     excludedObjectiveIds: string[];
-    topics: { title: string; count: number; objectiveIds: string[]; math?: number; concept?: number }[];
+    topics: {
+      title: string;
+      count: number;
+      objectiveIds: string[];
+      math?: number;
+      concept?: number;
+    }[];
   };
 };
 
@@ -137,7 +159,10 @@ export type AttemptSummary = {
   answered: number;
 };
 
-export type VersionActivity = Pick<AttemptSummary, "id" | "version" | "submittedAt">;
+export type VersionActivity = Pick<
+  AttemptSummary,
+  "id" | "version" | "submittedAt"
+>;
 
 export type Attempt = AttemptSummary & {
   gradingDeferred?: boolean;
@@ -150,13 +175,47 @@ export type Attempt = AttemptSummary & {
   feedback: Record<string, QuestionReview>;
   objectives: (Objective & { correct: number; total: number })[];
 };
-export type ReviewItem = { dueAt?:number; response?:string; rationale?:string; sourceLabel?:string; sourceHref?:string; id: string; stem: string; missed: boolean; flagged: boolean; objectiveIds: string[]; attemptId: string };
+export type ReviewItem = {
+  dueAt?: number;
+  response?: string;
+  rationale?: string;
+  sourceLabel?: string;
+  sourceHref?: string;
+  id: string;
+  stem: string;
+  missed: boolean;
+  flagged: boolean;
+  objectiveIds: string[];
+  attemptId: string;
+};
 
-export const tutorModes = ["ask", "hint", "summary", "flashcards", "case", "quiz", "plan", "explain"] as const;
-export type TutorMode = typeof tutorModes[number];
-export type TutorCitation = { id: string; text: string; source: Source; quote?: string };
-export type TutorBlock = { text: string; citations: Pick<TutorCitation, "id" | "quote">[]; basis?: "course" | "general" | "conversation" };
-export type TutorPracticeReference = { version: string; question?: string; wantsKey?: boolean };
+export const tutorModes = [
+  "ask",
+  "hint",
+  "summary",
+  "flashcards",
+  "case",
+  "quiz",
+  "plan",
+  "explain",
+] as const;
+export type TutorMode = (typeof tutorModes)[number];
+export type TutorCitation = {
+  id: string;
+  text: string;
+  source: Source;
+  quote?: string;
+};
+export type TutorBlock = {
+  text: string;
+  citations: Pick<TutorCitation, "id" | "quote">[];
+  basis?: "course" | "general" | "conversation";
+};
+export type TutorPracticeReference = {
+  version: string;
+  question?: string;
+  wantsKey?: boolean;
+};
 export type TutorItem = {
   prompt: string;
   questionId?: string;

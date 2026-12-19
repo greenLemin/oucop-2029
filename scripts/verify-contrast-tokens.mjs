@@ -92,7 +92,8 @@ function parseDesignMdTokens(markdown) {
 function parseGlobalsTokens(css) {
   const light = {};
   const dark = {};
-  const rx = /^\s*(--[a-z0-9-]+):\s*light-dark\((#[0-9a-fA-F]{3,6}),\s*(#[0-9a-fA-F]{3,6})\);\s*$/gm;
+  const rx =
+    /^\s*(--[a-z0-9-]+):\s*light-dark\((#[0-9a-fA-F]{3,6}),\s*(#[0-9a-fA-F]{3,6})\);\s*$/gm;
   for (const m of css.matchAll(rx)) {
     light[m[1]] = m[2].toUpperCase();
     dark[m[1]] = m[3].toUpperCase();
@@ -101,7 +102,9 @@ function parseGlobalsTokens(css) {
 }
 
 function stripCssComments(css) {
-  return css.replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, " "));
+  return css.replace(/\/\*[\s\S]*?\*\//g, (match) =>
+    match.replace(/[^\n]/g, " "),
+  );
 }
 
 function checkComponentCssLiterals(errors) {
@@ -128,17 +131,28 @@ function checkComponentCssLiterals(errors) {
         if (colonIdx < 0) continue;
         const prop = propPart.slice(0, colonIdx).trim().toLowerCase();
         const value = propPart.slice(colonIdx + 1).trim();
-        if (!value || prop === "box-shadow" || prop === "text-shadow" || prop === "filter") {
+        if (
+          !value ||
+          prop === "box-shadow" ||
+          prop === "text-shadow" ||
+          prop === "filter"
+        ) {
           continue;
         }
         if (rawHexRx.test(value)) {
-          errors.push(`${rel}:${i + 1} contains raw hex color in "${prop}: ${value}"`);
+          errors.push(
+            `${rel}:${i + 1} contains raw hex color in "${prop}: ${value}"`,
+          );
         }
         if (literalKeywordRx.test(value)) {
-          errors.push(`${rel}:${i + 1} contains unthemed literal color keyword in "${prop}: ${value}"`);
+          errors.push(
+            `${rel}:${i + 1} contains unthemed literal color keyword in "${prop}: ${value}"`,
+          );
         }
         if (rgbHslRx.test(value)) {
-          errors.push(`${rel}:${i + 1} contains raw rgb()/hsl() color literal in "${prop}: ${value}"`);
+          errors.push(
+            `${rel}:${i + 1} contains raw rgb()/hsl() color literal in "${prop}: ${value}"`,
+          );
         }
       }
     }
@@ -193,27 +207,36 @@ for (const mode of ["light", "dark"]) {
     } else if (!actual) {
       errors.push(`app/globals.css missing light-dark() token ${cssVar}`);
     } else if (expected !== actual) {
-      errors.push(`Token mismatch (${mode}): DESIGN.md ${designKey}=${expected} vs app/globals.css ${cssVar}=${actual}`);
+      errors.push(
+        `Token mismatch (${mode}): DESIGN.md ${designKey}=${expected} vs app/globals.css ${cssVar}=${actual}`,
+      );
     }
   }
 }
 
 // Verify @supports not (color: light-dark(#000, #fff)) fallback blocks match :root light-dark() values
-const supportsMatch = /@supports not \(color: light-dark\(#000, #fff\)\)\s*\{([\s\S]*?)\n  \}\n/.exec(
-  globalsCss,
-);
+const supportsMatch =
+  /@supports not \(color: light-dark\(#000, #fff\)\)\s*\{([\s\S]*?)\n  \}\n/.exec(
+    globalsCss,
+  );
 if (!supportsMatch) {
-  errors.push("Missing @supports not (color: light-dark(#000, #fff)) block in app/globals.css");
+  errors.push(
+    "Missing @supports not (color: light-dark(#000, #fff)) block in app/globals.css",
+  );
 } else {
   const blocks = supportsMatch[1].match(/:root[^{]*\{[^}]+\}/g) ?? [];
   if (blocks.length !== 3) {
-    errors.push(`Expected 3 fallback blocks inside @supports not, found ${blocks.length}`);
+    errors.push(
+      `Expected 3 fallback blocks inside @supports not, found ${blocks.length}`,
+    );
   } else {
     const expectedModes = ["light", "dark", "dark"];
     blocks.forEach((block, idx) => {
       const mode = expectedModes[idx];
       const blockMap = {};
-      for (const m of block.matchAll(/(--[a-z0-9-]+):\s*(#[0-9a-fA-F]{3,6})\s*;/g)) {
+      for (const m of block.matchAll(
+        /(--[a-z0-9-]+):\s*(#[0-9a-fA-F]{3,6})\s*;/g,
+      )) {
         blockMap[m[1]] = m[2].toUpperCase();
       }
       for (const [cssVar, expectedHex] of Object.entries(globalTokens[mode])) {
@@ -232,35 +255,145 @@ const contrastChecks = [
   // WCAG 2.2 SC 1.4.3 Contrast (Minimum) — 4.5:1 for normal text
   { fg: "--ink", bg: "--paper", min: 4.5, label: "body text on canvas" },
   { fg: "--ink", bg: "--surface", min: 4.5, label: "body text on surface" },
-  { fg: "--ink", bg: "--surface-subtle", min: 4.5, label: "hovered menu text on surface-subtle" },
-  { fg: "--ink", bg: "--paper-raised", min: 4.5, label: "hovered nav text on surface-raised" },
+  {
+    fg: "--ink",
+    bg: "--surface-subtle",
+    min: 4.5,
+    label: "hovered menu text on surface-subtle",
+  },
+  {
+    fg: "--ink",
+    bg: "--paper-raised",
+    min: 4.5,
+    label: "hovered nav text on surface-raised",
+  },
   { fg: "--muted", bg: "--paper", min: 4.5, label: "muted text on canvas" },
   { fg: "--muted", bg: "--surface", min: 4.5, label: "muted text on surface" },
-  { fg: "--muted", bg: "--surface-subtle", min: 4.5, label: "code comment on surface-subtle" },
-  { fg: "--accent-ink", bg: "--accent-tint", min: 4.5, label: "Study menu button / selected choice" },
-  { fg: "--accent", bg: "--accent-tint", min: 4.5, label: "accent text on accent-tint" },
-  { fg: "--accent-ink", bg: "--surface", min: 4.5, label: "accent link on surface" },
-  { fg: "--accent-ink", bg: "--paper", min: 4.5, label: "accent link on canvas" },
-  { fg: "--on-accent", bg: "--accent-fill", min: 4.5, label: "primary button label" },
-  { fg: "--on-accent", bg: "--accent-fill-hover", min: 4.5, label: "primary button hover label" },
+  {
+    fg: "--muted",
+    bg: "--surface-subtle",
+    min: 4.5,
+    label: "code comment on surface-subtle",
+  },
+  {
+    fg: "--accent-ink",
+    bg: "--accent-tint",
+    min: 4.5,
+    label: "Study menu button / selected choice",
+  },
+  {
+    fg: "--accent",
+    bg: "--accent-tint",
+    min: 4.5,
+    label: "accent text on accent-tint",
+  },
+  {
+    fg: "--accent-ink",
+    bg: "--surface",
+    min: 4.5,
+    label: "accent link on surface",
+  },
+  {
+    fg: "--accent-ink",
+    bg: "--paper",
+    min: 4.5,
+    label: "accent link on canvas",
+  },
+  {
+    fg: "--on-accent",
+    bg: "--accent-fill",
+    min: 4.5,
+    label: "primary button label",
+  },
+  {
+    fg: "--on-accent",
+    bg: "--accent-fill-hover",
+    min: 4.5,
+    label: "primary button hover label",
+  },
   { fg: "--info", bg: "--info-tint", min: 4.5, label: "citation chip text" },
-  { fg: "--info", bg: "--surface-subtle", min: 4.5, label: "code title on surface-subtle" },
+  {
+    fg: "--info",
+    bg: "--surface-subtle",
+    min: 4.5,
+    label: "code title on surface-subtle",
+  },
   { fg: "--good", bg: "--good-bg", min: 4.5, label: "correct choice text" },
-  { fg: "--good", bg: "--surface-subtle", min: 4.5, label: "code string on surface-subtle" },
-  { fg: "--on-good-fill", bg: "--good-fill", min: 4.5, label: "good badge text" },
-  { fg: "--caution", bg: "--caution-bg", min: 4.5, label: "Materials highlight mark / caution badge" },
-  { fg: "--caution", bg: "--surface-subtle", min: 4.5, label: "code number on surface-subtle" },
+  {
+    fg: "--good",
+    bg: "--surface-subtle",
+    min: 4.5,
+    label: "code string on surface-subtle",
+  },
+  {
+    fg: "--on-good-fill",
+    bg: "--good-fill",
+    min: 4.5,
+    label: "good badge text",
+  },
+  {
+    fg: "--caution",
+    bg: "--caution-bg",
+    min: 4.5,
+    label: "Materials highlight mark / caution badge",
+  },
+  {
+    fg: "--caution",
+    bg: "--surface-subtle",
+    min: 4.5,
+    label: "code number on surface-subtle",
+  },
   { fg: "--danger", bg: "--danger-bg", min: 4.5, label: "wrong choice text" },
-  { fg: "--on-danger-fill", bg: "--danger-fill", min: 4.5, label: "danger badge text" },
-  { fg: "--code-keyword", bg: "--surface-subtle", min: 4.5, label: "code keyword on surface-subtle" },
-  { fg: "--code-keyword", bg: "--surface", min: 4.5, label: "code keyword on surface" },
+  {
+    fg: "--on-danger-fill",
+    bg: "--danger-fill",
+    min: 4.5,
+    label: "danger badge text",
+  },
+  {
+    fg: "--code-keyword",
+    bg: "--surface-subtle",
+    min: 4.5,
+    label: "code keyword on surface-subtle",
+  },
+  {
+    fg: "--code-keyword",
+    bg: "--surface",
+    min: 4.5,
+    label: "code keyword on surface",
+  },
 
   // WCAG 2.2 SC 1.4.11 Non-text Contrast — 3.0:1 for interactive borders and UI icons
-  { fg: "--control-line", bg: "--surface", min: 3.0, label: "interactive control border on surface" },
-  { fg: "--control-line", bg: "--paper", min: 3.0, label: "interactive control border on canvas" },
-  { fg: "--control-line", bg: "--surface-subtle", min: 3.0, label: "interactive control border on surface-subtle" },
-  { fg: "--caution", bg: "--surface", min: 3.0, label: "context ring mid state on surface" },
-  { fg: "--danger", bg: "--surface", min: 3.0, label: "context ring high state on surface" },
+  {
+    fg: "--control-line",
+    bg: "--surface",
+    min: 3.0,
+    label: "interactive control border on surface",
+  },
+  {
+    fg: "--control-line",
+    bg: "--paper",
+    min: 3.0,
+    label: "interactive control border on canvas",
+  },
+  {
+    fg: "--control-line",
+    bg: "--surface-subtle",
+    min: 3.0,
+    label: "interactive control border on surface-subtle",
+  },
+  {
+    fg: "--caution",
+    bg: "--surface",
+    min: 3.0,
+    label: "context ring mid state on surface",
+  },
+  {
+    fg: "--danger",
+    bg: "--surface",
+    min: 3.0,
+    label: "context ring high state on surface",
+  },
 ];
 
 let pairsVerified = 0;
@@ -269,7 +402,9 @@ for (const mode of ["light", "dark"]) {
     const fgHex = globalTokens[mode][check.fg];
     const bgHex = globalTokens[mode][check.bg];
     if (!fgHex || !bgHex) {
-      errors.push(`Missing token for contrast check (${mode}): ${check.fg} on ${check.bg}`);
+      errors.push(
+        `Missing token for contrast check (${mode}): ${check.fg} on ${check.bg}`,
+      );
       continue;
     }
     const ratio = contrastRatio(fgHex, bgHex);
@@ -291,11 +426,16 @@ const contextRingBlock = /\.chat-context-ring\s*\{([^}]*)\}/.exec(chatCss);
 if (!contextRingBlock) {
   errors.push("Missing .chat-context-ring rule in components/chat/chat.css");
 } else if (/\bopacity\s*:\s*0?\.\d+/i.test(contextRingBlock[1])) {
-  errors.push(".chat-context-ring in components/chat/chat.css must not reduce default opacity");
+  errors.push(
+    ".chat-context-ring in components/chat/chat.css must not reduce default opacity",
+  );
 }
 
 if (errors.length > 0) {
-  console.error("Contrast & token verification failed:\n" + errors.map((e) => `  - ${e}`).join("\n"));
+  console.error(
+    "Contrast & token verification failed:\n" +
+      errors.map((e) => `  - ${e}`).join("\n"),
+  );
   process.exit(1);
 }
 

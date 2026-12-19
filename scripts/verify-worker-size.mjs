@@ -41,13 +41,19 @@ function walk(directory) {
       const extension = path.extname(entry.name).toLowerCase();
       if (ALLOWED_EXTENSIONS.has(extension)) {
         const bytes = readFileSync(fullPath);
-        const relativePath = path.relative(rootDir, fullPath).split(path.sep).join("/");
+        const relativePath = path
+          .relative(rootDir, fullPath)
+          .split(path.sep)
+          .join("/");
         modules.push({
           path: relativePath,
           extension,
           bytes: bytes.length,
           gzip: gzipSync(bytes, { level: 9 }).length,
-          text: extension === ".js" || extension === ".mjs" ? bytes.toString("utf8") : "",
+          text:
+            extension === ".js" || extension === ".mjs"
+              ? bytes.toString("utf8")
+              : "",
         });
       }
     }
@@ -77,7 +83,9 @@ for (const extension of TRACKED_EXTENSIONS) {
     console.log(`  ${extension}: 0 files (0 B)`);
   } else {
     const label = matching.length === 1 ? "file" : "files";
-    console.log(`  ${extension}: ${matching.length} ${label} (${subtotal} B / ${formatKiB(subtotal)} KiB gzip)`);
+    console.log(
+      `  ${extension}: ${matching.length} ${label} (${subtotal} B / ${formatKiB(subtotal)} KiB gzip)`,
+    );
   }
 }
 

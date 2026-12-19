@@ -12,9 +12,16 @@ export default function ChatLoading() {
       <span className="sr-only">Loading Study Chat…</span>
       <aside className="chat-loading-sidebar" aria-hidden="true">
         <span className="skeleton-block skeleton-line is-short" />
-        <span className="skeleton-block is-raised skeleton-button" style={{ width: "100%" }} />
+        <span
+          className="skeleton-block is-raised skeleton-button"
+          style={{ width: "100%" }}
+        />
         {threadPlaceholders.map((item) => (
-          <span key={item} className="skeleton-block skeleton-line" style={{ height: "2.1rem" }} />
+          <span
+            key={item}
+            className="skeleton-block skeleton-line"
+            style={{ height: "2.1rem" }}
+          />
         ))}
       </aside>
       <div className="chat-loading-main" aria-hidden="true">

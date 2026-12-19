@@ -36,8 +36,7 @@ export function ModelThinkingPicker({
     () => models.filter((m) => m.status === "verified"),
     [models],
   );
-  const active =
-    verified.find((m) => m.key === modelKey) ?? verified[0];
+  const active = verified.find((m) => m.key === modelKey) ?? verified[0];
   const activeEffort = active?.efforts.includes(effort)
     ? effort
     : (active?.defaultEffort ?? effort);
@@ -128,7 +127,11 @@ export function ModelThinkingPicker({
               No models verified yet. Check Model status in the sidebar.
             </p>
           ) : (
-            <div className="chat-model-list" role="radiogroup" aria-label="Model">
+            <div
+              className="chat-model-list"
+              role="radiogroup"
+              aria-label="Model"
+            >
               {verified.map((m, idx) => {
                 const selected = m.key === active?.key;
                 const radioProps = modelRadioGroup.getRadioProps(idx);

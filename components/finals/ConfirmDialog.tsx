@@ -3,7 +3,10 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 
-function outsideDialog(event: React.MouseEvent<HTMLDialogElement>, dialog: HTMLDialogElement) {
+function outsideDialog(
+  event: React.MouseEvent<HTMLDialogElement>,
+  dialog: HTMLDialogElement,
+) {
   const rect = dialog.getBoundingClientRect();
   return (
     event.clientX < rect.left ||
@@ -46,14 +49,24 @@ export function ModalDialog({
       aria-labelledby={titleId}
       closedby="any"
       onClose={onClose}
-      onCancel={(event) => { if (locked) event.preventDefault(); }}
+      onCancel={(event) => {
+        if (locked) event.preventDefault();
+      }}
       onPointerDown={(event) => {
         const el = ref.current;
-        pointerDownOutside.current = Boolean(el && el.open && outsideDialog(event, el));
+        pointerDownOutside.current = Boolean(
+          el && el.open && outsideDialog(event, el),
+        );
       }}
       onClick={(event) => {
         const el = ref.current;
-        if (!locked && el && el.open && pointerDownOutside.current && outsideDialog(event, el)) {
+        if (
+          !locked &&
+          el &&
+          el.open &&
+          pointerDownOutside.current &&
+          outsideDialog(event, el)
+        ) {
           onClose();
         }
         pointerDownOutside.current = false;
@@ -71,7 +84,10 @@ export function ModalDialog({
           <X size={18} aria-hidden="true" />
         </button>
       </div>
-      <div className="app-dialog-body" style={{ overscrollBehavior: "contain" }}>
+      <div
+        className="app-dialog-body"
+        style={{ overscrollBehavior: "contain" }}
+      >
         {children}
       </div>
     </dialog>
@@ -108,7 +124,11 @@ export function ConfirmDialog({
       await onConfirm();
       onClose();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not complete this action.");
+      setError(
+        cause instanceof Error
+          ? cause.message
+          : "Could not complete this action.",
+      );
     } finally {
       setBusy(false);
     }
@@ -188,7 +208,11 @@ function RenameForm({
           await onSave(trimmed);
           onClose();
         } catch (cause) {
-          setError(cause instanceof Error ? cause.message : "Could not save the new name.");
+          setError(
+            cause instanceof Error
+              ? cause.message
+              : "Could not save the new name.",
+          );
         } finally {
           setBusy(false);
         }
@@ -211,10 +235,19 @@ function RenameForm({
         </p>
       )}
       <div className="app-dialog-actions">
-        <button type="button" className="button secondary" disabled={busy} onClick={onClose}>
+        <button
+          type="button"
+          className="button secondary"
+          disabled={busy}
+          onClick={onClose}
+        >
           Cancel
         </button>
-        <button type="submit" className="button primary" disabled={busy || !value.trim()}>
+        <button
+          type="submit"
+          className="button primary"
+          disabled={busy || !value.trim()}
+        >
           {busy ? "Saving…" : "Save name"}
         </button>
       </div>

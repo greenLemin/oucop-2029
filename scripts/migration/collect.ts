@@ -17,8 +17,8 @@ function scan(dir: string) {
   }
 }
 scan(src);
-const originalEditions=path.resolve(src,"../public/finals/editions");
-if(fs.existsSync(originalEditions))scan(originalEditions);
+const originalEditions = path.resolve(src, "../public/finals/editions");
+if (fs.existsSync(originalEditions)) scan(originalEditions);
 if (fs.existsSync("outputs/backup/editions")) scan("outputs/backup/editions");
 if (fs.existsSync("public/finals/editions")) scan("public/finals/editions");
 const out = "outputs/migrate";

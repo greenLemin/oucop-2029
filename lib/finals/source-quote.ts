@@ -2,7 +2,11 @@ const lineWrapHyphen = /[-\u2010-\u2015\u2212]\s*\n\s*/u;
 const lineWrapHyphenGlobal = /[-\u2010-\u2015\u2212]\s*\n\s*/gu;
 
 export function normalizedQuote(text: string) {
-  return text.normalize("NFKC").replace(/\s*\|\s*/gu, " ").replace(/\s+/gu, " ").trim();
+  return text
+    .normalize("NFKC")
+    .replace(/\s*\|\s*/gu, " ")
+    .replace(/\s+/gu, " ")
+    .trim();
 }
 
 export function canonicalQuote(text: string) {
@@ -15,7 +19,11 @@ export function canonicalQuote(text: string) {
 
 export type QuoteMatchOptions = { caseInsensitive?: boolean };
 
-export function quoteMatchesSource(sourceText: string, quote: string, options?: QuoteMatchOptions) {
+export function quoteMatchesSource(
+  sourceText: string,
+  quote: string,
+  options?: QuoteMatchOptions,
+) {
   const fold = (value: string) => {
     const canonical = canonicalQuote(value);
     return options?.caseInsensitive ? canonical.toLowerCase() : canonical;
@@ -25,26 +33,42 @@ export function quoteMatchesSource(sourceText: string, quote: string, options?: 
   const base = fold(sourceText);
   if (base.includes(target)) return true;
   if (lineWrapHyphen.test(sourceText)) {
-    if (fold(sourceText.replace(lineWrapHyphenGlobal, "")).includes(target)) return true;
-    if (fold(sourceText.replace(lineWrapHyphenGlobal, "-")).includes(target)) return true;
+    if (fold(sourceText.replace(lineWrapHyphenGlobal, "")).includes(target))
+      return true;
+    if (fold(sourceText.replace(lineWrapHyphenGlobal, "-")).includes(target))
+      return true;
   }
   if (/(\S)-\s+(?=\S)/u.test(base) || /(\S)-\s+(?=\S)/u.test(target)) {
-    if (base.replace(/(\S)-\s+(?=\S)/gu, "$1").includes(target.replace(/(\S)-\s+(?=\S)/gu, "$1"))) return true;
-    if (base.replace(/(\S)-\s+(?=\S)/gu, "$1-").includes(target.replace(/(\S)-\s+(?=\S)/gu, "$1-"))) return true;
+    if (
+      base
+        .replace(/(\S)-\s+(?=\S)/gu, "$1")
+        .includes(target.replace(/(\S)-\s+(?=\S)/gu, "$1"))
+    )
+      return true;
+    if (
+      base
+        .replace(/(\S)-\s+(?=\S)/gu, "$1-")
+        .includes(target.replace(/(\S)-\s+(?=\S)/gu, "$1-"))
+    )
+      return true;
   }
   return false;
 }
 
 function stripAllowedFourDigitTokens(text: string) {
   return text
-    .replace(/\b\d{4}(?:mg|mcg|ug|g|kg|ml|l|meq|mmol|mol|mosm|iu|u|kcal|cal|hr|hrs|min)\b/gi, " ")
+    .replace(
+      /\b\d{4}(?:mg|mcg|ug|g|kg|ml|l|meq|mmol|mol|mosm|iu|u|kcal|cal|hr|hrs|min)\b/gi,
+      " ",
+    )
     .replace(/\b(?:1\d|20)\d0s\b/g, " ")
     .replace(/\b[A-Z]{2,6}\d{4}\b/g, " ");
 }
 
 export function quoteQualityIssue(text: string) {
   if (/\|/.test(text)) return "column-separator";
-  if (/[A-Za-z]\d{4}|\d{4}[A-Za-z]/.test(stripAllowedFourDigitTokens(text))) return "glued-metadata";
+  if (/[A-Za-z]\d{4}|\d{4}[A-Za-z]/.test(stripAllowedFourDigitTokens(text)))
+    return "glued-metadata";
   if ((text.match(/[A-Za-z0-9]+/g) ?? []).length < 3) return "fragment";
   return undefined;
 }

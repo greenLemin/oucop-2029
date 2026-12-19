@@ -33,7 +33,9 @@ function CourseSwitcher({
 
   return (
     <>
-      <span className="header-sep" aria-hidden="true">/</span>
+      <span className="header-sep" aria-hidden="true">
+        /
+      </span>
       <button
         ref={triggerRef}
         type="button"
@@ -72,7 +74,13 @@ function CourseSwitcher({
                 <strong>{course.title}</strong>
                 {course.code && <small>{course.code}</small>}
               </span>
-              {active && <Check size={15} className="app-popover-check" aria-hidden="true" />}
+              {active && (
+                <Check
+                  size={15}
+                  className="app-popover-check"
+                  aria-hidden="true"
+                />
+              )}
             </a>
           );
         })}
@@ -109,7 +117,15 @@ export function SiteHeader({
   courses?: HeaderCourseOption[];
 }) {
   return (
-    <header className={library ? "site-header library-header" : focus ? "site-header focus-header" : "site-header"}>
+    <header
+      className={
+        library
+          ? "site-header library-header"
+          : focus
+            ? "site-header focus-header"
+            : "site-header"
+      }
+    >
       <div className={"frame masthead" + (focus ? " focus-masthead" : "")}>
         {focus ? (
           <>
@@ -130,15 +146,31 @@ export function SiteHeader({
           </>
         ) : (
           <>
-            <div className={"masthead-left" + (currentCourse && courses && courses.length > 0 ? " has-course" : "")}>
+            <div
+              className={
+                "masthead-left" +
+                (currentCourse && courses && courses.length > 0
+                  ? " has-course"
+                  : "")
+              }
+            >
               {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- Use document navigation on the deployed Vinext router. */}
-              <a href="/" className="wordmark" aria-label="P2 Finals Launcher home">
-                <span className="mark"><GraduationCap size={18} aria-hidden="true" /></span>
+              <a
+                href="/"
+                className="wordmark"
+                aria-label="P2 Finals Launcher home"
+              >
+                <span className="mark">
+                  <GraduationCap size={18} aria-hidden="true" />
+                </span>
                 <span className="wordmark-full">P2 Finals</span>
                 <span className="wordmark-short">P2 Finals</span>
               </a>
               {currentCourse && courses && courses.length > 0 && (
-                <CourseSwitcher currentCourse={currentCourse} courses={courses} />
+                <CourseSwitcher
+                  currentCourse={currentCourse}
+                  courses={courses}
+                />
               )}
             </div>
 
@@ -146,31 +178,50 @@ export function SiteHeader({
               {showChat && (
                 <a
                   className="header-chat-pill"
-                  aria-label="Study Chat" title="Open Study Chat"
-                  href={"/chat"} rel="noreferrer"
+                  aria-label="Study Chat"
+                  title="Open Study Chat"
+                  href={"/chat"}
+                  rel="noreferrer"
                 >
                   <MessageCircle size={19} aria-hidden="true" />
                   <span>Study Chat</span>
                 </a>
               )}
               {owner && (
-                <a className="header-quiet-link hide-mobile" href="/settings/course-files">
+                <a
+                  className="header-quiet-link hide-mobile"
+                  href="/settings/course-files"
+                >
                   Course setup
                 </a>
               )}
               <AppearanceControl />
               <span
-                className={"persistence-badge hide-mobile" + (signedIn ? " account" : "")}
-                title={signedIn ? "Signed in to your account" : "Saved locally in this browser"}
+                className={
+                  "persistence-badge hide-mobile" + (signedIn ? " account" : "")
+                }
+                title={
+                  signedIn
+                    ? "Signed in to your account"
+                    : "Saved locally in this browser"
+                }
               >
                 {signedIn ? "Signed in" : "On this device"}
               </span>
               {signedIn ? (
-                <a className="header-quiet-link" href={accountSignOutPath("/")} target="_top">
+                <a
+                  className="header-quiet-link"
+                  href={accountSignOutPath("/")}
+                  target="_top"
+                >
                   Sign out
                 </a>
               ) : (
-                <a className="button secondary small" href={accountSignInPath(returnTo)} target="_top">
+                <a
+                  className="button secondary small"
+                  href={accountSignInPath(returnTo)}
+                  target="_top"
+                >
                   Sign in
                 </a>
               )}
@@ -178,7 +229,9 @@ export function SiteHeader({
           </>
         )}
       </div>
-      {focus && <div id="exam-focus-progress-slot" className="focus-progress-slot" />}
+      {focus && (
+        <div id="exam-focus-progress-slot" className="focus-progress-slot" />
+      )}
     </header>
   );
 }
@@ -192,17 +245,28 @@ export function CourseGlyph({
   large?: boolean;
   small?: boolean;
 }) {
-  const cover = course && course !== "public-health-policy" ? "/finals/books/" + course + ".webp" : null;
+  const cover =
+    course && course !== "public-health-policy"
+      ? "/finals/books/" + course + ".webp"
+      : null;
   return (
     <span
-      className={large ? "course-glyph large" : small ? "course-glyph small" : "course-glyph"}
+      className={
+        large
+          ? "course-glyph large"
+          : small
+            ? "course-glyph small"
+            : "course-glyph"
+      }
       data-course={course}
       aria-hidden="true"
     >
       {cover ? (
         // eslint-disable-next-line @next/next/no-img-element
         <img src={cover} width="32" height="50" alt="" />
-      ) : <BookOpen size={20} />}
+      ) : (
+        <BookOpen size={20} />
+      )}
     </span>
   );
 }

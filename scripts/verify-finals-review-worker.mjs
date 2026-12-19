@@ -4,11 +4,13 @@ import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
 
 const server = new URL("../dist/server/", import.meta.url);
-const chunks = (await readdir(server, { recursive: true }))
-  .filter((file) => file !== "index.js" && /\.[cm]?js$/.test(file));
+const chunks = (await readdir(server, { recursive: true })).filter(
+  (file) => file !== "index.js" && /\.[cm]?js$/.test(file),
+);
 const worker = new Miniflare({
   modules: ["index.js", ...chunks].map((file) => ({
-    type: "ESModule", path: fileURLToPath(new URL(file, server)),
+    type: "ESModule",
+    path: fileURLToPath(new URL(file, server)),
   })),
   modulesRoot: fileURLToPath(server),
   compatibilityDate: "2026-05-15",
@@ -19,7 +21,12 @@ const worker = new Miniflare({
 });
 const course = "pharmacy-practice-iii";
 const api = "http://localhost/api/finals/" + course;
-const data = JSON.parse(await readFile(new URL("../data/" + course + ".json", import.meta.url), "utf8"));
+const data = JSON.parse(
+  await readFile(
+    new URL("../data/" + course + ".json", import.meta.url),
+    "utf8",
+  ),
+);
 const [question] = data.exams.V1;
 const day = 86_400_000;
 const now = Date.now();
@@ -43,242 +50,624 @@ async function call(user, query = "", payload, status = 200) {
 try {
   const database = await worker.getD1Database("DB");
   const migrations = new URL("../drizzle/", import.meta.url);
-  const reviewMigration = (await readdir(migrations)).find((name) => /^0007_.*\.sql$/.test(name));
-  const correctionMigration = (await readdir(migrations)).find((name) => /^0006_.*\.sql$/.test(name));
+  const reviewMigration = (await readdir(migrations)).find((name) =>
+    /^0007_.*\.sql$/.test(name),
+  );
+  const correctionMigration = (await readdir(migrations)).find((name) =>
+    /^0006_.*\.sql$/.test(name),
+  );
   assert.ok(reviewMigration, "review migration");
   assert.ok(correctionMigration, "grading corrections migration");
-  for (const file of ["0004_finals_hub.sql", "0005_custom_exams.sql", correctionMigration, reviewMigration]) {
+  for (const file of [
+    "0004_finals_hub.sql",
+    "0005_custom_exams.sql",
+    correctionMigration,
+    reviewMigration,
+  ]) {
     const sql = await readFile(new URL(file, migrations), "utf8");
-    await database.batch(sql.split("--> statement-breakpoint").map((part) => part.trim()).filter(Boolean)
-      .map((part) => database.prepare(part)));
+    await database.batch(
+      sql
+        .split("--> statement-breakpoint")
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .map((part) => database.prepare(part)),
+    );
   }
 
-  function seed({ user, questions, submittedAt, flagged = [], correct = true, reviewSynced = 0, title = "Legacy practice" }) {
+  function seed({
+    user,
+    questions,
+    submittedAt,
+    flagged = [],
+    correct = true,
+    reviewSynced = 0,
+    title = "Legacy practice",
+  }) {
     const id = crypto.randomUUID();
     const questionIds = questions.map((item) => item.id);
-    const answers = Object.fromEntries(questions.filter(() => correct).map((item) => [item.id, item.answer]));
-    const state = JSON.stringify({ questionIds, answers, flags: flagged, checked: [], cursor: 0, snapshot: questions });
-    const statement = database.prepare(`
+    const answers = Object.fromEntries(
+      questions.filter(() => correct).map((item) => [item.id, item.answer]),
+    );
+    const state = JSON.stringify({
+      questionIds,
+      answers,
+      flags: flagged,
+      checked: [],
+      cursor: 0,
+      snapshot: questions,
+    });
+    const statement = database
+      .prepare(
+        `
       INSERT INTO finals_attempts (id, user_id, course, title, mode, created_at, updated_at, submitted_at, score, state, review_synced)
       VALUES (?, ?, ?, ?, 'study', ?, ?, ?, ?, ?, ?)
-    `).bind(id, user, course, title, submittedAt - 1, submittedAt, submittedAt, correct ? questions.length : 0, state, reviewSynced);
+    `,
+      )
+      .bind(
+        id,
+        user,
+        course,
+        title,
+        submittedAt - 1,
+        submittedAt,
+        submittedAt,
+        correct ? questions.length : 0,
+        state,
+        reviewSynced,
+      );
     return { id, statement };
   }
 
   const review = (user) => call(user, "?view=review");
-  const startDue = (user, status = 200) => call(user, "", {
-    action: "start", id: crypto.randomUUID(), mode: "exam", minutes: 20, focus: "due",
-  }, status);
+  const startDue = (user, status = 200) =>
+    call(
+      user,
+      "",
+      {
+        action: "start",
+        id: crypto.randomUUID(),
+        mode: "exam",
+        minutes: 20,
+        focus: "due",
+      },
+      status,
+    );
   const setFlag = (user, attemptId, qid, flagged, status = 200) =>
     call(user, "", { action: "review-flag", attemptId, qid, flagged }, status);
-  const rowFor = (user, qid) => database.prepare(
-    "SELECT * FROM finals_review_state WHERE user_id=? AND course=? AND question_id=?",
-  ).bind(user, course, qid).first();
+  const rowFor = (user, qid) =>
+    database
+      .prepare(
+        "SELECT * FROM finals_review_state WHERE user_id=? AND course=? AND question_id=?",
+      )
+      .bind(user, course, qid)
+      .first();
 
   const archived = { ...question, id: "archived-miss" };
   const filler = { ...question, id: "newer-correct" };
   const legacyUser = "review-legacy";
-  const earliest = seed({ user: legacyUser, questions: [archived], submittedAt: old, flagged: [archived.id], correct: false });
+  const earliest = seed({
+    user: legacyUser,
+    questions: [archived],
+    submittedAt: old,
+    flagged: [archived.id],
+    correct: false,
+  });
   const fillers = Array.from({ length: 205 }, (_, index) =>
-    seed({ user: legacyUser, questions: [filler], submittedAt: old + index + 1 }));
-  const staleArchived = seed({ user: legacyUser, questions: [archived], submittedAt: old - day, flagged: [archived.id] });
+    seed({
+      user: legacyUser,
+      questions: [filler],
+      submittedAt: old + index + 1,
+    }),
+  );
+  const staleArchived = seed({
+    user: legacyUser,
+    questions: [archived],
+    submittedAt: old - day,
+    flagged: [archived.id],
+  });
   await earliest.statement.run();
   await staleArchived.statement.run();
   for (let offset = 0; offset < fillers.length; offset += 25) {
-    await database.batch(fillers.slice(offset, offset + 25).map((entry) => entry.statement));
+    await database.batch(
+      fillers.slice(offset, offset + 25).map((entry) => entry.statement),
+    );
   }
 
   let queue = await review(legacyUser);
   assert.equal(queue.importingHistory, true);
   await setFlag(legacyUser, earliest.id, archived.id, false);
   await setFlag("review-stranger", earliest.id, archived.id, true, 404);
-  for (let page = 0; page < 30 && queue.importingHistory; page++) queue = await review(legacyUser);
-  assert.equal(queue.importingHistory, false, "all historical pages are imported");
+  for (let page = 0; page < 30 && queue.importingHistory; page++)
+    queue = await review(legacyUser);
+  assert.equal(
+    queue.importingHistory,
+    false,
+    "all historical pages are imported",
+  );
   assert.equal(queue.dueCount, 1);
-  assert.ok(queue.items.some((item) => item.id === archived.id && item.missed && !item.flagged
-    && item.attemptId === earliest.id), "an older miss survives newer history without replacing an explicit flag choice");
+  assert.ok(
+    queue.items.some(
+      (item) =>
+        item.id === archived.id &&
+        item.missed &&
+        !item.flagged &&
+        item.attemptId === earliest.id,
+    ),
+    "an older miss survives newer history without replacing an explicit flag choice",
+  );
   const archivedFlag = { ...question, id: "archived-flag" };
-  const newerCorrect = seed({ user: legacyUser, questions: [archivedFlag], submittedAt: old });
-  const olderFlag = seed({ user: legacyUser, questions: [archivedFlag], submittedAt: old - day, flagged: [archivedFlag.id] });
+  const newerCorrect = seed({
+    user: legacyUser,
+    questions: [archivedFlag],
+    submittedAt: old,
+  });
+  const olderFlag = seed({
+    user: legacyUser,
+    questions: [archivedFlag],
+    submittedAt: old - day,
+    flagged: [archivedFlag.id],
+  });
   await database.batch([newerCorrect.statement, olderFlag.statement]);
   queue = await review(legacyUser);
-  assert.ok(queue.items.some((item) => item.id === archivedFlag.id && item.flagged
-    && !item.missed && item.attemptId === newerCorrect.id), "an older flag survives newer unflagged grading");
+  assert.ok(
+    queue.items.some(
+      (item) =>
+        item.id === archivedFlag.id &&
+        item.flagged &&
+        !item.missed &&
+        item.attemptId === newerCorrect.id,
+    ),
+    "an older flag survives newer unflagged grading",
+  );
   assert.equal(queue.dueCount, 2);
   await setFlag(legacyUser, newerCorrect.id, archivedFlag.id, false);
-  assert.equal((await rowFor(legacyUser, archivedFlag.id)).due_at, null, "clearing an initial flag-only schedule removes it");
+  assert.equal(
+    (await rowFor(legacyUser, archivedFlag.id)).due_at,
+    null,
+    "clearing an initial flag-only schedule removes it",
+  );
   await setFlag(legacyUser, newerCorrect.id, archivedFlag.id, true);
-  assert.ok((await rowFor(legacyUser, archivedFlag.id)).due_at <= Date.now(), "manual flags are due immediately");
+  assert.ok(
+    (await rowFor(legacyUser, archivedFlag.id)).due_at <= Date.now(),
+    "manual flags are due immediately",
+  );
   const nextRead = await review(legacyUser);
-  const flaggedDue=(await rowFor(legacyUser,archivedFlag.id)).due_at;
-  assert.deepEqual(nextRead.items,queue.items.map(item=>item.id===archivedFlag.id?{...item,dueAt:flaggedDue}:item));
-  assert.deepEqual((await review(legacyUser)).items,nextRead.items,"a read must not reschedule an item");
+  const flaggedDue = (await rowFor(legacyUser, archivedFlag.id)).due_at;
+  assert.deepEqual(
+    nextRead.items,
+    queue.items.map((item) =>
+      item.id === archivedFlag.id ? { ...item, dueAt: flaggedDue } : item,
+    ),
+  );
+  assert.deepEqual(
+    (await review(legacyUser)).items,
+    nextRead.items,
+    "a read must not reschedule an item",
+  );
   assert.equal((await review("review-stranger")).dueCount, 0);
   await setFlag(legacyUser, earliest.id, "not-a-question", true, 404);
 
   const learner = "review-due";
-  const dueQuestions = Array.from({ length: 7 }, (_, index) => ({ ...question, id: "due-fixture-" + index }));
-  const batch = Array.from({ length: 33 }, (_, index) => ({ ...question, id: "large-fixture-" + index }));
+  const dueQuestions = Array.from({ length: 7 }, (_, index) => ({
+    ...question,
+    id: "due-fixture-" + index,
+  }));
+  const batch = Array.from({ length: 33 }, (_, index) => ({
+    ...question,
+    id: "large-fixture-" + index,
+  }));
   const ordinaryUser = "review-ordinary";
   const correctFlagged = { ...question, id: "ordinary-correct-flagged" };
   const ordinaryMiss = { ...question, id: "ordinary-miss" };
   await database.batch([
-    seed({ user: ordinaryUser, questions: [correctFlagged], submittedAt: Date.now(), flagged: [correctFlagged.id] }).statement,
-    seed({ user: ordinaryUser, questions: [ordinaryMiss], submittedAt: Date.now(), correct: false }).statement,
+    seed({
+      user: ordinaryUser,
+      questions: [correctFlagged],
+      submittedAt: Date.now(),
+      flagged: [correctFlagged.id],
+    }).statement,
+    seed({
+      user: ordinaryUser,
+      questions: [ordinaryMiss],
+      submittedAt: Date.now(),
+      correct: false,
+    }).statement,
   ]);
-  assert.equal((await review(ordinaryUser)).dueCount, 2, "ordinary misses and correct flags are due immediately");
+  assert.equal(
+    (await review(ordinaryUser)).dueCount,
+    2,
+    "ordinary misses and correct flags are due immediately",
+  );
 
-  const recentDue = seed({ user: learner, questions: [...batch, ...dueQuestions], submittedAt: old + 8 * day });
+  const recentDue = seed({
+    user: learner,
+    questions: [...batch, ...dueQuestions],
+    submittedAt: old + 8 * day,
+  });
   await recentDue.statement.run();
-  const misses = dueQuestions.map((item, index) => seed({
-    user: learner, questions: [item], submittedAt: old + 9 * day - 20_000 - index * 100,
-    correct: false, flagged: index === 6 ? [item.id] : [],
-  }));
+  const misses = dueQuestions.map((item, index) =>
+    seed({
+      user: learner,
+      questions: [item],
+      submittedAt: old + 9 * day - 20_000 - index * 100,
+      correct: false,
+      flagged: index === 6 ? [item.id] : [],
+    }),
+  );
   await database.batch(misses.map((item) => item.statement));
   const futureQuestion = { ...question, id: "due-fixture-future" };
   await seed({
-    user: learner, questions: [futureQuestion], submittedAt: Date.now(), correct: false, reviewSynced: 2, title: "Due review drill",
+    user: learner,
+    questions: [futureQuestion],
+    submittedAt: Date.now(),
+    correct: false,
+    reviewSynced: 2,
+    title: "Due review drill",
   }).statement.run();
-  assert.equal((await review(learner)).dueCount, 7, "dueCount reports the uncapped overdue total");
-  assert.equal((await rowFor(learner, batch.at(-1).id)).missed, 0, "large question sets span D1 statements");
+  assert.equal(
+    (await review(learner)).dueCount,
+    7,
+    "dueCount reports the uncapped overdue total",
+  );
+  assert.equal(
+    (await rowFor(learner, batch.at(-1).id)).missed,
+    0,
+    "large question sets span D1 statements",
+  );
   assert.equal((await rowFor(learner, futureQuestion.id)).missed, 1);
-  assert.ok((await rowFor(learner, futureQuestion.id)).due_at > Date.now(), "a miss from a due drill is scheduled for tomorrow");
+  assert.ok(
+    (await rowFor(learner, futureQuestion.id)).due_at > Date.now(),
+    "a miss from a due drill is scheduled for tomorrow",
+  );
   let drill = await startDue(learner);
   assert.equal(drill.mode, "study");
   assert.equal(drill.deadline, null);
-  assert.deepEqual(drill.questions.map(({ id }) => id), dueQuestions.slice(2).reverse().map(({ id }) => id));
-  assert.ok(drill.questions.every((item) => !("answer" in item) && !("rationale" in item)));
+  assert.deepEqual(
+    drill.questions.map(({ id }) => id),
+    dueQuestions
+      .slice(2)
+      .reverse()
+      .map(({ id }) => id),
+  );
+  assert.ok(
+    drill.questions.every(
+      (item) => !("answer" in item) && !("rationale" in item),
+    ),
+  );
 
   const retryQuestion = drill.questions[0].id;
   const scheduled = drill.questions[1].id;
   const flagged = drill.questions[0].id;
   for (const item of drill.questions.slice(1)) {
-    drill = await call(learner, "", { action: "save", id: drill.id, revision: drill.revision, qid: item.id, answer: question.answer });
+    drill = await call(learner, "", {
+      action: "save",
+      id: drill.id,
+      revision: drill.revision,
+      qid: item.id,
+      answer: question.answer,
+    });
   }
-  const submit = (attempt) => call(learner, "", { action: "submit", id: attempt.id, revision: attempt.revision });
+  const submit = (attempt) =>
+    call(learner, "", {
+      action: "submit",
+      id: attempt.id,
+      revision: attempt.revision,
+    });
   // Pretend the 3-day interval elapsed long ago: due_at is in the past relative to now,
   // but still after last_submission_at so stale-state reconciliation leaves the row alone.
-  const forceDue = (id) => database.prepare(
-    "UPDATE finals_review_state SET due_at=?, last_submission_at=? WHERE user_id=? AND course=? AND question_id=?",
-  ).bind(old - day, old - 2 * day, learner, course, id).run();
+  const forceDue = (id) =>
+    database
+      .prepare(
+        "UPDATE finals_review_state SET due_at=?, last_submission_at=? WHERE user_id=? AND course=? AND question_id=?",
+      )
+      .bind(old - day, old - 2 * day, learner, course, id)
+      .run();
   drill = await submit(drill);
-  assert.equal((await rowFor(learner, retryQuestion)).due_at, drill.submittedAt + day);
+  assert.equal(
+    (await rowFor(learner, retryQuestion)).due_at,
+    drill.submittedAt + day,
+  );
   assert.equal((await rowFor(learner, retryQuestion)).streak, 0);
   assert.equal((await rowFor(learner, flagged)).flagged, 1);
-  assert.equal((await rowFor(learner, scheduled)).due_at, drill.submittedAt + 3 * day);
+  assert.equal(
+    (await rowFor(learner, scheduled)).due_at,
+    drill.submittedAt + 3 * day,
+  );
   assert.equal((await rowFor(learner, scheduled)).streak, 1);
   await submit(drill);
-  assert.equal((await rowFor(learner, scheduled)).streak, 1, "repeat submission is idempotent");
+  assert.equal(
+    (await rowFor(learner, scheduled)).streak,
+    1,
+    "repeat submission is idempotent",
+  );
   await setFlag(learner, drill.id, flagged, false);
   assert.equal((await rowFor(learner, flagged)).flagged, 0);
-  assert.equal((await rowFor(learner, flagged)).due_at, drill.submittedAt + day, "unflagging does not change the schedule");
+  assert.equal(
+    (await rowFor(learner, flagged)).due_at,
+    drill.submittedAt + day,
+    "unflagging does not change the schedule",
+  );
 
   await forceDue(scheduled);
   const dueOnlyQueue = await review(learner);
-  const scheduledItem = dueOnlyQueue.items.find((item) => item.id === scheduled);
-  assert.ok(scheduledItem && !scheduledItem.missed && !scheduledItem.flagged && scheduledItem.dueAt <= Date.now(),
-    "due-only spaced-repetition items appear in reviewQueue.items");
+  const scheduledItem = dueOnlyQueue.items.find(
+    (item) => item.id === scheduled,
+  );
+  assert.ok(
+    scheduledItem &&
+      !scheduledItem.missed &&
+      !scheduledItem.flagged &&
+      scheduledItem.dueAt <= Date.now(),
+    "due-only spaced-repetition items appear in reviewQueue.items",
+  );
   const forcedScheduled = await rowFor(learner, scheduled);
   assert.equal(forcedScheduled.due_at, old - day);
-  assert.ok(forcedScheduled.due_at > forcedScheduled.last_submission_at,
-    "a legitimately due row has due_at after its last submission and is not stale");
+  assert.ok(
+    forcedScheduled.due_at > forcedScheduled.last_submission_at,
+    "a legitimately due row has due_at after its last submission and is not stale",
+  );
   let secondDrill = await startDue(learner);
   assert.equal(secondDrill.questions[0].id, scheduled);
-  assert.equal((await rowFor(learner, scheduled)).due_at, old - day,
-    "startAttempt due selection does not rewrite a legitimately due row");
+  assert.equal(
+    (await rowFor(learner, scheduled)).due_at,
+    old - day,
+    "startAttempt due selection does not rewrite a legitimately due row",
+  );
   secondDrill = await call(learner, "", {
-    action: "save", id: secondDrill.id, revision: secondDrill.revision, qid: scheduled, answer: question.answer,
+    action: "save",
+    id: secondDrill.id,
+    revision: secondDrill.revision,
+    qid: scheduled,
+    answer: question.answer,
   });
   secondDrill = await submit(secondDrill);
-  assert.equal((await rowFor(learner, scheduled)).due_at, secondDrill.submittedAt + 7 * day);
+  assert.equal(
+    (await rowFor(learner, scheduled)).due_at,
+    secondDrill.submittedAt + 7 * day,
+  );
   assert.equal((await rowFor(learner, scheduled)).streak, 2);
   assert.equal((await review(learner)).dueCount, 0);
   await startDue(learner, 404);
 
   const recovery = { ...question, id: "recover-live-miss" };
-  const pending = seed({ user: learner, questions: [recovery], submittedAt: old, correct: false, reviewSynced: 2 });
+  const pending = seed({
+    user: learner,
+    questions: [recovery],
+    submittedAt: old,
+    correct: false,
+    reviewSynced: 2,
+  });
   await pending.statement.run();
-  assert.ok((await review(learner)).items.some((item) => item.id === recovery.id));
-  assert.equal((await database.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(pending.id).first()).review_synced, 1);
+  assert.ok(
+    (await review(learner)).items.some((item) => item.id === recovery.id),
+  );
+  assert.equal(
+    (
+      await database
+        .prepare("SELECT review_synced FROM finals_attempts WHERE id=?")
+        .bind(pending.id)
+        .first()
+    ).review_synced,
+    1,
+  );
 
   const pendingFlagQuestion = { ...question, id: "pending-older-flag" };
-  const newerAccountCorrect = seed({ user: learner, questions: [pendingFlagQuestion], submittedAt: old + 2 * day, reviewSynced: 2 });
+  const newerAccountCorrect = seed({
+    user: learner,
+    questions: [pendingFlagQuestion],
+    submittedAt: old + 2 * day,
+    reviewSynced: 2,
+  });
   await newerAccountCorrect.statement.run();
   await review(learner);
-  assert.equal((await rowFor(learner, pendingFlagQuestion.id)).attempt_id, newerAccountCorrect.id);
+  assert.equal(
+    (await rowFor(learner, pendingFlagQuestion.id)).attempt_id,
+    newerAccountCorrect.id,
+  );
   assert.equal((await rowFor(learner, pendingFlagQuestion.id)).flagged, 0);
 
   const olderPendingFlag = seed({
-    user: learner, questions: [pendingFlagQuestion], submittedAt: old + day, flagged: [pendingFlagQuestion.id], reviewSynced: 2,
+    user: learner,
+    questions: [pendingFlagQuestion],
+    submittedAt: old + day,
+    flagged: [pendingFlagQuestion.id],
+    reviewSynced: 2,
   });
   await olderPendingFlag.statement.run();
   const pendingQueue = await review(learner);
-  assert.ok(pendingQueue.items.some((item) => item.id === pendingFlagQuestion.id && item.flagged
-    && !item.missed && item.attemptId === newerAccountCorrect.id), "an older pending-sync flag survives newer unflagged grading");
+  assert.ok(
+    pendingQueue.items.some(
+      (item) =>
+        item.id === pendingFlagQuestion.id &&
+        item.flagged &&
+        !item.missed &&
+        item.attemptId === newerAccountCorrect.id,
+    ),
+    "an older pending-sync flag survives newer unflagged grading",
+  );
   assert.equal((await rowFor(learner, pendingFlagQuestion.id)).flagged, 1);
-  assert.equal((await rowFor(learner, pendingFlagQuestion.id)).attempt_id, newerAccountCorrect.id);
-  assert.equal((await database.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(olderPendingFlag.id).first()).review_synced, 1);
-  assert.deepEqual((await review(learner)).items, pendingQueue.items, "repeated sync after pending flag backfill is idempotent");
+  assert.equal(
+    (await rowFor(learner, pendingFlagQuestion.id)).attempt_id,
+    newerAccountCorrect.id,
+  );
+  assert.equal(
+    (
+      await database
+        .prepare("SELECT review_synced FROM finals_attempts WHERE id=?")
+        .bind(olderPendingFlag.id)
+        .first()
+    ).review_synced,
+    1,
+  );
+  assert.deepEqual(
+    (await review(learner)).items,
+    pendingQueue.items,
+    "repeated sync after pending flag backfill is idempotent",
+  );
 
   await setFlag(learner, newerAccountCorrect.id, pendingFlagQuestion.id, false);
   assert.equal((await rowFor(learner, pendingFlagQuestion.id)).flagged, 0);
-  assert.equal((await rowFor(learner, pendingFlagQuestion.id)).explicit_flag, 1);
+  assert.equal(
+    (await rowFor(learner, pendingFlagQuestion.id)).explicit_flag,
+    1,
+  );
   const evenOlderPendingFlag = seed({
-    user: learner, questions: [pendingFlagQuestion], submittedAt: old, flagged: [pendingFlagQuestion.id], reviewSynced: 2,
+    user: learner,
+    questions: [pendingFlagQuestion],
+    submittedAt: old,
+    flagged: [pendingFlagQuestion.id],
+    reviewSynced: 2,
   });
   await evenOlderPendingFlag.statement.run();
   await review(learner);
-  assert.equal((await rowFor(learner, pendingFlagQuestion.id)).flagged, 0, "explicit unflag blocks pending-sync flag backfill");
-  assert.equal((await database.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(evenOlderPendingFlag.id).first()).review_synced, 1);
+  assert.equal(
+    (await rowFor(learner, pendingFlagQuestion.id)).flagged,
+    0,
+    "explicit unflag blocks pending-sync flag backfill",
+  );
+  assert.equal(
+    (
+      await database
+        .prepare("SELECT review_synced FROM finals_attempts WHERE id=?")
+        .bind(evenOlderPendingFlag.id)
+        .first()
+    ).review_synced,
+    1,
+  );
 
   const backlogUser = "review-backlog";
-  const backlogQuestions = Array.from({ length: 8 }, (_, index) => ({ ...question, id: "backlog-due-" + index }));
-  await database.batch(backlogQuestions.map((item, index) => seed({
-    user: backlogUser, questions: [item], submittedAt: old + index * 1000, correct: false,
-  }).statement));
+  const backlogQuestions = Array.from({ length: 8 }, (_, index) => ({
+    ...question,
+    id: "backlog-due-" + index,
+  }));
+  await database.batch(
+    backlogQuestions.map(
+      (item, index) =>
+        seed({
+          user: backlogUser,
+          questions: [item],
+          submittedAt: old + index * 1000,
+          correct: false,
+        }).statement,
+    ),
+  );
   const backlogQueue = await review(backlogUser);
-  assert.equal(backlogQueue.dueCount, 8, "dueCount is uncapped when 8 questions are overdue");
+  assert.equal(
+    backlogQueue.dueCount,
+    8,
+    "dueCount is uncapped when 8 questions are overdue",
+  );
   const backlogDrill = await startDue(backlogUser);
-  assert.equal(backlogDrill.questions.length, 5, "due drill remains capped at 5 questions");
-  assert.deepEqual(backlogDrill.questions.map(({ id }) => id), backlogQuestions.slice(0, 5).map(({ id }) => id),
-    "due drill selects the 5 earliest due questions");
+  assert.equal(
+    backlogDrill.questions.length,
+    5,
+    "due drill remains capped at 5 questions",
+  );
+  assert.deepEqual(
+    backlogDrill.questions.map(({ id }) => id),
+    backlogQuestions.slice(0, 5).map(({ id }) => id),
+    "due drill selects the 5 earliest due questions",
+  );
 
   const dueOnlyUser = "review-due-only";
-  const dueOnlyQuestions = Array.from({ length: 3 }, (_, index) => ({ ...question, id: "due-only-" + index }));
-  await database.batch(dueOnlyQuestions.map((item, index) => seed({
-    user: dueOnlyUser, questions: [item], submittedAt: old - 5 * day + index * 1000,
-    correct: true, title: "Due review drill",
-  }).statement));
+  const dueOnlyQuestions = Array.from({ length: 3 }, (_, index) => ({
+    ...question,
+    id: "due-only-" + index,
+  }));
+  await database.batch(
+    dueOnlyQuestions.map(
+      (item, index) =>
+        seed({
+          user: dueOnlyUser,
+          questions: [item],
+          submittedAt: old - 5 * day + index * 1000,
+          correct: true,
+          title: "Due review drill",
+        }).statement,
+    ),
+  );
   const dueOnlyResult = await review(dueOnlyUser);
-  assert.equal(dueOnlyResult.dueCount, 3, "due-only user sees all 3 overdue items in dueCount");
-  assert.equal(dueOnlyResult.items.length, 3, "due-only items are included in reviewQueue.items");
-  assert.ok(dueOnlyResult.items.every((item) => !item.missed && !item.flagged && typeof item.dueAt === "number" && item.dueAt <= Date.now()),
-    "all 3 items are due-only");
+  assert.equal(
+    dueOnlyResult.dueCount,
+    3,
+    "due-only user sees all 3 overdue items in dueCount",
+  );
+  assert.equal(
+    dueOnlyResult.items.length,
+    3,
+    "due-only items are included in reviewQueue.items",
+  );
+  assert.ok(
+    dueOnlyResult.items.every(
+      (item) =>
+        !item.missed &&
+        !item.flagged &&
+        typeof item.dueAt === "number" &&
+        item.dueAt <= Date.now(),
+    ),
+    "all 3 items are due-only",
+  );
   const dueOnlyReview = await call(dueOnlyUser, "", {
-    action: "start", id: crypto.randomUUID(), mode: "study", focus: "review",
+    action: "start",
+    id: crypto.randomUUID(),
+    mode: "study",
+    focus: "review",
   });
   assert.equal(dueOnlyReview.title, "Review drill");
-  assert.deepEqual(dueOnlyReview.questions.map(({ id }) => id).sort(), dueOnlyQuestions.map(({ id }) => id).sort(),
-    "general review all includes due-only items");
-  await call(dueOnlyUser, "", {
-    action: "start", id: crypto.randomUUID(), mode: "study", focus: "review", reviewFilter: "missed",
-  }, 404);
-  await call(dueOnlyUser, "", {
-    action: "start", id: crypto.randomUUID(), mode: "study", focus: "review", reviewFilter: "flagged",
-  }, 404);
+  assert.deepEqual(
+    dueOnlyReview.questions.map(({ id }) => id).sort(),
+    dueOnlyQuestions.map(({ id }) => id).sort(),
+    "general review all includes due-only items",
+  );
+  await call(
+    dueOnlyUser,
+    "",
+    {
+      action: "start",
+      id: crypto.randomUUID(),
+      mode: "study",
+      focus: "review",
+      reviewFilter: "missed",
+    },
+    404,
+  );
+  await call(
+    dueOnlyUser,
+    "",
+    {
+      action: "start",
+      id: crypto.randomUUID(),
+      mode: "study",
+      focus: "review",
+      reviewFilter: "flagged",
+    },
+    404,
+  );
 
   const flagDueUser = "review-flag-due";
   const flagDueQuestion = { ...question, id: "due-flag-only-question" };
-  await seed({ user: flagDueUser, questions: [flagDueQuestion], submittedAt: old + 2 * day, flagged: [flagDueQuestion.id] }).statement.run();
+  await seed({
+    user: flagDueUser,
+    questions: [flagDueQuestion],
+    submittedAt: old + 2 * day,
+    flagged: [flagDueQuestion.id],
+  }).statement.run();
   assert.equal((await review(flagDueUser)).dueCount, 1);
   const flagDueBefore = await rowFor(flagDueUser, flagDueQuestion.id);
   assert.equal(flagDueBefore.missed, 0);
   assert.equal(flagDueBefore.flagged, 1);
   assert.equal(flagDueBefore.due_from_flag, 1);
   let flagDueDrill = await startDue(flagDueUser);
-  assert.deepEqual(flagDueDrill.questions.map(({ id }) => id), [flagDueQuestion.id]);
+  assert.deepEqual(
+    flagDueDrill.questions.map(({ id }) => id),
+    [flagDueQuestion.id],
+  );
   flagDueDrill = await call(flagDueUser, "", {
-    action: "save", id: flagDueDrill.id, revision: flagDueDrill.revision, qid: flagDueQuestion.id, answer: flagDueQuestion.answer,
+    action: "save",
+    id: flagDueDrill.id,
+    revision: flagDueDrill.revision,
+    qid: flagDueQuestion.id,
+    answer: flagDueQuestion.answer,
   });
   flagDueDrill = await submit(flagDueDrill);
   const flagDueAfter = await rowFor(flagDueUser, flagDueQuestion.id);
@@ -286,111 +675,270 @@ try {
   assert.equal(flagDueAfter.flagged, 1);
   assert.equal(flagDueAfter.due_from_flag, 0);
   assert.equal(flagDueAfter.streak, 1);
-  assert.equal(flagDueAfter.due_at, flagDueDrill.submittedAt + 3 * day, "correct flag-only due item advances +3d");
+  assert.equal(
+    flagDueAfter.due_at,
+    flagDueDrill.submittedAt + 3 * day,
+    "correct flag-only due item advances +3d",
+  );
   const flagSameDay = await call(flagDueUser, "", {
-    action: "start", id: crypto.randomUUID(), mode: "study", focus: "review",
+    action: "start",
+    id: crypto.randomUUID(),
+    mode: "study",
+    focus: "review",
   });
   assert.equal(flagSameDay.title, "Review drill");
   const sameDayDraft = await call(flagDueUser, "", {
-    action: "save", id: flagSameDay.id, revision: flagSameDay.revision, qid: flagDueQuestion.id, answer: flagDueQuestion.answer,
+    action: "save",
+    id: flagSameDay.id,
+    revision: flagSameDay.revision,
+    qid: flagDueQuestion.id,
+    answer: flagDueQuestion.answer,
   });
   await submit(sameDayDraft);
   const flagSameDayAfter = await rowFor(flagDueUser, flagDueQuestion.id);
-  assert.equal(flagSameDayAfter.due_at, flagDueDrill.submittedAt + 3 * day,
-    "same-day repeat correct preserves the 3-day due schedule");
+  assert.equal(
+    flagSameDayAfter.due_at,
+    flagDueDrill.submittedAt + 3 * day,
+    "same-day repeat correct preserves the 3-day due schedule",
+  );
   assert.equal(flagSameDayAfter.streak, 1);
 
   const staleDueUser = "review-stale-due";
   const staleDueQuestion = { ...question, id: "stale-due-question" };
-  const staleDueAttempt = seed({ user: staleDueUser, questions: [staleDueQuestion], submittedAt: old, correct: true, reviewSynced: 1 });
+  const staleDueAttempt = seed({
+    user: staleDueUser,
+    questions: [staleDueQuestion],
+    submittedAt: old,
+    correct: true,
+    reviewSynced: 1,
+  });
   await staleDueAttempt.statement.run();
   const staleFlagQuestion = { ...question, id: "stale-flag-question" };
-  const staleFlagAttempt = seed({ user: staleDueUser, questions: [staleFlagQuestion], submittedAt: old, correct: true, reviewSynced: 1 });
+  const staleFlagAttempt = seed({
+    user: staleDueUser,
+    questions: [staleFlagQuestion],
+    submittedAt: old,
+    correct: true,
+    reviewSynced: 1,
+  });
   await staleFlagAttempt.statement.run();
   await database.batch([
-    database.prepare(`INSERT INTO finals_review_state
+    database
+      .prepare(
+        `INSERT INTO finals_review_state
       (user_id, course, question_id, attempt_id, missed, flagged, due_at, due_from_flag, streak, last_submission_at, last_submission_id)
-      VALUES (?, ?, ?, ?, 0, 0, ?, 0, 0, ?, ?)`)
-      .bind(staleDueUser, course, staleDueQuestion.id, staleDueAttempt.id, old, old, staleDueAttempt.id),
-    database.prepare(`INSERT INTO finals_review_state
+      VALUES (?, ?, ?, ?, 0, 0, ?, 0, 0, ?, ?)`,
+      )
+      .bind(
+        staleDueUser,
+        course,
+        staleDueQuestion.id,
+        staleDueAttempt.id,
+        old,
+        old,
+        staleDueAttempt.id,
+      ),
+    database
+      .prepare(
+        `INSERT INTO finals_review_state
       (user_id, course, question_id, attempt_id, missed, flagged, due_at, due_from_flag, streak, last_submission_at, last_submission_id)
-      VALUES (?, ?, ?, ?, 0, 0, ?, 1, 1, ?, ?)`)
-      .bind(staleDueUser, course, staleFlagQuestion.id, staleFlagAttempt.id, old, old, staleFlagAttempt.id),
+      VALUES (?, ?, ?, ?, 0, 0, ?, 1, 1, ?, ?)`,
+      )
+      .bind(
+        staleDueUser,
+        course,
+        staleFlagQuestion.id,
+        staleFlagAttempt.id,
+        old,
+        old,
+        staleFlagAttempt.id,
+      ),
   ]);
   const staleDueDrill = await startDue(staleDueUser);
   assert.equal(staleDueDrill.title, "Due review drill");
-  assert.deepEqual(staleDueDrill.questions.map(({ id }) => id), [staleDueQuestion.id]);
+  assert.deepEqual(
+    staleDueDrill.questions.map(({ id }) => id),
+    [staleDueQuestion.id],
+  );
   const staleDueRow = await rowFor(staleDueUser, staleDueQuestion.id);
-  assert.equal(staleDueRow.due_at, old + 3 * day, "startAttempt due path reconciles stale row +3d");
+  assert.equal(
+    staleDueRow.due_at,
+    old + 3 * day,
+    "startAttempt due path reconciles stale row +3d",
+  );
   assert.equal(staleDueRow.streak, 1);
   const staleFlagRow = await rowFor(staleDueUser, staleFlagQuestion.id);
-  assert.equal(staleFlagRow.due_at, null, "startAttempt due path clears stale flag-only due_at");
+  assert.equal(
+    staleFlagRow.due_at,
+    null,
+    "startAttempt due path clears stale flag-only due_at",
+  );
   assert.equal(staleFlagRow.due_from_flag, 0);
   assert.equal(staleFlagRow.streak, 1);
 
   const staleReviewUser = "review-stale-review";
   const staleReviewQuestion = { ...question, id: "stale-review-question" };
-  const staleReviewAttempt = seed({ user: staleReviewUser, questions: [staleReviewQuestion], submittedAt: old, correct: true, reviewSynced: 1 });
+  const staleReviewAttempt = seed({
+    user: staleReviewUser,
+    questions: [staleReviewQuestion],
+    submittedAt: old,
+    correct: true,
+    reviewSynced: 1,
+  });
   await staleReviewAttempt.statement.run();
   const activeMissQuestion = { ...question, id: "stale-review-miss" };
-  const activeMissAttempt = seed({ user: staleReviewUser, questions: [activeMissQuestion], submittedAt: old, correct: false, reviewSynced: 1 });
+  const activeMissAttempt = seed({
+    user: staleReviewUser,
+    questions: [activeMissQuestion],
+    submittedAt: old,
+    correct: false,
+    reviewSynced: 1,
+  });
   await activeMissAttempt.statement.run();
   await database.batch([
-    database.prepare(`INSERT INTO finals_review_state
+    database
+      .prepare(
+        `INSERT INTO finals_review_state
       (user_id, course, question_id, attempt_id, missed, flagged, due_at, due_from_flag, streak, last_submission_at, last_submission_id)
-      VALUES (?, ?, ?, ?, 0, 0, ?, 0, 0, ?, ?)`)
-      .bind(staleReviewUser, course, staleReviewQuestion.id, staleReviewAttempt.id, old, old, staleReviewAttempt.id),
-    database.prepare(`INSERT INTO finals_review_state
+      VALUES (?, ?, ?, ?, 0, 0, ?, 0, 0, ?, ?)`,
+      )
+      .bind(
+        staleReviewUser,
+        course,
+        staleReviewQuestion.id,
+        staleReviewAttempt.id,
+        old,
+        old,
+        staleReviewAttempt.id,
+      ),
+    database
+      .prepare(
+        `INSERT INTO finals_review_state
       (user_id, course, question_id, attempt_id, missed, flagged, due_at, due_from_flag, streak, last_submission_at, last_submission_id)
-      VALUES (?, ?, ?, ?, 1, 0, ?, 0, 0, ?, ?)`)
-      .bind(staleReviewUser, course, activeMissQuestion.id, activeMissAttempt.id, old, old, activeMissAttempt.id),
+      VALUES (?, ?, ?, ?, 1, 0, ?, 0, 0, ?, ?)`,
+      )
+      .bind(
+        staleReviewUser,
+        course,
+        activeMissQuestion.id,
+        activeMissAttempt.id,
+        old,
+        old,
+        activeMissAttempt.id,
+      ),
   ]);
   const staleReviewDrill = await call(staleReviewUser, "", {
-    action: "start", id: crypto.randomUUID(), mode: "study", focus: "review",
+    action: "start",
+    id: crypto.randomUUID(),
+    mode: "study",
+    focus: "review",
   });
   assert.equal(staleReviewDrill.title, "Review drill");
-  assert.deepEqual(staleReviewDrill.questions.map(({ id }) => id).sort(),
+  assert.deepEqual(
+    staleReviewDrill.questions.map(({ id }) => id).sort(),
     [activeMissQuestion.id, staleReviewQuestion.id].sort(),
-    "startAttempt review path reconciles stale row and includes it as due-only");
+    "startAttempt review path reconciles stale row and includes it as due-only",
+  );
   const staleMissOnlyDrill = await call(staleReviewUser, "", {
-    action: "start", id: crypto.randomUUID(), mode: "study", focus: "review", reviewFilter: "missed",
+    action: "start",
+    id: crypto.randomUUID(),
+    mode: "study",
+    focus: "review",
+    reviewFilter: "missed",
   });
-  assert.deepEqual(staleMissOnlyDrill.questions.map(({ id }) => id), [activeMissQuestion.id],
-    "missed filter excludes due-only reconciled rows");
+  assert.deepEqual(
+    staleMissOnlyDrill.questions.map(({ id }) => id),
+    [activeMissQuestion.id],
+    "missed filter excludes due-only reconciled rows",
+  );
   const staleReviewRow = await rowFor(staleReviewUser, staleReviewQuestion.id);
-  assert.equal(staleReviewRow.due_at, old + 3 * day, "startAttempt review path reconciles stale row +3d");
+  assert.equal(
+    staleReviewRow.due_at,
+    old + 3 * day,
+    "startAttempt review path reconciles stale row +3d",
+  );
   assert.equal(staleReviewRow.streak, 1);
 
   const staleQueueUser = "review-stale-queue";
   const staleQueueAt = now - day;
   const staleQueueQuestion = { ...question, id: "stale-queue-question" };
-  const staleQueueAttempt = seed({ user: staleQueueUser, questions: [staleQueueQuestion], submittedAt: staleQueueAt, correct: true, reviewSynced: 1 });
+  const staleQueueAttempt = seed({
+    user: staleQueueUser,
+    questions: [staleQueueQuestion],
+    submittedAt: staleQueueAt,
+    correct: true,
+    reviewSynced: 1,
+  });
   await staleQueueAttempt.statement.run();
-  const staleQueueFlagQuestion = { ...question, id: "stale-queue-flag-question" };
-  const staleQueueFlagAttempt = seed({ user: staleQueueUser, questions: [staleQueueFlagQuestion], submittedAt: staleQueueAt, correct: true, reviewSynced: 1 });
+  const staleQueueFlagQuestion = {
+    ...question,
+    id: "stale-queue-flag-question",
+  };
+  const staleQueueFlagAttempt = seed({
+    user: staleQueueUser,
+    questions: [staleQueueFlagQuestion],
+    submittedAt: staleQueueAt,
+    correct: true,
+    reviewSynced: 1,
+  });
   await staleQueueFlagAttempt.statement.run();
   await database.batch([
-    database.prepare(`INSERT INTO finals_review_state
+    database
+      .prepare(
+        `INSERT INTO finals_review_state
       (user_id, course, question_id, attempt_id, missed, flagged, due_at, due_from_flag, streak, last_submission_at, last_submission_id)
-      VALUES (?, ?, ?, ?, 0, 0, ?, 0, 0, ?, ?)`)
-      .bind(staleQueueUser, course, staleQueueQuestion.id, staleQueueAttempt.id, staleQueueAt, staleQueueAt, staleQueueAttempt.id),
-    database.prepare(`INSERT INTO finals_review_state
+      VALUES (?, ?, ?, ?, 0, 0, ?, 0, 0, ?, ?)`,
+      )
+      .bind(
+        staleQueueUser,
+        course,
+        staleQueueQuestion.id,
+        staleQueueAttempt.id,
+        staleQueueAt,
+        staleQueueAt,
+        staleQueueAttempt.id,
+      ),
+    database
+      .prepare(
+        `INSERT INTO finals_review_state
       (user_id, course, question_id, attempt_id, missed, flagged, due_at, due_from_flag, streak, last_submission_at, last_submission_id)
-      VALUES (?, ?, ?, ?, 0, 0, ?, 1, 1, ?, ?)`)
-      .bind(staleQueueUser, course, staleQueueFlagQuestion.id, staleQueueFlagAttempt.id, staleQueueAt, staleQueueAt, staleQueueFlagAttempt.id),
+      VALUES (?, ?, ?, ?, 0, 0, ?, 1, 1, ?, ?)`,
+      )
+      .bind(
+        staleQueueUser,
+        course,
+        staleQueueFlagQuestion.id,
+        staleQueueFlagAttempt.id,
+        staleQueueAt,
+        staleQueueAt,
+        staleQueueFlagAttempt.id,
+      ),
   ]);
   const staleQueue = await review(staleQueueUser);
   assert.deepEqual(staleQueue.items, []);
   assert.equal(staleQueue.dueCount, 0);
   const staleQueueRow = await rowFor(staleQueueUser, staleQueueQuestion.id);
-  assert.equal(staleQueueRow.due_at, staleQueueAt + 3 * day, "reviewQueue reconciles stale row +3d");
+  assert.equal(
+    staleQueueRow.due_at,
+    staleQueueAt + 3 * day,
+    "reviewQueue reconciles stale row +3d",
+  );
   assert.equal(staleQueueRow.streak, 1);
-  const staleQueueFlagRow = await rowFor(staleQueueUser, staleQueueFlagQuestion.id);
-  assert.equal(staleQueueFlagRow.due_at, null, "reviewQueue clears stale flag-only due_at");
+  const staleQueueFlagRow = await rowFor(
+    staleQueueUser,
+    staleQueueFlagQuestion.id,
+  );
+  assert.equal(
+    staleQueueFlagRow.due_at,
+    null,
+    "reviewQueue clears stale flag-only due_at",
+  );
   assert.equal(staleQueueFlagRow.due_from_flag, 0);
   assert.equal(staleQueueFlagRow.streak, 1);
 
-  console.log("Persistent Review passed historical paging, scope isolation, flags, due ordering, schedule transitions, stale reconciliation and write recovery.");
+  console.log(
+    "Persistent Review passed historical paging, scope isolation, flags, due ordering, schedule transitions, stale reconciliation and write recovery.",
+  );
 } finally {
   await worker.dispose();
 }

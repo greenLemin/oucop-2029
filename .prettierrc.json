@@ -1,0 +1,14 @@
+{
+  "singleQuote": false,
+  "tabWidth": 2,
+  "semi": true,
+  "endOfLine": "lf",
+  "overrides": [
+    {
+      "files": ["*.jsonc", "tsconfig.json"],
+      "options": {
+        "trailingComma": "none"
+      }
+    }
+  ]
+}

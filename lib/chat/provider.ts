@@ -1,5 +1,5 @@
 import { env } from "cloudflare:workers";
-import {measured} from "./meter";
+import { measured } from "./meter";
 import { trackedFetch } from "@/lib/subrequest-budget";
 export type MediaKind = "image" | "video";
 export type ChatContent =
@@ -296,7 +296,11 @@ class LeadingReasoning {
   }
 }
 
-export function streamCompletion(...args:Parameters<typeof streamCompletionRaw>){return measured('chat',()=>streamCompletionRaw(...args))}
+export function streamCompletion(
+  ...args: Parameters<typeof streamCompletionRaw>
+) {
+  return measured("chat", () => streamCompletionRaw(...args));
+}
 async function streamCompletionRaw(input: {
   key: string;
   alias: string;
@@ -432,7 +436,9 @@ export async function collectCompletion(
   return text.trim();
 }
 
-export function embedContent(...args:Parameters<typeof embedContentRaw>){return measured('embedding',()=>embedContentRaw(...args))}
+export function embedContent(...args: Parameters<typeof embedContentRaw>) {
+  return measured("embedding", () => embedContentRaw(...args));
+}
 async function embedContentRaw(
   key: string,
   alias: string,

@@ -2,8 +2,9 @@ import type { Message } from "./types";
 
 export const cardLines = (m: Message) =>
   m.text.split("\n").flatMap((line) => {
-    const match =
-      /^(?:[-*•]|\d+[.)])?\s*(.{2,500}?)\s*::\s*(.{1,1500})$/.exec(line);
+    const match = /^(?:[-*•]|\d+[.)])?\s*(.{2,500}?)\s*::\s*(.{1,1500})$/.exec(
+      line,
+    );
     return match ? [{ title: match[1], body: match[2] }] : [];
   });
 

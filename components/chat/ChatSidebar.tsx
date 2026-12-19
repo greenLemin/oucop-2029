@@ -6,7 +6,9 @@ import {
   Activity,
   ArrowLeft,
   PanelLeftClose,
-  Pencil,Pin,PinOff,
+  Pencil,
+  Pin,
+  PinOff,
   Search,
   SquarePen,
   Trash2,
@@ -33,7 +35,7 @@ type Props = {
   onSearchChange: (value: string) => void;
   onNewChat: () => void;
   onOpenThread: (id: string) => void;
-  onPin:(thread:Thread)=>void;
+  onPin: (thread: Thread) => void;
   onRequestRename: (thread: Thread) => void;
   onRequestDelete: (thread: Thread) => void;
   owner: boolean;
@@ -42,7 +44,11 @@ type Props = {
 };
 
 export function ChatSidebar({
-  children, embedded = false, backHref, busy, loadingThreads = false,
+  children,
+  embedded = false,
+  backHref,
+  busy,
+  loadingThreads = false,
   open,
   mobileOpen,
   returnFocusRef,
@@ -53,7 +59,8 @@ export function ChatSidebar({
   onSearchChange,
   onNewChat,
   onOpenThread,
-  onPin,onRequestRename,
+  onPin,
+  onRequestRename,
   onRequestDelete,
   owner,
   models,
@@ -123,7 +130,12 @@ export function ChatSidebar({
           </button>
         </div>
 
-        <button type="button" className="chat-new-btn" disabled={busy} onClick={onNewChat}>
+        <button
+          type="button"
+          className="chat-new-btn"
+          disabled={busy}
+          onClick={onNewChat}
+        >
           <SquarePen size={16} aria-hidden="true" />
           <span>New chat</span>
         </button>
@@ -141,10 +153,26 @@ export function ChatSidebar({
 
         <nav className="chat-thread-list" aria-label="Chat history">
           {loadingThreads ? (
-            <div className="chat-sidebar-skeleton" role="status" aria-label="Loading saved chats">
-              <span className="chat-skeleton-row" style={{ width: "100%" }} aria-hidden="true" />
-              <span className="chat-skeleton-row" style={{ width: "84%" }} aria-hidden="true" />
-              <span className="chat-skeleton-row" style={{ width: "76%" }} aria-hidden="true" />
+            <div
+              className="chat-sidebar-skeleton"
+              role="status"
+              aria-label="Loading saved chats"
+            >
+              <span
+                className="chat-skeleton-row"
+                style={{ width: "100%" }}
+                aria-hidden="true"
+              />
+              <span
+                className="chat-skeleton-row"
+                style={{ width: "84%" }}
+                aria-hidden="true"
+              />
+              <span
+                className="chat-skeleton-row"
+                style={{ width: "76%" }}
+                aria-hidden="true"
+              />
               <span className="sr-only">Loading saved chats…</span>
             </div>
           ) : threads.length === 0 ? (
@@ -161,7 +189,8 @@ export function ChatSidebar({
               >
                 <button
                   type="button"
-                  className="chat-thread-open" disabled={busy}
+                  className="chat-thread-open"
+                  disabled={busy}
                   aria-current={t.id === currentId ? "page" : undefined}
                   onClick={() => {
                     onOpenThread(t.id);
@@ -171,17 +200,27 @@ export function ChatSidebar({
                   }}
                 >
                   <span className="chat-thread-title">
-                    {t.pinned?<Pin size={13} role="img" aria-label="Pinned"/>:null} {t.title || "New chat"}
+                    {t.pinned ? (
+                      <Pin size={13} role="img" aria-label="Pinned" />
+                    ) : null}{" "}
+                    {t.title || "New chat"}
                   </span>
                 </button>
                 <div className="chat-thread-actions">
-                  <button type="button" className="chat-thread-action" disabled={busy} onClick={()=>onPin(t)}
-                    aria-label={(t.pinned?"Unpin ":"Pin ")+t.title} title={t.pinned?"Unpin":"Pin"}>
-                    {t.pinned?<PinOff size={14}/>:<Pin size={14}/>}
+                  <button
+                    type="button"
+                    className="chat-thread-action"
+                    disabled={busy}
+                    onClick={() => onPin(t)}
+                    aria-label={(t.pinned ? "Unpin " : "Pin ") + t.title}
+                    title={t.pinned ? "Unpin" : "Pin"}
+                  >
+                    {t.pinned ? <PinOff size={14} /> : <Pin size={14} />}
                   </button>
                   <button
                     type="button"
-                    className="chat-thread-action" disabled={busy}
+                    className="chat-thread-action"
+                    disabled={busy}
                     aria-label={"Rename " + (t.title || "chat")}
                     title="Rename"
                     onClick={() => onRequestRename(t)}
@@ -190,7 +229,8 @@ export function ChatSidebar({
                   </button>
                   <button
                     type="button"
-                    className="chat-thread-action is-danger" disabled={busy}
+                    className="chat-thread-action is-danger"
+                    disabled={busy}
                     aria-label={"Delete " + (t.title || "chat")}
                     title="Delete"
                     onClick={() => onRequestDelete(t)}

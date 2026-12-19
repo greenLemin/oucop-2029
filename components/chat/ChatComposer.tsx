@@ -1,7 +1,14 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { ArrowUp, FileText, Image as ImageIcon, Square, Video, X } from "lucide-react";
+import {
+  ArrowUp,
+  FileText,
+  Image as ImageIcon,
+  Square,
+  Video,
+  X,
+} from "lucide-react";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { ModelThinkingPicker } from "./ModelThinkingPicker";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
@@ -115,8 +122,7 @@ export function ChatComposer(props: Props) {
   };
 
   const activeSkills = props.skills.filter(
-    (s) =>
-      props.skillIds.includes(s.id) || props.threadSkillIds.includes(s.id),
+    (s) => props.skillIds.includes(s.id) || props.threadSkillIds.includes(s.id),
   );
   const selectedSavedFiles = props.attachments.filter((a) =>
     props.selectedAttachments.includes(a.id),
@@ -318,7 +324,8 @@ export function ChatComposer(props: Props) {
               if (e.key === "ArrowUp") {
                 e.preventDefault();
                 setSkillIndex(
-                  (i) => (i - 1 + matchingSkills.length) % matchingSkills.length,
+                  (i) =>
+                    (i - 1 + matchingSkills.length) % matchingSkills.length,
                 );
                 return;
               }
@@ -330,7 +337,11 @@ export function ChatComposer(props: Props) {
                 return;
               }
             }
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing
+            ) {
               e.preventDefault();
               if (!props.busy && props.canSend) props.onSend();
             }
@@ -340,7 +351,11 @@ export function ChatComposer(props: Props) {
               props.onAddFiles(Array.from(e.clipboardData.files));
             }
           }}
-          placeholder={props.courseTitle ? "Ask about " + props.courseTitle + "…" : "Ask anything about your courses…"}
+          placeholder={
+            props.courseTitle
+              ? "Ask about " + props.courseTitle + "…"
+              : "Ask anything about your courses…"
+          }
           aria-label="Message"
         />
 
@@ -383,7 +398,12 @@ export function ChatComposer(props: Props) {
                 aria-label={`Memory used: ${Math.round(clampedPct)}%`}
                 title={`Memory: ${Math.round(clampedPct)}% used`}
               >
-                <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden="true">
+                <svg
+                  viewBox="0 0 18 18"
+                  width="18"
+                  height="18"
+                  aria-hidden="true"
+                >
                   <circle
                     cx="9"
                     cy="9"

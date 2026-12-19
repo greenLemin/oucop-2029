@@ -13,11 +13,15 @@ export type CitationRequest = {
 export type CitationDrawerContextValue = {
   activeCitation: CitationRequest | null;
   currentPage: number;
-  openCitation: (request: CitationRequest, trigger?: HTMLElement | null) => void;
+  openCitation: (
+    request: CitationRequest,
+    trigger?: HTMLElement | null,
+  ) => void;
   closeCitation: () => void;
 };
 
-export const CitationDrawerContext = createContext<CitationDrawerContextValue | null>(null);
+export const CitationDrawerContext =
+  createContext<CitationDrawerContextValue | null>(null);
 
 export function useCitationDrawer(): CitationDrawerContextValue {
   const ctx = useContext(CitationDrawerContext);

@@ -1,11 +1,8 @@
 import { getAccount } from "@/app/account";
 import { assertSameOrigin, config, FinalsError } from "@/lib/finals/db";
 
-export function chatAllowed(user?: {admin?:boolean} | null) {
-  return (
-    config.FINALS_PRIVATE_CHAT === "true" &&
-    user?.admin === true
-  );
+export function chatAllowed(user?: { admin?: boolean } | null) {
+  return config.FINALS_PRIVATE_CHAT === "true" && user?.admin === true;
 }
 
 export async function requireChat(request: Request) {

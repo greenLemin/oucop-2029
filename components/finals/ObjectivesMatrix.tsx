@@ -62,8 +62,12 @@ export function ObjectivesMatrix({
   const titleId = headingId ?? `${baseId}-title`;
   const [activeFilter, setActiveFilter] = useState<ObjectiveFilter>("all");
   const [query, setQuery] = useState("");
-  const [manualExpanded, setManualExpanded] = useState<Record<string, boolean>>({});
-  const [searchCollapsed, setSearchCollapsed] = useState<Record<string, boolean>>({});
+  const [manualExpanded, setManualExpanded] = useState<Record<string, boolean>>(
+    {},
+  );
+  const [searchCollapsed, setSearchCollapsed] = useState<
+    Record<string, boolean>
+  >({});
 
   const summary = useMemo(() => summarizeCourseMastery(items), [items]);
   const groups = useMemo(
@@ -76,9 +80,17 @@ export function ObjectivesMatrix({
   const tutorView = customOnly ? "ask" : "tutor";
   const coursePath = courseLink(course);
 
-  const filterChips: { value: ObjectiveFilter; label: string; count: number }[] = [
+  const filterChips: {
+    value: ObjectiveFilter;
+    label: string;
+    count: number;
+  }[] = [
     { value: "all", label: "All", count: summary.total },
-    { value: "needs-review", label: "Needs review", count: summary.needsReview },
+    {
+      value: "needs-review",
+      label: "Needs review",
+      count: summary.needsReview,
+    },
     { value: "unpracticed", label: "Unpracticed", count: summary.unpracticed },
     { value: "mastered", label: "Mastered", count: summary.mastered },
   ];
@@ -116,14 +128,21 @@ export function ObjectivesMatrix({
               </span>{" "}
               practiced
             </span>
-            <span className={styles.summarySep} aria-hidden="true">·</span>
-            <span>
-              <span className={styles.summaryValue}>{summary.mastered}</span> mastered
+            <span className={styles.summarySep} aria-hidden="true">
+              ·
             </span>
-            <span className={styles.summarySep} aria-hidden="true">·</span>
+            <span>
+              <span className={styles.summaryValue}>{summary.mastered}</span>{" "}
+              mastered
+            </span>
+            <span className={styles.summarySep} aria-hidden="true">
+              ·
+            </span>
             <span>
               <span className={styles.summaryValue}>
-                {summary.overallAccuracy !== null ? `${summary.overallAccuracy}%` : "—"}
+                {summary.overallAccuracy !== null
+                  ? `${summary.overallAccuracy}%`
+                  : "—"}
               </span>{" "}
               overall accuracy
             </span>
@@ -140,7 +159,11 @@ export function ObjectivesMatrix({
       </div>
 
       <div className={styles.toolbar}>
-        <div className={styles.filters} role="group" aria-label="Filter objectives">
+        <div
+          className={styles.filters}
+          role="group"
+          aria-label="Filter objectives"
+        >
           {filterChips.map((chip) => (
             <button
               key={chip.value}
@@ -188,8 +211,8 @@ export function ObjectivesMatrix({
         <div className={styles.emptyState}>
           <h3 className={styles.emptyTitle}>No matching objectives</h3>
           <p className={styles.emptyBody}>
-            No course objectives match the current filter and search. Reset filters to view all{" "}
-            {summary.total} objectives.
+            No course objectives match the current filter and search. Reset
+            filters to view all {summary.total} objectives.
           </p>
           {hasActiveFilters && (
             <div className={styles.emptyAction}>
@@ -211,7 +234,9 @@ export function ObjectivesMatrix({
               : (manualExpanded[group.topic] ?? index === 0);
             const contentId = `${baseId}-topic-${index}`;
             const accuracyText =
-              group.accuracyPct !== null ? `${group.accuracyPct}% accuracy` : "Not practiced";
+              group.accuracyPct !== null
+                ? `${group.accuracyPct}% accuracy`
+                : "Not practiced";
 
             return (
               <div className={styles.topicGroup} key={group.topic}>
@@ -239,7 +264,10 @@ export function ObjectivesMatrix({
                       <span className={styles.track} aria-hidden="true">
                         <span
                           className={`${styles.fill} ${styles.fillCoverage}`}
-                          style={{ width: `${group.coveragePct}%`, display: "block" }}
+                          style={{
+                            width: `${group.coveragePct}%`,
+                            display: "block",
+                          }}
                         />
                       </span>
                     </span>
@@ -280,14 +308,25 @@ export function ObjectivesMatrix({
                       return (
                         <li className={styles.objectiveRow} key={item.id}>
                           <div className={styles.objectiveMain}>
-                            <p className={styles.objectiveTitle}>{item.title}</p>
+                            <p className={styles.objectiveTitle}>
+                              {item.title}
+                            </p>
                             <div className={styles.objectiveMeta}>
-                              <span className={styles.objectiveId}>{item.id}</span>
-                              <span className={styles.summarySep} aria-hidden="true">·</span>
+                              <span className={styles.objectiveId}>
+                                {item.id}
+                              </span>
+                              <span
+                                className={styles.summarySep}
+                                aria-hidden="true"
+                              >
+                                ·
+                              </span>
                               <span>
                                 {item.correct}/{item.answered} correct
                               </span>
-                              <span className={`${styles.statusBadge} ${badgeToneClass(tone)}`}>
+                              <span
+                                className={`${styles.statusBadge} ${badgeToneClass(tone)}`}
+                              >
                                 {badgeText}
                               </span>
                             </div>
@@ -305,10 +344,16 @@ export function ObjectivesMatrix({
                               </button>
                             ) : (
                               <>
-                                <a className={styles.fallbackButton} href={aiHref}>
+                                <a
+                                  className={styles.fallbackButton}
+                                  href={aiHref}
+                                >
                                   Build AI exam
                                 </a>
-                                <a className={styles.tutorLink} href={tutorHref}>
+                                <a
+                                  className={styles.tutorLink}
+                                  href={tutorHref}
+                                >
                                   Ask Tutor
                                 </a>
                               </>

@@ -6,7 +6,8 @@ export type ObjectiveMasteryItem = Objective & {
   drillAvailable: boolean;
 };
 
-export type ObjectiveFilter = "all" | "needs-review" | "unpracticed" | "mastered";
+export type ObjectiveFilter =
+  "all" | "needs-review" | "unpracticed" | "mastered";
 export type ObjectiveStatus = "mastered" | "needs-review" | "unpracticed";
 export type AccuracyTone = "good" | "caution" | "danger" | "neutral";
 
@@ -36,12 +37,16 @@ export type TopicMasteryGroup = {
 export const MASTERY_THRESHOLD = 80;
 export const CAUTION_THRESHOLD = 60;
 
-export function objectiveAccuracy(item: Pick<ObjectiveMasteryItem, "answered" | "correct">): number | null {
+export function objectiveAccuracy(
+  item: Pick<ObjectiveMasteryItem, "answered" | "correct">,
+): number | null {
   if (item.answered <= 0) return null;
   return Math.round((item.correct / item.answered) * 100);
 }
 
-export function objectiveStatus(item: Pick<ObjectiveMasteryItem, "answered" | "correct">): ObjectiveStatus {
+export function objectiveStatus(
+  item: Pick<ObjectiveMasteryItem, "answered" | "correct">,
+): ObjectiveStatus {
   const accuracy = objectiveAccuracy(item);
   if (accuracy === null) return "unpracticed";
   return accuracy >= MASTERY_THRESHOLD ? "mastered" : "needs-review";
@@ -60,7 +65,9 @@ export function statusLabel(status: ObjectiveStatus): string {
   return "Unpracticed";
 }
 
-export function summarizeCourseMastery(items: readonly ObjectiveMasteryItem[]): CourseMasterySummary {
+export function summarizeCourseMastery(
+  items: readonly ObjectiveMasteryItem[],
+): CourseMasterySummary {
   let practiced = 0;
   let mastered = 0;
   let needsReview = 0;
@@ -89,16 +96,23 @@ export function summarizeCourseMastery(items: readonly ObjectiveMasteryItem[]): 
     unpracticed,
     answered,
     correct,
-    overallAccuracy: answered > 0 ? Math.round((correct / answered) * 100) : null,
+    overallAccuracy:
+      answered > 0 ? Math.round((correct / answered) * 100) : null,
   };
 }
 
-export function matchesObjectiveFilter(item: ObjectiveMasteryItem, filter: ObjectiveFilter): boolean {
+export function matchesObjectiveFilter(
+  item: ObjectiveMasteryItem,
+  filter: ObjectiveFilter,
+): boolean {
   if (filter === "all") return true;
   return objectiveStatus(item) === filter;
 }
 
-export function matchesObjectiveQuery(item: ObjectiveMasteryItem, rawQuery: string): boolean {
+export function matchesObjectiveQuery(
+  item: ObjectiveMasteryItem,
+  rawQuery: string,
+): boolean {
   const query = rawQuery.trim().toLowerCase();
   if (!query) return true;
   return (
@@ -131,7 +145,9 @@ export function buildTopicGroups(
   for (const topic of topicOrder) {
     const topicItems = allByTopic.get(topic) ?? [];
     const visibleItems = topicItems.filter(
-      (item) => matchesObjectiveFilter(item, filter) && matchesObjectiveQuery(item, query),
+      (item) =>
+        matchesObjectiveFilter(item, filter) &&
+        matchesObjectiveQuery(item, query),
     );
     if (!visibleItems.length) continue;
 
@@ -145,8 +161,12 @@ export function buildTopicGroups(
     }
 
     const totalCount = topicItems.length;
-    const coveragePct = totalCount > 0 ? Math.round((practicedCount / totalCount) * 100) : 0;
-    const accuracyPct = answeredCount > 0 ? Math.round((correctCount / answeredCount) * 100) : null;
+    const coveragePct =
+      totalCount > 0 ? Math.round((practicedCount / totalCount) * 100) : 0;
+    const accuracyPct =
+      answeredCount > 0
+        ? Math.round((correctCount / answeredCount) * 100)
+        : null;
 
     groups.push({
       topic,

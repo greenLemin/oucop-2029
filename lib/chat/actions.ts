@@ -1,9 +1,19 @@
-import {meter} from "./meter";
-import {admitGuestChatWrite,admitProviderCall,releaseProviderCall} from "@/lib/finals/ai-admission";
-import {settleCleanup} from "@/lib/worker-context";
+import { meter } from "./meter";
+import {
+  admitGuestChatWrite,
+  admitProviderCall,
+  releaseProviderCall,
+} from "@/lib/finals/ai-admission";
+import { settleCleanup } from "@/lib/worker-context";
 import { z } from "zod";
 import type { TutorScope } from "./tutor";
-import { deleteAttachment, listAttachments, readAttachment, saveExtractedPages, uploadAttachment } from "./files";
+import {
+  deleteAttachment,
+  listAttachments,
+  readAttachment,
+  saveExtractedPages,
+  uploadAttachment,
+} from "./files";
 import { completeMultipart, startMultipart, uploadPart } from "./multipart";
 import { chatConfiguration, runProbe } from "@/lib/chat/models";
 import { courseSources, indexAttachment } from "@/lib/chat/retrieval";
@@ -28,7 +38,6 @@ import {
 } from "@/lib/chat/guest-limits";
 import { config, FinalsError, json } from "@/lib/finals/db";
 
-
 const id = z.string().uuid();
 const ids = z.array(id).max(50);
 const title = z.string().trim().min(1).max(120);
@@ -36,9 +45,12 @@ const runShape = z
   .object({
     id,
     text: z.string().max(100_000).optional(),
-    studyContext: z.object({
-      label: z.string().trim().min(1).max(180), context: z.string().trim().min(1).max(16000),
-    }).optional(),
+    studyContext: z
+      .object({
+        label: z.string().trim().min(1).max(180),
+        context: z.string().trim().min(1).max(16000),
+      })
+      .optional(),
     parentId: id.optional(),
     editId: id.optional(),
     regenerateId: id.optional(),
@@ -46,7 +58,24 @@ const runShape = z
     effort: z.string().max(12),
     study: z.boolean().optional(),
     quiz: z.boolean().optional(),
-    preferences:z.object({mode:z.enum(["ask","teach","hint","compare","calculation","case","guide","cards","quiz"]),depth:z.enum(["brief","standard","detailed"]),count:z.number().int().min(1).max(12),difficulty:z.enum(["foundational","exam","challenge"])}).optional(),
+    preferences: z
+      .object({
+        mode: z.enum([
+          "ask",
+          "teach",
+          "hint",
+          "compare",
+          "calculation",
+          "case",
+          "guide",
+          "cards",
+          "quiz",
+        ]),
+        depth: z.enum(["brief", "standard", "detailed"]),
+        count: z.number().int().min(1).max(12),
+        difficulty: z.enum(["foundational", "exam", "challenge"]),
+      })
+      .optional(),
     quizFromId: id.optional(),
     drillQuizId: id.optional(),
     skillIds: ids.optional(),
@@ -106,7 +135,12 @@ async function body<Shape extends z.ZodType>(
   throw new FinalsError("One or more action details are invalid.");
 }
 
-export async function chatAction(request: Request, path: string[], owner: string, tutor?: TutorScope) {
+export async function chatAction(
+  request: Request,
+  path: string[],
+  owner: string,
+  tutor?: TutorScope,
+) {
   const limitGuestWrite = async () => {
     if (!tutor?.guest) return;
     await admitGuestChatWrite({
@@ -114,19 +148,44 @@ export async function chatAction(request: Request, path: string[], owner: string
       clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
     });
   };
-  return meter.run(async (kind,call)=>{
-    const pool=tutor?(tutor.guest?"anonymous":"tutor"):"private-chat";
-    const id=await admitProviderCall({user:tutor?.user??owner,pool,clientIp:request.headers.get("cf-connecting-ip")??undefined});
-    const start=Date.now();
-    let success=false;
-    try{const result=await call();success=true;return result}
-    finally{
-      await settleCleanup(releaseProviderCall(id));
-      console.info("chat_provider",{pool,kind,success,ms:Date.now()-start});
-    }
-  },()=>dispatchChat(request,path,owner,tutor,limitGuestWrite));
+  return meter.run(
+    async (kind, call) => {
+      const pool = tutor
+        ? tutor.guest
+          ? "anonymous"
+          : "tutor"
+        : "private-chat";
+      const id = await admitProviderCall({
+        user: tutor?.user ?? owner,
+        pool,
+        clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+      });
+      const start = Date.now();
+      let success = false;
+      try {
+        const result = await call();
+        success = true;
+        return result;
+      } finally {
+        await settleCleanup(releaseProviderCall(id));
+        console.info("chat_provider", {
+          pool,
+          kind,
+          success,
+          ms: Date.now() - start,
+        });
+      }
+    },
+    () => dispatchChat(request, path, owner, tutor, limitGuestWrite),
+  );
 }
-async function dispatchChat(request: Request, path: string[], owner: string, tutor: TutorScope | undefined, limitGuestWrite: () => Promise<void>) {
+async function dispatchChat(
+  request: Request,
+  path: string[],
+  owner: string,
+  tutor: TutorScope | undefined,
+  limitGuestWrite: () => Promise<void>,
+) {
   const [resource, item, action, target, subaction] = path;
   const method = request.method;
   const search = new URL(request.url).searchParams;
@@ -216,7 +275,10 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
           z.object({ title: title.optional() }),
         );
         await limitGuestWrite();
-        return json({ thread: await createThread(owner, input.title, guest) }, 201);
+        return json(
+          { thread: await createThread(owner, input.title, guest) },
+          201,
+        );
       }
     } else if (id.safeParse(item).success) {
       if (!action) {
@@ -234,7 +296,11 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
         if (method === "PATCH") {
           const input = await body(
             request,
-            z.object({ title: title.optional(), headId: id.optional(), pinned:z.boolean().optional() }),
+            z.object({
+              title: title.optional(),
+              headId: id.optional(),
+              pinned: z.boolean().optional(),
+            }),
           );
           await limitGuestWrite();
           return json({
@@ -259,11 +325,17 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
       if (action === "runs" && !subaction) {
         if (method === "POST" && !target) {
           const input = await body(request, runShape);
-          if (!tutor && input.studyContext) throw new FinalsError("Invalid study context.");
+          if (!tutor && input.studyContext)
+            throw new FinalsError("Invalid study context.");
           if (tutor && config.FINALS_LIVE_AI === "false")
-            throw new FinalsError("AI tutoring is temporarily unavailable.", 503);
+            throw new FinalsError(
+              "AI tutoring is temporarily unavailable.",
+              503,
+            );
           if (tutor && input.sourceIds?.length) {
-            const allowed = new Set(courseSources(tutor.course).map(({ id }) => id));
+            const allowed = new Set(
+              courseSources(tutor.course).map(({ id }) => id),
+            );
             if (input.sourceIds.some((key) => !allowed.has(key)))
               throw new FinalsError("Choose materials from this course.");
           }
@@ -335,7 +407,8 @@ async function attachmentAction(
   const [file, action, part] = path;
   const method = request.method;
   if (!file) {
-    if (method === "GET") return json({ attachments: await listAttachments(thread, owner) });
+    if (method === "GET")
+      return json({ attachments: await listAttachments(thread, owner) });
     if (method === "POST")
       return json(
         {
@@ -351,10 +424,17 @@ async function attachmentAction(
       );
   }
   if (file === "multipart" && !action && method === "POST") {
-    const input = await body(request, z.object({
-      attachmentId: id.optional(), name: z.string().optional(), mimeType: z.string().optional(),
-      size: z.number().optional(), duration: z.number().optional(),
-    }), 4096);
+    const input = await body(
+      request,
+      z.object({
+        attachmentId: id.optional(),
+        name: z.string().optional(),
+        mimeType: z.string().optional(),
+        size: z.number().optional(),
+        duration: z.number().optional(),
+      }),
+      4096,
+    );
     return json(
       await startMultipart(
         thread,
@@ -366,7 +446,8 @@ async function attachmentAction(
     );
   }
   if (id.safeParse(file).success && path.length <= 3) {
-    if (!action && method === "GET") return readAttachment(request, thread, owner, file);
+    if (!action && method === "GET")
+      return readAttachment(request, thread, owner, file);
     if (!action && method === "DELETE") {
       await deleteAttachment(thread, owner, file);
       return new Response(null, { status: 204 });
@@ -393,13 +474,26 @@ async function attachmentAction(
         ),
       });
     if (action === "extract" && !part && method === "POST") {
-      const input = await body(request, z.object({
-        pages: z.array(z.object({
-          content: z.string(),
-          locator: z.object({ page: z.number().optional(), slide: z.number().optional(), section: z.string().optional() }).optional(),
-        })),
-        offset: z.number().default(0), done: z.boolean().default(false),
-      }), 2_100_000);
+      const input = await body(
+        request,
+        z.object({
+          pages: z.array(
+            z.object({
+              content: z.string(),
+              locator: z
+                .object({
+                  page: z.number().optional(),
+                  slide: z.number().optional(),
+                  section: z.string().optional(),
+                })
+                .optional(),
+            }),
+          ),
+          offset: z.number().default(0),
+          done: z.boolean().default(false),
+        }),
+        2_100_000,
+      );
       await saveExtractedPages(
         thread,
         owner,

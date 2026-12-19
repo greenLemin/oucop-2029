@@ -1,23 +1,29 @@
-'use client';
-import { useEffect, useId, useRef, useState } from 'react';
-import { ChevronRight } from 'lucide-react';
-import type { StudyItem } from '@/lib/finals/study-items';
-import { parseCoursePdfHref } from '@/lib/finals/links';
-import { nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
-import { useCitationDrawer } from './citation-drawer-context';
-import { cleanSourceLabel, formatCitationLabel } from './Shared';
-import type { useStudy } from './useStudy';
-import { StatusAnnouncer } from '@/components/ui/status-announcer';
-import styles from './StudyDesk.module.css';
+"use client";
+import { useEffect, useId, useRef, useState } from "react";
+import { ChevronRight } from "lucide-react";
+import type { StudyItem } from "@/lib/finals/study-items";
+import { parseCoursePdfHref } from "@/lib/finals/links";
+import {
+  nextReview,
+  planSteps,
+  studyPriorities,
+  type Coverage,
+  type StudySignal,
+} from "@/lib/finals/study-plan";
+import { useCitationDrawer } from "./citation-drawer-context";
+import { cleanSourceLabel, formatCitationLabel } from "./Shared";
+import type { useStudy } from "./useStudy";
+import { StatusAnnouncer } from "@/components/ui/status-announcer";
+import styles from "./StudyDesk.module.css";
 
 const timestamp = () => Date.now();
 const NOTE_DEBOUNCE_MS = 400;
 const ERROR_CATEGORIES = [
-  'Knowledge gap',
-  'Misread question',
-  'Calculation',
-  'Confused concepts',
-  'Other',
+  "Knowledge gap",
+  "Misread question",
+  "Calculation",
+  "Confused concepts",
+  "Other",
 ] as const;
 
 export type StudyState = ReturnType<typeof useStudy>;
@@ -28,7 +34,9 @@ type Miss = StudySignal & {
 
 function confidenceFrom(items: StudyItem[]) {
   return Object.fromEntries(
-    items.filter(i => i.id.startsWith('confidence:')).map(i => [i.id.slice(11), i.confidence || 0]),
+    items
+      .filter((i) => i.id.startsWith("confidence:"))
+      .map((i) => [i.id.slice(11), i.confidence || 0]),
   );
 }
 
@@ -41,7 +49,11 @@ export function NextFocusRibbon({
   misses: StudySignal[];
   study: StudyState;
 }) {
-  const priorities = studyPriorities(coverage, misses, confidenceFrom(study.items));
+  const priorities = studyPriorities(
+    coverage,
+    misses,
+    confidenceFrom(study.items),
+  );
   const focus = priorities[0];
 
   return (
@@ -53,10 +65,20 @@ export function NextFocusRibbon({
             <span className={styles.ribbonFocus}>
               {focus.topic ? `${focus.topic} · ${focus.title}` : focus.title}
             </span>
-            <span className={styles.ribbonSep} aria-hidden="true">|</span>
+            <span className={styles.ribbonSep} aria-hidden="true">
+              |
+            </span>
             <span className={styles.ribbonLinks}>
-              <a href={`?tool=drills&objective=${encodeURIComponent(focus.id)}`}>Practice</a>
-              <a href={`?view=tutor&objective=${encodeURIComponent(focus.id)}&mode=teach`}>Learn</a>
+              <a
+                href={`?tool=drills&objective=${encodeURIComponent(focus.id)}`}
+              >
+                Practice
+              </a>
+              <a
+                href={`?view=tutor&objective=${encodeURIComponent(focus.id)}&mode=teach`}
+              >
+                Learn
+              </a>
             </span>
           </>
         ) : (
@@ -82,9 +104,9 @@ export function MistakeNoteButton({
   return (
     <button
       type="button"
-      className={`${styles.noteToggle} ${hasNote ? styles.noteToggleActive : ''}`}
+      className={`${styles.noteToggle} ${hasNote ? styles.noteToggleActive : ""}`}
       aria-expanded={open}
-      aria-label={`${open ? 'Hide' : 'Open'} mistake note for ${stem.slice(0, 100)}`}
+      aria-label={`${open ? "Hide" : "Open"} mistake note for ${stem.slice(0, 100)}`}
       onClick={onClick}
     >
       Note
@@ -104,10 +126,13 @@ export function MistakeNoteDrawer({
   study: StudyState;
 }) {
   const itemId = `mistake:${attemptId}:${questionId}`;
-  const note = study.items.find(i => i.id === itemId);
+  const note = study.items.find((i) => i.id === itemId);
   const [localBody, setLocalBody] = useState<string | null>(null);
   const [localCategory, setLocalCategory] = useState<string | null>(null);
-  const pendingRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; item: StudyItem } | null>(null);
+  const pendingRef = useRef<{
+    timer: ReturnType<typeof setTimeout> | null;
+    item: StudyItem;
+  } | null>(null);
   const saveRef = useRef(study.save);
 
   useEffect(() => {
@@ -120,8 +145,10 @@ export function MistakeNoteDrawer({
     if (!pending || pending.timer) return;
     pendingRef.current = null;
     if (saveRef.current(pending.item)) {
-      setLocalBody(prev => (prev === pending.item.body ? null : prev));
-      setLocalCategory(prev => (prev === pending.item.category ? null : prev));
+      setLocalBody((prev) => (prev === pending.item.body ? null : prev));
+      setLocalCategory((prev) =>
+        prev === pending.item.category ? null : prev,
+      );
     } else {
       pendingRef.current = pending;
     }
@@ -147,7 +174,7 @@ export function MistakeNoteDrawer({
         return false;
       }
       if (clearDraft) {
-        setLocalBody(prev => (prev === pending.item.body ? null : prev));
+        setLocalBody((prev) => (prev === pending.item.body ? null : prev));
       }
     } else if (clearDraft) {
       setLocalBody(null);
@@ -158,12 +185,12 @@ export function MistakeNoteDrawer({
   const handleCategoryChange = (category: string) => {
     setLocalCategory(category);
     const pending = pendingRef.current;
-    const body = pending?.item.body ?? localBody ?? note?.body ?? '';
+    const body = pending?.item.body ?? localBody ?? note?.body ?? "";
     if (pending?.timer) clearTimeout(pending.timer);
     pendingRef.current = null;
     const nextItem: StudyItem = {
       id: itemId,
-      kind: 'note',
+      kind: "note",
       title: stem,
       ...note,
       body,
@@ -182,7 +209,7 @@ export function MistakeNoteDrawer({
     setLocalBody(nextBody);
     const nextItem: StudyItem = {
       id: itemId,
-      kind: 'note',
+      kind: "note",
       title: stem,
       ...note,
       category: localCategory ?? note?.category,
@@ -198,7 +225,7 @@ export function MistakeNoteDrawer({
 
   const categoryId = `mistake-category-${attemptId}-${questionId}`;
   const noteInputId = `mistake-note-${attemptId}-${questionId}`;
-  const currentBody = localBody ?? note?.body ?? '';
+  const currentBody = localBody ?? note?.body ?? "";
 
   return (
     <div className={styles.noteDrawer} data-mistake-drawer={itemId}>
@@ -207,13 +234,15 @@ export function MistakeNoteDrawer({
           Error category
           <select
             id={categoryId}
-            value={localCategory ?? note?.category ?? ''}
+            value={localCategory ?? note?.category ?? ""}
             disabled={!study.ready}
-            onChange={e => handleCategoryChange(e.target.value)}
+            onChange={(e) => handleCategoryChange(e.target.value)}
           >
             <option value="">Choose a category</option>
-            {ERROR_CATEGORIES.map(category => (
-              <option key={category} value={category}>{category}</option>
+            {ERROR_CATEGORIES.map((category) => (
+              <option key={category} value={category}>
+                {category}
+              </option>
             ))}
           </select>
         </label>
@@ -224,17 +253,23 @@ export function MistakeNoteDrawer({
             rows={2}
             value={currentBody}
             disabled={!study.ready}
-            onChange={e => handleBodyChange(e.target.value)}
+            onChange={(e) => handleBodyChange(e.target.value)}
             onBlur={() => flush(true)}
-            placeholder={study.ready ? 'What will you remember?' : 'Loading notes…'}
+            placeholder={
+              study.ready ? "What will you remember?" : "Loading notes…"
+            }
           />
         </label>
       </div>
       {!study.ready && (
         <div className={styles.noteLoading}>
           <span>{study.status}</span>
-          {study.status !== 'Loading…' && (
-            <button type="button" className={styles.noteRetry} onClick={study.retry}>
+          {study.status !== "Loading…" && (
+            <button
+              type="button"
+              className={styles.noteRetry}
+              onClick={study.retry}
+            >
               Retry loading notes
             </button>
           )}
@@ -267,31 +302,55 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
   }, []);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<string | null>(null);
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState("");
   const [printId, setPrintId] = useState<string | null>(null);
 
   const priorities = studyPriorities(coverage, misses, confidenceFrom(items));
   const focus = priorities[0];
-  const relevantMiss = misses.find(m => m.objectiveIds.includes(focus?.id || '') && (m.missed || m.flagged));
-  const plan = items.find(i => i.kind === 'plan');
+  const relevantMiss = misses.find(
+    (m) => m.objectiveIds.includes(focus?.id || "") && (m.missed || m.flagged),
+  );
+  const plan = items.find((i) => i.kind === "plan");
   const minutes = plan?.minutes || 20;
-  const steps = planSteps(minutes, focus?.title || 'your course', focus?.id, relevantMiss?.attemptId, relevantMiss?.id);
-  const stepId = (index: number) => (focus?.id ?? course) + ':' + minutes + ':' + index;
+  const steps = planSteps(
+    minutes,
+    focus?.title || "your course",
+    focus?.id,
+    relevantMiss?.attemptId,
+    relevantMiss?.id,
+  );
+  const stepId = (index: number) =>
+    (focus?.id ?? course) + ":" + minutes + ":" + index;
   const remaining = steps.reduce(
-    (sum, step, index) => sum + ((plan?.completed || []).includes(stepId(index)) ? 0 : step.minutes),
+    (sum, step, index) =>
+      sum +
+      ((plan?.completed || []).includes(stepId(index)) ? 0 : step.minutes),
     0,
   );
-  const update = (item: StudyItem, patch: Partial<StudyItem>) => save({ ...item, ...patch, updatedAt: timestamp() });
+  const update = (item: StudyItem, patch: Partial<StudyItem>) =>
+    save({ ...item, ...patch, updatedAt: timestamp() });
   const setPlan = (patch: Partial<StudyItem>) =>
-    save({ id: 'study-plan', kind: 'plan', title: 'Study plan', body: '', ...plan, ...patch, updatedAt: timestamp() });
-  const cards = items.filter(i => i.kind === 'card' && !i.suspended);
-  const due = cards.filter(i => !i.dueAt || i.dueAt <= clock);
-  const future = cards.filter(i => i.dueAt && i.dueAt > clock).sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
-  const suspended = items.filter(i => i.kind === 'card' && i.suspended);
-  const saved = items.filter(i => i.kind === 'guide' || i.kind === 'quiz');
+    save({
+      id: "study-plan",
+      kind: "plan",
+      title: "Study plan",
+      body: "",
+      ...plan,
+      ...patch,
+      updatedAt: timestamp(),
+    });
+  const cards = items.filter((i) => i.kind === "card" && !i.suspended);
+  const due = cards.filter((i) => !i.dueAt || i.dueAt <= clock);
+  const future = cards
+    .filter((i) => i.dueAt && i.dueAt > clock)
+    .sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
+  const suspended = items.filter((i) => i.kind === "card" && i.suspended);
+  const saved = items.filter((i) => i.kind === "guide" || i.kind === "quiz");
   const examDays =
     plan?.examDate && clock
-      ? Math.ceil((new Date(`${plan.examDate}T23:59:59`).getTime() - clock) / 86400000)
+      ? Math.ceil(
+          (new Date(`${plan.examDate}T23:59:59`).getTime() - clock) / 86400000,
+        )
       : null;
   const printGuide = (id: string) => {
     setPrintId(id);
@@ -325,46 +384,63 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
         </button>
       );
     }
-    return <a key={key} href={href} target="_blank" rel="noreferrer">{label}</a>;
+    return (
+      <a key={key} href={href} target="_blank" rel="noreferrer">
+        {label}
+      </a>
+    );
   };
   const sources = (item: StudyItem) =>
-    item.sources?.map((source, index) => renderSourceLink(source.href, source.label, index));
+    item.sources?.map((source, index) =>
+      renderSourceLink(source.href, source.label, index),
+    );
 
   return (
-    <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
+    <section
+      className={`${styles.desk} ${printId ? styles.printing : ""}`}
+      aria-label="Study desk"
+    >
       <h2 className={styles.deskHeading}>Study desk</h2>
       <div className={styles.disclosureGroup}>
         <details className={styles.disclosure}>
           <summary className={styles.disclosureSummary}>
             <span>Make a study plan · {minutes} min</span>
-            <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
+            <ChevronRight
+              size={16}
+              className={styles.chevron}
+              aria-hidden="true"
+            />
           </summary>
           <div className={styles.disclosureBody}>
             <label>
               Exam date
               <input
                 type="date"
-                value={plan?.examDate || ''}
-                onChange={e => setPlan({ examDate: e.target.value })}
+                value={plan?.examDate || ""}
+                onChange={(e) => setPlan({ examDate: e.target.value })}
               />
             </label>
             {examDays !== null && (
               <p>
                 {examDays < 0
-                  ? 'Exam date has passed. Choose a new date for your next exam.'
+                  ? "Exam date has passed. Choose a new date for your next exam."
                   : examDays === 0
-                    ? 'Exam day is here. Focus on recall and a short review.'
-                    : `${examDays} day${examDays === 1 ? '' : 's'} until your exam. ${examDays <= 2 ? 'Prioritize missed questions and recall.' : 'Make time for practice and review.'}`}
+                    ? "Exam day is here. Focus on recall and a short review."
+                    : `${examDays} day${examDays === 1 ? "" : "s"} until your exam. ${examDays <= 2 ? "Prioritize missed questions and recall." : "Make time for practice and review."}`}
               </p>
             )}
             <label>
               Time available
               <select
                 value={minutes}
-                onChange={e => setPlan({ minutes: Number(e.target.value), completed: [] })}
+                onChange={(e) =>
+                  setPlan({ minutes: Number(e.target.value), completed: [] })
+                }
               >
-                {[10, 20, 30, 60].map(n => (
-                  <option key={n} value={n}>{n} minutes</option>
+                {[10, 20, 30, 60].map((n) => (
+                  <option key={n} value={n}>
+                    {n} minutes
+                  </option>
                 ))}
               </select>
             </label>
@@ -378,38 +454,51 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
                       <input
                         id={checkboxId}
                         type="checkbox"
-                        checked={(plan?.completed || []).includes(stepId(index))}
-                        onChange={e =>
+                        checked={(plan?.completed || []).includes(
+                          stepId(index),
+                        )}
+                        onChange={(e) =>
                           setPlan({
                             completed: e.target.checked
                               ? [...(plan?.completed || []), stepId(index)]
-                              : (plan?.completed || []).filter(x => x !== stepId(index)),
+                              : (plan?.completed || []).filter(
+                                  (x) => x !== stepId(index),
+                                ),
                           })
                         }
                       />
                     </label>
                     <span>
-                      <a href={step.href}>{step.label}</a>{' '}
+                      <a href={step.href}>{step.label}</a>{" "}
                       <label htmlFor={checkboxId}>
-                        <span className="sr-only">Mark {step.label} complete </span>· {step.minutes} min
+                        <span className="sr-only">
+                          Mark {step.label} complete{" "}
+                        </span>
+                        · {step.minutes} min
                       </label>
                     </span>
                   </li>
                 );
               })}
             </ul>
-            <button type="button" onClick={() => setPlan({ completed: [] })}>Reset plan</button>
+            <button type="button" onClick={() => setPlan({ completed: [] })}>
+              Reset plan
+            </button>
           </div>
         </details>
 
         <details className={styles.disclosure}>
           <summary className={styles.disclosureSummary}>
             <span>Review cards · {due.length} due</span>
-            <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
+            <ChevronRight
+              size={16}
+              className={styles.chevron}
+              aria-hidden="true"
+            />
           </summary>
           <div className={styles.disclosureBody}>
             {!due.length && <p>No cards due right now.</p>}
-            {due.map(card => (
+            {due.map((card) => (
               <div className={styles.entry} key={card.id}>
                 <strong>{card.title}</strong>
                 {revealed[card.id] && (
@@ -421,15 +510,22 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
                 <div className={styles.actions}>
                   <button
                     type="button"
-                    onClick={() => setRevealed({ ...revealed, [card.id]: !revealed[card.id] })}
+                    onClick={() =>
+                      setRevealed({
+                        ...revealed,
+                        [card.id]: !revealed[card.id],
+                      })
+                    }
                   >
-                    {revealed[card.id] ? 'Hide answer' : 'Reveal answer'}
+                    {revealed[card.id] ? "Hide answer" : "Reveal answer"}
                   </button>
                   {revealed[card.id] && (
                     <>
                       <button
                         type="button"
-                        onClick={() => update(card, { streak: 0, dueAt: nextReview(0) })}
+                        onClick={() =>
+                          update(card, { streak: 0, dueAt: nextReview(0) })
+                        }
                       >
                         Review again
                       </button>
@@ -455,7 +551,10 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
                   >
                     Edit
                   </button>
-                  <button type="button" onClick={() => update(card, { suspended: true })}>
+                  <button
+                    type="button"
+                    onClick={() => update(card, { suspended: true })}
+                  >
                     Suspend
                   </button>
                 </div>
@@ -464,7 +563,7 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
                     <textarea
                       aria-label="Edit card answer"
                       value={draft}
-                      onChange={e => setDraft(e.target.value)}
+                      onChange={(e) => setDraft(e.target.value)}
                     />
                     <button
                       type="button"
@@ -481,18 +580,22 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
             ))}
             <details className={styles.subDisclosure}>
               <summary>Upcoming cards · {future.length}</summary>
-              {future.map(card => (
+              {future.map((card) => (
                 <p key={card.id}>
-                  {card.title} · {new Date(card.dueAt!).toLocaleDateString()} {sources(card)}
+                  {card.title} · {new Date(card.dueAt!).toLocaleDateString()}{" "}
+                  {sources(card)}
                 </p>
               ))}
             </details>
             <details className={styles.subDisclosure}>
               <summary>Suspended cards · {suspended.length}</summary>
-              {suspended.map(i => (
+              {suspended.map((i) => (
                 <p key={i.id}>
-                  {i.title}{' '}
-                  <button type="button" onClick={() => update(i, { suspended: false })}>
+                  {i.title}{" "}
+                  <button
+                    type="button"
+                    onClick={() => update(i, { suspended: false })}
+                  >
                     Resume
                   </button>
                 </p>
@@ -504,25 +607,33 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
         <details className={styles.disclosure}>
           <summary className={styles.disclosureSummary}>
             <span>Saved guides and quizzes · {saved.length}</span>
-            <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
+            <ChevronRight
+              size={16}
+              className={styles.chevron}
+              aria-hidden="true"
+            />
           </summary>
           <div className={styles.disclosureBody}>
             {!saved.length && <p>Saved guides and quizzes will appear here.</p>}
-            {saved.map(i => (
+            {saved.map((i) => (
               <div
-                className={`${styles.entry} ${printId === i.id ? styles.printSelected : ''}`}
+                className={`${styles.entry} ${printId === i.id ? styles.printSelected : ""}`}
                 key={i.id}
               >
                 <strong>{i.title}</strong>
-                <p>{i.kind === 'guide' ? 'Study guide' : 'Quiz'}</p>
+                <p>{i.kind === "guide" ? "Study guide" : "Quiz"}</p>
                 {i.body && <p className={styles.pre}>{i.body}</p>}
                 <div className={styles.links}>{sources(i)}</div>
                 <div className={styles.actions}>
                   {i.href && <a href={i.href}>Open</a>}
-                  {i.kind === 'guide' && (
-                    <button type="button" onClick={() => printGuide(i.id)}>Print guide</button>
+                  {i.kind === "guide" && (
+                    <button type="button" onClick={() => printGuide(i.id)}>
+                      Print guide
+                    </button>
                   )}
-                  <button type="button" onClick={() => remove(i.id)}>Delete</button>
+                  <button type="button" onClick={() => remove(i.id)}>
+                    Delete
+                  </button>
                 </div>
               </div>
             ))}

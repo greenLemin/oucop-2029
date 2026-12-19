@@ -23,20 +23,31 @@ type ShortcutTargetLike = {
   parentElement?: ShortcutTargetLike | null;
 };
 
-export function isExamShortcutBlockedTarget(target: EventTarget | ShortcutTargetLike | null): boolean {
+export function isExamShortcutBlockedTarget(
+  target: EventTarget | ShortcutTargetLike | null,
+): boolean {
   if (!target || typeof target !== "object") return false;
   const candidate = target as ShortcutTargetLike;
   if (candidate.isContentEditable) return true;
-  if (typeof candidate.closest === "function" && candidate.closest(EXAM_SHORTCUT_BLOCK_SELECTOR)) {
+  if (
+    typeof candidate.closest === "function" &&
+    candidate.closest(EXAM_SHORTCUT_BLOCK_SELECTOR)
+  ) {
     return true;
   }
   const parent = candidate.parentElement;
-  if (parent && typeof parent.closest === "function" && parent.closest(EXAM_SHORTCUT_BLOCK_SELECTOR)) {
+  if (
+    parent &&
+    typeof parent.closest === "function" &&
+    parent.closest(EXAM_SHORTCUT_BLOCK_SELECTOR)
+  ) {
     return true;
   }
   return false;
 }
 
-export function parseShortcutPreference(value: string | null | undefined): boolean {
+export function parseShortcutPreference(
+  value: string | null | undefined,
+): boolean {
   return value !== "off";
 }

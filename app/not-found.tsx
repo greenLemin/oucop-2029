@@ -8,7 +8,10 @@ export default function NotFound() {
     <>
       <SiteHeader signedIn={false} />
       <main className="frame launcher" id="main-content">
-        <section className="panel" style={{ maxWidth: "34rem", marginInline: "auto", marginTop: "2rem" }}>
+        <section
+          className="panel"
+          style={{ maxWidth: "34rem", marginInline: "auto", marginTop: "2rem" }}
+        >
           <h1>Page unavailable</h1>
           <p className="muted" style={{ marginTop: ".6rem" }}>
             This address does not point to an active finals page.

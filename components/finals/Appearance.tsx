@@ -3,15 +3,22 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { Check, Monitor, Moon, Sun } from "lucide-react";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
-import { themePreference, themeStorageKey, type ThemePreference } from "./theme-preference";
+import {
+  themePreference,
+  themeStorageKey,
+  type ThemePreference,
+} from "./theme-preference";
 
 const changeEvent = "p2-appearance-change";
 
 function applyPreference(preference: ThemePreference) {
   document.documentElement.dataset.theme = preference;
-  document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')?.setAttribute(
-    "content", preference === "system" ? "light dark" : preference,
-  );
+  document
+    .querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
+    ?.setAttribute(
+      "content",
+      preference === "system" ? "light dark" : preference,
+    );
   window.dispatchEvent(new Event(changeEvent));
 }
 
@@ -40,7 +47,9 @@ export function AppearanceSync() {
       if (event.key !== themeStorageKey && event.key !== null) return;
       try {
         if (event.storageArea !== window.localStorage) return;
-      } catch { return; }
+      } catch {
+        return;
+      }
       applyPreference(themePreference(event.newValue));
     }
     window.addEventListener("storage", sync);
@@ -58,8 +67,16 @@ export function AppearanceControl({
   align?: "start" | "end";
   variant?: "icon" | "sidebar";
 }) {
-  const preference = useSyncExternalStore<ThemePreference | null>(subscribe, currentPreference, () => null);
-  const osDark = useSyncExternalStore(subscribeOsDark, currentOsDark, () => false);
+  const preference = useSyncExternalStore<ThemePreference | null>(
+    subscribe,
+    currentPreference,
+    () => null,
+  );
+  const osDark = useSyncExternalStore(
+    subscribeOsDark,
+    currentOsDark,
+    () => false,
+  );
   const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({
     placement,
     align,
@@ -77,12 +94,28 @@ export function AppearanceControl({
     close();
   }
 
-  const resolvedDark = preference === "dark" || (preference === "system" && osDark);
+  const resolvedDark =
+    preference === "dark" || (preference === "system" && osDark);
   const TriggerIcon = preference === null ? Sun : resolvedDark ? Moon : Sun;
-  const activeLabel = preference === "dark" ? "Dark" : preference === "light" ? "Light" : "System";
+  const activeLabel =
+    preference === "dark"
+      ? "Dark"
+      : preference === "light"
+        ? "Light"
+        : "System";
 
-  const options: { value: ThemePreference; label: string; hint?: string; icon: typeof Sun }[] = [
-    { value: "system", label: "System", hint: osDark ? "Dark" : "Light", icon: Monitor },
+  const options: {
+    value: ThemePreference;
+    label: string;
+    hint?: string;
+    icon: typeof Sun;
+  }[] = [
+    {
+      value: "system",
+      label: "System",
+      hint: osDark ? "Dark" : "Light",
+      icon: Monitor,
+    },
     { value: "light", label: "Light", icon: Sun },
     { value: "dark", label: "Dark", icon: Moon },
   ];
@@ -92,14 +125,21 @@ export function AppearanceControl({
       <button
         ref={triggerRef}
         type="button"
-        className={variant === "sidebar" ? "theme-sidebar-row" : "theme-trigger"}
+        className={
+          variant === "sidebar" ? "theme-sidebar-row" : "theme-trigger"
+        }
         popoverTarget={id}
         aria-expanded={open}
-        aria-label={variant === "sidebar" ? `Appearance: ${activeLabel}` : "Appearance"}
+        aria-label={
+          variant === "sidebar" ? `Appearance: ${activeLabel}` : "Appearance"
+        }
         title="Appearance"
         disabled={preference === null}
       >
-        <TriggerIcon size={variant === "sidebar" ? 15 : 18} aria-hidden="true" />
+        <TriggerIcon
+          size={variant === "sidebar" ? 15 : 18}
+          aria-hidden="true"
+        />
         {variant === "sidebar" && (
           <>
             <span>Appearance</span>
@@ -133,7 +173,13 @@ export function AppearanceControl({
                 <strong>{label}</strong>
                 {hint && <small>Currently {hint.toLowerCase()}</small>}
               </span>
-              {selected && <Check size={15} className="app-popover-check" aria-hidden="true" />}
+              {selected && (
+                <Check
+                  size={15}
+                  className="app-popover-check"
+                  aria-hidden="true"
+                />
+              )}
             </button>
           );
         })}

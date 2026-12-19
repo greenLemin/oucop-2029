@@ -43,27 +43,70 @@ while (true) {
   elapsed += delay;
   scheduled += 1;
 }
-assert.equal(scheduled, 6, "3+5+8+12+15+15 = 58s fits within 60s; 7th poll at 73s must not schedule");
+assert.equal(
+  scheduled,
+  6,
+  "3+5+8+12+15+15 = 58s fits within 60s; 7th poll at 73s must not schedule",
+);
 assert.equal(elapsed, 58_000);
 assert.ok(elapsed <= MAX_POLL_DURATION_MS);
 
 // 4. Verify immediate stop on 401, 403, 404 (even if retryable flag was set) and non-retryable 4xx
-assert.equal(shouldStopPollingOnError(requestError("Unauthorized", 401, false)), true);
-assert.equal(shouldStopPollingOnError(requestError("Sign in", 401, true)), true);
-assert.equal(shouldStopPollingOnError(requestError("Forbidden", 403, false)), true);
-assert.equal(shouldStopPollingOnError(requestError("Forbidden HTML", 403, true)), true);
-assert.equal(shouldStopPollingOnError(requestError("Not found", 404, false)), true);
-assert.equal(shouldStopPollingOnError(requestError("Not found HTML", 404, true)), true);
-assert.equal(shouldStopPollingOnError(requestError("Bad request", 400, false)), true);
-assert.equal(shouldStopPollingOnError(new Error("Unexpected client error")), true);
+assert.equal(
+  shouldStopPollingOnError(requestError("Unauthorized", 401, false)),
+  true,
+);
+assert.equal(
+  shouldStopPollingOnError(requestError("Sign in", 401, true)),
+  true,
+);
+assert.equal(
+  shouldStopPollingOnError(requestError("Forbidden", 403, false)),
+  true,
+);
+assert.equal(
+  shouldStopPollingOnError(requestError("Forbidden HTML", 403, true)),
+  true,
+);
+assert.equal(
+  shouldStopPollingOnError(requestError("Not found", 404, false)),
+  true,
+);
+assert.equal(
+  shouldStopPollingOnError(requestError("Not found HTML", 404, true)),
+  true,
+);
+assert.equal(
+  shouldStopPollingOnError(requestError("Bad request", 400, false)),
+  true,
+);
+assert.equal(
+  shouldStopPollingOnError(new Error("Unexpected client error")),
+  true,
+);
 
 // 5. Verify continued backoff on transient network and retryable 5xx/408/429 errors
 assert.equal(shouldStopPollingOnError(new TypeError("Failed to fetch")), false);
-assert.equal(shouldStopPollingOnError(requestError("Internal error", 500, true)), false);
-assert.equal(shouldStopPollingOnError(requestError("Bad gateway", 502, true)), false);
-assert.equal(shouldStopPollingOnError(requestError("Service unavailable", 503, true)), false);
-assert.equal(shouldStopPollingOnError(requestError("Request timeout", 408, true)), false);
-assert.equal(shouldStopPollingOnError(requestError("Too many requests", 429, true)), false);
+assert.equal(
+  shouldStopPollingOnError(requestError("Internal error", 500, true)),
+  false,
+);
+assert.equal(
+  shouldStopPollingOnError(requestError("Bad gateway", 502, true)),
+  false,
+);
+assert.equal(
+  shouldStopPollingOnError(requestError("Service unavailable", 503, true)),
+  false,
+);
+assert.equal(
+  shouldStopPollingOnError(requestError("Request timeout", 408, true)),
+  false,
+);
+assert.equal(
+  shouldStopPollingOnError(requestError("Too many requests", 429, true)),
+  false,
+);
 
 // 6. Verify AbortError detection and pending status helper
 const abortErr = new DOMException("The operation was aborted.", "AbortError");

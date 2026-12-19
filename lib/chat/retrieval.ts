@@ -58,13 +58,15 @@ const chunkLookupLimit = 240;
 const hitChunkFetchBatchSize = 50;
 
 export function courseSources(course?: string) {
-  return courses.filter(({ id }) => !course || id === course).flatMap(({ id, title }) =>
-    (findCourse(id)?.data.documents ?? []).map((document) => ({
-      id: id + ":" + document.id,
-      course: title,
-      label: document.title,
-    })),
-  );
+  return courses
+    .filter(({ id }) => !course || id === course)
+    .flatMap(({ id, title }) =>
+      (findCourse(id)?.data.documents ?? []).map((document) => ({
+        id: id + ":" + document.id,
+        course: title,
+        label: document.title,
+      })),
+    );
 }
 
 export async function attachmentRows(owner: string, thread: string) {
@@ -109,7 +111,12 @@ function chunksAtStatement(
         .bind(thread, owner, ...ids);
 }
 
-function fileLink(thread: string, attachment: Attachment, chunk?: Chunk, course?: string) {
+function fileLink(
+  thread: string,
+  attachment: Attachment,
+  chunk?: Chunk,
+  course?: string,
+) {
   const base = course ? "/api/finals/" + course + "/tutor-chat" : "/api/chat";
   const path = base + "/threads/" + thread + "/attachments/" + attachment.id;
   let locator: Location = {};
@@ -317,12 +324,13 @@ export function selectDeterministicVectorShards<T extends VectorShardRow>(
       index,
     }))
     .filter(({ key }) => key.length > 0);
-  normalized.sort((left, right) =>
-    left.rank - right.rank ||
-    left.ordinal - right.ordinal ||
-    left.attachment.localeCompare(right.attachment) ||
-    left.key.localeCompare(right.key) ||
-    left.index - right.index,
+  normalized.sort(
+    (left, right) =>
+      left.rank - right.rank ||
+      left.ordinal - right.ordinal ||
+      left.attachment.localeCompare(right.attachment) ||
+      left.key.localeCompare(right.key) ||
+      left.index - right.index,
   );
   const seen = new Set<string>();
   const selected: T[] = [];
@@ -339,11 +347,7 @@ function shardKey(shard: VectorShardRow) {
   return String(shard.object_key ?? shard.objectKey ?? "");
 }
 
-function chunkLookupStatements(
-  thread: string,
-  owner: string,
-  ids: string[],
-) {
+function chunkLookupStatements(thread: string, owner: string, ids: string[]) {
   const unique = [...new Set(ids)].filter(Boolean);
   const statements = [];
   for (let i = 0; i < unique.length; i += hitChunkFetchBatchSize) {
@@ -379,7 +383,10 @@ async function privateSearch(
       missingHitIds: [] as string[],
     };
   const query = vector(semantic.values);
-  const cappedShards = selectDeterministicVectorShards(shards, maxVectorShardReads);
+  const cappedShards = selectDeterministicVectorShards(
+    shards,
+    maxVectorShardReads,
+  );
   for (let i = 0; i < cappedShards.length; i += 4) {
     signal.throwIfAborted();
     const records = await Promise.all(
@@ -401,7 +408,9 @@ async function privateSearch(
   }
   const matchedMedia = files
     .filter(({ id }) => hits.has(id))
-    .sort((a, b) => hits.get(b.id)! - hits.get(a.id)! || a.id.localeCompare(b.id))
+    .sort(
+      (a, b) => hits.get(b.id)! - hits.get(a.id)! || a.id.localeCompare(b.id),
+    )
     .slice(0, 2)
     .map(({ id }) => id);
   const returned = new Set(results.map(({ id }) => id));
@@ -710,9 +719,7 @@ export async function retrieveContext(input: {
       );
       if (statements.length) {
         const fetched = await db().batch(statements);
-        const returned = new Set(
-          privateResult.chunks.map((chunk) => chunk.id),
-        );
+        const returned = new Set(privateResult.chunks.map((chunk) => chunk.id));
         for (const result of fetched) {
           for (const chunk of (result.results ?? []) as Chunk[]) {
             if (returned.has(chunk.id)) continue;
@@ -725,8 +732,10 @@ export async function retrieveContext(input: {
     return { privateResult, forcedResults, historyLexical, historyVectors };
   })();
 
-  const [courseResults, { privateResult, forcedResults, historyLexical, historyVectors }] =
-    await Promise.all([coursesPromise, sqlAndPrivatePromise]);
+  const [
+    courseResults,
+    { privateResult, forcedResults, historyLexical, historyVectors },
+  ] = await Promise.all([coursesPromise, sqlAndPrivatePromise]);
 
   for (const result of courseResults) {
     if (result.status === "fulfilled") {
@@ -768,7 +777,8 @@ export async function retrieveContext(input: {
   let mediaBytes = 0;
   for (const attachment of referenced) {
     const kind = mediaKind(attachment);
-    const explicitlySelected = selected.has(attachment.id) || chosen.has(attachment.id);
+    const explicitlySelected =
+      selected.has(attachment.id) || chosen.has(attachment.id);
     if (!kind) {
       if (!chunks.some((chunk) => chunk.attachment_id === attachment.id))
         input.onStatus(attachment.name + " is awaiting searchable text.");
@@ -816,9 +826,14 @@ export async function retrieveContext(input: {
       signal.throwIfAborted();
       const remaining = preprocessingDeadline - Date.now();
       if (remaining <= 0) break;
-      const timeout = Math.min(27_000, Math.ceil(remaining / (preprocessors.length - index)));
+      const timeout = Math.min(
+        27_000,
+        Math.ceil(remaining / (preprocessors.length - index)),
+      );
       try {
-        input.onStatus("Analyzing " + kind + " with " + preprocessor.label + "…");
+        input.onStatus(
+          "Analyzing " + kind + " with " + preprocessor.label + "…",
+        );
         description = await collectCompletion(
           {
             key: input.credential,
@@ -886,7 +901,7 @@ export async function retrieveContext(input: {
     .filter(({ sourceId }) => {
       const n = diverse.get(sourceId) ?? 0;
       diverse.set(sourceId, n + 1);
-      return n < (chosen.size===1?8:chosen.size>1?6:3);
+      return n < (chosen.size === 1 ? 8 : chosen.size > 1 ? 6 : 3);
     })
     .slice(0, 14)
     .map(({ label, href, text }, i) => ({

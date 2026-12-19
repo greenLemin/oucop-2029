@@ -2,9 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { DatabaseSync } from "node:sqlite";
 
-type AbortBehavior =
-  | { kind: "ok" }
-  | { kind: "throw"; error: unknown };
+type AbortBehavior = { kind: "ok" } | { kind: "throw"; error: unknown };
 
 interface TestBucketState {
   existingKeys: Set<string>;
@@ -151,7 +149,9 @@ class SqliteStatement {
       trimmed.startsWith("SELECT") ||
       trimmed.startsWith("WITH") ||
       /\bRETURNING\b/i.test(this.sql);
-    const params = this.values as Array<null | number | bigint | string | Uint8Array>;
+    const params = this.values as Array<
+      null | number | bigint | string | Uint8Array
+    >;
     if (returnsRows) {
       const results = stmt.all(...params) as T[];
       return { results, meta: { changes: results.length }, success: true };
@@ -251,9 +251,8 @@ registerHooks({
 
 const { deleteThread } = await import("@/lib/chat/store");
 const { deleteAttachment } = await import("@/lib/chat/files");
-const { abortMultipartUploadIfExists, UPLOAD_LEASE_MS } = await import(
-  "@/lib/chat/multipart"
-);
+const { abortMultipartUploadIfExists, UPLOAD_LEASE_MS } =
+  await import("@/lib/chat/multipart");
 const { isFinalsError } = await import("@/lib/finals/db");
 
 assert.equal(UPLOAD_LEASE_MS, 60 * 60 * 1000);
@@ -324,7 +323,10 @@ async function expectStatus(fn: () => Promise<unknown>, status: number) {
   } catch (err) {
     caught = err;
   }
-  assert.ok(isFinalsError(caught), `Expected FinalsError, got ${String(caught)}`);
+  assert.ok(
+    isFinalsError(caught),
+    `Expected FinalsError, got ${String(caught)}`,
+  );
   assert.equal(caught.status, status);
 }
 
@@ -536,9 +538,12 @@ for (const [idx, err] of missingErrors.entries()) {
   });
   bucketState.abortBehavior = {
     kind: "throw",
-    error: Object.assign(new Error("The specified multipart upload does not exist."), {
-      status: 404,
-    }),
+    error: Object.assign(
+      new Error("The specified multipart upload does not exist."),
+      {
+        status: 404,
+      },
+    ),
   };
   await deleteAttachment(threadId, OWNER, attId);
   assert.equal(attachmentExists(attId), false);
@@ -571,7 +576,10 @@ for (const [idx, err] of missingErrors.entries()) {
     status: 503,
   });
   bucketState.abortBehavior = { kind: "throw", error: transientErr };
-  await assert.rejects(() => deleteThread(OWNER, threadId), /Service Unavailable/);
+  await assert.rejects(
+    () => deleteThread(OWNER, threadId),
+    /Service Unavailable/,
+  );
   const threadRow = sqlite
     .prepare("SELECT active_run_id FROM chat_threads WHERE id=?")
     .get(threadId) as { active_run_id: string | null };

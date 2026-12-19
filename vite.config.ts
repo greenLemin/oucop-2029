@@ -40,7 +40,8 @@ function ssrChatRendererStubs(): Plugin {
       handler(source) {
         if (!isServerBuildEnvironment(this.environment?.name)) return;
         if (source === "react-markdown") return VIRTUAL_REACT_MARKDOWN_ID;
-        if (CHAT_PLUGIN_STUB_IDS.has(source)) return VIRTUAL_CHAT_PLUGIN_NOOP_ID;
+        if (CHAT_PLUGIN_STUB_IDS.has(source))
+          return VIRTUAL_CHAT_PLUGIN_NOOP_ID;
         if (CHAT_CSS_STUB_IDS.has(source)) return VIRTUAL_CHAT_CSS_NOOP_ID;
       },
     },
@@ -92,7 +93,9 @@ function ssrExtractionStubs(): Plugin {
           return VIRTUAL_PDFJS_WORKER_URL_ID;
         }
         if (source.startsWith("pdfjs-dist/")) {
-          return VIRTUAL_PDFJS_SUBPATH_PREFIX + source.slice("pdfjs-dist/".length);
+          return (
+            VIRTUAL_PDFJS_SUBPATH_PREFIX + source.slice("pdfjs-dist/".length)
+          );
         }
         if (source === "tesseract.js" || source.startsWith("tesseract.js/")) {
           return VIRTUAL_TESSERACT_ID;

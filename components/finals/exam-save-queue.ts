@@ -37,13 +37,19 @@ export type ExamQueueSnapshot = {
 
 export type ExamQueueOptions = {
   attemptId: string;
-  mutate: (body: Record<string, unknown>, signal?: AbortSignal) => Promise<Attempt>;
+  mutate: (
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<Attempt>;
   onAttempt: (next: Attempt) => void;
   onStateChange: (snapshot: ExamQueueSnapshot) => void;
   formatError: (cause: unknown) => string;
 };
 
-function mergeQuestionMutation(existing: QuestionMutation | undefined, incoming: QuestionMutation): QuestionMutation {
+function mergeQuestionMutation(
+  existing: QuestionMutation | undefined,
+  incoming: QuestionMutation,
+): QuestionMutation {
   const next: QuestionMutation = {
     ...existing,
     ...(incoming.answer !== undefined ? { answer: incoming.answer } : {}),
@@ -67,7 +73,10 @@ export async function ensureExamQueueDrained(
   const drained = queue ? await queue.drain() : true;
   if (drained) return;
   const reason = queue?.getSnapshot().error;
-  throw new Error(reason || "Your pending answers could not be saved. Check your connection and try again.");
+  throw new Error(
+    reason ||
+      "Your pending answers could not be saved. Check your connection and try again.",
+  );
 }
 
 export class ExamSaveQueue {
@@ -125,11 +134,16 @@ export class ExamSaveQueue {
   }
 
   getSnapshot(): ExamQueueSnapshot {
-    const hasPending = this.pendingQuestions.size > 0 || this.pendingCursor !== undefined || this.inFlight !== null;
+    const hasPending =
+      this.pendingQuestions.size > 0 ||
+      this.pendingCursor !== undefined ||
+      this.inFlight !== null;
     const checkingQid =
       this.inFlight?.mutation?.check && this.inFlight.qid
         ? this.inFlight.qid
-        : Array.from(this.pendingQuestions.entries()).find(([, m]) => m.check)?.[0] ?? null;
+        : (Array.from(this.pendingQuestions.entries()).find(
+            ([, m]) => m.check,
+          )?.[0] ?? null);
     return {
       optimisticAnswers: { ...this.optimisticAnswers },
       optimisticFlags: { ...this.optimisticFlags },
@@ -143,7 +157,12 @@ export class ExamSaveQueue {
   }
 
   enqueue(input: QueuedSaveInput) {
-    if (this.disposed || !this.latestAttempt || this.latestAttempt.submittedAt !== null) return;
+    if (
+      this.disposed ||
+      !this.latestAttempt ||
+      this.latestAttempt.submittedAt !== null
+    )
+      return;
 
     if (input.qid) {
       const existing = this.pendingQuestions.get(input.qid);
@@ -155,10 +174,16 @@ export class ExamSaveQueue {
       });
       this.pendingQuestions.set(input.qid, next);
       if (input.answer !== undefined) {
-        this.optimisticAnswers = { ...this.optimisticAnswers, [input.qid]: input.answer };
+        this.optimisticAnswers = {
+          ...this.optimisticAnswers,
+          [input.qid]: input.answer,
+        };
       }
       if (input.flagged !== undefined) {
-        this.optimisticFlags = { ...this.optimisticFlags, [input.qid]: input.flagged };
+        this.optimisticFlags = {
+          ...this.optimisticFlags,
+          [input.qid]: input.flagged,
+        };
       }
     }
 
@@ -184,7 +209,11 @@ export class ExamSaveQueue {
     if (this.latestAttempt.submittedAt !== null) return !this.error;
     this.paused = false;
     this.error = "";
-    if (this.pendingQuestions.size > 0 || this.pendingCursor !== undefined || this.inFlight !== null) {
+    if (
+      this.pendingQuestions.size > 0 ||
+      this.pendingCursor !== undefined ||
+      this.inFlight !== null
+    ) {
       this.saveStatus = "Saving…";
       this.emit();
     }
@@ -198,8 +227,13 @@ export class ExamSaveQueue {
     if (this.flushPromise) {
       await this.flushPromise;
     }
-    return !this.error && !this.paused && this.inFlight === null &&
-      this.pendingQuestions.size === 0 && this.pendingCursor === undefined;
+    return (
+      !this.error &&
+      !this.paused &&
+      this.inFlight === null &&
+      this.pendingQuestions.size === 0 &&
+      this.pendingCursor === undefined
+    );
   }
 
   private emit() {
@@ -209,14 +243,19 @@ export class ExamSaveQueue {
 
   private scheduleFlush() {
     if (this.flushPromise || this.paused || this.disposed) return;
-    if (this.pendingQuestions.size === 0 && this.pendingCursor === undefined) return;
+    if (this.pendingQuestions.size === 0 && this.pendingCursor === undefined)
+      return;
     const epoch = this.epoch;
     const token: { promise: Promise<void> | null } = { promise: null };
     const flush = this.flushLoop(epoch).finally(() => {
       if (this.flushPromise !== token.promise) return;
       this.flushPromise = null;
-      if (!this.disposed && !this.paused && this.epoch === epoch &&
-        (this.pendingQuestions.size > 0 || this.pendingCursor !== undefined)) {
+      if (
+        !this.disposed &&
+        !this.paused &&
+        this.epoch === epoch &&
+        (this.pendingQuestions.size > 0 || this.pendingCursor !== undefined)
+      ) {
         this.scheduleFlush();
       }
     });
@@ -231,7 +270,8 @@ export class ExamSaveQueue {
       if (isWrittenFinalSync(mutation)) {
         // lib/finals/attempts.ts only honors finalSync for written answers without cursor/flagged/check.
         const remaining: QuestionMutation = {};
-        if (mutation.flagged !== undefined) remaining.flagged = mutation.flagged;
+        if (mutation.flagged !== undefined)
+          remaining.flagged = mutation.flagged;
         if (mutation.check) remaining.check = true;
         if (Object.keys(remaining).length > 0) {
           this.pendingQuestions.set(qid, remaining);
@@ -288,14 +328,23 @@ export class ExamSaveQueue {
     if (batch.qid && batch.mutation) {
       const queued = this.pendingQuestions.get(batch.qid);
       if (batch.mutation.answer !== undefined && queued?.answer === undefined) {
-        if (sameAnswer(next.answers[batch.qid], batch.mutation.answer) || next.submittedAt !== null) {
+        if (
+          sameAnswer(next.answers[batch.qid], batch.mutation.answer) ||
+          next.submittedAt !== null
+        ) {
           const rest = { ...this.optimisticAnswers };
           delete rest[batch.qid];
           this.optimisticAnswers = rest;
         }
       }
-      if (batch.mutation.flagged !== undefined && queued?.flagged === undefined) {
-        if (next.flags.includes(batch.qid) === batch.mutation.flagged || next.submittedAt !== null) {
+      if (
+        batch.mutation.flagged !== undefined &&
+        queued?.flagged === undefined
+      ) {
+        if (
+          next.flags.includes(batch.qid) === batch.mutation.flagged ||
+          next.submittedAt !== null
+        ) {
           const rest = { ...this.optimisticFlags };
           delete rest[batch.qid];
           this.optimisticFlags = rest;
@@ -329,8 +378,12 @@ export class ExamSaveQueue {
         id: this.attemptId,
         revision: batch.sentRevision,
         ...(batch.qid ? { qid: batch.qid } : {}),
-        ...(batch.mutation?.answer !== undefined ? { answer: batch.mutation.answer } : {}),
-        ...(batch.mutation?.flagged !== undefined ? { flagged: batch.mutation.flagged } : {}),
+        ...(batch.mutation?.answer !== undefined
+          ? { answer: batch.mutation.answer }
+          : {}),
+        ...(batch.mutation?.flagged !== undefined
+          ? { flagged: batch.mutation.flagged }
+          : {}),
         ...(batch.mutation?.check ? { check: true } : {}),
         ...(batch.mutation?.finalSync ? { finalSync: true } : {}),
         ...(batch.cursor !== undefined ? { cursor: batch.cursor } : {}),
@@ -347,11 +400,19 @@ export class ExamSaveQueue {
         this.onAttempt(next);
 
         const qid = batch.qid ?? "";
-        const answerMismatch = batch.mutation?.answer !== undefined && !sameAnswer(next.answers[qid], batch.mutation.answer);
-        const flagMismatch = batch.mutation?.flagged !== undefined && next.flags.includes(qid) !== batch.mutation.flagged;
-        const checkMismatch = Boolean(batch.mutation?.check && !next.feedback[qid]);
-        const cursorMismatch = batch.cursor !== undefined && next.cursor !== batch.cursor;
-        const mismatch = answerMismatch || flagMismatch || checkMismatch || cursorMismatch;
+        const answerMismatch =
+          batch.mutation?.answer !== undefined &&
+          !sameAnswer(next.answers[qid], batch.mutation.answer);
+        const flagMismatch =
+          batch.mutation?.flagged !== undefined &&
+          next.flags.includes(qid) !== batch.mutation.flagged;
+        const checkMismatch = Boolean(
+          batch.mutation?.check && !next.feedback[qid],
+        );
+        const cursorMismatch =
+          batch.cursor !== undefined && next.cursor !== batch.cursor;
+        const mismatch =
+          answerMismatch || flagMismatch || checkMismatch || cursorMismatch;
 
         if (next.submittedAt !== null) {
           this.pendingQuestions.clear();
@@ -360,7 +421,8 @@ export class ExamSaveQueue {
           this.optimisticFlags = {};
           this.inFlight = null;
           if (mismatch && batch.mutation?.answer !== undefined) {
-            this.error = "Your last answer did not sync before time ended. The result uses your saved answers.";
+            this.error =
+              "Your last answer did not sync before time ended. The result uses your saved answers.";
           } else {
             this.error = "";
           }
@@ -386,7 +448,8 @@ export class ExamSaveQueue {
           this.restoreBatchToFront(batch);
           this.paused = true;
           this.saveStatus = "Not saved";
-          this.error = "This attempt changed on another device. Your latest saved progress is shown. Retry save to apply your pending changes.";
+          this.error =
+            "This attempt changed on another device. Your latest saved progress is shown. Retry save to apply your pending changes.";
           this.emit();
           return;
         }
@@ -394,7 +457,10 @@ export class ExamSaveQueue {
         this.reconcileConfirmed(batch, next);
         this.inFlight = null;
 
-        if (this.pendingQuestions.size === 0 && this.pendingCursor === undefined) {
+        if (
+          this.pendingQuestions.size === 0 &&
+          this.pendingCursor === undefined
+        ) {
           this.saveStatus = "Saved";
           this.error = "";
         }

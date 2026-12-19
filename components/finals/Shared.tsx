@@ -41,7 +41,10 @@ const puaSymbolMap: Record<string, string> = {
 
 export function sanitizeDisplaySnippet(text: string): string {
   return text
-    .replace(/[\uE000-\uF8FF\uFFFD]|[\u{F0000}-\u{10FFFF}]/gu, (ch) => puaSymbolMap[ch] ?? "")
+    .replace(
+      /[\uE000-\uF8FF\uFFFD]|[\u{F0000}-\u{10FFFF}]/gu,
+      (ch) => puaSymbolMap[ch] ?? "",
+    )
     .replace(/\u25A1/g, " ")
     .replace(/[ \t]{2,}/g, " ")
     .replace(/[ \t]*\n[ \t]*/g, "\n")
@@ -73,11 +76,19 @@ export function PracticeChoices({
   hasPremade: boolean;
   hasDrills: boolean;
 }) {
-  const choices: { tool: PracticeTool; label: string; icon: typeof Sparkles }[] = [
-    { tool: "ai", label: "AI exams", icon: Sparkles },
-  ];
-  if (hasPremade) choices.unshift({ tool: "premade", label: "Premade exams", icon: ClipboardList });
-  if (hasDrills) choices.push({ tool: "drills", label: "Quick drills", icon: Zap });
+  const choices: {
+    tool: PracticeTool;
+    label: string;
+    icon: typeof Sparkles;
+  }[] = [{ tool: "ai", label: "AI exams", icon: Sparkles }];
+  if (hasPremade)
+    choices.unshift({
+      tool: "premade",
+      label: "Premade exams",
+      icon: ClipboardList,
+    });
+  if (hasDrills)
+    choices.push({ tool: "drills", label: "Quick drills", icon: Zap });
   if (choices.length < 2) return null;
 
   return (
@@ -97,15 +108,30 @@ export function PracticeChoices({
   );
 }
 
-export function Notice({ children, error = false }: { children: ReactNode; error?: boolean }) {
+export function Notice({
+  children,
+  error = false,
+}: {
+  children: ReactNode;
+  error?: boolean;
+}) {
   return (
-    <div className={"notice" + (error ? " error" : "")} role={error ? "alert" : "status"}>
+    <div
+      className={"notice" + (error ? " error" : "")}
+      role={error ? "alert" : "status"}
+    >
       {children}
     </div>
   );
 }
 
-export function Empty({ title, children }: { title: string; children: ReactNode }) {
+export function Empty({
+  title,
+  children,
+}: {
+  title: string;
+  children: ReactNode;
+}) {
   return (
     <div className="empty">
       <h3>{title}</h3>
@@ -114,7 +140,10 @@ export function Empty({ title, children }: { title: string; children: ReactNode 
   );
 }
 
-export function formatCitationLabel(label: string, page?: number | null): string {
+export function formatCitationLabel(
+  label: string,
+  page?: number | null,
+): string {
   const hashMatch = /#page=(\d+)\b/i.exec(label);
   const resolvedPage =
     page && page > 0
@@ -150,9 +179,11 @@ export function SourceLinks({
 
   if (!sources.length) return null;
 
-  const limit = maxVisible !== undefined && maxVisible > 0 ? maxVisible : sources.length;
+  const limit =
+    maxVisible !== undefined && maxVisible > 0 ? maxVisible : sources.length;
   const collapsible = sources.length > limit;
-  const visibleSources = collapsible && !expanded ? sources.slice(0, limit) : sources;
+  const visibleSources =
+    collapsible && !expanded ? sources.slice(0, limit) : sources;
   const hiddenCount = sources.length - limit;
 
   return (

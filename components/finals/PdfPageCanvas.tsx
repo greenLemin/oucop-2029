@@ -2,7 +2,11 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import type {
+  PDFDocumentLoadingTask,
+  PDFDocumentProxy,
+  RenderTask,
+} from "pdfjs-dist";
 import { clampPageNumber } from "@/lib/finals/citation-navigation";
 import styles from "./CitationDrawer.module.css";
 
@@ -102,7 +106,9 @@ export function PdfPageCanvas({
       } catch (cause) {
         if (!active || controller.signal.aborted) return;
         const message =
-          cause instanceof Error ? cause.message : "Could not render this PDF right now.";
+          cause instanceof Error
+            ? cause.message
+            : "Could not render this PDF right now.";
         setLoaded(null);
         onLoadErrorRef.current({ message });
       }
@@ -139,7 +145,10 @@ export function PdfPageCanvas({
         if (cancelled) return;
 
         const baseViewport = pdfPage.getViewport({ scale: 1 });
-        const fitScale = Math.min(2.2, containerWidth / Math.max(1, baseViewport.width));
+        const fitScale = Math.min(
+          2.2,
+          containerWidth / Math.max(1, baseViewport.width),
+        );
         const displayScale = fitScale * (zoom / 100);
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         const viewport = pdfPage.getViewport({ scale: displayScale * dpr });
@@ -165,10 +174,17 @@ export function PdfPageCanvas({
         }
       } catch (cause) {
         if (cancelled) return;
-        if (cause && typeof cause === "object" && "name" in cause && cause.name === "RenderingCancelledException") {
+        if (
+          cause &&
+          typeof cause === "object" &&
+          "name" in cause &&
+          cause.name === "RenderingCancelledException"
+        ) {
           return;
         }
-        setRenderError("Could not render this page. Switch to Page text to inspect the indexed slide.");
+        setRenderError(
+          "Could not render this page. Switch to Page text to inspect the indexed slide.",
+        );
       }
     }
 

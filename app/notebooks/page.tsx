@@ -13,19 +13,36 @@ const notebooks: Record<string, string> = {
 export const metadata = { title: "Gemini Notebooks" };
 
 export default function Notebooks() {
-  return <main id="main-content" className="frame notebook-directory">
-    {/* Vinext uses normal anchors for navigation. */}
-    {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
-    <a className="text-link" href="/"><ChevronLeft size={16} aria-hidden /> Courses</a>
-    <h1>Gemini Notebooks</h1>
-    <p className="muted">Choose a course to open its notebook in a new tab.</p>
-    <nav aria-label="Course notebooks" className="book-list">
-      {activeCourses.map(({ id, title }) => <a key={id} className="book-link"
-        href={"https://notebook.google.com/notebook/" + notebooks[id]} target="_blank" rel="noopener noreferrer">
-        <CourseGlyph course={id} />
-        <strong>{title}</strong>
-        <ArrowUpRight size={18} style={{marginLeft:"auto",flexShrink:0}} aria-hidden />
-      </a>)}
-    </nav>
-  </main>;
+  return (
+    <main id="main-content" className="frame notebook-directory">
+      {/* Vinext uses normal anchors for navigation. */}
+      {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+      <a className="text-link" href="/">
+        <ChevronLeft size={16} aria-hidden /> Courses
+      </a>
+      <h1>Gemini Notebooks</h1>
+      <p className="muted">
+        Choose a course to open its notebook in a new tab.
+      </p>
+      <nav aria-label="Course notebooks" className="book-list">
+        {activeCourses.map(({ id, title }) => (
+          <a
+            key={id}
+            className="book-link"
+            href={"https://notebook.google.com/notebook/" + notebooks[id]}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <CourseGlyph course={id} />
+            <strong>{title}</strong>
+            <ArrowUpRight
+              size={18}
+              style={{ marginLeft: "auto", flexShrink: 0 }}
+              aria-hidden
+            />
+          </a>
+        ))}
+      </nav>
+    </main>
+  );
 }

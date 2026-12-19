@@ -51,11 +51,27 @@ try {
   assert.ok((await anon.from("pages").select().limit(1)).error);
   await call(endpoint + "?view=attempts", null, 401);
   await call("/api/finals-admin?view=question-reports", null, 401);
-  const strictAction = "/api/finals-admin?action=approve-question-report&id=invalid";
+  const strictAction =
+    "/api/finals-admin?action=approve-question-report&id=invalid";
   assert.equal(await postStatus(strictAction, { origin: base }), 401);
-  assert.equal(await postStatus(strictAction, { origin: "https://evil.example" }), 403);
-  assert.equal(await postStatus(strictAction, { origin: base, "sec-fetch-site": "same-site" }), 403);
-  assert.equal(await postStatus(strictAction, { origin: base, "sec-fetch-site": "cross-site" }), 403);
+  assert.equal(
+    await postStatus(strictAction, { origin: "https://evil.example" }),
+    403,
+  );
+  assert.equal(
+    await postStatus(strictAction, {
+      origin: base,
+      "sec-fetch-site": "same-site",
+    }),
+    403,
+  );
+  assert.equal(
+    await postStatus(strictAction, {
+      origin: base,
+      "sec-fetch-site": "cross-site",
+    }),
+    403,
+  );
   assert.equal(await postStatus(strictAction), 403);
   const login = await fetch(base + "/signin", {
     method: "POST",
@@ -145,17 +161,45 @@ try {
   });
   await call("/api/finals-admin?view=question-reports");
   assert.equal(await postStatus(strictAction, { origin: base }), 400);
-  assert.equal(await postStatus(strictAction, { origin: base, "sec-fetch-site": "same-origin" }), 400);
-  assert.equal(await postStatus(strictAction, { origin: "https://evil.example" }), 403);
-  assert.equal(await postStatus(strictAction, { origin: base, "sec-fetch-site": "same-site" }), 403);
-  assert.equal(await postStatus(strictAction, { origin: base, "sec-fetch-site": "cross-site" }), 403);
+  assert.equal(
+    await postStatus(strictAction, {
+      origin: base,
+      "sec-fetch-site": "same-origin",
+    }),
+    400,
+  );
+  assert.equal(
+    await postStatus(strictAction, { origin: "https://evil.example" }),
+    403,
+  );
+  assert.equal(
+    await postStatus(strictAction, {
+      origin: base,
+      "sec-fetch-site": "same-site",
+    }),
+    403,
+  );
+  assert.equal(
+    await postStatus(strictAction, {
+      origin: base,
+      "sec-fetch-site": "cross-site",
+    }),
+    403,
+  );
   assert.equal(await postStatus(strictAction), 403);
   await call("/chat");
   await call("/api/chat/models");
   await call("/api/chat/threads");
-  const refreshed = await fetch(base + "/api/session",{headers:{cookie:cookie.split("; ").find(c=>c.startsWith("oucop_refresh="))}});
-  assert.equal((await refreshed.json()).userId,user.id);
-  cookie=refreshed.headers.getSetCookie().map(x=>x.split(";")[0]).join("; ");
+  const refreshed = await fetch(base + "/api/session", {
+    headers: {
+      cookie: cookie.split("; ").find((c) => c.startsWith("oucop_refresh=")),
+    },
+  });
+  assert.equal((await refreshed.json()).userId, user.id);
+  cookie = refreshed.headers
+    .getSetCookie()
+    .map((x) => x.split(";")[0])
+    .join("; ");
   if (process.argv.includes("--embedding"))
     console.log(await call("/api/chat/models/probe", { key: "embeddings" }));
   if (process.argv.includes("--probe")) {
@@ -165,9 +209,16 @@ try {
     );
     console.log(JSON.stringify(output).slice(0, 480));
   }
-  const signedOut=await fetch(base+"/signout",{headers:{cookie},redirect:"manual"});
-  assert.equal(signedOut.status,303);
-  assert.equal(signedOut.headers.getSetCookie().filter(c=>c.includes("Max-Age=0")).length,2);
+  const signedOut = await fetch(base + "/signout", {
+    headers: { cookie },
+    redirect: "manual",
+  });
+  assert.equal(signedOut.status, 303);
+  assert.equal(
+    signedOut.headers.getSetCookie().filter((c) => c.includes("Max-Age=0"))
+      .length,
+    2,
+  );
 } finally {
   const statements = [
     "finals_review_state",

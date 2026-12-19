@@ -16,7 +16,8 @@ export function filterObjectivesByTopic(
     const items = objectives.filter(
       (objective) =>
         objective.topic === topic &&
-        (!normalized || (objective.title + " " + topic).toLowerCase().includes(normalized)),
+        (!normalized ||
+          (objective.title + " " + topic).toLowerCase().includes(normalized)),
     );
     if (items.length > 0) {
       groups.push({ topic, items });
@@ -58,25 +59,37 @@ export function ExamBuilderControls({
 
   const safeLimit = Math.max(1, limit);
   const boundedTotal = Math.max(1, Math.min(total || 1, safeLimit));
-  const boundedCalculations = Math.max(0, Math.min(calculations || 0, boundedTotal));
+  const boundedCalculations = Math.max(
+    0,
+    Math.min(calculations || 0, boundedTotal),
+  );
 
   const query = focusSearch.trim().toLowerCase();
   const matchingTopics = useMemo(
     () =>
       scope === "lectures"
-        ? topics.filter((topic) => !query || topic.toLowerCase().includes(query))
+        ? topics.filter(
+            (topic) => !query || topic.toLowerCase().includes(query),
+          )
         : [],
     [scope, topics, query],
   );
   const matchingObjectiveGroups = useMemo(
-    () => (scope === "objectives" ? filterObjectivesByTopic(objectives, topics, query) : []),
+    () =>
+      scope === "objectives"
+        ? filterObjectivesByTopic(objectives, topics, query)
+        : [],
     [scope, objectives, topics, query],
   );
 
   const hasMatches =
-    scope === "lectures" ? matchingTopics.length > 0 : matchingObjectiveGroups.length > 0;
+    scope === "lectures"
+      ? matchingTopics.length > 0
+      : matchingObjectiveGroups.length > 0;
   const searchLabel =
-    scope === "lectures" ? "Search lecture topics" : "Search learning objectives";
+    scope === "lectures"
+      ? "Search lecture topics"
+      : "Search learning objectives";
 
   return (
     <>
@@ -137,9 +150,15 @@ export function ExamBuilderControls({
 
       {scope !== "all" && (
         <fieldset className="focus-picker">
-          <legend>{scope === "lectures" ? "Lecture topics" : "Learning objectives"}</legend>
+          <legend>
+            {scope === "lectures" ? "Lecture topics" : "Learning objectives"}
+          </legend>
           <div className="focus-search-wrap">
-            <Search size={15} className="focus-search-icon" aria-hidden="true" />
+            <Search
+              size={15}
+              className="focus-search-icon"
+              aria-hidden="true"
+            />
             <input
               type="search"
               placeholder={searchLabel + "…"}
@@ -152,7 +171,10 @@ export function ExamBuilderControls({
             {!hasMatches ? (
               <div className="focus-empty">
                 <p className="muted">
-                  No matching {scope === "lectures" ? "lecture topics" : "learning objectives"}
+                  No matching{" "}
+                  {scope === "lectures"
+                    ? "lecture topics"
+                    : "learning objectives"}
                   {focusSearch.trim() ? ` for “${focusSearch.trim()}”` : ""}.
                 </p>
                 {focusSearch.trim() && (

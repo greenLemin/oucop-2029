@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { cleanSourceLabel, sanitizeDisplaySnippet } from "../components/finals/Shared";
+import {
+  cleanSourceLabel,
+  sanitizeDisplaySnippet,
+} from "../components/finals/Shared";
 
 const root = process.cwd();
 
@@ -26,13 +29,22 @@ function collectFiles(dirRel: string, extensions: Set<string>): string[] {
 }
 
 // 1. cleanSourceLabel regression checks
-assert.equal(cleanSourceLabel("Lecture 5 · p. 12 (#page=12)"), "Lecture 5 · p. 12");
+assert.equal(
+  cleanSourceLabel("Lecture 5 · p. 12 (#page=12)"),
+  "Lecture 5 · p. 12",
+);
 assert.equal(cleanSourceLabel("Page 19 · #page=19"), "Page 19");
 assert.equal(cleanSourceLabel("Topic · (#page=12)"), "Topic");
-assert.equal(cleanSourceLabel("Lecture 5 (#page=12, extra)"), "Lecture 5 (extra)");
+assert.equal(
+  cleanSourceLabel("Lecture 5 (#page=12, extra)"),
+  "Lecture 5 (extra)",
+);
 assert.equal(cleanSourceLabel("#page=19"), "");
 assert.equal(cleanSourceLabel("Lecture 5 · p. 12"), "Lecture 5 · p. 12");
-assert.equal(cleanSourceLabel("PHAR 7834 · Study Guide"), "PHAR 7834 · Study Guide");
+assert.equal(
+  cleanSourceLabel("PHAR 7834 · Study Guide"),
+  "PHAR 7834 · Study Guide",
+);
 
 // 2. sanitizeDisplaySnippet clinical/math symbol mappings
 const symbolCases: [string, string][] = [
@@ -80,7 +92,9 @@ assert.equal(
   "MU AGONISTS ↑ K+ CONDUCTANCE",
 );
 assert.equal(
-  sanitizeDisplaySnippet("\uF0DF CA2+ INFLUX & \uF062-receptor \uF0A5 \uF0F2dt"),
+  sanitizeDisplaySnippet(
+    "\uF0DF CA2+ INFLUX & \uF062-receptor \uF0A5 \uF0F2dt",
+  ),
   "↓ CA2+ INFLUX & β-receptor ∞ ∫dt",
 );
 assert.equal(sanitizeDisplaySnippet("C \u25A1 C \u25A1 eP"), "C C eP");
@@ -119,7 +133,8 @@ const codeFiles = [
 ];
 
 const legacyFontRx = /georgia|times new roman/i;
-const legacyHexRx = /#(?:7d2138|f7e9ed|f2a7ba|f4f6f4|eef2f0|1d2424|141918|93a49e|f4a2b8|9bd6b1|91d2ca|f0c77d)\b/i;
+const legacyHexRx =
+  /#(?:7d2138|f7e9ed|f2a7ba|f4f6f4|eef2f0|1d2424|141918|93a49e|f4a2b8|9bd6b1|91d2ca|f0c77d)\b/i;
 const globalTransitionResetRx =
   /\*\s*\{[^}]*transition-duration\s*:\s*(?:\.?0?1ms|0ms)\s*!important/i;
 const dialogOpenTagRx = /<dialog\b[\s\S]*?>/g;
@@ -127,8 +142,16 @@ const dialogOpenTagRx = /<dialog\b[\s\S]*?>/g;
 for (const filePath of codeFiles) {
   const rel = path.relative(root, filePath);
   const content = fs.readFileSync(filePath, "utf8");
-  assert.equal(legacyFontRx.test(content), false, `Legacy serif font declaration found in ${rel}`);
-  assert.equal(legacyHexRx.test(content), false, `Legacy burgundy/sage hex found in ${rel}`);
+  assert.equal(
+    legacyFontRx.test(content),
+    false,
+    `Legacy serif font declaration found in ${rel}`,
+  );
+  assert.equal(
+    legacyHexRx.test(content),
+    false,
+    `Legacy burgundy/sage hex found in ${rel}`,
+  );
   assert.equal(
     globalTransitionResetRx.test(content),
     false,
@@ -136,7 +159,11 @@ for (const filePath of codeFiles) {
   );
   if (rel.endsWith(".tsx")) {
     for (const tag of content.match(dialogOpenTagRx) ?? []) {
-      assert.match(tag, /\bclosedby="any"/, `<dialog> missing closedby="any" in ${rel}`);
+      assert.match(
+        tag,
+        /\bclosedby="any"/,
+        `<dialog> missing closedby="any" in ${rel}`,
+      );
     }
   }
 }
@@ -155,22 +182,41 @@ for (const line of globalsCss.split("\n")) {
     `Non-color value inside light-dark() for ${token}: ${inner}`,
   );
 }
-assert.ok(lightDarkTokens.size >= 36, "Expected all Clarity Desk light-dark() tokens in globals.css");
-
-const supportsMatch = /@supports not \(color: light-dark\(#000, #fff\)\)\s*\{([\s\S]*?)\n  \}\n/.exec(
-  globalsCss,
+assert.ok(
+  lightDarkTokens.size >= 36,
+  "Expected all Clarity Desk light-dark() tokens in globals.css",
 );
-assert.ok(supportsMatch, "Expected @supports not (color: light-dark(#000, #fff)) block in globals.css");
+
+const supportsMatch =
+  /@supports not \(color: light-dark\(#000, #fff\)\)\s*\{([\s\S]*?)\n  \}\n/.exec(
+    globalsCss,
+  );
+assert.ok(
+  supportsMatch,
+  "Expected @supports not (color: light-dark(#000, #fff)) block in globals.css",
+);
 const supportsBlocks = supportsMatch[1].match(/:root[^{]*\{[^}]+\}/g) ?? [];
-assert.equal(supportsBlocks.length, 3, "Expected 3 fallback token blocks inside @supports not");
+assert.equal(
+  supportsBlocks.length,
+  3,
+  "Expected 3 fallback token blocks inside @supports not",
+);
 
 for (const [idx, block] of supportsBlocks.entries()) {
-  const blockTokens = new Set(Array.from(block.matchAll(/(--[a-z0-9-]+):/g), (m) => m[1]));
+  const blockTokens = new Set(
+    Array.from(block.matchAll(/(--[a-z0-9-]+):/g), (m) => m[1]),
+  );
   for (const token of lightDarkTokens) {
-    assert.ok(blockTokens.has(token), `Missing ${token} in @supports not block ${idx}`);
+    assert.ok(
+      blockTokens.has(token),
+      `Missing ${token} in @supports not block ${idx}`,
+    );
   }
   for (const token of blockTokens) {
-    assert.ok(lightDarkTokens.has(token), `Extra token ${token} in @supports not block ${idx}`);
+    assert.ok(
+      lightDarkTokens.has(token),
+      `Extra token ${token} in @supports not block ${idx}`,
+    );
   }
 }
 
@@ -191,36 +237,66 @@ assert.ok(
 assert.equal(
   /data-owner-chat="true"/.test(askWorkspace),
   false,
-  "AskWorkspace must not hardcode data-owner-chat=\"true\"",
+  'AskWorkspace must not hardcode data-owner-chat="true"',
 );
 const guestTutor = readRepoFile("components/finals/GuestTutor.tsx");
-assert.ok(guestTutor.includes("ownerChat={false}"), "GuestTutor must pass ownerChat={false}");
+assert.ok(
+  guestTutor.includes("ownerChat={false}"),
+  "GuestTutor must pass ownerChat={false}",
+);
 const tutor = readRepoFile("components/finals/Tutor.tsx");
-assert.ok(tutor.includes("ownerChat={Boolean(ownerAsk)}"), "Tutor must pass ownerChat={Boolean(ownerAsk)}");
+assert.ok(
+  tutor.includes("ownerChat={Boolean(ownerAsk)}"),
+  "Tutor must pass ownerChat={Boolean(ownerAsk)}",
+);
 
 // Student-facing copy & placeholder invariants
 const homePage = readRepoFile("app/page.tsx");
-assert.equal(/\b(?:RAG|vector|embeddings?)\b/i.test(homePage), false, "Home page must not contain RAG/vector/embeddings jargon");
+assert.equal(
+  /\b(?:RAG|vector|embeddings?)\b/i.test(homePage),
+  false,
+  "Home page must not contain RAG/vector/embeddings jargon",
+);
 for (const [label, src] of [
   ["Tutor.tsx", tutor],
   ["GuestTutor.tsx", guestTutor],
 ] as const) {
-  assert.equal(/@ for focus|\/ for drill/i.test(src), false, `${label} must not advertise unimplemented @ or / triggers`);
+  assert.equal(
+    /@ for focus|\/ for drill/i.test(src),
+    false,
+    `${label} must not advertise unimplemented @ or / triggers`,
+  );
 }
 
 // /chat composer preserves ModelThinkingPicker, ComposerPlusMenu, and minimal context ring without loud % text
 const chatComposer = readRepoFile("components/chat/ChatComposer.tsx");
-assert.ok(chatComposer.includes("<ModelThinkingPicker"), "ChatComposer must render ModelThinkingPicker");
-assert.ok(chatComposer.includes("<ComposerPlusMenu"), "ChatComposer must render ComposerPlusMenu");
-const ringButtonMatch = /<button[^>]*className=\{"chat-context-ring "[^>]*>([\s\S]*?)<\/button>/.exec(chatComposer);
-assert.ok(ringButtonMatch, "ChatComposer must render .chat-context-ring button");
-assert.equal(/%/.test(ringButtonMatch[1]), false, ".chat-context-ring button must not render visible percentage text");
+assert.ok(
+  chatComposer.includes("<ModelThinkingPicker"),
+  "ChatComposer must render ModelThinkingPicker",
+);
+assert.ok(
+  chatComposer.includes("<ComposerPlusMenu"),
+  "ChatComposer must render ComposerPlusMenu",
+);
+const ringButtonMatch =
+  /<button[^>]*className=\{"chat-context-ring "[^>]*>([\s\S]*?)<\/button>/.exec(
+    chatComposer,
+  );
+assert.ok(
+  ringButtonMatch,
+  "ChatComposer must render .chat-context-ring button",
+);
+assert.equal(
+  /%/.test(ringButtonMatch[1]),
+  false,
+  ".chat-context-ring button must not render visible percentage text",
+);
 
 // ChatMessageList must not fall back to raw c.label
 const chatMessageList = readRepoFile("components/chat/ChatMessageList.tsx");
 assert.ok(
   chatMessageList.includes('cleanSourceLabel(c.label) || "Source"'),
-  "ChatMessageList must fall back to \"Source\" instead of raw c.label",
+  'ChatMessageList must fall back to "Source" instead of raw c.label',
 );
 
 // components/chat/chat.css must wrap .chat-shell button / .chat-dialog button base reset inside @layer reset
@@ -246,17 +322,40 @@ for (const match of chatCss.matchAll(layerResetRx)) {
       }
     }
   }
-  assert.equal(depth, 0, "Unclosed @layer reset block in components/chat/chat.css");
+  assert.equal(
+    depth,
+    0,
+    "Unclosed @layer reset block in components/chat/chat.css",
+  );
   resetBlocks.push(chatCss.slice(start, end));
   cursor = end;
 }
 chatCssWithoutReset += chatCss.slice(cursor);
 const resetCss = resetBlocks.join("\n");
-assert.ok(resetBlocks.length > 0, "components/chat/chat.css must wrap button/input base resets in @layer reset");
-assert.match(resetCss, /\.chat-shell\s+button\b/, "components/chat/chat.css @layer reset must include .chat-shell button");
-assert.match(resetCss, /\.chat-dialog\s+button\b/, "components/chat/chat.css @layer reset must include .chat-dialog button");
-assert.match(resetCss, /\bfont:\s*inherit\b/, "components/chat/chat.css @layer reset must set font: inherit");
-assert.match(resetCss, /\bcursor:\s*pointer\b/, "components/chat/chat.css @layer reset must set cursor: pointer");
+assert.ok(
+  resetBlocks.length > 0,
+  "components/chat/chat.css must wrap button/input base resets in @layer reset",
+);
+assert.match(
+  resetCss,
+  /\.chat-shell\s+button\b/,
+  "components/chat/chat.css @layer reset must include .chat-shell button",
+);
+assert.match(
+  resetCss,
+  /\.chat-dialog\s+button\b/,
+  "components/chat/chat.css @layer reset must include .chat-dialog button",
+);
+assert.match(
+  resetCss,
+  /\bfont:\s*inherit\b/,
+  "components/chat/chat.css @layer reset must set font: inherit",
+);
+assert.match(
+  resetCss,
+  /\bcursor:\s*pointer\b/,
+  "components/chat/chat.css @layer reset must set cursor: pointer",
+);
 assert.equal(
   /\.chat-(?:shell|dialog)\s+button\b/.test(chatCssWithoutReset),
   false,
@@ -270,8 +369,16 @@ for (const file of [
   "components/finals/Tutor.tsx",
 ]) {
   const src = readRepoFile(file);
-  assert.match(src, /\bimport\b[\s\S]*\bsanitizeDisplaySnippet\b/, `${file} must import sanitizeDisplaySnippet`);
-  assert.match(src, /\bsanitizeDisplaySnippet\(/, `${file} must call sanitizeDisplaySnippet`);
+  assert.match(
+    src,
+    /\bimport\b[\s\S]*\bsanitizeDisplaySnippet\b/,
+    `${file} must import sanitizeDisplaySnippet`,
+  );
+  assert.match(
+    src,
+    /\bsanitizeDisplaySnippet\(/,
+    `${file} must call sanitizeDisplaySnippet`,
+  );
 }
 
 console.log(

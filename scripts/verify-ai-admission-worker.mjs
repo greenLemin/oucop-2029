@@ -22,16 +22,25 @@ async function verifyMigrationContracts() {
     new URL("202612180007_ai_admission_and_study_batch.sql", migrationDir),
     "utf8",
   );
-  const admitStart = migration.indexOf("create or replace function public.admit_ai_call");
-  const admitEnd = migration.indexOf("revoke all on function public.admit_ai_call");
+  const admitStart = migration.indexOf(
+    "create or replace function public.admit_ai_call",
+  );
+  const admitEnd = migration.indexOf(
+    "revoke all on function public.admit_ai_call",
+  );
   assert.ok(admitStart >= 0 && admitEnd > admitStart);
   const admit = migration.slice(admitStart, admitEnd);
   const globalLock = admit.indexOf(
     "perform pg_advisory_xact_lock(hashtextextended('admit_ai_call:global', 0));",
   );
-  const subtransaction = admit.indexOf("Subtransaction ensures any limit denial");
+  const subtransaction = admit.indexOf(
+    "Subtransaction ensures any limit denial",
+  );
   const globalCheck = admit.indexOf("where scope_key = any(v_global_scopes)");
-  assert.ok(globalLock >= 0, "global caps need a hard transaction-scoped advisory lock");
+  assert.ok(
+    globalLock >= 0,
+    "global caps need a hard transaction-scoped advisory lock",
+  );
   assert.ok(
     globalLock < subtransaction && globalLock < globalCheck,
     "global advisory lock must cover global check+insert inside the atomic section",
@@ -50,7 +59,9 @@ async function verifyMigrationContracts() {
     /grant execute on function public\.admit_ai_call\([\s\S]*?\) to service_role;/,
   );
 
-  const batchStart = migration.indexOf("create or replace function public.study_batch");
+  const batchStart = migration.indexOf(
+    "create or replace function public.study_batch",
+  );
   assert.ok(batchStart > admitEnd);
   const batch = migration.slice(batchStart);
   assert.match(
@@ -60,7 +71,9 @@ async function verifyMigrationContracts() {
   );
   assert.ok(
     batch.indexOf("pg_advisory_xact_lock(290010)") <
-      batch.indexOf("for item in select * from jsonb_array_elements(statements)"),
+      batch.indexOf(
+        "for item in select * from jsonb_array_elements(statements)",
+      ),
     "admission marker lock must be acquired before executing any statement",
   );
   assert.match(
@@ -195,7 +208,11 @@ function runStudyBatch(statements) {
       const stmt = sqlite.prepare(sql);
       if (/^(select|with)\b/i.test(sql) || /\breturning\b/i.test(sql)) {
         const rows = stmt.all(...bound);
-        out.push({ results: rows, meta: { changes: rows.length }, success: true });
+        out.push({
+          results: rows,
+          meta: { changes: rows.length },
+          success: true,
+        });
       } else {
         const info = stmt.run(...bound);
         out.push({
@@ -220,7 +237,8 @@ function admitAiCall(params) {
   const admissionExpires = Number(params.p_admission_expires_at);
   const activeExpires = Number(params.p_active_expires_at);
   let hash = 0;
-  for (const ch of callId) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
+  for (const ch of callId)
+    hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
   const stripe = hash & 15;
   const checks = [];
   const addExact = (scopeKey, perMinute, concurrent, deniedScope) => {
@@ -235,9 +253,24 @@ function admitAiCall(params) {
       deniedScope,
     });
   };
-  addExact(params.p_user_scope, params.p_user_per_minute, params.p_user_concurrent, "user");
-  addExact(params.p_anon_ip_scope, params.p_anon_ip_per_minute, params.p_anon_ip_concurrent, "anon-ip");
-  addExact(params.p_ip_scope, params.p_ip_per_minute, params.p_ip_concurrent, "ip");
+  addExact(
+    params.p_user_scope,
+    params.p_user_per_minute,
+    params.p_user_concurrent,
+    "user",
+  );
+  addExact(
+    params.p_anon_ip_scope,
+    params.p_anon_ip_per_minute,
+    params.p_anon_ip_concurrent,
+    "anon-ip",
+  );
+  addExact(
+    params.p_ip_scope,
+    params.p_ip_per_minute,
+    params.p_ip_concurrent,
+    "ip",
+  );
   if (params.p_anon_global_per_minute != null) {
     checks.push({
       scopeKey: `anon-global:${stripe}`,
@@ -257,24 +290,34 @@ function admitAiCall(params) {
     deniedScope: "global",
   });
 
-  sqlite.prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").run(now);
+  sqlite
+    .prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?")
+    .run(now);
   sqlite.prepare("DELETE FROM finals_ai_active WHERE expires_at<=?").run(now);
   const rateCount = (check) =>
     check.exact
-      ? sqlite.prepare(
-          "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?",
-        ).get(check.scopeKey, windowStart, now).c
-      : sqlite.prepare(
-          "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE (scope_key=? OR scope_key LIKE ?) AND window_start=? AND expires_at>?",
-        ).get(check.legacy, check.legacy + ":%", windowStart, now).c;
+      ? sqlite
+          .prepare(
+            "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?",
+          )
+          .get(check.scopeKey, windowStart, now).c
+      : sqlite
+          .prepare(
+            "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE (scope_key=? OR scope_key LIKE ?) AND window_start=? AND expires_at>?",
+          )
+          .get(check.legacy, check.legacy + ":%", windowStart, now).c;
   const concurrentCount = (check) =>
     check.exact
-      ? sqlite.prepare(
-          "SELECT COUNT(*) AS c FROM finals_ai_active WHERE scope_key=? AND expires_at>?",
-        ).get(check.scopeKey, now).c
-      : sqlite.prepare(
-          "SELECT COUNT(*) AS c FROM finals_ai_active WHERE (scope_key=? OR scope_key LIKE ?) AND expires_at>?",
-        ).get(check.legacy, check.legacy + ":%", now).c;
+      ? sqlite
+          .prepare(
+            "SELECT COUNT(*) AS c FROM finals_ai_active WHERE scope_key=? AND expires_at>?",
+          )
+          .get(check.scopeKey, now).c
+      : sqlite
+          .prepare(
+            "SELECT COUNT(*) AS c FROM finals_ai_active WHERE (scope_key=? OR scope_key LIKE ?) AND expires_at>?",
+          )
+          .get(check.legacy, check.legacy + ":%", now).c;
 
   for (const check of checks) {
     if (Number(rateCount(check)) >= check.perMinute) {
@@ -285,12 +328,16 @@ function admitAiCall(params) {
     }
   }
   for (const check of checks) {
-    sqlite.prepare(
-      "INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) VALUES (?,?,?,?)",
-    ).run(callId, check.scopeKey, windowStart, admissionExpires);
-    sqlite.prepare(
-      "INSERT INTO finals_ai_active(call_id,scope_key,expires_at) VALUES (?,?,?)",
-    ).run(callId, check.scopeKey, activeExpires);
+    sqlite
+      .prepare(
+        "INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) VALUES (?,?,?,?)",
+      )
+      .run(callId, check.scopeKey, windowStart, admissionExpires);
+    sqlite
+      .prepare(
+        "INSERT INTO finals_ai_active(call_id,scope_key,expires_at) VALUES (?,?,?)",
+      )
+      .run(callId, check.scopeKey, activeExpires);
   }
   return { admitted: true };
 }
@@ -312,12 +359,14 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (url.pathname === "/rest/v1/pages") {
-    sendJson(200, [{
-      documentId: document.id,
-      page: source.page,
-      purpose: "teaching",
-      text: pageText,
-    }]);
+    sendJson(200, [
+      {
+        documentId: document.id,
+        page: source.page,
+        purpose: "teaching",
+        text: pageText,
+      },
+    ]);
     return;
   }
   if (url.pathname === "/rest/v1/rpc/hybrid_search" && req.method === "POST") {
@@ -343,11 +392,17 @@ const server = createServer(async (req, res) => {
     sendJson(200, admitAiCall(body));
     return;
   }
-  if (url.pathname === "/rest/v1/rpc/course_question_bank" && req.method === "POST") {
+  if (
+    url.pathname === "/rest/v1/rpc/course_question_bank" &&
+    req.method === "POST"
+  ) {
     const requestChunks = [];
     for await (const chunk of req) requestChunks.push(chunk);
     const body = JSON.parse(Buffer.concat(requestChunks).toString("utf8"));
-    sendJson(200, await courseQuestionBank(body.course_id, body.exam_version ?? null));
+    sendJson(
+      200,
+      await courseQuestionBank(body.course_id, body.exam_version ?? null),
+    );
     return;
   }
   if (url.pathname === "/embeddings" && req.method === "POST") {
@@ -361,16 +416,24 @@ const server = createServer(async (req, res) => {
     providerCalls++;
     const input = JSON.parse(request.messages[1].content);
     const evidence = input.evidence?.[0];
-    assert.ok(evidence?.id && evidence?.text, "provider request must include evidence");
+    assert.ok(
+      evidence?.id && evidence?.text,
+      "provider request must include evidence",
+    );
     const quote = evidence.text.trim().slice(0, 80);
-    assert.ok(quote.length >= 15, "fixture quote must satisfy tutor citation length");
+    assert.ok(
+      quote.length >= 15,
+      "fixture quote must satisfy tutor citation length",
+    );
     const content = JSON.stringify({
       status: "grounded",
       title: "Fixture answer",
-      blocks: [{
-        text: "The course material explains this concept.",
-        citations: [{ id: evidence.id, quote }],
-      }],
+      blocks: [
+        {
+          text: "The course material explains this concept.",
+          citations: [{ id: evidence.id, quote }],
+        },
+      ],
     });
     if (request.stream) {
       const payload =
@@ -380,7 +443,9 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": "text/event-stream" });
       res.end(payload);
     } else {
-      sendJson(200, { choices: [{ message: { content }, finish_reason: "stop" }] });
+      sendJson(200, {
+        choices: [{ message: { content }, finish_reason: "stop" }],
+      });
     }
     return;
   }
@@ -447,7 +512,10 @@ try {
   const guestCookie = allowed.response.headers.get("set-cookie")?.split(";")[0];
   assert.ok(guestCookie, "guest tutor must issue a session cookie");
   assert.equal(providerCalls, 1);
-  assert.ok(admitRpcCalls >= 1, "provider admission must use admit_ai_call RPC");
+  assert.ok(
+    admitRpcCalls >= 1,
+    "provider admission must use admit_ai_call RPC",
+  );
   assert.ok(
     !studyBatchLog.some((queries) =>
       queries.some((query) => /INSERT INTO finals_ai_admissions/i.test(query)),
@@ -457,17 +525,30 @@ try {
   const admitted = sqlite
     .prepare("SELECT COUNT(*) AS total FROM finals_ai_admissions")
     .get();
-  assert.ok(admitted.total >= 1, "an allowed provider call must persist its admission window");
+  assert.ok(
+    admitted.total >= 1,
+    "an allowed provider call must persist its admission window",
+  );
   const userScope = sqlite
-    .prepare(`SELECT scope_key,window_start,expires_at FROM finals_ai_admissions
-      WHERE scope_key LIKE 'user:%' LIMIT 1`)
+    .prepare(
+      `SELECT scope_key,window_start,expires_at FROM finals_ai_admissions
+      WHERE scope_key LIKE 'user:%' LIMIT 1`,
+    )
     .get();
-  assert.ok(userScope, "the admitted provider call must include a per-user scope");
+  assert.ok(
+    userScope,
+    "the admitted provider call must include a per-user scope",
+  );
   const globalScope = sqlite
-    .prepare(`SELECT scope_key FROM finals_ai_admissions
-      WHERE scope_key LIKE 'global:%' LIMIT 1`)
+    .prepare(
+      `SELECT scope_key FROM finals_ai_admissions
+      WHERE scope_key LIKE 'global:%' LIMIT 1`,
+    )
     .get();
-  assert.ok(globalScope, "the admitted provider call must include a striped global scope");
+  assert.ok(
+    globalScope,
+    "the admitted provider call must include a striped global scope",
+  );
 
   const fill = sqlite.prepare(
     `INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
@@ -491,17 +572,29 @@ try {
   const denied = await post(guestCookie);
   assert.equal(denied.response.status, 429, denied.text);
   assert.match(denied.response.headers.get("retry-after") ?? "", /^\d+$/);
-  assert.ok(admitRpcCalls > adoptBefore, "denied admission must still use admit_ai_call RPC");
-  assert.equal(providerCalls, 1, "Denied admission must happen before the provider request");
+  assert.ok(
+    admitRpcCalls > adoptBefore,
+    "denied admission must still use admit_ai_call RPC",
+  );
   assert.equal(
-    sqlite.prepare("SELECT COUNT(*) AS total FROM finals_ai_admissions").get().total,
+    providerCalls,
+    1,
+    "Denied admission must happen before the provider request",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS total FROM finals_ai_admissions").get()
+      .total,
     admissionsBefore,
     "Denied admission must not leave orphan admission rows",
   );
   const audit = sqlite
     .prepare("SELECT COUNT(*) AS total FROM finals_ai_calls")
     .get();
-  assert.equal(audit.total, 1, "Denied provider admission must not create a usage row");
+  assert.equal(
+    audit.total,
+    1,
+    "Denied provider admission must not create a usage row",
+  );
   console.log(
     "AI admission verified atomic per-user limiting, admit_ai_call RPC usage, Retry-After, and zero provider/audit writes after denial.",
   );

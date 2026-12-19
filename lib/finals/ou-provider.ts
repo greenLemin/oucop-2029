@@ -4,13 +4,16 @@ import { admitProviderCall, releaseProviderCall } from "./ai-admission";
 import { settleCleanup } from "../worker-context";
 import type { AdmissionInput } from "./ai-admission";
 
-const endpoint = env.OU_LITELLM_BASE_URL?.replace(/\/$/, "") + "/chat/completions";
+const endpoint =
+  env.OU_LITELLM_BASE_URL?.replace(/\/$/, "") + "/chat/completions";
 const encode = new TextEncoder();
 
-type Content = string | readonly (
-  | { type: "text"; text: string }
-  | { type: "image_url"; image_url: { url: string } }
-)[];
+type Content =
+  | string
+  | readonly (
+      | { type: "text"; text: string }
+      | { type: "image_url"; image_url: { url: string } }
+    )[];
 
 export type OuRequest = {
   model: string;
@@ -33,9 +36,23 @@ export type OuCompletion = {
   correlationId: string;
 };
 
-export type OuFailure = "credentials" | "forbidden" | "network_access" | "model_access" | "policy" | "budget" |
-  "rate_limit" | "parameter" | "too_large" | "bad_request" | "unavailable" | "connection" | "timeout" |
-  "cancelled" | "invalid_output" | "no_sources";
+export type OuFailure =
+  | "credentials"
+  | "forbidden"
+  | "network_access"
+  | "model_access"
+  | "policy"
+  | "budget"
+  | "rate_limit"
+  | "parameter"
+  | "too_large"
+  | "bad_request"
+  | "unavailable"
+  | "connection"
+  | "timeout"
+  | "cancelled"
+  | "invalid_output"
+  | "no_sources";
 
 export class OuError extends Error {
   constructor(
@@ -44,7 +61,11 @@ export class OuError extends Error {
     readonly requestId?: string,
     readonly serviceCode?: string,
     readonly retryAfterMs?: number,
-    readonly parameter?: "response_format" | "chat_template_kwargs" | "max_tokens" | "max_completion_tokens",
+    readonly parameter?:
+      | "response_format"
+      | "chat_template_kwargs"
+      | "max_tokens"
+      | "max_completion_tokens",
     readonly correlationId?: string,
     readonly finishReason?: string | null,
   ) {
@@ -56,11 +77,29 @@ export class OuError extends Error {
 export function ouRequestBody(request: OuRequest) {
   return JSON.stringify({
     model: request.model,
-    messages: [{ role: "system", content: request.system }, { role: "user", content: request.content }],
+    messages: [
+      { role: "system", content: request.system },
+      { role: "user", content: request.content },
+    ],
     [request.tokenParameter ?? "max_tokens"]: request.maxTokens,
     stream: Boolean(request.stream),
-    ...(request.reasoningOptions ? { chat_template_kwargs: { thinking: false, enable_thinking: false } } : {}),
-    ...(request.schema ? { response_format: { type: "json_schema", json_schema: { name: request.schema.name, strict: true, schema: request.schema.definition } } } : request.jsonOnly ? { response_format: { type: "json_object" } } : {}),
+    ...(request.reasoningOptions
+      ? { chat_template_kwargs: { thinking: false, enable_thinking: false } }
+      : {}),
+    ...(request.schema
+      ? {
+          response_format: {
+            type: "json_schema",
+            json_schema: {
+              name: request.schema.name,
+              strict: true,
+              schema: request.schema.definition,
+            },
+          },
+        }
+      : request.jsonOnly
+        ? { response_format: { type: "json_object" } }
+        : {}),
   });
 }
 
@@ -70,10 +109,14 @@ export function ouBytes(text: string) {
 
 const safeIdentifier = z.string().regex(/^[a-z0-9_.:-]{1,100}$/i);
 const errorInfo = z.object({
-  error: z.object({
-    type: z.string().nullish(), code: z.union([z.string(), z.number()]).nullish(),
-    param: z.string().nullish(), message: z.string().nullish(),
-  }).optional(),
+  error: z
+    .object({
+      type: z.string().nullish(),
+      code: z.union([z.string(), z.number()]).nullish(),
+      param: z.string().nullish(),
+      message: z.string().nullish(),
+    })
+    .optional(),
 });
 
 function safeId(value: unknown) {
@@ -82,32 +125,62 @@ function safeId(value: unknown) {
 }
 
 function upstreamId(headers: Headers) {
-  return safeId(headers.get("x-litellm-call-id")) ?? safeId(headers.get("x-request-id")) ?? safeId(headers.get("cf-ray"));
+  return (
+    safeId(headers.get("x-litellm-call-id")) ??
+    safeId(headers.get("x-request-id")) ??
+    safeId(headers.get("cf-ray"))
+  );
 }
 
 function retryDelay(value: string | null) {
   if (!value) return;
-  const delay = /^\d+(\.\d+)?$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  const delay = /^\d+(\.\d+)?$/.test(value)
+    ? Number(value) * 1000
+    : Date.parse(value) - Date.now();
   return Number.isFinite(delay) ? Math.max(0, delay) : undefined;
 }
 
-function parameterName(error: Record<string, unknown> | undefined, detail: string) {
-  return ["response_format", "chat_template_kwargs", "max_tokens", "max_completion_tokens"].find(
+function parameterName(
+  error: Record<string, unknown> | undefined,
+  detail: string,
+) {
+  return [
+    "response_format",
+    "chat_template_kwargs",
+    "max_tokens",
+    "max_completion_tokens",
+  ].find(
     (key): key is NonNullable<OuError["parameter"]> =>
-      error?.param === key || new RegExp(`(?:^|[^a-z0-9_])${key}(?:[^a-z0-9_]|$)`, "i").test(detail),
+      error?.param === key ||
+      new RegExp(`(?:^|[^a-z0-9_])${key}(?:[^a-z0-9_]|$)`, "i").test(detail),
   );
 }
 
 function classifiedError(
-  error: Record<string, unknown> | undefined, detail: string, status?: number, headers?: Headers, correlationId?: string,
+  error: Record<string, unknown> | undefined,
+  detail: string,
+  status?: number,
+  headers?: Headers,
+  correlationId?: string,
 ) {
-  const code = safeId(error?.code) ?? safeId(error?.type) ?? (status ? undefined : "stream_error");
+  const code =
+    safeId(error?.code) ??
+    safeId(error?.type) ??
+    (status ? undefined : "stream_error");
   const requestId = headers ? upstreamId(headers) : undefined;
   const parameter = parameterName(error, detail);
-  const policy = /content[_ -](?:filter|policy|moderat)|guardrail|prompt (?:was )?(?:blocked|flagged)|responsibleaipolicy/i.test(detail);
-  const budget = /insufficient[_ -]quota|budget(?:[_ -]?(?:exceeded|limit))|spend(?:ing)?[_ -]limit|credit balance|out of credits|quota exceeded/i.test(detail)
-    && !/requests per|tokens per|rpm|tpm/i.test(detail);
-  const modelAccess = /model_not_found|model_access_denied|model[_ -](?:not[_ -]allowed|not[_ -]found|unavailable)|not (?:authorized|allowed) to (?:access|use) (?:the )?model|do(?:es)? not have access to (?:the )?model|can only access models?/i.test(detail);
+  const policy =
+    /content[_ -](?:filter|policy|moderat)|guardrail|prompt (?:was )?(?:blocked|flagged)|responsibleaipolicy/i.test(
+      detail,
+    );
+  const budget =
+    /insufficient[_ -]quota|budget(?:[_ -]?(?:exceeded|limit))|spend(?:ing)?[_ -]limit|credit balance|out of credits|quota exceeded/i.test(
+      detail,
+    ) && !/requests per|tokens per|rpm|tpm/i.test(detail);
+  const modelAccess =
+    /model_not_found|model_access_denied|model[_ -](?:not[_ -]allowed|not[_ -]found|unavailable)|not (?:authorized|allowed) to (?:access|use) (?:the )?model|do(?:es)? not have access to (?:the )?model|can only access models?/i.test(
+      detail,
+    );
   let kind: OuFailure;
   if (status === 401) kind = "credentials";
   else if (policy) kind = "policy";
@@ -115,18 +188,47 @@ function classifiedError(
   else if (/rate.?limit|too many requests/i.test(detail)) kind = "rate_limit";
   else if (status === 429) kind = "rate_limit";
   else if ((status === 400 || status === 422) && parameter) kind = "parameter";
-  else if ((status === 400 || status === 403 || status === 404) && modelAccess) kind = "model_access";
-  else if (status === 403) kind = /text\/html/i.test(headers?.get("content-type") ?? "") ? "network_access" : "forbidden";
-  else if (status === 413 || /context_length_exceeded|request entity too large|maximum context length/i.test(detail)) kind = "too_large";
-  else if (status === 400 && /unsupported|not supported|unrecognized|unknown parameter|extra inputs are not permitted/i.test(detail)) kind = "parameter";
-  else if (status !== undefined && (status >= 500 || status === 408)) kind = "unavailable";
+  else if ((status === 400 || status === 403 || status === 404) && modelAccess)
+    kind = "model_access";
+  else if (status === 403)
+    kind = /text\/html/i.test(headers?.get("content-type") ?? "")
+      ? "network_access"
+      : "forbidden";
+  else if (
+    status === 413 ||
+    /context_length_exceeded|request entity too large|maximum context length/i.test(
+      detail,
+    )
+  )
+    kind = "too_large";
+  else if (
+    status === 400 &&
+    /unsupported|not supported|unrecognized|unknown parameter|extra inputs are not permitted/i.test(
+      detail,
+    )
+  )
+    kind = "parameter";
+  else if (status !== undefined && (status >= 500 || status === 408))
+    kind = "unavailable";
   else if (status !== undefined) kind = "bad_request";
   else kind = "unavailable";
-  const htmlCode = kind === "network_access"
-    ? /cloudflare/i.test(detail) ? "html_cloudflare" : /rate.?limit|too many requests/i.test(detail) ? "html_rate_limit" : "html_denied"
-    : undefined;
-  return new OuError(kind, status, requestId, code ?? htmlCode,
-    headers ? retryDelay(headers.get("retry-after")) : undefined, parameter, correlationId);
+  const htmlCode =
+    kind === "network_access"
+      ? /cloudflare/i.test(detail)
+        ? "html_cloudflare"
+        : /rate.?limit|too many requests/i.test(detail)
+          ? "html_rate_limit"
+          : "html_denied"
+      : undefined;
+  return new OuError(
+    kind,
+    status,
+    requestId,
+    code ?? htmlCode,
+    headers ? retryDelay(headers.get("retry-after")) : undefined,
+    parameter,
+    correlationId,
+  );
 }
 
 async function readLimited(response: Response, limit: number) {
@@ -141,7 +243,10 @@ async function readLimited(response: Response, limit: number) {
       if (done) return { text: text + decoder.decode(), truncated: false };
       if (value.byteLength > remaining) {
         void reader.cancel().catch(() => undefined);
-        return { text: text + decoder.decode(value.subarray(0, remaining)), truncated: true };
+        return {
+          text: text + decoder.decode(value.subarray(0, remaining)),
+          truncated: true,
+        };
       }
       text += decoder.decode(value, { stream: true });
       remaining -= value.byteLength;
@@ -168,13 +273,25 @@ async function serviceError(response: Response) {
 
 const completion = z.object({
   id: z.string().optional(),
-  choices: z.array(z.object({
-    message: z.object({ content: z.string().nullish(), refusal: z.string().nullish() }),
-    finish_reason: z.string().nullish(),
-  })).min(1),
+  choices: z
+    .array(
+      z.object({
+        message: z.object({
+          content: z.string().nullish(),
+          refusal: z.string().nullish(),
+        }),
+        finish_reason: z.string().nullish(),
+      }),
+    )
+    .min(1),
 });
 
-function streamedCompletion(text: string, status: number, headers: Headers, correlationId: string) {
+function streamedCompletion(
+  text: string,
+  status: number,
+  headers: Headers,
+  correlationId: string,
+) {
   let id: string | undefined;
   let content = "";
   let refusal: string | undefined;
@@ -186,17 +303,38 @@ function streamedCompletion(text: string, status: number, headers: Headers, corr
     const data = eventLines.join("\n").trim();
     eventLines = [];
     if (!data) return;
-    if (data === "[DONE]") { done = true; return; }
+    if (data === "[DONE]") {
+      done = true;
+      return;
+    }
     let event: unknown;
-    try { event = JSON.parse(data); }
-    catch { throw new OuError("invalid_output", status, upstreamId(headers), "stream_json", undefined, undefined, correlationId); }
+    try {
+      event = JSON.parse(data);
+    } catch {
+      throw new OuError(
+        "invalid_output",
+        status,
+        upstreamId(headers),
+        "stream_json",
+        undefined,
+        undefined,
+        correlationId,
+      );
+    }
     if (!event || typeof event !== "object") return;
     const record = event as Record<string, unknown>;
     if (typeof record.id === "string" && !id) id = record.id;
     const error = record.error as Record<string, unknown> | undefined;
-    if (error) throw classifiedError(error,
-      [error.type, error.code, error.message].filter((value): value is string => typeof value === "string").join(" "),
-      status, headers, correlationId);
+    if (error)
+      throw classifiedError(
+        error,
+        [error.type, error.code, error.message]
+          .filter((value): value is string => typeof value === "string")
+          .join(" "),
+        status,
+        headers,
+        correlationId,
+      );
     const choices = record.choices;
     if (!Array.isArray(choices)) return;
     const choice = choices[0];
@@ -212,7 +350,10 @@ function streamedCompletion(text: string, status: number, headers: Headers, corr
       finishReason = value.finish_reason as string | null;
   };
   for (const rawLine of text.split(/\r?\n/)) {
-    if (rawLine === "") { consume(); continue; }
+    if (rawLine === "") {
+      consume();
+      continue;
+    }
     if (rawLine.startsWith(":")) continue;
     if (!rawLine.startsWith("data:")) continue;
     eventLines.push(rawLine.slice(5).replace(/^ /, ""));
@@ -220,33 +361,78 @@ function streamedCompletion(text: string, status: number, headers: Headers, corr
   consume();
   const terminal = done || finishReason !== undefined;
   if (!terminal)
-    throw new OuError("invalid_output", status, upstreamId(headers), "stream_incomplete", undefined, undefined, correlationId);
+    throw new OuError(
+      "invalid_output",
+      status,
+      upstreamId(headers),
+      "stream_incomplete",
+      undefined,
+      undefined,
+      correlationId,
+    );
   if (finishReason === "length")
-    throw new OuError("invalid_output", status, upstreamId(headers), "output_limit", undefined, undefined,
-      correlationId, finishReason);
+    throw new OuError(
+      "invalid_output",
+      status,
+      upstreamId(headers),
+      "output_limit",
+      undefined,
+      undefined,
+      correlationId,
+      finishReason,
+    );
   if (refusal || finishReason === "content_filter")
-    throw new OuError("policy", status, upstreamId(headers), undefined, undefined, undefined, correlationId, finishReason);
+    throw new OuError(
+      "policy",
+      status,
+      upstreamId(headers),
+      undefined,
+      undefined,
+      undefined,
+      correlationId,
+      finishReason,
+    );
   if (!content.trim())
-    throw new OuError("invalid_output", status, upstreamId(headers), "empty_completion", undefined, undefined,
-      correlationId, finishReason);
+    throw new OuError(
+      "invalid_output",
+      status,
+      upstreamId(headers),
+      "empty_completion",
+      undefined,
+      undefined,
+      correlationId,
+      finishReason,
+    );
   return {
-    id, content, refusal, finishReason: finishReason ?? (done ? "done" : null),
+    id,
+    content,
+    refusal,
+    finishReason: finishReason ?? (done ? "done" : null),
   };
 }
 
 export async function completeWithOu(
-  request: OuRequest, key: string | undefined, timeoutMs: number,
+  request: OuRequest,
+  key: string | undefined,
+  timeoutMs: number,
   options: {
-    fetcher?: typeof fetch; signal?: AbortSignal; admission?: AdmissionInput; onAdmitted?: () => Promise<void>;
+    fetcher?: typeof fetch;
+    signal?: AbortSignal;
+    admission?: AdmissionInput;
+    onAdmitted?: () => Promise<void>;
   } = {},
 ) {
   const credential = key?.trim();
   if (!credential) throw new OuError("credentials");
   const timeout = AbortSignal.timeout(timeoutMs);
-  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  const signal = options.signal
+    ? AbortSignal.any([options.signal, timeout])
+    : timeout;
   const body = ouRequestBody(request);
   const correlationId = crypto.randomUUID().replaceAll("-", "");
-  const admissionId = options.admission ? await admitProviderCall(options.admission) : undefined;
+  const admissionId = options.admission
+    ? await admitProviderCall(options.admission)
+    : undefined;
   try {
     if (admissionId && options.onAdmitted) await options.onAdmitted();
     const response = await (options.fetcher ?? fetch)(endpoint, {
@@ -258,61 +444,175 @@ export async function completeWithOu(
         "User-Agent": "P2-Finals-Launcher/1.0",
         "X-Request-Id": correlationId,
       },
-      body, signal,
+      body,
+      signal,
     });
     if (!response.ok) throw await serviceError(response);
-    const raw = await readLimited(response, request.stream ? 1_000_000 : 131072);
+    const raw = await readLimited(
+      response,
+      request.stream ? 1_000_000 : 131072,
+    );
     const requestId = upstreamId(response.headers);
     if (raw.truncated)
-      throw new OuError("invalid_output", response.status, requestId, "response_truncated", undefined, undefined, correlationId);
-    if (request.stream && (response.headers.get("content-type")?.includes("text/event-stream") ||
-        raw.text.trimStart().startsWith("data:"))) {
-      const streamed = streamedCompletion(raw.text, response.status, response.headers, correlationId);
+      throw new OuError(
+        "invalid_output",
+        response.status,
+        requestId,
+        "response_truncated",
+        undefined,
+        undefined,
+        correlationId,
+      );
+    if (
+      request.stream &&
+      (response.headers.get("content-type")?.includes("text/event-stream") ||
+        raw.text.trimStart().startsWith("data:"))
+    ) {
+      const streamed = streamedCompletion(
+        raw.text,
+        response.status,
+        response.headers,
+        correlationId,
+      );
       return {
-        text: streamed.content.trim(), requestId: requestId ?? safeId(streamed.id),
-        finishReason: streamed.finishReason, bytes: ouBytes(body), status: response.status, correlationId,
+        text: streamed.content.trim(),
+        requestId: requestId ?? safeId(streamed.id),
+        finishReason: streamed.finishReason,
+        bytes: ouBytes(body),
+        status: response.status,
+        correlationId,
       } satisfies OuCompletion;
     }
     let decoded: unknown;
-    try { decoded = JSON.parse(raw.text); }
-    catch (cause) {
+    try {
+      decoded = JSON.parse(raw.text);
+    } catch (cause) {
       if (!(cause instanceof SyntaxError)) throw cause;
-      throw new OuError("invalid_output", response.status, requestId, "completion_json", undefined, undefined, correlationId);
+      throw new OuError(
+        "invalid_output",
+        response.status,
+        requestId,
+        "completion_json",
+        undefined,
+        undefined,
+        correlationId,
+      );
     }
     const parsed = completion.safeParse(decoded);
     if (!parsed.success)
-      throw new OuError("invalid_output", response.status, requestId, "completion_shape", undefined, undefined, correlationId);
+      throw new OuError(
+        "invalid_output",
+        response.status,
+        requestId,
+        "completion_shape",
+        undefined,
+        undefined,
+        correlationId,
+      );
     const result = parsed.data.choices[0];
     if (result.message.refusal || result.finish_reason === "content_filter")
-      throw new OuError("policy", response.status, requestId, undefined, undefined, undefined, correlationId,
-        result.finish_reason);
+      throw new OuError(
+        "policy",
+        response.status,
+        requestId,
+        undefined,
+        undefined,
+        undefined,
+        correlationId,
+        result.finish_reason,
+      );
     if (result.finish_reason === "length")
-      throw new OuError("invalid_output", response.status, requestId, "output_limit",
-        undefined, undefined, correlationId, result.finish_reason);
+      throw new OuError(
+        "invalid_output",
+        response.status,
+        requestId,
+        "output_limit",
+        undefined,
+        undefined,
+        correlationId,
+        result.finish_reason,
+      );
     if (!result.message.content?.trim()) {
-      throw new OuError("invalid_output", response.status, requestId,
+      throw new OuError(
+        "invalid_output",
+        response.status,
+        requestId,
         "empty_completion",
-        undefined, undefined, correlationId, result.finish_reason);
+        undefined,
+        undefined,
+        correlationId,
+        result.finish_reason,
+      );
     }
     if (result.finish_reason == null)
-      throw new OuError("invalid_output", response.status, requestId, "completion_incomplete",
-        undefined, undefined, correlationId, result.finish_reason);
+      throw new OuError(
+        "invalid_output",
+        response.status,
+        requestId,
+        "completion_incomplete",
+        undefined,
+        undefined,
+        correlationId,
+        result.finish_reason,
+      );
     return {
-      text: result.message.content.trim(), requestId: requestId ?? safeId(parsed.data.id),
-      finishReason: result.finish_reason, bytes: ouBytes(body), status: response.status, correlationId,
+      text: result.message.content.trim(),
+      requestId: requestId ?? safeId(parsed.data.id),
+      finishReason: result.finish_reason,
+      bytes: ouBytes(body),
+      status: response.status,
+      correlationId,
     } satisfies OuCompletion;
   } catch (cause) {
     if (cause instanceof OuError) {
       if (cause.correlationId) throw cause;
-      throw new OuError(cause.kind, cause.status, cause.requestId, cause.serviceCode,
-        cause.retryAfterMs, cause.parameter, correlationId, cause.finishReason);
+      throw new OuError(
+        cause.kind,
+        cause.status,
+        cause.requestId,
+        cause.serviceCode,
+        cause.retryAfterMs,
+        cause.parameter,
+        correlationId,
+        cause.finishReason,
+      );
     }
     if (options.signal?.aborted)
-      throw new OuError("cancelled", undefined, undefined, undefined, undefined, undefined, correlationId);
-    if (timeout.aborted || (cause instanceof Error && cause.name === "TimeoutError"))
-      throw new OuError("timeout", undefined, undefined, undefined, undefined, undefined, correlationId);
-    if (cause instanceof TypeError || (cause instanceof Error && cause.name === "AbortError"))
-      throw new OuError("connection", undefined, undefined, undefined, undefined, undefined, correlationId);
+      throw new OuError(
+        "cancelled",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        correlationId,
+      );
+    if (
+      timeout.aborted ||
+      (cause instanceof Error && cause.name === "TimeoutError")
+    )
+      throw new OuError(
+        "timeout",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        correlationId,
+      );
+    if (
+      cause instanceof TypeError ||
+      (cause instanceof Error && cause.name === "AbortError")
+    )
+      throw new OuError(
+        "connection",
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        correlationId,
+      );
     throw cause;
   } finally {
     if (admissionId) await settleCleanup(releaseProviderCall(admissionId));
@@ -327,7 +627,9 @@ export function parseOuJson(text: string): unknown {
     .trim();
   const objectStart = clean.indexOf("{");
   const arrayStart = clean.indexOf("[");
-  const start = [objectStart, arrayStart].filter((index) => index >= 0).sort((a, b) => a - b)[0];
+  const start = [objectStart, arrayStart]
+    .filter((index) => index >= 0)
+    .sort((a, b) => a - b)[0];
   if (start === undefined) throw new OuError("invalid_output");
   const opening = clean[start];
   const closing = opening === "{" ? "}" : "]";
@@ -345,8 +647,9 @@ export function parseOuJson(text: string): unknown {
     if (character === '"') quoted = true;
     else if (character === opening) depth++;
     else if (character === closing && --depth === 0) {
-      try { return JSON.parse(clean.slice(start, index + 1)); }
-      catch (cause) {
+      try {
+        return JSON.parse(clean.slice(start, index + 1));
+      } catch (cause) {
         if (!(cause instanceof SyntaxError)) throw cause;
         throw new OuError("invalid_output");
       }

@@ -131,9 +131,7 @@ export function guestBeginRunQuotaSql(
     "(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id=?)+?<=?",
   );
   args.push(owner, incomingMessages, GUEST_MAX_MESSAGES);
-  clauses.push(
-    `(${transcriptCharsSql("=", owner, undefined, args)})+?<=?`,
-  );
+  clauses.push(`(${transcriptCharsSql("=", owner, undefined, args)})+?<=?`);
   args.push(incomingChars, GUEST_MAX_TRANSCRIPT_CHARS);
   clauses.push(
     "(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id LIKE ?)+?<=?",

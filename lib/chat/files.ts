@@ -60,10 +60,7 @@ type StaleUpload = {
   state: string | null;
 };
 
-export async function purgeExpiredGuestUploads(
-  now = Date.now(),
-  limit = 5,
-) {
+export async function purgeExpiredGuestUploads(now = Date.now(), limit = 5) {
   const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
   const { results } = await db()
     .prepare(
@@ -95,12 +92,18 @@ export async function purgeExpiredGuestUploads(
           .first<{ id: string }>();
         if (!claimed) continue;
         const shards = await db()
-          .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
+          .prepare(
+            "SELECT object_key FROM chat_vector_shards WHERE attachment_id=?",
+          )
           .bind(row.id)
           .all<{ object_key: string }>();
         for (const shard of shards.results)
-          await bucket().delete(shard.object_key).catch(() => {});
-        await bucket().delete(row.object_key).catch(() => {});
+          await bucket()
+            .delete(shard.object_key)
+            .catch(() => {});
+        await bucket()
+          .delete(row.object_key)
+          .catch(() => {});
         await db().batch([
           db()
             .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
@@ -134,12 +137,18 @@ export async function purgeExpiredGuestUploads(
       )
         await abortMultipartUploadIfExists(row.object_key, row.upload_id);
       const shards = await db()
-        .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
+        .prepare(
+          "SELECT object_key FROM chat_vector_shards WHERE attachment_id=?",
+        )
         .bind(row.id)
         .all<{ object_key: string }>();
       for (const shard of shards.results)
-        await bucket().delete(shard.object_key).catch(() => {});
-      await bucket().delete(row.object_key).catch(() => {});
+        await bucket()
+          .delete(shard.object_key)
+          .catch(() => {});
+      await bucket()
+        .delete(row.object_key)
+        .catch(() => {});
       await db().batch([
         db()
           .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
@@ -574,10 +583,7 @@ function guestChunkQuotaSql(
 ): QuotaSql {
   const args: unknown[] = [];
   const exclusion = () => {
-    if (
-      excludeRange.start !== undefined &&
-      excludeRange.end !== undefined
-    ) {
+    if (excludeRange.start !== undefined && excludeRange.end !== undefined) {
       args.push(
         excludeRange.attachmentId,
         excludeRange.start,
@@ -603,15 +609,11 @@ function guestChunkQuotaSql(
   const parts: string[] = [];
   parts.push(`${ownerClause("COUNT(*)")}+?<=?`);
   args.push(incomingCount, maxChunks);
-  parts.push(
-    `${ownerClause("COALESCE(SUM(length(c.content)),0)")}+?<=?`,
-  );
+  parts.push(`${ownerClause("COALESCE(SUM(length(c.content)),0)")}+?<=?`);
   args.push(incomingChars, GUEST_MAX_CHUNK_CHARS);
   parts.push(`${globalClause("COUNT(*)")}+?<=?`);
   args.push(incomingCount, guestMaxGlobalChunks());
-  parts.push(
-    `${globalClause("COALESCE(SUM(length(c.content)),0)")}+?<=?`,
-  );
+  parts.push(`${globalClause("COALESCE(SUM(length(c.content)),0)")}+?<=?`);
   args.push(incomingChars, guestMaxGlobalChunkChars());
   return { sql: parts.join(" AND "), args };
 }
@@ -634,13 +636,7 @@ function guestChunksInsert(
     .join(" UNION ALL ");
   const rowArgs: unknown[] = [];
   for (const row of rows)
-    rowArgs.push(
-      row.id,
-      attachmentId,
-      row.ordinal,
-      row.content,
-      row.locator,
-    );
+    rowArgs.push(row.id, attachmentId, row.ordinal, row.content, row.locator);
   const incoming = db()
     .prepare(
       `INSERT INTO chat_attachment_chunks(id,attachment_id,ordinal,content,locator)
@@ -786,7 +782,10 @@ export async function indexTextAttachment(
         content,
         locator: JSON.stringify({ section: `Section ${ordinal + 1}` }),
       }));
-      const chars = chunks.reduce((total, content) => total + content.length, 0);
+      const chars = chunks.reduce(
+        (total, content) => total + content.length,
+        0,
+      );
       const quota = guestChunkQuotaSql(
         guestQuota.owner,
         { attachmentId: id },

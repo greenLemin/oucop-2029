@@ -9,6 +9,9 @@
     "dev": "vite dev",
     "build": "vite build",
     "start": "wrangler dev --config dist/server/wrangler.json --local --env-file .dev.vars",
+    "prepare": "husky",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
     "verify:classmate": "node scripts/verify-classmate-ready.mjs",
     "verify:final-sync": "npx tsx scripts/verify-final-exam-sync.ts",
@@ -85,7 +88,11 @@
     "drizzle-kit": "0.31.10",
     "eslint": "9.39.4",
     "eslint-config-next": "16.3.4",
+    "eslint-config-prettier": "^10.2.0",
+    "husky": "^9.1.7",
     "json-rpc-2.0": "1.7.1",
+    "lint-staged": "^17.7.0",
+    "prettier": "^3.10.3",
     "raw-body": "3.0.2",
     "react-server-dom-webpack": "19.2.6",
     "tailwindcss": "4.2.1",
@@ -97,6 +104,10 @@
     "wrangler": "4.92.0"
   },
   "type": "module",
+  "lint-staged": {
+    "*.{ts,tsx,js,mjs}": "eslint --max-warnings=0",
+    "*.{ts,tsx,js,mjs,json,md,css}": "prettier --check"
+  },
   "overrides": {
     "miniflare": {
       "sharp": "0.35.4"

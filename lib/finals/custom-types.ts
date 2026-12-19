@@ -1,8 +1,9 @@
 import type { Objective } from "./types";
 
-export type CustomFocus = { kind: "all" } | { kind: "lectures" | "objectives"; ids: string[] };
+export type CustomFocus =
+  { kind: "all" } | { kind: "lectures" | "objectives"; ids: string[] };
 export type CustomSettings = {
-  difficulty?: "foundational"|"applied"|"challenging"|"mixed";
+  difficulty?: "foundational" | "applied" | "challenging" | "mixed";
   documentIds?: string[];
   preset?: string;
   grounded?: boolean;
@@ -16,8 +17,14 @@ export type CustomSettings = {
 export type CustomStatus = "building" | "paused" | "ready";
 export type BuildPause =
   | { kind: "daily-limit" | "provider-throttled"; retryAt: number }
-  | { kind: "provider-output" | "provider-access" | "provider-timeout"; retryAt?: number }
-  | { kind: "user" | "provider-configuration" | "provider-policy" | "focus-changed" }
+  | {
+      kind: "provider-output" | "provider-access" | "provider-timeout";
+      retryAt?: number;
+    }
+  | {
+      kind:
+        "user" | "provider-configuration" | "provider-policy" | "focus-changed";
+    }
   | { kind: "evidence" };
 export const providerAttemptLimit = 6;
 export type ProviderProgress = {
@@ -30,7 +37,7 @@ export type ProviderProgress = {
 };
 export type LeaseOwner = "self" | "other";
 export type CustomSummary = {
-  stage?: "drafting"|"verifying"|"ready";
+  stage?: "drafting" | "verifying" | "ready";
   id: string;
   title: string;
   settings: CustomSettings;
@@ -51,32 +58,56 @@ export type CustomSummary = {
   hasAttempts: boolean;
 };
 
-export function selectedObjectives(objectives: Objective[], focus: CustomFocus): Objective[] {
+export function selectedObjectives(
+  objectives: Objective[],
+  focus: CustomFocus,
+): Objective[] {
   switch (focus.kind) {
-    case "all": return objectives;
-    case "lectures": return objectives.filter(({ topic }) => focus.ids.includes(topic));
-    case "objectives": return objectives.filter(({ id }) => focus.ids.includes(id));
+    case "all":
+      return objectives;
+    case "lectures":
+      return objectives.filter(({ topic }) => focus.ids.includes(topic));
+    case "objectives":
+      return objectives.filter(({ id }) => focus.ids.includes(id));
   }
 }
 
-export function balancedObjectiveTargets(objectives: Objective[], total: number) {
+export function balancedObjectiveTargets(
+  objectives: Objective[],
+  total: number,
+) {
   if (objectives.length === 0) return [];
   const count = Math.max(0, Math.trunc(total));
   const base = Math.floor(count / objectives.length);
   const remainder = count % objectives.length;
-  return objectives.map(({ id }, index) => ({ id, target: base + (index < remainder ? 1 : 0) }));
+  return objectives.map(({ id }, index) => ({
+    id,
+    target: base + (index < remainder ? 1 : 0),
+  }));
 }
 
 export function buildLimits(selection: Objective[], customOnly?: boolean) {
-  const multiTopic = customOnly && selection.some(({ topic }) => topic !== selection[0].topic);
-  return multiTopic ? { questionLimit: 72, batchSize: 2 } : { questionLimit: 100, batchSize: 2 };
+  const multiTopic =
+    customOnly && selection.some(({ topic }) => topic !== selection[0].topic);
+  return multiTopic
+    ? { questionLimit: 72, batchSize: 2 }
+    : { questionLimit: 100, batchSize: 2 };
 }
 
 export function isProviderRetryPause(pause?: { kind: string }) {
-  return pause?.kind === "provider-throttled" || pause?.kind === "provider-output" ||
-    pause?.kind === "provider-access" || pause?.kind === "provider-timeout";
+  return (
+    pause?.kind === "provider-throttled" ||
+    pause?.kind === "provider-output" ||
+    pause?.kind === "provider-access" ||
+    pause?.kind === "provider-timeout"
+  );
 }
 
-export function providerRetryDeadline(pause?: { kind: string; retryAt?: number }) {
-  return isProviderRetryPause(pause) && Number.isFinite(pause?.retryAt) ? pause?.retryAt : undefined;
+export function providerRetryDeadline(pause?: {
+  kind: string;
+  retryAt?: number;
+}) {
+  return isProviderRetryPause(pause) && Number.isFinite(pause?.retryAt)
+    ? pause?.retryAt
+    : undefined;
 }

@@ -11,8 +11,15 @@ export function isPendingReportStatus(status: string | undefined): boolean {
   return typeof status === "string" && PENDING_STATUSES.has(status);
 }
 
-export function nextPollDelayMs(attempt: number, elapsedMs: number): number | null {
-  if (attempt < 0 || attempt >= MAX_POLL_ATTEMPTS || elapsedMs >= MAX_POLL_DURATION_MS) {
+export function nextPollDelayMs(
+  attempt: number,
+  elapsedMs: number,
+): number | null {
+  if (
+    attempt < 0 ||
+    attempt >= MAX_POLL_ATTEMPTS ||
+    elapsedMs >= MAX_POLL_DURATION_MS
+  ) {
     return null;
   }
   const delay = POLL_BACKOFF_MS[Math.min(attempt, POLL_BACKOFF_MS.length - 1)];
@@ -25,9 +32,9 @@ export function nextPollDelayMs(attempt: number, elapsedMs: number): number | nu
 export function isAbortError(error: unknown): boolean {
   return Boolean(
     error &&
-      typeof error === "object" &&
-      "name" in error &&
-      (error as { name?: string }).name === "AbortError",
+    typeof error === "object" &&
+    "name" in error &&
+    (error as { name?: string }).name === "AbortError",
   );
 }
 

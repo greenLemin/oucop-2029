@@ -55,7 +55,8 @@ export function classifyHttpStatus(status: number): MergeErrorKind {
 
 export function computeRetryCooldownMs(attemptIndex: number): number {
   const safeIndex = Math.max(0, Math.floor(attemptIndex));
-  if (safeIndex < RETRY_COOLDOWNS_MS.length) return RETRY_COOLDOWNS_MS[safeIndex];
+  if (safeIndex < RETRY_COOLDOWNS_MS.length)
+    return RETRY_COOLDOWNS_MS[safeIndex];
   return Math.min(MAX_RETRY_COOLDOWN_MS, 1_000 * 4 ** safeIndex);
 }
 
@@ -72,7 +73,9 @@ export type MergeFingerprintInput = {
   tutorSync?: boolean;
 };
 
-function sortFingerprintTuples(items: FingerprintItem[]): Array<[string, number]> {
+function sortFingerprintTuples(
+  items: FingerprintItem[],
+): Array<[string, number]> {
   return items
     .map(({ id, updatedAt }): [string, number] => [id, updatedAt])
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
@@ -120,8 +123,14 @@ export function readBlockedFingerprint(
       storage.removeItem(BLOCKED_STORAGE_KEY);
       return null;
     }
-    const { fingerprint, blockedAt } = parsed as { fingerprint: string; blockedAt: number };
-    if (now - blockedAt >= BLOCKED_TTL_MS || blockedAt > now + CLOCK_SKEW_GRACE_MS) {
+    const { fingerprint, blockedAt } = parsed as {
+      fingerprint: string;
+      blockedAt: number;
+    };
+    if (
+      now - blockedAt >= BLOCKED_TTL_MS ||
+      blockedAt > now + CLOCK_SKEW_GRACE_MS
+    ) {
       storage.removeItem(BLOCKED_STORAGE_KEY);
       return null;
     }
@@ -143,13 +152,18 @@ export function writeBlockedFingerprint(
 ): void {
   if (!storage || !fingerprint) return;
   try {
-    storage.setItem(BLOCKED_STORAGE_KEY, JSON.stringify({ fingerprint, blockedAt: now }));
+    storage.setItem(
+      BLOCKED_STORAGE_KEY,
+      JSON.stringify({ fingerprint, blockedAt: now }),
+    );
   } catch {
     // ignore storage errors
   }
 }
 
-export function clearBlockedFingerprint(storage: StorageLike | null = defaultStorage()): void {
+export function clearBlockedFingerprint(
+  storage: StorageLike | null = defaultStorage(),
+): void {
   if (!storage) return;
   try {
     storage.removeItem(BLOCKED_STORAGE_KEY);
@@ -161,10 +175,14 @@ export function clearBlockedFingerprint(storage: StorageLike | null = defaultSto
 function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
   if (!segment || !/^[A-Za-z0-9_-]+$/.test(segment)) return null;
   try {
-    const padded = segment.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (segment.length % 4)) % 4);
+    const padded =
+      segment.replace(/-/g, "+").replace(/_/g, "/") +
+      "=".repeat((4 - (segment.length % 4)) % 4);
     const binary = atob(padded);
     const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
-    const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown;
+    const parsed = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+    ) as unknown;
     return parsed && typeof parsed === "object" && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : null;
@@ -173,14 +191,21 @@ function decodeBase64UrlJson(segment: string): Record<string, unknown> | null {
   }
 }
 
-export function isGuestDraftContinuationExpired(continuation: string | undefined, now: number = Date.now()): boolean {
+export function isGuestDraftContinuationExpired(
+  continuation: string | undefined,
+  now: number = Date.now(),
+): boolean {
   if (!continuation) return false;
   const parts = continuation.split(".");
   if (parts.length !== 2) return false;
   const payload = decodeBase64UrlJson(parts[0]);
   if (!payload) return false;
   const expiresAt = payload.expiresAt;
-  return typeof expiresAt === "number" && Number.isFinite(expiresAt) && now >= expiresAt;
+  return (
+    typeof expiresAt === "number" &&
+    Number.isFinite(expiresAt) &&
+    now >= expiresAt
+  );
 }
 
 export type MergeJsonResult<T> =
@@ -222,7 +247,10 @@ export async function postMergeJson<T>(
 
   if (!response.ok) {
     const detail =
-      parsed && typeof parsed === "object" && "error" in parsed && typeof (parsed as { error?: unknown }).error === "string"
+      parsed &&
+      typeof parsed === "object" &&
+      "error" in parsed &&
+      typeof (parsed as { error?: unknown }).error === "string"
         ? (parsed as { error: string }).error
         : messages.fallbackError;
     const message = messages.suffix ? `${detail} ${messages.suffix}` : detail;
@@ -233,7 +261,11 @@ export async function postMergeJson<T>(
   }
 
   if (!jsonReadable) {
-    return { kind: "transient", status: response.status, message: messages.unreadableJson };
+    return {
+      kind: "transient",
+      status: response.status,
+      message: messages.unreadableJson,
+    };
   }
 
   return { kind: "ok", data: parsed as T };

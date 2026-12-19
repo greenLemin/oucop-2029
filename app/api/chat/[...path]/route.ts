@@ -4,7 +4,10 @@ import { errorResponse } from "@/lib/finals/db";
 
 export const dynamic = "force-dynamic";
 
-async function handle(request: Request, context: { params: Promise<{ path: string[] }> }) {
+async function handle(
+  request: Request,
+  context: { params: Promise<{ path: string[] }> },
+) {
   try {
     const { userId } = await requireChat(request);
     return await chatAction(request, (await context.params).path, userId);

@@ -14,7 +14,11 @@ function pdfBucket() {
 
 export async function verifyStoredPdf(course: string, document: Document) {
   // Edition assets are content-addressed and hashed by verify:final-sync before packaging.
-  return verifyStoredPdfWithBucket(pdfBucket(), pdfObjectKey(course, document), document);
+  return verifyStoredPdfWithBucket(
+    pdfBucket(),
+    pdfObjectKey(course, document),
+    document,
+  );
 }
 
 export async function fileAvailable(course: string, document: Document) {
@@ -39,8 +43,15 @@ export async function servePdf(
   );
 }
 
-export async function importPdf(course: string, document: Document, request: Request) {
-  if (!request.body || request.headers.get("Content-Type")?.split(";")[0] !== "application/pdf")
+export async function importPdf(
+  course: string,
+  document: Document,
+  request: Request,
+) {
+  if (
+    !request.body ||
+    request.headers.get("Content-Type")?.split(";")[0] !== "application/pdf"
+  )
     throw new FinalsError("Choose the original course PDF.", 415);
   const reader = request.body.getReader();
   const bytes = new Uint8Array(document.bytes);
@@ -59,7 +70,11 @@ export async function importPdf(course: string, document: Document, request: Req
   } finally {
     reader.releaseLock();
   }
-  if (offset !== bytes.byteLength) throw new FinalsError("The PDF does not match the supplied original.");
-  if (await sha256Hex(bytes) !== document.sha256) throw new FinalsError("The PDF does not match the supplied original.");
-  await bucket().put(pdfObjectKey(course, document), bytes, { httpMetadata: { contentType: "application/pdf" } });
+  if (offset !== bytes.byteLength)
+    throw new FinalsError("The PDF does not match the supplied original.");
+  if ((await sha256Hex(bytes)) !== document.sha256)
+    throw new FinalsError("The PDF does not match the supplied original.");
+  await bucket().put(pdfObjectKey(course, document), bytes, {
+    httpMetadata: { contentType: "application/pdf" },
+  });
 }

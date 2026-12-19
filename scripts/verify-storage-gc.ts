@@ -25,7 +25,12 @@ import {
   type StudyStatementResult,
 } from "../lib/storage-gc";
 
-type AiAdmissionRow = { call_id: string; scope_key: string; window_start: number; expires_at: number };
+type AiAdmissionRow = {
+  call_id: string;
+  scope_key: string;
+  window_start: number;
+  expires_at: number;
+};
 type AiActiveRow = { call_id: string; scope_key: string; expires_at: number };
 type GuestStepRow = {
   session_hash: string;
@@ -42,7 +47,12 @@ type ChatAttachmentRow = {
   status: string;
   created_at: number;
 };
-type ChatAttachmentChunkRow = { id: string; attachment_id: string; ordinal: number; content: string };
+type ChatAttachmentChunkRow = {
+  id: string;
+  attachment_id: string;
+  ordinal: number;
+  content: string;
+};
 type ChatUploadSessionRow = {
   attachment_id: string;
   upload_id: string;
@@ -51,11 +61,24 @@ type ChatUploadSessionRow = {
   lease_token: string | null;
   lease_at: number | null;
 };
-type ChatUploadPartRow = { attachment_id: string; part_number: number; etag: string };
-type ChatVectorShardRow = { attachment_id: string; model: string; ordinal: number; object_key: string };
+type ChatUploadPartRow = {
+  attachment_id: string;
+  part_number: number;
+  etag: string;
+};
+type ChatVectorShardRow = {
+  attachment_id: string;
+  model: string;
+  ordinal: number;
+  object_key: string;
+};
 type QuestionReportRow = { id: string; status: string; updated_at: number };
 type ReportSnapshotRow = { report_id: string; item: string };
-type ReportProposalRow = { report_id: string; proposal: string; created_at: number };
+type ReportProposalRow = {
+  report_id: string;
+  proposal: string;
+  created_at: number;
+};
 
 const PROTECTED_TABLES = [
   "finals_attempts",
@@ -92,7 +115,9 @@ class FakeStatement implements StudyPreparedStatement {
 
   async first<T = Record<string, unknown>>(column?: string): Promise<T | null> {
     const row = (await this.all<T>()).results[0];
-    return column ? ((row as Record<string, T>)?.[column] ?? null) : (row ?? null);
+    return column
+      ? ((row as Record<string, T>)?.[column] ?? null)
+      : (row ?? null);
   }
 }
 
@@ -118,7 +143,9 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
     return new FakeStatement(this, sql);
   }
 
-  async batch<T = Record<string, unknown>>(items: FakeStatement[]): Promise<StudyStatementResult<T>[]> {
+  async batch<T = Record<string, unknown>>(
+    items: FakeStatement[],
+  ): Promise<StudyStatementResult<T>[]> {
     assert.ok(items.length <= 500, "study_batch limit <= 500 statements");
     this.requests += 1;
     return items.map((stmt) => this.execute(stmt) as StudyStatementResult<T>);
@@ -131,7 +158,10 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       /^(select|insert into|update|delete from|with)\s/i,
       `Invalid study_batch SQL start: ${trimmed}`,
     );
-    assert.ok(!/(;|--|\/\*)/.test(trimmed), `Forbidden token in study_batch SQL: ${trimmed}`);
+    assert.ok(
+      !/(;|--|\/\*)/.test(trimmed),
+      `Forbidden token in study_batch SQL: ${trimmed}`,
+    );
     assert.match(
       trimmed,
       /\b(finals_[a-z_]+|chat_[a-z_]+)\b/i,
@@ -139,57 +169,94 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
     );
     for (const table of PROTECTED_TABLES) {
       const pattern = new RegExp(`\\b${table.replace(".", "\\.")}\\b`, "i");
-      assert.ok(!pattern.test(trimmed), `GC must never touch protected table ${table}: ${trimmed}`);
+      assert.ok(
+        !pattern.test(trimmed),
+        `GC must never touch protected table ${table}: ${trimmed}`,
+      );
     }
   }
 
-  private execute(stmt: FakeStatement): StudyStatementResult<Record<string, unknown>> {
+  private execute(
+    stmt: FakeStatement,
+  ): StudyStatementResult<Record<string, unknown>> {
     this.validateStudyBatchSql(stmt.sql);
     const sql = stmt.sql.replace(/\s+/g, " ").trim();
     const args = stmt.values;
 
     // 1. finals_ai_admissions
-    if (sql === "SELECT COUNT(*) AS count FROM (SELECT 1 FROM finals_ai_admissions WHERE expires_at <= ? LIMIT ?) AS limited") {
+    if (
+      sql ===
+      "SELECT COUNT(*) AS count FROM (SELECT 1 FROM finals_ai_admissions WHERE expires_at <= ? LIMIT ?) AS limited"
+    ) {
       const [now, limit] = args as [number, number];
-      const count = Math.min(limit, this.finalsAiAdmissions.filter((r) => r.expires_at <= now).length);
+      const count = Math.min(
+        limit,
+        this.finalsAiAdmissions.filter((r) => r.expires_at <= now).length,
+      );
       return { results: [{ count }], meta: { changes: 1 }, success: true };
     }
-    if (sql.startsWith("DELETE FROM finals_ai_admissions WHERE (call_id, scope_key) IN")) {
+    if (
+      sql.startsWith(
+        "DELETE FROM finals_ai_admissions WHERE (call_id, scope_key) IN",
+      )
+    ) {
       const [now, limit] = args as [number, number];
       const candidates = this.finalsAiAdmissions
         .filter((r) => r.expires_at <= now)
         .sort((a, b) => a.expires_at - b.expires_at)
         .slice(0, limit);
-      const keys = new Set(candidates.map((r) => `${r.call_id}\0${r.scope_key}`));
+      const keys = new Set(
+        candidates.map((r) => `${r.call_id}\0${r.scope_key}`),
+      );
       const before = this.finalsAiAdmissions.length;
-      this.finalsAiAdmissions = this.finalsAiAdmissions.filter((r) => !keys.has(`${r.call_id}\0${r.scope_key}`));
+      this.finalsAiAdmissions = this.finalsAiAdmissions.filter(
+        (r) => !keys.has(`${r.call_id}\0${r.scope_key}`),
+      );
       const changes = before - this.finalsAiAdmissions.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
 
     // 2. finals_ai_active
-    if (sql === "SELECT COUNT(*) AS count FROM (SELECT 1 FROM finals_ai_active WHERE expires_at <= ? LIMIT ?) AS limited") {
+    if (
+      sql ===
+      "SELECT COUNT(*) AS count FROM (SELECT 1 FROM finals_ai_active WHERE expires_at <= ? LIMIT ?) AS limited"
+    ) {
       const [now, limit] = args as [number, number];
-      const count = Math.min(limit, this.finalsAiActive.filter((r) => r.expires_at <= now).length);
+      const count = Math.min(
+        limit,
+        this.finalsAiActive.filter((r) => r.expires_at <= now).length,
+      );
       return { results: [{ count }], meta: { changes: 1 }, success: true };
     }
-    if (sql.startsWith("DELETE FROM finals_ai_active WHERE (call_id, scope_key) IN")) {
+    if (
+      sql.startsWith(
+        "DELETE FROM finals_ai_active WHERE (call_id, scope_key) IN",
+      )
+    ) {
       const [now, limit] = args as [number, number];
       const candidates = this.finalsAiActive
         .filter((r) => r.expires_at <= now)
         .sort((a, b) => a.expires_at - b.expires_at)
         .slice(0, limit);
-      const keys = new Set(candidates.map((r) => `${r.call_id}\0${r.scope_key}`));
+      const keys = new Set(
+        candidates.map((r) => `${r.call_id}\0${r.scope_key}`),
+      );
       const before = this.finalsAiActive.length;
-      this.finalsAiActive = this.finalsAiActive.filter((r) => !keys.has(`${r.call_id}\0${r.scope_key}`));
+      this.finalsAiActive = this.finalsAiActive.filter(
+        (r) => !keys.has(`${r.call_id}\0${r.scope_key}`),
+      );
       const changes = before - this.finalsAiActive.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
 
     // 3. finals_guest_steps
-    if (sql.startsWith("SELECT session_hash, build_id, step_id, result_key FROM finals_guest_steps WHERE expires_at <= ?")) {
+    if (
+      sql.startsWith(
+        "SELECT session_hash, build_id, step_id, result_key FROM finals_guest_steps WHERE expires_at <= ?",
+      )
+    ) {
       const [now, limit] = args as [number, number];
       const rows = this.finalsGuestSteps
         .filter((r) => r.expires_at <= now)
@@ -204,8 +271,18 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
         .map((r) => ({ ...r }));
       return { results: rows, meta: { changes: rows.length }, success: true };
     }
-    if (sql.startsWith("DELETE FROM finals_guest_steps WHERE session_hash = ? AND build_id = ? AND step_id = ? AND expires_at <= ? AND COALESCE(result_key, '') = ?")) {
-      const [sessionHash, buildId, stepId, now, expectedKey] = args as [string, string, string, number, string];
+    if (
+      sql.startsWith(
+        "DELETE FROM finals_guest_steps WHERE session_hash = ? AND build_id = ? AND step_id = ? AND expires_at <= ? AND COALESCE(result_key, '') = ?",
+      )
+    ) {
+      const [sessionHash, buildId, stepId, now, expectedKey] = args as [
+        string,
+        string,
+        string,
+        number,
+        string,
+      ];
       const before = this.finalsGuestSteps.length;
       this.finalsGuestSteps = this.finalsGuestSteps.filter(
         (r) =>
@@ -220,27 +297,54 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       const changes = before - this.finalsGuestSteps.length;
       if (changes > 0) {
         this.mutations += changes;
-        this.events.push(`db:delete:finals_guest_steps:${sessionHash}/${buildId}/${stepId}`);
+        this.events.push(
+          `db:delete:finals_guest_steps:${sessionHash}/${buildId}/${stepId}`,
+        );
       }
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql.startsWith("SELECT result_key FROM finals_guest_steps WHERE result_key IN (")) {
+    if (
+      sql.startsWith(
+        "SELECT result_key FROM finals_guest_steps WHERE result_key IN (",
+      )
+    ) {
       this.onGuestActiveCheck?.();
       const now = args[args.length - 1] as number;
       const keys = new Set(args.slice(0, -1) as string[]);
       const rows = this.finalsGuestSteps
-        .filter((r) => r.result_key !== null && keys.has(r.result_key) && r.expires_at > now)
+        .filter(
+          (r) =>
+            r.result_key !== null &&
+            keys.has(r.result_key) &&
+            r.expires_at > now,
+        )
         .map((r) => ({ result_key: r.result_key }));
       return { results: rows, meta: { changes: rows.length }, success: true };
     }
 
     // 4. Abandoned chat uploads
-    if (sql.startsWith("SELECT s.attachment_id, s.upload_id, s.state, s.created_at, s.lease_at, a.object_key, a.status AS attachment_status FROM chat_upload_sessions s")) {
-      const [c1, c2, c3, c4, limit] = args as [number, number, number, number, number];
+    if (
+      sql.startsWith(
+        "SELECT s.attachment_id, s.upload_id, s.state, s.created_at, s.lease_at, a.object_key, a.status AS attachment_status FROM chat_upload_sessions s",
+      )
+    ) {
+      const [c1, c2, c3, c4, limit] = args as [
+        number,
+        number,
+        number,
+        number,
+        number,
+      ];
       const rows = this.chatUploadSessions
-        .map((s) => ({ s, a: this.chatAttachments.find((att) => att.id === s.attachment_id) ?? null }))
+        .map((s) => ({
+          s,
+          a:
+            this.chatAttachments.find((att) => att.id === s.attachment_id) ??
+            null,
+        }))
         .filter(({ s, a }) => {
-          const attOk = a === null || (a.status === "uploading" && a.created_at < c1);
+          const attOk =
+            a === null || (a.status === "uploading" && a.created_at < c1);
           const sessionOk =
             (s.state === "open" && s.created_at < c2) ||
             (["part", "completing", "deleting"].includes(s.state) &&
@@ -248,7 +352,11 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
               s.created_at < c4);
           return attOk && sessionOk;
         })
-        .sort((x, y) => x.s.created_at - y.s.created_at || x.s.attachment_id.localeCompare(y.s.attachment_id))
+        .sort(
+          (x, y) =>
+            x.s.created_at - y.s.created_at ||
+            x.s.attachment_id.localeCompare(y.s.attachment_id),
+        )
         .slice(0, limit)
         .map(({ s, a }) => ({
           attachment_id: s.attachment_id,
@@ -261,7 +369,11 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
         }));
       return { results: rows, meta: { changes: rows.length }, success: true };
     }
-    if (sql.startsWith("UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ?")) {
+    if (
+      sql.startsWith(
+        "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ?",
+      )
+    ) {
       const [token, now] = args as [string, number];
       const tail = args.slice(2);
       assert.ok(tail.length >= 4, "batch lock requires ids and cutoffs");
@@ -283,11 +395,20 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
         this.events.push(`db:lease:deleting:${row.attachment_id}`);
         locked.push({ attachment_id: row.attachment_id });
       }
-      return { results: locked, meta: { changes: locked.length }, success: true };
+      return {
+        results: locked,
+        meta: { changes: locked.length },
+        success: true,
+      };
     }
-    if (sql === "UPDATE chat_upload_sessions SET state = 'open', lease_token = NULL, lease_at = NULL WHERE attachment_id = ? AND lease_token = ?") {
+    if (
+      sql ===
+      "UPDATE chat_upload_sessions SET state = 'open', lease_token = NULL, lease_at = NULL WHERE attachment_id = ? AND lease_token = ?"
+    ) {
       const [attachmentId, token] = args as [string, string];
-      const row = this.chatUploadSessions.find((s) => s.attachment_id === attachmentId && s.lease_token === token);
+      const row = this.chatUploadSessions.find(
+        (s) => s.attachment_id === attachmentId && s.lease_token === token,
+      );
       if (row) {
         row.state = "open";
         row.lease_token = null;
@@ -300,12 +421,17 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
     if (sql === "DELETE FROM chat_upload_parts WHERE attachment_id = ?") {
       const [attachmentId] = args as [string];
       const before = this.chatUploadParts.length;
-      this.chatUploadParts = this.chatUploadParts.filter((p) => p.attachment_id !== attachmentId);
+      this.chatUploadParts = this.chatUploadParts.filter(
+        (p) => p.attachment_id !== attachmentId,
+      );
       const changes = before - this.chatUploadParts.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql === "DELETE FROM chat_upload_sessions WHERE attachment_id = ? AND lease_token = ?") {
+    if (
+      sql ===
+      "DELETE FROM chat_upload_sessions WHERE attachment_id = ? AND lease_token = ?"
+    ) {
       const [attachmentId, token] = args as [string, string];
       const before = this.chatUploadSessions.length;
       this.chatUploadSessions = this.chatUploadSessions.filter(
@@ -318,16 +444,22 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
     if (sql === "DELETE FROM chat_upload_sessions WHERE attachment_id = ?") {
       const [attachmentId] = args as [string];
       const before = this.chatUploadSessions.length;
-      this.chatUploadSessions = this.chatUploadSessions.filter((s) => s.attachment_id !== attachmentId);
+      this.chatUploadSessions = this.chatUploadSessions.filter(
+        (s) => s.attachment_id !== attachmentId,
+      );
       const changes = before - this.chatUploadSessions.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql === "DELETE FROM chat_attachments WHERE id = ? AND status = 'uploading' AND created_at < ?") {
+    if (
+      sql ===
+      "DELETE FROM chat_attachments WHERE id = ? AND status = 'uploading' AND created_at < ?"
+    ) {
       const [id, cutoff] = args as [string, number];
       const before = this.chatAttachments.length;
       this.chatAttachments = this.chatAttachments.filter(
-        (a) => !(a.id === id && a.status === "uploading" && a.created_at < cutoff),
+        (a) =>
+          !(a.id === id && a.status === "uploading" && a.created_at < cutoff),
       );
       const changes = before - this.chatAttachments.length;
       if (changes > 0) this.mutations += changes;
@@ -336,7 +468,9 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
     if (sql === "DELETE FROM chat_attachment_chunks WHERE attachment_id = ?") {
       const [attachmentId] = args as [string];
       const before = this.chatAttachmentChunks.length;
-      this.chatAttachmentChunks = this.chatAttachmentChunks.filter((c) => c.attachment_id !== attachmentId);
+      this.chatAttachmentChunks = this.chatAttachmentChunks.filter(
+        (c) => c.attachment_id !== attachmentId,
+      );
       const changes = before - this.chatAttachmentChunks.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
@@ -344,16 +478,29 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
     if (sql === "DELETE FROM chat_vector_shards WHERE attachment_id = ?") {
       const [attachmentId] = args as [string];
       const before = this.chatVectorShards.length;
-      this.chatVectorShards = this.chatVectorShards.filter((v) => v.attachment_id !== attachmentId);
+      this.chatVectorShards = this.chatVectorShards.filter(
+        (v) => v.attachment_id !== attachmentId,
+      );
       const changes = before - this.chatVectorShards.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql.startsWith("SELECT a.id, a.object_key FROM chat_attachments a LEFT JOIN chat_upload_sessions s")) {
+    if (
+      sql.startsWith(
+        "SELECT a.id, a.object_key FROM chat_attachments a LEFT JOIN chat_upload_sessions s",
+      )
+    ) {
       const [cutoff, limit] = args as [number, number];
-      const sessionIds = new Set(this.chatUploadSessions.map((s) => s.attachment_id));
+      const sessionIds = new Set(
+        this.chatUploadSessions.map((s) => s.attachment_id),
+      );
       const rows = this.chatAttachments
-        .filter((a) => a.status === "uploading" && a.created_at < cutoff && !sessionIds.has(a.id))
+        .filter(
+          (a) =>
+            a.status === "uploading" &&
+            a.created_at < cutoff &&
+            !sessionIds.has(a.id),
+        )
         .sort((x, y) => x.created_at - y.created_at || x.id.localeCompare(y.id))
         .slice(0, limit)
         .map((a) => ({ id: a.id, object_key: a.object_key }));
@@ -361,10 +508,16 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
     }
 
     // 5. Resolved report snapshots & proposals
-    if (sql.startsWith("SELECT COUNT(*) AS count FROM ( SELECT s.report_id FROM finals_report_snapshots s")) {
+    if (
+      sql.startsWith(
+        "SELECT COUNT(*) AS count FROM ( SELECT s.report_id FROM finals_report_snapshots s",
+      )
+    ) {
       const [cutoff, limit] = args as [number, number];
       const terminal = new Set(["corrected", "no_change", "rolled_back"]);
-      const reportMap = new Map(this.finalsQuestionReports.map((r) => [r.id, r]));
+      const reportMap = new Map(
+        this.finalsQuestionReports.map((r) => [r.id, r]),
+      );
       const count = Math.min(
         limit,
         this.finalsReportSnapshots.filter((s) => {
@@ -374,10 +527,16 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       );
       return { results: [{ count }], meta: { changes: 1 }, success: true };
     }
-    if (sql.startsWith("SELECT COUNT(*) AS count FROM ( SELECT p.report_id FROM finals_report_proposals p")) {
+    if (
+      sql.startsWith(
+        "SELECT COUNT(*) AS count FROM ( SELECT p.report_id FROM finals_report_proposals p",
+      )
+    ) {
       const [cutoff, limit] = args as [number, number];
       const terminal = new Set(["corrected", "no_change", "rolled_back"]);
-      const reportMap = new Map(this.finalsQuestionReports.map((r) => [r.id, r]));
+      const reportMap = new Map(
+        this.finalsQuestionReports.map((r) => [r.id, r]),
+      );
       const count = Math.min(
         limit,
         this.finalsReportProposals.filter((p) => {
@@ -387,42 +546,64 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       );
       return { results: [{ count }], meta: { changes: 1 }, success: true };
     }
-    if (sql.startsWith("DELETE FROM finals_report_snapshots WHERE report_id IN")) {
+    if (
+      sql.startsWith("DELETE FROM finals_report_snapshots WHERE report_id IN")
+    ) {
       const [cutoff, limit] = args as [number, number];
       const terminal = new Set(["corrected", "no_change", "rolled_back"]);
-      const reportMap = new Map(this.finalsQuestionReports.map((r) => [r.id, r]));
+      const reportMap = new Map(
+        this.finalsQuestionReports.map((r) => [r.id, r]),
+      );
       const ids = new Set(
         this.finalsReportSnapshots
           .filter((s) => {
             const r = reportMap.get(s.report_id);
             return r && terminal.has(r.status) && r.updated_at < cutoff;
           })
-          .sort((a, b) => (reportMap.get(a.report_id)!.updated_at - reportMap.get(b.report_id)!.updated_at) || a.report_id.localeCompare(b.report_id))
+          .sort(
+            (a, b) =>
+              reportMap.get(a.report_id)!.updated_at -
+                reportMap.get(b.report_id)!.updated_at ||
+              a.report_id.localeCompare(b.report_id),
+          )
           .slice(0, limit)
           .map((s) => s.report_id),
       );
       const before = this.finalsReportSnapshots.length;
-      this.finalsReportSnapshots = this.finalsReportSnapshots.filter((s) => !ids.has(s.report_id));
+      this.finalsReportSnapshots = this.finalsReportSnapshots.filter(
+        (s) => !ids.has(s.report_id),
+      );
       const changes = before - this.finalsReportSnapshots.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
-    if (sql.startsWith("DELETE FROM finals_report_proposals WHERE report_id IN")) {
+    if (
+      sql.startsWith("DELETE FROM finals_report_proposals WHERE report_id IN")
+    ) {
       const [cutoff, limit] = args as [number, number];
       const terminal = new Set(["corrected", "no_change", "rolled_back"]);
-      const reportMap = new Map(this.finalsQuestionReports.map((r) => [r.id, r]));
+      const reportMap = new Map(
+        this.finalsQuestionReports.map((r) => [r.id, r]),
+      );
       const ids = new Set(
         this.finalsReportProposals
           .filter((p) => {
             const r = reportMap.get(p.report_id);
             return r && terminal.has(r.status) && r.updated_at < cutoff;
           })
-          .sort((a, b) => (reportMap.get(a.report_id)!.updated_at - reportMap.get(b.report_id)!.updated_at) || a.report_id.localeCompare(b.report_id))
+          .sort(
+            (a, b) =>
+              reportMap.get(a.report_id)!.updated_at -
+                reportMap.get(b.report_id)!.updated_at ||
+              a.report_id.localeCompare(b.report_id),
+          )
           .slice(0, limit)
           .map((p) => p.report_id),
       );
       const before = this.finalsReportProposals.length;
-      this.finalsReportProposals = this.finalsReportProposals.filter((p) => !ids.has(p.report_id));
+      this.finalsReportProposals = this.finalsReportProposals.filter(
+        (p) => !ids.has(p.report_id),
+      );
       const changes = before - this.finalsReportProposals.length;
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
@@ -463,11 +644,18 @@ class FakeR2Bucket implements StorageGcBucket {
     const limit = options?.limit ?? 1000;
     const includeCustom = options?.include?.includes("customMetadata") ?? false;
     const matching = [...this.objects.values()]
-      .filter((entry) => entry.key.startsWith(prefix) && (!options?.startAfter || entry.key > options.startAfter))
+      .filter(
+        (entry) =>
+          entry.key.startsWith(prefix) &&
+          (!options?.startAfter || entry.key > options.startAfter),
+      )
       .sort((a, b) => a.key.localeCompare(b.key));
     let filtered = matching;
     if (options?.cursor) {
-      assert.ok(options.cursor.startsWith("after:"), `unexpected fake cursor ${options.cursor}`);
+      assert.ok(
+        options.cursor.startsWith("after:"),
+        `unexpected fake cursor ${options.cursor}`,
+      );
       const afterKey = options.cursor.slice("after:".length);
       filtered = filtered.filter((entry) => entry.key > afterKey);
     }
@@ -477,13 +665,20 @@ class FakeR2Bucket implements StorageGcBucket {
       (entry) =>
         ({
           key: entry.key,
-          ...(includeCustom && entry.customMetadata ? { customMetadata: entry.customMetadata } : {}),
+          ...(includeCustom && entry.customMetadata
+            ? { customMetadata: entry.customMetadata }
+            : {}),
         }) as R2Object,
     );
     const lastKey = slice[slice.length - 1]?.key;
     return (
       truncated && lastKey
-        ? { objects, truncated: true, cursor: `after:${lastKey}`, delimitedPrefixes: [] }
+        ? {
+            objects,
+            truncated: true,
+            cursor: `after:${lastKey}`,
+            delimitedPrefixes: [],
+          }
         : { objects, truncated: false, delimitedPrefixes: [] }
     ) as R2Objects;
   }
@@ -498,10 +693,15 @@ class FakeR2Bucket implements StorageGcBucket {
     this.requests += 1;
     const list = Array.isArray(keys) ? keys : [keys];
     assert.ok(list.length > 0, "bucket.delete should not be called empty");
-    assert.ok(list.length <= 1000, `bucket.delete batch ${list.length} exceeds 1,000-key R2 limit`);
+    assert.ok(
+      list.length <= 1000,
+      `bucket.delete batch ${list.length} exceeds 1,000-key R2 limit`,
+    );
     this.deleteCalls.push([...list]);
     if (list.some((key) => this.failDeleteKeys.has(key))) {
-      throw new Error(`Simulated R2 delete failure for ${list.find((key) => this.failDeleteKeys.has(key))}`);
+      throw new Error(
+        `Simulated R2 delete failure for ${list.find((key) => this.failDeleteKeys.has(key))}`,
+      );
     }
     for (const key of list) {
       this.objects.delete(key);
@@ -510,11 +710,16 @@ class FakeR2Bucket implements StorageGcBucket {
     }
   }
 
-  resumeMultipartUpload(key: string, uploadId: string): Pick<R2MultipartUpload, "abort"> {
+  resumeMultipartUpload(
+    key: string,
+    uploadId: string,
+  ): Pick<R2MultipartUpload, "abort"> {
     return {
       abort: async () => {
         this.requests += 1;
-        const error = this.abortErrors.get(`${key}:${uploadId}`) ?? this.abortErrors.get(key);
+        const error =
+          this.abortErrors.get(`${key}:${uploadId}`) ??
+          this.abortErrors.get(key);
         if (error !== undefined) throw error;
         this.abortedUploads.push({ key, uploadId });
         this.events.push(`r2:abort:${key}:${uploadId}`);
@@ -545,21 +750,63 @@ function populateTestState(now: number) {
 
   // 1. AI admissions & active (5 expired, 2 unexpired each)
   for (let i = 0; i < 5; i++) {
-    db.finalsAiAdmissions.push({ call_id: `exp-adm-${i}`, scope_key: "global", window_start: now - 120_000, expires_at: now - i });
-    db.finalsAiActive.push({ call_id: `exp-act-${i}`, scope_key: "global", expires_at: now - i });
+    db.finalsAiAdmissions.push({
+      call_id: `exp-adm-${i}`,
+      scope_key: "global",
+      window_start: now - 120_000,
+      expires_at: now - i,
+    });
+    db.finalsAiActive.push({
+      call_id: `exp-act-${i}`,
+      scope_key: "global",
+      expires_at: now - i,
+    });
   }
-  db.finalsAiAdmissions.push({ call_id: "live-adm-1", scope_key: "global", window_start: now, expires_at: now + 60_000 });
-  db.finalsAiActive.push({ call_id: "live-act-1", scope_key: "global", expires_at: now + 60_000 });
+  db.finalsAiAdmissions.push({
+    call_id: "live-adm-1",
+    scope_key: "global",
+    window_start: now,
+    expires_at: now + 60_000,
+  });
+  db.finalsAiActive.push({
+    call_id: "live-act-1",
+    scope_key: "global",
+    expires_at: now + 60_000,
+  });
 
   // 2. Guest steps across multiple (session_hash, build_id) pairs
   const expKey1 = "guest-ai-steps/sessA/build1/step1.json";
   const expKey2 = "guest-ai-steps/sessB/build2/step1.json";
   const liveKey = "guest-ai-steps/sessC/build3/step1.json";
   db.finalsGuestSteps.push(
-    { session_hash: "sessA", build_id: "build1", step_id: "step1", result_key: expKey1, expires_at: now - 10_000 },
-    { session_hash: "sessB", build_id: "build2", step_id: "step1", result_key: expKey2, expires_at: now },
-    { session_hash: "sessB", build_id: "build2", step_id: "step2", result_key: null, expires_at: now - 5_000 },
-    { session_hash: "sessC", build_id: "build3", step_id: "step1", result_key: liveKey, expires_at: now + 3_600_000 },
+    {
+      session_hash: "sessA",
+      build_id: "build1",
+      step_id: "step1",
+      result_key: expKey1,
+      expires_at: now - 10_000,
+    },
+    {
+      session_hash: "sessB",
+      build_id: "build2",
+      step_id: "step1",
+      result_key: expKey2,
+      expires_at: now,
+    },
+    {
+      session_hash: "sessB",
+      build_id: "build2",
+      step_id: "step2",
+      result_key: null,
+      expires_at: now - 5_000,
+    },
+    {
+      session_hash: "sessC",
+      build_id: "build3",
+      step_id: "step1",
+      result_key: liveKey,
+      expires_at: now + 3_600_000,
+    },
   );
   bucket.put(expKey1, { expiresAt: String(now - 10_000) });
   bucket.put(expKey2, { expiresAt: String(now) });
@@ -572,12 +819,20 @@ function populateTestState(now: number) {
 
   // Abandoned open session > 1h
   db.chatAttachments.push({
-    id: "att-abandoned-open", thread_id: "t1", user_id: "u1",
-    object_key: "private-chat/x/att-abandoned-open", status: "uploading", created_at: oldTime,
+    id: "att-abandoned-open",
+    thread_id: "t1",
+    user_id: "u1",
+    object_key: "private-chat/x/att-abandoned-open",
+    status: "uploading",
+    created_at: oldTime,
   });
   db.chatUploadSessions.push({
-    attachment_id: "att-abandoned-open", upload_id: "up-open", state: "open",
-    created_at: oldTime, lease_token: null, lease_at: null,
+    attachment_id: "att-abandoned-open",
+    upload_id: "up-open",
+    state: "open",
+    created_at: oldTime,
+    lease_token: null,
+    lease_at: null,
   });
   db.chatUploadParts.push(
     { attachment_id: "att-abandoned-open", part_number: 1, etag: "e1" },
@@ -586,72 +841,130 @@ function populateTestState(now: number) {
 
   // Abandoned part session with expired lease > 1h
   db.chatAttachments.push({
-    id: "att-abandoned-part", thread_id: "t1", user_id: "u1",
-    object_key: "private-chat/x/att-abandoned-part", status: "uploading", created_at: oldTime,
+    id: "att-abandoned-part",
+    thread_id: "t1",
+    user_id: "u1",
+    object_key: "private-chat/x/att-abandoned-part",
+    status: "uploading",
+    created_at: oldTime,
   });
   db.chatUploadSessions.push({
-    attachment_id: "att-abandoned-part", upload_id: "up-part", state: "part",
-    created_at: oldTime, lease_token: "stale-tok", lease_at: oldTime,
+    attachment_id: "att-abandoned-part",
+    upload_id: "up-part",
+    state: "part",
+    created_at: oldTime,
+    lease_token: "stale-tok",
+    lease_at: oldTime,
   });
-  db.chatUploadParts.push({ attachment_id: "att-abandoned-part", part_number: 1, etag: "e1" });
+  db.chatUploadParts.push({
+    attachment_id: "att-abandoned-part",
+    part_number: 1,
+    etag: "e1",
+  });
 
   // Abandoned direct uploading attachment > 1h (no upload session)
   db.chatAttachments.push({
-    id: "att-orphan-direct", thread_id: "t1", user_id: "u1",
-    object_key: "private-chat/x/att-orphan-direct", status: "uploading", created_at: oldTime,
+    id: "att-orphan-direct",
+    thread_id: "t1",
+    user_id: "u1",
+    object_key: "private-chat/x/att-orphan-direct",
+    status: "uploading",
+    created_at: oldTime,
   });
   bucket.put("private-chat/x/att-orphan-direct");
 
   // Protected: open session created < 1h ago
   db.chatAttachments.push({
-    id: "att-fresh-open", thread_id: "t1", user_id: "u1",
-    object_key: "private-chat/x/att-fresh-open", status: "uploading", created_at: recentTime,
+    id: "att-fresh-open",
+    thread_id: "t1",
+    user_id: "u1",
+    object_key: "private-chat/x/att-fresh-open",
+    status: "uploading",
+    created_at: recentTime,
   });
   db.chatUploadSessions.push({
-    attachment_id: "att-fresh-open", upload_id: "up-fresh-open", state: "open",
-    created_at: recentTime, lease_token: null, lease_at: null,
+    attachment_id: "att-fresh-open",
+    upload_id: "up-fresh-open",
+    state: "open",
+    created_at: recentTime,
+    lease_token: null,
+    lease_at: null,
   });
 
   // Protected: open session at exact 1h boundary (must be strictly older than 3,600,000 ms)
   db.chatAttachments.push({
-    id: "att-boundary-open", thread_id: "t1", user_id: "u1",
-    object_key: "private-chat/x/att-boundary-open", status: "uploading", created_at: exactBoundary,
+    id: "att-boundary-open",
+    thread_id: "t1",
+    user_id: "u1",
+    object_key: "private-chat/x/att-boundary-open",
+    status: "uploading",
+    created_at: exactBoundary,
   });
   db.chatUploadSessions.push({
-    attachment_id: "att-boundary-open", upload_id: "up-boundary-open", state: "open",
-    created_at: exactBoundary, lease_token: null, lease_at: null,
+    attachment_id: "att-boundary-open",
+    upload_id: "up-boundary-open",
+    state: "open",
+    created_at: exactBoundary,
+    lease_token: null,
+    lease_at: null,
   });
 
   // Protected: in-lease part/completing/deleting sessions (lease_at >= now - 1h)
   db.chatAttachments.push({
-    id: "att-inlease-part", thread_id: "t1", user_id: "u1",
-    object_key: "private-chat/x/att-inlease-part", status: "uploading", created_at: oldTime,
+    id: "att-inlease-part",
+    thread_id: "t1",
+    user_id: "u1",
+    object_key: "private-chat/x/att-inlease-part",
+    status: "uploading",
+    created_at: oldTime,
   });
   db.chatUploadSessions.push({
-    attachment_id: "att-inlease-part", upload_id: "up-inlease-part", state: "part",
-    created_at: oldTime, lease_token: "active-tok", lease_at: recentTime,
+    attachment_id: "att-inlease-part",
+    upload_id: "up-inlease-part",
+    state: "part",
+    created_at: oldTime,
+    lease_token: "active-tok",
+    lease_at: recentTime,
   });
 
   db.chatAttachments.push({
-    id: "att-inlease-completing", thread_id: "t1", user_id: "u1",
-    object_key: "private-chat/x/att-inlease-completing", status: "uploading", created_at: oldTime,
+    id: "att-inlease-completing",
+    thread_id: "t1",
+    user_id: "u1",
+    object_key: "private-chat/x/att-inlease-completing",
+    status: "uploading",
+    created_at: oldTime,
   });
   db.chatUploadSessions.push({
-    attachment_id: "att-inlease-completing", upload_id: "up-inlease-completing", state: "completing",
-    created_at: oldTime, lease_token: "active-tok-2", lease_at: exactBoundary,
+    attachment_id: "att-inlease-completing",
+    upload_id: "up-inlease-completing",
+    state: "completing",
+    created_at: oldTime,
+    lease_token: "active-tok-2",
+    lease_at: exactBoundary,
   });
 
   // Protected: live completed attachment + vector shard in R2
   db.chatAttachments.push({
-    id: "att-live-ready", thread_id: "t1", user_id: "u1",
-    object_key: "private-chat/x/att-live-ready", status: "ready", created_at: oldTime - 86_400_000,
+    id: "att-live-ready",
+    thread_id: "t1",
+    user_id: "u1",
+    object_key: "private-chat/x/att-live-ready",
+    status: "ready",
+    created_at: oldTime - 86_400_000,
   });
   db.chatUploadSessions.push({
-    attachment_id: "att-live-ready", upload_id: "up-complete", state: "complete",
-    created_at: oldTime - 86_400_000, lease_token: null, lease_at: null,
+    attachment_id: "att-live-ready",
+    upload_id: "up-complete",
+    state: "complete",
+    created_at: oldTime - 86_400_000,
+    lease_token: null,
+    lease_at: null,
   });
   db.chatVectorShards.push({
-    attachment_id: "att-live-ready", model: "qwen", ordinal: 0,
+    attachment_id: "att-live-ready",
+    model: "qwen",
+    ordinal: 0,
     object_key: "private-chat/x/att-live-ready/vectors/qwen/0",
   });
   bucket.put("private-chat/x/att-live-ready");
@@ -670,14 +983,21 @@ function populateTestState(now: number) {
   ] as const) {
     db.finalsQuestionReports.push({ id, status, updated_at: updatedAt });
     db.finalsReportSnapshots.push({ report_id: id, item: "{}" });
-    db.finalsReportProposals.push({ report_id: id, proposal: "{}", created_at: updatedAt });
+    db.finalsReportProposals.push({
+      report_id: id,
+      proposal: "{}",
+      created_at: updatedAt,
+    });
   }
 
   // 5. Active catalog PDFs + superseded/legacy finals/ objects
   const { allowlist } = buildActiveFinalsPdfAllowlist();
   const sampleActiveKeys = [...allowlist].slice(0, 6);
   const phpCourse = findCourse("public-health-policy");
-  assert.ok(phpCourse && phpCourse.data.documents.length > 0, "public-health-policy catalog has documents");
+  assert.ok(
+    phpCourse && phpCourse.data.documents.length > 0,
+    "public-health-policy catalog has documents",
+  );
   const phpDoc = phpCourse.data.documents[0];
   const phpActiveKey = `finals/public-health-policy/${phpDoc.id}/${phpDoc.sha256}.pdf`;
   for (const key of [...sampleActiveKeys, phpActiveKey]) {
@@ -686,8 +1006,14 @@ function populateTestState(now: number) {
   const supersededKey1 = `finals/public-health-policy/${phpDoc.id}/0000000000000000000000000000000000000000000000000000000000000000.pdf`;
   const supersededKey2 = "finals/pharmacokinetics/old-doc/deadbeef.pdf";
   const legacyKey = "finals/legacy-unreferenced.pdf";
-  const activeSnapshotKey = activeFinalsSnapshotKey("public-health-policy", "d".repeat(64));
-  const staleSnapshotKey = activeFinalsSnapshotKey("public-health-policy", "e".repeat(64));
+  const activeSnapshotKey = activeFinalsSnapshotKey(
+    "public-health-policy",
+    "d".repeat(64),
+  );
+  const staleSnapshotKey = activeFinalsSnapshotKey(
+    "public-health-policy",
+    "e".repeat(64),
+  );
   bucket.put(supersededKey1);
   bucket.put(supersededKey2);
   bucket.put(legacyKey);
@@ -696,14 +1022,18 @@ function populateTestState(now: number) {
 
   // 6. Orphaned vs active/unexpired guest-ai-steps/ R2 objects
   const orphanExpiredR2 = "guest-ai-steps/orphan/build9/step1.json";
-  const activeReferencedExpiredMetaR2 = "guest-ai-steps/sessD/build4/step1.json";
+  const activeReferencedExpiredMetaR2 =
+    "guest-ai-steps/sessD/build4/step1.json";
   const unexpiredR2 = "guest-ai-steps/sessE/build5/step1.json";
   const noMetaR2 = "guest-ai-steps/sessF/build6/step1.json";
   bucket.put(orphanExpiredR2, { expiresAt: String(now - 5_000) });
   bucket.put(activeReferencedExpiredMetaR2, { expiresAt: String(now - 5_000) });
   db.finalsGuestSteps.push({
-    session_hash: "sessD", build_id: "build4", step_id: "step1",
-    result_key: activeReferencedExpiredMetaR2, expires_at: now + 60_000,
+    session_hash: "sessD",
+    build_id: "build4",
+    step_id: "step1",
+    result_key: activeReferencedExpiredMetaR2,
+    expires_at: now + 60_000,
   });
   bucket.put(unexpiredR2, { expiresAt: String(now + 60_000) });
   bucket.put(noMetaR2);
@@ -731,8 +1061,13 @@ function populateTestState(now: number) {
 }
 
 async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
 }
 
 async function catalogManifest(
@@ -746,24 +1081,61 @@ async function catalogManifest(
 
 async function main() {
   // 1. Verify wrangler.jsonc triggers.crons configuration
-  const wranglerConfig = JSON.parse(readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8"));
-  assert.ok(Array.isArray(wranglerConfig.triggers?.crons), "wrangler.jsonc declares triggers.crons");
-  assert.ok(wranglerConfig.triggers.crons.includes(HOURLY_CRON), "wrangler.jsonc includes hourly cron");
-  assert.ok(wranglerConfig.triggers.crons.includes(DAILY_CRON), "wrangler.jsonc includes daily cron");
+  const wranglerConfig = JSON.parse(
+    readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8"),
+  );
+  assert.ok(
+    Array.isArray(wranglerConfig.triggers?.crons),
+    "wrangler.jsonc declares triggers.crons",
+  );
+  assert.ok(
+    wranglerConfig.triggers.crons.includes(HOURLY_CRON),
+    "wrangler.jsonc includes hourly cron",
+  );
+  assert.ok(
+    wranglerConfig.triggers.crons.includes(DAILY_CRON),
+    "wrangler.jsonc includes daily cron",
+  );
 
   // 2. Verify worker/index.ts exports scheduled handler
-  const workerSource = readFileSync(new URL("../worker/index.ts", import.meta.url), "utf8");
-  assert.match(workerSource, /async\s+scheduled\s*\(/, "worker/index.ts exports scheduled() handler");
-  assert.match(workerSource, /runStorageGc/, "worker/index.ts invokes runStorageGc");
-  assert.match(workerSource, /select\("id,manifest,revision"\)/, "worker GC catalog loader reads courses.revision");
-  assert.match(workerSource, /revisions:\s*Object\.fromEntries/, "worker GC catalog loader returns snapshot revisions");
+  const workerSource = readFileSync(
+    new URL("../worker/index.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    workerSource,
+    /async\s+scheduled\s*\(/,
+    "worker/index.ts exports scheduled() handler",
+  );
+  assert.match(
+    workerSource,
+    /runStorageGc/,
+    "worker/index.ts invokes runStorageGc",
+  );
+  assert.match(
+    workerSource,
+    /select\("id,manifest,revision"\)/,
+    "worker GC catalog loader reads courses.revision",
+  );
+  assert.match(
+    workerSource,
+    /revisions:\s*Object\.fromEntries/,
+    "worker GC catalog loader returns snapshot revisions",
+  );
 
   // 2b. Verify global guest-step expiry sweep migration is idempotent and indexed.
   const migrationSource = readFileSync(
-    new URL("../supabase/migrations/202612180008_storage_gc_index.sql", import.meta.url),
+    new URL(
+      "../supabase/migrations/202612180008_storage_gc_index.sql",
+      import.meta.url,
+    ),
     "utf8",
   );
-  assert.match(migrationSource, /create\s+index\s+if\s+not\s+exists/i, "GC migration uses idempotent index creation");
+  assert.match(
+    migrationSource,
+    /create\s+index\s+if\s+not\s+exists/i,
+    "GC migration uses idempotent index creation",
+  );
   assert.match(
     migrationSource,
     /finals_guest_steps\s*\(\s*expires_at\s*\)/i,
@@ -781,10 +1153,19 @@ async function main() {
 
   // 4. Verify active catalog PDF allowlist covers all courses (including public-health-policy)
   const { allowlist, emptyCourses } = buildActiveFinalsPdfAllowlist();
-  assert.equal(emptyCourses.size, 0, "all courses in Node catalog have documents");
-  assert.ok(allowlist.size >= 200, `expected >= 200 active catalog PDFs, got ${allowlist.size}`);
+  assert.equal(
+    emptyCourses.size,
+    0,
+    "all courses in Node catalog have documents",
+  );
+  assert.ok(
+    allowlist.size >= 200,
+    `expected >= 200 active catalog PDFs, got ${allowlist.size}`,
+  );
   for (const course of courses) {
-    const hasCoursePdf = [...allowlist].some((key) => key.startsWith(`finals/${course.id}/`));
+    const hasCoursePdf = [...allowlist].some((key) =>
+      key.startsWith(`finals/${course.id}/`),
+    );
     assert.ok(hasCoursePdf, `allowlist includes active PDFs for ${course.id}`);
   }
 
@@ -797,7 +1178,13 @@ async function main() {
     const { logger, summaries } = makeSilentLogger();
     const summary = await runStorageGc(
       { db, bucket },
-      { cron: "", dryRun: true, now, limits: { dbBatchSize: 2, r2ListPageSize: 3 }, logger },
+      {
+        cron: "",
+        dryRun: true,
+        now,
+        limits: { dbBatchSize: 2, r2ListPageSize: 3 },
+        logger,
+      },
     );
     assert.equal(summary.dryRun, true);
     assert.equal(summary.errors, 0);
@@ -814,9 +1201,21 @@ async function main() {
     assert.equal(summary.counts.finalsR2ObjectsDeleted, 3);
     assert.equal(summary.counts.guestStepR2OrphansDeleted, 3); // expKey1, expKey2, orphanExpiredR2 (since dry-run didn't delete expKey1/2)
     assert.equal(db.mutations, 0, "dry-run performs zero DB mutations");
-    assert.equal(bucket.deletedKeys.length, 0, "dry-run performs zero R2 deletions");
-    assert.equal(bucket.abortedUploads.length, 0, "dry-run performs zero multipart aborts");
-    assert.deepEqual(new Set(bucket.objects.keys()), initialR2Keys, "dry-run leaves R2 unchanged");
+    assert.equal(
+      bucket.deletedKeys.length,
+      0,
+      "dry-run performs zero R2 deletions",
+    );
+    assert.equal(
+      bucket.abortedUploads.length,
+      0,
+      "dry-run performs zero multipart aborts",
+    );
+    assert.deepEqual(
+      new Set(bucket.objects.keys()),
+      initialR2Keys,
+      "dry-run leaves R2 unchanged",
+    );
   }
 
   // 6. Full live sweep + safety invariants + idempotency
@@ -825,7 +1224,13 @@ async function main() {
     const { logger, summaries } = makeSilentLogger();
     const first = await runStorageGc(
       { db, bucket },
-      { cron: "", dryRun: false, now, limits: { dbBatchSize: 2, r2ListPageSize: 3 }, logger },
+      {
+        cron: "",
+        dryRun: false,
+        now,
+        limits: { dbBatchSize: 2, r2ListPageSize: 3 },
+        logger,
+      },
     );
 
     assert.equal(first.errors, 0, "first sweep completes without errors");
@@ -845,7 +1250,8 @@ async function main() {
 
     // Verify ordering: guest step R2 object deleted BEFORE its DB row
     assert.ok(
-      db.events.indexOf(`r2:delete:${keys.expKey1}`) < db.events.indexOf("db:delete:finals_guest_steps:sessA/build1/step1"),
+      db.events.indexOf(`r2:delete:${keys.expKey1}`) <
+        db.events.indexOf("db:delete:finals_guest_steps:sessA/build1/step1"),
       "guest step R2 object is deleted before its DB row",
     );
 
@@ -863,16 +1269,28 @@ async function main() {
       ),
       "expired guest-step result keys are deleted in a batched R2 call",
     );
-    assert.ok(first.subrequests <= SAFE_SUBREQUEST_BUDGET, "first sweep stays within subrequest budget");
+    assert.ok(
+      first.subrequests <= SAFE_SUBREQUEST_BUDGET,
+      "first sweep stays within subrequest budget",
+    );
 
     // Verify unexpired rows survived
-    assert.deepEqual(db.finalsAiAdmissions.map((r) => r.call_id), ["live-adm-1"]);
-    assert.deepEqual(db.finalsAiActive.map((r) => r.call_id), ["live-act-1"]);
     assert.deepEqual(
-      db.finalsGuestSteps.map((r) => r.step_id).sort(),
-      ["step1", "step1"],
+      db.finalsAiAdmissions.map((r) => r.call_id),
+      ["live-adm-1"],
     );
-    assert.ok(bucket.objects.has(keys.liveKey), "unexpired guest step R2 object preserved");
+    assert.deepEqual(
+      db.finalsAiActive.map((r) => r.call_id),
+      ["live-act-1"],
+    );
+    assert.deepEqual(db.finalsGuestSteps.map((r) => r.step_id).sort(), [
+      "step1",
+      "step1",
+    ]);
+    assert.ok(
+      bucket.objects.has(keys.liveKey),
+      "unexpired guest step R2 object preserved",
+    );
 
     // Verify protected chat uploads, live attachments, and vector shards survived
     const remainingAttachments = new Set(db.chatAttachments.map((a) => a.id));
@@ -883,47 +1301,103 @@ async function main() {
       "att-inlease-completing",
       "att-live-ready",
     ]) {
-      assert.ok(remainingAttachments.has(protectedId), `protected attachment ${protectedId} preserved`);
+      assert.ok(
+        remainingAttachments.has(protectedId),
+        `protected attachment ${protectedId} preserved`,
+      );
     }
-    assert.equal(db.chatVectorShards.length, 1, "live chat_vector_shards preserved");
-    assert.ok(bucket.objects.has("private-chat/x/att-live-ready"), "live attachment R2 object preserved");
+    assert.equal(
+      db.chatVectorShards.length,
+      1,
+      "live chat_vector_shards preserved",
+    );
+    assert.ok(
+      bucket.objects.has("private-chat/x/att-live-ready"),
+      "live attachment R2 object preserved",
+    );
     assert.ok(
       bucket.objects.has("private-chat/x/att-live-ready/vectors/qwen/0"),
       "live vector shard R2 object preserved",
     );
-    assert.ok(!bucket.objects.has("private-chat/x/att-orphan-direct"), "orphan direct upload R2 object deleted");
+    assert.ok(
+      !bucket.objects.has("private-chat/x/att-orphan-direct"),
+      "orphan direct upload R2 object deleted",
+    );
 
     // Verify report snapshots/proposals pruning preserved non-terminal and within-grace items
-    const remainingSnapshots = new Set(db.finalsReportSnapshots.map((s) => s.report_id));
+    const remainingSnapshots = new Set(
+      db.finalsReportSnapshots.map((s) => s.report_id),
+    );
     assert.deepEqual(
       remainingSnapshots,
-      new Set(["rep-corrected-recent", "rep-pending-old", "rep-needsowner-old"]),
+      new Set([
+        "rep-corrected-recent",
+        "rep-pending-old",
+        "rep-needsowner-old",
+      ]),
     );
-    const remainingProposals = new Set(db.finalsReportProposals.map((p) => p.report_id));
+    const remainingProposals = new Set(
+      db.finalsReportProposals.map((p) => p.report_id),
+    );
     assert.deepEqual(
       remainingProposals,
-      new Set(["rep-corrected-recent", "rep-pending-old", "rep-needsowner-old"]),
+      new Set([
+        "rep-corrected-recent",
+        "rep-pending-old",
+        "rep-needsowner-old",
+      ]),
     );
-    assert.equal(db.finalsQuestionReports.length, 6, "parent finals_question_reports rows are never deleted");
+    assert.equal(
+      db.finalsQuestionReports.length,
+      6,
+      "parent finals_question_reports rows are never deleted",
+    );
 
     // Verify active catalog PDFs preserved and superseded/legacy deleted
     for (const activeKey of [...keys.sampleActiveKeys, keys.phpActiveKey]) {
-      assert.ok(bucket.objects.has(activeKey), `active catalog PDF ${activeKey} preserved`);
+      assert.ok(
+        bucket.objects.has(activeKey),
+        `active catalog PDF ${activeKey} preserved`,
+      );
     }
-    assert.ok(!bucket.objects.has(keys.supersededKey1), "superseded SHA-256 PDF deleted");
-    assert.ok(!bucket.objects.has(keys.supersededKey2), "superseded course PDF deleted");
-    assert.ok(!bucket.objects.has(keys.legacyKey), "unreferenced legacy finals/ PDF deleted");
-    assert.ok(bucket.objects.has(keys.activeSnapshotKey), "active corpus snapshot preserved");
-    assert.ok(bucket.objects.has(keys.staleSnapshotKey), "stale corpus snapshot preserved safely (never deleted without proof)");
+    assert.ok(
+      !bucket.objects.has(keys.supersededKey1),
+      "superseded SHA-256 PDF deleted",
+    );
+    assert.ok(
+      !bucket.objects.has(keys.supersededKey2),
+      "superseded course PDF deleted",
+    );
+    assert.ok(
+      !bucket.objects.has(keys.legacyKey),
+      "unreferenced legacy finals/ PDF deleted",
+    );
+    assert.ok(
+      bucket.objects.has(keys.activeSnapshotKey),
+      "active corpus snapshot preserved",
+    );
+    assert.ok(
+      bucket.objects.has(keys.staleSnapshotKey),
+      "stale corpus snapshot preserved safely (never deleted without proof)",
+    );
 
     // Verify guest-ai-steps R2 reconciliation
-    assert.ok(!bucket.objects.has(keys.orphanExpiredR2), "expired orphaned guest step R2 object deleted");
+    assert.ok(
+      !bucket.objects.has(keys.orphanExpiredR2),
+      "expired orphaned guest step R2 object deleted",
+    );
     assert.ok(
       bucket.objects.has(keys.activeReferencedExpiredMetaR2),
       "guest step R2 object referenced by active DB row preserved",
     );
-    assert.ok(bucket.objects.has(keys.unexpiredR2), "unexpired guest step R2 object preserved");
-    assert.ok(bucket.objects.has(keys.noMetaR2), "guest step R2 object without expiresAt metadata preserved");
+    assert.ok(
+      bucket.objects.has(keys.unexpiredR2),
+      "unexpired guest step R2 object preserved",
+    );
+    assert.ok(
+      bucket.objects.has(keys.noMetaR2),
+      "guest step R2 object without expiresAt metadata preserved",
+    );
 
     // Verify active study attempts untouched
     assert.equal(db.finalsAttempts.length, 1, "finals_attempts untouched");
@@ -931,11 +1405,21 @@ async function main() {
     // Idempotency: running a second time immediately deletes nothing
     const second = await runStorageGc(
       { db, bucket },
-      { cron: "", dryRun: false, now, limits: { dbBatchSize: 2, r2ListPageSize: 3 }, logger },
+      {
+        cron: "",
+        dryRun: false,
+        now,
+        limits: { dbBatchSize: 2, r2ListPageSize: 3 },
+        logger,
+      },
     );
     assert.equal(second.errors, 0);
     for (const [metric, count] of Object.entries(second.counts)) {
-      assert.equal(count, 0, `second idempotent run should delete 0 for ${metric}, got ${count}`);
+      assert.equal(
+        count,
+        0,
+        `second idempotent run should delete 0 for ${metric}, got ${count}`,
+      );
     }
   }
 
@@ -964,7 +1448,10 @@ async function main() {
     );
     assert.equal(res.deleted, 0);
     assert.equal(res.skippedReason, "empty_allowlist");
-    assert.ok(bucket.objects.has("finals/pharmacokinetics/doc1/abc.pdf"), "PDF preserved when allowlist is empty");
+    assert.ok(
+      bucket.objects.has("finals/pharmacokinetics/doc1/abc.pdf"),
+      "PDF preserved when allowlist is empty",
+    );
   }
 
   // 8. R2 deletion failure on guest step prevents DB row deletion
@@ -982,9 +1469,16 @@ async function main() {
     bucket.put(failKey, { expiresAt: String(now - 1_000) });
     bucket.failDeleteKeys.add(failKey);
     const { logger } = makeSilentLogger();
-    const summary = await runStorageGc({ db, bucket }, { cron: HOURLY_CRON, dryRun: false, now, logger });
+    const summary = await runStorageGc(
+      { db, bucket },
+      { cron: HOURLY_CRON, dryRun: false, now, logger },
+    );
     assert.equal(summary.errors, 1, "R2 delete error recorded");
-    assert.equal(summary.counts.finalsGuestStepsRows, 0, "DB row not deleted when R2 delete fails");
+    assert.equal(
+      summary.counts.finalsGuestStepsRows,
+      0,
+      "DB row not deleted when R2 delete fails",
+    );
     assert.equal(db.finalsGuestSteps.length, 1, "DB row retained for retry");
   }
 
@@ -1021,9 +1515,20 @@ async function main() {
       { cron: HOURLY_CRON, dryRun: false, now: raceNow, logger },
     );
     assert.equal(summary.errors, 0);
-    assert.equal(summary.counts.finalsGuestStepsRows, 0, "active replacement row not deleted");
-    assert.equal(summary.counts.finalsGuestStepsObjects, 0, "active replacement object not deleted");
-    assert.ok(bucket.objects.has(key), "freshly recreated result object preserved");
+    assert.equal(
+      summary.counts.finalsGuestStepsRows,
+      0,
+      "active replacement row not deleted",
+    );
+    assert.equal(
+      summary.counts.finalsGuestStepsObjects,
+      0,
+      "active replacement object not deleted",
+    );
+    assert.ok(
+      bucket.objects.has(key),
+      "freshly recreated result object preserved",
+    );
     assert.equal(
       bucket.objects.get(key)?.customMetadata?.expiresAt,
       String(raceNow + 60_000),
@@ -1031,7 +1536,10 @@ async function main() {
     );
     assert.equal(db.finalsGuestSteps.length, 1);
     assert.equal(db.finalsGuestSteps[0]?.expires_at, raceNow + 60_000);
-    assert.ok(!bucket.events.includes(`r2:delete:${key}`), "no R2 delete issued for active replacement key");
+    assert.ok(
+      !bucket.events.includes(`r2:delete:${key}`),
+      "no R2 delete issued for active replacement key",
+    );
   }
 
   // 9b. Guest-step sweep race with a new generation key deletes only the old generation
@@ -1069,9 +1577,19 @@ async function main() {
     );
     assert.equal(summary.errors, 0);
     assert.equal(summary.counts.finalsGuestStepsRows, 0);
-    assert.equal(summary.counts.finalsGuestStepsObjects, 1, "only old generation object deleted");
-    assert.ok(!bucket.objects.has(oldKey), "expired old generation object deleted");
-    assert.ok(bucket.objects.has(freshKey), "new generation result object preserved");
+    assert.equal(
+      summary.counts.finalsGuestStepsObjects,
+      1,
+      "only old generation object deleted",
+    );
+    assert.ok(
+      !bucket.objects.has(oldKey),
+      "expired old generation object deleted",
+    );
+    assert.ok(
+      bucket.objects.has(freshKey),
+      "new generation result object preserved",
+    );
     assert.equal(db.finalsGuestSteps.length, 1);
     assert.equal(db.finalsGuestSteps[0]?.result_key, freshKey);
   }
@@ -1096,8 +1614,18 @@ async function main() {
       { attachment_id: "att-missing", part_number: 1, etag: "e1" },
       { attachment_id: "att-missing", part_number: 2, etag: "e2" },
     );
-    db.chatAttachmentChunks.push({ id: "chunk-missing", attachment_id: "att-missing", ordinal: 0, content: "x" });
-    db.chatVectorShards.push({ attachment_id: "att-missing", model: "qwen", ordinal: 0, object_key: "shard-missing" });
+    db.chatAttachmentChunks.push({
+      id: "chunk-missing",
+      attachment_id: "att-missing",
+      ordinal: 0,
+      content: "x",
+    });
+    db.chatVectorShards.push({
+      attachment_id: "att-missing",
+      model: "qwen",
+      ordinal: 0,
+      object_key: "shard-missing",
+    });
 
     // Existing attachment with null object_key.
     db.chatAttachments.push({
@@ -1116,8 +1644,17 @@ async function main() {
       lease_token: null,
       lease_at: null,
     });
-    db.chatUploadParts.push({ attachment_id: "att-null-key", part_number: 1, etag: "e1" });
-    db.chatAttachmentChunks.push({ id: "chunk-null", attachment_id: "att-null-key", ordinal: 0, content: "y" });
+    db.chatUploadParts.push({
+      attachment_id: "att-null-key",
+      part_number: 1,
+      etag: "e1",
+    });
+    db.chatAttachmentChunks.push({
+      id: "chunk-null",
+      attachment_id: "att-null-key",
+      ordinal: 0,
+      content: "y",
+    });
 
     // Missing multipart upload error (NoSuchUpload) is idempotent and cleanup completes.
     const missingUploadKey = "private-chat/edge/att-missing-upload";
@@ -1137,7 +1674,11 @@ async function main() {
       lease_token: "stale",
       lease_at: oldTime,
     });
-    db.chatUploadParts.push({ attachment_id: "att-missing-upload", part_number: 1, etag: "e1" });
+    db.chatUploadParts.push({
+      attachment_id: "att-missing-upload",
+      part_number: 1,
+      etag: "e1",
+    });
     bucket.put(missingUploadKey);
     bucket.abortErrors.set(
       `${missingUploadKey}:up-missing-upload`,
@@ -1162,7 +1703,11 @@ async function main() {
       lease_token: "stale",
       lease_at: oldTime,
     });
-    db.chatUploadParts.push({ attachment_id: "att-transient", part_number: 1, etag: "e1" });
+    db.chatUploadParts.push({
+      attachment_id: "att-transient",
+      part_number: 1,
+      etag: "e1",
+    });
     bucket.put(transientKey);
     bucket.abortErrors.set(
       `${transientKey}:up-transient`,
@@ -1178,7 +1723,12 @@ async function main() {
       status: "uploading",
       created_at: oldTime,
     });
-    db.chatAttachmentChunks.push({ id: "chunk-orphan-null", attachment_id: "orphan-null", ordinal: 0, content: "z" });
+    db.chatAttachmentChunks.push({
+      id: "chunk-orphan-null",
+      attachment_id: "orphan-null",
+      ordinal: 0,
+      content: "z",
+    });
     const orphanKey = "private-chat/edge/orphan-key";
     db.chatAttachments.push({
       id: "orphan-key",
@@ -1188,8 +1738,18 @@ async function main() {
       status: "uploading",
       created_at: oldTime,
     });
-    db.chatAttachmentChunks.push({ id: "chunk-orphan-key", attachment_id: "orphan-key", ordinal: 0, content: "w" });
-    db.chatVectorShards.push({ attachment_id: "orphan-key", model: "qwen", ordinal: 0, object_key: "shard-orphan" });
+    db.chatAttachmentChunks.push({
+      id: "chunk-orphan-key",
+      attachment_id: "orphan-key",
+      ordinal: 0,
+      content: "w",
+    });
+    db.chatVectorShards.push({
+      attachment_id: "orphan-key",
+      model: "qwen",
+      ordinal: 0,
+      object_key: "shard-orphan",
+    });
     bucket.put(orphanKey);
 
     const { logger } = makeSilentLogger();
@@ -1198,24 +1758,71 @@ async function main() {
       { cron: HOURLY_CRON, dryRun: false, now: edgeNow, logger },
     );
     assert.equal(summary.errors, 1, "transient abort error recorded");
-    assert.equal(summary.counts.chatUploadSessionsAborted, 1, "only idempotent abort counted");
-    assert.equal(summary.counts.chatUploadSessionsDeleted, 3, "missing/null/idempotent sessions cleaned");
-    assert.equal(summary.counts.chatUploadPartsDeleted, 4, "dependent upload parts cleaned");
-    assert.equal(summary.counts.chatAttachmentsDeleted, 4, "session + orphan attachments cleaned");
+    assert.equal(
+      summary.counts.chatUploadSessionsAborted,
+      1,
+      "only idempotent abort counted",
+    );
+    assert.equal(
+      summary.counts.chatUploadSessionsDeleted,
+      3,
+      "missing/null/idempotent sessions cleaned",
+    );
+    assert.equal(
+      summary.counts.chatUploadPartsDeleted,
+      4,
+      "dependent upload parts cleaned",
+    );
+    assert.equal(
+      summary.counts.chatAttachmentsDeleted,
+      4,
+      "session + orphan attachments cleaned",
+    );
     assert.deepEqual(
-      db.chatUploadSessions.map((row) => ({ id: row.attachment_id, state: row.state, token: row.lease_token, lease: row.lease_at })),
+      db.chatUploadSessions.map((row) => ({
+        id: row.attachment_id,
+        state: row.state,
+        token: row.lease_token,
+        lease: row.lease_at,
+      })),
       [{ id: "att-transient", state: "open", token: null, lease: null }],
       "transient abort failure restores session lock",
     );
-    assert.deepEqual(db.chatAttachments.map((row) => row.id), ["att-transient"]);
-    assert.deepEqual(db.chatUploadParts.map((row) => row.attachment_id), ["att-transient"]);
-    assert.equal(db.chatAttachmentChunks.length, 0, "dependent attachment chunks cleaned");
-    assert.equal(db.chatVectorShards.length, 0, "dependent vector shards cleaned");
-    assert.ok(!bucket.objects.has(missingUploadKey), "idempotent abort still deletes stored object");
-    assert.ok(bucket.objects.has(transientKey), "transient abort failure preserves stored object");
+    assert.deepEqual(
+      db.chatAttachments.map((row) => row.id),
+      ["att-transient"],
+    );
+    assert.deepEqual(
+      db.chatUploadParts.map((row) => row.attachment_id),
+      ["att-transient"],
+    );
+    assert.equal(
+      db.chatAttachmentChunks.length,
+      0,
+      "dependent attachment chunks cleaned",
+    );
+    assert.equal(
+      db.chatVectorShards.length,
+      0,
+      "dependent vector shards cleaned",
+    );
+    assert.ok(
+      !bucket.objects.has(missingUploadKey),
+      "idempotent abort still deletes stored object",
+    );
+    assert.ok(
+      bucket.objects.has(transientKey),
+      "transient abort failure preserves stored object",
+    );
     assert.ok(!bucket.objects.has(orphanKey), "orphan keyed object deleted");
-    assert.ok(!bucket.abortedUploads.some((entry) => entry.key === transientKey), "failed abort not recorded as aborted");
-    assert.ok(bucket.abortedUploads.length === 0, "NoSuchUpload abort is treated as already aborted");
+    assert.ok(
+      !bucket.abortedUploads.some((entry) => entry.key === transientKey),
+      "failed abort not recorded as aborted",
+    );
+    assert.ok(
+      bucket.abortedUploads.length === 0,
+      "NoSuchUpload abort is treated as already aborted",
+    );
   }
 
   // 11. Catalog allowlist fail-closed protections + corpus snapshot preservation
@@ -1225,52 +1832,125 @@ async function main() {
     const keyA = "finals/ok/doc-a/" + docA.sha256 + ".pdf";
 
     const missingMeta = buildActiveFinalsPdfAllowlist({
-      courses: [{ id: "ok" }, { id: "missing-id" }, { id: "missing-sha" }, { id: "empty" }],
+      courses: [
+        { id: "ok" },
+        { id: "missing-id" },
+        { id: "missing-sha" },
+        { id: "empty" },
+      ],
       findCourse: (id) => {
         if (id === "ok") return { data: { documents: [docA] } };
-        if (id === "missing-id") return { data: { documents: [{ sha256: docB.sha256 }] } };
-        if (id === "missing-sha") return { data: { documents: [{ id: docB.id }] } };
+        if (id === "missing-id")
+          return { data: { documents: [{ sha256: docB.sha256 }] } };
+        if (id === "missing-sha")
+          return { data: { documents: [{ id: docB.id }] } };
         return undefined;
       },
     });
-    assert.ok(missingMeta.allowlist.has(keyA), "complete bundled course remains allowlisted");
-    assert.equal(missingMeta.incompleteCourses.size, 2, "courses with missing id/sha256 marked incomplete");
-    assert.equal(missingMeta.emptyCourses.size, 1, "missing course marked empty");
+    assert.ok(
+      missingMeta.allowlist.has(keyA),
+      "complete bundled course remains allowlisted",
+    );
+    assert.equal(
+      missingMeta.incompleteCourses.size,
+      2,
+      "courses with missing id/sha256 marked incomplete",
+    );
+    assert.equal(
+      missingMeta.emptyCourses.size,
+      1,
+      "missing course marked empty",
+    );
     assert.ok(missingMeta.protectedPrefixes.has("finals/missing-id/"));
     assert.ok(missingMeta.protectedPrefixes.has("finals/missing-sha/"));
     assert.ok(missingMeta.protectedPrefixes.has("finals/empty/"));
-    assert.ok(![...missingMeta.allowlist].some((key) => key.startsWith("finals/missing-id/")));
-    assert.ok(![...missingMeta.allowlist].some((key) => key.startsWith("finals/missing-sha/")));
+    assert.ok(
+      ![...missingMeta.allowlist].some((key) =>
+        key.startsWith("finals/missing-id/"),
+      ),
+    );
+    assert.ok(
+      ![...missingMeta.allowlist].some((key) =>
+        key.startsWith("finals/missing-sha/"),
+      ),
+    );
 
     const bundledRevision = "c".repeat(64);
     const strippedRevision = "d".repeat(64);
     const catalog: {
       courses: Array<{ id: string }>;
-      findCourse: (id: string) => { data: { documents: Array<{ id?: unknown; sha256?: unknown; pages?: number }>; revision?: unknown } } | undefined;
+      findCourse: (id: string) =>
+        | {
+            data: {
+              documents: Array<{
+                id?: unknown;
+                sha256?: unknown;
+                pages?: number;
+              }>;
+              revision?: unknown;
+            };
+          }
+        | undefined;
     } = {
       courses: [{ id: "bundled" }, { id: "stripped" }],
       findCourse: (id) =>
         id === "bundled"
-          ? { data: { documents: [{ id: docA.id, sha256: docA.sha256, pages: docA.pages }], revision: bundledRevision } }
+          ? {
+              data: {
+                documents: [
+                  { id: docA.id, sha256: docA.sha256, pages: docA.pages },
+                ],
+                revision: bundledRevision,
+              },
+            }
           : { data: { documents: [] } },
     };
     const bundledActive = `finals/bundled/${docA.id}/${docA.sha256}.pdf`;
     const bundledStale = `finals/bundled/old-doc/${docB.sha256}.pdf`;
     const bundledSnapshot = activeFinalsSnapshotKey("bundled", bundledRevision);
-    const bundledStaleSnapshot = activeFinalsSnapshotKey("bundled", "f".repeat(64));
+    const bundledStaleSnapshot = activeFinalsSnapshotKey(
+      "bundled",
+      "f".repeat(64),
+    );
     const strippedA = `finals/stripped/${docA.id}/${docA.sha256}.pdf`;
     const strippedB = `finals/stripped/${docB.id}/${docB.sha256}.pdf`;
     const strippedStale = `finals/stripped/old-doc/${docA.sha256}.pdf`;
-    const strippedSnapshot = activeFinalsSnapshotKey("stripped", strippedRevision);
-    const strippedStaleSnapshot = activeFinalsSnapshotKey("stripped", "1".repeat(64));
+    const strippedSnapshot = activeFinalsSnapshotKey(
+      "stripped",
+      strippedRevision,
+    );
+    const strippedStaleSnapshot = activeFinalsSnapshotKey(
+      "stripped",
+      "1".repeat(64),
+    );
     const strippedRows = [
-      { course: "stripped", id: docA.id, sha256: docA.sha256, pages: docA.pages, r2_key: strippedA },
-      { course: "stripped", id: docB.id, sha256: docB.sha256, pages: docB.pages, r2_key: strippedB },
+      {
+        course: "stripped",
+        id: docA.id,
+        sha256: docA.sha256,
+        pages: docA.pages,
+        r2_key: strippedA,
+      },
+      {
+        course: "stripped",
+        id: docB.id,
+        sha256: docB.sha256,
+        pages: docB.pages,
+        r2_key: strippedB,
+      },
     ];
     const fullManifest = await catalogManifest(strippedRows);
-    const snapshotKeys = [bundledSnapshot, bundledStaleSnapshot, strippedSnapshot, strippedStaleSnapshot];
+    const snapshotKeys = [
+      bundledSnapshot,
+      bundledStaleSnapshot,
+      strippedSnapshot,
+      strippedStaleSnapshot,
+    ];
 
-    const blockedVariants: Array<{ name: string; loader: CatalogDocumentLoader }> = [
+    const blockedVariants: Array<{
+      name: string;
+      loader: CatalogDocumentLoader;
+    }> = [
       {
         name: "partial rows with full manifest",
         loader: async () => ({
@@ -1317,7 +1997,14 @@ async function main() {
     for (const variant of blockedVariants) {
       const events: string[] = [];
       const bucket = new FakeR2Bucket(events);
-      for (const key of [bundledActive, bundledStale, strippedA, strippedB, strippedStale, ...snapshotKeys]) {
+      for (const key of [
+        bundledActive,
+        bundledStale,
+        strippedA,
+        strippedB,
+        strippedStale,
+        ...snapshotKeys,
+      ]) {
         bucket.put(key);
       }
       const { logger, warnings } = makeSilentLogger();
@@ -1335,17 +2022,52 @@ async function main() {
           },
         },
       );
-      assert.deepEqual(requestedCourses, ["stripped"], `${variant.name}: loader only requested for stripped course`);
-      assert.equal(result.deleted, 1, `${variant.name}: only bundled stale PDF deleted`);
-      assert.ok(bucket.objects.has(bundledActive), `${variant.name}: bundled active preserved`);
-      assert.ok(!bucket.objects.has(bundledStale), `${variant.name}: bundled stale deleted`);
-      assert.ok(bucket.objects.has(strippedA), `${variant.name}: stripped active A preserved`);
-      assert.ok(bucket.objects.has(strippedB), `${variant.name}: stripped active B preserved`);
-      assert.ok(bucket.objects.has(strippedStale), `${variant.name}: stripped stale protected with prefix`);
-      assert.ok(bucket.objects.has(bundledSnapshot), `${variant.name}: active bundled snapshot preserved`);
-      assert.ok(bucket.objects.has(strippedSnapshot), `${variant.name}: active stripped snapshot preserved`);
-      assert.ok(bucket.objects.has(strippedStaleSnapshot), `${variant.name}: stale snapshot preserved safely`);
-      assert.ok(warnings.length > 0, `${variant.name}: warns about unverified catalog keys`);
+      assert.deepEqual(
+        requestedCourses,
+        ["stripped"],
+        `${variant.name}: loader only requested for stripped course`,
+      );
+      assert.equal(
+        result.deleted,
+        1,
+        `${variant.name}: only bundled stale PDF deleted`,
+      );
+      assert.ok(
+        bucket.objects.has(bundledActive),
+        `${variant.name}: bundled active preserved`,
+      );
+      assert.ok(
+        !bucket.objects.has(bundledStale),
+        `${variant.name}: bundled stale deleted`,
+      );
+      assert.ok(
+        bucket.objects.has(strippedA),
+        `${variant.name}: stripped active A preserved`,
+      );
+      assert.ok(
+        bucket.objects.has(strippedB),
+        `${variant.name}: stripped active B preserved`,
+      );
+      assert.ok(
+        bucket.objects.has(strippedStale),
+        `${variant.name}: stripped stale protected with prefix`,
+      );
+      assert.ok(
+        bucket.objects.has(bundledSnapshot),
+        `${variant.name}: active bundled snapshot preserved`,
+      );
+      assert.ok(
+        bucket.objects.has(strippedSnapshot),
+        `${variant.name}: active stripped snapshot preserved`,
+      );
+      assert.ok(
+        bucket.objects.has(strippedStaleSnapshot),
+        `${variant.name}: stale snapshot preserved safely`,
+      );
+      assert.ok(
+        warnings.length > 0,
+        `${variant.name}: warns about unverified catalog keys`,
+      );
     }
 
     // Complete verified loader result unblocks the stripped course prefix while
@@ -1353,7 +2075,14 @@ async function main() {
     {
       const events: string[] = [];
       const bucket = new FakeR2Bucket(events);
-      for (const key of [bundledActive, bundledStale, strippedA, strippedB, strippedStale, ...snapshotKeys]) {
+      for (const key of [
+        bundledActive,
+        bundledStale,
+        strippedA,
+        strippedB,
+        strippedStale,
+        ...snapshotKeys,
+      ]) {
         bucket.put(key);
       }
       const { logger } = makeSilentLogger();
@@ -1371,14 +2100,27 @@ async function main() {
           }),
         },
       );
-      assert.equal(result.deleted, 2, "verified loader allows bundled + stripped stale PDF deletion");
+      assert.equal(
+        result.deleted,
+        2,
+        "verified loader allows bundled + stripped stale PDF deletion",
+      );
       assert.ok(bucket.objects.has(strippedA));
       assert.ok(bucket.objects.has(strippedB));
       assert.ok(!bucket.objects.has(strippedStale));
       assert.ok(bucket.objects.has(bundledActive));
-      assert.ok(bucket.objects.has(bundledSnapshot), "active bundled snapshot preserved");
-      assert.ok(bucket.objects.has(strippedSnapshot), "active stripped snapshot preserved");
-      assert.ok(bucket.objects.has(strippedStaleSnapshot), "stale snapshot preserved safely");
+      assert.ok(
+        bucket.objects.has(bundledSnapshot),
+        "active bundled snapshot preserved",
+      );
+      assert.ok(
+        bucket.objects.has(strippedSnapshot),
+        "active stripped snapshot preserved",
+      );
+      assert.ok(
+        bucket.objects.has(strippedStaleSnapshot),
+        "stale snapshot preserved safely",
+      );
     }
 
     // Active snapshot allowlist includes courses.revision -> corpus-revision key;
@@ -1387,19 +2129,34 @@ async function main() {
       const snapshotCatalog = buildActiveFinalsPdfAllowlist({
         courses: [{ id: "ok" }, { id: "no-rev" }, { id: "bad-rev" }],
         findCourse: (id) => {
-          if (id === "ok") return { data: { documents: [docA], revision: docA.sha256 } };
+          if (id === "ok")
+            return { data: { documents: [docA], revision: docA.sha256 } };
           if (id === "no-rev") return { data: { documents: [docB] } };
           return { data: { documents: [docB], revision: "not-a-sha" } };
         },
       });
       const expectedSnapshot = activeFinalsSnapshotKey("ok", docA.sha256);
-      assert.ok(snapshotCatalog.snapshots.has(expectedSnapshot), "active snapshot allowlisted from catalog revision");
-      assert.ok(snapshotCatalog.allowlist.has(expectedSnapshot), "active snapshot included in finals allowlist");
+      assert.ok(
+        snapshotCatalog.snapshots.has(expectedSnapshot),
+        "active snapshot allowlisted from catalog revision",
+      );
+      assert.ok(
+        snapshotCatalog.allowlist.has(expectedSnapshot),
+        "active snapshot included in finals allowlist",
+      );
       assert.ok(isCorpusSnapshotKey(expectedSnapshot));
-      assert.ok(!isCorpusSnapshotKey("finals/ok/doc-a/" + docA.sha256 + ".pdf"));
-      assert.ok(snapshotCatalog.incompleteCourses.has("bad-rev"), "invalid revision fails closed");
+      assert.ok(
+        !isCorpusSnapshotKey("finals/ok/doc-a/" + docA.sha256 + ".pdf"),
+      );
+      assert.ok(
+        snapshotCatalog.incompleteCourses.has("bad-rev"),
+        "invalid revision fails closed",
+      );
       assert.ok(snapshotCatalog.protectedPrefixes.has("finals/bad-rev/"));
-      assert.ok(!snapshotCatalog.incompleteCourses.has("no-rev"), "catalog without revision keeps PDF allowlist");
+      assert.ok(
+        !snapshotCatalog.incompleteCourses.has("no-rev"),
+        "catalog without revision keeps PDF allowlist",
+      );
       assert.ok(!snapshotCatalog.protectedPrefixes.has("finals/no-rev/"));
     }
 
@@ -1407,7 +2164,8 @@ async function main() {
     {
       const events: string[] = [];
       const bucket = new FakeR2Bucket(events);
-      for (const key of [strippedA, strippedB, strippedStale, ...snapshotKeys]) bucket.put(key);
+      for (const key of [strippedA, strippedB, strippedStale, ...snapshotKeys])
+        bucket.put(key);
       const { logger } = makeSilentLogger();
       const result = await reconcileFinalsR2(
         bucket,
@@ -1415,7 +2173,10 @@ async function main() {
         { ...DEFAULT_STORAGE_GC_LIMITS },
         logger,
         {
-          catalog: { courses: [{ id: "stripped" }], findCourse: () => ({ data: { documents: [] } }) },
+          catalog: {
+            courses: [{ id: "stripped" }],
+            findCourse: () => ({ data: { documents: [] } }),
+          },
           loadCatalogDocumentKeys: async () => ({
             documents: [strippedRows[0]],
             manifests: { stripped: fullManifest },
@@ -1425,8 +2186,16 @@ async function main() {
       );
       assert.equal(result.deleted, 0);
       assert.equal(result.skippedReason, "empty_allowlist");
-      for (const key of [strippedA, strippedB, strippedStale, ...snapshotKeys]) {
-        assert.ok(bucket.objects.has(key), `unknown allowlist preserves ${key}`);
+      for (const key of [
+        strippedA,
+        strippedB,
+        strippedStale,
+        ...snapshotKeys,
+      ]) {
+        assert.ok(
+          bucket.objects.has(key),
+          `unknown allowlist preserves ${key}`,
+        );
       }
     }
   }
@@ -1480,15 +2249,27 @@ async function main() {
         lease_token: null,
         lease_at: null,
       });
-      db.chatUploadParts.push({ attachment_id: id, part_number: 1, etag: "e1" });
+      db.chatUploadParts.push({
+        attachment_id: id,
+        part_number: 1,
+        etag: "e1",
+      });
       bucket.put(key);
     }
     const pastGrace = bulkNow - REPORT_RETENTION_GRACE_MS - 1_000;
     for (let i = 0; i < 5; i += 1) {
       const id = `rep-bulk-${i}`;
-      db.finalsQuestionReports.push({ id, status: "corrected", updated_at: pastGrace });
+      db.finalsQuestionReports.push({
+        id,
+        status: "corrected",
+        updated_at: pastGrace,
+      });
       db.finalsReportSnapshots.push({ report_id: id, item: "{}" });
-      db.finalsReportProposals.push({ report_id: id, proposal: "{}", created_at: pastGrace });
+      db.finalsReportProposals.push({
+        report_id: id,
+        proposal: "{}",
+        created_at: pastGrace,
+      });
     }
 
     let runs = 0;
@@ -1514,13 +2295,21 @@ async function main() {
         { cron: HOURLY_CRON, dryRun: false, now: bulkNow, logger },
       );
       runs += 1;
-      const actualRequests = db.requests - dbBefore + (bucket.requests - r2Before);
+      const actualRequests =
+        db.requests - dbBefore + (bucket.requests - r2Before);
       assert.ok(
         summary.subrequests <= SAFE_SUBREQUEST_BUDGET,
         `hourly run ${runs} used ${summary.subrequests} subrequests (cap ${SAFE_SUBREQUEST_BUDGET})`,
       );
-      assert.ok(actualRequests <= SAFE_SUBREQUEST_BUDGET, `actual hourly requests ${actualRequests} <= cap`);
-      assert.equal(actualRequests, summary.subrequests, "reported subrequests match DB/R2 operation count");
+      assert.ok(
+        actualRequests <= SAFE_SUBREQUEST_BUDGET,
+        `actual hourly requests ${actualRequests} <= cap`,
+      );
+      assert.equal(
+        actualRequests,
+        summary.subrequests,
+        "reported subrequests match DB/R2 operation count",
+      );
       assert.equal(summary.errors, 0);
       totals.aiAdmissions += summary.counts.finalsAiAdmissions;
       totals.aiActive += summary.counts.finalsAiActive;
@@ -1532,12 +2321,18 @@ async function main() {
       totals.attachments += summary.counts.chatAttachmentsDeleted;
       totals.snapshots += summary.counts.finalsReportSnapshotsDeleted;
       totals.proposals += summary.counts.finalsReportProposalsDeleted;
-      if (bucket.deleteCalls.some((call) => call.length > 1)) sawBatchedDelete = true;
-      const allCountsZero = Object.values(summary.counts).every((value) => value === 0);
+      if (bucket.deleteCalls.some((call) => call.length > 1))
+        sawBatchedDelete = true;
+      const allCountsZero = Object.values(summary.counts).every(
+        (value) => value === 0,
+      );
       if (allCountsZero) break;
     }
 
-    assert.ok(runs >= 2, "bounded hourly sweep needs multiple invocations for the backlog");
+    assert.ok(
+      runs >= 2,
+      "bounded hourly sweep needs multiple invocations for the backlog",
+    );
     assert.ok(runs <= 6, "backlog drains promptly across bounded invocations");
     assert.ok(sawBatchedDelete, "hourly sweep uses batched R2 deletes");
     assert.deepEqual(totals, {
@@ -1576,9 +2371,12 @@ async function main() {
       bucket.put(`finals/stale/old-${String(i).padStart(4, "0")}.pdf`);
     }
     for (let i = 0; i < 620; i += 1) {
-      bucket.put(`guest-ai-steps/orphan/build/step-${String(i).padStart(4, "0")}.json`, {
-        expiresAt: String(dailyNow - 1_000 - i),
-      });
+      bucket.put(
+        `guest-ai-steps/orphan/build/step-${String(i).padStart(4, "0")}.json`,
+        {
+          expiresAt: String(dailyNow - 1_000 - i),
+        },
+      );
     }
     const allowlist = new Set([activeKey]);
 
@@ -1601,31 +2399,70 @@ async function main() {
         },
       );
       runs += 1;
-      const actualRequests = db.requests - dbBefore + (bucket.requests - r2Before);
+      const actualRequests =
+        db.requests - dbBefore + (bucket.requests - r2Before);
       assert.ok(
         summary.subrequests <= SAFE_SUBREQUEST_BUDGET,
         `daily run ${runs} used ${summary.subrequests} subrequests (cap ${SAFE_SUBREQUEST_BUDGET})`,
       );
-      assert.ok(actualRequests <= SAFE_SUBREQUEST_BUDGET, `actual daily requests ${actualRequests} <= cap`);
-      assert.equal(actualRequests, summary.subrequests, "reported daily subrequests match DB/R2 operation count");
+      assert.ok(
+        actualRequests <= SAFE_SUBREQUEST_BUDGET,
+        `actual daily requests ${actualRequests} <= cap`,
+      );
+      assert.equal(
+        actualRequests,
+        summary.subrequests,
+        "reported daily subrequests match DB/R2 operation count",
+      );
       assert.equal(summary.errors, 0);
       finalsDeleted += summary.counts.finalsR2ObjectsDeleted;
       guestDeleted += summary.counts.guestStepR2OrphansDeleted;
-      if (bucket.deleteCalls.some((call) => call.length > 1)) sawBatchedDelete = true;
-      if (summary.counts.finalsR2ObjectsDeleted === 0 && summary.counts.guestStepR2OrphansDeleted === 0) break;
+      if (bucket.deleteCalls.some((call) => call.length > 1))
+        sawBatchedDelete = true;
+      if (
+        summary.counts.finalsR2ObjectsDeleted === 0 &&
+        summary.counts.guestStepR2OrphansDeleted === 0
+      )
+        break;
     }
 
-    assert.ok(runs >= 2, "bounded daily sweep needs multiple invocations for the backlog");
-    assert.ok(runs <= 4, "daily backlog drains promptly across bounded invocations");
+    assert.ok(
+      runs >= 2,
+      "bounded daily sweep needs multiple invocations for the backlog",
+    );
+    assert.ok(
+      runs <= 4,
+      "daily backlog drains promptly across bounded invocations",
+    );
     assert.ok(sawBatchedDelete, "daily sweep uses batched R2 deletes");
-    assert.equal(finalsDeleted, 600, "all stale finals PDFs deleted across runs");
-    assert.equal(guestDeleted, 620, "all expired orphaned guest-step objects deleted across runs");
-    assert.ok(bucket.objects.has(activeKey), "active catalog PDF preserved across daily runs");
-    assert.ok(bucket.objects.has(activeSnapshot), "active corpus snapshot preserved across daily runs");
-    assert.equal(bucket.objects.size, 2, "only active catalog PDF and corpus snapshot remain");
+    assert.equal(
+      finalsDeleted,
+      600,
+      "all stale finals PDFs deleted across runs",
+    );
+    assert.equal(
+      guestDeleted,
+      620,
+      "all expired orphaned guest-step objects deleted across runs",
+    );
+    assert.ok(
+      bucket.objects.has(activeKey),
+      "active catalog PDF preserved across daily runs",
+    );
+    assert.ok(
+      bucket.objects.has(activeSnapshot),
+      "active corpus snapshot preserved across daily runs",
+    );
+    assert.equal(
+      bucket.objects.size,
+      2,
+      "only active catalog PDF and corpus snapshot remain",
+    );
   }
 
-  console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");
+  console.log(
+    "Storage GC unit, integration, safety, dry-run, and idempotency checks passed.",
+  );
 }
 
 await main();

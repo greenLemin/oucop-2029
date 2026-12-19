@@ -21,12 +21,18 @@ function executeStatement(query, args = []) {
       /\(\$1->>(\d+)\)(?:::bigint)?|\(\$1->(\d+)\)/g,
       (_, textIndex, jsonIndex) => {
         const raw = args[Number(textIndex ?? jsonIndex)];
-        bound.push(Array.isArray(raw) ? JSON.stringify(raw) : raw ?? null);
+        bound.push(Array.isArray(raw) ? JSON.stringify(raw) : (raw ?? null));
         return "?";
       },
     );
   } else {
-    bound = args.map((value) => value === undefined ? null : Array.isArray(value) ? JSON.stringify(value) : value);
+    bound = args.map((value) =>
+      value === undefined
+        ? null
+        : Array.isArray(value)
+          ? JSON.stringify(value)
+          : value,
+    );
   }
   sql = translateSql(sql).trim();
   const stmt = sqlite.prepare(sql);
@@ -35,14 +41,19 @@ function executeStatement(query, args = []) {
     return { results: rows, meta: { changes: rows.length }, success: true };
   }
   const info = stmt.run(...bound);
-  return { results: [], meta: { changes: Number(info.changes ?? 0) }, success: true };
+  return {
+    results: [],
+    meta: { changes: Number(info.changes ?? 0) },
+    success: true,
+  };
 }
 
 function runStudyBatch(statements) {
   const out = [];
   sqlite.exec("BEGIN");
   try {
-    for (const { query, args } of statements) out.push(executeStatement(query, args));
+    for (const { query, args } of statements)
+      out.push(executeStatement(query, args));
     sqlite.exec("COMMIT");
     return out;
   } catch (error) {
@@ -75,9 +86,17 @@ const database = { prepare: (sql) => new Statement(sql) };
 
 export async function createGuestStudyFixture() {
   let beforeStudyBatch = null;
-  for (const file of (await readdir(new URL("../drizzle/", import.meta.url))).filter((name) => name.endsWith(".sql")).sort()) {
-    const sql = await readFile(new URL("../drizzle/" + file, import.meta.url), "utf8");
-    for (const statement of sql.split("--> statement-breakpoint").map((part) => part.trim()).filter(Boolean)) {
+  for (const file of (await readdir(new URL("../drizzle/", import.meta.url)))
+    .filter((name) => name.endsWith(".sql"))
+    .sort()) {
+    const sql = await readFile(
+      new URL("../drizzle/" + file, import.meta.url),
+      "utf8",
+    );
+    for (const statement of sql
+      .split("--> statement-breakpoint")
+      .map((part) => part.trim())
+      .filter(Boolean)) {
       sqlite.exec(statement);
     }
   }
@@ -100,7 +119,8 @@ export async function createGuestStudyFixture() {
         return Response.json(runStudyBatch(statements));
       }
       if (url.pathname === "/rest/v1/rpc/course_question_bank") {
-        const { course_id: course, exam_version: version } = await request.json();
+        const { course_id: course, exam_version: version } =
+          await request.json();
         return Response.json(await courseQuestionBank(course, version));
       }
       if (url.pathname === "/auth/v1/user") {

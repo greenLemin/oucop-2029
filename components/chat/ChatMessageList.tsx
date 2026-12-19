@@ -1,13 +1,6 @@
 "use client";
 
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -150,7 +143,11 @@ function BranchSwitcher({
   if (!info) return null;
   const { index, siblings } = info;
   return (
-    <div className="chat-branch-nav" role="group" aria-label="Response versions">
+    <div
+      className="chat-branch-nav"
+      role="group"
+      aria-label="Response versions"
+    >
       <button
         type="button"
         className="chat-branch-btn"
@@ -462,49 +459,53 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                           : `Answer: ${q.choices[result.answer]}.`}
                       </strong>{" "}
                       {result.rationale}
-                      {result.source && (() => {
-                        const parsedPdf = parseCoursePdfHref(result.source.href);
-                        const label = formatCitationLabel(
-                          cleanSourceLabel(result.source.label) || "Source",
-                          parsedPdf?.page,
-                        );
-                        return (
-                          <details>
-                            <summary>Check the evidence</summary>
-                            {parsedPdf ? (
-                              <button
-                                type="button"
-                                className="chat-citation-pill"
-                                onClick={(event) =>
-                                  onOpenCitation(
-                                    {
-                                      course: parsedPdf.course,
-                                      documentId: parsedPdf.documentId,
-                                      page: parsedPdf.page,
-                                      label:
-                                        cleanSourceLabel(result.source!.label) ||
-                                        label,
-                                    },
-                                    event.currentTarget,
-                                  )
-                                }
-                              >
-                                <FileText size={13} aria-hidden="true" />
-                                <span>{label}</span>
-                              </button>
-                            ) : (
-                              <a
-                                href={result.source.href}
-                                target="_blank"
-                                rel="noreferrer"
-                              >
-                                {label}
-                              </a>
-                            )}
-                            <p>{result.source.excerpt}</p>
-                          </details>
-                        );
-                      })()}
+                      {result.source &&
+                        (() => {
+                          const parsedPdf = parseCoursePdfHref(
+                            result.source.href,
+                          );
+                          const label = formatCitationLabel(
+                            cleanSourceLabel(result.source.label) || "Source",
+                            parsedPdf?.page,
+                          );
+                          return (
+                            <details>
+                              <summary>Check the evidence</summary>
+                              {parsedPdf ? (
+                                <button
+                                  type="button"
+                                  className="chat-citation-pill"
+                                  onClick={(event) =>
+                                    onOpenCitation(
+                                      {
+                                        course: parsedPdf.course,
+                                        documentId: parsedPdf.documentId,
+                                        page: parsedPdf.page,
+                                        label:
+                                          cleanSourceLabel(
+                                            result.source!.label,
+                                          ) || label,
+                                      },
+                                      event.currentTarget,
+                                    )
+                                  }
+                                >
+                                  <FileText size={13} aria-hidden="true" />
+                                  <span>{label}</span>
+                                </button>
+                              ) : (
+                                <a
+                                  href={result.source.href}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  {label}
+                                </a>
+                              )}
+                              <p>{result.source.excerpt}</p>
+                            </details>
+                          );
+                        })()}
                     </p>
                   )}
                 </fieldset>
@@ -645,7 +646,8 @@ export function ChatMessageList(props: Props) {
     [],
   );
   const handleOpenCheckpoint = useCallback(
-    (checkpoint: Checkpoint) => handlersRef.current.onOpenCheckpoint(checkpoint),
+    (checkpoint: Checkpoint) =>
+      handlersRef.current.onOpenCheckpoint(checkpoint),
     [],
   );
 
@@ -737,10 +739,7 @@ export function ChatMessageList(props: Props) {
 
         {hiddenCheckpoints.map((c) => (
           <div className="chat-checkpoint-divider" key={c.id}>
-            <button
-              type="button"
-              onClick={() => props.onOpenCheckpoint(c)}
-            >
+            <button type="button" onClick={() => props.onOpenCheckpoint(c)}>
               Earlier messages summarized
             </button>
           </div>

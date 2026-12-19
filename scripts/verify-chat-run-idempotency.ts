@@ -123,12 +123,10 @@ sqlite.exec(`
 
 let messageLookupCount = 0;
 const guestAdmissionState = { count: 0 };
-let batchHook:
-  | {
-      test: (items: SqliteStatement[]) => boolean;
-      run: () => void;
-    }
-  | null = null;
+let batchHook: {
+  test: (items: SqliteStatement[]) => boolean;
+  run: () => void;
+} | null = null;
 
 class SqliteStatement {
   constructor(
@@ -151,7 +149,9 @@ class SqliteStatement {
       trimmed.startsWith("SELECT") ||
       trimmed.startsWith("WITH") ||
       /\bRETURNING\b/i.test(this.sql);
-    const params = this.values as Array<null | number | bigint | string | Uint8Array>;
+    const params = this.values as Array<
+      null | number | bigint | string | Uint8Array
+    >;
     if (returnsRows) {
       const results = stmt.all(...params) as T[];
       return { results, meta: { changes: results.length }, success: true };
@@ -231,7 +231,8 @@ registerHooks({
       return {
         format: "module",
         shortCircuit: true,
-        source: "export const study = globalThis.__VERIFY_STUDY__; export const database = () => ({});",
+        source:
+          "export const study = globalThis.__VERIFY_STUDY__; export const database = () => ({});",
       };
     }
     if (url === "verify:account") {
@@ -295,13 +296,23 @@ sqlite
 
 function counts() {
   return {
-    runs: (sqlite.prepare("SELECT COUNT(*) AS c FROM chat_runs").get() as { c: number }).c,
-    users: (sqlite
-      .prepare("SELECT COUNT(*) AS c FROM chat_messages WHERE role='user'")
-      .get() as { c: number }).c,
-    assistants: (sqlite
-      .prepare("SELECT COUNT(*) AS c FROM chat_messages WHERE role='assistant'")
-      .get() as { c: number }).c,
+    runs: (
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_runs").get() as {
+        c: number;
+      }
+    ).c,
+    users: (
+      sqlite
+        .prepare("SELECT COUNT(*) AS c FROM chat_messages WHERE role='user'")
+        .get() as { c: number }
+    ).c,
+    assistants: (
+      sqlite
+        .prepare(
+          "SELECT COUNT(*) AS c FROM chat_messages WHERE role='assistant'",
+        )
+        .get() as { c: number }
+    ).c,
   };
 }
 
@@ -388,7 +399,8 @@ const pendingInput = {
 };
 const pendingRun = await beginRun(OWNER, PENDING_THREAD, pendingInput);
 assert.equal(pendingRun.replay, false);
-if ("replay" in pendingRun && pendingRun.replay) throw new Error("unexpected replay");
+if ("replay" in pendingRun && pendingRun.replay)
+  throw new Error("unexpected replay");
 const countsBeforePendingReplay = counts();
 const pendingResponsePromise = startRun(
   new Request("http://localhost/api/chat"),
@@ -448,7 +460,13 @@ sqlite
   .prepare(
     "INSERT INTO chat_messages(id,thread_id,parent_id,role,text,status,payload,created_at) VALUES (?,?,NULL,'user',?,'complete',?,?)",
   )
-  .run(userTurn, REGEN_THREAD, "Original prompt", JSON.stringify({ text: "Original prompt" }), now);
+  .run(
+    userTurn,
+    REGEN_THREAD,
+    "Original prompt",
+    JSON.stringify({ text: "Original prompt" }),
+    now,
+  );
 sqlite
   .prepare(
     "INSERT INTO chat_messages(id,thread_id,parent_id,role,text,status,payload,created_at) VALUES (?,?,?,'assistant',?,'complete',?,?)",
@@ -462,7 +480,8 @@ const regenInput = {
 };
 const regenFirst = await beginRun(OWNER, REGEN_THREAD, regenInput);
 assert.equal(regenFirst.replay, false);
-if ("replay" in regenFirst && regenFirst.replay) throw new Error("unexpected replay");
+if ("replay" in regenFirst && regenFirst.replay)
+  throw new Error("unexpected replay");
 const beforeRegenReplay = counts();
 const regenReplay = await beginRun(OWNER, REGEN_THREAD, regenInput);
 assert.equal(regenReplay.replay, true);
@@ -471,7 +490,6 @@ assert.equal(regenReplay.userId, userTurn);
 assert.equal(regenReplay.text, "Original prompt");
 assert.deepEqual(counts(), beforeRegenReplay);
 
-
 async function expectConflict(fn: () => Promise<unknown>, label: string) {
   let caught: unknown;
   try {
@@ -479,7 +497,10 @@ async function expectConflict(fn: () => Promise<unknown>, label: string) {
   } catch (error) {
     caught = error;
   }
-  assert.ok(isFinalsError(caught), `${label}: expected FinalsError, got ${String(caught)}`);
+  assert.ok(
+    isFinalsError(caught),
+    `${label}: expected FinalsError, got ${String(caught)}`,
+  );
   assert.equal(caught.status, 409, `${label}: expected 409`);
 }
 
@@ -492,7 +513,14 @@ const mismatchCases: Array<[string, Record<string, unknown>]> = [
   ["studyContext", { studyContext: { label: "Other", context: "Different" } }],
   [
     "preferences",
-    { preferences: { mode: "quiz", depth: "brief", count: 3, difficulty: "challenge" } },
+    {
+      preferences: {
+        mode: "quiz",
+        depth: "brief",
+        count: 3,
+        difficulty: "challenge",
+      },
+    },
   ],
   ["attachmentIds", { attachmentIds: [crypto.randomUUID()] }],
   ["sourceIds", { sourceIds: ["other-source"] }],
@@ -516,17 +544,14 @@ for (const [label, patch] of mismatchCases) {
 }
 assert.deepEqual(counts(), countsBeforeMismatch);
 
-
 // Replay still validates the model/effort and applies guest write admission;
 // invalid or mismatched replay requests do not consume guest admission budget.
 await expectConflict(
   () =>
-    startRun(
-      new Request("http://localhost/api/chat"),
-      OWNER,
-      THREAD,
-      { ...input, model: "other-model" },
-    ),
+    startRun(new Request("http://localhost/api/chat"), OWNER, THREAD, {
+      ...input,
+      model: "other-model",
+    }),
   "replay model validation",
 );
 const guestScope = {
@@ -597,7 +622,8 @@ for (const status of ["interrupted", "cancelled"] as const) {
   };
   const stateRun = await beginRun(OWNER, STATE_THREAD, stateInput);
   assert.equal(stateRun.replay, false);
-  if ("replay" in stateRun && stateRun.replay) throw new Error("unexpected replay");
+  if ("replay" in stateRun && stateRun.replay)
+    throw new Error("unexpected replay");
   sqlite
     .prepare("UPDATE chat_runs SET status=?, updated_at=? WHERE id=?")
     .run(status, Date.now(), stateInput.id);
@@ -637,7 +663,13 @@ sqlite
   .prepare(
     "INSERT INTO chat_messages(id,thread_id,parent_id,role,text,status,payload,created_at) VALUES (?,?,NULL,'user',?,'complete',?,?)",
   )
-  .run(editTarget, EDIT_THREAD, "Original edit target", JSON.stringify({ text: "Original edit target" }), now);
+  .run(
+    editTarget,
+    EDIT_THREAD,
+    "Original edit target",
+    JSON.stringify({ text: "Original edit target" }),
+    now,
+  );
 const editInput = {
   id: crypto.randomUUID(),
   editId: editTarget,
@@ -647,7 +679,8 @@ const editInput = {
 };
 const editFirst = await beginRun(OWNER, EDIT_THREAD, editInput);
 assert.equal(editFirst.replay, false);
-if ("replay" in editFirst && editFirst.replay) throw new Error("unexpected replay");
+if ("replay" in editFirst && editFirst.replay)
+  throw new Error("unexpected replay");
 const afterEditCounts = counts();
 const editReplay = await beginRun(OWNER, EDIT_THREAD, editInput);
 assert.equal(editReplay.replay, true);
@@ -661,14 +694,16 @@ await expectConflict(
   "edit mismatch",
 );
 await expectConflict(
-  () => beginRun(OWNER, EDIT_THREAD, { ...editInput, editId: crypto.randomUUID() }),
+  () =>
+    beginRun(OWNER, EDIT_THREAD, { ...editInput, editId: crypto.randomUUID() }),
   "editId mismatch",
 );
 assert.deepEqual(counts(), afterEditCounts);
 
 // Regenerate replay validation compares regenerate options too.
 await expectConflict(
-  () => getRunReplay(OWNER, REGEN_THREAD, { ...regenInput, model: "other-model" }),
+  () =>
+    getRunReplay(OWNER, REGEN_THREAD, { ...regenInput, model: "other-model" }),
   "regenerate model mismatch",
 );
 await expectConflict(
@@ -676,14 +711,23 @@ await expectConflict(
   "regenerate effort mismatch",
 );
 await expectConflict(
-  () => getRunReplay(OWNER, REGEN_THREAD, { ...regenInput, regenerateId: crypto.randomUUID() }),
+  () =>
+    getRunReplay(OWNER, REGEN_THREAD, {
+      ...regenInput,
+      regenerateId: crypto.randomUUID(),
+    }),
   "regenerate id mismatch",
 );
 await expectConflict(
   () =>
     getRunReplay(OWNER, REGEN_THREAD, {
       ...regenInput,
-      preferences: { mode: "quiz", depth: "brief", count: 3, difficulty: "challenge" },
+      preferences: {
+        mode: "quiz",
+        depth: "brief",
+        count: 3,
+        difficulty: "challenge",
+      },
     }),
   "regenerate preferences mismatch",
 );
@@ -745,7 +789,12 @@ function completeStoredRun(
 
 // Regenerate after an edit inherits editId into the stored regenerate payload;
 // client retries send only regenerateId + settings and must still replay.
-completeStoredRun(EDIT_THREAD, editInput.id, editFirst.assistantId, "Edited answer");
+completeStoredRun(
+  EDIT_THREAD,
+  editInput.id,
+  editFirst.assistantId,
+  "Edited answer",
+);
 const editRegenInput = {
   id: crypto.randomUUID(),
   regenerateId: editFirst.assistantId,
@@ -755,11 +804,15 @@ const editRegenInput = {
 };
 const editRegen = await beginRun(OWNER, EDIT_THREAD, editRegenInput);
 assert.equal(editRegen.replay, false);
-if ("replay" in editRegen && editRegen.replay) throw new Error("unexpected replay");
+if ("replay" in editRegen && editRegen.replay)
+  throw new Error("unexpected replay");
 const editRegenRow = sqlite
   .prepare("SELECT payload FROM chat_runs WHERE id=?")
   .get(editRegenInput.id) as { payload: string };
-const editRegenPayload = JSON.parse(editRegenRow.payload) as Record<string, unknown>;
+const editRegenPayload = JSON.parse(editRegenRow.payload) as Record<
+  string,
+  unknown
+>;
 assert.equal(editRegenPayload.editId, editTarget);
 assert.equal(editRegenPayload.regenerateId, editFirst.assistantId);
 const afterEditRegenCounts = counts();
@@ -798,7 +851,12 @@ await expectConflict(
   () =>
     getRunReplay(OWNER, EDIT_THREAD, {
       ...editRegenInput,
-      preferences: { mode: "quiz", depth: "brief", count: 3, difficulty: "challenge" },
+      preferences: {
+        mode: "quiz",
+        depth: "brief",
+        count: 3,
+        difficulty: "challenge",
+      },
     }),
   "regenerate-after-edit preferences mismatch",
 );
@@ -828,9 +886,15 @@ const quizInput = {
 };
 const quizFirst = await beginRun(OWNER, QUIZ_THREAD, quizInput);
 assert.equal(quizFirst.replay, false);
-if ("replay" in quizFirst && quizFirst.replay) throw new Error("unexpected replay");
+if ("replay" in quizFirst && quizFirst.replay)
+  throw new Error("unexpected replay");
 assert.equal(quizFirst.text, "Quiz me on this answer.");
-completeStoredRun(QUIZ_THREAD, quizInput.id, quizFirst.assistantId, "Quiz answer");
+completeStoredRun(
+  QUIZ_THREAD,
+  quizInput.id,
+  quizFirst.assistantId,
+  "Quiz answer",
+);
 const quizRegenInput = {
   id: crypto.randomUUID(),
   regenerateId: quizFirst.assistantId,
@@ -840,11 +904,15 @@ const quizRegenInput = {
 };
 const quizRegen = await beginRun(OWNER, QUIZ_THREAD, quizRegenInput);
 assert.equal(quizRegen.replay, false);
-if ("replay" in quizRegen && quizRegen.replay) throw new Error("unexpected replay");
+if ("replay" in quizRegen && quizRegen.replay)
+  throw new Error("unexpected replay");
 const quizRegenRow = sqlite
   .prepare("SELECT payload FROM chat_runs WHERE id=?")
   .get(quizRegenInput.id) as { payload: string };
-const quizRegenPayload = JSON.parse(quizRegenRow.payload) as Record<string, unknown>;
+const quizRegenPayload = JSON.parse(quizRegenRow.payload) as Record<
+  string,
+  unknown
+>;
 assert.equal(quizRegenPayload.quizFromId, quizInput.quizFromId);
 assert.equal(quizRegenPayload.regenerateId, quizFirst.assistantId);
 const afterQuizRegenCounts = counts();
@@ -897,9 +965,15 @@ const drillInput = {
 };
 const drillFirst = await beginRun(OWNER, DRILL_THREAD, drillInput);
 assert.equal(drillFirst.replay, false);
-if ("replay" in drillFirst && drillFirst.replay) throw new Error("unexpected replay");
+if ("replay" in drillFirst && drillFirst.replay)
+  throw new Error("unexpected replay");
 assert.equal(drillFirst.text, "Help me practice the concepts I missed.");
-completeStoredRun(DRILL_THREAD, drillInput.id, drillFirst.assistantId, "Drill answer");
+completeStoredRun(
+  DRILL_THREAD,
+  drillInput.id,
+  drillFirst.assistantId,
+  "Drill answer",
+);
 const drillRegenInput = {
   id: crypto.randomUUID(),
   regenerateId: drillFirst.assistantId,
@@ -909,11 +983,15 @@ const drillRegenInput = {
 };
 const drillRegen = await beginRun(OWNER, DRILL_THREAD, drillRegenInput);
 assert.equal(drillRegen.replay, false);
-if ("replay" in drillRegen && drillRegen.replay) throw new Error("unexpected replay");
+if ("replay" in drillRegen && drillRegen.replay)
+  throw new Error("unexpected replay");
 const drillRegenRow = sqlite
   .prepare("SELECT payload FROM chat_runs WHERE id=?")
   .get(drillRegenInput.id) as { payload: string };
-const drillRegenPayload = JSON.parse(drillRegenRow.payload) as Record<string, unknown>;
+const drillRegenPayload = JSON.parse(drillRegenRow.payload) as Record<
+  string,
+  unknown
+>;
 assert.equal(drillRegenPayload.drillQuizId, drillInput.drillQuizId);
 assert.equal(drillRegenPayload.regenerateId, drillFirst.assistantId);
 const afterDrillRegenCounts = counts();
@@ -978,14 +1056,22 @@ let raceWinnerAfter: unknown;
 batchHook = {
   test: (items) =>
     items.some((item) =>
-      item.sql.includes("UPDATE chat_threads SET title=?,head_id=?,active_run_id=?"),
+      item.sql.includes(
+        "UPDATE chat_threads SET title=?,head_id=?,active_run_id=?",
+      ),
     ),
   run: () => {
     sqlite
       .prepare(
         "UPDATE chat_threads SET title=?,head_id=?,active_run_id=?,revision=revision+1,updated_at=? WHERE id=?",
       )
-      .run("Concurrent race prompt", raceWinnerAssistant, raceInput.id, now, RACE_A);
+      .run(
+        "Concurrent race prompt",
+        raceWinnerAssistant,
+        raceInput.id,
+        now,
+        RACE_A,
+      );
     sqlite
       .prepare(
         "INSERT INTO chat_messages(id,thread_id,parent_id,role,text,status,payload,created_at) VALUES (?,?,NULL,'user',?,'complete',?,?)",
@@ -1011,7 +1097,9 @@ batchHook = {
         raceInput.effort,
         racePayload,
       );
-    raceWinnerAfter = sqlite.prepare("SELECT * FROM chat_threads WHERE id=?").get(RACE_A);
+    raceWinnerAfter = sqlite
+      .prepare("SELECT * FROM chat_threads WHERE id=?")
+      .get(RACE_A);
   },
 };
 const raceBefore = {
@@ -1019,7 +1107,10 @@ const raceBefore = {
   b: sqlite.prepare("SELECT * FROM chat_threads WHERE id=?").get(RACE_B),
   counts: counts(),
 };
-await expectConflict(() => beginRun(OWNER, RACE_B, raceInput), "concurrent race loser");
+await expectConflict(
+  () => beginRun(OWNER, RACE_B, raceInput),
+  "concurrent race loser",
+);
 batchHook = null;
 assert.deepEqual(
   sqlite.prepare("SELECT * FROM chat_threads WHERE id=?").get(RACE_B),
@@ -1032,16 +1123,26 @@ assert.deepEqual(
   "winner thread state must remain intact",
 );
 assert.equal(
-  (sqlite.prepare("SELECT COUNT(*) AS c FROM chat_messages WHERE thread_id=?").get(RACE_B) as { c: number }).c,
+  (
+    sqlite
+      .prepare("SELECT COUNT(*) AS c FROM chat_messages WHERE thread_id=?")
+      .get(RACE_B) as { c: number }
+  ).c,
   0,
   "loser must not insert messages",
 );
 assert.equal(
-  (sqlite.prepare("SELECT COUNT(*) AS c FROM chat_runs WHERE thread_id=?").get(RACE_B) as { c: number }).c,
+  (
+    sqlite
+      .prepare("SELECT COUNT(*) AS c FROM chat_runs WHERE thread_id=?")
+      .get(RACE_B) as { c: number }
+  ).c,
   0,
   "loser must not insert runs",
 );
-const raceRunRow = sqlite.prepare("SELECT * FROM chat_runs WHERE id=?").get(raceInput.id) as Record<string, unknown>;
+const raceRunRow = sqlite
+  .prepare("SELECT * FROM chat_runs WHERE id=?")
+  .get(raceInput.id) as Record<string, unknown>;
 assert.equal(raceRunRow.thread_id, RACE_A);
 assert.equal(raceRunRow.assistant_id, raceWinnerAssistant);
 
@@ -1082,6 +1183,9 @@ assert.equal(
   afterCancelCount,
   "disconnected replay must stop polling and clean its timer",
 );
-assert.ok(afterCancelCount <= 2, `expected polling to stop quickly, saw ${afterCancelCount}`);
+assert.ok(
+  afterCancelCount <= 2,
+  `expected polling to stop quickly, saw ${afterCancelCount}`,
+);
 
 console.log("Chat run idempotency and lost-response retry checks passed.");

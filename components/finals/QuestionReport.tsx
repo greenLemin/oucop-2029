@@ -40,7 +40,12 @@ function ReportModal({
   onSubmit: () => void;
 }) {
   return (
-    <ModalDialog open={open} locked={busy} title="Report a question issue" onClose={() => !busy && onClose()}>
+    <ModalDialog
+      open={open}
+      locked={busy}
+      title="Report a question issue"
+      onClose={() => !busy && onClose()}
+    >
       <form
         className="form-stack"
         style={{ marginTop: 0 }}
@@ -50,14 +55,19 @@ function ReportModal({
         }}
       >
         <p className="app-dialog-copy">
-          Tell us what needs a second look so we can verify it against course materials.
+          Tell us what needs a second look so we can verify it against course
+          materials.
         </p>
         <fieldset className="answers" style={{ gap: ".45rem" }}>
           <legend className="sr-only">Report reason</legend>
           {Object.entries(categories).map(([value, label]) => {
             const active = category === value;
             return (
-              <label key={value} className={"answer compact" + (active ? " selected" : "")} style={{ alignItems: "center" }}>
+              <label
+                key={value}
+                className={"answer compact" + (active ? " selected" : "")}
+                style={{ alignItems: "center" }}
+              >
                 <input
                   type="radio"
                   name="report-category"
@@ -69,7 +79,12 @@ function ReportModal({
                 <span
                   className="answer-badge"
                   aria-hidden="true"
-                  style={{ width: "1.35rem", height: "1.35rem", borderRadius: "9999px", marginTop: 0 }}
+                  style={{
+                    width: "1.35rem",
+                    height: "1.35rem",
+                    borderRadius: "9999px",
+                    marginTop: 0,
+                  }}
                 >
                   {active ? <Check size={12} strokeWidth={2.5} /> : null}
                 </span>
@@ -80,7 +95,12 @@ function ReportModal({
         </fieldset>
         {error && <Notice error>{error}</Notice>}
         <div className="app-dialog-actions">
-          <button type="button" className="button secondary" disabled={busy} onClick={onClose}>
+          <button
+            type="button"
+            className="button secondary"
+            disabled={busy}
+            onClick={onClose}
+          >
             Cancel
           </button>
           <button type="submit" className="button primary" disabled={busy}>
@@ -130,11 +150,15 @@ export function QuestionReport({
     let attempts = 0;
     let timer: number | null = null;
     let visibleElapsedMs = 0;
-    let visibleSince: number | null = document.visibilityState === "hidden" ? null : Date.now();
+    let visibleSince: number | null =
+      document.visibilityState === "hidden" ? null : Date.now();
     let effectController: AbortController | null = null;
 
     function currentElapsedMs() {
-      return visibleElapsedMs + (visibleSince === null ? 0 : Date.now() - visibleSince);
+      return (
+        visibleElapsedMs +
+        (visibleSince === null ? 0 : Date.now() - visibleSince)
+      );
     }
 
     function clearPendingTimer() {
@@ -145,7 +169,12 @@ export function QuestionReport({
     }
 
     function scheduleNext() {
-      if (cancelled || stopped || timer !== null || document.visibilityState === "hidden") {
+      if (
+        cancelled ||
+        stopped ||
+        timer !== null ||
+        document.visibilityState === "hidden"
+      ) {
         return;
       }
       const delay = nextPollDelayMs(attempts, currentElapsedMs());
@@ -172,7 +201,12 @@ export function QuestionReport({
       try {
         const next = await getData<Report>(
           course,
-          { view: "question-report", id: currentReportId, attemptId, qid: questionId },
+          {
+            view: "question-report",
+            id: currentReportId,
+            attemptId,
+            qid: questionId,
+          },
           controller.signal,
         );
         if (cancelled) return;
@@ -251,7 +285,10 @@ export function QuestionReport({
         controller.signal,
       );
       setReport(next);
-      if (!isPendingReportStatus(next.status) || next.status !== report.status) {
+      if (
+        !isPendingReportStatus(next.status) ||
+        next.status !== report.status
+      ) {
         setPollState("active");
       } else {
         setPollState("timed_out");
@@ -290,12 +327,20 @@ export function QuestionReport({
   }
 
   if (report) {
-    const pollingStopped = isPendingReportStatus(report.status) && pollState !== "active";
+    const pollingStopped =
+      isPendingReportStatus(report.status) && pollState !== "active";
     return (
       <div style={{ width: "100%", marginTop: ".5rem" }}>
         <Notice>{report.detail ?? "The report is being reviewed."}</Notice>
         {pollingStopped && (
-          <div style={{ marginTop: ".45rem", display: "grid", gap: ".45rem", justifyItems: "start" }}>
+          <div
+            style={{
+              marginTop: ".45rem",
+              display: "grid",
+              gap: ".45rem",
+              justifyItems: "start",
+            }}
+          >
             <Notice error={pollState === "error"}>
               {pollState === "error"
                 ? pollError || "Automatic status checks paused."
@@ -315,7 +360,11 @@ export function QuestionReport({
           <a
             className="text-link"
             style={{ display: "inline-block", marginTop: ".4rem" }}
-            href={attemptLink(course, attemptId) + "&question=" + encodeURIComponent(questionId)}
+            href={
+              attemptLink(course, attemptId) +
+              "&question=" +
+              encodeURIComponent(questionId)
+            }
           >
             View corrected feedback
           </a>
@@ -326,7 +375,11 @@ export function QuestionReport({
 
   return (
     <>
-      <button type="button" className="button ghost small" onClick={() => setOpen(true)}>
+      <button
+        type="button"
+        className="button ghost small"
+        onClick={() => setOpen(true)}
+      >
         <Flag size={14} aria-hidden="true" />
         Report issue
       </button>
@@ -380,7 +433,11 @@ export function GuestQuestionReport({
 
   return (
     <>
-      <button type="button" className="button ghost small" onClick={() => setOpen(true)}>
+      <button
+        type="button"
+        className="button ghost small"
+        onClick={() => setOpen(true)}
+      >
         <Flag size={14} aria-hidden="true" />
         Report issue
       </button>

@@ -17,18 +17,23 @@ export type PdfStorageBucket = {
   put?(key: string, value: Uint8Array): Promise<void>;
 };
 
-export const PDF_CACHE_CONTROL = "private, max-age=86400, stale-while-revalidate=604800";
+export const PDF_CACHE_CONTROL =
+  "private, max-age=86400, stale-while-revalidate=604800";
 
 export function pdfObjectKey(
   course: string,
   document: Pick<Document, "id" | "sha256">,
 ) {
-  return "finals/" + course + "/" + document.id + "/" + document.sha256 + ".pdf";
+  return (
+    "finals/" + course + "/" + document.id + "/" + document.sha256 + ".pdf"
+  );
 }
 
 export async function sha256Hex(bytes: BufferSource) {
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  return Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join(
+    "",
+  );
 }
 
 export async function verifyStoredPdfWithBucket(
@@ -39,19 +44,25 @@ export async function verifyStoredPdfWithBucket(
   const object = await bucket.get(key);
   if (!object) return false;
   if (object.size !== document.bytes) {
-    const body = object.body as { cancel?: () => Promise<void> | void } | null | undefined;
+    const body = object.body as
+      { cancel?: () => Promise<void> | void } | null | undefined;
     await body?.cancel?.();
     return false;
   }
   if (!object.arrayBuffer) return false;
-  return await sha256Hex(await object.arrayBuffer()) === document.sha256;
+  return (await sha256Hex(await object.arrayBuffer())) === document.sha256;
 }
 
-export function matchesIfNoneMatch(header: string | null | undefined, etag: string) {
+export function matchesIfNoneMatch(
+  header: string | null | undefined,
+  etag: string,
+) {
   if (!header) return false;
   const trimmed = header.trim();
   if (trimmed === "*") return true;
-  return trimmed.split(",").some((part) => part.trim().replace(/^W\//i, "") === etag);
+  return trimmed
+    .split(",")
+    .some((part) => part.trim().replace(/^W\//i, "") === etag);
 }
 
 export async function servePdfFromBucket(
@@ -81,7 +92,9 @@ export async function servePdfFromBucket(
   let start = 0;
   let end = document.bytes - 1;
   if (match) {
-    start = match[1] ? Number(match[1]) : Math.max(0, document.bytes - Number(match[2]));
+    start = match[1]
+      ? Number(match[1])
+      : Math.max(0, document.bytes - Number(match[2]));
     end = match[1] && match[2] ? Math.min(end, Number(match[2])) : end;
     if (start > end) {
       return new Response(null, {
@@ -100,7 +113,9 @@ export async function servePdfFromBucket(
     headers: {
       "Content-Type": "application/pdf",
       "Accept-Ranges": "bytes",
-      ...(match ? { "Content-Range": `bytes ${start}-${end}/${object.size}` } : {}),
+      ...(match
+        ? { "Content-Range": `bytes ${start}-${end}/${object.size}` }
+        : {}),
       "Content-Length": String(end - start + 1),
       "Content-Disposition":
         (download ? "attachment" : "inline") +

@@ -67,10 +67,7 @@
       "documentId": "l22-23-eicosanoids-adrenal-study-deck",
       "page": 14,
       "query": "Which G proteins couple PGI2 and TXA2 receptors, and how do their platelet effects differ?",
-      "facts": [
-        "IP | PGI₂ | Gs → ↑ cAMP",
-        "TP | TXA₂ | Gq → ↑ Ca²⁺"
-      ],
+      "facts": ["IP | PGI₂ | Gs → ↑ cAMP", "TP | TXA₂ | Gq → ↑ Ca²⁺"],
       "purpose": "Renamed PDA study deck; test prostanoid receptor coupling."
     },
     {

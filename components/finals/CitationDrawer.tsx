@@ -21,7 +21,11 @@ import {
   FileText,
   X,
 } from "lucide-react";
-import { Group as ResizablePanelGroup, Panel as ResizablePanel, Separator as ResizableSeparator } from "react-resizable-panels";
+import {
+  Group as ResizablePanelGroup,
+  Panel as ResizablePanel,
+  Separator as ResizableSeparator,
+} from "react-resizable-panels";
 import {
   clampPageNumber,
   isDrawerEscapeFocus,
@@ -43,7 +47,10 @@ import {
 import { PdfPageCanvas } from "./PdfPageCanvas";
 import styles from "./CitationDrawer.module.css";
 
-export { useCitationDrawer, type CitationRequest } from "./citation-drawer-context";
+export {
+  useCitationDrawer,
+  type CitationRequest,
+} from "./citation-drawer-context";
 
 type PageTextResponse = {
   documentId: string;
@@ -135,7 +142,9 @@ function MobileCitationDialog({
     }
     const activeElement = document.activeElement as HTMLElement | null;
     const currentIndex =
-      activeElement && dialog.contains(activeElement) ? focusables.indexOf(activeElement) : -1;
+      activeElement && dialog.contains(activeElement)
+        ? focusables.indexOf(activeElement)
+        : -1;
     const wrapIndex = resolveNextTrapFocusIndex(
       currentIndex,
       focusables.length,
@@ -185,7 +194,13 @@ function MobileCitationDialog({
   );
 }
 
-function HighlightedPageText({ text, query }: { text: string; query?: string }) {
+function HighlightedPageText({
+  text,
+  query,
+}: {
+  text: string;
+  query?: string;
+}) {
   const trimmed = query?.trim() ?? "";
   if (!trimmed || trimmed.length < 2) return <>{text}</>;
   const lowerText = text.toLowerCase();
@@ -198,7 +213,11 @@ function HighlightedPageText({ text, query }: { text: string; query?: string }) 
     if (matchIndex > start) {
       parts.push(text.slice(start, matchIndex));
     }
-    parts.push(<mark key={key++}>{text.slice(matchIndex, matchIndex + trimmed.length)}</mark>);
+    parts.push(
+      <mark key={key++}>
+        {text.slice(matchIndex, matchIndex + trimmed.length)}
+      </mark>,
+    );
     start = matchIndex + trimmed.length;
     matchIndex = lowerText.indexOf(lowerQuery, start);
   }
@@ -218,10 +237,13 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     getDesktopSnapshot,
     getDesktopServerSnapshot,
   );
-  const [activeCitation, setActiveCitation] = useState<CitationRequest | null>(null);
+  const [activeCitation, setActiveCitation] = useState<CitationRequest | null>(
+    null,
+  );
   const [currentPage, setCurrentPage] = useState(1);
   const [pageInput, setPageInput] = useState("1");
-  const [totalPagesState, setTotalPagesState] = useState<DocumentTotalState>(null);
+  const [totalPagesState, setTotalPagesState] =
+    useState<DocumentTotalState>(null);
   const [tab, setTab] = useState<CitationTab>("pdf");
   const [zoom, setZoom] = useState(100);
   const [drawerWidthPct, setDrawerWidthPct] = useState(48);
@@ -249,8 +271,10 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     : "";
   const pageKey = activeCitation ? `${docKey}::${currentPage}` : "";
   const activePageText = pageTextState?.key === pageKey ? pageTextState : null;
-  const totalPages = totalPagesState?.key === docKey ? totalPagesState.total : null;
-  const resolvedTotalPages = totalPages ?? activePageText?.data?.totalPages ?? null;
+  const totalPages =
+    totalPagesState?.key === docKey ? totalPagesState.total : null;
+  const resolvedTotalPages =
+    totalPages ?? activePageText?.data?.totalPages ?? null;
 
   const closeCitation = useCallback(() => {
     const trigger = triggerRef.current;
@@ -263,7 +287,8 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     (request: CitationRequest, trigger?: HTMLElement | null) => {
       const targetTrigger =
         trigger ??
-        (typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+        (typeof document !== "undefined" &&
+        document.activeElement instanceof HTMLElement
           ? document.activeElement
           : null);
       if (targetTrigger && !targetTrigger.closest("[data-citation-drawer]")) {
@@ -273,7 +298,9 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
       const knownTotal =
         totalPagesState?.key === requestDocKey ? totalPagesState.total : null;
       const requestedPage =
-        request.page && Number.isInteger(request.page) && request.page > 0 ? request.page : 1;
+        request.page && Number.isInteger(request.page) && request.page > 0
+          ? request.page
+          : 1;
       const nextPage = clampPageNumber(requestedPage, knownTotal);
       pendingFocusRef.current = null;
       setActiveCitation(request);
@@ -308,7 +335,8 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!activeCitation || !isDesktop) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || hasOpenTopLayer()) return;
+      if (event.key !== "Escape" || event.defaultPrevented || hasOpenTopLayer())
+        return;
       if (
         !isDrawerEscapeFocus(
           event.target,
@@ -343,7 +371,9 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
 
     const applyReportedTotal = (total: number) => {
       if (!Number.isInteger(total) || total < 1) return;
-      setTotalPagesState((prev) => mergeDocumentTotal(prev, requestDocKey, total));
+      setTotalPagesState((prev) =>
+        mergeDocumentTotal(prev, requestDocKey, total),
+      );
       const clamped = clampPageNumber(currentPage, total);
       if (clamped !== currentPage) {
         setCurrentPage(clamped);
@@ -353,15 +383,16 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
 
     fetch(url, { signal: controller.signal })
       .then(async (res) => {
-        const body = (await res.json()) as PageTextResponse | PageTextErrorResponse;
+        const body = (await res.json()) as
+          PageTextResponse | PageTextErrorResponse;
         if (controller.signal.aborted) return;
         if (!res.ok) {
-          const errMsg = "error" in body && body.error ? body.error : "Indexed page text is unavailable.";
+          const errMsg =
+            "error" in body && body.error
+              ? body.error
+              : "Indexed page text is unavailable.";
           setPageTextState({ key: requestKey, error: errMsg });
-          if (
-            "totalPages" in body &&
-            typeof body.totalPages === "number"
-          ) {
+          if ("totalPages" in body && typeof body.totalPages === "number") {
             applyReportedTotal(body.totalPages);
           }
           return;
@@ -374,7 +405,10 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
         if (controller.signal.aborted) return;
         setPageTextState({
           key: requestKey,
-          error: cause instanceof Error ? cause.message : "Could not load indexed page text.",
+          error:
+            cause instanceof Error
+              ? cause.message
+              : "Could not load indexed page text.",
         });
       });
 
@@ -440,7 +474,8 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     [activeCitation, currentPage, openCitation, closeCitation],
   );
 
-  const activePdfUnavailable = pdfUnavailable?.key === docKey ? pdfUnavailable : null;
+  const activePdfUnavailable =
+    pdfUnavailable?.key === docKey ? pdfUnavailable : null;
   const resolvedTitle =
     activePageText?.data?.title || activeCitation?.label || "Course document";
   const pdfBaseUrl = activeCitation
@@ -475,7 +510,11 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
       <header className={styles.header}>
         <div className={styles.titleGroup}>
           <FileText size={16} className={styles.titleIcon} aria-hidden="true" />
-          <h2 id="citation-drawer-title" className={styles.title} title={resolvedTitle}>
+          <h2
+            id="citation-drawer-title"
+            className={styles.title}
+            title={resolvedTitle}
+          >
             {resolvedTitle}
           </h2>
         </div>
@@ -588,18 +627,23 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
               onChange={(event) => setPageInput(event.target.value)}
               onBlur={() => {
                 const parsed = Number.parseInt(pageInput, 10);
-                if (Number.isInteger(parsed) && parsed !== currentPage) goToPage(parsed);
+                if (Number.isInteger(parsed) && parsed !== currentPage)
+                  goToPage(parsed);
                 else setPageInput(String(currentPage));
               }}
               className={styles.pageInput}
             />
-            {resolvedTotalPages !== null && <span>of {resolvedTotalPages}</span>}
+            {resolvedTotalPages !== null && (
+              <span>of {resolvedTotalPages}</span>
+            )}
           </form>
 
           <button
             type="button"
             className={styles.navBtn}
-            disabled={resolvedTotalPages !== null && currentPage >= resolvedTotalPages}
+            disabled={
+              resolvedTotalPages !== null && currentPage >= resolvedTotalPages
+            }
             onClick={() => goToPage(currentPage + 1)}
             aria-label="Next page"
           >
@@ -609,7 +653,11 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
         </div>
 
         {tab === "pdf" && (
-          <div className={styles.zoomGroup} role="group" aria-label="Zoom controls">
+          <div
+            className={styles.zoomGroup}
+            role="group"
+            aria-label="Zoom controls"
+          >
             <button
               type="button"
               className={styles.zoomBtn}
@@ -637,7 +685,11 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
       <div className={styles.stage}>
         {activePdfUnavailable && (
           <div className={styles.recoveryNotice} role="status">
-            <AlertCircle size={16} className={styles.recoveryIcon} aria-hidden="true" />
+            <AlertCircle
+              size={16}
+              className={styles.recoveryIcon}
+              aria-hidden="true"
+            />
             <span>{activePdfUnavailable.message}</span>
           </div>
         )}
@@ -651,7 +703,8 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
         >
           {activePdfUnavailable ? (
             <div className={styles.loadingState}>
-              Switch to <strong>Page text</strong> to read the indexed lecture slide.
+              Switch to <strong>Page text</strong> to read the indexed lecture
+              slide.
             </div>
           ) : (
             <PdfPageCanvas
@@ -708,7 +761,8 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     <CitationDrawerContext.Provider value={contextValue}>
       <div
         className={
-          styles.workspaceShell + (isOpen && isDesktop ? ` ${styles.workspaceShellOpen}` : "")
+          styles.workspaceShell +
+          (isOpen && isDesktop ? ` ${styles.workspaceShellOpen}` : "")
         }
         style={shellStyle}
       >

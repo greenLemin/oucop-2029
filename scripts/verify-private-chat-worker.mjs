@@ -89,7 +89,10 @@ const worker = new Miniflare({
     ) {
       handoffModels.push(body.model);
       if (body.model === "Qwen3.8 Flash Next")
-        return Response.json({ error: { message: "Unavailable" } }, { status: 503 });
+        return Response.json(
+          { error: { message: "Unavailable" } },
+          { status: 503 },
+        );
       return reply("[00:05] Slide showing renal clearance formula.", 10);
     }
     if (Array.isArray(last) && last.some(({ type }) => type === "image_url"))
@@ -113,8 +116,22 @@ const worker = new Miniflare({
       );
     }
     if (content.startsWith("Independently solve")) {
-      assert.equal(JSON.parse(last).questions[0].answer,undefined);
-      return reply(JSON.stringify({checks:[{index:0,answer:0,unambiguous:true,source:"S1",quote:"Bioavailability measures how much drug reaches the systemic circulation."}]}),10);
+      assert.equal(JSON.parse(last).questions[0].answer, undefined);
+      return reply(
+        JSON.stringify({
+          checks: [
+            {
+              index: 0,
+              answer: 0,
+              unambiguous: true,
+              source: "S1",
+              quote:
+                "Bioavailability measures how much drug reaches the systemic circulation.",
+            },
+          ],
+        }),
+        10,
+      );
     }
     if (typeof last === "string" && last.startsWith("Create a quiz using")) {
       return reply(
@@ -243,7 +260,9 @@ try {
   const manifest = createHash("sha256")
     .update(JSON.stringify(identity))
     .digest("hex");
-  const document = documents.find(({ id, pages }) => data.finalScope.teaching[id] === true && pages >= 7).id;
+  const document = documents.find(
+    ({ id, pages }) => data.finalScope.teaching[id] === true && pages >= 7,
+  ).id;
   const bucket = await worker.getR2Bucket("BUCKET");
   await bucket.put(
     `finals-index/${course}/corpus.json`,
@@ -257,8 +276,18 @@ try {
           text: "Bioavailability measures how much drug reaches the systemic circulation.",
           purpose: "teaching",
         },
-        { documentId: "practice-v1", page: 1, text: "Question 3. How does the route affect bioavailability?", purpose: "practice" },
-        { documentId: "practice-v1-key", page: 1, text: "Question 3. Route comparison.\nCorrect answer: IV reaches systemic circulation directly.", purpose: "key" },
+        {
+          documentId: "practice-v1",
+          page: 1,
+          text: "Question 3. How does the route affect bioavailability?",
+          purpose: "practice",
+        },
+        {
+          documentId: "practice-v1-key",
+          page: 1,
+          text: "Question 3. Route comparison.\nCorrect answer: IV reaches systemic circulation directly.",
+          purpose: "key",
+        },
       ],
     }),
     { customMetadata: { manifest, revision: "fixture" } },
@@ -266,48 +295,110 @@ try {
 
   assert.equal((await req("/threads", "GET", guest)).status, 404);
   assert.equal((await req("/threads", "GET", other)).status, 404);
-  const emailMatch = { ...other, "oai-authenticated-user-email": "owner@test.invalid" };
+  const emailMatch = {
+    ...other,
+    "oai-authenticated-user-email": "owner@test.invalid",
+  };
   for (const headers of [guest, other, emailMatch]) {
-    for (const pathname of ["/chat", "/chat/source/example/example", "/settings/question-reports",
+    for (const pathname of [
+      "/chat",
+      "/chat/source/example/example",
+      "/settings/question-reports",
       "/api/chat/models",
-      "/api/chat/threads/example/attachments", "/api/chat/threads/example/attachments/example"]) {
-      assert.equal((await worker.dispatchFetch("http://localhost" + pathname, { headers })).status, 404, pathname);
+      "/api/chat/threads/example/attachments",
+      "/api/chat/threads/example/attachments/example",
+    ]) {
+      assert.equal(
+        (await worker.dispatchFetch("http://localhost" + pathname, { headers }))
+          .status,
+        404,
+        pathname,
+      );
     }
     assert.equal(
-      (await worker.dispatchFetch("http://localhost/api/finals-admin?view=question-reports", { headers })).status,
+      (
+        await worker.dispatchFetch(
+          "http://localhost/api/finals-admin?view=question-reports",
+          { headers },
+        )
+      ).status,
       headers === guest ? 401 : 403,
       "/api/finals-admin?view=question-reports",
     );
     const home = await worker.dispatchFetch("http://localhost/", { headers });
-    assert.doesNotMatch(await home.text(), /href="\/chat"|Question maintenance/);
+    assert.doesNotMatch(
+      await home.text(),
+      /href="\/chat"|Question maintenance/,
+    );
   }
-  const ownerHome = await worker.dispatchFetch("http://localhost/", { headers: owner });
+  const ownerHome = await worker.dispatchFetch("http://localhost/", {
+    headers: owner,
+  });
   assert.match(await ownerHome.text(), /Question maintenance/);
-  assert.equal((await worker.dispatchFetch("http://localhost/settings/question-reports", { headers: owner })).status, 200);
-  assert.equal((await worker.dispatchFetch("http://localhost/api/finals-admin?view=question-reports", { headers: owner })).status, 200);
+  assert.equal(
+    (
+      await worker.dispatchFetch("http://localhost/settings/question-reports", {
+        headers: owner,
+      })
+    ).status,
+    200,
+  );
+  assert.equal(
+    (
+      await worker.dispatchFetch(
+        "http://localhost/api/finals-admin?view=question-reports",
+        { headers: owner },
+      )
+    ).status,
+    200,
+  );
   assert.equal(
     (await worker.dispatchFetch("http://localhost/chat", { headers: other }))
       .status,
     404,
   );
-  const study=(headers,payload,course="pharmacokinetics")=>worker.dispatchFetch("http://localhost/api/finals/"+course+"/study",{
-    headers,method:payload?"POST":"GET",body:payload?JSON.stringify(payload):undefined
-  });
-  const card={kind:"card",id:"test",title:"Recall",body:"Test the source",updatedAt:Date.now()};
-  const batch={account:"owner",items:[card]};
-  assert.equal((await study(guest,batch)).status,401);
-  assert.equal((await study(other,batch)).status,409);
-  assert.equal((await study(owner,batch)).status,200);
+  const study = (headers, payload, course = "pharmacokinetics") =>
+    worker.dispatchFetch("http://localhost/api/finals/" + course + "/study", {
+      headers,
+      method: payload ? "POST" : "GET",
+      body: payload ? JSON.stringify(payload) : undefined,
+    });
+  const card = {
+    kind: "card",
+    id: "test",
+    title: "Recall",
+    body: "Test the source",
+    updatedAt: Date.now(),
+  };
+  const batch = { account: "owner", items: [card] };
+  assert.equal((await study(guest, batch)).status, 401);
+  assert.equal((await study(other, batch)).status, 409);
+  assert.equal((await study(owner, batch)).status, 200);
   for (const headers of rejectedCsrf) {
     assert.equal((await study(headers, batch)).status, 403);
   }
-  assert.equal((await result(await study(owner))).items[0].title,card.title);
-  assert.equal((await result(await study(other))).items.length,0);
-  assert.equal((await result(await study(owner,undefined,"pharmacy-practice-iii"))).items.length,0);
-  assert.equal((await study(owner,{...batch,items:[{...card,href:"https://invalid.example/"}]})).status,409);
-  await study(owner,{...batch,items:[{...card,deleted:true,updatedAt:card.updatedAt+1}]});
-  await study(owner,batch);
-  assert.equal((await result(await study(owner))).items[0].deleted,true);
+  assert.equal((await result(await study(owner))).items[0].title, card.title);
+  assert.equal((await result(await study(other))).items.length, 0);
+  assert.equal(
+    (await result(await study(owner, undefined, "pharmacy-practice-iii"))).items
+      .length,
+    0,
+  );
+  assert.equal(
+    (
+      await study(owner, {
+        ...batch,
+        items: [{ ...card, href: "https://invalid.example/" }],
+      })
+    ).status,
+    409,
+  );
+  await study(owner, {
+    ...batch,
+    items: [{ ...card, deleted: true, updatedAt: card.updatedAt + 1 }],
+  });
+  await study(owner, batch);
+  assert.equal((await result(await study(owner))).items[0].deleted, true);
   const initial = await result(await req("/models"));
   assert.equal(initial.models[0].status, "unverified");
   const { capability } = await result(
@@ -321,7 +412,10 @@ try {
   assert.equal(embedding.capability.reason, "HTTP 403");
   assert.equal((await result(await req("/models"))).retrieval, "full-text");
   for (const headers of rejectedCsrf) {
-    assert.equal((await req("/threads", "POST", headers, { title: "Rejected" })).status, 403);
+    assert.equal(
+      (await req("/threads", "POST", headers, { title: "Rejected" })).status,
+      403,
+    );
   }
 
   // Course tutor conversations are available to guests and accounts, but stay
@@ -329,109 +423,275 @@ try {
   const tutorBase = `http://localhost/api/finals/${course}/tutor-chat`;
   const tutor = (path, method = "GET", headers = guest, payload) =>
     worker.dispatchFetch(tutorBase + path, {
-      method, headers,
+      method,
+      headers,
       ...(payload !== undefined && { body: JSON.stringify(payload) }),
     });
   for (const headers of [guest, other, owner]) {
     assert.equal((await tutor("/models", "GET", headers)).status, 200);
-    assert.equal((await tutor("/models/probe", "POST", headers, { key: "deepseek" })).status, 404);
+    assert.equal(
+      (await tutor("/models/probe", "POST", headers, { key: "deepseek" }))
+        .status,
+      404,
+    );
   }
-  const createdGuest = await tutor("/threads", "POST", guest, { title: "Guest tutor" });
+  const createdGuest = await tutor("/threads", "POST", guest, {
+    title: "Guest tutor",
+  });
   const cookie = createdGuest.headers.get("set-cookie");
   assert.match(cookie || "", /HttpOnly/i);
   const guestThread = (await result(createdGuest, 201)).thread;
   const guestWithCookie = { ...guest, Cookie: cookie.split(";")[0] };
-  const pinned=await result(await tutor("/threads/"+guestThread.id,"PATCH",guestWithCookie,{pinned:true}));
-  assert.equal(pinned.thread.pinned,1);
-  assert.equal((await tutor("/threads/"+guestThread.id,"PATCH",other,{pinned:false})).status,404);
-  assert.equal((await tutor(`/threads/${guestThread.id}`, "GET", guestWithCookie)).status, 200);
-  assert.equal((await tutor(`/threads/${guestThread.id}`, "GET", other)).status, 404);
-  assert.equal((await tutor(`/threads/${guestThread.id}`, "GET", owner)).status, 404);
-  assert.equal((await req(`/threads/${guestThread.id}`, "GET", owner)).status, 404);
-  const otherThread = (await result(await tutor("/threads", "POST", other, { title: "Account tutor" }), 201)).thread;
-  assert.equal((await tutor(`/threads/${otherThread.id}`, "GET", guestWithCookie)).status, 404);
-  assert.equal((await tutor(`/threads/${otherThread.id}`, "GET", owner)).status, 404);
-  const tutorRun = (text, studyContext) => tutor(`/threads/${guestThread.id}/runs`, "POST", guestWithCookie, {
-    id: crypto.randomUUID(), model: "deepseek", effort: "off", text, studyContext,
-  });
-  const firstTutorEvents = await readStream(await tutorRun("Explain bioavailability.", { label: "Question 3", context: "Student chose B. Bioavailability is tested in this question." }));
-  const firstRequest = outboundMessages.find((messages) =>
-    messages[0].content.includes("Pharmacokinetics tutor") && messages.at(-1).role === "user");
-  assert.match(firstRequest.at(-1).content, /Student chose B[\s\S]*Explain bioavailability\.$/);
-  const tutorAnswer = firstTutorEvents.find(({ event }) => event === "done").data.message;
-  const followUp = await readStream(await tutorRun("How does that compare with IV?"));
-  const comparison = followUp.find(({ event }) => event === "done").data.message;
-  assert.equal(comparison.text, "IV comparison with an invalid source (source unverified).");
+  const pinned = await result(
+    await tutor("/threads/" + guestThread.id, "PATCH", guestWithCookie, {
+      pinned: true,
+    }),
+  );
+  assert.equal(pinned.thread.pinned, 1);
+  assert.equal(
+    (
+      await tutor("/threads/" + guestThread.id, "PATCH", other, {
+        pinned: false,
+      })
+    ).status,
+    404,
+  );
+  assert.equal(
+    (await tutor(`/threads/${guestThread.id}`, "GET", guestWithCookie)).status,
+    200,
+  );
+  assert.equal(
+    (await tutor(`/threads/${guestThread.id}`, "GET", other)).status,
+    404,
+  );
+  assert.equal(
+    (await tutor(`/threads/${guestThread.id}`, "GET", owner)).status,
+    404,
+  );
+  assert.equal(
+    (await req(`/threads/${guestThread.id}`, "GET", owner)).status,
+    404,
+  );
+  const otherThread = (
+    await result(
+      await tutor("/threads", "POST", other, { title: "Account tutor" }),
+      201,
+    )
+  ).thread;
+  assert.equal(
+    (await tutor(`/threads/${otherThread.id}`, "GET", guestWithCookie)).status,
+    404,
+  );
+  assert.equal(
+    (await tutor(`/threads/${otherThread.id}`, "GET", owner)).status,
+    404,
+  );
+  const tutorRun = (text, studyContext) =>
+    tutor(`/threads/${guestThread.id}/runs`, "POST", guestWithCookie, {
+      id: crypto.randomUUID(),
+      model: "deepseek",
+      effort: "off",
+      text,
+      studyContext,
+    });
+  const firstTutorEvents = await readStream(
+    await tutorRun("Explain bioavailability.", {
+      label: "Question 3",
+      context: "Student chose B. Bioavailability is tested in this question.",
+    }),
+  );
+  const firstRequest = outboundMessages.find(
+    (messages) =>
+      messages[0].content.includes("Pharmacokinetics tutor") &&
+      messages.at(-1).role === "user",
+  );
+  assert.match(
+    firstRequest.at(-1).content,
+    /Student chose B[\s\S]*Explain bioavailability\.$/,
+  );
+  const tutorAnswer = firstTutorEvents.find(({ event }) => event === "done")
+    .data.message;
+  const followUp = await readStream(
+    await tutorRun("How does that compare with IV?"),
+  );
+  const comparison = followUp.find(({ event }) => event === "done").data
+    .message;
+  assert.equal(
+    comparison.text,
+    "IV comparison with an invalid source (source unverified).",
+  );
   assert.deepEqual(comparison.citations, []);
-  const followUpRequest = outboundMessages.find((messages) => messages.at(-1).content === "How does that compare with IV?");
-  assert.doesNotMatch(followUpRequest.find(({ role }) => role === "assistant").content, /\[S1\]/);
+  const followUpRequest = outboundMessages.find(
+    (messages) => messages.at(-1).content === "How does that compare with IV?",
+  );
+  assert.doesNotMatch(
+    followUpRequest.find(({ role }) => role === "assistant").content,
+    /\[S1\]/,
+  );
   const history = JSON.stringify(followUpRequest);
   assert.match(history, /Student chose B/);
   assert.match(history, /Explain bioavailability/);
   assert.match(history, /How does that compare with IV/);
   assert.match(history, /Bioavailability/i);
-  assert.match(history, /Bioavailability measures how much drug reaches the systemic circulation/i);
+  assert.match(
+    history,
+    /Bioavailability measures how much drug reaches the systemic circulation/i,
+  );
   assert.match(history, /pharmacokinetics/i);
-  const quizEventsTutor = await readStream(await tutor(`/threads/${guestThread.id}/runs`, "POST", guestWithCookie, {
-    id: crypto.randomUUID(), model: "deepseek", effort: "off", quizFromId: tutorAnswer.id,
-  }));
-  const tutorQuiz = quizEventsTutor.find(({ event }) => event === "done").data.message.quiz;
+  const quizEventsTutor = await readStream(
+    await tutor(`/threads/${guestThread.id}/runs`, "POST", guestWithCookie, {
+      id: crypto.randomUUID(),
+      model: "deepseek",
+      effort: "off",
+      quizFromId: tutorAnswer.id,
+    }),
+  );
+  const tutorQuiz = quizEventsTutor.find(({ event }) => event === "done").data
+    .message.quiz;
   assert.ok(tutorQuiz.questions.length);
   const attachmentBytes = Buffer.from("Bioavailability study notes");
-  const tutorFile = await result(await worker.dispatchFetch(
-    `${tutorBase}/threads/${guestThread.id}/attachments?name=notes.txt`, {
-      method: "POST", headers: { ...csrf, Cookie: guestWithCookie.Cookie, "content-type": "text/plain", "content-length": String(attachmentBytes.length) }, body: attachmentBytes,
-    }), 201);
+  const tutorFile = await result(
+    await worker.dispatchFetch(
+      `${tutorBase}/threads/${guestThread.id}/attachments?name=notes.txt`,
+      {
+        method: "POST",
+        headers: {
+          ...csrf,
+          Cookie: guestWithCookie.Cookie,
+          "content-type": "text/plain",
+          "content-length": String(attachmentBytes.length),
+        },
+        body: attachmentBytes,
+      },
+    ),
+    201,
+  );
   assert.ok(tutorFile.attachment.id);
-  assert.equal((await tutor(`/threads/${guestThread.id}/attachments/${tutorFile.attachment.id}`, "GET", other)).status, 404);
-  const signedRun = await tutor(`/threads/${otherThread.id}/runs`, "POST", other, {
-    id: crypto.randomUUID(), model: "deepseek", effort: "off", text: "Explain bioavailability.",
-  });
-  assert.ok((await readStream(signedRun)).some(({ event }) => event === "done"));
+  assert.equal(
+    (
+      await tutor(
+        `/threads/${guestThread.id}/attachments/${tutorFile.attachment.id}`,
+        "GET",
+        other,
+      )
+    ).status,
+    404,
+  );
+  const signedRun = await tutor(
+    `/threads/${otherThread.id}/runs`,
+    "POST",
+    other,
+    {
+      id: crypto.randomUUID(),
+      model: "deepseek",
+      effort: "off",
+      text: "Explain bioavailability.",
+    },
+  );
+  assert.ok(
+    (await readStream(signedRun)).some(({ event }) => event === "done"),
+  );
   await readStream(await tutorRun("Explain V1 question 3."));
-  const lookup = outboundMessages.find((messages) => messages.at(-1).content === "Explain V1 question 3.");
+  const lookup = outboundMessages.find(
+    (messages) => messages.at(-1).content === "Explain V1 question 3.",
+  );
   assert.match(lookup[0].content, /How does the route affect bioavailability/);
   assert.match(lookup[0].content, /IV reaches systemic circulation directly/);
-  const courseIds = ["pharmacokinetics", "pharmaceutical-biotechnology", "pharmaceutical-care-i-health-module", "pharmacy-practice-iii", "principles-of-drug-action-ii", "public-health-policy"];
+  const courseIds = [
+    "pharmacokinetics",
+    "pharmaceutical-biotechnology",
+    "pharmaceutical-care-i-health-module",
+    "pharmacy-practice-iii",
+    "principles-of-drug-action-ii",
+    "public-health-policy",
+  ];
   for (const courseId of courseIds) {
-    const courseData = JSON.parse(await readFile(new URL(`../data/${courseId}.json`, import.meta.url), "utf8"));
-    const response = await result(await worker.dispatchFetch(`http://localhost/api/finals/${courseId}/tutor-chat/sources`, { headers: other }));
-    assert.deepEqual(new Set(response.sources.map(({ id }) => id)), new Set(courseData.documents.map(({ id }) => `${courseId}:${id}`)));
+    const courseData = JSON.parse(
+      await readFile(
+        new URL(`../data/${courseId}.json`, import.meta.url),
+        "utf8",
+      ),
+    );
+    const response = await result(
+      await worker.dispatchFetch(
+        `http://localhost/api/finals/${courseId}/tutor-chat/sources`,
+        { headers: other },
+      ),
+    );
+    assert.deepEqual(
+      new Set(response.sources.map(({ id }) => id)),
+      new Set(courseData.documents.map(({ id }) => `${courseId}:${id}`)),
+    );
     if (courseId !== course) {
-      assert.equal((await worker.dispatchFetch(`http://localhost/api/finals/${courseId}/tutor-chat/threads/${guestThread.id}`, { headers: guestWithCookie })).status, 404);
-      const rejected = await tutor(`/threads/${guestThread.id}/runs`, "POST", guestWithCookie, {
-        id: crypto.randomUUID(), model: "deepseek", effort: "off", text: "Explain this", sourceIds: [`${courseId}:${courseData.documents[0].id}`],
-      });
+      assert.equal(
+        (
+          await worker.dispatchFetch(
+            `http://localhost/api/finals/${courseId}/tutor-chat/threads/${guestThread.id}`,
+            { headers: guestWithCookie },
+          )
+        ).status,
+        404,
+      );
+      const rejected = await tutor(
+        `/threads/${guestThread.id}/runs`,
+        "POST",
+        guestWithCookie,
+        {
+          id: crypto.randomUUID(),
+          model: "deepseek",
+          effort: "off",
+          text: "Explain this",
+          sourceIds: [`${courseId}:${courseData.documents[0].id}`],
+        },
+      );
       assert.equal(rejected.status, 400);
     }
   }
 
-
-  const missingSession = await result(await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
-    method: "POST", headers: other,
-  }));
+  const missingSession = await result(
+    await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+      method: "POST",
+      headers: other,
+    }),
+  );
   assert.equal(missingSession.status, "missing_session");
   assert.equal(missingSession.threads, 0);
   assert.equal(missingSession.skills, 0);
   assert.equal(missingSession.imported, 0);
-  const transfer = await result(await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
-    method: "POST", headers: { ...other, Cookie: guestWithCookie.Cookie },
-  }), 200);
+  const transfer = await result(
+    await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+      method: "POST",
+      headers: { ...other, Cookie: guestWithCookie.Cookie },
+    }),
+    200,
+  );
   assert.equal(transfer.status, "imported");
   assert.equal(transfer.threads, 1);
   assert.equal(transfer.skills, 0);
   assert.ok(transfer.imported >= transfer.threads);
-  const emptyTransfer = await result(await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
-    method: "POST", headers: { ...other, Cookie: guestWithCookie.Cookie },
-  }), 200);
+  const emptyTransfer = await result(
+    await worker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+      method: "POST",
+      headers: { ...other, Cookie: guestWithCookie.Cookie },
+    }),
+    200,
+  );
   assert.equal(emptyTransfer.status, "empty");
   assert.equal(emptyTransfer.threads, 0);
   assert.equal(emptyTransfer.skills, 0);
   assert.equal(emptyTransfer.imported, 0);
-  assert.equal((await tutor(`/threads/${guestThread.id}`, "GET", guestWithCookie)).status, 404);
-  const imported = await result(await tutor(`/threads/${guestThread.id}`, "GET", other));
+  assert.equal(
+    (await tutor(`/threads/${guestThread.id}`, "GET", guestWithCookie)).status,
+    404,
+  );
+  const imported = await result(
+    await tutor(`/threads/${guestThread.id}`, "GET", other),
+  );
   assert.equal(imported.attachments[0].id, tutorFile.attachment.id);
-  assert.equal(imported.messages.find((message) => message.quiz).quiz.id, tutorQuiz.id);
+  assert.equal(
+    imported.messages.find((message) => message.quiz).quiz.id,
+    tutorQuiz.id,
+  );
   providerFinished = false;
 
   const { thread } = await result(
@@ -497,7 +757,7 @@ try {
     }),
   );
   assert.equal(attempt.score, 1);
-  assert.match(attempt.results[0].source.excerpt,/systemic circulation/);
+  assert.match(attempt.results[0].source.excerpt, /systemic circulation/);
   assert.equal((await threadResult()).messages.at(-1).quiz.attempt.score, 1);
 
   const branch = await readStream(
@@ -542,7 +802,9 @@ try {
     "Stop ended the application stream before the upstream could complete",
   );
 
-  const incomplete = await readStream(await run({ text: "Missing finish reason" }));
+  const incomplete = await readStream(
+    await run({ text: "Missing finish reason" }),
+  );
   assert.ok(incomplete.some(({ event }) => event === "error"));
   assert.ok(!incomplete.some(({ event }) => event === "done"));
   const interrupted = (await threadResult()).messages.at(-1);
@@ -602,12 +864,22 @@ try {
   assert.deepEqual(handoffModels, ["Qwen3.8 Flash Next", "Minimax M3.1"]);
   assert.ok(
     handoffEvents.some(
-      ({ event, data }) => event === "status" && data.text === "Analyzing video with MiniMax M3.1 Flash…",
+      ({ event, data }) =>
+        event === "status" &&
+        data.text === "Analyzing video with MiniMax M3.1 Flash…",
     ),
   );
-  assert.ok(handoffEvents.some(({ event, data }) =>
-    event === "done" && data.message.citations.some(({ href }) => href.endsWith("#t=5"))));
-  assert.equal((await req(`/threads/${handoffThread.id}`, "DELETE", owner)).status, 204);
+  assert.ok(
+    handoffEvents.some(
+      ({ event, data }) =>
+        event === "done" &&
+        data.message.citations.some(({ href }) => href.endsWith("#t=5")),
+    ),
+  );
+  assert.equal(
+    (await req(`/threads/${handoffThread.id}`, "DELETE", owner)).status,
+    204,
+  );
   const { thread: long } = await result(
     await req("/threads", "POST", owner, { title: "Context boundary" }),
     201,

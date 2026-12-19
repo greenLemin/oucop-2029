@@ -10,7 +10,10 @@ const rootDir = fileURLToPath(new URL("..", import.meta.url));
 const distServerDir = path.join(rootDir, "dist", "server");
 
 function collectWorkerModules(dir: string) {
-  const modules: Array<{ type: "ESModule" | "CompiledWasm" | "Data"; path: string }> = [];
+  const modules: Array<{
+    type: "ESModule" | "CompiledWasm" | "Data";
+    path: string;
+  }> = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) {
@@ -29,7 +32,11 @@ function sendChunkedRequest(
   pathname: string,
   headers: Record<string, string>,
   chunks: Array<string | Buffer>,
-): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: string }> {
+): Promise<{
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: string;
+}> {
   return new Promise((resolve, reject) => {
     let settled = false;
     let responseStarted = false;
@@ -90,7 +97,8 @@ function sendChunkedRequest(
     void (async () => {
       try {
         for (const chunk of chunks) {
-          if (settled || responseStarted || requestFailed || req.destroyed) return;
+          if (settled || responseStarted || requestFailed || req.destroyed)
+            return;
           // Wait for each write to flush, then let response events run before
           // queueing more chunks so an early 413 can stop the upload cleanly.
           await new Promise<void>((resolveWrite, rejectWrite) => {
@@ -99,7 +107,8 @@ function sendChunkedRequest(
               else resolveWrite();
             });
           });
-          if (settled || responseStarted || requestFailed || req.destroyed) return;
+          if (settled || responseStarted || requestFailed || req.destroyed)
+            return;
           await new Promise<void>((resolveTick) => setTimeout(resolveTick, 0));
         }
         if (!settled && !responseStarted && !requestFailed && !req.destroyed) {
@@ -116,7 +125,10 @@ function sendChunkedRequest(
 
 async function runUnitTests() {
   assert.equal(parseMediaType("application/json"), "application/json");
-  assert.equal(parseMediaType("application/json; charset=utf-8"), "application/json");
+  assert.equal(
+    parseMediaType("application/json; charset=utf-8"),
+    "application/json",
+  );
   assert.equal(
     parseMediaType("APPLICATION/X-WWW-FORM-URLENCODED; charset=UTF-8"),
     "application/x-www-form-urlencoded",
@@ -184,7 +196,10 @@ async function runUnitTests() {
     assert.deepEqual(res, { ok: false, status: 413 });
     assert.equal(cancelled, true);
     assert.equal(stream.locked, false);
-    assert.ok(pulls <= 3, `expected early cancel after <=3 pulls, got ${pulls}`);
+    assert.ok(
+      pulls <= 3,
+      `expected early cancel after <=3 pulls, got ${pulls}`,
+    );
   }
 
   // Cancel failure still returns 413 and releases lock
@@ -275,17 +290,35 @@ async function runWorkerTests() {
     if (reqUrl.pathname === "/rest/v1/rpc/study_batch") {
       studyBatchCalls += 1;
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify([{ results: [], meta: { changes: 1 }, success: true }]));
+      res.end(
+        JSON.stringify([{ results: [], meta: { changes: 1 }, success: true }]),
+      );
       return;
     }
 
     if (reqUrl.pathname === "/rest/v1/rpc/course_question_bank") {
-      const body = JSON.parse(rawBody || "{}") as { course_id?: string; exam_version?: string | null };
-      let payload: { exams: Record<string, unknown>; drills: unknown[] } = { exams: {}, drills: [] };
+      const body = JSON.parse(rawBody || "{}") as {
+        course_id?: string;
+        exam_version?: string | null;
+      };
+      let payload: { exams: Record<string, unknown>; drills: unknown[] } = {
+        exams: {},
+        drills: [],
+      };
       try {
-        const data = JSON.parse(readFileSync(path.join(rootDir, "data", `${body.course_id ?? ""}.json`), "utf8"));
+        const data = JSON.parse(
+          readFileSync(
+            path.join(rootDir, "data", `${body.course_id ?? ""}.json`),
+            "utf8",
+          ),
+        );
         payload = body.exam_version
-          ? { exams: data.exams?.[body.exam_version] ? { [body.exam_version]: data.exams[body.exam_version] } : {}, drills: [] }
+          ? {
+              exams: data.exams?.[body.exam_version]
+                ? { [body.exam_version]: data.exams[body.exam_version] }
+                : {},
+              drills: [],
+            }
           : { exams: data.exams ?? {}, drills: data.drills ?? [] };
       } catch {
         /* unknown fixture course returns empty catalog */
@@ -296,10 +329,14 @@ async function runWorkerTests() {
     }
 
     res.writeHead(404, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ error: `unexpected mock path: ${reqUrl.pathname}` }));
+    res.end(
+      JSON.stringify({ error: `unexpected mock path: ${reqUrl.pathname}` }),
+    );
   });
 
-  await new Promise<void>((resolve) => mockSupabase.listen(0, "127.0.0.1", resolve));
+  await new Promise<void>((resolve) =>
+    mockSupabase.listen(0, "127.0.0.1", resolve),
+  );
   const address = mockSupabase.address();
   assert.ok(address && typeof address === "object");
   const mockSupabaseUrl = `http://127.0.0.1:${address.port}`;
@@ -358,8 +395,16 @@ async function runWorkerTests() {
       },
       studyChunks,
     );
-    assert.equal(oversizedStudyRes.status, 413, `oversized study body: ${oversizedStudyRes.body}`);
-    assert.equal(studyBatchCalls, 0, "oversized study sync must not call study_batch");
+    assert.equal(
+      oversizedStudyRes.status,
+      413,
+      `oversized study body: ${oversizedStudyRes.body}`,
+    );
+    assert.equal(
+      studyBatchCalls,
+      0,
+      "oversized study sync must not call study_batch",
+    );
 
     // 2. Malformed JSON study sync -> 400, 0 study_batch calls
     const malformedStudyRes = await sendChunkedRequest(
@@ -372,8 +417,16 @@ async function runWorkerTests() {
       },
       ["{not-valid-json"],
     );
-    assert.equal(malformedStudyRes.status, 400, `malformed study body: ${malformedStudyRes.body}`);
-    assert.equal(studyBatchCalls, 0, "malformed study sync must not call study_batch");
+    assert.equal(
+      malformedStudyRes.status,
+      400,
+      `malformed study body: ${malformedStudyRes.body}`,
+    );
+    assert.equal(
+      studyBatchCalls,
+      0,
+      "malformed study sync must not call study_batch",
+    );
 
     // 2b. Missing body on study sync -> 400, 0 study_batch calls
     const missingStudyBodyRes = await mf.dispatchFetch(
@@ -388,8 +441,16 @@ async function runWorkerTests() {
         },
       },
     );
-    assert.equal(missingStudyBodyRes.status, 400, "POST study sync with no body must return 400");
-    assert.equal(studyBatchCalls, 0, "missing-body study sync must not call study_batch");
+    assert.equal(
+      missingStudyBodyRes.status,
+      400,
+      "POST study sync with no body must return 400",
+    );
+    assert.equal(
+      studyBatchCalls,
+      0,
+      "missing-body study sync must not call study_batch",
+    );
 
     // 3. Valid chunked study sync <= 500,000B with charset parameter -> 200, 1 study_batch call
     const validStudyRes = await sendChunkedRequest(
@@ -402,8 +463,16 @@ async function runWorkerTests() {
       },
       [baseStudyJson.slice(0, 32), baseStudyJson.slice(32)],
     );
-    assert.equal(validStudyRes.status, 200, `valid study body: ${validStudyRes.body}`);
-    assert.equal(studyBatchCalls, 1, "valid study sync should call study_batch once");
+    assert.equal(
+      validStudyRes.status,
+      200,
+      `valid study body: ${validStudyRes.body}`,
+    );
+    assert.equal(
+      studyBatchCalls,
+      1,
+      "valid study sync should call study_batch once",
+    );
 
     // 4. Chunked oversized /signin (600,066B, no Content-Length) -> 413, 0 /auth/v1/token calls
     const oversizedSigninPayload =
@@ -422,11 +491,20 @@ async function runWorkerTests() {
       },
       signinChunks,
     );
-    assert.equal(oversizedSigninRes.status, 413, "600KB chunked /signin must return 413");
-    assert.equal(authTokenCalls, 0, "oversized /signin must not call /auth/v1/token");
+    assert.equal(
+      oversizedSigninRes.status,
+      413,
+      "600KB chunked /signin must return 413",
+    );
+    assert.equal(
+      authTokenCalls,
+      0,
+      "oversized /signin must not call /auth/v1/token",
+    );
 
     // 5. Just-over-limit chunked /signin (8,193B) -> 413, 0 /auth/v1/token calls
-    const prefix = "email=student%40example.edu&password=password123&action=login&pad=";
+    const prefix =
+      "email=student%40example.edu&password=password123&action=login&pad=";
     const boundaryOverSignin = prefix + "b".repeat(8_193 - prefix.length);
     assert.equal(Buffer.byteLength(boundaryOverSignin), 8_193);
     const boundaryOverRes = await sendChunkedRequest(
@@ -438,8 +516,16 @@ async function runWorkerTests() {
       },
       [boundaryOverSignin.slice(0, 4_096), boundaryOverSignin.slice(4_096)],
     );
-    assert.equal(boundaryOverRes.status, 413, "8,193B chunked /signin must return 413");
-    assert.equal(authTokenCalls, 0, "8,193B /signin must not call /auth/v1/token");
+    assert.equal(
+      boundaryOverRes.status,
+      413,
+      "8,193B chunked /signin must return 413",
+    );
+    assert.equal(
+      authTokenCalls,
+      0,
+      "8,193B /signin must not call /auth/v1/token",
+    );
 
     // 6. Wrong Content-Type on /signin -> 415, 0 /auth/v1/token calls
     const wrongTypeRes = await sendChunkedRequest(
@@ -452,7 +538,11 @@ async function runWorkerTests() {
       ["email=student@example.edu&password=password123"],
     );
     assert.equal(wrongTypeRes.status, 415, "non-form /signin must return 415");
-    assert.equal(authTokenCalls, 0, "wrong content-type /signin must not call /auth/v1/token");
+    assert.equal(
+      authTokenCalls,
+      0,
+      "wrong content-type /signin must not call /auth/v1/token",
+    );
 
     // 7. Missing body on /signin -> 400, 0 /auth/v1/token calls
     const missingBodyRes = await mf.dispatchFetch(`${workerOrigin}/signin`, {
@@ -463,8 +553,16 @@ async function runWorkerTests() {
         "Content-Type": "application/x-www-form-urlencoded",
       },
     });
-    assert.equal(missingBodyRes.status, 400, "POST /signin with no body must return 400");
-    assert.equal(authTokenCalls, 0, "missing-body /signin must not call /auth/v1/token");
+    assert.equal(
+      missingBodyRes.status,
+      400,
+      "POST /signin with no body must return 400",
+    );
+    assert.equal(
+      authTokenCalls,
+      0,
+      "missing-body /signin must not call /auth/v1/token",
+    );
 
     // 8. Valid /signin with charset parameter -> 303 + session cookies, /auth/v1/token called
     const validSigninPayload =
@@ -478,9 +576,20 @@ async function runWorkerTests() {
       },
       [validSigninPayload.slice(0, 20), validSigninPayload.slice(20)],
     );
-    assert.equal(validSigninRes.status, 303, "valid /signin should redirect with 303");
-    assert.equal(authTokenCalls, 1, "valid /signin should call /auth/v1/token once");
-    const parsedAuth = JSON.parse(lastAuthBody) as { email?: string; password?: string };
+    assert.equal(
+      validSigninRes.status,
+      303,
+      "valid /signin should redirect with 303",
+    );
+    assert.equal(
+      authTokenCalls,
+      1,
+      "valid /signin should call /auth/v1/token once",
+    );
+    const parsedAuth = JSON.parse(lastAuthBody) as {
+      email?: string;
+      password?: string;
+    };
     assert.equal(parsedAuth.email, "student@example.edu");
     assert.equal(parsedAuth.password, "password123");
     const setCookies = validSigninRes.headers["set-cookie"] ?? [];

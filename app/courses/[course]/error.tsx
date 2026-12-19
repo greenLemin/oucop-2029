@@ -2,11 +2,18 @@
 
 import { useParams } from "next/navigation";
 import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
-import { RouteErrorCard, RouteErrorFrame } from "@/components/finals/RouteError";
+import {
+  RouteErrorCard,
+  RouteErrorFrame,
+} from "@/components/finals/RouteError";
 import { activeCourses, findCourseSummary } from "@/lib/finals/course-meta";
 import { courseLink } from "@/lib/finals/links";
 
-const courseList = activeCourses.map(({ id, title, code }) => ({ id, title, code }));
+const courseList = activeCourses.map(({ id, title, code }) => ({
+  id,
+  title,
+  code,
+}));
 
 export default function CourseError({
   reset,
@@ -27,7 +34,11 @@ export default function CourseError({
       <SiteHeader
         signedIn={false}
         returnTo={path ?? "/"}
-        currentCourse={course ? { id: course.id, title: course.title, code: course.code } : undefined}
+        currentCourse={
+          course
+            ? { id: course.id, title: course.title, code: course.code }
+            : undefined
+        }
         courses={course ? courseList : undefined}
       />
       <RouteErrorFrame className="course-page">
@@ -38,7 +49,9 @@ export default function CourseError({
                 <CourseGlyph course={course.id} />
                 <div className="course-heading-copy">
                   <h1>{course.title}</h1>
-                  {course.code && <span className="course-code">{course.code}</span>}
+                  {course.code && (
+                    <span className="course-code">{course.code}</span>
+                  )}
                 </div>
               </div>
             </div>
@@ -65,7 +78,9 @@ export default function CourseError({
           }
           reset={reset}
           secondaryAction={
-            path ? { label: "Open Materials", href: path + "?view=materials" } : undefined
+            path
+              ? { label: "Open Materials", href: path + "?view=materials" }
+              : undefined
           }
         />
       </RouteErrorFrame>

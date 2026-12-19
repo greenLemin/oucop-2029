@@ -38,7 +38,10 @@ class FakeStore {
 }
 
 class FakeObjectStoreView {
-  constructor(private readonly store: FakeStore, private readonly tx: FakeTransaction) {}
+  constructor(
+    private readonly store: FakeStore,
+    private readonly tx: FakeTransaction,
+  ) {}
 
   get indexNames() {
     return this.store.indexNames;
@@ -56,13 +59,16 @@ class FakeObjectStoreView {
   }
 
   getAll() {
-    return this.tx.enqueue(() => [...this.store.data.values()].map((value) => structuredClone(value)));
+    return this.tx.enqueue(() =>
+      [...this.store.data.values()].map((value) => structuredClone(value)),
+    );
   }
 
   add(value: Record<string, unknown>) {
     return this.tx.enqueue(() => {
       const key = String(value.id);
-      if (this.store.data.has(key)) throw new Error(`Key ${key} already exists`);
+      if (this.store.data.has(key))
+        throw new Error(`Key ${key} already exists`);
       this.store.data.set(key, structuredClone(value));
       return key;
     });
@@ -181,13 +187,20 @@ const databases = new Map<string, FakeDatabase>();
 };
 
 const course = "pharmacokinetics";
-const objectives: Objective[] = [{ id: "obj-1", title: "Clearance", topic: "PK" }];
+const objectives: Objective[] = [
+  { id: "obj-1", title: "Clearance", topic: "PK" },
+];
 const questions: Question[] = [
   {
     id: "q-ai-1",
     number: 1,
     stem: "Which parameter determines steady-state concentration?",
-    options: ["Clearance", "Volume of distribution", "Half-life", "Bioavailability"],
+    options: [
+      "Clearance",
+      "Volume of distribution",
+      "Half-life",
+      "Bioavailability",
+    ],
     answer: "A",
     rationale: "Css depends on dosing rate and clearance.",
     objectiveIds: ["obj-1"],
@@ -204,7 +217,12 @@ const questions: Question[] = [
     sources: [],
   },
 ];
-const banks = { revisions: null, load: async () => { throw new Error("unused"); } };
+const banks = {
+  revisions: null,
+  load: async () => {
+    throw new Error("unused");
+  },
+};
 
 // 1. Seed a completed guest AI exam, a dependent review drill, a chained second review drill,
 //    and an orphaned legacy review drill referencing an unmapped guest UUID.
@@ -220,17 +238,52 @@ await putGuestAI({
   artifact: artifactToken,
 });
 
-const aiAttempt = await startGuestAIExam(course, "Guest AI Exam", questions, "exam", 30, aiId);
-await updateGuestAttempt(course, aiAttempt.id, { qid: "q-ai-1", answer: "B" }, objectives); // missed
-await updateGuestAttempt(course, aiAttempt.id, { qid: "q-ai-2", answer: "A" }, objectives); // missed
+const aiAttempt = await startGuestAIExam(
+  course,
+  "Guest AI Exam",
+  questions,
+  "exam",
+  30,
+  aiId,
+);
+await updateGuestAttempt(
+  course,
+  aiAttempt.id,
+  { qid: "q-ai-1", answer: "B" },
+  objectives,
+); // missed
+await updateGuestAttempt(
+  course,
+  aiAttempt.id,
+  { qid: "q-ai-2", answer: "A" },
+  objectives,
+); // missed
 await updateGuestAttempt(course, aiAttempt.id, { submit: true }, objectives);
 
-const review1 = await startGuestReview(course, [{ attemptId: aiAttempt.id }], banks);
-await updateGuestAttempt(course, review1.id, { qid: "q-ai-1", answer: "B" }, objectives); // still missed
-await updateGuestAttempt(course, review1.id, { qid: "q-ai-2", answer: "B" }, objectives); // correct
+const review1 = await startGuestReview(
+  course,
+  [{ attemptId: aiAttempt.id }],
+  banks,
+);
+await updateGuestAttempt(
+  course,
+  review1.id,
+  { qid: "q-ai-1", answer: "B" },
+  objectives,
+); // still missed
+await updateGuestAttempt(
+  course,
+  review1.id,
+  { qid: "q-ai-2", answer: "B" },
+  objectives,
+); // correct
 await updateGuestAttempt(course, review1.id, { submit: true }, objectives);
 
-const review2 = await startGuestReview(course, [{ attemptId: review1.id }], banks);
+const review2 = await startGuestReview(
+  course,
+  [{ attemptId: review1.id }],
+  banks,
+);
 
 const legacyOrphanSourceId = crypto.randomUUID();
 const db = databases.get("p2-finals-guest-v1")!;
@@ -270,7 +323,11 @@ assert.equal(aiBatches[0].attempts[0].id, aiAttempt.id);
 const serverRemappedAIId = crypto.randomUUID();
 const attemptIdMap = { [aiAttempt.id]: serverRemappedAIId };
 const updatedIds = await remapGuestReviewSources(attemptIdMap);
-assert.deepEqual(updatedIds, [review1.id], "only drills referencing the remapped AI attempt should be updated");
+assert.deepEqual(
+  updatedIds,
+  [review1.id],
+  "only drills referencing the remapped AI attempt should be updated",
+);
 
 const deletedAI = await acknowledgeGuestAIImports(aiBatches[0].attempts);
 assert.deepEqual(deletedAI, [aiAttempt.id]);
@@ -282,41 +339,81 @@ const postFailureDrills = await exportGuestDrillAttempts();
 const persistedReview1 = postFailureDrills.find((d) => d.id === review1.id)!;
 const persistedReview2 = postFailureDrills.find((d) => d.id === review2.id)!;
 const persistedLegacy = postFailureDrills.find((d) => d.id === legacyDrillId)!;
-assert.deepEqual(persistedReview1.reviewSources, [serverRemappedAIId, serverRemappedAIId],
-  "persisted review drill must hold remapped server AI attempt ID across retries");
-assert.equal(persistedReview1.updatedAt, preReview1.updatedAt,
-  "remapping reviewSources must not mutate updatedAt");
-assert.deepEqual(persistedReview2.reviewSources, [review1.id],
-  "chained review drill must continue referencing review1's preserved ID");
-assert.deepEqual(persistedLegacy.reviewSources, [legacyOrphanSourceId],
-  "legacy unmapped review drill must remain intact");
+assert.deepEqual(
+  persistedReview1.reviewSources,
+  [serverRemappedAIId, serverRemappedAIId],
+  "persisted review drill must hold remapped server AI attempt ID across retries",
+);
+assert.equal(
+  persistedReview1.updatedAt,
+  preReview1.updatedAt,
+  "remapping reviewSources must not mutate updatedAt",
+);
+assert.deepEqual(
+  persistedReview2.reviewSources,
+  [review1.id],
+  "chained review drill must continue referencing review1's preserved ID",
+);
+assert.deepEqual(
+  persistedLegacy.reviewSources,
+  [legacyOrphanSourceId],
+  "legacy unmapped review drill must remain intact",
+);
 
 // 5. Verify acknowledgeUnchangedGuestDrills fails to delete with stale unremapped payload,
 //    and succeeds with the rewritten payload constructed by GuestMerge.
-assert.deepEqual(await acknowledgeUnchangedGuestDrills([preReview1]), [],
-  "stale unremapped drill payload must not match remapped IndexedDB record");
+assert.deepEqual(
+  await acknowledgeUnchangedGuestDrills([preReview1]),
+  [],
+  "stale unremapped drill payload must not match remapped IndexedDB record",
+);
 
 const remappedInMemoryReview1 = {
   ...preReview1,
   reviewSources: preReview1.reviewSources!.map((id) => attemptIdMap[id] ?? id),
 };
-assert.deepEqual(await acknowledgeUnchangedGuestDrills([remappedInMemoryReview1]), [review1.id],
-  "rewritten review drill payload matches persisted IndexedDB record and is deleted");
-assert.deepEqual(await acknowledgeUnchangedGuestDrills([preReview2]), [review2.id],
-  "chained review drill matches persisted IndexedDB record and is deleted");
+assert.deepEqual(
+  await acknowledgeUnchangedGuestDrills([remappedInMemoryReview1]),
+  [review1.id],
+  "rewritten review drill payload matches persisted IndexedDB record and is deleted",
+);
+assert.deepEqual(
+  await acknowledgeUnchangedGuestDrills([preReview2]),
+  [review2.id],
+  "chained review drill matches persisted IndexedDB record and is deleted",
+);
 
 // 6. Legacy orphan drill remains intact in IndexedDB because it was not acknowledged.
 const remaining = await exportGuestDrillAttempts();
-assert.deepEqual(remaining.map((d) => d.id), [legacyDrillId]);
+assert.deepEqual(
+  remaining.map((d) => d.id),
+  [legacyDrillId],
+);
 
 // 7. Due review drills persist and export the explicit dueDrill marker with the server-compatible title.
 const dueSource = await startGuestDrill(course, "Quick drill", questions);
-await updateGuestAttempt(course, dueSource.id, { qid: "q-ai-1", answer: "B" }, objectives);
+await updateGuestAttempt(
+  course,
+  dueSource.id,
+  { qid: "q-ai-1", answer: "B" },
+  objectives,
+);
 await updateGuestAttempt(course, dueSource.id, { submit: true }, objectives);
-const dueDrill = await startGuestReview(course, [{ attemptId: dueSource.id, qid: "q-ai-1" }], banks, { dueDrill: true });
-const dueExport = (await exportGuestDrillAttempts()).find((record) => record.id === dueDrill.id);
+const dueDrill = await startGuestReview(
+  course,
+  [{ attemptId: dueSource.id, qid: "q-ai-1" }],
+  banks,
+  { dueDrill: true },
+);
+const dueExport = (await exportGuestDrillAttempts()).find(
+  (record) => record.id === dueDrill.id,
+);
 assert.ok(dueExport, "due review drill is exported");
 assert.equal(dueExport.title, "Due review drill");
-assert.equal(dueExport.dueDrill, true, "due review drill persists and exports the explicit dueDrill marker");
+assert.equal(
+  dueExport.dueDrill,
+  true,
+  "due review drill persists and exports the explicit dueDrill marker",
+);
 
 console.log("Guest review drill source remapping checks passed.");

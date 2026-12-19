@@ -68,7 +68,11 @@ for (const course of new Set(docs.map((d) => d.course))) {
   const corpus = {
     course,
     manifest,
-    documents: courseDocs.map(({ id, sha256, pages }) => ({ id, sha256, pages })),
+    documents: courseDocs.map(({ id, sha256, pages }) => ({
+      id,
+      sha256,
+      pages,
+    })),
     pages: courseRows.map(({ documentId, page, text, purpose }) => ({
       documentId,
       page,

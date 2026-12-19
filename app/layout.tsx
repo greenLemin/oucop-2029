@@ -28,17 +28,23 @@ const jetbrainsMono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: { default: "P2 Finals Launcher", template: "%s · P2 Finals Launcher" },
-  description: "Practice for P2 finals with premade and AI-generated exams, saved review, and course materials.",
+  description:
+    "Practice for P2 finals with premade and AI-generated exams, saved review, and course materials.",
   openGraph: {
     type: "website",
     siteName: "P2 Finals Launcher",
     title: "P2 Finals Launcher",
-    description: "Study for P2 finals with premade practice, AI-generated exams, quick drills, and course PDFs.",
+    description:
+      "Study for P2 finals with premade practice, AI-generated exams, quick drills, and course PDFs.",
   },
   robots: { index: false, follow: false },
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default function RootLayout({
+  children,
+}: {
+  children: React.ReactNode;
+}) {
   return (
     <html
       lang="en"
@@ -46,7 +52,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       suppressHydrationWarning
     >
       <head>
-        <meta name="color-scheme" content="light dark" suppressHydrationWarning />
+        <meta
+          name="color-scheme"
+          content="light dark"
+          suppressHydrationWarning
+        />
         <script dangerouslySetInnerHTML={{ __html: themeBootstrap }} />
       </head>
       <body>

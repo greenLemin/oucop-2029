@@ -14,24 +14,24 @@ Use Node 22.13 or later. Run `npm ci`, then `npm run verify:ai-exam` for the bui
 
 Cloudflare binds `COURSE_PDFS` to the private bucket `course-pdfs`. Preserve dashboard variables with `keep_vars`. Keep credentials in Worker secrets and a gitignored, owner-readable `.dev.vars` for local work. Never expose the secret key to the browser.
 
-| Name | Setting |
-| --- | --- |
-| SUPABASE_URL | https://yeixenfglbqgzbyxfsoe.supabase.co |
-| SUPABASE_PUBLISHABLE_KEY | Project publishable key |
-| SUPABASE_SECRET_KEY | Project secret key, server only |
-| FINALS_GUEST_SIGNING_KEY | Independent random secret, 32 bytes |
-| FINALS_RATE_LIMIT_KEY | Separate random secret, 32 bytes |
-| OU_LITELLM_API_KEY | OU secret |
-| OU_LITELLM_BASE_URL | https://litellm.lib.ou.edu/v1 |
-| FINALS_EMBEDDING_ENDPOINT | https://litellm.lib.ou.edu/v1/embeddings |
-| FINALS_EMBEDDING_MODEL | Qwen3 VL Embedding 8B |
-| FINALS_EMBEDDING_DIMENSIONS | 512 |
-| FINALS_AI_ALTERNATE_ENABLED | false |
-| FINALS_LIVE_AI | true |
-| FINALS_MAINTENANCE | false |
-| FINALS_PRIVATE_CHAT | true |
-| FINALS_QUESTION_REPORT_AUTO | true |
-| FINALS_STORAGE_GC_DRY_RUN | Optional; set `true` to log storage GC candidate counts without mutating R2 or Postgres |
+| Name                        | Setting                                                                                 |
+| --------------------------- | --------------------------------------------------------------------------------------- |
+| SUPABASE_URL                | https://yeixenfglbqgzbyxfsoe.supabase.co                                                |
+| SUPABASE_PUBLISHABLE_KEY    | Project publishable key                                                                 |
+| SUPABASE_SECRET_KEY         | Project secret key, server only                                                         |
+| FINALS_GUEST_SIGNING_KEY    | Independent random secret, 32 bytes                                                     |
+| FINALS_RATE_LIMIT_KEY       | Separate random secret, 32 bytes                                                        |
+| OU_LITELLM_API_KEY          | OU secret                                                                               |
+| OU_LITELLM_BASE_URL         | https://litellm.lib.ou.edu/v1                                                           |
+| FINALS_EMBEDDING_ENDPOINT   | https://litellm.lib.ou.edu/v1/embeddings                                                |
+| FINALS_EMBEDDING_MODEL      | Qwen3 VL Embedding 8B                                                                   |
+| FINALS_EMBEDDING_DIMENSIONS | 512                                                                                     |
+| FINALS_AI_ALTERNATE_ENABLED | false                                                                                   |
+| FINALS_LIVE_AI              | true                                                                                    |
+| FINALS_MAINTENANCE          | false                                                                                   |
+| FINALS_PRIVATE_CHAT         | true                                                                                    |
+| FINALS_QUESTION_REPORT_AUTO | true                                                                                    |
+| FINALS_STORAGE_GC_DRY_RUN   | Optional; set `true` to log storage GC candidate counts without mutating R2 or Postgres |
 
 The preview includes the five new Supabase and signing settings. For an authorized production rollout, promote the tested Worker version with its bindings, or supply the same settings before an independent deployment. Cloudflare Builds follows main. Set the Supabase Auth site URL and exact allowed sign-in redirect to the production origin and its `/signin` path at cutover. Keep the preview redirect only while in use.
 
@@ -72,47 +72,47 @@ The database measured 94,975,667 bytes at verification. Operational rows include
 
 ### Table counts at verification
 
-| Table | Rows |
-| --- | ---: |
-| `public.chunks` | 9437 |
-| `public.courses` | 6 |
-| `public.documents` | 202 |
-| `public.drills` | 551 |
-| `public.objectives` | 242 |
-| `public.pages` | 5741 |
-| `public.practice_exams` | 55 |
-| `public.practice_questions` | 2590 |
-| `study.attempts` | 0 |
-| `study.chat_attachment_chunks` | 0 |
-| `study.chat_attachments` | 0 |
-| `study.chat_capabilities` | 1 |
-| `study.chat_checkpoints` | 0 |
-| `study.chat_history_vectors` | 0 |
-| `study.chat_message_reasoning` | 0 |
-| `study.chat_messages` | 0 |
-| `study.chat_quiz_attempts` | 0 |
-| `study.chat_quizzes` | 0 |
-| `study.chat_runs` | 0 |
-| `study.chat_skills` | 0 |
-| `study.chat_threads` | 0 |
-| `study.chat_upload_parts` | 0 |
-| `study.chat_upload_sessions` | 0 |
-| `study.chat_vector_shards` | 0 |
-| `study.explanation_quota` | 0 |
-| `study.finals_ai_active` | 0 |
-| `study.finals_ai_admissions` | 18 |
-| `study.finals_ai_calls` | 25 |
-| `study.finals_attempts` | 0 |
-| `study.finals_builder_canaries` | 1 |
-| `study.finals_chats` | 0 |
-| `study.finals_custom_exams` | 0 |
-| `study.finals_guest_steps` | 11 |
-| `study.finals_question_corrections` | 0 |
-| `study.finals_question_reports` | 0 |
-| `study.finals_report_proposals` | 0 |
-| `study.finals_report_snapshots` | 0 |
-| `study.finals_review_state` | 0 |
-| `study.finals_study_items` | 0 |
-| `study.guided_quota` | 0 |
-| `study.guided_sessions` | 0 |
-| `study.study_artifacts` | 0 |
+| Table                               | Rows |
+| ----------------------------------- | ---: |
+| `public.chunks`                     | 9437 |
+| `public.courses`                    |    6 |
+| `public.documents`                  |  202 |
+| `public.drills`                     |  551 |
+| `public.objectives`                 |  242 |
+| `public.pages`                      | 5741 |
+| `public.practice_exams`             |   55 |
+| `public.practice_questions`         | 2590 |
+| `study.attempts`                    |    0 |
+| `study.chat_attachment_chunks`      |    0 |
+| `study.chat_attachments`            |    0 |
+| `study.chat_capabilities`           |    1 |
+| `study.chat_checkpoints`            |    0 |
+| `study.chat_history_vectors`        |    0 |
+| `study.chat_message_reasoning`      |    0 |
+| `study.chat_messages`               |    0 |
+| `study.chat_quiz_attempts`          |    0 |
+| `study.chat_quizzes`                |    0 |
+| `study.chat_runs`                   |    0 |
+| `study.chat_skills`                 |    0 |
+| `study.chat_threads`                |    0 |
+| `study.chat_upload_parts`           |    0 |
+| `study.chat_upload_sessions`        |    0 |
+| `study.chat_vector_shards`          |    0 |
+| `study.explanation_quota`           |    0 |
+| `study.finals_ai_active`            |    0 |
+| `study.finals_ai_admissions`        |   18 |
+| `study.finals_ai_calls`             |   25 |
+| `study.finals_attempts`             |    0 |
+| `study.finals_builder_canaries`     |    1 |
+| `study.finals_chats`                |    0 |
+| `study.finals_custom_exams`         |    0 |
+| `study.finals_guest_steps`          |   11 |
+| `study.finals_question_corrections` |    0 |
+| `study.finals_question_reports`     |    0 |
+| `study.finals_report_proposals`     |    0 |
+| `study.finals_report_snapshots`     |    0 |
+| `study.finals_review_state`         |    0 |
+| `study.finals_study_items`          |    0 |
+| `study.guided_quota`                |    0 |
+| `study.guided_sessions`             |    0 |
+| `study.study_artifacts`             |    0 |

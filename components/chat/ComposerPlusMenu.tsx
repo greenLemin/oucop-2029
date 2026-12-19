@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  BookOpen,
-  FolderOpen,
-  Paperclip,
-  Plus,
-  Sparkles,
-} from "lucide-react";
+import { BookOpen, FolderOpen, Paperclip, Plus, Sparkles } from "lucide-react";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 
 type Props = {
@@ -109,7 +103,11 @@ export function ComposerPlusMenu({
           <BookOpen size={16} aria-hidden="true" />
           <span className="chat-menu-text">
             <strong>Focus on specific sources</strong>
-            <small>{courseTitle ? "Search this course’s materials" : "All courses are searched automatically"}</small>
+            <small>
+              {courseTitle
+                ? "Search this course’s materials"
+                : "All courses are searched automatically"}
+            </small>
           </span>
           {(focusedSourceCount > 0 || evidenceOnly) && (
             <span className="chat-menu-badge">

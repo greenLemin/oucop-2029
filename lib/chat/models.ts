@@ -91,7 +91,9 @@ async function lookupAll(scopes: Scope[]) {
     )
     .bind(...scopes.map((scope) => scope.key))
     .all<CapabilityRow>();
-  const expected = new Map(scopes.map((scope) => [scope.key, scope.fingerprint]));
+  const expected = new Map(
+    scopes.map((scope) => [scope.key, scope.fingerprint]),
+  );
   const matched = new Map<string, unknown>();
   for (const row of results) {
     if (expected.get(row.key) !== row.fingerprint || !row.payload) continue;

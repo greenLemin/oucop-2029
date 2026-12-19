@@ -18,7 +18,10 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import { ExternalLink, FileText } from "lucide-react";
-import { parseCoursePdfHref, type ParsedCoursePdfHref } from "@/lib/finals/links";
+import {
+  parseCoursePdfHref,
+  type ParsedCoursePdfHref,
+} from "@/lib/finals/links";
 import { useCitationDrawer } from "../finals/citation-drawer-context";
 import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
@@ -143,12 +146,16 @@ function InlineCitationPopover({
     if (!trigger) return;
     const rect = trigger.getBoundingClientRect();
     const panel = popoverRef.current;
-    const panelWidth = Math.min(panel?.offsetWidth || 304, window.innerWidth - 24);
+    const panelWidth = Math.min(
+      panel?.offsetWidth || 304,
+      window.innerWidth - 24,
+    );
     const panelHeight = panel?.offsetHeight || 168;
     const gap = 8;
     const margin = 12;
 
-    const fitsBelow = rect.bottom + gap + panelHeight <= window.innerHeight - margin;
+    const fitsBelow =
+      rect.bottom + gap + panelHeight <= window.innerHeight - margin;
     const placement: "bottom" | "top" = fitsBelow ? "bottom" : "top";
     const top = fitsBelow
       ? rect.bottom + gap
@@ -176,10 +183,12 @@ function InlineCitationPopover({
       const target = event.target as Node | null;
       const focusInside = Boolean(
         wrapper &&
-          ((active && wrapper.contains(active)) ||
-            (target && wrapper.contains(target))),
+        ((active && wrapper.contains(active)) ||
+          (target && wrapper.contains(target))),
       );
-      if (!shouldCaptureCitationEscape({ key: event.key, focusInside, pinned })) {
+      if (
+        !shouldCaptureCitationEscape({ key: event.key, focusInside, pinned })
+      ) {
         // Hover-only preview: dismiss it without hijacking Escape from other UI.
         dismissedRef.current = true;
         closeAll();
@@ -421,7 +430,9 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       a: ({ href, children }) => {
         const isCitation = Boolean(href && CITATION_HREF_RE.test(href));
         if (isCitation && href) {
-          const textId = /^\[(S\d+)\]$/i.exec(extractText(children).trim())?.[1];
+          const textId = /^\[(S\d+)\]$/i.exec(
+            extractText(children).trim(),
+          )?.[1];
           const match =
             (textId ? byId.get(textId.toUpperCase()) : undefined) ??
             byHref.get(href);

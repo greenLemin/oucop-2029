@@ -3,34 +3,390 @@
   "description": "Fresh imported-corpus packed-evidence holdouts; fact fragments are used only for local checks.",
   "targets": { "answerableTotal": 16, "answerablePerCourse": 2 },
   "cases": [
-    {"id":"pp3-h01","course":"pharmacy-practice-iii","expected":"answerable","query":"Which vehicle is most suitable for a very dry, thick plaque, and what does it do?","checks":[{"documentId":"l2-slides","page":16,"facts":["Occlusive, lubricating"]}]},
-    {"id":"pp3-h02","course":"pharmacy-practice-iii","expected":"answerable","query":"Rank topical steroid vehicles from strongest to weakest potency.","checks":[{"documentId":"l2-slides","page":15,"facts":["Ointment > cream > lotion"]}]},
-    {"id":"pp3-h03","course":"pharmacy-practice-iii","expected":"answerable","query":"What should a clinician remember when speaking through an interpreter?","checks":[{"documentId":"l3-slides","page":11,"facts":["Speak directly to the patient","Speak at a reasonable pace and volume"]}]},
-    {"id":"pp3-h04","course":"pharmacy-practice-iii","expected":"wrong-course","query":"What makes fexofenadine a zwitterion at blood pH?","checks":[]},
+    {
+      "id": "pp3-h01",
+      "course": "pharmacy-practice-iii",
+      "expected": "answerable",
+      "query": "Which vehicle is most suitable for a very dry, thick plaque, and what does it do?",
+      "checks": [
+        {
+          "documentId": "l2-slides",
+          "page": 16,
+          "facts": ["Occlusive, lubricating"]
+        }
+      ]
+    },
+    {
+      "id": "pp3-h02",
+      "course": "pharmacy-practice-iii",
+      "expected": "answerable",
+      "query": "Rank topical steroid vehicles from strongest to weakest potency.",
+      "checks": [
+        {
+          "documentId": "l2-slides",
+          "page": 15,
+          "facts": ["Ointment > cream > lotion"]
+        }
+      ]
+    },
+    {
+      "id": "pp3-h03",
+      "course": "pharmacy-practice-iii",
+      "expected": "answerable",
+      "query": "What should a clinician remember when speaking through an interpreter?",
+      "checks": [
+        {
+          "documentId": "l3-slides",
+          "page": 11,
+          "facts": [
+            "Speak directly to the patient",
+            "Speak at a reasonable pace and volume"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pp3-h04",
+      "course": "pharmacy-practice-iii",
+      "expected": "wrong-course",
+      "query": "What makes fexofenadine a zwitterion at blood pH?",
+      "checks": []
+    },
 
-    {"id":"pk-h01","course":"pharmacokinetics","expected":"answerable","query":"What is the vancomycin AUC:MIC efficacy target?","checks":[{"alternatives":[{"documentId":"l1-handout","page":19,"facts":["AUC:MIC Target is 400-600mg*hr/L:1mg/L"]},{"documentId":"l1-slides","page":19,"facts":["AUC:MIC Target is 400-600mg*hr/L:1mg/L"]}]}]},
-    {"id":"pk-h02","course":"pharmacokinetics","expected":"answerable","query":"In the Matzke worked example, what daily amount was calculated and what schedule was recommended?","checks":[{"documentId":"l1-slides","page":43,"facts":["Calculated Daily Dose=1320mg","Deliver as 750mg q12 hours"]}]},
-    {"id":"pk-h03","course":"pharmacokinetics","expected":"answerable","query":"For vancomycin, how much elimination is renal and what is its main renal process?","checks":[{"alternatives":[{"documentId":"l1-handout","page":12,"facts":["Accounts for 80-90% of elimination","Primarily via glomerular filtration"]},{"documentId":"l1-slides","page":12,"facts":["Accounts for 80-90% of elimination","Primarily via glomerular filtration"]}]}]},
-    {"id":"pk-h04","course":"pharmacokinetics","expected":"wrong-course","query":"Which atom separates ethanolamine from alkylamine antihistamines?","checks":[]},
+    {
+      "id": "pk-h01",
+      "course": "pharmacokinetics",
+      "expected": "answerable",
+      "query": "What is the vancomycin AUC:MIC efficacy target?",
+      "checks": [
+        {
+          "alternatives": [
+            {
+              "documentId": "l1-handout",
+              "page": 19,
+              "facts": ["AUC:MIC Target is 400-600mg*hr/L:1mg/L"]
+            },
+            {
+              "documentId": "l1-slides",
+              "page": 19,
+              "facts": ["AUC:MIC Target is 400-600mg*hr/L:1mg/L"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pk-h02",
+      "course": "pharmacokinetics",
+      "expected": "answerable",
+      "query": "In the Matzke worked example, what daily amount was calculated and what schedule was recommended?",
+      "checks": [
+        {
+          "documentId": "l1-slides",
+          "page": 43,
+          "facts": [
+            "Calculated Daily Dose=1320mg",
+            "Deliver as 750mg q12 hours"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pk-h03",
+      "course": "pharmacokinetics",
+      "expected": "answerable",
+      "query": "For vancomycin, how much elimination is renal and what is its main renal process?",
+      "checks": [
+        {
+          "alternatives": [
+            {
+              "documentId": "l1-handout",
+              "page": 12,
+              "facts": [
+                "Accounts for 80-90% of elimination",
+                "Primarily via glomerular filtration"
+              ]
+            },
+            {
+              "documentId": "l1-slides",
+              "page": 12,
+              "facts": [
+                "Accounts for 80-90% of elimination",
+                "Primarily via glomerular filtration"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pk-h04",
+      "course": "pharmacokinetics",
+      "expected": "wrong-course",
+      "query": "Which atom separates ethanolamine from alkylamine antihistamines?",
+      "checks": []
+    },
 
-    {"id":"biotech-h01","course":"pharmaceutical-biotechnology","expected":"answerable","query":"What receptor complexing event starts signaling and activation in T cells?","checks":[{"documentId":"l26-antibodies","page":5,"facts":["CD3 subunits physically complexing with the T-cell receptor (TCR)"]}]},
-    {"id":"biotech-h02","course":"pharmaceutical-biotechnology","expected":"answerable","query":"How is a biosimilar evaluated against another biologic product?","checks":[{"documentId":"l27-antibodies","page":9,"facts":["reference","product"]}]},
-    {"id":"biotech-h03","course":"pharmaceutical-biotechnology","expected":"answerable","query":"Which patients were selected for the first anti-HER2 precision treatment?","checks":[{"documentId":"l29-precision-cancer","page":5,"facts":["HER2-expressing"]}]},
-    {"id":"biotech-h04","course":"pharmaceutical-biotechnology","expected":"wrong-course","query":"What is the AUC:MIC target for vancomycin?","checks":[]},
+    {
+      "id": "biotech-h01",
+      "course": "pharmaceutical-biotechnology",
+      "expected": "answerable",
+      "query": "What receptor complexing event starts signaling and activation in T cells?",
+      "checks": [
+        {
+          "documentId": "l26-antibodies",
+          "page": 5,
+          "facts": [
+            "CD3 subunits physically complexing with the T-cell receptor (TCR)"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "biotech-h02",
+      "course": "pharmaceutical-biotechnology",
+      "expected": "answerable",
+      "query": "How is a biosimilar evaluated against another biologic product?",
+      "checks": [
+        {
+          "documentId": "l27-antibodies",
+          "page": 9,
+          "facts": ["reference", "product"]
+        }
+      ]
+    },
+    {
+      "id": "biotech-h03",
+      "course": "pharmaceutical-biotechnology",
+      "expected": "answerable",
+      "query": "Which patients were selected for the first anti-HER2 precision treatment?",
+      "checks": [
+        {
+          "documentId": "l29-precision-cancer",
+          "page": 5,
+          "facts": ["HER2-expressing"]
+        }
+      ]
+    },
+    {
+      "id": "biotech-h04",
+      "course": "pharmaceutical-biotechnology",
+      "expected": "wrong-course",
+      "query": "What is the AUC:MIC target for vancomycin?",
+      "checks": []
+    },
 
-    {"id":"care-h01","course":"pharmaceutical-care-i-health-module","expected":"answerable","query":"What distinguishes serious mental illness from any mental illness in terms of functional impact?","checks":[{"documentId":"l1-slides","page":5,"facts":["serious functional impairment"]}]},
-    {"id":"care-h02","course":"pharmaceutical-care-i-health-module","expected":"answerable","query":"How are child height and weight plotted against peers?","checks":[{"documentId":"l2-slides","page":7,"facts":["percentiles vs. children of same sex and age"]}]},
-    {"id":"care-h03","course":"pharmaceutical-care-i-health-module","expected":"answerable","query":"For the 8 kg infant in the ibuprofen practice problem, what dose in mg does the 10 mg/kg order specify?","checks":[{"documentId":"l2-extra-practice","page":5,"facts":["weight= 8 kg","ibuprofen 10 mg/kg once"]}]},
-    {"id":"care-h04","course":"pharmaceutical-care-i-health-module","expected":"wrong-course","query":"How is Medicaid jointly administered by federal and state governments?","checks":[]},
+    {
+      "id": "care-h01",
+      "course": "pharmaceutical-care-i-health-module",
+      "expected": "answerable",
+      "query": "What distinguishes serious mental illness from any mental illness in terms of functional impact?",
+      "checks": [
+        {
+          "documentId": "l1-slides",
+          "page": 5,
+          "facts": ["serious functional impairment"]
+        }
+      ]
+    },
+    {
+      "id": "care-h02",
+      "course": "pharmaceutical-care-i-health-module",
+      "expected": "answerable",
+      "query": "How are child height and weight plotted against peers?",
+      "checks": [
+        {
+          "documentId": "l2-slides",
+          "page": 7,
+          "facts": ["percentiles vs. children of same sex and age"]
+        }
+      ]
+    },
+    {
+      "id": "care-h03",
+      "course": "pharmaceutical-care-i-health-module",
+      "expected": "answerable",
+      "query": "For the 8 kg infant in the ibuprofen practice problem, what dose in mg does the 10 mg/kg order specify?",
+      "checks": [
+        {
+          "documentId": "l2-extra-practice",
+          "page": 5,
+          "facts": ["weight= 8 kg", "ibuprofen 10 mg/kg once"]
+        }
+      ]
+    },
+    {
+      "id": "care-h04",
+      "course": "pharmaceutical-care-i-health-module",
+      "expected": "wrong-course",
+      "query": "How is Medicaid jointly administered by federal and state governments?",
+      "checks": []
+    },
 
-    {"id":"policy-h01","course":"public-health-policy","expected":"answerable","query":"Under public finance theory, what is the assumed purpose of enacted legislation?","checks":[{"documentId":"l1-government-insurance","page":5,"facts":["serve the public interest"]}]},
-    {"id":"policy-h02","course":"public-health-policy","expected":"answerable","query":"What is the core assumption of public choice theory about political markets?","checks":[{"documentId":"l1-government-insurance","page":5,"facts":["political markets are no different than economic markets"]}]},
-    {"id":"policy-h03","course":"public-health-policy","expected":"answerable","query":"Which program is explicitly paired with the year 1965 in this timeline?","checks":[{"documentId":"l1-government-insurance","page":12,"facts":["Medicaid","(1965)"]}]},
-    {"id":"policy-h04","course":"public-health-policy","expected":"wrong-course","query":"Which group makes fexofenadine a zwitterion at blood pH?","checks":[]},
+    {
+      "id": "policy-h01",
+      "course": "public-health-policy",
+      "expected": "answerable",
+      "query": "Under public finance theory, what is the assumed purpose of enacted legislation?",
+      "checks": [
+        {
+          "documentId": "l1-government-insurance",
+          "page": 5,
+          "facts": ["serve the public interest"]
+        }
+      ]
+    },
+    {
+      "id": "policy-h02",
+      "course": "public-health-policy",
+      "expected": "answerable",
+      "query": "What is the core assumption of public choice theory about political markets?",
+      "checks": [
+        {
+          "documentId": "l1-government-insurance",
+          "page": 5,
+          "facts": ["political markets are no different than economic markets"]
+        }
+      ]
+    },
+    {
+      "id": "policy-h03",
+      "course": "public-health-policy",
+      "expected": "answerable",
+      "query": "Which program is explicitly paired with the year 1965 in this timeline?",
+      "checks": [
+        {
+          "documentId": "l1-government-insurance",
+          "page": 12,
+          "facts": ["Medicaid", "(1965)"]
+        }
+      ]
+    },
+    {
+      "id": "policy-h04",
+      "course": "public-health-policy",
+      "expected": "wrong-course",
+      "query": "Which group makes fexofenadine a zwitterion at blood pH?",
+      "checks": []
+    },
 
-    {"id":"pda-h01","course":"principles-of-drug-action-ii","expected":"answerable","query":"How do the link atoms distinguish the first-generation antihistamine classes?","checks":[{"alternatives":[{"documentId":"l21-antihistamines-study-pack","page":4,"facts":["Which link atom defines the alkylamine class?","B.  Carbon","Oxygen gives the ethanolamines","nitrogen gives the piperazines"]},{"documentId":"l21-antihistamines-slides","page":5,"facts":["ETHANOLAMINE link = O","ALKYLAMINE link = C","PIPERAZINE link = N","PHENOTHIAZINE rings fused"]},{"documentId":"l21-antihistamines-slides","page":20,"facts":["O \u2192 ethanolamine","C \u2192 alkylamine","N \u2192 piperazine","rings fused \u2192 phenothiazine"]}]}]},
-    {"id":"pda-h02","course":"principles-of-drug-action-ii","expected":"answerable","query":"Which atom is the link in the ethanolamine antihistamine class?","checks":[{"alternatives":[{"documentId":"l21-antihistamines-study-pack","page":4,"facts":["Oxygen gives the ethanolamines"]},{"documentId":"l21-antihistamines-slides","page":5,"facts":["ETHANOLAMINE link = O"]}]}]},
-    {"id":"pda-h03","course":"principles-of-drug-action-ii","expected":"answerable","query":"What atom links ethanolamine and alkylamine antihistamines, and how does fexofenadine's carboxylic acid affect its charge?","checks":[{"alternatives":[{"documentId":"l21-antihistamines-study-pack","page":4,"facts":["Which link atom defines the alkylamine class?","Oxygen gives the ethanolamines"]},{"documentId":"l21-antihistamines-slides","page":5,"facts":["ETHANOLAMINE link = O","ALKYLAMINE link = C"]},{"documentId":"l21-antihistamines-slides","page":20,"facts":["O \u2192 ethanolamine","C \u2192 alkylamine"]}]},{"alternatives":[{"documentId":"l21-antihistamines-study-pack","page":11,"facts":["carboxylic acid","permanent negative charge"]},{"documentId":"l21-antihistamines-study-pack","page":5,"facts":["carboxylic acid is ionized at blood pH","carries both charges at once"]}]}]},
-    {"id":"pda-h04","course":"principles-of-drug-action-ii","expected":"wrong-course","query":"What vancomycin AUC:MIC target is given in the pharmacokinetics material?","checks":[]}
+    {
+      "id": "pda-h01",
+      "course": "principles-of-drug-action-ii",
+      "expected": "answerable",
+      "query": "How do the link atoms distinguish the first-generation antihistamine classes?",
+      "checks": [
+        {
+          "alternatives": [
+            {
+              "documentId": "l21-antihistamines-study-pack",
+              "page": 4,
+              "facts": [
+                "Which link atom defines the alkylamine class?",
+                "B.  Carbon",
+                "Oxygen gives the ethanolamines",
+                "nitrogen gives the piperazines"
+              ]
+            },
+            {
+              "documentId": "l21-antihistamines-slides",
+              "page": 5,
+              "facts": [
+                "ETHANOLAMINE link = O",
+                "ALKYLAMINE link = C",
+                "PIPERAZINE link = N",
+                "PHENOTHIAZINE rings fused"
+              ]
+            },
+            {
+              "documentId": "l21-antihistamines-slides",
+              "page": 20,
+              "facts": [
+                "O \u2192 ethanolamine",
+                "C \u2192 alkylamine",
+                "N \u2192 piperazine",
+                "rings fused \u2192 phenothiazine"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pda-h02",
+      "course": "principles-of-drug-action-ii",
+      "expected": "answerable",
+      "query": "Which atom is the link in the ethanolamine antihistamine class?",
+      "checks": [
+        {
+          "alternatives": [
+            {
+              "documentId": "l21-antihistamines-study-pack",
+              "page": 4,
+              "facts": ["Oxygen gives the ethanolamines"]
+            },
+            {
+              "documentId": "l21-antihistamines-slides",
+              "page": 5,
+              "facts": ["ETHANOLAMINE link = O"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pda-h03",
+      "course": "principles-of-drug-action-ii",
+      "expected": "answerable",
+      "query": "What atom links ethanolamine and alkylamine antihistamines, and how does fexofenadine's carboxylic acid affect its charge?",
+      "checks": [
+        {
+          "alternatives": [
+            {
+              "documentId": "l21-antihistamines-study-pack",
+              "page": 4,
+              "facts": [
+                "Which link atom defines the alkylamine class?",
+                "Oxygen gives the ethanolamines"
+              ]
+            },
+            {
+              "documentId": "l21-antihistamines-slides",
+              "page": 5,
+              "facts": ["ETHANOLAMINE link = O", "ALKYLAMINE link = C"]
+            },
+            {
+              "documentId": "l21-antihistamines-slides",
+              "page": 20,
+              "facts": ["O \u2192 ethanolamine", "C \u2192 alkylamine"]
+            }
+          ]
+        },
+        {
+          "alternatives": [
+            {
+              "documentId": "l21-antihistamines-study-pack",
+              "page": 11,
+              "facts": ["carboxylic acid", "permanent negative charge"]
+            },
+            {
+              "documentId": "l21-antihistamines-study-pack",
+              "page": 5,
+              "facts": [
+                "carboxylic acid is ionized at blood pH",
+                "carries both charges at once"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pda-h04",
+      "course": "principles-of-drug-action-ii",
+      "expected": "wrong-course",
+      "query": "What vancomycin AUC:MIC target is given in the pharmacokinetics material?",
+      "checks": []
+    }
   ]
 }

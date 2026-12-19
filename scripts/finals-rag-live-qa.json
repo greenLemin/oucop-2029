@@ -15,9 +15,7 @@
         {
           "documentId": "l2-slides",
           "page": 16,
-          "facts": [
-            "Occlusive, lubricating"
-          ]
+          "facts": ["Occlusive, lubricating"]
         }
       ]
     },
@@ -34,9 +32,7 @@
         {
           "documentId": "l2-slides",
           "page": 16,
-          "facts": [
-            "Occlusive, lubricating"
-          ]
+          "facts": ["Occlusive, lubricating"]
         }
       ]
     },
@@ -173,9 +169,7 @@
         {
           "documentId": "l2-slides",
           "page": 7,
-          "facts": [
-            "percentiles vs. children of same sex and age"
-          ]
+          "facts": ["percentiles vs. children of same sex and age"]
         }
       ]
     },
@@ -192,9 +186,7 @@
         {
           "documentId": "l2-slides",
           "page": 7,
-          "facts": [
-            "percentiles vs. children of same sex and age"
-          ]
+          "facts": ["percentiles vs. children of same sex and age"]
         }
       ]
     },
@@ -221,9 +213,7 @@
         {
           "documentId": "l1-government-insurance",
           "page": 5,
-          "facts": [
-            "political markets are no different than economic markets"
-          ]
+          "facts": ["political markets are no different than economic markets"]
         }
       ]
     },
@@ -240,9 +230,7 @@
         {
           "documentId": "l1-government-insurance",
           "page": 5,
-          "facts": [
-            "political markets are no different than economic markets"
-          ]
+          "facts": ["political markets are no different than economic markets"]
         }
       ]
     },
@@ -271,16 +259,12 @@
             {
               "documentId": "l21-antihistamines-study-pack",
               "page": 4,
-              "facts": [
-                "Oxygen gives the ethanolamines"
-              ]
+              "facts": ["Oxygen gives the ethanolamines"]
             },
             {
               "documentId": "l21-antihistamines-slides",
               "page": 5,
-              "facts": [
-                "ETHANOLAMINE link = O"
-              ]
+              "facts": ["ETHANOLAMINE link = O"]
             }
           ]
         }
@@ -301,16 +285,12 @@
             {
               "documentId": "l21-antihistamines-study-pack",
               "page": 4,
-              "facts": [
-                "Oxygen gives the ethanolamines"
-              ]
+              "facts": ["Oxygen gives the ethanolamines"]
             },
             {
               "documentId": "l21-antihistamines-slides",
               "page": 5,
-              "facts": [
-                "ETHANOLAMINE link = O"
-              ]
+              "facts": ["ETHANOLAMINE link = O"]
             }
           ]
         }

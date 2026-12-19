@@ -1,6 +1,5 @@
 export type BoundedBodyResult =
-  | { ok: true; text: string }
-  | { ok: false; status: 400 | 413 };
+  { ok: true; text: string } | { ok: false; status: 400 | 413 };
 
 export function parseMediaType(contentType: string | null): string | null {
   if (!contentType) return null;

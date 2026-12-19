@@ -177,7 +177,8 @@ function createWorker(extraBindings = {}) {
         return Response.json(runStudyBatch(statements));
       }
       if (url.pathname === "/rest/v1/rpc/course_question_bank") {
-        const { course_id: course, exam_version: version } = await request.json();
+        const { course_id: course, exam_version: version } =
+          await request.json();
         courseQuestionBankCalls++;
         return Response.json(await courseQuestionBank(course, version));
       }
@@ -207,7 +208,10 @@ function createWorker(extraBindings = {}) {
 }
 
 const pk = JSON.parse(
-  await readFile(new URL("../data/pharmacokinetics.json", import.meta.url), "utf8"),
+  await readFile(
+    new URL("../data/pharmacokinetics.json", import.meta.url),
+    "utf8",
+  ),
 );
 const baseQuestion = pk.exams.V1[0];
 const artifactId = crypto.randomUUID();
@@ -312,14 +316,18 @@ function guestReport(worker, artifact, ip, category) {
 
 function signedInAttempt(questionIds) {
   const id = crypto.randomUUID();
-  const answers = Object.fromEntries(questionIds.map((questionId) => [questionId, "A"]));
+  const answers = Object.fromEntries(
+    questionIds.map((questionId) => [questionId, "A"]),
+  );
   const state = {
     questionIds,
     answers,
     flags: [],
     checked: [...questionIds],
     cursor: 0,
-    requiredFields: Object.fromEntries(questionIds.map((questionId) => [questionId, []])),
+    requiredFields: Object.fromEntries(
+      questionIds.map((questionId) => [questionId, []]),
+    ),
   };
   sqlite
     .prepare(
@@ -376,7 +384,9 @@ try {
   );
   assert.equal(
     sqlite
-      .prepare("SELECT COUNT(*) AS n FROM finals_question_reports WHERE subject LIKE 'ai:%'")
+      .prepare(
+        "SELECT COUNT(*) AS n FROM finals_question_reports WHERE subject LIKE 'ai:%'",
+      )
       .get().n,
     0,
     "Rejected mismatched artifactId must not insert a report",
@@ -387,7 +397,9 @@ try {
     "Rejected mismatched artifactId must not insert a snapshot",
   );
   assert.equal(
-    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    sqlite
+      .prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions")
+      .get().n,
     0,
     "Rejected mismatched artifactId must not consume report quota",
   );
@@ -417,7 +429,9 @@ try {
     "Identity subject must be bound to verifiedArtifact.id",
   );
   assert.equal(
-    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    sqlite
+      .prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions")
+      .get().n,
     1,
     "New report must consume one admission call",
   );
@@ -445,7 +459,9 @@ try {
   }
   assert.equal(
     sqlite
-      .prepare("SELECT COUNT(*) AS n FROM finals_question_reports WHERE subject = ?")
+      .prepare(
+        "SELECT COUNT(*) AS n FROM finals_question_reports WHERE subject = ?",
+      )
       .get("ai:" + artifactId).n,
     1,
     "Deduplicated report must keep exactly 1 row in finals_question_reports",
@@ -456,7 +472,9 @@ try {
     "Deduplicated report must keep exactly 1 snapshot in finals_report_snapshots",
   );
   assert.equal(
-    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    sqlite
+      .prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions")
+      .get().n,
     1,
     "Duplicate reports must not consume IP or global quota",
   );
@@ -475,7 +493,11 @@ try {
   );
   for (let i = 0; i < 25; i++) {
     const res = await guestReport(mf, freshArtifact(), "203.0.113.42");
-    assert.equal(res.status, 429, "Requests beyond per-IP 24h cap must return HTTP 429");
+    assert.equal(
+      res.status,
+      429,
+      "Requests beyond per-IP 24h cap must return HTTP 429",
+    );
     assert.match(res.headers.get("retry-after") ?? "", /^\d+$/);
   }
   const duplicateAfterCap = await guestReport(
@@ -489,14 +511,20 @@ try {
     "Existing report lookup must not be locked out by exhausted quota",
   );
   assert.equal(
-    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    sqlite
+      .prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions")
+      .get().n,
     20,
     "Duplicate after cap must not consume extra quota",
   );
 
   // 4. Different IP is unaffected by the first IP's limit.
   const otherIpRes = await guestReport(mf, freshArtifact(), "203.0.113.99");
-  assert.equal(otherIpRes.status, 200, "Other IP must not be blocked by first IP quota");
+  assert.equal(
+    otherIpRes.status,
+    200,
+    "Other IP must not be blocked by first IP quota",
+  );
 
   // 5. Omitted CF-Connecting-IP (local dev) still reports cleanly and consumes global quota.
   const callsBeforeLocalDev = sqlite
@@ -509,7 +537,9 @@ try {
     "Omitted CF-Connecting-IP in local dev must fall back cleanly to session + global cap",
   );
   assert.equal(
-    sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+    sqlite
+      .prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions")
+      .get().n,
     callsBeforeLocalDev + 1,
     "Local-dev admission still consumes quota",
   );
@@ -581,26 +611,42 @@ try {
     const okRes = await guestReport(cappedMf, firstGlobal, "198.51.100.1");
     assert.equal(okRes.status, 200);
     for (let i = 0; i < 2; i++) {
-      const duplicateRes = await guestReport(cappedMf, firstGlobal, "198.51.100.1");
+      const duplicateRes = await guestReport(
+        cappedMf,
+        firstGlobal,
+        "198.51.100.1",
+      );
       assert.equal(duplicateRes.status, 200);
     }
     const okRes2 = await guestReport(cappedMf, secondGlobal, "198.51.100.2");
     assert.equal(okRes2.status, 200);
-    const globalBlocked = await guestReport(cappedMf, freshArtifact(), undefined);
+    const globalBlocked = await guestReport(
+      cappedMf,
+      freshArtifact(),
+      undefined,
+    );
     assert.equal(
       globalBlocked.status,
       429,
       "Global daily cap must throttle cookie-rotated requests even without CF-Connecting-IP",
     );
     assert.match(globalBlocked.headers.get("retry-after") ?? "", /^\d+$/);
-    const duplicateAtGlobalCap = await guestReport(cappedMf, firstGlobal, "198.51.100.1");
+    const duplicateAtGlobalCap = await guestReport(
+      cappedMf,
+      firstGlobal,
+      "198.51.100.1",
+    );
     assert.equal(
       duplicateAtGlobalCap.status,
       200,
       "Duplicate reports must remain idempotent after global quota is exhausted",
     );
     assert.equal(
-      sqlite.prepare("SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions").get().n,
+      sqlite
+        .prepare(
+          "SELECT COUNT(DISTINCT call_id) AS n FROM finals_ai_admissions",
+        )
+        .get().n,
       2,
       "Only accepted new global reports consume quota",
     );
@@ -630,7 +676,9 @@ try {
   assert.equal(guestSharedRes.status, 200);
   const guestSharedBody = await guestSharedRes.json();
   const guestSharedRow = sqlite
-    .prepare("SELECT id,subject,reporter_id,status,based_on FROM finals_question_reports WHERE id=?")
+    .prepare(
+      "SELECT id,subject,reporter_id,status,based_on FROM finals_question_reports WHERE id=?",
+    )
     .get(guestSharedBody.id);
   assert.equal(guestSharedRow.subject, "");
   assert.ok(guestSharedRow.reporter_id.startsWith("p2guest:"));
@@ -658,11 +706,25 @@ try {
   const promotedBody = await promotedRes.json();
   assert.equal(promotedBody.id, guestSharedBody.id);
   const promotedRow = sqlite
-    .prepare("SELECT reporter_id,attempt_id,category,status FROM finals_question_reports WHERE id=?")
+    .prepare(
+      "SELECT reporter_id,attempt_id,category,status FROM finals_question_reports WHERE id=?",
+    )
     .get(guestSharedBody.id);
-  assert.equal(promotedRow.reporter_id, signedInUser, "Guest shared report must promote to signed-in reporter");
-  assert.equal(promotedRow.attempt_id, attemptId, "Promoted report must bind the signed-in attempt");
-  assert.equal(promotedRow.category, "rationale", "Promoted report must use the signed-in category");
+  assert.equal(
+    promotedRow.reporter_id,
+    signedInUser,
+    "Guest shared report must promote to signed-in reporter",
+  );
+  assert.equal(
+    promotedRow.attempt_id,
+    attemptId,
+    "Promoted report must bind the signed-in attempt",
+  );
+  assert.equal(
+    promotedRow.category,
+    "rationale",
+    "Promoted report must use the signed-in category",
+  );
 
   // 9. Guest shared-bank row with an existing proposal is not promoted.
   const guestProposalRes = await mf.dispatchFetch(
@@ -681,12 +743,22 @@ try {
   assert.equal(guestProposalRes.status, 200);
   const guestProposalBody = await guestProposalRes.json();
   sqlite
-    .prepare("INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)")
+    .prepare(
+      "INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)",
+    )
     .run(
       guestProposalBody.id,
       JSON.stringify({
-        prior: { answer: baseQuestion.answer, rationale: baseQuestion.rationale, sources: baseQuestion.sources },
-        revision: { answer: baseQuestion.answer, rationale: baseQuestion.rationale, sources: baseQuestion.sources },
+        prior: {
+          answer: baseQuestion.answer,
+          rationale: baseQuestion.rationale,
+          sources: baseQuestion.sources,
+        },
+        revision: {
+          answer: baseQuestion.answer,
+          rationale: baseQuestion.rationale,
+          sources: baseQuestion.sources,
+        },
         proofs: [],
         basedOn: "original",
       }),
@@ -783,19 +855,30 @@ try {
 
   // 11. Guest AI questions remain non-publishable even with a proposal.
   sqlite
-    .prepare("INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)")
+    .prepare(
+      "INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)",
+    )
     .run(
       firstBody.id,
       JSON.stringify({
-        prior: { answer: baseQuestion.answer, rationale: baseQuestion.rationale, sources: baseQuestion.sources },
-        revision: { answer: baseQuestion.answer, rationale: baseQuestion.rationale, sources: baseQuestion.sources },
+        prior: {
+          answer: baseQuestion.answer,
+          rationale: baseQuestion.rationale,
+          sources: baseQuestion.sources,
+        },
+        revision: {
+          answer: baseQuestion.answer,
+          rationale: baseQuestion.rationale,
+          sources: baseQuestion.sources,
+        },
         proofs: [],
         basedOn: "original",
       }),
       Date.now(),
     );
   const publishGuestAi = await mf.dispatchFetch(
-    "http://localhost/api/finals-admin?action=approve-question-report&id=" + firstBody.id,
+    "http://localhost/api/finals-admin?action=approve-question-report&id=" +
+      firstBody.id,
     {
       method: "POST",
       headers: {
@@ -806,10 +889,20 @@ try {
       body: "{}",
     },
   );
-  assert.equal(publishGuestAi.status, 409, "Guest AI report must never be publishable");
-  assert.match((await publishGuestAi.json()).error, /Guest AI questions cannot be published/);
+  assert.equal(
+    publishGuestAi.status,
+    409,
+    "Guest AI report must never be publishable",
+  );
+  assert.match(
+    (await publishGuestAi.json()).error,
+    /Guest AI questions cannot be published/,
+  );
 
-  assert.ok(courseQuestionBankCalls > 0, "guest question reports exercise course_question_bank RPC");
+  assert.ok(
+    courseQuestionBankCalls > 0,
+    "guest question reports exercise course_question_bank RPC",
+  );
   console.log(
     "Guest question report identity binding, deduplication without quota burn, atomic IP/global rate limiting, local-dev fallback, owner queue prioritization, signed-in promotion, and guest AI non-publishability verified.",
   );

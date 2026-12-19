@@ -340,7 +340,6 @@ motion:
 
 Use control-line for inputs and line-strong for secondary buttons and answer choices. Keep keyboard focus visible with a 2px outline and a 2px offset.
 
-
 - **Buttons (`button-primary`, `button-secondary`, `button-danger`):** Minimum `44px` interactive height (`40px` compact desktop toolbar controls), `10px` radius (`{rounded.md}`), `label-lg` typography. Never wrap primary task CTAs in full pills.
 - **Cards (`card-surface`):** `14px` radius (`{rounded.lg}`), `1px solid line` border, tonal shadow, `24px` desktop / `16px` mobile padding. Never nest inside another bordered card.
 - **Inputs (`input-default`):** `44px` minimum height, `10px` radius (`{rounded.md}`), `1px solid control-line` border (`>= 3.5:1` against surface), crisp `2px` primary focus ring.

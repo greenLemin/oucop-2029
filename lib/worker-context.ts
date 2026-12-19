@@ -28,7 +28,12 @@ export function waitUntil<T>(promise: Promise<T>): Promise<T> {
   const register = waitUntilStore.getStore();
   if (register) {
     try {
-      register(promise.then(() => undefined, () => undefined));
+      register(
+        promise.then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
     } catch {
       // Safe no-op fallback outside a Worker request context.
     }

@@ -157,7 +157,8 @@ function makeR2Bucket() {
     },
     async delete(key: string | string[]) {
       state.outbound++;
-      if (Array.isArray(key)) for (const entry of key) state.bucket.delete(entry);
+      if (Array.isArray(key))
+        for (const entry of key) state.bucket.delete(entry);
       else state.bucket.delete(key);
     },
     async list() {
@@ -232,17 +233,19 @@ function makeCourse(prefix: string, index: number): CourseFixture {
     manifest: "",
     revision: "",
     data: {
-      documents: [{
-        id: docId,
-        title: "Fixture Lecture",
-        file: `${docId}.pdf`,
-        bytes: 100,
-        sha256: createHash("sha256").update(docId).digest("hex"),
-        pages: 1,
-        group: "fixture",
-        kind: "slide",
-        relativePath: `${docId}.pdf`,
-      }],
+      documents: [
+        {
+          id: docId,
+          title: "Fixture Lecture",
+          file: `${docId}.pdf`,
+          bytes: 100,
+          sha256: createHash("sha256").update(docId).digest("hex"),
+          pages: 1,
+          group: "fixture",
+          kind: "slide",
+          relativePath: `${docId}.pdf`,
+        },
+      ],
       pages: [{ documentId: docId, page: 1, text }],
       objectives: [],
       finalScope: { teaching: { [docId]: true } },
@@ -254,7 +257,11 @@ function snapshotFor(course: CourseFixture) {
   const body = {
     course: course.id,
     manifest: course.manifest,
-    documents: course.data.documents.map(({ id, sha256, pages }) => ({ id, sha256, pages })),
+    documents: course.data.documents.map(({ id, sha256, pages }) => ({
+      id,
+      sha256,
+      pages,
+    })),
     pages: course.data.pages.map(({ documentId, page, text }) => ({
       documentId,
       page,
@@ -290,7 +297,11 @@ function messageColumnsRow(message: MessageState) {
   };
 }
 
-type StudyResult = { results: unknown[]; meta: { changes: number }; success: boolean };
+type StudyResult = {
+  results: unknown[];
+  meta: { changes: number };
+  success: boolean;
+};
 
 function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
   const sql = sqlInput.trim().replace(/\s+/g, " ");
@@ -303,23 +314,29 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     const keys = new Set(args.map(String));
     return ok(state.capabilityRows.filter((row) => keys.has(row.key)));
   }
-  if (sql.startsWith("DELETE FROM finals_ai_active WHERE call_id=")) return ok([], 1);
-  if (sql.startsWith("DELETE FROM finals_ai_admissions WHERE call_id=")) return ok([], 1);
-  if (sql.startsWith("DELETE FROM finals_ai_admissions WHERE expires_at<=")) return ok([], 0);
-  if (sql.startsWith("DELETE FROM finals_ai_active WHERE expires_at<=")) return ok([], 0);
+  if (sql.startsWith("DELETE FROM finals_ai_active WHERE call_id="))
+    return ok([], 1);
+  if (sql.startsWith("DELETE FROM finals_ai_admissions WHERE call_id="))
+    return ok([], 1);
+  if (sql.startsWith("DELETE FROM finals_ai_admissions WHERE expires_at<="))
+    return ok([], 0);
+  if (sql.startsWith("DELETE FROM finals_ai_active WHERE expires_at<="))
+    return ok([], 0);
   if (sql.startsWith("SELECT id,title,pinned,head_id AS")) {
     const thread = state.threads.get(String(args[0]));
     if (!thread || thread.owner !== String(args[1])) return ok([]);
-    return ok([{
-      id: thread.id,
-      title: thread.title,
-      pinned: 0,
-      headId: thread.headId,
-      updatedAt: thread.updatedAt,
-      revision: thread.revision,
-      activeRunId: thread.activeRunId,
-      skillJson: thread.skillJson,
-    }]);
+    return ok([
+      {
+        id: thread.id,
+        title: thread.title,
+        pinned: 0,
+        headId: thread.headId,
+        updatedAt: thread.updatedAt,
+        revision: thread.revision,
+        activeRunId: thread.activeRunId,
+        skillJson: thread.skillJson,
+      },
+    ]);
   }
   if (sql.startsWith("SELECT id FROM chat_runs WHERE id=?")) {
     return ok(state.runs.has(String(args[0])) ? [{ id: String(args[0]) }] : []);
@@ -328,72 +345,145 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     const run = state.runs.get(String(args[0]));
     if (!run) return ok([]);
     const message = state.messages.get(run.assistantId);
-    const user = message?.parentId ? state.messages.get(message.parentId) : undefined;
-    return ok([{
-      id: run.id,
-      threadId: run.threadId,
-      ownerId: run.owner,
-      assistantId: run.assistantId,
-      model: "deepseek",
-      effort: "low",
-      payload: run.payload,
-      userId: user?.id ?? null,
-      userText: user?.text ?? null,
-    }]);
+    const user = message?.parentId
+      ? state.messages.get(message.parentId)
+      : undefined;
+    return ok([
+      {
+        id: run.id,
+        threadId: run.threadId,
+        ownerId: run.owner,
+        assistantId: run.assistantId,
+        model: "deepseek",
+        effort: "low",
+        payload: run.payload,
+        userId: user?.id ?? null,
+        userText: user?.text ?? null,
+      },
+    ]);
   }
-  if (sql.startsWith("SELECT status FROM chat_runs WHERE id=? AND thread_id=? AND owner_id=?")) {
+  if (
+    sql.startsWith(
+      "SELECT status FROM chat_runs WHERE id=? AND thread_id=? AND owner_id=?",
+    )
+  ) {
     const run = state.runs.get(String(args[0]));
-    if (!run || run.threadId !== String(args[1]) || run.owner !== String(args[2])) return ok([]);
+    if (
+      !run ||
+      run.threadId !== String(args[1]) ||
+      run.owner !== String(args[2])
+    )
+      return ok([]);
     return ok([{ status: run.status }]);
   }
-  if (sql.startsWith("SELECT id,name,slug,description,instructions FROM chat_skills")) return ok([]);
-  if (sql.startsWith("SELECT id,name,mime_type,object_key,size,status FROM chat_attachments")) {
+  if (
+    sql.startsWith(
+      "SELECT id,name,slug,description,instructions FROM chat_skills",
+    )
+  )
+    return ok([]);
+  if (
+    sql.startsWith(
+      "SELECT id,name,mime_type,object_key,size,status FROM chat_attachments",
+    )
+  ) {
     const threadId = String(args[0]);
     const owner = String(args[1]);
-    return ok(state.attachments.filter((row) => row.thread_id === threadId && row.user_id === owner));
+    return ok(
+      state.attachments.filter(
+        (row) => row.thread_id === threadId && row.user_id === owner,
+      ),
+    );
   }
-  if (sql.startsWith("SELECT id,message_id AS messageId,payload,created_at AS createdAt FROM chat_checkpoints")) return ok([]);
-  if (sql.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND role='user' LIMIT 1")) {
+  if (
+    sql.startsWith(
+      "SELECT id,message_id AS messageId,payload,created_at AS createdAt FROM chat_checkpoints",
+    )
+  )
+    return ok([]);
+  if (
+    sql.startsWith(
+      "SELECT id FROM chat_messages WHERE thread_id=? AND role='user' LIMIT 1",
+    )
+  ) {
     const threadId = String(args[0]);
-    const first = [...state.messages.values()].find((message) => message.threadId === threadId && message.role === "user");
+    const first = [...state.messages.values()].find(
+      (message) => message.threadId === threadId && message.role === "user",
+    );
     return ok(first ? [{ id: first.id }] : []);
   }
   if (sql.startsWith("SELECT m.id FROM chat_messages m JOIN chat_threads t")) {
     const thread = state.threads.get(String(args[0]));
-    if (!thread || thread.owner !== String(args[1]) || !thread.headId) return ok([]);
+    if (!thread || thread.owner !== String(args[1]) || !thread.headId)
+      return ok([]);
     const message = state.messages.get(thread.headId);
     return ok(message ? [{ id: message.id }] : []);
   }
   if (sql.startsWith("SELECT status,updated_at AS updatedAt FROM chat_runs")) {
     const run = state.runs.get(String(args[0]));
-    if (!run || run.owner !== String(args[1]) || run.threadId !== String(args[2])) return ok([]);
+    if (
+      !run ||
+      run.owner !== String(args[1]) ||
+      run.threadId !== String(args[2])
+    )
+      return ok([]);
     return ok([{ status: run.status, updatedAt: run.updatedAt }]);
   }
-  if (sql.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND id=?")) {
+  if (
+    sql.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND id=?")
+  ) {
     const message = state.messages.get(String(args[1]));
     if (!message || message.threadId !== String(args[0])) return ok([]);
     return ok([{ id: message.id }]);
   }
-  if (sql.startsWith("SELECT id,parent_id AS parentId,role,text,status,citations,usage,quiz_eligible,payload FROM chat_messages")) {
+  if (
+    sql.startsWith(
+      "SELECT id,parent_id AS parentId,role,text,status,citations,usage,quiz_eligible,payload FROM chat_messages",
+    )
+  ) {
     const message = state.messages.get(String(args[1]));
     if (!message || message.threadId !== String(args[0])) return ok([]);
     return ok([messageColumnsRow(message)]);
   }
-  if (sql.startsWith("SELECT q.payload AS quiz,a.payload AS attempt FROM chat_quizzes")) return ok([]);
-  if (sql.startsWith("SELECT q.payload,a.payload AS attempt FROM chat_quizzes")) return ok([]);
-  if (sql.startsWith("SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_search s")) return ok([]);
-  if (sql.startsWith("SELECT attachment_id AS attachmentId,ordinal,object_key,shard_rank AS shardRank FROM")) {
+  if (
+    sql.startsWith(
+      "SELECT q.payload AS quiz,a.payload AS attempt FROM chat_quizzes",
+    )
+  )
+    return ok([]);
+  if (sql.startsWith("SELECT q.payload,a.payload AS attempt FROM chat_quizzes"))
+    return ok([]);
+  if (
+    sql.startsWith(
+      "SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_search s",
+    )
+  )
+    return ok([]);
+  if (
+    sql.startsWith(
+      "SELECT attachment_id AS attachmentId,ordinal,object_key,shard_rank AS shardRank FROM",
+    )
+  ) {
     const grouped = new Map<string, ShardState[]>();
     for (const shard of state.shards) {
       const rows = grouped.get(shard.attachment_id) ?? [];
       rows.push(shard);
       grouped.set(shard.attachment_id, rows);
     }
-    const ranked: { attachmentId: string; ordinal: number; object_key: string; shardRank: number }[] = [];
+    const ranked: {
+      attachmentId: string;
+      ordinal: number;
+      object_key: string;
+      shardRank: number;
+    }[] = [];
     for (const [attachmentId, rows] of grouped) {
       rows
         .slice()
-        .sort((left, right) => left.ordinal - right.ordinal || left.object_key.localeCompare(right.object_key))
+        .sort(
+          (left, right) =>
+            left.ordinal - right.ordinal ||
+            left.object_key.localeCompare(right.object_key),
+        )
         .forEach((row, index) => {
           ranked.push({
             attachmentId,
@@ -403,15 +493,20 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
           });
         });
     }
-    ranked.sort((left, right) =>
-      left.shardRank - right.shardRank ||
-      left.ordinal - right.ordinal ||
-      left.attachmentId.localeCompare(right.attachmentId) ||
-      left.object_key.localeCompare(right.object_key),
+    ranked.sort(
+      (left, right) =>
+        left.shardRank - right.shardRank ||
+        left.ordinal - right.ordinal ||
+        left.attachmentId.localeCompare(right.attachmentId) ||
+        left.object_key.localeCompare(right.object_key),
     );
     return ok(ranked.slice(0, 10));
   }
-  if (sql.startsWith("SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c")) {
+  if (
+    sql.startsWith(
+      "SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c",
+    )
+  ) {
     if (sql.includes("c.id IN (")) {
       state.lookupChunkQueries++;
       const ids = new Set(args.slice(2).map(String));
@@ -419,16 +514,43 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     }
     return ok(state.chunks);
   }
-  if (sql.startsWith("SELECT item_id AS id FROM chat_search WHERE")) return ok([]);
-  if (sql.startsWith("SELECT v.message_id AS id,v.\"values\" AS data FROM chat_history_vectors")) return ok([]);
+  if (sql.startsWith("SELECT item_id AS id FROM chat_search WHERE"))
+    return ok([]);
+  if (
+    sql.startsWith(
+      'SELECT v.message_id AS id,v."values" AS data FROM chat_history_vectors',
+    )
+  )
+    return ok([]);
   if (sql.startsWith("WITH RECURSIVE branch")) return ok([]);
-  if (sql.startsWith("UPDATE chat_messages SET status='interrupted'")) return ok([], 0);
-  if (sql.startsWith("UPDATE chat_runs SET status='interrupted'")) return ok([], 0);
-  if (sql.startsWith("UPDATE chat_threads SET active_run_id=NULL WHERE id=? AND owner_id=? AND active_run_id IN")) return ok([], 0);
+  if (sql.startsWith("UPDATE chat_messages SET status='interrupted'"))
+    return ok([], 0);
+  if (sql.startsWith("UPDATE chat_runs SET status='interrupted'"))
+    return ok([], 0);
+  if (
+    sql.startsWith(
+      "UPDATE chat_threads SET active_run_id=NULL WHERE id=? AND owner_id=? AND active_run_id IN",
+    )
+  )
+    return ok([], 0);
   if (sql.startsWith("UPDATE chat_threads SET title=")) {
-    const [title, headId, activeRunId, updatedAt, settings, id, ownerId, revision] = args;
+    const [
+      title,
+      headId,
+      activeRunId,
+      updatedAt,
+      settings,
+      id,
+      ownerId,
+      revision,
+    ] = args;
     const thread = state.threads.get(String(id));
-    if (!thread || thread.owner !== String(ownerId) || thread.revision !== Number(revision) || thread.activeRunId !== null)
+    if (
+      !thread ||
+      thread.owner !== String(ownerId) ||
+      thread.revision !== Number(revision) ||
+      thread.activeRunId !== null
+    )
       return ok([], 0);
     thread.title = String(title);
     thread.headId = String(headId);
@@ -454,7 +576,10 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     });
     return ok([], 1);
   }
-  if (sql.startsWith("INSERT INTO chat_messages") && sql.includes("'assistant'")) {
+  if (
+    sql.startsWith("INSERT INTO chat_messages") &&
+    sql.includes("'assistant'")
+  ) {
     const [id, threadId, parentId, , status] = args;
     state.messages.set(String(id), {
       id: String(id),
@@ -486,13 +611,29 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
   if (sql.startsWith("INSERT INTO chat_history_vectors")) return ok([], 1);
   if (sql.startsWith("INSERT INTO chat_message_reasoning")) return ok([], 1);
   if (sql.startsWith("UPDATE chat_messages SET text=")) {
-    const [text, status, , , citations, usage, quizEligible, assistantId, threadId, runId] = args;
+    const [
+      text,
+      status,
+      ,
+      ,
+      citations,
+      usage,
+      quizEligible,
+      assistantId,
+      threadId,
+      runId,
+    ] = args;
     const run = state.runs.get(String(runId));
     const message = state.messages.get(String(assistantId));
-    if (!run || !message || message.threadId !== String(threadId)) return ok([], 0);
-    if (run.status !== "running" && run.status !== "cancelling") return ok([], 0);
+    if (!run || !message || message.threadId !== String(threadId))
+      return ok([], 0);
+    if (run.status !== "running" && run.status !== "cancelling")
+      return ok([], 0);
     message.text = String(text);
-    message.status = status === "complete" && run.status === "cancelling" ? "cancelled" : String(status);
+    message.status =
+      status === "complete" && run.status === "cancelling"
+        ? "cancelled"
+        : String(status);
     message.citations = String(citations);
     message.usage = usage ? String(usage) : null;
     message.quizEligible = Number(quizEligible);
@@ -503,30 +644,54 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
   if (sql.startsWith("UPDATE chat_runs SET status=CASE")) {
     const [status, , now, runId, ownerId, threadId] = args;
     const run = state.runs.get(String(runId));
-    if (!run || run.owner !== String(ownerId) || run.threadId !== String(threadId) ||
-        (run.status !== "running" && run.status !== "cancelling")) return ok([], 0);
-    if (status !== "pending") run.status = run.status === "cancelling" ? "cancelled" : String(status);
+    if (
+      !run ||
+      run.owner !== String(ownerId) ||
+      run.threadId !== String(threadId) ||
+      (run.status !== "running" && run.status !== "cancelling")
+    )
+      return ok([], 0);
+    if (status !== "pending")
+      run.status = run.status === "cancelling" ? "cancelled" : String(status);
     run.updatedAt = Number(now);
     return ok(sql.includes("RETURNING") ? [{ status: run.status }] : [], 1);
   }
   if (sql.startsWith("UPDATE chat_runs SET status='cancelling'")) {
     const [runId, threadId, owner] = args;
     const run = state.runs.get(String(runId));
-    if (!run || run.owner !== String(owner) || run.threadId !== String(threadId) || run.status !== "running") return ok([], 0);
+    if (
+      !run ||
+      run.owner !== String(owner) ||
+      run.threadId !== String(threadId) ||
+      run.status !== "running"
+    )
+      return ok([], 0);
     run.status = "cancelling";
     return ok([], 1);
   }
-  if (sql.startsWith("UPDATE chat_threads SET active_run_id=NULL WHERE id=? AND owner_id=? AND active_run_id=?")) {
+  if (
+    sql.startsWith(
+      "UPDATE chat_threads SET active_run_id=NULL WHERE id=? AND owner_id=? AND active_run_id=?",
+    )
+  ) {
     const [threadId, owner, runId] = args;
     const thread = state.threads.get(String(threadId));
-    if (!thread || thread.owner !== String(owner) || thread.activeRunId !== String(runId)) return ok([], 0);
+    if (
+      !thread ||
+      thread.owner !== String(owner) ||
+      thread.activeRunId !== String(runId)
+    )
+      return ok([], 0);
     thread.activeRunId = null;
     return ok([], 1);
   }
   throw new Error("Unhandled fixture SQL: " + sql);
 }
 
-function decodeCompiledStatement(statement: { query: string; args?: unknown[] }) {
+function decodeCompiledStatement(statement: {
+  query: string;
+  args?: unknown[];
+}) {
   const values: unknown[] = [];
   const sourceArgs = Array.isArray(statement.args) ? statement.args : [];
   const sql = String(statement.query)
@@ -540,12 +705,16 @@ function decodeCompiledStatement(statement: { query: string; args?: unknown[] })
   return { sql, args: values };
 }
 
-async function handleStudyBatch(body: { statements?: { query: string; args?: unknown[] }[] }) {
+async function handleStudyBatch(body: {
+  statements?: { query: string; args?: unknown[] }[];
+}) {
   const decoded = (body.statements ?? []).map(decodeCompiledStatement);
   state.batchLog.push(decoded.map((statement) => statement.sql));
   if (
     decoded.length === 1 &&
-    decoded[0].sql.startsWith("SELECT status FROM chat_runs WHERE id=? AND thread_id=? AND owner_id=?")
+    decoded[0].sql.startsWith(
+      "SELECT status FROM chat_runs WHERE id=? AND thread_id=? AND owner_id=?",
+    )
   ) {
     state.cancelPolls++;
   }
@@ -566,38 +735,67 @@ async function handleStudyBatch(body: { statements?: { query: string; args?: unk
       state.releaseDeferredPending = resolve;
     });
   }
-  return decoded.map((statement) => executeStatement(statement.sql, statement.args));
+  return decoded.map((statement) =>
+    executeStatement(statement.sql, statement.args),
+  );
 }
 
 function rowsForTable(table: string, url: URL) {
   const param = (name: string) => url.searchParams.get(name) ?? "";
   if (table === "courses") {
-    let rows = state.courses.map(({ id, manifest, revision }) => ({ id, manifest, revision }));
+    let rows = state.courses.map(({ id, manifest, revision }) => ({
+      id,
+      manifest,
+      revision,
+    }));
     const idFilter = url.searchParams.get("id");
     if (idFilter?.startsWith("in.(") && idFilter.endsWith(")")) {
-      const ids = new Set(idFilter.slice(4, -1).split(",").map((value) => value.replace(/^"|"$/g, "")));
+      const ids = new Set(
+        idFilter
+          .slice(4, -1)
+          .split(",")
+          .map((value) => value.replace(/^"|"$/g, "")),
+      );
       rows = rows.filter((row) => ids.has(row.id));
     }
-    if (idFilter?.startsWith("eq.")) rows = rows.filter((row) => row.id === decodeURIComponent(idFilter.slice(3)));
+    if (idFilter?.startsWith("eq."))
+      rows = rows.filter(
+        (row) => row.id === decodeURIComponent(idFilter.slice(3)),
+      );
     return rows;
   }
   if (table === "documents") {
-    const course = param("course").startsWith("eq.") ? param("course").slice(3) : "";
+    const course = param("course").startsWith("eq.")
+      ? param("course").slice(3)
+      : "";
     const found = state.courses.find((row) => row.id === course);
-    return found?.data.documents.map(({ id, sha256, pages }) => ({ id, sha256, pages })) ?? [];
+    return (
+      found?.data.documents.map(({ id, sha256, pages }) => ({
+        id,
+        sha256,
+        pages,
+      })) ?? []
+    );
   }
   if (table === "pages") {
-    const course = param("course").startsWith("eq.") ? param("course").slice(3) : "";
+    const course = param("course").startsWith("eq.")
+      ? param("course").slice(3)
+      : "";
     const found = state.courses.find((row) => row.id === course);
-    let rows = found?.data.pages.map(({ documentId, page, text }) => ({
-      documentId,
-      page,
-      purpose: "teaching",
-      text,
-    })) ?? [];
+    let rows =
+      found?.data.pages.map(({ documentId, page, text }) => ({
+        documentId,
+        page,
+        purpose: "teaching",
+        text,
+      })) ?? [];
     const offset = Number(param("offset") || 0);
     const limit = Number(param("limit") || rows.length);
-    rows = rows.slice(Number.isFinite(offset) ? offset : 0, (Number.isFinite(offset) ? offset : 0) + (Number.isFinite(limit) ? limit : rows.length));
+    rows = rows.slice(
+      Number.isFinite(offset) ? offset : 0,
+      (Number.isFinite(offset) ? offset : 0) +
+        (Number.isFinite(limit) ? limit : rows.length),
+    );
     return rows;
   }
   return [];
@@ -635,20 +833,33 @@ const bundled = await build({
     {
       name: "chat-fixture",
       setup(builder) {
-        builder.onResolve({ filter: /^cloudflare:workers$/ }, () => ({ path: "workers-env", namespace: "fixture" }));
-        builder.onResolve({ filter: /^@\/lib\/finals\/catalog$/ }, () => ({ path: "catalog", namespace: "fixture" }));
+        builder.onResolve({ filter: /^cloudflare:workers$/ }, () => ({
+          path: "workers-env",
+          namespace: "fixture",
+        }));
+        builder.onResolve({ filter: /^@\/lib\/finals\/catalog$/ }, () => ({
+          path: "catalog",
+          namespace: "fixture",
+        }));
         builder.onResolve({ filter: /^\.\/catalog$/ }, (args) => {
-          if (args.importer.endsWith("/lib/finals/evidence.ts")) return { path: "catalog", namespace: "fixture" };
+          if (args.importer.endsWith("/lib/finals/evidence.ts"))
+            return { path: "catalog", namespace: "fixture" };
           return undefined;
         });
-        builder.onResolve({ filter: /^@\/app\/account$/ }, () => ({ path: "account", namespace: "fixture" }));
-        builder.onLoad({ filter: /^workers-env$/, namespace: "fixture" }, () => ({
-          contents: `
+        builder.onResolve({ filter: /^@\/app\/account$/ }, () => ({
+          path: "account",
+          namespace: "fixture",
+        }));
+        builder.onLoad(
+          { filter: /^workers-env$/, namespace: "fixture" },
+          () => ({
+            contents: `
             const fixture = () => globalThis.__chatFixture;
             export const env = new Proxy({}, { get: (_, key) => fixture().env[String(key)] });
           `,
-          loader: "js",
-        }));
+            loader: "js",
+          }),
+        );
         builder.onLoad({ filter: /^catalog$/, namespace: "fixture" }, () => ({
           contents: `
             const fixture = () => globalThis.__chatFixture;
@@ -697,17 +908,41 @@ try {
     CANCELLATION_RESERVE,
     CANCELLATION_MAX_LATENCY_MS,
   } = chat as {
-    startRun(request: Request, owner: string, threadId: string, options: Record<string, unknown>, tutor?: Record<string, unknown>): Promise<Response>;
-    beginRun(owner: string, threadId: string, input: Record<string, unknown>, existingThread?: unknown, guest?: boolean, beforeWrite?: () => Promise<void>): Promise<unknown>;
+    startRun(
+      request: Request,
+      owner: string,
+      threadId: string,
+      options: Record<string, unknown>,
+      tutor?: Record<string, unknown>,
+    ): Promise<Response>;
+    beginRun(
+      owner: string,
+      threadId: string,
+      input: Record<string, unknown>,
+      existingThread?: unknown,
+      guest?: boolean,
+      beforeWrite?: () => Promise<void>,
+    ): Promise<unknown>;
     cancelRun(owner: string, threadId: string, runId: string): Promise<void>;
     manifestDigest(data: unknown): Promise<string>;
-    selectDeterministicVectorShards<T>(shards: readonly T[], limit?: number): T[];
-    admitProviderCall(input: { user: string; pool: string; clientIp?: string }): Promise<string>;
+    selectDeterministicVectorShards<T>(
+      shards: readonly T[],
+      limit?: number,
+    ): T[];
+    admitProviderCall(input: {
+      user: string;
+      pool: string;
+      clientIp?: string;
+    }): Promise<string>;
     releaseProviderCall(callId: string): Promise<void>;
     runWithSubrequestBudget<T>(fn: () => T): T;
     subrequestCount(): number;
     trackSubrequest(count?: number): void;
-    heartbeatDelayMs(input: { elapsedMs: number; available: number; ticks: number }): number | undefined;
+    heartbeatDelayMs(input: {
+      elapsedMs: number;
+      available: number;
+      ticks: number;
+    }): number | undefined;
     meteredBucket<T extends object>(value: T): T;
     SUBREQUEST_TARGET: number;
     SUBREQUEST_LIMIT: number;
@@ -717,11 +952,18 @@ try {
   };
 
   const encoder = new TextEncoder();
-  function sse(chunks: { content?: string; finish?: string | null; usage?: { prompt_tokens: number; completion_tokens: number } }[]) {
+  function sse(
+    chunks: {
+      content?: string;
+      finish?: string | null;
+      usage?: { prompt_tokens: number; completion_tokens: number };
+    }[],
+  ) {
     let payload = "";
     for (const chunk of chunks) {
       const choice: Record<string, unknown> = {};
-      if (chunk.content !== undefined) choice.delta = { content: chunk.content };
+      if (chunk.content !== undefined)
+        choice.delta = { content: chunk.content };
       if (chunk.finish) choice.finish_reason = chunk.finish;
       payload += `data: ${JSON.stringify({ choices: [choice], ...(chunk.usage ? { usage: chunk.usage } : {}) })}\n\n`;
     }
@@ -730,15 +972,23 @@ try {
   }
 
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const urlString = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const urlString =
+      typeof input === "string"
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
     const url = new URL(urlString);
-    const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+    const method =
+      init?.method ?? (input instanceof Request ? input.method : "GET");
     const bodyText = typeof init?.body === "string" ? init.body : "";
     state.fetchCalls.push(urlString);
     state.outbound++;
     if (url.hostname === "supabase.test") {
       if (url.pathname === "/rest/v1/rpc/study_batch") {
-        const results = await handleStudyBatch(bodyText ? JSON.parse(bodyText) : {});
+        const results = await handleStudyBatch(
+          bodyText ? JSON.parse(bodyText) : {},
+        );
         return Response.json(results);
       }
       if (url.pathname.startsWith("/rest/v1/rpc/")) {
@@ -749,9 +999,12 @@ try {
         return Response.json(null);
       }
       if (url.pathname.startsWith("/rest/v1/")) {
-        const table = decodeURIComponent(url.pathname.slice("/rest/v1/".length));
+        const table = decodeURIComponent(
+          url.pathname.slice("/rest/v1/".length),
+        );
         const rows = rowsForTable(table, url);
-        const accept = (init?.headers as Record<string, string> | undefined)?.Accept ?? "";
+        const accept =
+          (init?.headers as Record<string, string> | undefined)?.Accept ?? "";
         if (accept.includes("vnd.pgrst.object+json")) {
           if (method === "GET") return Response.json(rows[0] ?? null);
         }
@@ -759,78 +1012,116 @@ try {
       }
     }
     if (urlString.includes("/embeddings")) {
-      return Response.json({ data: [{ index: 0, embedding: Array.from({ length: 256 }, () => 0.05) }] });
+      return Response.json({
+        data: [
+          { index: 0, embedding: Array.from({ length: 256 }, () => 0.05) },
+        ],
+      });
     }
     if (urlString.includes("/chat/completions")) {
-      const body = JSON.parse(bodyText || "{}") as { messages?: { content?: unknown }[] };
+      const body = JSON.parse(bodyText || "{}") as {
+        messages?: { content?: unknown }[];
+      };
       const firstText = JSON.stringify(body.messages?.[0]?.content ?? "");
       if (firstText.includes("Classify the supplied answer")) {
-        return new Response(sse([{ content: '{"eligible":false}', finish: "stop" }]), {
-          status: 200,
-          headers: { "Content-Type": "text/event-stream" },
-        });
+        return new Response(
+          sse([{ content: '{"eligible":false}', finish: "stop" }]),
+          {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          },
+        );
       }
       if (state.providerMode === "slow") {
         const signal = init?.signal ?? null;
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
-            controller.enqueue(encoder.encode(
-              `data: ${JSON.stringify({ choices: [{ delta: { content: "Partial chunk..." }, finish_reason: null }] })}\n\n`,
-            ));
-            signal?.addEventListener("abort", () => {
-              try {
-                controller.error(new DOMException("Aborted", "AbortError"));
-              } catch {
-                /* already closed */
-              }
-            }, { once: true });
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({ choices: [{ delta: { content: "Partial chunk..." }, finish_reason: null }] })}\n\n`,
+              ),
+            );
+            signal?.addEventListener(
+              "abort",
+              () => {
+                try {
+                  controller.error(new DOMException("Aborted", "AbortError"));
+                } catch {
+                  /* already closed */
+                }
+              },
+              { once: true },
+            );
           },
         });
-        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
       }
       if (state.providerMode === "deferredComplete") {
         const signal = init?.signal ?? null;
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
-            controller.enqueue(encoder.encode(
-              `data: ${JSON.stringify({ choices: [{ delta: { content: "Partial chunk..." }, finish_reason: null }] })}\n\n`,
-            ));
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({ choices: [{ delta: { content: "Partial chunk..." }, finish_reason: null }] })}\n\n`,
+              ),
+            );
             const finish = () => {
               try {
-                controller.enqueue(encoder.encode(
-                  `data: ${JSON.stringify({ choices: [{ delta: { content: "Finished answer." }, finish_reason: null }] })}\n\n`,
-                ));
-                controller.enqueue(encoder.encode(
-                  `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n` +
-                    "data: [DONE]\n\n",
-                ));
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({ choices: [{ delta: { content: "Finished answer." }, finish_reason: null }] })}\n\n`,
+                  ),
+                );
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n` +
+                      "data: [DONE]\n\n",
+                  ),
+                );
                 controller.close();
               } catch {
                 /* aborted/closed */
               }
             };
             state.finishProvider = finish;
-            signal?.addEventListener("abort", () => {
-              try {
-                controller.error(new DOMException("Aborted", "AbortError"));
-              } catch {
-                /* already closed */
-              }
-            }, { once: true });
+            signal?.addEventListener(
+              "abort",
+              () => {
+                try {
+                  controller.error(new DOMException("Aborted", "AbortError"));
+                } catch {
+                  /* already closed */
+                }
+              },
+              { once: true },
+            );
           },
         });
-        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+        return new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
       }
       const answer =
         "Long verified answer with enough tokens to exercise post-stream checks and citations [S1]. " +
         "Additional detail keeps the classifier path active while staying deterministic.";
-      return new Response(sse([
-        { content: answer, finish: null },
-        { content: "", finish: "stop", usage: { prompt_tokens: 100, completion_tokens: 40 } },
-      ]), {
-        status: 200,
-        headers: { "Content-Type": "text/event-stream" },
-      });
+      return new Response(
+        sse([
+          { content: answer, finish: null },
+          {
+            content: "",
+            finish: "stop",
+            usage: { prompt_tokens: 100, completion_tokens: 40 },
+          },
+        ]),
+        {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        },
+      );
     }
     throw new Error("Unexpected fetch URL: " + urlString);
   }) as typeof fetch;
@@ -843,7 +1134,11 @@ try {
       const body = {
         course: course.id,
         manifest: course.manifest,
-        documents: course.data.documents.map(({ id, sha256, pages }) => ({ id, sha256, pages })),
+        documents: course.data.documents.map(({ id, sha256, pages }) => ({
+          id,
+          sha256,
+          pages,
+        })),
         pages: course.data.pages.map(({ documentId, page, text }) => ({
           documentId,
           page,
@@ -851,9 +1146,14 @@ try {
           purpose: "teaching",
         })),
       };
-      course.revision = createHash("sha256").update(JSON.stringify(body)).digest("hex");
+      course.revision = createHash("sha256")
+        .update(JSON.stringify(body))
+        .digest("hex");
       state.courses.push(course);
-      state.bucket.set(`finals/${course.id}/corpus-${course.revision}.json`, snapshotFor(course));
+      state.bucket.set(
+        `finals/${course.id}/corpus-${course.revision}.json`,
+        snapshotFor(course),
+      );
       added.push(course);
     }
     return added;
@@ -862,17 +1162,29 @@ try {
   function setupCredentials() {
     const apiKey = String(state.env.OU_LITELLM_API_KEY);
     const fingerprint = (parts: unknown[]) =>
-      createHash("sha256").update(JSON.stringify([apiKey, ...parts])).digest("hex");
+      createHash("sha256")
+        .update(JSON.stringify([apiKey, ...parts]))
+        .digest("hex");
     state.capabilityRows = [
       {
         key: "deepseek",
         fingerprint: fingerprint(["DeepSeek V4 Flash 1017"]),
-        payload: JSON.stringify({ efforts: ["off", "low", "high", "max"], media: ["image"], usage: true }),
+        payload: JSON.stringify({
+          efforts: ["off", "low", "high", "max"],
+          media: ["image"],
+          usage: true,
+        }),
       },
       {
         key: "embeddings",
-        fingerprint: fingerprint(["Qwen3.8 VL Embedding 8B", "Qwen3 VL Embedding 8B"]),
-        payload: JSON.stringify({ alias: "Qwen3.8 VL Embedding 8B", media: [] }),
+        fingerprint: fingerprint([
+          "Qwen3.8 VL Embedding 8B",
+          "Qwen3 VL Embedding 8B",
+        ]),
+        payload: JSON.stringify({
+          alias: "Qwen3.8 VL Embedding 8B",
+          media: [],
+        }),
       },
     ];
   }
@@ -924,7 +1236,9 @@ try {
     shards?: ShardState[];
   }) {
     const baseOwner = input.owner ?? "owner-private";
-    const owner = input.course ? `tutor:${input.course}:account:${baseOwner}` : baseOwner;
+    const owner = input.course
+      ? `tutor:${input.course}:account:${baseOwner}`
+      : baseOwner;
     const threadId = input.threadId ?? `thread-${input.label}`;
     state.attachments = input.attachments ?? [];
     state.chunks = input.chunks ?? [];
@@ -954,23 +1268,43 @@ try {
           text: "Explain the unique evidence marker",
           model: "deepseek",
           effort: "low",
-          attachmentIds: (input.attachments ?? []).map((attachment) => attachment.id),
+          attachmentIds: (input.attachments ?? []).map(
+            (attachment) => attachment.id,
+          ),
         },
         input.course
-          ? { course: input.course, title: `Course ${input.course}`, user: owner, guest: false }
+          ? {
+              course: input.course,
+              title: `Course ${input.course}`,
+              user: owner,
+              guest: false,
+            }
           : undefined,
       );
       await releaseProviderCall(callId);
       const body = await response.text();
-      assert.ok(!body.includes("event: error"), `${input.label}: stream errored: ${body.slice(-500)}`);
-      assert.ok(body.includes("event: done"), `${input.label}: stream did not complete`);
+      assert.ok(
+        !body.includes("event: error"),
+        `${input.label}: stream errored: ${body.slice(-500)}`,
+      );
+      assert.ok(
+        body.includes("event: done"),
+        `${input.label}: stream did not complete`,
+      );
       state.lastBody = body;
       budgetFinal = subrequestCount();
       actualOutbound = state.outbound;
     });
     assert.ok(actualOutbound > 0);
-    assert.equal(budgetFinal, actualOutbound, `${input.label}: real instrumentation count must match actual outbound requests`);
-    assert.ok(actualOutbound < SUBREQUEST_LIMIT, `${input.label}: ${actualOutbound} subrequests must stay below 50`);
+    assert.equal(
+      budgetFinal,
+      actualOutbound,
+      `${input.label}: real instrumentation count must match actual outbound requests`,
+    );
+    assert.ok(
+      actualOutbound < SUBREQUEST_LIMIT,
+      `${input.label}: ${actualOutbound} subrequests must stay below 50`,
+    );
     return actualOutbound;
   }
 
@@ -983,8 +1317,15 @@ try {
       { attachment_id: "a", ordinal: 0, object_key: "a/0b" },
     ];
     const shuffled = selectDeterministicVectorShards(equalOrdinals, 10);
-    const reversed = selectDeterministicVectorShards([...equalOrdinals].reverse(), 10);
-    assert.deepEqual(reversed, shuffled, "equal-ordinal shard selection must be deterministic");
+    const reversed = selectDeterministicVectorShards(
+      [...equalOrdinals].reverse(),
+      10,
+    );
+    assert.deepEqual(
+      reversed,
+      shuffled,
+      "equal-ordinal shard selection must be deterministic",
+    );
     assert.deepEqual(
       shuffled.map((row) => row.object_key),
       ["a/0", "a/0b", "b/0", "c/0"],
@@ -995,23 +1336,41 @@ try {
       ordinal: 0,
       object_key: `shard-${index}`,
     }));
-    const singleSelected = selectDeterministicVectorShards([...manySingle].reverse(), 10);
-    assert.equal(singleSelected.length, 10, ">8 single-shard attachments all selected within cap");
-    assert.deepEqual(singleSelected.map((row) => row.object_key), manySingle.map((row) => row.object_key));
+    const singleSelected = selectDeterministicVectorShards(
+      [...manySingle].reverse(),
+      10,
+    );
+    assert.equal(
+      singleSelected.length,
+      10,
+      ">8 single-shard attachments all selected within cap",
+    );
+    assert.deepEqual(
+      singleSelected.map((row) => row.object_key),
+      manySingle.map((row) => row.object_key),
+    );
     const twelveSingle = Array.from({ length: 12 }, (_, index) => ({
       attachment_id: `att-${String(index).padStart(2, "0")}`,
       ordinal: 0,
       object_key: `shard-${index}`,
     }));
-    const capped = selectDeterministicVectorShards([...twelveSingle].reverse(), 10);
-    assert.deepEqual(capped.map((row) => row.attachment_id), twelveSingle.slice(0, 10).map((row) => row.attachment_id));
+    const capped = selectDeterministicVectorShards(
+      [...twelveSingle].reverse(),
+      10,
+    );
+    assert.deepEqual(
+      capped.map((row) => row.attachment_id),
+      twelveSingle.slice(0, 10).map((row) => row.attachment_id),
+    );
     const manyShards = Array.from({ length: 12 }, (_, index) => ({
       attachment_id: "att-a",
       ordinal: index,
       object_key: `shard-${index}`,
     }));
     assert.deepEqual(
-      selectDeterministicVectorShards([...manyShards].reverse(), 10).map((row) => row.ordinal),
+      selectDeterministicVectorShards([...manyShards].reverse(), 10).map(
+        (row) => row.ordinal,
+      ),
       [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     );
     // One attachment with many shards must not starve a single-shard attachment.
@@ -1023,8 +1382,14 @@ try {
       })),
       { attachment_id: "att-light", ordinal: 0, object_key: "light-0" },
     ];
-    const starvationSelected = selectDeterministicVectorShards(starvationRows, 10);
-    assert.ok(starvationSelected.some((row) => row.attachment_id === "att-light"), "single-shard attachment not starved");
+    const starvationSelected = selectDeterministicVectorShards(
+      starvationRows,
+      10,
+    );
+    assert.ok(
+      starvationSelected.some((row) => row.attachment_id === "att-light"),
+      "single-shard attachment not starved",
+    );
   }
 
   // 2. Attachment-heavy cold 6-course chat: fair capped shard reads, preloaded lookup, < 50.
@@ -1056,7 +1421,9 @@ try {
     ];
     state.bucket.set("media-key", {
       size: 4,
-      async bytes() { return new Uint8Array([1, 2, 3, 4]); },
+      async bytes() {
+        return new Uint8Array([1, 2, 3, 4]);
+      },
     });
     const shards: ShardState[] = Array.from({ length: 12 }, (_, i) => ({
       attachment_id: `att-text-${i % 4}`,
@@ -1067,16 +1434,23 @@ try {
       state.bucket.set(shard.object_key, {
         size: 100,
         async json() {
-          return [{ id: "chunk-semantic-1", values: Array.from({ length: 256 }, () => 0.1) }];
+          return [
+            {
+              id: "chunk-semantic-1",
+              values: Array.from({ length: 256 }, () => 0.1),
+            },
+          ];
         },
       });
     }
-    const chunks: ChunkState[] = [{
-      id: "chunk-semantic-1",
-      attachment_id: "att-text-0",
-      content: "unique evidence marker semantic attachment chunk content",
-      locator: null,
-    }];
+    const chunks: ChunkState[] = [
+      {
+        id: "chunk-semantic-1",
+        attachment_id: "att-text-0",
+        content: "unique evidence marker semantic attachment chunk content",
+        locator: null,
+      },
+    ];
     const total = await runTurn({
       label: "attachment-heavy",
       threadId: "thread-attachment-heavy",
@@ -1086,33 +1460,63 @@ try {
     });
     attachmentTotal = total;
     const shardGets = state.r2Gets.filter((key) => key.startsWith("shard-"));
-    assert.equal(shardGets.length, 10, "fair vector shard R2 reads capped at 10");
+    assert.equal(
+      shardGets.length,
+      10,
+      "fair vector shard R2 reads capped at 10",
+    );
     assert.deepEqual(
       shardGets.slice().sort(),
       Array.from({ length: 10 }, (_, index) => `shard-${index}`).sort(),
       "shard R2 reads are deterministic rank-ordered",
     );
-    assert.ok(state.r2Gets.includes("media-key"), "native media attachment should still load");
-    const shardBatch = state.batchLog.find((batch) =>
-      batch.some((sql) => sql.includes("SELECT attachment_id AS attachmentId,ordinal,object_key")),
+    assert.ok(
+      state.r2Gets.includes("media-key"),
+      "native media attachment should still load",
     );
-    assert.ok(shardBatch?.some((sql) => sql.includes("FROM chat_attachment_chunks c JOIN")), "preload chunk lookup shares retrieval batch");
-    assert.equal(state.lookupChunkQueries, 0, "preloaded semantic hit should not need exact lookup");
-    assert.ok(total <= 45, `attachment-heavy cold 6-course turn used ${total} subrequests`);
+    const shardBatch = state.batchLog.find((batch) =>
+      batch.some((sql) =>
+        sql.includes("SELECT attachment_id AS attachmentId,ordinal,object_key"),
+      ),
+    );
+    assert.ok(
+      shardBatch?.some((sql) =>
+        sql.includes("FROM chat_attachment_chunks c JOIN"),
+      ),
+      "preload chunk lookup shares retrieval batch",
+    );
+    assert.equal(
+      state.lookupChunkQueries,
+      0,
+      "preloaded semantic hit should not need exact lookup",
+    );
+    assert.ok(
+      total <= 45,
+      `attachment-heavy cold 6-course turn used ${total} subrequests`,
+    );
     assert.ok(courses.length === 6);
     // Run again with reversed shard input order to assert exact same R2 read subset.
     const firstReads = shardGets.slice();
     const repeat = await runTurn({
       label: "attachment-heavy",
       threadId: "thread-attachment-heavy-2",
-      attachments: attachments.map((attachment) => ({ ...attachment, thread_id: "thread-attachment-heavy-2" })),
+      attachments: attachments.map((attachment) => ({
+        ...attachment,
+        thread_id: "thread-attachment-heavy-2",
+      })),
       chunks,
       shards: shards.slice().reverse(),
     });
     const repeatReads = state.r2Gets.filter((key) => key.startsWith("shard-"));
-    assert.deepEqual(repeatReads, firstReads, "shard selection deterministic across input order");
+    assert.deepEqual(
+      repeatReads,
+      firstReads,
+      "shard selection deterministic across input order",
+    );
     void repeat;
-    console.log(`attachment-heavy cold 6-course=${total}, shardGets=${shardGets.length}`);
+    console.log(
+      `attachment-heavy cold 6-course=${total}, shardGets=${shardGets.length}`,
+    );
   }
 
   // 3. Vector hits outside the capped preload are fetched exactly by hit IDs.
@@ -1120,39 +1524,53 @@ try {
     state.courses.length = 0;
     await addCourses("outside-preload");
     const threadId = "thread-outside-preload";
-    const attachments: AttachmentState[] = [{
-      id: "att-outside",
-      thread_id: threadId,
-      user_id: "owner-private",
-      name: "outside.pdf",
-      mime_type: "application/pdf",
-      object_key: "outside-key",
-      size: 100,
-      status: "complete",
-    }];
-    const shards: ShardState[] = [{
-      attachment_id: "att-outside",
-      ordinal: 0,
-      object_key: "shard-outside",
-    }];
+    const attachments: AttachmentState[] = [
+      {
+        id: "att-outside",
+        thread_id: threadId,
+        user_id: "owner-private",
+        name: "outside.pdf",
+        mime_type: "application/pdf",
+        object_key: "outside-key",
+        size: 100,
+        status: "complete",
+      },
+    ];
+    const shards: ShardState[] = [
+      {
+        attachment_id: "att-outside",
+        ordinal: 0,
+        object_key: "shard-outside",
+      },
+    ];
     state.bucket.set("shard-outside", {
       size: 100,
       async json() {
-        return [{ id: "chunk-outside-preload", values: Array.from({ length: 256 }, () => 0.1) }];
+        return [
+          {
+            id: "chunk-outside-preload",
+            values: Array.from({ length: 256 }, () => 0.1),
+          },
+        ];
       },
     });
-    const lookupChunks: ChunkState[] = [{
-      id: "chunk-outside-preload",
-      attachment_id: "att-outside",
-      content: "unique evidence marker outside preload semantic content",
-      locator: null,
-    }];
-    const preloadFiller: ChunkState[] = Array.from({ length: 240 }, (_, index) => ({
-      id: `preload-${index}`,
-      attachment_id: "att-outside",
-      content: "filler preload chunk without query terms",
-      locator: null,
-    }));
+    const lookupChunks: ChunkState[] = [
+      {
+        id: "chunk-outside-preload",
+        attachment_id: "att-outside",
+        content: "unique evidence marker outside preload semantic content",
+        locator: null,
+      },
+    ];
+    const preloadFiller: ChunkState[] = Array.from(
+      { length: 240 },
+      (_, index) => ({
+        id: `preload-${index}`,
+        attachment_id: "att-outside",
+        content: "filler preload chunk without query terms",
+        locator: null,
+      }),
+    );
     assert.equal(preloadFiller.length, 240);
     const total = await runTurn({
       label: "outside-preload",
@@ -1162,8 +1580,14 @@ try {
       lookupChunks,
       shards,
     });
-    assert.ok(state.lookupChunkQueries > 0, "vector hit outside 240-row preload fetched by exact hit IDs");
-    assert.ok(state.lastBody.includes("outside preload semantic content"), "exact hit chunk reached evidence/citations");
+    assert.ok(
+      state.lookupChunkQueries > 0,
+      "vector hit outside 240-row preload fetched by exact hit IDs",
+    );
+    assert.ok(
+      state.lastBody.includes("outside preload semantic content"),
+      "exact hit chunk reached evidence/citations",
+    );
     assert.ok(total < SUBREQUEST_LIMIT);
   }
 
@@ -1171,12 +1595,29 @@ try {
   let warmChatTotal = 0;
   {
     state.courses.length = 0;
-    const warmCourses = (await addCourses("cold-chat")).map((course) => course.id);
-    const coldTotal = await runTurn({ label: "cold-chat", course: undefined, owner: "owner-cold", threadId: "thread-cold-chat" });
-    assert.ok(coldTotal < SUBREQUEST_LIMIT, `cold 6-course chat used ${coldTotal}`);
+    const warmCourses = (await addCourses("cold-chat")).map(
+      (course) => course.id,
+    );
+    const coldTotal = await runTurn({
+      label: "cold-chat",
+      course: undefined,
+      owner: "owner-cold",
+      threadId: "thread-cold-chat",
+    });
+    assert.ok(
+      coldTotal < SUBREQUEST_LIMIT,
+      `cold 6-course chat used ${coldTotal}`,
+    );
     console.log(`cold 6-course chat=${coldTotal}`);
-    warmChatTotal = await runTurn({ label: "warm-chat", owner: "owner-warm", threadId: "thread-warm-chat" });
-    assert.ok(warmChatTotal < coldTotal, `warm chat (${warmChatTotal}) should use fewer subrequests than cold (${coldTotal})`);
+    warmChatTotal = await runTurn({
+      label: "warm-chat",
+      owner: "owner-warm",
+      threadId: "thread-warm-chat",
+    });
+    assert.ok(
+      warmChatTotal < coldTotal,
+      `warm chat (${warmChatTotal}) should use fewer subrequests than cold (${coldTotal})`,
+    );
     assert.ok(warmChatTotal < SUBREQUEST_LIMIT);
     const tutorCourse = warmCourses.at(-1)!;
     const tutorTotal = await runTurn({
@@ -1185,8 +1626,13 @@ try {
       threadId: "thread-tutor",
       course: tutorCourse,
     });
-    assert.ok(tutorTotal < SUBREQUEST_LIMIT, `single-course tutor used ${tutorTotal}`);
-    console.log(`warm 6-course chat=${warmChatTotal}, single-course tutor=${tutorTotal}`);
+    assert.ok(
+      tutorTotal < SUBREQUEST_LIMIT,
+      `single-course tutor used ${tutorTotal}`,
+    );
+    console.log(
+      `warm 6-course chat=${warmChatTotal}, single-course tutor=${tutorTotal}`,
+    );
   }
 
   // 5. Budget-aware heartbeat polling over a 120s turn: never permanently stops,
@@ -1214,8 +1660,14 @@ try {
       beats += 1;
     }
     assert.ok(beats > 0, "long turn should retain budget for heartbeats");
-    assert.ok(pollOnlyBeats > 0, "near-budget turn should switch to reserved cancellation polls");
-    assert.ok(count <= SUBREQUEST_TARGET && count < SUBREQUEST_LIMIT, `simulated 120s turn budget=${count}`);
+    assert.ok(
+      pollOnlyBeats > 0,
+      "near-budget turn should switch to reserved cancellation polls",
+    );
+    assert.ok(
+      count <= SUBREQUEST_TARGET && count < SUBREQUEST_LIMIT,
+      `simulated 120s turn budget=${count}`,
+    );
     assert.ok(
       maxDelay <= CANCELLATION_MAX_LATENCY_MS,
       `scheduled ${beats} polls with max delay ${maxDelay}ms <= ${CANCELLATION_MAX_LATENCY_MS}ms`,
@@ -1225,8 +1677,15 @@ try {
       let elapsedMs = 0;
       let ticks = 0;
       for (let index = 0; index < available; index++) {
-        const delay = heartbeatDelayMs({ elapsedMs, available: available - index, ticks });
-        assert.ok(delay !== undefined && delay <= 5_000, `available=${available} keeps <=5s cadence`);
+        const delay = heartbeatDelayMs({
+          elapsedMs,
+          available: available - index,
+          ticks,
+        });
+        assert.ok(
+          delay !== undefined && delay <= 5_000,
+          `available=${available} keeps <=5s cadence`,
+        );
         elapsedMs += delay;
         ticks++;
       }
@@ -1253,18 +1712,36 @@ try {
     state.providerMode = "slow";
     resetCounters();
     capturedHeartbeatDelays = [];
-    const scaledSetTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    const scaledSetTimeout = ((
+      handler: TimerHandler,
+      timeout?: number,
+      ...args: unknown[]
+    ) => {
       if (typeof timeout === "number" && timeout >= 4_000) {
         capturedHeartbeatDelays.push(timeout);
-        return realSetTimeout(handler as (...values: unknown[]) => void, 20, ...args);
+        return realSetTimeout(
+          handler as (...values: unknown[]) => void,
+          20,
+          ...args,
+        );
       }
-      return realSetTimeout(handler as (...values: unknown[]) => void, timeout, ...args);
+      return realSetTimeout(
+        handler as (...values: unknown[]) => void,
+        timeout,
+        ...args,
+      );
     }) as unknown as typeof setTimeout;
     globalThis.setTimeout = scaledSetTimeout;
     try {
       await runWithSubrequestBudget(async () => {
-        const callId = await admitProviderCall({ user: owner, pool: "private-chat" });
-        const request = new Request("https://example.test/api/chat/runs", { method: "POST", body: JSON.stringify({ id: runId }) });
+        const callId = await admitProviderCall({
+          user: owner,
+          pool: "private-chat",
+        });
+        const request = new Request("https://example.test/api/chat/runs", {
+          method: "POST",
+          body: JSON.stringify({ id: runId }),
+        });
         const response = await startRun(request, owner, threadId, {
           id: runId,
           text: "Explain the unique evidence marker",
@@ -1273,25 +1750,49 @@ try {
         });
         const bodyPromise = response.text().catch(() => "");
         await releaseProviderCall(callId);
-        const assistant = [...state.messages.values()].find((message) => message.threadId === threadId && message.role === "assistant");
+        const assistant = [...state.messages.values()].find(
+          (message) =>
+            message.threadId === threadId && message.role === "assistant",
+        );
         assert.ok(assistant, "assistant pending message created");
         const deadline = Date.now() + 2_000;
-        while (Date.now() < deadline && !(assistant.text.includes("Partial chunk") && state.pendingSaves >= 4)) {
+        while (
+          Date.now() < deadline &&
+          !(assistant.text.includes("Partial chunk") && state.pendingSaves >= 4)
+        ) {
           await new Promise((resolve) => realSetTimeout(resolve, 5));
         }
-        assert.ok(assistant.text.includes("Partial chunk"), "partial answer saved by heartbeat");
-        assert.ok(state.pendingSaves >= 4, `expected >=4 pending saves before cancel, got ${state.pendingSaves}`);
-        assert.ok(capturedHeartbeatDelays.length >= 4, "heartbeat timer scheduled repeatedly");
-        assert.ok(capturedHeartbeatDelays[0] <= 5_000, `first heartbeat delay ${capturedHeartbeatDelays[0]} <=5s`);
+        assert.ok(
+          assistant.text.includes("Partial chunk"),
+          "partial answer saved by heartbeat",
+        );
+        assert.ok(
+          state.pendingSaves >= 4,
+          `expected >=4 pending saves before cancel, got ${state.pendingSaves}`,
+        );
+        assert.ok(
+          capturedHeartbeatDelays.length >= 4,
+          "heartbeat timer scheduled repeatedly",
+        );
+        assert.ok(
+          capturedHeartbeatDelays[0] <= 5_000,
+          `first heartbeat delay ${capturedHeartbeatDelays[0]} <=5s`,
+        );
         const cancelStarted = Date.now();
         await cancelRun(owner, threadId, runId);
         await bodyPromise;
         const deadline2 = Date.now() + 2_000;
-        while (Date.now() < deadline2 && state.runs.get(runId)?.status !== "cancelled") {
+        while (
+          Date.now() < deadline2 &&
+          state.runs.get(runId)?.status !== "cancelled"
+        ) {
           await new Promise((resolve) => realSetTimeout(resolve, 5));
         }
         const latency = Date.now() - cancelStarted;
-        assert.ok(latency < 1_000, `scaled late cancellation detection took ${latency}ms`);
+        assert.ok(
+          latency < 1_000,
+          `scaled late cancellation detection took ${latency}ms`,
+        );
         assert.equal(state.runs.get(runId)?.status, "cancelled");
         assert.equal(assistant.status, "cancelled");
         assert.equal(state.threads.get(threadId)?.activeRunId, null);
@@ -1321,13 +1822,25 @@ try {
     let virtualElapsed = 0;
     const fakeDateNow = () => realDateNow() + virtualElapsed;
     Date.now = fakeDateNow;
-    const scaledSetTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    const scaledSetTimeout = ((
+      handler: TimerHandler,
+      timeout?: number,
+      ...args: unknown[]
+    ) => {
       if (typeof timeout === "number" && timeout >= 4_000) {
         capturedHeartbeatDelays.push(timeout);
         virtualElapsed += timeout;
-        return realSetTimeout(handler as (...values: unknown[]) => void, 20, ...args);
+        return realSetTimeout(
+          handler as (...values: unknown[]) => void,
+          20,
+          ...args,
+        );
       }
-      return realSetTimeout(handler as (...values: unknown[]) => void, timeout, ...args);
+      return realSetTimeout(
+        handler as (...values: unknown[]) => void,
+        timeout,
+        ...args,
+      );
     }) as unknown as typeof setTimeout;
     globalThis.setTimeout = scaledSetTimeout;
     try {
@@ -1336,7 +1849,10 @@ try {
         // and polling continues on the reserved cancellation budget.
         trackSubrequest(18);
         const callId = await admitProviderCall({ user: owner, pool: "tutor" });
-        const request = new Request("https://example.test/api/chat/runs", { method: "POST", body: JSON.stringify({ id: runId }) });
+        const request = new Request("https://example.test/api/chat/runs", {
+          method: "POST",
+          body: JSON.stringify({ id: runId }),
+        });
         const response = await startRun(
           request,
           owner,
@@ -1347,7 +1863,12 @@ try {
             model: "deepseek",
             effort: "low",
           },
-          { course: course.id, title: `Course ${course.id}`, user: "owner-near", guest: false },
+          {
+            course: course.id,
+            title: `Course ${course.id}`,
+            user: "owner-near",
+            guest: false,
+          },
         );
         const bodyPromise = response.text().catch(() => "");
         await releaseProviderCall(callId);
@@ -1355,16 +1876,24 @@ try {
         while (realDateNow() < deadline && state.cancelPolls < 4) {
           await new Promise((resolve) => realSetTimeout(resolve, 5));
         }
-        assert.ok(state.cancelPolls >= 4, `near-budget run should issue cancellation-only polls, got ${state.cancelPolls}`);
+        assert.ok(
+          state.cancelPolls >= 4,
+          `near-budget run should issue cancellation-only polls, got ${state.cancelPolls}`,
+        );
         assert.ok(capturedHeartbeatDelays.length >= 4);
         assert.ok(
-          capturedHeartbeatDelays.every((delay) => delay <= CANCELLATION_MAX_LATENCY_MS),
+          capturedHeartbeatDelays.every(
+            (delay) => delay <= CANCELLATION_MAX_LATENCY_MS,
+          ),
           `near-budget poll delays ${capturedHeartbeatDelays.join(",")} <= ${CANCELLATION_MAX_LATENCY_MS}ms`,
         );
         await cancelRun(owner, threadId, runId);
         await bodyPromise;
         const deadline2 = realDateNow() + 2_000;
-        while (realDateNow() < deadline2 && state.runs.get(runId)?.status !== "cancelled") {
+        while (
+          realDateNow() < deadline2 &&
+          state.runs.get(runId)?.status !== "cancelled"
+        ) {
           await new Promise((resolve) => realSetTimeout(resolve, 5));
         }
         assert.equal(state.runs.get(runId)?.status, "cancelled");
@@ -1393,17 +1922,32 @@ try {
     resetCounters();
     state.deferPending = true;
     capturedHeartbeatDelays = [];
-    const scaledSetTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+    const scaledSetTimeout = ((
+      handler: TimerHandler,
+      timeout?: number,
+      ...args: unknown[]
+    ) => {
       if (typeof timeout === "number" && timeout >= 4_000) {
-        return realSetTimeout(handler as (...values: unknown[]) => void, 20, ...args);
+        return realSetTimeout(
+          handler as (...values: unknown[]) => void,
+          20,
+          ...args,
+        );
       }
-      return realSetTimeout(handler as (...values: unknown[]) => void, timeout, ...args);
+      return realSetTimeout(
+        handler as (...values: unknown[]) => void,
+        timeout,
+        ...args,
+      );
     }) as unknown as typeof setTimeout;
     globalThis.setTimeout = scaledSetTimeout;
     try {
       await runWithSubrequestBudget(async () => {
         const callId = await admitProviderCall({ user: owner, pool: "tutor" });
-        const request = new Request("https://example.test/api/chat/runs", { method: "POST", body: JSON.stringify({ id: runId }) });
+        const request = new Request("https://example.test/api/chat/runs", {
+          method: "POST",
+          body: JSON.stringify({ id: runId }),
+        });
         const response = await startRun(
           request,
           owner,
@@ -1414,7 +1958,12 @@ try {
             model: "deepseek",
             effort: "low",
           },
-          { course: course.id, title: `Course ${course.id}`, user: "owner-race", guest: false },
+          {
+            course: course.id,
+            title: `Course ${course.id}`,
+            user: "owner-race",
+            guest: false,
+          },
         );
         const bodyPromise = response.text();
         await releaseProviderCall(callId);
@@ -1422,17 +1971,37 @@ try {
         while (Date.now() < deadline && state.deferredPendingStarted < 1) {
           await new Promise((resolve) => realSetTimeout(resolve, 5));
         }
-        assert.ok(state.deferredPendingStarted >= 1, "in-flight pending heartbeat should start");
-        assert.equal(state.completeSavesSent, 0, "complete save must wait for in-flight heartbeat");
+        assert.ok(
+          state.deferredPendingStarted >= 1,
+          "in-flight pending heartbeat should start",
+        );
+        assert.equal(
+          state.completeSavesSent,
+          0,
+          "complete save must wait for in-flight heartbeat",
+        );
         state.finishProvider?.();
         await new Promise((resolve) => realSetTimeout(resolve, 60));
-        assert.equal(state.completeSavesSent, 0, "finalization awaits deferred heartbeat");
+        assert.equal(
+          state.completeSavesSent,
+          0,
+          "finalization awaits deferred heartbeat",
+        );
         state.releaseDeferredPending?.();
         const body = await bodyPromise;
-        assert.ok(!body.includes("event: error"), "deferred heartbeat must not emit a bogus error");
-        assert.ok(body.includes("event: done"), "done event must still be emitted");
+        assert.ok(
+          !body.includes("event: error"),
+          "deferred heartbeat must not emit a bogus error",
+        );
+        assert.ok(
+          body.includes("event: done"),
+          "done event must still be emitted",
+        );
         assert.equal(state.runs.get(runId)?.status, "complete");
-        assert.equal(state.messages.get(state.runs.get(runId)!.assistantId)?.status, "complete");
+        assert.equal(
+          state.messages.get(state.runs.get(runId)!.assistantId)?.status,
+          "complete",
+        );
       });
     } finally {
       globalThis.setTimeout = realSetTimeout;
@@ -1471,25 +2040,44 @@ try {
     });
     state.batchLog = [];
     const beforeRuns = JSON.parse(JSON.stringify([...state.runs.entries()]));
-    const beforeMessages = JSON.parse(JSON.stringify([...state.messages.entries()]));
+    const beforeMessages = JSON.parse(
+      JSON.stringify([...state.messages.entries()]),
+    );
     await assert.rejects(
-      () => beginRun(owner, threadId, {
-        id: crypto.randomUUID(),
-        text: "hello",
-        model: "deepseek",
-        effort: "low",
-        parentId: crypto.randomUUID(),
-      }),
-      (error: unknown) => Boolean(error && typeof error === "object" && "status" in error && (error as { status?: number }).status === 404),
+      () =>
+        beginRun(owner, threadId, {
+          id: crypto.randomUUID(),
+          text: "hello",
+          model: "deepseek",
+          effort: "low",
+          parentId: crypto.randomUUID(),
+        }),
+      (error: unknown) =>
+        Boolean(
+          error &&
+          typeof error === "object" &&
+          "status" in error &&
+          (error as { status?: number }).status === 404,
+        ),
     );
     const executedStatements = state.batchLog.flat().map((sql) => sql.trim());
-    assert.ok(executedStatements.length > 0, "rejected beginRun should perform validation reads");
+    assert.ok(
+      executedStatements.length > 0,
+      "rejected beginRun should perform validation reads",
+    );
     assert.ok(
       executedStatements.every((sql) => /^select\b/i.test(sql)),
-      "rejected beginRun must not commit reconciliation or mutation statements: " + executedStatements.filter((sql) => !/^select\b/i.test(sql)).join(" | "),
+      "rejected beginRun must not commit reconciliation or mutation statements: " +
+        executedStatements.filter((sql) => !/^select\b/i.test(sql)).join(" | "),
     );
-    assert.deepEqual(JSON.parse(JSON.stringify([...state.runs.entries()])), beforeRuns);
-    assert.deepEqual(JSON.parse(JSON.stringify([...state.messages.entries()])), beforeMessages);
+    assert.deepEqual(
+      JSON.parse(JSON.stringify([...state.runs.entries()])),
+      beforeRuns,
+    );
+    assert.deepEqual(
+      JSON.parse(JSON.stringify([...state.messages.entries()])),
+      beforeMessages,
+    );
     assert.equal(state.threads.get(threadId)?.activeRunId, null);
   }
 
@@ -1504,25 +2092,56 @@ try {
           abort(): Promise<void>;
         }>;
       };
-      const meteredUpload = await wrapped.createMultipartUpload("multipart-key");
+      const meteredUpload =
+        await wrapped.createMultipartUpload("multipart-key");
       await meteredUpload.uploadPart(1, new Uint8Array([1]));
       await meteredUpload.complete([]);
       await meteredUpload.abort();
-      assert.equal(subrequestCount(), 4, "create + uploadPart + complete + abort all metered");
+      assert.equal(
+        subrequestCount(),
+        4,
+        "create + uploadPart + complete + abort all metered",
+      );
     });
-    assert.equal(state.outbound - outboundBefore, 4, "multipart metering matches actual R2 operations");
-    const workerSource = await readFile(new URL("../worker/index.ts", import.meta.url), "utf8");
-    assert.match(workerSource, /global:\s*\{\s*fetch:\s*trackedFetch\s*,?\s*\}/, "worker auth Supabase client uses trackedFetch");
+    assert.equal(
+      state.outbound - outboundBefore,
+      4,
+      "multipart metering matches actual R2 operations",
+    );
+    const workerSource = await readFile(
+      new URL("../worker/index.ts", import.meta.url),
+      "utf8",
+    );
+    assert.match(
+      workerSource,
+      /global:\s*\{\s*fetch:\s*trackedFetch\s*,?\s*\}/,
+      "worker auth Supabase client uses trackedFetch",
+    );
   }
 
   // 11. Dual FTS + purpose filtering still preserved in batched chat/corpus SQL.
-  const retrievalSource = await readFile(new URL("../lib/chat/retrieval.ts", import.meta.url), "utf8");
-  const corpusSource = await readFile(new URL("../lib/finals/corpus.ts", import.meta.url), "utf8");
-  const storageGcSource = await readFile(new URL("../lib/storage-gc.ts", import.meta.url), "utf8");
-  assert.match(retrievalSource, /to_tsvector\('english'[\s\S]*to_tsvector\('simple'/);
+  const retrievalSource = await readFile(
+    new URL("../lib/chat/retrieval.ts", import.meta.url),
+    "utf8",
+  );
+  const corpusSource = await readFile(
+    new URL("../lib/finals/corpus.ts", import.meta.url),
+    "utf8",
+  );
+  const storageGcSource = await readFile(
+    new URL("../lib/storage-gc.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    retrievalSource,
+    /to_tsvector\('english'[\s\S]*to_tsvector\('simple'/,
+  );
   assert.match(corpusSource, /allowed_purposes\s*:\s*allowedPurposes/);
   assert.match(retrievalSource, /maxVectorShardReads\s*=\s*10/);
-  assert.match(retrievalSource, /ROW_NUMBER\(\) OVER \(PARTITION BY attachment_id/);
+  assert.match(
+    retrievalSource,
+    /ROW_NUMBER\(\) OVER \(PARTITION BY attachment_id/,
+  );
   assert.match(retrievalSource, /chunkLookupStatements/);
   assert.match(storageGcSource, /isCorpusSnapshotKey/);
 

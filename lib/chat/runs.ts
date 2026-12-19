@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { TutorScope } from "./tutor";
-import {directions} from "./study";
-import {verifyQuiz} from "./quiz-check";
+import { directions } from "./study";
+import { verifyQuiz } from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
 import { admitGuestChatWrite } from "@/lib/finals/ai-admission";
 import { settleCleanup, waitUntil } from "@/lib/worker-context";
@@ -204,10 +204,7 @@ async function replayRun(request: Request, run: RunReplay) {
     () => disconnect.abort(),
   );
   const timeoutController = new AbortController();
-  const timeoutTimer = setTimeout(
-    () => timeoutController.abort(),
-    120_000,
-  );
+  const timeoutTimer = setTimeout(() => timeoutController.abort(), 120_000);
   const signal = AbortSignal.any([
     request.signal,
     timeoutController.signal,
@@ -216,7 +213,9 @@ async function replayRun(request: Request, run: RunReplay) {
   const emit = async (event: string, data: unknown) => {
     signal.throwIfAborted();
     await writer.write(
-      encoder.encode("event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n"),
+      encoder.encode(
+        "event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n",
+      ),
     );
   };
   const task = (async () => {
@@ -500,7 +499,9 @@ async function startRunWithinBudget(
         assistantId: run.assistantId,
       });
       await emit("status", {
-        text: tutor ? "Searching " + tutor.title + "…" : "Searching your courses…",
+        text: tutor
+          ? "Searching " + tutor.title + "…"
+          : "Searching your courses…",
       });
 
       const attachmentIds = run.input.attachmentIds ?? [];
@@ -510,17 +511,33 @@ async function startRunWithinBudget(
       );
       // A short follow-up like "why not B?" needs the original topic for
       // retrieval. Keep the actual user message unchanged for the model.
-      let query = precursor ? precursor.text.slice(0, 4500) : inferAttachment(run.text, attachmentIds);
+      let query = precursor
+        ? precursor.text.slice(0, 4500)
+        : inferAttachment(run.text, attachmentIds);
       if (tutor && run.input.studyContext) {
         // Search for the substance of the question, not generic instructions
         // like "explain this practice question" or the exam title.
-        query = run.input.studyContext.context
-          .replace(/^(Course|Session|Student response|Result|Correct answer):.*$/gm, "")
-          .replace(/\b(?:practice|question|answer key|student response)\b/gi, " ")
-          .trim().slice(0, 3000) || query;
+        query =
+          run.input.studyContext.context
+            .replace(
+              /^(Course|Session|Student response|Result|Correct answer):.*$/gm,
+              "",
+            )
+            .replace(
+              /\b(?:practice|question|answer key|student response)\b/gi,
+              " ",
+            )
+            .trim()
+            .slice(0, 3000) || query;
       } else if (tutor && !precursor && query.length < 180) {
-        const previous = rawHistory.slice(0, -1).filter(({ role }) => role === "user").slice(-3);
-        query = [query, ...previous.reverse().map(({ text }) => text.slice(0, 1400))].join("\n");
+        const previous = rawHistory
+          .slice(0, -1)
+          .filter(({ role }) => role === "user")
+          .slice(-3);
+        query = [
+          query,
+          ...previous.reverse().map(({ text }) => text.slice(0, 1400)),
+        ].join("\n");
       }
       // Source numbers are assigned afresh for each turn. Don't let an old
       // [S1] in a previous answer point the model at a different document.
@@ -533,7 +550,12 @@ async function startRunWithinBudget(
       const [context] = await Promise.all([
         retrieveContext({
           course: tutor?.course,
-          tutorPrompt: run.input.preferences?.mode==="hint"?"Hint only. "+run.text:tutor && !precursor ? run.text : undefined,
+          tutorPrompt:
+            run.input.preferences?.mode === "hint"
+              ? "Hint only. " + run.text
+              : tutor && !precursor
+                ? run.text
+                : undefined,
           owner,
           thread: threadId,
           query,
@@ -568,22 +590,37 @@ async function startRunWithinBudget(
       ]);
       await emitStatus();
       const evidence = context.evidence;
-      const preference=run.input.preferences;
-      const contextText = systemPrompt({
-        tutor,
-        study: Boolean(run.input.study),
-        evidenceOnly: Boolean(run.input.evidenceOnly),
-        sources: evidence,
-        skills: skillSnapshot,
-        earlier: context.history,
-        focus: precursor
-          ? "Make a quiz based on this finished answer:\n" +
-            precursor.text.slice(0, 12_000)
-          : missed
-            ? "Tutor the user on these missed items, without giving all answers immediately:\n" +
-              JSON.stringify(missed)
-            : "",
-      })+(preference?"\n"+directions[preference.mode]+" Response length: "+preference.depth+"."+(preference.mode==="cards"?" Make "+preference.count+" "+preference.difficulty+" cards.":""):"");
+      const preference = run.input.preferences;
+      const contextText =
+        systemPrompt({
+          tutor,
+          study: Boolean(run.input.study),
+          evidenceOnly: Boolean(run.input.evidenceOnly),
+          sources: evidence,
+          skills: skillSnapshot,
+          earlier: context.history,
+          focus: precursor
+            ? "Make a quiz based on this finished answer:\n" +
+              precursor.text.slice(0, 12_000)
+            : missed
+              ? "Tutor the user on these missed items, without giving all answers immediately:\n" +
+                JSON.stringify(missed)
+              : "",
+        }) +
+        (preference
+          ? "\n" +
+            directions[preference.mode] +
+            " Response length: " +
+            preference.depth +
+            "." +
+            (preference.mode === "cards"
+              ? " Make " +
+                preference.count +
+                " " +
+                preference.difficulty +
+                " cards."
+              : "")
+          : "");
       const base = await fitContext({
         owner,
         thread: threadId,
@@ -624,12 +661,26 @@ async function startRunWithinBudget(
 
       let checkQuizEligibility = false;
       let createdQuiz: Awaited<ReturnType<typeof saveQuiz>> | undefined;
-      const wantsQuiz=!run.input.drillQuizId&&(run.input.quiz||run.input.quizFromId||quizIntent.test(run.text));
-      const comparisonMissing=preference?.mode==="compare"&&run.input.sourceIds?.some(id=>!selectedSources(evidence).includes(id));
-      if (comparisonMissing){
-        text="I couldn’t find a passage in each selected source. Check the selected documents or try a more specific comparison.";
-        await emit("delta",{text});
-      }else if ((run.input.evidenceOnly || (tutor&&(wantsQuiz||preference?.mode==="cards"||preference?.mode==="guide"))) && !evidence.length) {
+      const wantsQuiz =
+        !run.input.drillQuizId &&
+        (run.input.quiz || run.input.quizFromId || quizIntent.test(run.text));
+      const comparisonMissing =
+        preference?.mode === "compare" &&
+        run.input.sourceIds?.some(
+          (id) => !selectedSources(evidence).includes(id),
+        );
+      if (comparisonMissing) {
+        text =
+          "I couldn’t find a passage in each selected source. Check the selected documents or try a more specific comparison.";
+        await emit("delta", { text });
+      } else if (
+        (run.input.evidenceOnly ||
+          (tutor &&
+            (wantsQuiz ||
+              preference?.mode === "cards" ||
+              preference?.mode === "guide"))) &&
+        !evidence.length
+      ) {
         text =
           "I couldn’t find enough evidence in the selected sources to answer. Choose a specific lecture, name the topic or attach relevant notes.";
         await emit("delta", { text });
@@ -643,7 +694,14 @@ async function startRunWithinBudget(
           {
             role: "user",
             content:
-              'Create a quiz using the request and evidence above. Return valid JSON only, with keys "title" and "questions". Each question has "prompt", "choices" (2 to 5 strings), "answer" (zero-based index), and "rationale". Use only the provided passages when available. Put the correct option in varying positions. Preserve course accuracy. Do not reveal answers in the title or prompt. '+(preference?.mode==="quiz"?"Create exactly "+preference.count+" questions at "+preference.difficulty+" difficulty.":"Default to 5 questions and use no more than 12."),
+              'Create a quiz using the request and evidence above. Return valid JSON only, with keys "title" and "questions". Each question has "prompt", "choices" (2 to 5 strings), "answer" (zero-based index), and "rationale". Use only the provided passages when available. Put the correct option in varying positions. Preserve course accuracy. Do not reveal answers in the title or prompt. ' +
+              (preference?.mode === "quiz"
+                ? "Create exactly " +
+                  preference.count +
+                  " questions at " +
+                  preference.difficulty +
+                  " difficulty."
+                : "Default to 5 questions and use no more than 12."),
           },
         ];
         const output = await collectCompletion(
@@ -664,12 +722,29 @@ async function startRunWithinBudget(
             "OU did not return a usable quiz. Regenerate to try again.",
             502,
           );
-        if(preference?.mode==="quiz"&&parsed.data.questions.length!==preference.count)
-          throw new FinalsError("The quiz was incomplete. Choose fewer questions or a broader source.",422);
-        await emit("status",{text:"Solving each question independently…"});
-        const questions=await verifyQuiz(parsed.data.questions,evidence,messages=>collectCompletion({
-          messages,key:registry.key,alias:model.alias,effort:auxiliaryEffort(model),signal,includeUsage:model.includeUsage,maxTokens:5200
-        }));
+        if (
+          preference?.mode === "quiz" &&
+          parsed.data.questions.length !== preference.count
+        )
+          throw new FinalsError(
+            "The quiz was incomplete. Choose fewer questions or a broader source.",
+            422,
+          );
+        await emit("status", { text: "Solving each question independently…" });
+        const questions = await verifyQuiz(
+          parsed.data.questions,
+          evidence,
+          (messages) =>
+            collectCompletion({
+              messages,
+              key: registry.key,
+              alias: model.alias,
+              effort: auxiliaryEffort(model),
+              signal,
+              includeUsage: model.includeUsage,
+              maxTokens: 5200,
+            }),
+        );
         // Keep all quotes and supporting links sealed with the answer key until grading.
         createdQuiz = await saveQuiz(
           owner,
@@ -713,7 +788,9 @@ async function startRunWithinBudget(
           },
         });
         if (!text.trim()) throw new ProviderError("empty_answer");
-        text = text.replace(/\[S\d+(?:,\s*S\d+)+\]/gi, (group) => group.replace(/,\s*/g, "]["));
+        text = text.replace(/\[S\d+(?:,\s*S\d+)+\]/gi, (group) =>
+          group.replace(/,\s*/g, "]["),
+        );
         {
           const available = new Set(evidence.map(({ id }) => id));
           text = text.replace(/\[(S\d+)\]/gi, (marker, id: string) =>
@@ -722,10 +799,23 @@ async function startRunWithinBudget(
         }
         citations = evidence
           .filter(({ id }) => new RegExp("\\[" + id + "\\]", "i").test(text))
-          .map(({ id, label, href,text }) => ({ id, label, href,excerpt:text.slice(0,1250) }));
-        if (tutor&&preference?.mode==="cards"){
-          const cards=text.split("\n").filter(line=>line.includes("::")&&citations.some(c=>line.includes("["+c.id+"]")));
-          text=cards.length?cards.slice(0,preference.count).join("\n"):"No flashcards had linked evidence. Select a different page or try a narrower topic.";
+          .map(({ id, label, href, text }) => ({
+            id,
+            label,
+            href,
+            excerpt: text.slice(0, 1250),
+          }));
+        if (tutor && preference?.mode === "cards") {
+          const cards = text
+            .split("\n")
+            .filter(
+              (line) =>
+                line.includes("::") &&
+                citations.some((c) => line.includes("[" + c.id + "]")),
+            );
+          text = cards.length
+            ? cards.slice(0, preference.count).join("\n")
+            : "No flashcards had linked evidence. Select a different page or try a narrower topic.";
         }
         if (citations.length) await emit("citations", { citations });
         if (usage) await emit("usage", usage);

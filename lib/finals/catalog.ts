@@ -10,7 +10,14 @@ import { choices } from "./types";
 import { featuredVersions } from "./premade";
 import { finalObjectives } from "./final-scope";
 export { versionTitle } from "./premade";
-import type { AttemptState, CourseData, Objective, Question, QuestionReview, QuestionView } from "./types";
+import type {
+  AttemptState,
+  CourseData,
+  Objective,
+  Question,
+  QuestionReview,
+  QuestionView,
+} from "./types";
 
 import { courses } from "./course-meta";
 export { courses, activeCourses } from "./course-meta";
@@ -31,21 +38,32 @@ export function findCourse(id: string) {
   return { ...summary, data };
 }
 
-export function courseExamMeta(data: Pick<CourseData, "exams" | "examMeta">): Record<string, { total: number; written: number }> {
+export function courseExamMeta(
+  data: Pick<CourseData, "exams" | "examMeta">,
+): Record<string, { total: number; written: number }> {
   if (data.examMeta) return data.examMeta;
   return Object.fromEntries(
     Object.entries(data.exams).map(([version, questions]) => [
       version,
-      { total: questions.length, written: questions.filter((question) => Boolean(question.fields?.length)).length },
+      {
+        total: questions.length,
+        written: questions.filter((question) =>
+          Boolean(question.fields?.length),
+        ).length,
+      },
     ]),
   );
 }
 
-export function courseExamVersions(data: Pick<CourseData, "exams" | "examMeta">): string[] {
+export function courseExamVersions(
+  data: Pick<CourseData, "exams" | "examMeta">,
+): string[] {
   return Object.keys(courseExamMeta(data));
 }
 
-export function hasCourseExams(data: Pick<CourseData, "exams" | "examMeta">): boolean {
+export function hasCourseExams(
+  data: Pick<CourseData, "exams" | "examMeta">,
+): boolean {
   return Object.values(courseExamMeta(data)).some(({ total }) => total > 0);
 }
 
@@ -63,12 +81,15 @@ const CATALOG_PENDING_SYMBOL = Symbol.for("oucop.catalogPendingStore");
 type CatalogGlobal = typeof globalThis & {
   [CATALOG_PENDING_SYMBOL]?: AsyncLocalStorage<PendingCatalog>;
 };
-const catalogPending = ((globalThis as CatalogGlobal)[CATALOG_PENDING_SYMBOL] ??=
-  new AsyncLocalStorage<PendingCatalog>());
+const catalogPending = ((globalThis as CatalogGlobal)[
+  CATALOG_PENDING_SYMBOL
+] ??= new AsyncLocalStorage<PendingCatalog>());
 
 /** Run catalog work in one request-scoped pending dedupe context. */
 export function runWithCatalogRequestScope<T>(fn: () => T): T {
-  return catalogPending.getStore() ? fn() : catalogPending.run({ banks: new Map(), exams: new Map() }, fn);
+  return catalogPending.getStore()
+    ? fn()
+    : catalogPending.run({ banks: new Map(), exams: new Map() }, fn);
 }
 
 function pendingForCall(): PendingCatalog {
@@ -81,16 +102,28 @@ export function isInactiveCourseStub(data?: Partial<CourseData>): boolean {
   if (!data) return false;
   if (data.inactive === true) return true;
   // Also recognize the historical empty metadata stub shape even without the flag.
-  return (data.documents?.length ?? 0) === 0 && (data.objectives?.length ?? 0) === 0 &&
-    Object.keys(data.exams ?? {}).length === 0 && (data.drills?.length ?? 0) === 0 &&
-    Object.keys(data.examMeta ?? {}).length === 0;
+  return (
+    (data.documents?.length ?? 0) === 0 &&
+    (data.objectives?.length ?? 0) === 0 &&
+    Object.keys(data.exams ?? {}).length === 0 &&
+    (data.drills?.length ?? 0) === 0 &&
+    Object.keys(data.examMeta ?? {}).length === 0
+  );
 }
 
 function isHydratedCourseData(data?: CourseData): boolean {
-  return Boolean(data && (Object.keys(data.exams).length > 0 || (data.drills?.length ?? 0) > 0));
+  return Boolean(
+    data &&
+    (Object.keys(data.exams).length > 0 || (data.drills?.length ?? 0) > 0),
+  );
 }
 
-function pruneAndSet<T>(cache: Map<string, { until: number } & T>, key: string, entry: { until: number } & T, max: number) {
+function pruneAndSet<T>(
+  cache: Map<string, { until: number } & T>,
+  key: string,
+  entry: { until: number } & T,
+  max: number,
+) {
   const now = Date.now();
   for (const [existingKey, existing] of cache) {
     if (existing.until <= now) cache.delete(existingKey);
@@ -105,7 +138,11 @@ function pruneAndSet<T>(cache: Map<string, { until: number } & T>, key: string, 
   cache.set(key, entry);
 }
 
-function trackPending<T>(pending: Map<string, Promise<T>>, key: string, promise: Promise<T>) {
+function trackPending<T>(
+  pending: Map<string, Promise<T>>,
+  key: string,
+  promise: Promise<T>,
+) {
   const tracked = promise.finally(() => {
     if (pending.get(key) === tracked) pending.delete(key);
   });
@@ -113,36 +150,62 @@ function trackPending<T>(pending: Map<string, Promise<T>>, key: string, promise:
   return tracked;
 }
 
-function orderExams(exams: Record<string, Question[]>, data?: CourseData): Record<string, Question[]> {
+function orderExams(
+  exams: Record<string, Question[]>,
+  data?: CourseData,
+): Record<string, Question[]> {
   const orderedKeys = data?.examMeta
-    ? [...Object.keys(data.examMeta).filter((version) => Object.hasOwn(exams, version)),
-       ...Object.keys(exams).filter((version) => !Object.hasOwn(data.examMeta!, version))]
+    ? [
+        ...Object.keys(data.examMeta).filter((version) =>
+          Object.hasOwn(exams, version),
+        ),
+        ...Object.keys(exams).filter(
+          (version) => !Object.hasOwn(data.examMeta!, version),
+        ),
+      ]
     : Object.keys(exams).sort((a, b) => {
         const na = Number(/^V(\d+)$/.exec(a)?.[1]);
         const nb = Number(/^V(\d+)$/.exec(b)?.[1]);
-        return Number.isFinite(na) && Number.isFinite(nb) ? na - nb : a.localeCompare(b);
+        return Number.isFinite(na) && Number.isFinite(nb)
+          ? na - nb
+          : a.localeCompare(b);
       });
-  return Object.fromEntries(orderedKeys.map((version) => [version, exams[version]]));
+  return Object.fromEntries(
+    orderedKeys.map((version) => [version, exams[version]]),
+  );
 }
 
 function normalizeBank(payload: unknown): CourseBank | undefined {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload))
+    return undefined;
   const raw = payload as { exams?: unknown; drills?: unknown };
-  if (raw.exams !== undefined && (!raw.exams || typeof raw.exams !== "object" || Array.isArray(raw.exams))) return undefined;
+  if (
+    raw.exams !== undefined &&
+    (!raw.exams || typeof raw.exams !== "object" || Array.isArray(raw.exams))
+  )
+    return undefined;
   if (raw.drills !== undefined && !Array.isArray(raw.drills)) return undefined;
   const exams: Record<string, Question[]> = {};
-  for (const [version, questions] of Object.entries((raw.exams ?? {}) as Record<string, unknown>)) {
+  for (const [version, questions] of Object.entries(
+    (raw.exams ?? {}) as Record<string, unknown>,
+  )) {
     if (!Array.isArray(questions)) return undefined;
     exams[version] = questions as Question[];
   }
   return {
     exams,
-    drills: Array.isArray(raw.drills) ? raw.drills as Question[] : [],
+    drills: Array.isArray(raw.drills) ? (raw.drills as Question[]) : [],
   };
 }
 
-async function fetchCourseBankFromSupabase(course: string, version?: string): Promise<CourseBank> {
-  const [{ database }, { FinalsError }] = await Promise.all([import("@/db"), import("./db")]);
+async function fetchCourseBankFromSupabase(
+  course: string,
+  version?: string,
+): Promise<CourseBank> {
+  const [{ database }, { FinalsError }] = await Promise.all([
+    import("@/db"),
+    import("./db"),
+  ]);
   const client = database();
   const rpc = await client.rpc("course_question_bank", {
     course_id: course,
@@ -162,9 +225,16 @@ async function fetchCourseBankFromSupabase(course: string, version?: string): Pr
       .eq("course", course)
       .eq("version", version)
       .order("ordinal");
-    if (error || !rows) throw new FinalsError("Course questions are temporarily unavailable.", 503);
+    if (error || !rows)
+      throw new FinalsError(
+        "Course questions are temporarily unavailable.",
+        503,
+      );
     const questions = rows.map((row) => row.payload as Question);
-    return { exams: questions.length ? { [version]: questions } : {}, drills: [] };
+    return {
+      exams: questions.length ? { [version]: questions } : {},
+      drills: [],
+    };
   }
 
   const fetchAllPractice = async () => {
@@ -177,8 +247,16 @@ async function fetchCourseBankFromSupabase(course: string, version?: string): Pr
         .order("version")
         .order("ordinal")
         .range(offset, offset + 999);
-      if (error || !rows) throw new FinalsError("Course questions are temporarily unavailable.", 503);
-      for (const row of rows) all.push({ version: String(row.version), payload: row.payload as Question });
+      if (error || !rows)
+        throw new FinalsError(
+          "Course questions are temporarily unavailable.",
+          503,
+        );
+      for (const row of rows)
+        all.push({
+          version: String(row.version),
+          payload: row.payload as Question,
+        });
       if (rows.length < 1000) break;
     }
     return all;
@@ -192,13 +270,20 @@ async function fetchCourseBankFromSupabase(course: string, version?: string): Pr
         .eq("course", course)
         .order("ordinal")
         .range(offset, offset + 999);
-      if (error || !rows) throw new FinalsError("Course drills are temporarily unavailable.", 503);
+      if (error || !rows)
+        throw new FinalsError(
+          "Course drills are temporarily unavailable.",
+          503,
+        );
       for (const row of rows) all.push(row.payload as Question);
       if (rows.length < 1000) break;
     }
     return all;
   };
-  const [practiceRows, drills] = await Promise.all([fetchAllPractice(), fetchAllDrills()]);
+  const [practiceRows, drills] = await Promise.all([
+    fetchAllPractice(),
+    fetchAllDrills(),
+  ]);
   const exams: Record<string, Question[]> = {};
   for (const row of practiceRows) {
     (exams[row.version] ??= []).push(row.payload);
@@ -206,35 +291,64 @@ async function fetchCourseBankFromSupabase(course: string, version?: string): Pr
   return { exams, drills };
 }
 
-export async function loadCourseBank(course: string, data?: CourseData): Promise<CourseBank> {
+export async function loadCourseBank(
+  course: string,
+  data?: CourseData,
+): Promise<CourseBank> {
   const courseData = data ?? findCourse(course)?.data;
   if (isInactiveCourseStub(courseData)) return { exams: {}, drills: [] };
-  if (courseData && isHydratedCourseData(courseData)) return { exams: courseData.exams, drills: courseData.drills ?? [] };
+  if (courseData && isHydratedCourseData(courseData))
+    return { exams: courseData.exams, drills: courseData.drills ?? [] };
   const now = Date.now();
   const cached = bankCache.get(course);
   if (cached && cached.until > now) return cached.bank;
   const pendingState = pendingForCall();
   const pending = pendingState.banks.get(course);
   if (pending) return pending;
-  return trackPending(pendingState.banks, course, (async () => {
-    const fetched = await fetchCourseBankFromSupabase(course);
-    const bank: CourseBank = { exams: orderExams(fetched.exams, courseData), drills: fetched.drills };
-    pruneAndSet(bankCache, course, { bank, until: Date.now() + BANK_TTL_MS }, MAX_CACHED_BANKS);
-    return bank;
-  })());
+  return trackPending(
+    pendingState.banks,
+    course,
+    (async () => {
+      const fetched = await fetchCourseBankFromSupabase(course);
+      const bank: CourseBank = {
+        exams: orderExams(fetched.exams, courseData),
+        drills: fetched.drills,
+      };
+      pruneAndSet(
+        bankCache,
+        course,
+        { bank, until: Date.now() + BANK_TTL_MS },
+        MAX_CACHED_BANKS,
+      );
+      return bank;
+    })(),
+  );
 }
 
-export async function loadCourseExam(course: string, version: string, data?: CourseData): Promise<Question[] | undefined> {
+export async function loadCourseExam(
+  course: string,
+  version: string,
+  data?: CourseData,
+): Promise<Question[] | undefined> {
   const courseData = data ?? findCourse(course)?.data;
   if (isInactiveCourseStub(courseData)) return undefined;
   if (courseData && isHydratedCourseData(courseData)) {
-    return Object.hasOwn(courseData.exams, version) ? courseData.exams[version] : undefined;
+    return Object.hasOwn(courseData.exams, version)
+      ? courseData.exams[version]
+      : undefined;
   }
-  if (courseData?.examMeta && (!Object.hasOwn(courseData.examMeta, version) || courseData.examMeta[version]?.total === 0)) return undefined;
+  if (
+    courseData?.examMeta &&
+    (!Object.hasOwn(courseData.examMeta, version) ||
+      courseData.examMeta[version]?.total === 0)
+  )
+    return undefined;
   const now = Date.now();
   const cachedBank = bankCache.get(course);
   if (cachedBank && cachedBank.until > now) {
-    return Object.hasOwn(cachedBank.bank.exams, version) ? cachedBank.bank.exams[version] : undefined;
+    return Object.hasOwn(cachedBank.bank.exams, version)
+      ? cachedBank.bank.exams[version]
+      : undefined;
   }
   const cacheKey = course + ":" + version;
   const cachedExam = examCache.get(cacheKey);
@@ -242,38 +356,63 @@ export async function loadCourseExam(course: string, version: string, data?: Cou
   const pendingState = pendingForCall();
   const pending = pendingState.exams.get(cacheKey);
   if (pending) return pending;
-  return trackPending(pendingState.exams, cacheKey, (async () => {
-    const fetched = await fetchCourseBankFromSupabase(course, version);
-    const questions = Object.hasOwn(fetched.exams, version) ? fetched.exams[version] : undefined;
-    if (!questions?.length) return undefined;
-    pruneAndSet(examCache, cacheKey, { questions, until: Date.now() + BANK_TTL_MS }, MAX_CACHED_EXAMS);
-    return questions;
-  })());
+  return trackPending(
+    pendingState.exams,
+    cacheKey,
+    (async () => {
+      const fetched = await fetchCourseBankFromSupabase(course, version);
+      const questions = Object.hasOwn(fetched.exams, version)
+        ? fetched.exams[version]
+        : undefined;
+      if (!questions?.length) return undefined;
+      pruneAndSet(
+        examCache,
+        cacheKey,
+        { questions, until: Date.now() + BANK_TTL_MS },
+        MAX_CACHED_EXAMS,
+      );
+      return questions;
+    })(),
+  );
 }
 
-export async function hydrateCourseData(course: string, data: CourseData): Promise<CourseData> {
+export async function hydrateCourseData(
+  course: string,
+  data: CourseData,
+): Promise<CourseData> {
   if (isInactiveCourseStub(data) || isHydratedCourseData(data)) return data;
   const bank = await loadCourseBank(course, data);
   return { ...data, exams: bank.exams, drills: bank.drills };
 }
 
-export async function loadAllQuestions(course: string, data?: CourseData): Promise<Question[]> {
+export async function loadAllQuestions(
+  course: string,
+  data?: CourseData,
+): Promise<Question[]> {
   const courseData = data ?? findCourse(course)?.data;
   if (isInactiveCourseStub(courseData)) return [];
-  if (courseData && isHydratedCourseData(courseData)) return allQuestions(courseData);
+  if (courseData && isHydratedCourseData(courseData))
+    return allQuestions(courseData);
   const bank = await loadCourseBank(course, courseData);
   return Object.values(bank.exams).flat();
 }
 
-export async function loadQuestionBank(course: string, data?: CourseData): Promise<Question[]> {
+export async function loadQuestionBank(
+  course: string,
+  data?: CourseData,
+): Promise<Question[]> {
   const courseData = data ?? findCourse(course)?.data;
   if (isInactiveCourseStub(courseData)) return [];
-  if (courseData && isHydratedCourseData(courseData)) return questionBank(courseData);
+  if (courseData && isHydratedCourseData(courseData))
+    return questionBank(courseData);
   const bank = await loadCourseBank(course, courseData);
   return [...Object.values(bank.exams).flat(), ...bank.drills];
 }
 
-export async function loadDrillPool(course: string, data: CourseData): Promise<Question[]> {
+export async function loadDrillPool(
+  course: string,
+  data: CourseData,
+): Promise<Question[]> {
   return drillPool(await hydrateCourseData(course, data));
 }
 
@@ -304,7 +443,12 @@ export async function loadDrillQuestions(
   count = 10,
   progress?: ReadonlyMap<string, boolean>,
 ): Promise<Question[]> {
-  return drillQuestions(await hydrateCourseData(course, data), objective, count, progress);
+  return drillQuestions(
+    await hydrateCourseData(course, data),
+    objective,
+    count,
+    progress,
+  );
 }
 
 export function allQuestions(data: CourseData) {
@@ -318,15 +462,22 @@ export function questionBank(data: CourseData) {
 export function drillPool(data: CourseData) {
   if (data.finalScope) {
     const active = new Set(finalObjectives(data).map(({ id }) => id));
-    const exams = featuredVersions(Object.keys(data.exams)).flatMap((version) => data.exams[version]);
-    return [...exams, ...(data.drills ?? [])].filter((question) =>
-      !question.archived && question.objectiveIds.every((id) => active.has(id)));
+    const exams = featuredVersions(Object.keys(data.exams)).flatMap(
+      (version) => data.exams[version],
+    );
+    return [...exams, ...(data.drills ?? [])].filter(
+      (question) =>
+        !question.archived &&
+        question.objectiveIds.every((id) => active.has(id)),
+    );
   }
   return questionBank(data).filter((question) => !question.archived);
 }
 
 export function resolveQuestions(data: CourseData, ids: string[]) {
-  const bank = new Map(questionBank(data).map((question) => [question.id, question]));
+  const bank = new Map(
+    questionBank(data).map((question) => [question.id, question]),
+  );
   return ids.map((id) => {
     const question = bank.get(id);
     if (!question) throw new Error("A saved question is unavailable.");
@@ -334,48 +485,118 @@ export function resolveQuestions(data: CourseData, ids: string[]) {
   });
 }
 
-export function publicQuestion({ id, number, stem, options, fields, figures, provenance }: Question): QuestionView {
+export function publicQuestion({
+  id,
+  number,
+  stem,
+  options,
+  fields,
+  figures,
+  provenance,
+}: Question): QuestionView {
   return {
-    id, number, stem, options,
+    id,
+    number,
+    stem,
+    options,
     ...(provenance ? { provenance } : {}),
-    ...(figures?.length ? { figures: figures.map(({ id, alt, documentId, page }) => ({ id, alt, documentId, page })) } : {}),
-    ...(fields?.length ? { fields: fields.map(({ id: field, label, unit, decimals }) => ({ id: field, label, unit, decimals })) } : {}),
+    ...(figures?.length
+      ? {
+          figures: figures.map(({ id, alt, documentId, page }) => ({
+            id,
+            alt,
+            documentId,
+            page,
+          })),
+        }
+      : {}),
+    ...(fields?.length
+      ? {
+          fields: fields.map(({ id: field, label, unit, decimals }) => ({
+            id: field,
+            label,
+            unit,
+            decimals,
+          })),
+        }
+      : {}),
   };
 }
 
-export function reviewQuestion(question: Question, state: AttemptState): QuestionReview {
+export function reviewQuestion(
+  question: Question,
+  state: AttemptState,
+): QuestionReview {
   const response = state.answers[question.id] ?? null;
-  const fieldResults = question.fields?.map(({ id, label, unit, decimals, expected, ...rest }) => {
-    const value = response && typeof response === "object" ? response[id] ?? "" : "";
-    return { id, label, unit, decimals, expected, response: value, correct: fieldCorrect({ id, label, unit, decimals, expected, ...rest }, value) };
-  });
+  const fieldResults = question.fields?.map(
+    ({ id, label, unit, decimals, expected, ...rest }) => {
+      const value =
+        response && typeof response === "object" ? (response[id] ?? "") : "";
+      return {
+        id,
+        label,
+        unit,
+        decimals,
+        expected,
+        response: value,
+        correct: fieldCorrect(
+          { id, label, unit, decimals, expected, ...rest },
+          value,
+        ),
+      };
+    },
+  );
   return {
     id: question.id,
     ...(question.answer ? { answer: question.answer } : {}),
     ...(question.answerText ? { answerText: question.answerText } : {}),
     ...(fieldResults ? { fieldResults } : {}),
     response,
-    correct: fieldResults ? fieldResults.every(({ correct }) => correct) : gradeAnswer(question, response ?? undefined),
+    correct: fieldResults
+      ? fieldResults.every(({ correct }) => correct)
+      : gradeAnswer(question, response ?? undefined),
     rationale: question.rationale,
     objectiveIds: question.objectiveIds,
     sources: question.sources,
     ...(question.provenance ? { provenance: question.provenance } : {}),
   };
 }
-export function objectiveScores(objectives: Objective[], reviews: QuestionReview[]) {
+export function objectiveScores(
+  objectives: Objective[],
+  reviews: QuestionReview[],
+) {
   return objectives.flatMap((objective) => {
-    const matching = reviews.filter((item) => item.objectiveIds.includes(objective.id));
-    return matching.length ? [{
-      ...objective,
-      total: matching.length,
-      correct: matching.filter((item) => item.correct).length,
-    }] : [];
+    const matching = reviews.filter((item) =>
+      item.objectiveIds.includes(objective.id),
+    );
+    return matching.length
+      ? [
+          {
+            ...objective,
+            total: matching.length,
+            correct: matching.filter((item) => item.correct).length,
+          },
+        ]
+      : [];
   });
 }
 
-export function drillQuestions(data: CourseData, objective: string, count = 10, progress?: ReadonlyMap<string, boolean>) {
-  const objectives = new Set(data.objectives.filter((item) => item.id === objective || item.topic === objective).map((item) => item.id));
-  const bank = drillPool(data).filter((question) => objective === "mixed" || question.objectiveIds.some((id) => objectives.has(id)));
+export function drillQuestions(
+  data: CourseData,
+  objective: string,
+  count = 10,
+  progress?: ReadonlyMap<string, boolean>,
+) {
+  const objectives = new Set(
+    data.objectives
+      .filter((item) => item.id === objective || item.topic === objective)
+      .map((item) => item.id),
+  );
+  const bank = drillPool(data).filter(
+    (question) =>
+      objective === "mixed" ||
+      question.objectiveIds.some((id) => objectives.has(id)),
+  );
   const byStem = new Map<string, { question: Question; rank: number }>();
   for (const question of bank) {
     const key = question.stem.toLowerCase().replace(/\s+/g, " ").trim();
@@ -384,8 +605,14 @@ export function drillQuestions(data: CourseData, objective: string, count = 10, 
     const existing = byStem.get(key);
     if (!existing || rank >= existing.rank) byStem.set(key, { question, rank });
   }
-  const sample = [...byStem.values()].map((item) => ({ ...item, tie: Math.random() }));
-  return sample.sort((a, b) => a.rank - b.rank || a.tie - b.tie).slice(0, count).map(({ question }) => question);
+  const sample = [...byStem.values()].map((item) => ({
+    ...item,
+    tie: Math.random(),
+  }));
+  return sample
+    .sort((a, b) => a.rank - b.rank || a.tie - b.tie)
+    .slice(0, count)
+    .map(({ question }) => question);
 }
 
 export function findDocument(data: Pick<CourseData, "documents">, id: string) {
@@ -398,29 +625,65 @@ export function validateCourse(data: CourseData) {
   const objectiveIds = new Set(data.objectives.map(({ id }) => id));
   const ids = new Set(questions.map(({ id }) => id));
   for (const [version, exam] of Object.entries(data.exams)) {
-    if (!exam.length || exam.some((question, index) => question.number !== index + 1))
+    if (
+      !exam.length ||
+      exam.some((question, index) => question.number !== index + 1)
+    )
       throw new Error("Invalid question numbering in " + version);
   }
-  if (ids.size !== questions.length || documentIds.size !== data.documents.length || objectiveIds.size !== data.objectives.length)
+  if (
+    ids.size !== questions.length ||
+    documentIds.size !== data.documents.length ||
+    objectiveIds.size !== data.objectives.length
+  )
     throw new Error("Duplicate course IDs.");
   for (const objective of data.objectives) {
-    if (objective.evidencePages?.some(({ documentId, page }) => {
-      const document = findDocument(data, documentId);
-      return !document || document.kind === "scope-guide" || !Number.isInteger(page) || page < 1 || page > document.pages;
-    })) throw new Error("Invalid source page for " + objective.id);
+    if (
+      objective.evidencePages?.some(({ documentId, page }) => {
+        const document = findDocument(data, documentId);
+        return (
+          !document ||
+          document.kind === "scope-guide" ||
+          !Number.isInteger(page) ||
+          page < 1 ||
+          page > document.pages
+        );
+      })
+    )
+      throw new Error("Invalid source page for " + objective.id);
   }
   for (const question of questions) {
     const fields = question.fields;
     const validAnswer = fields?.length
-      ? !question.options.length && question.answer === undefined && new Set(fields.map(({ id }) => id)).size === fields.length &&
-        fields.every((field) => field.id && field.label && field.expected && fieldCorrect(field, field.expected))
-      : [4, 5].includes(question.options.length) && question.answer !== undefined &&
+      ? !question.options.length &&
+        question.answer === undefined &&
+        new Set(fields.map(({ id }) => id)).size === fields.length &&
+        fields.every(
+          (field) =>
+            field.id &&
+            field.label &&
+            field.expected &&
+            fieldCorrect(field, field.expected),
+        )
+      : [4, 5].includes(question.options.length) &&
+        question.answer !== undefined &&
         choices.slice(0, question.options.length).includes(question.answer);
-    if (!validAnswer || !question.stem.trim() || !question.rationale.trim() ||
-      !question.objectiveIds.length || question.objectiveIds.some((id) => !objectiveIds.has(id)) ||
-      !question.sources.length || question.sources.some((source) => {
+    if (
+      !validAnswer ||
+      !question.stem.trim() ||
+      !question.rationale.trim() ||
+      !question.objectiveIds.length ||
+      question.objectiveIds.some((id) => !objectiveIds.has(id)) ||
+      !question.sources.length ||
+      question.sources.some((source) => {
         const document = findDocument(data, source.documentId);
-        return !document || (source.page !== null && (source.page < 1 || source.page > document.pages));
-      })) throw new Error("Invalid question " + question.id);
+        return (
+          !document ||
+          (source.page !== null &&
+            (source.page < 1 || source.page > document.pages))
+        );
+      })
+    )
+      throw new Error("Invalid question " + question.id);
   }
 }

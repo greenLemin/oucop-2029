@@ -24,7 +24,10 @@ export function heartbeatDelayMs(input: {
   if (!Number.isFinite(input.available)) return HEARTBEAT_MIN_MS;
   if (input.available <= 0) return undefined;
   const timeLeft = Math.max(1, TURN_TIMEOUT_MS - input.elapsedMs);
-  const spread = Math.max(HEARTBEAT_MIN_MS, Math.ceil(timeLeft / input.available));
+  const spread = Math.max(
+    HEARTBEAT_MIN_MS,
+    Math.ceil(timeLeft / input.available),
+  );
   if (input.ticks < 4 && input.available > 1) {
     const remainingPolls = input.available - 1;
     const afterTime = Math.max(1, timeLeft - HEARTBEAT_MIN_MS);
@@ -96,7 +99,11 @@ function meteredMultipart<T extends object>(upload: T): T {
       ) {
         return (...args: unknown[]) => {
           trackSubrequest();
-          return Reflect.apply(member as (...values: unknown[]) => unknown, target, args);
+          return Reflect.apply(
+            member as (...values: unknown[]) => unknown,
+            target,
+            args,
+          );
         };
       }
       return typeof member === "function" ? member.bind(target) : member;
@@ -112,10 +119,7 @@ export function meteredBucket<T extends object>(value: T): T {
   const proxy = new Proxy(value, {
     get(target, property) {
       const member = Reflect.get(target, property, target);
-      if (
-        typeof property === "string" &&
-        typeof member === "function"
-      ) {
+      if (typeof property === "string" && typeof member === "function") {
         if (meteredBucketMethods.has(property)) {
           return (...args: unknown[]) => {
             trackSubrequest();
@@ -124,10 +128,19 @@ export function meteredBucket<T extends object>(value: T): T {
               target,
               args,
             );
-            if (property === "createMultipartUpload" || property === "resumeMultipartUpload") {
-              if (result && typeof (result as PromiseLike<unknown>).then === "function")
-                return (result as Promise<object>).then((upload) => meteredMultipart(upload));
-              if (result && typeof result === "object") return meteredMultipart(result);
+            if (
+              property === "createMultipartUpload" ||
+              property === "resumeMultipartUpload"
+            ) {
+              if (
+                result &&
+                typeof (result as PromiseLike<unknown>).then === "function"
+              )
+                return (result as Promise<object>).then((upload) =>
+                  meteredMultipart(upload),
+                );
+              if (result && typeof result === "object")
+                return meteredMultipart(result);
             }
             return result;
           };

@@ -3,11 +3,18 @@ import { chatAction } from "@/lib/chat/actions";
 import { tutorOwner } from "@/lib/chat/tutor";
 import { findCourse } from "@/lib/finals/catalog";
 import { errorResponse, FinalsError } from "@/lib/finals/db";
-import { guestQuotaId, guestSession, requireGuestSameOrigin } from "@/lib/finals/guest-ai";
+import {
+  guestQuotaId,
+  guestSession,
+  requireGuestSameOrigin,
+} from "@/lib/finals/guest-ai";
 
 export const dynamic = "force-dynamic";
 
-async function handle(request: Request, context: { params: Promise<{ course: string; path: string[] }> }) {
+async function handle(
+  request: Request,
+  context: { params: Promise<{ course: string; path: string[] }> },
+) {
   try {
     requireGuestSameOrigin(request);
     const { course, path } = await context.params;
@@ -16,12 +23,19 @@ async function handle(request: Request, context: { params: Promise<{ course: str
     const account = await getAccount();
     const session = account ? undefined : await guestSession(request);
     const scope = {
-      course, title: catalog.title, guest: !account,
+      course,
+      title: catalog.title,
+      guest: !account,
       user: account?.userId ?? guestQuotaId(session!),
     };
     const response = await chatAction(request, path, tutorOwner(scope), scope);
     // Parallel bootstrap reads must never replace each other's guest cookie.
-    if (session?.setCookie && request.method === "POST" && path.length === 1 && response.ok)
+    if (
+      session?.setCookie &&
+      request.method === "POST" &&
+      path.length === 1 &&
+      response.ok
+    )
       response.headers.set("Set-Cookie", session.setCookie);
     return response;
   } catch (error) {

@@ -1,7 +1,10 @@
 "use client";
 
 import { SiteHeader } from "@/components/finals/Shell";
-import { RouteErrorCard, RouteErrorFrame } from "@/components/finals/RouteError";
+import {
+  RouteErrorCard,
+  RouteErrorFrame,
+} from "@/components/finals/RouteError";
 
 export default function ChatError({
   reset,

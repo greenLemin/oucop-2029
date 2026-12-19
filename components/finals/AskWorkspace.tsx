@@ -1,7 +1,15 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Menu, PanelLeftClose, PanelLeftOpen, Search, SquarePen, Trash2, X } from "lucide-react";
+import {
+  Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Search,
+  SquarePen,
+  Trash2,
+  X,
+} from "lucide-react";
 import type { TutorSummary } from "@/lib/finals/types";
 import { dateLabel } from "./client";
 import styles from "./AskWorkspace.module.css";
@@ -98,7 +106,9 @@ export function AskWorkspace({
           </ul>
         ) : (
           <p className={styles.emptyHistory}>
-            {chats.length ? "No matching chats." : "Your conversations will appear here."}
+            {chats.length
+              ? "No matching chats."
+              : "Your conversations will appear here."}
           </p>
         )}
       </div>
@@ -165,7 +175,9 @@ export function AskWorkspace({
             </button>
             {!sidebarOpen && (
               <button
-                className={styles.historyToggleDesktop + " " + styles.iconButton}
+                className={
+                  styles.historyToggleDesktop + " " + styles.iconButton
+                }
                 type="button"
                 aria-label="Show sidebar"
                 title="Show sidebar"
@@ -174,7 +186,10 @@ export function AskWorkspace({
                 <PanelLeftOpen size={17} aria-hidden="true" />
               </button>
             )}
-            <p className={styles.identityTitle} title={current?.title || "New conversation"}>
+            <p
+              className={styles.identityTitle}
+              title={current?.title || "New conversation"}
+            >
               {current?.title || "New conversation"}
             </p>
           </div>

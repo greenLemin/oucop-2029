@@ -16,13 +16,18 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  column-gap: .9rem;
-  row-gap: .35rem;
+  column-gap: 0.9rem;
+  row-gap: 0.35rem;
   margin-block: 1rem;
-  font-size: .9rem;
+  font-size: 0.9rem;
   font-weight: 500;
 }
-.groups select { width: min(100%, 24rem); min-width: 0; font-size: 1rem; font-weight: 400; }
+.groups select {
+  width: min(100%, 24rem);
+  min-width: 0;
+  font-size: 1rem;
+  font-weight: 400;
+}
 .materials :global(.material-group > summary) {
   min-height: 52px;
   gap: 10px;
@@ -71,7 +76,10 @@
   padding: 0 1px;
 }
 
-.rowActions { position: relative; flex-wrap: wrap; }
+.rowActions {
+  position: relative;
+  flex-wrap: wrap;
+}
 .studyTrigger {
   display: inline-flex;
   align-items: center;
@@ -80,11 +88,12 @@
   min-height: var(--target-min, 2.75rem);
   min-width: var(--target-min, 2.75rem);
   padding: 0 12px;
-  border: 1px solid color-mix(in srgb, var(--material-accent) 32%, var(--control-line));
+  border: 1px solid
+    color-mix(in srgb, var(--material-accent) 32%, var(--control-line));
   border-radius: var(--radius-sm);
   color: var(--accent-ink);
   background: var(--accent-tint);
-  font-size: .84rem;
+  font-size: 0.84rem;
   font-weight: 600;
   cursor: pointer;
 }
@@ -104,25 +113,25 @@
 .studyNav {
   display: flex;
   flex-direction: column;
-  gap: .15rem;
+  gap: 0.15rem;
 }
 .studyModes {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: .15rem;
+  gap: 0.15rem;
 }
 .studyNav :global(.app-popover-item) {
   min-height: var(--target-min, 2.75rem);
 }
 .studyForm {
   display: grid;
-  gap: .5rem;
-  padding: .35rem .5rem .3rem;
+  gap: 0.5rem;
+  padding: 0.35rem 0.5rem 0.3rem;
 }
 .studyForm label {
   display: grid;
-  gap: .25rem;
-  font-size: .8rem;
+  gap: 0.25rem;
+  font-size: 0.8rem;
   font-weight: 600;
   color: var(--muted);
 }
@@ -131,22 +140,22 @@
   width: 100%;
   min-width: 0;
   min-height: var(--target-min, 2.75rem);
-  padding: .5rem .75rem;
+  padding: 0.5rem 0.75rem;
   border: 1px solid var(--control-line);
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--ink);
   font: inherit;
-  font-size: .875rem;
+  font-size: 0.875rem;
   font-weight: 400;
   font-variant-numeric: tabular-nums;
 }
 .studyForm select {
   appearance: none;
-  padding-inline: .75rem 2.25rem;
+  padding-inline: 0.75rem 2.25rem;
   background-image: url("/finals/chevron-down.svg");
   background-repeat: no-repeat;
-  background-position: right .8rem center;
+  background-position: right 0.8rem center;
   background-size: 1rem;
 }
 @media (forced-colors: active) {
@@ -172,13 +181,13 @@
 .studyForm button {
   width: 100%;
   min-height: var(--target-min, 2.75rem);
-  padding: .5rem .75rem;
+  padding: 0.5rem 0.75rem;
   border: 1px solid var(--control-line);
   border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--ink);
   font: inherit;
-  font-size: .875rem;
+  font-size: 0.875rem;
   font-weight: 600;
 }
 .studyForm button:hover {

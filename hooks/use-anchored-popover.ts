@@ -32,17 +32,22 @@ export function nextMenuItemIndex(
   }
 }
 
-function getNavigableItems(panel: HTMLElement, selector: string): HTMLElement[] {
-  return Array.from(panel.querySelectorAll<HTMLElement>(selector)).filter((el) => {
-    if (el.hasAttribute("disabled") || el.closest("[inert], [hidden]")) {
-      return false;
-    }
-    const style = window.getComputedStyle(el);
-    if (style.display === "none" || style.visibility === "hidden") {
-      return false;
-    }
-    return el.getClientRects().length > 0;
-  });
+function getNavigableItems(
+  panel: HTMLElement,
+  selector: string,
+): HTMLElement[] {
+  return Array.from(panel.querySelectorAll<HTMLElement>(selector)).filter(
+    (el) => {
+      if (el.hasAttribute("disabled") || el.closest("[inert], [hidden]")) {
+        return false;
+      }
+      const style = window.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden") {
+        return false;
+      }
+      return el.getClientRects().length > 0;
+    },
+  );
 }
 
 function isFocusDroppedOrInside(panel: HTMLElement): boolean {
@@ -97,8 +102,7 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}) {
 
   const close = useCallback(() => {
     const panel = popoverRef.current as
-      | (HTMLDivElement & { hidePopover?: () => void })
-      | null;
+      (HTMLDivElement & { hidePopover?: () => void }) | null;
     const hadFocus = Boolean(
       panel && document.activeElement && panel.contains(document.activeElement),
     );
@@ -175,10 +179,12 @@ export function useAnchoredPopover(options: AnchoredPopoverOptions = {}) {
       }
       if (!itemSelector) return;
       const items = getNavigableItems(panel, itemSelector);
-      const currentIndex = items.indexOf(
-        document.activeElement as HTMLElement,
+      const currentIndex = items.indexOf(document.activeElement as HTMLElement);
+      const nextIndex = nextMenuItemIndex(
+        currentIndex,
+        items.length,
+        event.key,
       );
-      const nextIndex = nextMenuItemIndex(currentIndex, items.length, event.key);
       if (nextIndex === null) return;
       event.preventDefault();
       items[nextIndex]?.focus();

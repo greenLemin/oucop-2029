@@ -2,7 +2,9 @@ export const themeStorageKey = "p2-finals-appearance";
 
 export type ThemePreference = "system" | "light" | "dark";
 
-export function themePreference(value: string | null | undefined): ThemePreference {
+export function themePreference(
+  value: string | null | undefined,
+): ThemePreference {
   return value === "light" || value === "dark" ? value : "system";
 }
 

@@ -1,4 +1,8 @@
-import { findCourse, findDocument, loadAllQuestions } from "@/lib/finals/catalog";
+import {
+  findCourse,
+  findDocument,
+  loadAllQuestions,
+} from "@/lib/finals/catalog";
 import { errorResponse, FinalsError } from "@/lib/finals/db";
 import { servePdf } from "@/lib/finals/files";
 
@@ -13,10 +17,16 @@ function escapeHtml(value: string) {
     .replace(/'/g, "&#39;");
 }
 
-function htmlNotFoundResponse(course: string | undefined, title: string | undefined, message: string) {
+function htmlNotFoundResponse(
+  course: string | undefined,
+  title: string | undefined,
+  message: string,
+) {
   const safeTitle = escapeHtml(title || "Course PDF unavailable");
   const safeMessage = escapeHtml(message);
-  const backHref = course ? `/courses/${encodeURIComponent(course)}?view=materials` : "/";
+  const backHref = course
+    ? `/courses/${encodeURIComponent(course)}?view=materials`
+    : "/";
   const backLabel = course ? "Back to course materials" : "Back to courses";
   const html = `<!doctype html>
 <html lang="en">
@@ -80,7 +90,10 @@ function htmlNotFoundResponse(course: string | undefined, title: string | undefi
   });
 }
 
-export async function GET(request: Request, context: { params: Promise<{ course: string; document: string }> }) {
+export async function GET(
+  request: Request,
+  context: { params: Promise<{ course: string; document: string }> },
+) {
   let courseSlug: string | undefined;
   let resourceTitle: string | undefined;
   try {
@@ -89,13 +102,18 @@ export async function GET(request: Request, context: { params: Promise<{ course:
     const catalog = findCourse(course);
     const resource = catalog && findDocument(catalog.data, document);
     resourceTitle = resource?.title;
-    if (!catalog || !resource) throw new FinalsError("This course file is unavailable.", 404);
+    if (!catalog || !resource)
+      throw new FinalsError("This course file is unavailable.", 404);
     const search = new URL(request.url).searchParams;
     const figureId = search.get("figure");
     if (figureId) {
-      const figure = (await loadAllQuestions(course, catalog.data)).flatMap((question) => question.figures ?? [])
+      const figure = (await loadAllQuestions(course, catalog.data))
+        .flatMap((question) => question.figures ?? [])
         .find((item) => item.id === figureId && item.documentId === document);
-      if (figure?.image && /^\/finals\/figures\/[a-z0-9-]+\.webp$/.test(figure.image)) {
+      if (
+        figure?.image &&
+        /^\/finals\/figures\/[a-z0-9-]+\.webp$/.test(figure.image)
+      ) {
         return new Response(null, {
           status: 307,
           headers: {
@@ -105,11 +123,22 @@ export async function GET(request: Request, context: { params: Promise<{ course:
           },
         });
       }
-      const image = /^data:(image\/(?:png|webp|jpeg));base64,([A-Za-z0-9+/=]+)$/.exec(figure?.image ?? "");
-      if (!image) throw new FinalsError("This exam figure is unavailable.", 404);
-      return new Response(Uint8Array.from(atob(image[2]), (character) => character.charCodeAt(0)), {
-        headers: { "Content-Type": image[1], "Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff" },
-      });
+      const image =
+        /^data:(image\/(?:png|webp|jpeg));base64,([A-Za-z0-9+/=]+)$/.exec(
+          figure?.image ?? "",
+        );
+      if (!image)
+        throw new FinalsError("This exam figure is unavailable.", 404);
+      return new Response(
+        Uint8Array.from(atob(image[2]), (character) => character.charCodeAt(0)),
+        {
+          headers: {
+            "Content-Type": image[1],
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+          },
+        },
+      );
     }
     return await servePdf(
       course,

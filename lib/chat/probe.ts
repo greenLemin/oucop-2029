@@ -75,7 +75,11 @@ async function completion(
   }
   if (result.finish !== "stop" || !text.trim())
     throw new ProviderError("probe_empty_response");
-  return { reasoning: result.reasoningEvents, usage: requestedUsage && Boolean(result.usage), text };
+  return {
+    reasoning: result.reasoningEvents,
+    usage: requestedUsage && Boolean(result.usage),
+    text,
+  };
 }
 
 export async function probeModel(
@@ -97,7 +101,13 @@ export async function probeModel(
     signal.throwIfAborted();
     const batch = await Promise.allSettled(
       profile.efforts.slice(index, index + 2).map(async (effort) => {
-        const result = await completion(key, profile.alias, effort, textOnly, signal);
+        const result = await completion(
+          key,
+          profile.alias,
+          effort,
+          textOnly,
+          signal,
+        );
         if (!/\bready\b/i.test(result.text))
           throw new ProviderError("probe_text_mismatch");
         if (effort === "off" && result.reasoning > 0)
@@ -115,20 +125,24 @@ export async function probeModel(
   const media: ("image" | "video")[] = [];
   if (efforts.length) {
     const advertised = profiles.find((p) => p.key === profile.key)?.media ?? [];
-    const results = await Promise.allSettled(advertised.map(async (kind) => {
-      const result = await completion(
-        key,
-        profile.alias,
-        efforts.includes("off") ? "off" : efforts[0],
-        kind === "image" ? imageContent : videoContent,
-        signal,
-      );
-      const expected = kind === "image"
-        ? /\b(red|pink|crimson|scarlet|coral|magenta|rose|salmon|maroon|ruby|reddish)\b/i
-        : /\b(blue|cyan|azure|navy|indigo|cobalt|teal)\b/i;
-      if (!expected.test(result.text)) throw new ProviderError("probe_media_mismatch");
-      return kind;
-    }));
+    const results = await Promise.allSettled(
+      advertised.map(async (kind) => {
+        const result = await completion(
+          key,
+          profile.alias,
+          efforts.includes("off") ? "off" : efforts[0],
+          kind === "image" ? imageContent : videoContent,
+          signal,
+        );
+        const expected =
+          kind === "image"
+            ? /\b(red|pink|crimson|scarlet|coral|magenta|rose|salmon|maroon|ruby|reddish)\b/i
+            : /\b(blue|cyan|azure|navy|indigo|cobalt|teal)\b/i;
+        if (!expected.test(result.text))
+          throw new ProviderError("probe_media_mismatch");
+        return kind;
+      }),
+    );
     for (const result of results) {
       if (result.status === "fulfilled") media.push(result.value);
       else reason ??= safeReason(result.reason);
@@ -145,8 +159,12 @@ export async function probeEmbedding(
   let alias: string | undefined, reason: string | undefined;
   for (const candidate of aliases) {
     try {
-      await embedContent(key, candidate, ["probe text"],
-        AbortSignal.any([signal, AbortSignal.timeout(12_000)]));
+      await embedContent(
+        key,
+        candidate,
+        ["probe text"],
+        AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+      );
       alias = candidate;
       reason = undefined;
       break;
@@ -161,8 +179,12 @@ export async function probeEmbedding(
     ["video", videoContent],
   ] as const) {
     try {
-      await embedContent(key, alias, [content],
-        AbortSignal.any([signal, AbortSignal.timeout(12_000)]));
+      await embedContent(
+        key,
+        alias,
+        [content],
+        AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+      );
       media.push(kind);
     } catch {
       /* multimodal embedding optional; text embeddings active */

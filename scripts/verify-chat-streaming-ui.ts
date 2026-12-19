@@ -53,21 +53,38 @@ const finalized: Message = {
   reasoning: "Server reasoning",
   reasoningSummary: "Server summary",
   citations: [
-    { id: "S1", label: "Lecture 1", href: "/api/finals/pk/file/lecture-1", excerpt: "quote" },
+    {
+      id: "S1",
+      label: "Lecture 1",
+      href: "/api/finals/pk/file/lecture-1",
+      excerpt: "quote",
+    },
   ],
   usage: { input: 10, output: 20, context: 1000, estimated: false },
   quizEligible: false,
 };
 const merged = mergeFinalizedMessage(streamed, finalized, 4);
-assert.equal(merged.length, 2, "finalized message replaces streamed placeholder");
+assert.equal(
+  merged.length,
+  2,
+  "finalized message replaces streamed placeholder",
+);
 const mergedAssistant = merged[1];
 assert.equal(mergedAssistant.text, "Final answer with [S1]");
 assert.equal(mergedAssistant.status, "complete");
 assert.equal(mergedAssistant.parentId, "u1");
 assert.equal(mergedAssistant.reasoning, "Server reasoning");
 assert.equal(mergedAssistant.reasoningSummary, "Server summary");
-assert.equal(mergedAssistant.quizEligible, false, "explicit false server field is preserved");
-assert.equal(mergedAssistant.thinkingSeconds, 4, "local thinking time is preserved");
+assert.equal(
+  mergedAssistant.quizEligible,
+  false,
+  "explicit false server field is preserved",
+);
+assert.equal(
+  mergedAssistant.thinkingSeconds,
+  4,
+  "local thinking time is preserved",
+);
 assert.deepEqual(mergedAssistant.citations, finalized.citations);
 assert.deepEqual(mergedAssistant.usage, finalized.usage);
 
@@ -77,10 +94,10 @@ const withoutServerCitations: Message = {
   text: "Done",
   status: "complete",
 };
-const fallback = mergeFinalizedMessage(
-  streamed,
-  { ...withoutServerCitations, citations: undefined },
-);
+const fallback = mergeFinalizedMessage(streamed, {
+  ...withoutServerCitations,
+  citations: undefined,
+});
 assert.deepEqual(
   fallback[1].citations,
   streamed[1].citations,
@@ -107,7 +124,10 @@ assert.equal(appended.length, 1);
 assert.deepEqual(appended[0], finalized);
 
 // 2. Title, reconciliation decision, branch and attachment metadata refresh.
-assert.equal(directSendTitle("  Explain pharmacokinetics  ", false), "Explain pharmacokinetics");
+assert.equal(
+  directSendTitle("  Explain pharmacokinetics  ", false),
+  "Explain pharmacokinetics",
+);
 assert.equal(directSendTitle("", false), "Attachment chat");
 assert.equal(directSendTitle("   ", true), "Quiz me on the current topic.");
 assert.equal(
@@ -130,21 +150,37 @@ assert.equal(isCompactionStatus("Compacting older turns"), true);
 assert.equal(isCompactionStatus("Older turns compacted"), true);
 assert.equal(isCompactionStatus("Searching your courses…"), false);
 assert.equal(
-  shouldReconcileDirectLocally({ direct: true, editing: false, compacted: false }),
+  shouldReconcileDirectLocally({
+    direct: true,
+    editing: false,
+    compacted: false,
+  }),
   true,
 );
 assert.equal(
-  shouldReconcileDirectLocally({ direct: true, editing: true, compacted: false }),
+  shouldReconcileDirectLocally({
+    direct: true,
+    editing: true,
+    compacted: false,
+  }),
   false,
 );
 assert.equal(
-  shouldReconcileDirectLocally({ direct: true, editing: false, compacted: true }),
+  shouldReconcileDirectLocally({
+    direct: true,
+    editing: false,
+    compacted: true,
+  }),
   false,
   "compaction disables local-only direct reconciliation",
 );
 assert.equal(
   shouldReconcileWithOpen(
-    shouldReconcileDirectLocally({ direct: true, editing: false, compacted: true }),
+    shouldReconcileDirectLocally({
+      direct: true,
+      editing: false,
+      compacted: true,
+    }),
     true,
     "assistant-1",
   ),
@@ -161,7 +197,10 @@ const directEntries: BranchRef[] = [
   { id: "u1", parentId: "u0", role: "user", text: "new prompt" },
 ];
 const nextBranches = upsertBranches(beforeBranches, directEntries);
-assert.deepEqual(nextBranches.map((branch) => branch.id), ["a1", "u1", "a0", "u0"]);
+assert.deepEqual(
+  nextBranches.map((branch) => branch.id),
+  ["a1", "u1", "a0", "u0"],
+);
 assert.deepEqual(
   upsertBranches(nextBranches, directEntries).map((branch) => branch.id),
   ["a1", "u1", "a0", "u0"],
@@ -170,16 +209,41 @@ assert.deepEqual(
 
 const attachments = mergeAttachments(
   [
-    { id: "a1", name: "Server name", status: "ready", mimeType: "application/pdf" },
+    {
+      id: "a1",
+      name: "Server name",
+      status: "ready",
+      mimeType: "application/pdf",
+    },
   ],
   [
-    { id: "a1", name: "Local name", status: "processing", mimeType: "application/pdf" },
-    { id: "a2", name: "Pending local", status: "processing", mimeType: "text/plain" },
+    {
+      id: "a1",
+      name: "Local name",
+      status: "processing",
+      mimeType: "application/pdf",
+    },
+    {
+      id: "a2",
+      name: "Pending local",
+      status: "processing",
+      mimeType: "text/plain",
+    },
   ],
 );
 assert.deepEqual(attachments, [
-  { id: "a1", name: "Server name", status: "ready", mimeType: "application/pdf" },
-  { id: "a2", name: "Pending local", status: "processing", mimeType: "text/plain" },
+  {
+    id: "a1",
+    name: "Server name",
+    status: "ready",
+    mimeType: "application/pdf",
+  },
+  {
+    id: "a2",
+    name: "Pending local",
+    status: "processing",
+    mimeType: "text/plain",
+  },
 ]);
 
 const thread = {
@@ -206,61 +270,111 @@ const regeneratedBranches: BranchRef[] = [
   { id: "u1", parentId: null, role: "user", text: "prompt" },
 ];
 const regenMap = buildSiblingMap(regeneratedBranches);
-assert.deepEqual(regenMap.get("a-new")?.siblings.map((branch) => branch.id), ["a-old", "a-new"]);
+assert.deepEqual(
+  regenMap.get("a-new")?.siblings.map((branch) => branch.id),
+  ["a-old", "a-new"],
+);
 assert.equal(findBranchLeaf(regeneratedBranches, "a-new"), "a-new");
 
 const editedBranches: BranchRef[] = [
-  { id: "a-edit", parentId: "u-edit", role: "assistant", text: "edited answer" },
+  {
+    id: "a-edit",
+    parentId: "u-edit",
+    role: "assistant",
+    text: "edited answer",
+  },
   { id: "u-edit", parentId: null, role: "user", text: "edited prompt" },
-  { id: "a-original", parentId: "u-original", role: "assistant", text: "answer" },
+  {
+    id: "a-original",
+    parentId: "u-original",
+    role: "assistant",
+    text: "answer",
+  },
   { id: "u-original", parentId: null, role: "user", text: "original prompt" },
 ];
 const editMap = buildSiblingMap(editedBranches);
-assert.deepEqual(editMap.get("u-edit")?.siblings.map((branch) => branch.id), ["u-original", "u-edit"]);
+assert.deepEqual(
+  editMap.get("u-edit")?.siblings.map((branch) => branch.id),
+  ["u-original", "u-edit"],
+);
 assert.equal(findBranchLeaf(editedBranches, "u-edit"), "a-edit");
 
 // 4. Citation popover Escape/blur interaction helpers.
 assert.equal(
-  shouldCaptureCitationEscape({ key: "Escape", focusInside: false, pinned: false }),
+  shouldCaptureCitationEscape({
+    key: "Escape",
+    focusInside: false,
+    pinned: false,
+  }),
   false,
   "hover-only preview never hijacks Escape from other UI",
 );
 assert.equal(
-  shouldCaptureCitationEscape({ key: "Escape", focusInside: true, pinned: false }),
+  shouldCaptureCitationEscape({
+    key: "Escape",
+    focusInside: true,
+    pinned: false,
+  }),
   true,
 );
 assert.equal(
-  shouldCaptureCitationEscape({ key: "Escape", focusInside: false, pinned: true }),
+  shouldCaptureCitationEscape({
+    key: "Escape",
+    focusInside: false,
+    pinned: true,
+  }),
   true,
 );
 assert.equal(
-  shouldCaptureCitationEscape({ key: "Enter", focusInside: true, pinned: true }),
+  shouldCaptureCitationEscape({
+    key: "Enter",
+    focusInside: true,
+    pinned: true,
+  }),
   false,
 );
 assert.equal(
-  shouldKeepCitationPopoverOpenOnBlur({ relatedTargetInside: false, pointerInside: true }),
+  shouldKeepCitationPopoverOpenOnBlur({
+    relatedTargetInside: false,
+    pointerInside: true,
+  }),
   true,
   "clicking non-focusable popover body keeps pinned excerpt open",
 );
 assert.equal(
-  shouldKeepCitationPopoverOpenOnBlur({ relatedTargetInside: true, pointerInside: false }),
+  shouldKeepCitationPopoverOpenOnBlur({
+    relatedTargetInside: true,
+    pointerInside: false,
+  }),
   true,
 );
 assert.equal(
-  shouldKeepCitationPopoverOpenOnBlur({ relatedTargetInside: false, pointerInside: false }),
+  shouldKeepCitationPopoverOpenOnBlur({
+    relatedTargetInside: false,
+    pointerInside: false,
+  }),
   false,
 );
 assert.equal(
-  shouldOpenCitationPopoverOnFocus({ pointerDown: false, restoringFocus: false }),
+  shouldOpenCitationPopoverOnFocus({
+    pointerDown: false,
+    restoringFocus: false,
+  }),
   true,
   "next focus after Escape reopens on first Tab-away/back",
 );
 assert.equal(
-  shouldOpenCitationPopoverOnFocus({ pointerDown: true, restoringFocus: false }),
+  shouldOpenCitationPopoverOnFocus({
+    pointerDown: true,
+    restoringFocus: false,
+  }),
   false,
 );
 assert.equal(
-  shouldOpenCitationPopoverOnFocus({ pointerDown: false, restoringFocus: true }),
+  shouldOpenCitationPopoverOnFocus({
+    pointerDown: false,
+    restoringFocus: true,
+  }),
   false,
   "programmatic focus restore after Escape does not immediately reopen",
 );
@@ -291,14 +405,12 @@ const citations: NonNullable<Message["citations"]> = [
   { id: "S2", label: "PK Lecture 2", href: "/api/finals/pk/file/pk-2" },
   { id: "S3", label: "PK Lecture 3", href: "/api/finals/pk/file/pk-3" },
 ];
-assert.deepEqual(
-  cardCitationSources(cards[0], citations),
-  [{ label: "PK Lecture 1", href: "/api/finals/pk/file/pk-1" }],
-);
-assert.deepEqual(
-  cardCitationSources(cards[1], citations),
-  [{ label: "PK Lecture 2", href: "/api/finals/pk/file/pk-2" }],
-);
+assert.deepEqual(cardCitationSources(cards[0], citations), [
+  { label: "PK Lecture 1", href: "/api/finals/pk/file/pk-1" },
+]);
+assert.deepEqual(cardCitationSources(cards[1], citations), [
+  { label: "PK Lecture 2", href: "/api/finals/pk/file/pk-2" },
+]);
 assert.deepEqual(
   cardCitationSources(cards[2], citations),
   [
@@ -350,27 +462,47 @@ assert.match(pkg.scripts["verify:ai-exam"], /npm run verify:chat-runs/);
 assert.match(pkg.scripts["verify:ai-exam"], /npm run verify:citation-drawer/);
 assert.match(pkg.scripts["verify:ai-exam"], /npm run verify:guest-practice/);
 
-assert.match(desk, /deltaBufferRef\.current \+= d\.text;\s*scheduleStreamFlush\(\);/);
-assert.match(desk, /summaryBufferRef\.current \+= d\.text;\s*else reasoningBufferRef\.current \+= d\.text;\s*scheduleStreamFlush\(\);/);
+assert.match(
+  desk,
+  /deltaBufferRef\.current \+= d\.text;\s*scheduleStreamFlush\(\);/,
+);
+assert.match(
+  desk,
+  /summaryBufferRef\.current \+= d\.text;\s*else reasoningBufferRef\.current \+= d\.text;\s*scheduleStreamFlush\(\);/,
+);
 assert.match(desk, /setStatus\(\(s\) => \(s \? "" : s\)\);/);
 const citationsIndex = desk.indexOf('if (event === "citations")');
 assert.ok(citationsIndex > 0);
 const citationsFlush = desk.indexOf("flushStreamBuffers();", citationsIndex);
 const citationsWrite = desk.indexOf("d.citations", citationsIndex);
-assert.ok(citationsFlush > citationsIndex && citationsFlush < citationsWrite, "citations flush before hydration");
-const errorDoneFlush = desk.indexOf('if (event === "error" || event === "done")');
+assert.ok(
+  citationsFlush > citationsIndex && citationsFlush < citationsWrite,
+  "citations flush before hydration",
+);
+const errorDoneFlush = desk.indexOf(
+  'if (event === "error" || event === "done")',
+);
 assert.ok(errorDoneFlush > 0);
 assert.ok(
   desk.indexOf("flushStreamBuffers();", errorDoneFlush) > errorDoneFlush,
   "synchronous flush before error/done events",
 );
-assert.match(desk, /const completed = d\.message as Message;\s*setMessages\(\(m\) =>\s*mergeFinalizedMessage\(m, completed, secs\)/);
+assert.match(
+  desk,
+  /const completed = d\.message as Message;\s*setMessages\(\(m\) =>\s*mergeFinalizedMessage\(m, completed, secs\)/,
+);
 assert.match(desk, /mergeFinalizedMessage/);
 assert.match(desk, /patchThreadAfterDirect/);
 assert.match(desk, /upsertBranches/);
-assert.match(desk, /const isEdit = Boolean\(pending\.editing \|\| pending\.extra\.editId\);/);
+assert.match(
+  desk,
+  /const isEdit = Boolean\(pending\.editing \|\| pending\.extra\.editId\);/,
+);
 assert.match(desk, /let compacted = false;/);
-assert.match(desk, /const localReconcile = \(\) =>\s*shouldReconcileDirectLocally\(/);
+assert.match(
+  desk,
+  /const localReconcile = \(\) =>\s*shouldReconcileDirectLocally\(/,
+);
 assert.match(desk, /if \(isCompactionStatus\(d\.text\)\) compacted = true;/);
 assert.match(desk, /if \(localReconcile\(\)\) \{/);
 assert.match(desk, /shouldReconcileWithOpen\(\s*localReconcile\(\),/);
@@ -405,11 +537,21 @@ assert.match(desk, /ready: deskReady/);
 assert.match(desk, /retry: \(\) => deskRef\.current\.retry\(\)/);
 
 const escapeHandler = markdown.indexOf("const onEscape");
-const escapeHelper = markdown.indexOf("shouldCaptureCitationEscape", escapeHandler);
+const escapeHelper = markdown.indexOf(
+  "shouldCaptureCitationEscape",
+  escapeHandler,
+);
 const preventDefault = markdown.indexOf("event.preventDefault()", escapeHelper);
-const stopPropagation = markdown.indexOf("event.stopPropagation()", escapeHelper);
+const stopPropagation = markdown.indexOf(
+  "event.stopPropagation()",
+  escapeHelper,
+);
 assert.ok(escapeHandler > 0);
-assert.ok(escapeHelper > escapeHandler && preventDefault > escapeHelper && stopPropagation > escapeHelper);
+assert.ok(
+  escapeHelper > escapeHandler &&
+    preventDefault > escapeHelper &&
+    stopPropagation > escapeHelper,
+);
 assert.match(markdown, /pointerInsideRef/);
 assert.match(markdown, /shouldKeepCitationPopoverOpenOnBlur/);
 assert.match(
@@ -434,7 +576,10 @@ assert.match(markdown, /formatCitationLabel\(/);
 assert.match(messageList, /memo\(function ChatMessageTurn/);
 assert.match(messageList, /const handleOpenCitation = useCallback/);
 assert.match(messageList, /const checkpointsByMessage = useMemo/);
-assert.match(studyOptions, /<ChatMarkdown text=\{title\} citations=\{citations\} inline \/>/);
+assert.match(
+  studyOptions,
+  /<ChatMarkdown text=\{title\} citations=\{citations\} inline \/>/,
+);
 assert.match(studyOptions, /cardCitationSources\(c,\s*m\.citations\)/);
 
 console.log(

@@ -22,20 +22,28 @@ import type { Document } from "../lib/finals/types";
 import { formatCitationLabel } from "../components/finals/Shared";
 
 // 1. PDF href parsing and citation label normalization
-assert.deepEqual(parseCoursePdfHref("/api/finals/pharmacokinetics/file/pk-lecture-1#page=4"), {
-  course: "pharmacokinetics",
-  documentId: "pk-lecture-1",
-  page: 4,
-});
 assert.deepEqual(
-  parseCoursePdfHref("https://app.example/api/finals/pharmacokinetics/file/pk-lecture-1?download=1#page=12"),
+  parseCoursePdfHref("/api/finals/pharmacokinetics/file/pk-lecture-1#page=4"),
+  {
+    course: "pharmacokinetics",
+    documentId: "pk-lecture-1",
+    page: 4,
+  },
+);
+assert.deepEqual(
+  parseCoursePdfHref(
+    "https://app.example/api/finals/pharmacokinetics/file/pk-lecture-1?download=1#page=12",
+  ),
   { course: "pharmacokinetics", documentId: "pk-lecture-1", page: 12 },
 );
-assert.deepEqual(parseCoursePdfHref("/api/finals/px%20course/file/doc%201#foo=2&page=7"), {
-  course: "px course",
-  documentId: "doc 1",
-  page: 7,
-});
+assert.deepEqual(
+  parseCoursePdfHref("/api/finals/px%20course/file/doc%201#foo=2&page=7"),
+  {
+    course: "px course",
+    documentId: "doc 1",
+    page: 7,
+  },
+);
 assert.deepEqual(parseCoursePdfHref("/api/finals/x/file/y"), {
   course: "x",
   documentId: "y",
@@ -57,32 +65,63 @@ assert.equal(parseCoursePdfHref(""), null);
 assert.equal(parseCoursePdfHref(null), null);
 
 assert.equal(formatCitationLabel("Lecture 5 · p. 12", 12), "Lecture 5 · p. 12");
-assert.equal(formatCitationLabel("Lecture 5 (#page=12)", null), "Lecture 5 · p. 12");
+assert.equal(
+  formatCitationLabel("Lecture 5 (#page=12)", null),
+  "Lecture 5 · p. 12",
+);
 assert.equal(formatCitationLabel("#page=19", null), "p. 19");
 assert.equal(formatCitationLabel("", null), "Source");
 assert.equal(formatCitationLabel("Lecture 5", 0), "Lecture 5");
 
 // 2. Page clamping, stale totals, and roving tab navigation
-assert.equal(clampPageNumber(99, 5), 5, "pages above the known total clamp to the last page");
+assert.equal(
+  clampPageNumber(99, 5),
+  5,
+  "pages above the known total clamp to the last page",
+);
 assert.equal(clampPageNumber(3, 5), 3);
-assert.equal(clampPageNumber(0, 5), 1, "pages below one clamp to the first page");
+assert.equal(
+  clampPageNumber(0, 5),
+  1,
+  "pages below one clamp to the first page",
+);
 assert.equal(clampPageNumber(-3, 5), 1);
 assert.equal(clampPageNumber(3.9, 5), 3, "fractional pages floor consistently");
-assert.equal(clampPageNumber(Number.NaN, 5), 1, "invalid numeric pages fall back safely");
-assert.equal(clampPageNumber(4, null), 4, "unknown totals preserve valid page jumps");
-assert.equal(clampPageNumber(12_000, null), 9999, "unknown totals keep the existing safety cap");
+assert.equal(
+  clampPageNumber(Number.NaN, 5),
+  1,
+  "invalid numeric pages fall back safely",
+);
+assert.equal(
+  clampPageNumber(4, null),
+  4,
+  "unknown totals preserve valid page jumps",
+);
+assert.equal(
+  clampPageNumber(12_000, null),
+  9999,
+  "unknown totals keep the existing safety cap",
+);
 assert.equal(clampPageNumber(2, 1), 1);
 assert.equal(clampPageNumber(5, 0), 1);
 
 const knownTotal = mergeDocumentTotal(null, "course::doc", 5);
 assert.deepEqual(knownTotal, { key: "course::doc", total: 5 });
-assert.equal(mergeDocumentTotal(knownTotal, "course::doc", 5), knownTotal, "same total is stable");
+assert.equal(
+  mergeDocumentTotal(knownTotal, "course::doc", 5),
+  knownTotal,
+  "same total is stable",
+);
 assert.deepEqual(
   mergeDocumentTotal(knownTotal, "course::doc", 9),
   { key: "course::doc", total: 9 },
   "same document reporting a new total replaces the stale total",
 );
-assert.equal(mergeDocumentTotal(knownTotal, "course::doc", 0), knownTotal, "invalid totals are ignored");
+assert.equal(
+  mergeDocumentTotal(knownTotal, "course::doc", 0),
+  knownTotal,
+  "invalid totals are ignored",
+);
 assert.deepEqual(mergeDocumentTotal(knownTotal, "course::other", 7), {
   key: "course::other",
   total: 7,
@@ -108,7 +147,10 @@ const baseControl: FocusableCandidate = {
   visibility: "visible",
   hasLayout: true,
 };
-const pageTextActiveControls: Array<{ name: string; candidate: FocusableCandidate }> = [
+const pageTextActiveControls: Array<{
+  name: string;
+  candidate: FocusableCandidate;
+}> = [
   { name: "pdf-tab", candidate: { ...baseControl, tabIndex: -1 } },
   { name: "page-text-tab", candidate: { ...baseControl } },
   { name: "download", candidate: { ...baseControl } },
@@ -116,7 +158,10 @@ const pageTextActiveControls: Array<{ name: string; candidate: FocusableCandidat
   { name: "close", candidate: { ...baseControl } },
   { name: "disabled-pager", candidate: { ...baseControl, disabled: true } },
   { name: "hidden-panel-control", candidate: { ...baseControl, hidden: true } },
-  { name: "inert-background-control", candidate: { ...baseControl, inert: true } },
+  {
+    name: "inert-background-control",
+    candidate: { ...baseControl, inert: true },
+  },
 ];
 const pageTextActiveTrap = pageTextActiveControls
   .filter(({ candidate }) => isEligibleFocusable(candidate))
@@ -132,14 +177,28 @@ assert.equal(
   "Shift+Tab from the first active control wraps to the last control, never the inactive PDF tab",
 );
 assert.equal(
-  resolveNextTrapFocusIndex(pageTextActiveTrap.length - 1, pageTextActiveTrap.length, false),
+  resolveNextTrapFocusIndex(
+    pageTextActiveTrap.length - 1,
+    pageTextActiveTrap.length,
+    false,
+  ),
   0,
   "Tab from the last control wraps to the active Page text tab",
 );
-assert.equal(resolveNextTrapFocusIndex(1, pageTextActiveTrap.length, true), null);
-assert.equal(resolveNextTrapFocusIndex(0, pageTextActiveTrap.length, false), null);
 assert.equal(
-  resolveNextTrapFocusIndex(pageTextActiveTrap.length, pageTextActiveTrap.length, true),
+  resolveNextTrapFocusIndex(1, pageTextActiveTrap.length, true),
+  null,
+);
+assert.equal(
+  resolveNextTrapFocusIndex(0, pageTextActiveTrap.length, false),
+  null,
+);
+assert.equal(
+  resolveNextTrapFocusIndex(
+    pageTextActiveTrap.length,
+    pageTextActiveTrap.length,
+    true,
+  ),
   pageTextActiveTrap.length - 1,
   "out-of-range focus wraps backward safely",
 );
@@ -162,13 +221,15 @@ const drawerContainer = makeContainer([
   drawerButton,
   drawerBodyText,
 ]);
-const resizeContainer = makeContainer([
-  resizeSeparator,
-  resizePill,
-]);
+const resizeContainer = makeContainer([resizeSeparator, resizePill]);
 
 assert.equal(
-  isDrawerEscapeFocus(drawerButton, drawerButton, drawerContainer, resizeContainer),
+  isDrawerEscapeFocus(
+    drawerButton,
+    drawerButton,
+    drawerContainer,
+    resizeContainer,
+  ),
   true,
   "Escape closes when focus/event target is inside the drawer",
 );
@@ -178,27 +239,52 @@ assert.equal(
   "Escape still closes when active focus is non-focusable drawer body content",
 );
 assert.equal(
-  isDrawerEscapeFocus(drawerSurface, drawerSurface, drawerContainer, resizeContainer),
+  isDrawerEscapeFocus(
+    drawerSurface,
+    drawerSurface,
+    drawerContainer,
+    resizeContainer,
+  ),
   true,
   "Escape closes when focus is on the drawer container",
 );
 assert.equal(
-  isDrawerEscapeFocus(resizeSeparator, resizeSeparator, drawerContainer, resizeContainer),
+  isDrawerEscapeFocus(
+    resizeSeparator,
+    resizeSeparator,
+    drawerContainer,
+    resizeContainer,
+  ),
   true,
   "Escape closes when focus/event target is the resize separator",
 );
 assert.equal(
-  isDrawerEscapeFocus(resizePill, workspaceInput, drawerContainer, resizeContainer),
+  isDrawerEscapeFocus(
+    resizePill,
+    workspaceInput,
+    drawerContainer,
+    resizeContainer,
+  ),
   true,
   "Escape closes when the event target is inside the resize handle even if active focus is body/workspace",
 );
 assert.equal(
-  isDrawerEscapeFocus(workspaceInput, workspaceInput, drawerContainer, resizeContainer),
+  isDrawerEscapeFocus(
+    workspaceInput,
+    workspaceInput,
+    drawerContainer,
+    resizeContainer,
+  ),
   false,
   "Escape in a workspace input is not intercepted",
 );
 assert.equal(
-  isDrawerEscapeFocus(workspaceButton, workspaceButton, drawerContainer, resizeContainer),
+  isDrawerEscapeFocus(
+    workspaceButton,
+    workspaceButton,
+    drawerContainer,
+    resizeContainer,
+  ),
   false,
   "Escape on another workspace control is not intercepted",
 );
@@ -227,12 +313,18 @@ const mockBucket: PdfStorageBucket = {
     const bytes = stored.objects.get(key);
     return bytes ? { key, size: bytes.byteLength } : null;
   },
-  async get(key: string, options?: { range?: { offset: number; length: number } }) {
+  async get(
+    key: string,
+    options?: { range?: { offset: number; length: number } },
+  ) {
     stored.getCalls += 1;
     const bytes = stored.objects.get(key);
     if (!bytes) return null;
     const slice = options?.range
-      ? bytes.slice(options.range.offset, options.range.offset + options.range.length)
+      ? bytes.slice(
+          options.range.offset,
+          options.range.offset + options.range.length,
+        )
       : bytes;
     return {
       size: bytes.byteLength,
@@ -277,27 +369,68 @@ assert.equal(
 stored.headCalls = 0;
 stored.getCalls = 0;
 await assert.rejects(
-  () => servePdfFromBucket(mockBucket, objectKey, document, false, "bytes=1-2", etag, missing),
+  () =>
+    servePdfFromBucket(
+      mockBucket,
+      objectKey,
+      document,
+      false,
+      "bytes=1-2",
+      etag,
+      missing,
+    ),
   isMissing,
   "304 must not mask a missing R2 object",
 );
-assert.equal(stored.headCalls, 1, "conditional request checks object existence");
-assert.equal(stored.getCalls, 0, "missing conditional request does not fetch a body");
+assert.equal(
+  stored.headCalls,
+  1,
+  "conditional request checks object existence",
+);
+assert.equal(
+  stored.getCalls,
+  0,
+  "missing conditional request does not fetch a body",
+);
 
 stored.headCalls = 0;
 stored.getCalls = 0;
 await assert.rejects(
-  () => servePdfFromBucket(mockBucket, objectKey, document, false, null, null, missing),
+  () =>
+    servePdfFromBucket(
+      mockBucket,
+      objectKey,
+      document,
+      false,
+      null,
+      null,
+      missing,
+    ),
   isMissing,
 );
-assert.equal(stored.getCalls, 1, "unconditional missing request reaches get and returns 404");
+assert.equal(
+  stored.getCalls,
+  1,
+  "unconditional missing request reaches get and returns 404",
+);
 
 stored.objects.set(objectKey, bytes);
-assert.equal(await verifyStoredPdfWithBucket(mockBucket, objectKey, document), true);
+assert.equal(
+  await verifyStoredPdfWithBucket(mockBucket, objectKey, document),
+  true,
+);
 
 stored.headCalls = 0;
 stored.getCalls = 0;
-const notModified = await servePdfFromBucket(mockBucket, objectKey, document, false, null, etag, missing);
+const notModified = await servePdfFromBucket(
+  mockBucket,
+  objectKey,
+  document,
+  false,
+  null,
+  etag,
+  missing,
+);
 assert.equal(notModified.status, 304);
 assert.equal(notModified.body, null);
 assert.equal(notModified.headers.get("etag"), etag);
@@ -318,7 +451,11 @@ const conditionalRange = await servePdfFromBucket(
   etag,
   missing,
 );
-assert.equal(conditionalRange.status, 304, "matching If-None-Match + Range returns 304");
+assert.equal(
+  conditionalRange.status,
+  304,
+  "matching If-None-Match + Range returns 304",
+);
 assert.equal(conditionalRange.body, null);
 assert.equal(conditionalRange.headers.get("etag"), etag);
 assert.equal(conditionalRange.headers.get("cache-control"), cacheControl);
@@ -335,7 +472,11 @@ const wildcardConditionalRange = await servePdfFromBucket(
   "*",
   missing,
 );
-assert.equal(wildcardConditionalRange.status, 304, "wildcard If-None-Match + Range returns 304");
+assert.equal(
+  wildcardConditionalRange.status,
+  304,
+  "wildcard If-None-Match + Range returns 304",
+);
 
 const nonMatchingRange = await servePdfFromBucket(
   mockBucket,
@@ -346,10 +487,17 @@ const nonMatchingRange = await servePdfFromBucket(
   `"different"`,
   missing,
 );
-assert.equal(nonMatchingRange.status, 206, "non-matching If-None-Match still honors Range");
+assert.equal(
+  nonMatchingRange.status,
+  206,
+  "non-matching If-None-Match still honors Range",
+);
 assert.equal(nonMatchingRange.headers.get("content-range"), "bytes 1-2/4");
 assert.equal(nonMatchingRange.headers.get("content-length"), "2");
-assert.deepEqual(new Uint8Array(await nonMatchingRange.arrayBuffer()), bytes.slice(1, 3));
+assert.deepEqual(
+  new Uint8Array(await nonMatchingRange.arrayBuffer()),
+  bytes.slice(1, 3),
+);
 
 const weakNotModified = await servePdfFromBucket(
   mockBucket,
@@ -360,9 +508,21 @@ const weakNotModified = await servePdfFromBucket(
   `W/${etag}`,
   missing,
 );
-assert.equal(weakNotModified.status, 304, "weak ETags still match for conditional GET");
+assert.equal(
+  weakNotModified.status,
+  304,
+  "weak ETags still match for conditional GET",
+);
 
-const full = await servePdfFromBucket(mockBucket, objectKey, document, false, null, null, missing);
+const full = await servePdfFromBucket(
+  mockBucket,
+  objectKey,
+  document,
+  false,
+  null,
+  null,
+  missing,
+);
 assert.equal(full.status, 200);
 assert.equal(full.headers.get("content-type"), "application/pdf");
 assert.equal(full.headers.get("accept-ranges"), "bytes");
@@ -376,31 +536,72 @@ assert.equal(
 );
 assert.deepEqual(new Uint8Array(await full.arrayBuffer()), bytes);
 
-const partial = await servePdfFromBucket(mockBucket, objectKey, document, false, "bytes=1-2", null, missing);
+const partial = await servePdfFromBucket(
+  mockBucket,
+  objectKey,
+  document,
+  false,
+  "bytes=1-2",
+  null,
+  missing,
+);
 assert.equal(partial.status, 206);
 assert.equal(partial.headers.get("content-range"), "bytes 1-2/4");
 assert.equal(partial.headers.get("content-length"), "2");
-assert.deepEqual(new Uint8Array(await partial.arrayBuffer()), bytes.slice(1, 3));
+assert.deepEqual(
+  new Uint8Array(await partial.arrayBuffer()),
+  bytes.slice(1, 3),
+);
 
-const suffix = await servePdfFromBucket(mockBucket, objectKey, document, false, "bytes=-2", null, missing);
+const suffix = await servePdfFromBucket(
+  mockBucket,
+  objectKey,
+  document,
+  false,
+  "bytes=-2",
+  null,
+  missing,
+);
 assert.equal(suffix.status, 206);
 assert.equal(suffix.headers.get("content-range"), "bytes 2-3/4");
 assert.deepEqual(new Uint8Array(await suffix.arrayBuffer()), bytes.slice(2, 4));
 
-const download = await servePdfFromBucket(mockBucket, objectKey, document, true, null, null, missing);
+const download = await servePdfFromBucket(
+  mockBucket,
+  objectKey,
+  document,
+  true,
+  null,
+  null,
+  missing,
+);
 assert.equal(download.status, 200);
 assert.match(download.headers.get("content-disposition") ?? "", /^attachment;/);
 
-const unsatisfiable = await servePdfFromBucket(mockBucket, objectKey, document, false, "bytes=3-1", null, missing);
+const unsatisfiable = await servePdfFromBucket(
+  mockBucket,
+  objectKey,
+  document,
+  false,
+  "bytes=3-1",
+  null,
+  missing,
+);
 assert.equal(unsatisfiable.status, 416);
 assert.equal(unsatisfiable.headers.get("content-range"), "bytes */4");
 assert.equal(unsatisfiable.body, null);
 
-const otherSha = createHash("sha256").update("not the same bytes").digest("hex");
+const otherSha = createHash("sha256")
+  .update("not the same bytes")
+  .digest("hex");
 const mismatchedDocument: Document = { ...document, sha256: otherSha };
 stored.objects.set(pdfObjectKey("pharmacokinetics", mismatchedDocument), bytes);
 assert.equal(
-  await verifyStoredPdfWithBucket(mockBucket, pdfObjectKey("pharmacokinetics", mismatchedDocument), mismatchedDocument),
+  await verifyStoredPdfWithBucket(
+    mockBucket,
+    pdfObjectKey("pharmacokinetics", mismatchedDocument),
+    mismatchedDocument,
+  ),
   false,
   "SHA mismatch is rejected by verifyStoredPdfWithBucket",
 );

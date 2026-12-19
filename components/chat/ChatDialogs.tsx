@@ -46,7 +46,9 @@ function ModalDialog({
       aria-labelledby={titleId}
       closedby="any"
       onClose={onClose}
-      onCancel={(event) => { if (locked) event.preventDefault(); }}
+      onCancel={(event) => {
+        if (locked) event.preventDefault();
+      }}
       onClick={(e) => {
         if (!locked && e.target === ref.current) onClose();
       }}
@@ -63,7 +65,10 @@ function ModalDialog({
           <X size={18} aria-hidden="true" />
         </button>
       </div>
-      <div className="chat-dialog-body" style={{ overscrollBehavior: "contain" }}>
+      <div
+        className="chat-dialog-body"
+        style={{ overscrollBehavior: "contain" }}
+      >
         {children}
       </div>
     </dialog>
@@ -96,7 +101,11 @@ function RenameThreadForm({
           await onSave(thread.id, title.trim());
           onClose();
         } catch (error) {
-          setError(error instanceof Error ? error.message : "Could not rename the chat.");
+          setError(
+            error instanceof Error
+              ? error.message
+              : "Could not rename the chat.",
+          );
         } finally {
           setSaving(false);
         }
@@ -114,7 +123,11 @@ function RenameThreadForm({
           onChange={(e) => setTitle(e.target.value)}
         />
       </label>
-      <FormFieldError id={errorId} message={error} className="chat-dialog-error" />
+      <FormFieldError
+        id={errorId}
+        message={error}
+        className="chat-dialog-error"
+      />
       <div className="chat-dialog-actions">
         <button type="button" className="chat-btn-secondary" onClick={onClose}>
           Cancel
@@ -179,9 +192,18 @@ export function ConfirmDialog({
   return (
     <ModalDialog open={open} title={title} locked={busy} onClose={dismiss}>
       <p className="chat-dialog-copy">{message}</p>
-      <FormFieldError id={errorId} message={error} className="chat-dialog-error" />
+      <FormFieldError
+        id={errorId}
+        message={error}
+        className="chat-dialog-error"
+      />
       <div className="chat-dialog-actions">
-        <button type="button" className="chat-btn-secondary" disabled={busy} onClick={dismiss}>
+        <button
+          type="button"
+          className="chat-btn-secondary"
+          disabled={busy}
+          onClick={dismiss}
+        >
           Cancel
         </button>
         <button
@@ -196,7 +218,11 @@ export function ConfirmDialog({
               await onConfirm();
               dismiss();
             } catch (error) {
-              setError(error instanceof Error ? error.message : "Could not complete this action.");
+              setError(
+                error instanceof Error
+                  ? error.message
+                  : "Could not complete this action.",
+              );
             } finally {
               setBusy(false);
             }
@@ -228,7 +254,12 @@ export function SkillsDialog({
   onToggleSkill: (id: string) => void;
   onToggleThreadSkill: (id: string) => void;
   onSaveSkill: (
-    data: { name: string; slug: string; description: string; instructions: string },
+    data: {
+      name: string;
+      slug: string;
+      description: string;
+      instructions: string;
+    },
     editId?: string,
   ) => Promise<void>;
   onDeleteSkill: (skill: Skill) => void;
@@ -393,11 +424,16 @@ export function SkillsDialog({
               rows={4}
               value={instructions}
               aria-invalid={invalidFields.instructions ? "true" : undefined}
-              aria-describedby={invalidFields.instructions ? errorId : undefined}
+              aria-describedby={
+                invalidFields.instructions ? errorId : undefined
+              }
               onChange={(e) => {
                 setInstructions(e.target.value);
                 if (invalidFields.instructions && e.target.value.trim()) {
-                  setInvalidFields((prev) => ({ ...prev, instructions: false }));
+                  setInvalidFields((prev) => ({
+                    ...prev,
+                    instructions: false,
+                  }));
                 }
               }}
               placeholder="Explain the drug mechanism step-by-step, then summarize key side effects."
@@ -459,49 +495,49 @@ export function SkillsDialog({
                 const messageToggleId = `${skillsIdPrefix}-${s.id}-message`;
                 const chatToggleId = `${skillsIdPrefix}-${s.id}-chat`;
                 return (
-                <div className="chat-skill-row" key={s.id}>
-                  <div className="chat-skill-info">
-                    <strong id={nameId}>{s.name}</strong>
-                    <span className="chat-skill-tag">@{s.slug}</span>
-                    {s.description && <p>{s.description}</p>}
+                  <div className="chat-skill-row" key={s.id}>
+                    <div className="chat-skill-info">
+                      <strong id={nameId}>{s.name}</strong>
+                      <span className="chat-skill-tag">@{s.slug}</span>
+                      {s.description && <p>{s.description}</p>}
+                    </div>
+                    <div className="chat-skill-toggles">
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={skillIds.includes(s.id)}
+                          onChange={() => onToggleSkill(s.id)}
+                          aria-labelledby={`${messageToggleId} ${nameId}`}
+                        />
+                        <span id={messageToggleId}>This message</span>
+                      </label>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={threadSkillIds.includes(s.id)}
+                          onChange={() => onToggleThreadSkill(s.id)}
+                          aria-labelledby={`${chatToggleId} ${nameId}`}
+                        />
+                        <span id={chatToggleId}>This chat</span>
+                      </label>
+                      <button
+                        type="button"
+                        className="chat-icon-btn"
+                        aria-label={"Edit " + s.name}
+                        onClick={() => openEditor(s)}
+                      >
+                        <Pencil size={15} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-icon-btn is-danger"
+                        aria-label={"Delete " + s.name}
+                        onClick={() => onDeleteSkill(s)}
+                      >
+                        <Trash2 size={15} aria-hidden="true" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="chat-skill-toggles">
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={skillIds.includes(s.id)}
-                        onChange={() => onToggleSkill(s.id)}
-                        aria-labelledby={`${messageToggleId} ${nameId}`}
-                      />
-                      <span id={messageToggleId}>This message</span>
-                    </label>
-                    <label>
-                      <input
-                        type="checkbox"
-                        checked={threadSkillIds.includes(s.id)}
-                        onChange={() => onToggleThreadSkill(s.id)}
-                        aria-labelledby={`${chatToggleId} ${nameId}`}
-                      />
-                      <span id={chatToggleId}>This chat</span>
-                    </label>
-                    <button
-                      type="button"
-                      className="chat-icon-btn"
-                      aria-label={"Edit " + s.name}
-                      onClick={() => openEditor(s)}
-                    >
-                      <Pencil size={15} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
-                      className="chat-icon-btn is-danger"
-                      aria-label={"Delete " + s.name}
-                      onClick={() => onDeleteSkill(s)}
-                    >
-                      <Trash2 size={15} aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
                 );
               })}
             </div>
@@ -560,7 +596,10 @@ export function SourcesDialog({
     >
       <div className="chat-dialog-stack">
         <p className="chat-dialog-copy">
-          {courseTitle ? "Tutor searches " + courseTitle + " by default." : "All course materials are searched automatically by default."} Select specific documents to narrow the focus.
+          {courseTitle
+            ? "Tutor searches " + courseTitle + " by default."
+            : "All course materials are searched automatically by default."}{" "}
+          Select specific documents to narrow the focus.
         </p>
 
         <label className="chat-switch-row">
@@ -650,7 +689,9 @@ export function FilesDialog({
           file below to explicitly attach it to your next message.
         </p>
         {attachments.length === 0 ? (
-          <p className="chat-dialog-empty">No files uploaded to this chat yet.</p>
+          <p className="chat-dialog-empty">
+            No files uploaded to this chat yet.
+          </p>
         ) : (
           <div className="chat-file-rows">
             {attachments.map((a) => (

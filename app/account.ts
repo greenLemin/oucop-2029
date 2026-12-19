@@ -11,7 +11,9 @@ export async function getAccount() {
   try {
     const { data, error } = await database().auth.getUser(token);
     if (error) {
-      console.error("account_auth_error", { code: error.code ?? error.status ?? "unknown" });
+      console.error("account_auth_error", {
+        code: error.code ?? error.status ?? "unknown",
+      });
       return null;
     }
     const user = data?.user;

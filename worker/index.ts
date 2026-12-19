@@ -6,7 +6,10 @@ import { parseMediaType, readBoundedText } from "../lib/bounded-body";
 import { isDryRunEnabled, runStorageGc } from "../lib/storage-gc";
 import { runWithExecutionContext } from "../lib/worker-context";
 import { runWithCatalogRequestScope } from "../lib/finals/catalog";
-import { runWithSubrequestBudget, trackedFetch } from "../lib/subrequest-budget";
+import {
+  runWithSubrequestBudget,
+  trackedFetch,
+} from "../lib/subrequest-budget";
 
 const MAX_SIGNIN_BODY_BYTES = 8_192;
 
@@ -40,106 +43,117 @@ function loginForm(message = "", status = 200) {
 
 const worker = {
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
-    return runWithCatalogRequestScope(() => runWithExecutionContext(ctx, () => runWithSubrequestBudget(async () => {
-    const url = new URL(request.url);
-    const cookie = request.headers.get("cookie") || "";
-    const refresh = cookie.match(/(?:^|;\s*)oucop_refresh=([^;]+)/)?.[1];
-    const auth = () =>
-      createClient(env.SUPABASE_URL, env.SUPABASE_PUBLISHABLE_KEY, {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-          detectSessionInUrl: false,
-        },
-        global: {
-          fetch: trackedFetch,
-        },
-      }).auth;
-    if (url.pathname === "/signin" || url.pathname === "/signout") {
-      const headers = new Headers({
-        Location: safeRelativeReturnPath(
-          url.searchParams.get("return_to") || "/",
-        ),
-        "Cache-Control": "no-store",
-      });
-      if (url.pathname === "/signout") {
-        const method = request.method.toUpperCase();
-        const origin = request.headers.get("origin");
-        const fetchSite = request.headers.get("sec-fetch-site");
-        if (
-          (method !== "GET" && method !== "POST") ||
-          (origin !== null && origin !== url.origin) ||
-          (fetchSite !== null &&
-            fetchSite !== "same-origin" &&
-            fetchSite !== "none") ||
-          (method === "POST" && origin === null && fetchSite === null)
-        )
-          return new Response(null, { status: 403 });
-        const access = cookie.match(/(?:^|;\s*)oucop_access=([^;]+)/)?.[1];
-        if (access) await auth().admin.signOut(access, "local");
-        sessionCookies(headers);
-      } else {
-        if (request.method === "GET") return loginForm();
-        if (
-          request.method !== "POST" ||
-          request.headers.get("origin") !== url.origin
-        )
-          return new Response(null, { status: 403 });
-        if (
-          parseMediaType(request.headers.get("content-type")) !==
-          "application/x-www-form-urlencoded"
-        )
-          return new Response(null, { status: 415 });
-        const body = await readBoundedText(request, MAX_SIGNIN_BODY_BYTES);
-        if (!body.ok) return new Response(null, { status: body.status });
-        if (!body.text) return new Response(null, { status: 400 });
-        const form = new URLSearchParams(body.text);
-        const credentials = {
-          email: (form.get("email") ?? "").trim(),
-          password: form.get("password") ?? "",
-        };
-        const client = auth();
-        const { data, error } =
-          form.get("action") === "create"
-            ? await client.signUp({
-                ...credentials,
-                options: { emailRedirectTo: url.origin + "/signin" },
-              })
-            : await client.signInWithPassword(credentials);
-        if (error)
-          return loginForm(
-            error.status === 429
-              ? "Too many attempts. Try again later."
-              : "Check your email and password, then try again.",
-            400,
-          );
-        if (!data.session)
-          return loginForm(
-            "Check your email to confirm your account, then sign in.",
-          );
-        sessionCookies(headers, data.session);
-      }
-      return new Response(null, { status: 303, headers });
-    }
-    let session: Session | null = null;
-    if (refresh && !cookie.includes("oucop_access=")) {
-      const result = await auth().refreshSession({ refresh_token: refresh });
-      session = result.data.session;
-      if (session) {
-        const headers = new Headers(request.headers);
-        headers.set(
-          "cookie",
-          cookie + "; oucop_access=" + session.access_token,
-        );
-        request = new Request(request, { headers });
-      }
-    }
-    const response = await handler.fetch(request, env, ctx);
-    if (!session) return response;
-    const updated = new Response(response.body, response);
-    sessionCookies(updated.headers, session);
-    return updated;
-    })));
+    return runWithCatalogRequestScope(() =>
+      runWithExecutionContext(ctx, () =>
+        runWithSubrequestBudget(async () => {
+          const url = new URL(request.url);
+          const cookie = request.headers.get("cookie") || "";
+          const refresh = cookie.match(/(?:^|;\s*)oucop_refresh=([^;]+)/)?.[1];
+          const auth = () =>
+            createClient(env.SUPABASE_URL, env.SUPABASE_PUBLISHABLE_KEY, {
+              auth: {
+                persistSession: false,
+                autoRefreshToken: false,
+                detectSessionInUrl: false,
+              },
+              global: {
+                fetch: trackedFetch,
+              },
+            }).auth;
+          if (url.pathname === "/signin" || url.pathname === "/signout") {
+            const headers = new Headers({
+              Location: safeRelativeReturnPath(
+                url.searchParams.get("return_to") || "/",
+              ),
+              "Cache-Control": "no-store",
+            });
+            if (url.pathname === "/signout") {
+              const method = request.method.toUpperCase();
+              const origin = request.headers.get("origin");
+              const fetchSite = request.headers.get("sec-fetch-site");
+              if (
+                (method !== "GET" && method !== "POST") ||
+                (origin !== null && origin !== url.origin) ||
+                (fetchSite !== null &&
+                  fetchSite !== "same-origin" &&
+                  fetchSite !== "none") ||
+                (method === "POST" && origin === null && fetchSite === null)
+              )
+                return new Response(null, { status: 403 });
+              const access = cookie.match(
+                /(?:^|;\s*)oucop_access=([^;]+)/,
+              )?.[1];
+              if (access) await auth().admin.signOut(access, "local");
+              sessionCookies(headers);
+            } else {
+              if (request.method === "GET") return loginForm();
+              if (
+                request.method !== "POST" ||
+                request.headers.get("origin") !== url.origin
+              )
+                return new Response(null, { status: 403 });
+              if (
+                parseMediaType(request.headers.get("content-type")) !==
+                "application/x-www-form-urlencoded"
+              )
+                return new Response(null, { status: 415 });
+              const body = await readBoundedText(
+                request,
+                MAX_SIGNIN_BODY_BYTES,
+              );
+              if (!body.ok) return new Response(null, { status: body.status });
+              if (!body.text) return new Response(null, { status: 400 });
+              const form = new URLSearchParams(body.text);
+              const credentials = {
+                email: (form.get("email") ?? "").trim(),
+                password: form.get("password") ?? "",
+              };
+              const client = auth();
+              const { data, error } =
+                form.get("action") === "create"
+                  ? await client.signUp({
+                      ...credentials,
+                      options: { emailRedirectTo: url.origin + "/signin" },
+                    })
+                  : await client.signInWithPassword(credentials);
+              if (error)
+                return loginForm(
+                  error.status === 429
+                    ? "Too many attempts. Try again later."
+                    : "Check your email and password, then try again.",
+                  400,
+                );
+              if (!data.session)
+                return loginForm(
+                  "Check your email to confirm your account, then sign in.",
+                );
+              sessionCookies(headers, data.session);
+            }
+            return new Response(null, { status: 303, headers });
+          }
+          let session: Session | null = null;
+          if (refresh && !cookie.includes("oucop_access=")) {
+            const result = await auth().refreshSession({
+              refresh_token: refresh,
+            });
+            session = result.data.session;
+            if (session) {
+              const headers = new Headers(request.headers);
+              headers.set(
+                "cookie",
+                cookie + "; oucop_access=" + session.access_token,
+              );
+              request = new Request(request, { headers });
+            }
+          }
+          const response = await handler.fetch(request, env, ctx);
+          if (!session) return response;
+          const updated = new Response(response.body, response);
+          sessionCookies(updated.headers, session);
+          return updated;
+        }),
+      ),
+    );
   },
   async scheduled(
     controller: ScheduledController,
@@ -163,16 +177,20 @@ const worker = {
               .select("id,manifest,revision")
               .in("id", courseIds),
           ]);
-          if (documentsResult.error) throw new Error(documentsResult.error.message);
+          if (documentsResult.error)
+            throw new Error(documentsResult.error.message);
           if (coursesResult.error) throw new Error(coursesResult.error.message);
           return {
-            documents: (documentsResult.data ?? []).map((row: Record<string, unknown>) => ({
-              course: typeof row.course === "string" ? row.course : "",
-              id: typeof row.id === "string" ? row.id : "",
-              sha256: typeof row.sha256 === "string" ? row.sha256 : "",
-              pages: typeof row.pages === "number" ? row.pages : Number(row.pages),
-              r2_key: typeof row.r2_key === "string" ? row.r2_key : "",
-            })),
+            documents: (documentsResult.data ?? []).map(
+              (row: Record<string, unknown>) => ({
+                course: typeof row.course === "string" ? row.course : "",
+                id: typeof row.id === "string" ? row.id : "",
+                sha256: typeof row.sha256 === "string" ? row.sha256 : "",
+                pages:
+                  typeof row.pages === "number" ? row.pages : Number(row.pages),
+                r2_key: typeof row.r2_key === "string" ? row.r2_key : "",
+              }),
+            ),
             manifests: Object.fromEntries(
               (coursesResult.data ?? []).map((row: Record<string, unknown>) => [
                 typeof row.id === "string" ? row.id : "",

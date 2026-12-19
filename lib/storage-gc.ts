@@ -33,9 +33,13 @@ export interface StudyPreparedStatement {
   first<T = Record<string, unknown>>(column?: string): Promise<T | null>;
 }
 
-export interface StorageGcDb<S extends StudyPreparedStatement = StudyPreparedStatement> {
+export interface StorageGcDb<
+  S extends StudyPreparedStatement = StudyPreparedStatement,
+> {
   prepare(sql: string): S;
-  batch<T = Record<string, unknown>>(items: S[]): Promise<StudyStatementResult<T>[]>;
+  batch<T = Record<string, unknown>>(
+    items: S[],
+  ): Promise<StudyStatementResult<T>[]>;
 }
 
 export type StorageGcR2ListOptions = R2ListOptions & {
@@ -46,7 +50,10 @@ export interface StorageGcBucket {
   list(options?: StorageGcR2ListOptions): Promise<R2Objects>;
   head(key: string): Promise<R2Object | null>;
   delete(keys: string | string[]): Promise<void>;
-  resumeMultipartUpload(key: string, uploadId: string): Pick<R2MultipartUpload, "abort">;
+  resumeMultipartUpload(
+    key: string,
+    uploadId: string,
+  ): Pick<R2MultipartUpload, "abort">;
 }
 
 export interface StorageGcLimits {
@@ -111,7 +118,9 @@ export type CatalogDocumentLoader = (
   courseIds: string[],
 ) => Promise<CatalogDocumentSnapshot | CatalogDocumentRecord[] | string[]>;
 
-export interface StorageGcDeps<S extends StudyPreparedStatement = StudyPreparedStatement> {
+export interface StorageGcDeps<
+  S extends StudyPreparedStatement = StudyPreparedStatement,
+> {
   db: StorageGcDb<S>;
   bucket: StorageGcBucket;
   loadCatalogDocumentKeys?: CatalogDocumentLoader;
@@ -183,7 +192,10 @@ export class StorageGcBudget {
   }
 
   fork(cap: number): StorageGcBudget {
-    return new StorageGcBudget(Math.max(0, Math.min(Math.floor(cap), this.remaining)), this);
+    return new StorageGcBudget(
+      Math.max(0, Math.min(Math.floor(cap), this.remaining)),
+      this,
+    );
   }
 }
 
@@ -204,7 +216,10 @@ export function isDryRunEnabled(value?: string | boolean): boolean {
   return normalized === "true" || normalized === "1";
 }
 
-export function resolveGcMode(cron?: string, explicitMode?: StorageGcMode): StorageGcMode {
+export function resolveGcMode(
+  cron?: string,
+  explicitMode?: StorageGcMode,
+): StorageGcMode {
   if (explicitMode) return explicitMode;
   if (cron === HOURLY_CRON) return "hourly";
   if (cron === DAILY_CRON) return "daily";
@@ -230,7 +245,10 @@ export interface FinalsPdfAllowlistResult {
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
 const SNAPSHOT_KEY_PATTERN = /^finals\/[^/]+\/corpus-[^/]+\.json$/;
 
-export function activeFinalsSnapshotKey(course: string, revision: string): string {
+export function activeFinalsSnapshotKey(
+  course: string,
+  revision: string,
+): string {
   return `finals/${course}/corpus-${revision.toLowerCase()}.json`;
 }
 
@@ -251,7 +269,9 @@ export function buildActiveFinalsPdfAllowlist(
     const prefix = `finals/${course.id}/`;
     const entry = catalog.findCourse(course.id);
     const rawDocuments = entry?.data?.documents;
-    const documents = Array.isArray(rawDocuments) ? (rawDocuments as CatalogDocumentShape[]) : [];
+    const documents = Array.isArray(rawDocuments)
+      ? (rawDocuments as CatalogDocumentShape[])
+      : [];
     if (!documents.length) {
       emptyCourses.add(course.id);
       protectedPrefixes.add(prefix);
@@ -262,7 +282,8 @@ export function buildActiveFinalsPdfAllowlist(
     const keys: string[] = [];
     for (const document of documents) {
       const id = typeof document.id === "string" ? document.id.trim() : "";
-      const sha256 = typeof document.sha256 === "string" ? document.sha256.trim() : "";
+      const sha256 =
+        typeof document.sha256 === "string" ? document.sha256.trim() : "";
       if (!id || id.includes("/") || !SHA256_PATTERN.test(sha256)) {
         complete = false;
         continue;
@@ -273,7 +294,8 @@ export function buildActiveFinalsPdfAllowlist(
     let snapshot: string | undefined;
     if (Object.prototype.hasOwnProperty.call(entry?.data ?? {}, "revision")) {
       const rawRevision = entry?.data?.revision;
-      const revision = typeof rawRevision === "string" ? rawRevision.trim().toLowerCase() : "";
+      const revision =
+        typeof rawRevision === "string" ? rawRevision.trim().toLowerCase() : "";
       if (!SHA256_PATTERN.test(revision)) {
         complete = false;
       } else {
@@ -293,12 +315,23 @@ export function buildActiveFinalsPdfAllowlist(
     }
   }
 
-  return { allowlist, snapshots, emptyCourses, incompleteCourses, protectedPrefixes };
+  return {
+    allowlist,
+    snapshots,
+    emptyCourses,
+    incompleteCourses,
+    protectedPrefixes,
+  };
 }
 
 async function sha256HexText(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
 }
 
 async function resolveLoadedCatalogKeys(
@@ -317,8 +350,16 @@ async function resolveLoadedCatalogKeys(
     return { keys, snapshots };
   }
 
-  const raw = snapshot as { documents?: unknown; manifests?: unknown; revisions?: unknown };
-  if (!Array.isArray(raw.documents) || !raw.manifests || typeof raw.manifests !== "object") {
+  const raw = snapshot as {
+    documents?: unknown;
+    manifests?: unknown;
+    revisions?: unknown;
+  };
+  if (
+    !Array.isArray(raw.documents) ||
+    !raw.manifests ||
+    typeof raw.manifests !== "object"
+  ) {
     logger.warn("storage_gc_catalog_keys_unverified", {
       reason: "missing_documents_or_manifests",
       courses: [...requested],
@@ -337,12 +378,18 @@ async function resolveLoadedCatalogKeys(
           : typeof record.course === "string"
             ? record.course
             : "";
-      const manifest = typeof record.manifest === "string" ? record.manifest.trim().toLowerCase() : "";
+      const manifest =
+        typeof record.manifest === "string"
+          ? record.manifest.trim().toLowerCase()
+          : "";
       if (course && manifest) manifests.set(course, manifest);
     }
   } else {
-    for (const [course, value] of Object.entries(raw.manifests as Record<string, unknown>)) {
-      if (typeof value === "string" && value.trim()) manifests.set(course, value.trim().toLowerCase());
+    for (const [course, value] of Object.entries(
+      raw.manifests as Record<string, unknown>,
+    )) {
+      if (typeof value === "string" && value.trim())
+        manifests.set(course, value.trim().toLowerCase());
     }
   }
 
@@ -354,22 +401,34 @@ async function resolveLoadedCatalogKeys(
         : typeof record.course === "string"
           ? record.course
           : "";
-    const revision = typeof record.revision === "string" ? record.revision.trim().toLowerCase() : "";
-    if (course && SHA256_PATTERN.test(revision)) revisions.set(course, revision);
+    const revision =
+      typeof record.revision === "string"
+        ? record.revision.trim().toLowerCase()
+        : "";
+    if (course && SHA256_PATTERN.test(revision))
+      revisions.set(course, revision);
   };
   if (Array.isArray(raw.revisions)) {
     for (const item of raw.revisions) {
-      if (item && typeof item === "object") parseRevisionRecord(item as Record<string, unknown>);
+      if (item && typeof item === "object")
+        parseRevisionRecord(item as Record<string, unknown>);
     }
   } else if (raw.revisions && typeof raw.revisions === "object") {
-    for (const [course, value] of Object.entries(raw.revisions as Record<string, unknown>)) {
+    for (const [course, value] of Object.entries(
+      raw.revisions as Record<string, unknown>,
+    )) {
       if (typeof value === "string" && SHA256_PATTERN.test(value.trim())) {
         revisions.set(course, value.trim().toLowerCase());
       }
     }
   }
 
-  type LoadedDocument = { id: string; sha256: string; pages: number; r2_key: string };
+  type LoadedDocument = {
+    id: string;
+    sha256: string;
+    pages: number;
+    r2_key: string;
+  };
   const grouped = new Map<string, LoadedDocument[]>();
   const invalidCourses = new Set<string>();
 
@@ -379,8 +438,10 @@ async function resolveLoadedCatalogKeys(
     const course = typeof record.course === "string" ? record.course : "";
     if (!requested.has(course)) continue;
     const id = typeof record.id === "string" ? record.id.trim() : "";
-    const sha256 = typeof record.sha256 === "string" ? record.sha256.trim() : "";
-    const pages = typeof record.pages === "number" ? record.pages : Number(record.pages);
+    const sha256 =
+      typeof record.sha256 === "string" ? record.sha256.trim() : "";
+    const pages =
+      typeof record.pages === "number" ? record.pages : Number(record.pages);
     const r2Key = typeof record.r2_key === "string" ? record.r2_key : "";
     const expectedKey = `finals/${course}/${id}/${sha256}.pdf`;
     if (
@@ -414,7 +475,10 @@ async function resolveLoadedCatalogKeys(
       .map((row) => [row.id, row.sha256, row.pages]);
     const computed = await sha256HexText(JSON.stringify(identity));
     if (computed !== manifest) continue;
-    keys.set(course, rows.map((row) => row.r2_key));
+    keys.set(
+      course,
+      rows.map((row) => row.r2_key),
+    );
     snapshots.set(course, activeFinalsSnapshotKey(course, revision));
   }
 
@@ -434,10 +498,18 @@ async function deleteR2KeysInChunks(
   chunkSize: number,
   budget: StorageGcBudget,
   onError?: (chunk: string[], error: unknown) => void,
-): Promise<{ deletedKeys: Set<string>; failedKeys: Set<string>; deletedCount: number; errors: number }> {
+): Promise<{
+  deletedKeys: Set<string>;
+  failedKeys: Set<string>;
+  deletedCount: number;
+  errors: number;
+}> {
   const deletedKeys = new Set<string>();
   const failedKeys = new Set<string>();
-  const size = Math.max(1, Math.min(1000, Number.isFinite(chunkSize) ? Math.floor(chunkSize) : 100));
+  const size = Math.max(
+    1,
+    Math.min(1000, Number.isFinite(chunkSize) ? Math.floor(chunkSize) : 100),
+  );
   let errors = 0;
   for (let i = 0; i < keys.length; i += size) {
     const chunk = keys.slice(i, i + size);
@@ -457,7 +529,9 @@ async function deleteR2KeysInChunks(
 
 function isMissingMultipartUploadError(error: unknown): boolean {
   if (typeof error === "string") {
-    return /\b(NoSuchUpload|10024|404)\b|not\s*found|does not exist|no such upload/i.test(error);
+    return /\b(NoSuchUpload|10024|404)\b|not\s*found|does not exist|no such upload/i.test(
+      error,
+    );
   }
   if (!error || typeof error !== "object") return false;
   const err = error as {
@@ -482,11 +556,14 @@ function isMissingMultipartUploadError(error: unknown): boolean {
   }
   if (
     typeof err.message === "string" &&
-    /\b(NoSuchUpload|10024|404)\b|not\s*found|does not exist|no such upload/i.test(err.message)
+    /\b(NoSuchUpload|10024|404)\b|not\s*found|does not exist|no such upload/i.test(
+      err.message,
+    )
   ) {
     return true;
   }
-  if (err.cause && err.cause !== error) return isMissingMultipartUploadError(err.cause);
+  if (err.cause && err.cause !== error)
+    return isMissingMultipartUploadError(err.cause);
   return false;
 }
 
@@ -503,16 +580,21 @@ async function abortMultipartUploadIdempotent(
   }
 }
 
-export async function sweepExpiredAiAdmissions<S extends StudyPreparedStatement>(
+export async function sweepExpiredAiAdmissions<
+  S extends StudyPreparedStatement,
+>(
   db: StorageGcDb<S>,
   now: number,
   dryRun: boolean,
   limits: StorageGcLimits,
-  budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
+  budget: StorageGcBudget = new StorageGcBudget(
+    resolveSubrequestBudget(limits),
+  ),
 ): Promise<{ finalsAiAdmissions: number; finalsAiActive: number }> {
   const maxRows = limits.dbBatchSize * limits.maxDbBatches;
   if (dryRun) {
-    if (!budget.tryConsume(1)) return { finalsAiAdmissions: 0, finalsAiActive: 0 };
+    if (!budget.tryConsume(1))
+      return { finalsAiAdmissions: 0, finalsAiActive: 0 };
     const [admissions, active] = await db.batch<{ count: number | string }>([
       db
         .prepare(
@@ -536,7 +618,11 @@ export async function sweepExpiredAiAdmissions<S extends StudyPreparedStatement>
   let moreAdmissions = true;
   let moreActive = true;
 
-  for (let batchIndex = 0; batchIndex < limits.maxDbBatches && (moreAdmissions || moreActive); batchIndex++) {
+  for (
+    let batchIndex = 0;
+    batchIndex < limits.maxDbBatches && (moreAdmissions || moreActive);
+    batchIndex++
+  ) {
     if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
     const statements: S[] = [];
     const order: Array<"admissions" | "active"> = [];
@@ -590,7 +676,9 @@ export async function sweepExpiredGuestSteps<S extends StudyPreparedStatement>(
   dryRun: boolean,
   limits: StorageGcLimits,
   logger: StorageGcLogger,
-  budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
+  budget: StorageGcBudget = new StorageGcBudget(
+    resolveSubrequestBudget(limits),
+  ),
 ): Promise<{ rows: number; objects: number; errors: number }> {
   if (dryRun) {
     if (!budget.tryConsume(1)) return { rows: 0, objects: 0, errors: 0 };
@@ -609,7 +697,11 @@ export async function sweepExpiredGuestSteps<S extends StudyPreparedStatement>(
   let objectsDeleted = 0;
   let errors = 0;
 
-  for (let batchIndex = 0; batchIndex < limits.maxGuestStepBatches; batchIndex++) {
+  for (
+    let batchIndex = 0;
+    batchIndex < limits.maxGuestStepBatches;
+    batchIndex++
+  ) {
     if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
     const { results } = await db
       .prepare(
@@ -656,7 +748,8 @@ export async function sweepExpiredGuestSteps<S extends StudyPreparedStatement>(
       ? uniqueKeys.filter((key) => !activeReferenced.has(key))
       : [];
     if (keysToDelete.length) {
-      const reserveForDb = budget.remaining > 1 ? budget.fork(budget.remaining - 1) : null;
+      const reserveForDb =
+        budget.remaining > 1 ? budget.fork(budget.remaining - 1) : null;
       if (reserveForDb) {
         const outcome = await deleteR2KeysInChunks(
           bucket,
@@ -726,14 +819,18 @@ type OrphanUploadingAttachmentRow = {
   object_key: string | null;
 };
 
-export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement>(
+export async function sweepAbandonedChatUploads<
+  S extends StudyPreparedStatement,
+>(
   db: StorageGcDb<S>,
   bucket: StorageGcBucket,
   now: number,
   dryRun: boolean,
   limits: StorageGcLimits,
   logger: StorageGcLogger,
-  budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
+  budget: StorageGcBudget = new StorageGcBudget(
+    resolveSubrequestBudget(limits),
+  ),
 ): Promise<{
   sessionsAborted: number;
   partsDeleted: number;
@@ -778,9 +875,16 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
       ).results;
     }
     sessionsDeleted += abandonedSessions.length;
-    sessionsAborted += abandonedSessions.filter((row) => Boolean(row.object_key)).length;
-    attachmentsDeleted += abandonedSessions.filter((row) => row.attachment_status === "uploading").length;
-    const remaining = Math.max(0, limits.chatUploadLimit - abandonedSessions.length);
+    sessionsAborted += abandonedSessions.filter((row) =>
+      Boolean(row.object_key),
+    ).length;
+    attachmentsDeleted += abandonedSessions.filter(
+      (row) => row.attachment_status === "uploading",
+    ).length;
+    const remaining = Math.max(
+      0,
+      limits.chatUploadLimit - abandonedSessions.length,
+    );
     if (remaining > 0 && budget.tryConsume(1)) {
       const { results: orphanAttachments } = await db
         .prepare(orphanSelectSql)
@@ -788,7 +892,13 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
         .all<OrphanUploadingAttachmentRow>();
       attachmentsDeleted += orphanAttachments.length;
     }
-    return { sessionsAborted, partsDeleted, sessionsDeleted, attachmentsDeleted, errors };
+    return {
+      sessionsAborted,
+      partsDeleted,
+      sessionsDeleted,
+      attachmentsDeleted,
+      errors,
+    };
   }
 
   const sessionBatchLimit = Math.min(
@@ -803,7 +913,9 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
       .all<AbandonedUploadSessionRow>();
     abandonedCount = candidates.length;
     if (candidates.length && budget.tryConsume(1)) {
-      const candidateById = new Map(candidates.map((row) => [row.attachment_id, row]));
+      const candidateById = new Map(
+        candidates.map((row) => [row.attachment_id, row]),
+      );
       const ids = candidates.map((row) => row.attachment_id);
       const token = crypto.randomUUID();
       const locked = await db
@@ -833,7 +945,11 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
             continue;
           }
           try {
-            await abortMultipartUploadIdempotent(bucket, row.object_key, row.upload_id);
+            await abortMultipartUploadIdempotent(
+              bucket,
+              row.object_key,
+              row.upload_id,
+            );
             sessionsAborted += 1;
           } catch (error) {
             errors += 1;
@@ -853,7 +969,8 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
 
       const deletedObjectKeys = new Set<string>();
       if (objectKeysToDelete.length) {
-        const reserveForDb = budget.remaining > 1 ? budget.fork(budget.remaining - 1) : null;
+        const reserveForDb =
+          budget.remaining > 1 ? budget.fork(budget.remaining - 1) : null;
         if (reserveForDb) {
           const outcome = await deleteR2KeysInChunks(
             bucket,
@@ -881,7 +998,10 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
         if (!successfulRows.includes(row)) failedRows.push(row);
       }
 
-      if ((successfulRows.length || failedRows.length) && budget.tryConsume(1)) {
+      if (
+        (successfulRows.length || failedRows.length) &&
+        budget.tryConsume(1)
+      ) {
         const statements: S[] = [];
         const resultsOrder: Array<{
           kind: "parts" | "session" | "attachment" | "restore" | "dependent";
@@ -889,12 +1009,16 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
         }> = [];
         for (const row of successfulRows) {
           statements.push(
-            db.prepare("DELETE FROM chat_upload_parts WHERE attachment_id = ?").bind(row.attachment_id),
+            db
+              .prepare("DELETE FROM chat_upload_parts WHERE attachment_id = ?")
+              .bind(row.attachment_id),
           );
           resultsOrder.push({ kind: "parts", row });
           statements.push(
             db
-              .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ? AND lease_token = ?")
+              .prepare(
+                "DELETE FROM chat_upload_sessions WHERE attachment_id = ? AND lease_token = ?",
+              )
               .bind(row.attachment_id, token),
           );
           resultsOrder.push({ kind: "session", row });
@@ -908,7 +1032,9 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
           resultsOrder.push({ kind: "attachment", row });
           statements.push(
             db
-              .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
+              .prepare(
+                "DELETE FROM chat_attachment_chunks WHERE attachment_id = ?",
+              )
               .bind(row.attachment_id),
           );
           resultsOrder.push({ kind: "dependent", row });
@@ -961,10 +1087,12 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
         .all<OrphanUploadingAttachmentRow>();
       if (orphanAttachments.length) {
         const keyed = orphanAttachments.filter(
-          (row): row is { id: string; object_key: string } => Boolean(row.object_key),
+          (row): row is { id: string; object_key: string } =>
+            Boolean(row.object_key),
         );
         const deletedKeys = new Set<string>();
-        const reserveForDb = budget.remaining > 1 ? budget.fork(budget.remaining - 1) : null;
+        const reserveForDb =
+          budget.remaining > 1 ? budget.fork(budget.remaining - 1) : null;
         if (keyed.length && reserveForDb) {
           const outcome = await deleteR2KeysInChunks(
             bucket,
@@ -986,7 +1114,8 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
         );
         if (ready.length && budget.tryConsume(1)) {
           const statements: S[] = [];
-          const order: Array<"attachment" | "parts" | "session" | "dependent"> = [];
+          const order: Array<"attachment" | "parts" | "session" | "dependent"> =
+            [];
           for (const row of ready) {
             statements.push(
               db
@@ -997,19 +1126,35 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
             );
             order.push("attachment");
             statements.push(
-              db.prepare("DELETE FROM chat_upload_parts WHERE attachment_id = ?").bind(row.id),
+              db
+                .prepare(
+                  "DELETE FROM chat_upload_parts WHERE attachment_id = ?",
+                )
+                .bind(row.id),
             );
             order.push("parts");
             statements.push(
-              db.prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ?").bind(row.id),
+              db
+                .prepare(
+                  "DELETE FROM chat_upload_sessions WHERE attachment_id = ?",
+                )
+                .bind(row.id),
             );
             order.push("session");
             statements.push(
-              db.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?").bind(row.id),
+              db
+                .prepare(
+                  "DELETE FROM chat_attachment_chunks WHERE attachment_id = ?",
+                )
+                .bind(row.id),
             );
             order.push("dependent");
             statements.push(
-              db.prepare("DELETE FROM chat_vector_shards WHERE attachment_id = ?").bind(row.id),
+              db
+                .prepare(
+                  "DELETE FROM chat_vector_shards WHERE attachment_id = ?",
+                )
+                .bind(row.id),
             );
             order.push("dependent");
           }
@@ -1026,21 +1171,32 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
     }
   }
 
-  return { sessionsAborted, partsDeleted, sessionsDeleted, attachmentsDeleted, errors };
+  return {
+    sessionsAborted,
+    partsDeleted,
+    sessionsDeleted,
+    attachmentsDeleted,
+    errors,
+  };
 }
 
-export async function sweepResolvedReportArtifacts<S extends StudyPreparedStatement>(
+export async function sweepResolvedReportArtifacts<
+  S extends StudyPreparedStatement,
+>(
   db: StorageGcDb<S>,
   now: number,
   dryRun: boolean,
   limits: StorageGcLimits,
-  budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
+  budget: StorageGcBudget = new StorageGcBudget(
+    resolveSubrequestBudget(limits),
+  ),
 ): Promise<{ snapshotsDeleted: number; proposalsDeleted: number }> {
   const cutoff = now - REPORT_RETENTION_GRACE_MS;
   const maxRows = limits.dbBatchSize * limits.maxDbBatches;
 
   if (dryRun) {
-    if (!budget.tryConsume(1)) return { snapshotsDeleted: 0, proposalsDeleted: 0 };
+    if (!budget.tryConsume(1))
+      return { snapshotsDeleted: 0, proposalsDeleted: 0 };
     const [snapshots, proposals] = await db.batch<{ count: number | string }>([
       db
         .prepare(
@@ -1078,7 +1234,11 @@ export async function sweepResolvedReportArtifacts<S extends StudyPreparedStatem
   let moreSnapshots = true;
   let moreProposals = true;
 
-  for (let batchIndex = 0; batchIndex < limits.maxDbBatches && (moreSnapshots || moreProposals); batchIndex++) {
+  for (
+    let batchIndex = 0;
+    batchIndex < limits.maxDbBatches && (moreSnapshots || moreProposals);
+    batchIndex++
+  ) {
     if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
     const statements: S[] = [];
     const order: Array<"snapshots" | "proposals"> = [];
@@ -1152,7 +1312,9 @@ export async function reconcileFinalsR2(
   limits: StorageGcLimits,
   logger: StorageGcLogger,
   options?: ReconcileFinalsOptions,
-  budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
+  budget: StorageGcBudget = new StorageGcBudget(
+    resolveSubrequestBudget(limits),
+  ),
 ): Promise<{ deleted: number; skippedReason?: string; errors?: number }> {
   let allowlist: Set<string>;
   const snapshots = new Set<string>(options?.finalsSnapshots ?? []);
@@ -1171,8 +1333,14 @@ export async function reconcileFinalsR2(
     if (unresolved.size > 0 && options?.loadCatalogDocumentKeys) {
       if (budget.tryConsume(CATALOG_LOADER_SUBREQUESTS)) {
         try {
-          const snapshot = await options.loadCatalogDocumentKeys([...unresolved]);
-          const resolved = await resolveLoadedCatalogKeys(snapshot, [...unresolved], logger);
+          const snapshot = await options.loadCatalogDocumentKeys([
+            ...unresolved,
+          ]);
+          const resolved = await resolveLoadedCatalogKeys(
+            snapshot,
+            [...unresolved],
+            logger,
+          );
           for (const [course, keys] of resolved.keys) {
             for (const key of keys) allowlist.add(key);
             const snapshotKey = resolved.snapshots.get(course);
@@ -1208,7 +1376,11 @@ export async function reconcileFinalsR2(
   let errors = 0;
   let cursor: string | undefined;
 
-  for (let pageIndex = 0; pageIndex < limits.maxR2ListPages && deleted < limits.maxR2Deletes; pageIndex++) {
+  for (
+    let pageIndex = 0;
+    pageIndex < limits.maxR2ListPages && deleted < limits.maxR2Deletes;
+    pageIndex++
+  ) {
     if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
     const listed = await bucket.list({
       prefix: "finals/",
@@ -1270,7 +1442,9 @@ export async function reconcileGuestStepsR2<S extends StudyPreparedStatement>(
   now: number,
   dryRun: boolean,
   limits: StorageGcLimits,
-  budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
+  budget: StorageGcBudget = new StorageGcBudget(
+    resolveSubrequestBudget(limits),
+  ),
   logger?: StorageGcLogger,
 ): Promise<{ deleted: number; errors?: number }> {
   let deleted = 0;
@@ -1281,7 +1455,11 @@ export async function reconcileGuestStepsR2<S extends StudyPreparedStatement>(
     Math.min(250, Math.floor(limits.r2ListPageSize) || 1),
   );
 
-  for (let pageIndex = 0; pageIndex < limits.maxR2ListPages && deleted < limits.maxR2Deletes; pageIndex++) {
+  for (
+    let pageIndex = 0;
+    pageIndex < limits.maxR2ListPages && deleted < limits.maxR2Deletes;
+    pageIndex++
+  ) {
     if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
     const listed = await bucket.list({
       prefix: "guest-ai-steps/",
@@ -1367,7 +1545,10 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
   const cron = options.cron ?? "";
   const mode = resolveGcMode(cron, options.mode);
   const dryRun = Boolean(options.dryRun);
-  const limits: StorageGcLimits = { ...DEFAULT_STORAGE_GC_LIMITS, ...options.limits };
+  const limits: StorageGcLimits = {
+    ...DEFAULT_STORAGE_GC_LIMITS,
+    ...options.limits,
+  };
   const logger: StorageGcLogger = options.logger ?? console;
   const rootBudget = new StorageGcBudget(resolveSubrequestBudget(limits));
 

@@ -30,19 +30,30 @@ async function verifyWorkerContextUnit() {
       waitUntil(detached);
     },
   );
-  assert.equal(registered.length, 1, "waitUntil must register detached promise");
-  assert.equal(detachedFinished, false, "detached work continues after handler returns");
+  assert.equal(
+    registered.length,
+    1,
+    "waitUntil must register detached promise",
+  );
+  assert.equal(
+    detachedFinished,
+    false,
+    "detached work continues after handler returns",
+  );
   await Promise.all(registered);
-  assert.equal(detachedFinished, true, "registered waitUntil promise must settle");
+  assert.equal(
+    detachedFinished,
+    true,
+    "registered waitUntil promise must settle",
+  );
 
   // 3. runWithExecutionContext forwards to ctx.waitUntil and handles undefined ctx safely.
   const ctxPromises: Promise<unknown>[] = [];
-  runWithExecutionContext(
-    { waitUntil: (p) => ctxPromises.push(p) },
-    () => {
-      void waitUntil(Promise.reject(new Error("swallowed-in-waituntil"))).catch(() => {});
-    },
-  );
+  runWithExecutionContext({ waitUntil: (p) => ctxPromises.push(p) }, () => {
+    void waitUntil(Promise.reject(new Error("swallowed-in-waituntil"))).catch(
+      () => {},
+    );
+  });
   assert.equal(ctxPromises.length, 1);
   await Promise.all(ctxPromises);
   assert.equal(
@@ -55,7 +66,10 @@ async function verifyWorkerContextUnit() {
   const timedOut = await withCleanupTimeout(new Promise(() => {}), 80);
   const elapsed = Date.now() - startedAt;
   assert.equal(timedOut, undefined);
-  assert.ok(elapsed >= 60 && elapsed < 500, `expected bounded timeout, got ${elapsed}ms`);
+  assert.ok(
+    elapsed >= 60 && elapsed < 500,
+    `expected bounded timeout, got ${elapsed}ms`,
+  );
   assert.equal(
     await withCleanupTimeout(Promise.reject(new Error("boom")), 200),
     undefined,
@@ -78,11 +92,23 @@ async function verifyWorkerContextUnit() {
     (p) => cleanupPromises.push(p),
     async () => {
       const result = await settleCleanup(rawCleanup, 25);
-      assert.equal(result, undefined, "bounded await must resolve undefined on timeout");
+      assert.equal(
+        result,
+        undefined,
+        "bounded await must resolve undefined on timeout",
+      );
     },
   );
-  assert.equal(cleanupPromises.length, 1, "settleCleanup must register cleanup with waitUntil");
-  assert.equal(cleanupFinished, false, "raw cleanup is still running after bounded await");
+  assert.equal(
+    cleanupPromises.length,
+    1,
+    "settleCleanup must register cleanup with waitUntil",
+  );
+  assert.equal(
+    cleanupFinished,
+    false,
+    "raw cleanup is still running after bounded await",
+  );
   let trackedSettled = false;
   void cleanupPromises[0].then(() => {
     trackedSettled = true;
@@ -95,8 +121,16 @@ async function verifyWorkerContextUnit() {
   );
   resolveCleanup();
   await Promise.all(cleanupPromises);
-  assert.equal(trackedSettled, true, "registered waitUntil promise settles with raw cleanup");
-  assert.equal(cleanupFinished, true, "raw cleanup runs to completion in background");
+  assert.equal(
+    trackedSettled,
+    true,
+    "registered waitUntil promise settles with raw cleanup",
+  );
+  assert.equal(
+    cleanupFinished,
+    true,
+    "raw cleanup runs to completion in background",
+  );
 }
 
 type ThreadState = {
@@ -175,7 +209,11 @@ function createStudyStore() {
   function execute(query: string, args: unknown[]) {
     const sql = query.replace(/\s+/g, " ").trim();
 
-    if (sql.startsWith("SELECT key,fingerprint,payload FROM chat_capabilities WHERE key IN")) {
+    if (
+      sql.startsWith(
+        "SELECT key,fingerprint,payload FROM chat_capabilities WHERE key IN",
+      )
+    ) {
       return ok(
         args.flatMap((rawKey) => {
           const key = String(rawKey);
@@ -310,7 +348,16 @@ function createStudyStore() {
     }
 
     if (sql.startsWith("UPDATE chat_threads SET title=")) {
-      const [title, headId, activeRunId, updatedAt, settings, id, ownerId, revision] = args;
+      const [
+        title,
+        headId,
+        activeRunId,
+        updatedAt,
+        settings,
+        id,
+        ownerId,
+        revision,
+      ] = args;
       const t = threads.get(String(id));
       if (
         !t ||
@@ -329,7 +376,9 @@ function createStudyStore() {
       return ok([], 1);
     }
 
-    if (sql.startsWith("UPDATE chat_threads SET active_run_id=NULL WHERE id=")) {
+    if (
+      sql.startsWith("UPDATE chat_threads SET active_run_id=NULL WHERE id=")
+    ) {
       const [threadId, ownerId, runId] = args;
       const t = threads.get(String(threadId));
       if (t && t.owner_id === String(ownerId)) {
@@ -359,7 +408,10 @@ function createStudyStore() {
       return ok([], 1);
     }
 
-    if (sql.startsWith("INSERT INTO chat_messages") && sql.includes("'assistant'")) {
+    if (
+      sql.startsWith("INSERT INTO chat_messages") &&
+      sql.includes("'assistant'")
+    ) {
       const [id, threadId, parentId, createdAt] = args;
       messages.set(String(id), {
         id: String(id),
@@ -382,7 +434,11 @@ function createStudyStore() {
       return ok(run ? [{ id: run.id }] : []);
     }
 
-    if (sql.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND role='user'")) {
+    if (
+      sql.startsWith(
+        "SELECT id FROM chat_messages WHERE thread_id=? AND role='user'",
+      )
+    ) {
       const threadId = String(args[0]);
       const user = [...messages.values()].find(
         (message) => message.thread_id === threadId && message.role === "user",
@@ -404,13 +460,28 @@ function createStudyStore() {
     }
 
     if (sql.startsWith("UPDATE chat_messages SET text=")) {
-      const [text, , , status, citations, usage, quizEligible, assistantId, threadId, runId] = args;
+      const [
+        text,
+        ,
+        ,
+        status,
+        citations,
+        usage,
+        quizEligible,
+        assistantId,
+        threadId,
+        runId,
+      ] = args;
       const run = runs.get(String(runId));
       const msg = messages.get(String(assistantId));
       if (!run || !msg || msg.thread_id !== String(threadId)) return ok([], 0);
-      if (run.status !== "running" && run.status !== "cancelling") return ok([], 0);
+      if (run.status !== "running" && run.status !== "cancelling")
+        return ok([], 0);
       msg.text = String(text);
-      msg.status = status === "complete" && run.status === "cancelling" ? "cancelled" : String(status);
+      msg.status =
+        status === "complete" && run.status === "cancelling"
+          ? "cancelled"
+          : String(status);
       msg.citations = String(citations);
       msg.usage = usage ? String(usage) : null;
       msg.quiz_eligible = Number(quizEligible);
@@ -453,7 +524,9 @@ function createStudyStore() {
       return ok(sql.includes("RETURNING") ? [{ status: run.status }] : [], 1);
     }
 
-    if (sql.startsWith("SELECT m.id FROM chat_messages m JOIN chat_threads t")) {
+    if (
+      sql.startsWith("SELECT m.id FROM chat_messages m JOIN chat_threads t")
+    ) {
       const [threadId, ownerId] = args;
       const t = threads.get(String(threadId));
       if (!t || t.owner_id !== String(ownerId) || !t.head_id) return ok([]);
@@ -465,13 +538,20 @@ function createStudyStore() {
     if (sql.startsWith("SELECT status FROM chat_runs")) {
       const [runId, threadId, ownerId] = args;
       const run = runs.get(String(runId));
-      if (!run || run.thread_id !== String(threadId) || run.owner_id !== String(ownerId)) {
+      if (
+        !run ||
+        run.thread_id !== String(threadId) ||
+        run.owner_id !== String(ownerId)
+      ) {
         return ok([]);
       }
       return ok([{ status: run.status }]);
     }
 
-    if (sql.includes("FROM chat_messages WHERE thread_id=") && sql.includes("AND id=")) {
+    if (
+      sql.includes("FROM chat_messages WHERE thread_id=") &&
+      sql.includes("AND id=")
+    ) {
       const [threadId, id] = args;
       const msg = messages.get(String(id));
       if (!msg || msg.thread_id !== String(threadId)) return ok([]);
@@ -526,9 +606,7 @@ function createStudyStore() {
     const stripe = hash & 15;
     const globalScope = `global:${stripe}`;
     const anonGlobalScope =
-      params.p_anon_global_per_minute == null
-        ? null
-        : `anon-global:${stripe}`;
+      params.p_anon_global_per_minute == null ? null : `anon-global:${stripe}`;
     admissions = admissions.filter((row) => row.expires_at > now);
     active = active.filter((row) => row.expires_at > now);
 
@@ -640,7 +718,11 @@ function createStudyStore() {
   };
 }
 
-async function waitFor(predicate: () => boolean, timeoutMs = 2000, label = "condition") {
+async function waitFor(
+  predicate: () => boolean,
+  timeoutMs = 2000,
+  label = "condition",
+) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (predicate()) return;
@@ -731,17 +813,36 @@ export default {
           return Response.json(store.admitAiCall(body));
         }
         if (url.pathname === "/rest/v1/rpc/course_question_bank") {
-          const body = (await request.json()) as { course_id?: string; exam_version?: string | null };
-          let data: { exams?: Record<string, unknown>; drills?: unknown[] } = {};
+          const body = (await request.json()) as {
+            course_id?: string;
+            exam_version?: string | null;
+          };
+          let data: { exams?: Record<string, unknown>; drills?: unknown[] } =
+            {};
           try {
-            data = JSON.parse(await readFile(new URL(`../data/${body.course_id ?? ""}.json`, import.meta.url), "utf8"));
+            data = JSON.parse(
+              await readFile(
+                new URL(
+                  `../data/${body.course_id ?? ""}.json`,
+                  import.meta.url,
+                ),
+                "utf8",
+              ),
+            );
           } catch {
             /* unknown fixture course returns empty catalog */
           }
           const version = body.exam_version ?? null;
-          return Response.json(version
-            ? { exams: data.exams?.[version] ? { [version]: data.exams[version] } : {}, drills: [] }
-            : { exams: data.exams ?? {}, drills: data.drills ?? [] });
+          return Response.json(
+            version
+              ? {
+                  exams: data.exams?.[version]
+                    ? { [version]: data.exams[version] }
+                    : {},
+                  drills: [],
+                }
+              : { exams: data.exams ?? {}, drills: data.drills ?? [] },
+          );
         }
         return Response.json([]);
       }
@@ -887,8 +988,13 @@ export default {
     });
     assert.equal(guestCreate.status, 201, "guest thread creation must succeed");
     const guestCookie = guestCreate.headers.get("set-cookie")?.split(";")[0];
-    assert.ok(guestCookie, "guest thread creation must issue guest session cookie");
-    const guestThread = ((await guestCreate.json()) as { thread: { id: string } }).thread;
+    assert.ok(
+      guestCookie,
+      "guest thread creation must issue guest session cookie",
+    );
+    const guestThread = (
+      (await guestCreate.json()) as { thread: { id: string } }
+    ).thread;
 
     providerMode = "slow";
     const guestRunId1 = crypto.randomUUID();
@@ -949,9 +1055,16 @@ export default {
         }),
       },
     );
-    assert.equal(guestRetryRes.status, 200, "immediate guest retry must return 200, not 429");
+    assert.equal(
+      guestRetryRes.status,
+      200,
+      "immediate guest retry must return 200, not 429",
+    );
     const guestRetryBody = await guestRetryRes.text();
-    assert.ok(guestRetryBody.includes("event: done"), "guest retry must complete cleanly");
+    assert.ok(
+      guestRetryBody.includes("event: done"),
+      "guest retry must complete cleanly",
+    );
     await waitFor(
       () =>
         store.threads.get(guestThread.id)?.active_run_id === null &&
@@ -968,13 +1081,18 @@ export default {
       Origin: baseUrl.origin,
       Cookie: "oucop_access=valid-token",
     };
-    const privateCreate = await worker.dispatchFetch(new URL("/api/chat/threads", baseUrl).toString(), {
-      method: "POST",
-      headers: signedHeaders,
-      body: JSON.stringify({ title: "Signed-in study thread" }),
-    });
+    const privateCreate = await worker.dispatchFetch(
+      new URL("/api/chat/threads", baseUrl).toString(),
+      {
+        method: "POST",
+        headers: signedHeaders,
+        body: JSON.stringify({ title: "Signed-in study thread" }),
+      },
+    );
     assert.equal(privateCreate.status, 201);
-    const privateThread = ((await privateCreate.json()) as { thread: { id: string } }).thread;
+    const privateThread = (
+      (await privateCreate.json()) as { thread: { id: string } }
+    ).thread;
 
     providerMode = "slow";
     const signedRunId1 = crypto.randomUUID();
@@ -1018,7 +1136,11 @@ export default {
         }),
       },
     );
-    assert.equal(signedFollowUp.status, 200, "immediate signed-in follow-up must return 200, not 409");
+    assert.equal(
+      signedFollowUp.status,
+      200,
+      "immediate signed-in follow-up must return 200, not 409",
+    );
     const signedFollowUpBody = await signedFollowUp.text();
     assert.ok(signedFollowUpBody.includes("event: done"));
     await waitFor(
@@ -1049,7 +1171,10 @@ export default {
     );
     assert.equal(errorRes.status, 200);
     const errorBody = await errorRes.text();
-    assert.ok(errorBody.includes("event: error"), "provider error must emit SSE error event");
+    assert.ok(
+      errorBody.includes("event: error"),
+      "provider error must emit SSE error event",
+    );
     await waitFor(
       () =>
         store.threads.get(privateThread.id)?.active_run_id === null &&

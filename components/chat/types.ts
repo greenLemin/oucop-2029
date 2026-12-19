@@ -1,7 +1,7 @@
 export type MediaKind = "image" | "video";
 
 export type Thread = {
-  pinned?:number;
+  pinned?: number;
   id: string;
   title: string;
   headId?: string;
@@ -24,7 +24,7 @@ export type QuizAttempt = {
     correct: boolean;
     answer: number;
     rationale: string;
-    source?:{label:string;href:string;excerpt?:string};
+    source?: { label: string; href: string; excerpt?: string };
   }[];
 };
 
@@ -44,7 +44,7 @@ export type Message = {
   status?: string;
   reasoning?: string;
   reasoningSummary?: string;
-  citations?: { id: string; label: string; href: string; excerpt?:string }[];
+  citations?: { id: string; label: string; href: string; excerpt?: string }[];
   usage?: MessageUsage;
   quizEligible?: boolean;
   thinkingSeconds?: number;
