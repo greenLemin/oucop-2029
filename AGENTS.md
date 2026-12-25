@@ -2,7 +2,7 @@
 
 ## Environment and Bootstrap
 
-- **Node.js**: Requires Node `>=22.13.0` (`engines.node` in `package.json`; CI reads `.nvmrc`).
+- **Node.js**: Use Node 22 LTS (`.nvmrc` pins major `22`; CI reads `.nvmrc`). Verification scripts use `node:module`'s `registerHooks`, which requires newer Node 22 releases beyond `package.json`'s `>=22.13.0` floor.
 - **Install dependencies**: Run `npm ci` to install exact lockfile versions before running any checks or builds.
 
 ## Local Verification Gate
