@@ -18,6 +18,11 @@ import {
   UPLOAD_LEASE_MS,
 } from "@/lib/chat/multipart";
 import { ftsQuery, ftsWordPattern, normalizeFtsText } from "../fts-query";
+import {
+  listAttachmentsStatement,
+  presentAttachment,
+  type AttachmentSummaryRow,
+} from "./files";
 
 export type Citation = { id: string; label: string; href: string; excerpt?:string };
 export type Usage = {
@@ -111,7 +116,13 @@ const threadColumns =
   "id,title,pinned,head_id AS headId,updated_at AS updatedAt,revision,active_run_id AS activeRunId,thread_skill_ids AS skillJson";
 const messageColumns =
   "id,parent_id AS parentId,role,text,status,citations,usage,quiz_eligible,payload";
+const qualifiedMessageColumns =
+  "m.id,m.parent_id AS parentId,m.role,m.text,m.status,m.citations,m.usage,m.quiz_eligible,m.payload";
 const leaseMs = 125_000;
+const THREAD_DETAIL_LIMIT = 80;
+const THREAD_DETAIL_MAX_BYTES = 1_500_000;
+const STUDY_CONTEXT_PREFIX = "Here is the specific material I am asking about:\n";
+const STUDY_CONTEXT_MIDDLE = "\n\nMy request about this exact material:\n";
 
 function parse<T>(value: string | null | undefined, fallback: T): T {
   try {
@@ -1765,45 +1776,127 @@ export async function saveCheckpoint(
   return { id, messageId, summary, inputTokens, createdAt };
 }
 
-export async function checkpoints(owner: string, thread: string) {
-  const { results } = await db()
+type CheckpointRow = {
+  id: string;
+  messageId: string;
+  payload: string;
+  createdAt: number;
+};
+
+function checkpointsStatement(owner: string, thread: string) {
+  return db()
     .prepare(
       `SELECT id,message_id AS messageId,payload,created_at AS createdAt FROM chat_checkpoints
     WHERE thread_id=? AND owner_id=? ORDER BY created_at DESC LIMIT 200`,
     )
-    .bind(thread, owner)
-    .all<{
-      id: string;
-      messageId: string;
-      payload: string;
-      createdAt: number;
-    }>();
-  return results.map(({ payload, ...row }) => ({
+    .bind(thread, owner);
+}
+
+function presentCheckpoint({ payload, ...row }: CheckpointRow) {
+  return {
     ...row,
     ...parse(payload, { summary: "", inputTokens: 0 }),
-  }));
+  };
+}
+
+export async function checkpoints(owner: string, thread: string) {
+  const { results } = await checkpointsStatement(owner, thread).all<CheckpointRow>();
+  return results.map(presentCheckpoint);
 }
 
 export async function threadDetail(owner: string, id: string, before?: string) {
-  await reconcileRun(owner, id);
-  const thread = await getThread(owner, id);
-  const first = before ? await getTurn(id, before) : null;
-  if (before && !first) throw new FinalsError("Message not found.", 404);
-  const path = await branchHistory(
-    id,
-    first ? first.parentId : thread.headId,
-    80,
-    1_500_000,
-  );
-  const ids = path.map(({ id: messageId }) => messageId);
+  const branchStatement = before
+    ? db()
+        .prepare(
+          `WITH RECURSIVE branch(id,parent_id,depth) AS (
+        SELECT m.id,m.parent_id,0 FROM chat_threads t
+        JOIN chat_messages cur ON cur.thread_id=t.id AND cur.id=?
+        JOIN chat_messages m ON m.thread_id=t.id AND m.id=cur.parent_id
+        WHERE t.id=? AND t.owner_id=?
+        UNION ALL SELECT m.id,m.parent_id,branch.depth+1 FROM chat_messages m
+          JOIN branch ON m.id=branch.parent_id WHERE m.thread_id=? AND branch.depth<79)
+      SELECT ${qualifiedMessageColumns} FROM branch
+      JOIN chat_messages m ON m.id=branch.id ORDER BY branch.depth`,
+        )
+        .bind(before, id, owner, id)
+    : db()
+        .prepare(
+          `WITH RECURSIVE branch(id,parent_id,depth) AS (
+        SELECT m.id,m.parent_id,0 FROM chat_threads t
+        JOIN chat_messages m ON m.thread_id=t.id AND m.id=t.head_id
+        WHERE t.id=? AND t.owner_id=?
+        UNION ALL SELECT m.id,m.parent_id,branch.depth+1 FROM chat_messages m
+          JOIN branch ON m.id=branch.parent_id WHERE m.thread_id=? AND branch.depth<79)
+      SELECT ${qualifiedMessageColumns} FROM branch
+      JOIN chat_messages m ON m.id=branch.id ORDER BY branch.depth`,
+        )
+        .bind(id, owner, id);
+
+  const rpc1 = await db().batch([
+    ...reconcileRunStatements(owner, id),
+    db()
+      .prepare(
+        `SELECT ${threadColumns} FROM chat_threads WHERE id=? AND owner_id=?`,
+      )
+      .bind(id, owner),
+    ...(before
+      ? [
+          db()
+            .prepare(
+              `SELECT id FROM chat_messages WHERE thread_id=? AND id=?
+            AND EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=?)`,
+            )
+            .bind(id, before, id, owner),
+        ]
+      : []),
+    branchStatement,
+    db()
+      .prepare(
+        `SELECT id,parent_id AS parentId,role,substr(text,1,100) AS text FROM chat_messages
+      WHERE thread_id=? AND EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=?)
+      ORDER BY created_at DESC LIMIT 1000`,
+      )
+      .bind(id, id, owner),
+    checkpointsStatement(owner, id),
+    listAttachmentsStatement(id, owner),
+  ]);
+
+  const threadRow = rpc1[3]?.results[0] as ThreadRow | undefined;
+  if (!threadRow) throw new FinalsError("Chat not found.", 404);
+  if (before && !rpc1[4]?.results[0])
+    throw new FinalsError("Message not found.", 404);
+
+  const offset = before ? 5 : 4;
+  const cteRows = (rpc1[offset]?.results as MessageRow[]) ?? [];
+  const branchRows = (rpc1[offset + 1]?.results as Turn[]) ?? [];
+  const checkpointRows = (rpc1[offset + 2]?.results as CheckpointRow[]) ?? [];
+  const attachmentRows =
+    (rpc1[offset + 3]?.results as AttachmentSummaryRow[]) ?? [];
+
+  const selectedRows: MessageRow[] = [];
+  let bytes = 0;
+  for (const row of cteRows) {
+    const studyText =
+      row.role === "user"
+        ? parse<RunInput | null>(row.payload, null)?.studyContext?.context
+        : undefined;
+    const effectiveLength = studyText
+      ? STUDY_CONTEXT_PREFIX.length +
+        studyText.length +
+        STUDY_CONTEXT_MIDDLE.length +
+        row.text.length
+      : row.text.length;
+    bytes += effectiveLength * 2;
+    if (bytes > THREAD_DETAIL_MAX_BYTES && selectedRows.length) break;
+    selectedRows.push(row);
+    if (selectedRows.length === THREAD_DETAIL_LIMIT) break;
+  }
+  selectedRows.reverse();
+
+  const ids = selectedRows.map(({ id: messageId }) => messageId);
   const parameters = ids.map(() => "?").join(",");
   const queries = ids.length
     ? await db().batch([
-        db()
-          .prepare(
-            `SELECT ${messageColumns} FROM chat_messages WHERE thread_id=? AND id IN (${parameters})`,
-          )
-          .bind(id, ...ids),
         db()
           .prepare(
             `SELECT message_id,content,summary FROM chat_message_reasoning WHERE message_id IN (${parameters})`,
@@ -1817,12 +1910,9 @@ export async function threadDetail(owner: string, id: string, before?: string) {
           .bind(id, ...ids),
       ])
     : [];
-  const rows = new Map(
-    ((queries[0]?.results as MessageRow[]) ?? []).map((row) => [row.id, row]),
-  );
   const reasoning = new Map(
     (
-      (queries[1]?.results as {
+      (queries[0]?.results as {
         message_id: string;
         content: string;
         summary: string;
@@ -1831,30 +1921,22 @@ export async function threadDetail(owner: string, id: string, before?: string) {
   );
   const quizzes = new Map(
     (
-      (queries[2]?.results as {
+      (queries[1]?.results as {
         message_id: string;
         payload: string;
         attempt: string | null;
       }[]) ?? []
     ).map((row) => [row.message_id, row]),
   );
-  const branches = await db()
-    .prepare(
-      `SELECT id,parent_id AS parentId,role,substr(text,1,100) AS text FROM chat_messages
-    WHERE thread_id=? ORDER BY created_at DESC LIMIT 1000`,
-    )
-    .bind(id)
-    .all<Turn>();
+
   return {
-    thread,
-    messages: ids.flatMap((messageId) => {
-      const row = rows.get(messageId);
-      return row
-        ? [messageView(row, reasoning.get(messageId), quizzes.get(messageId))]
-        : [];
-    }),
-    branches: branches.results,
-    checkpoints: await checkpoints(owner, id),
-    older: Boolean(path[0]?.parentId),
+    thread: threadView(threadRow),
+    messages: selectedRows.map((row) =>
+      messageView(row, reasoning.get(row.id), quizzes.get(row.id)),
+    ),
+    branches: branchRows,
+    checkpoints: checkpointRows.map(presentCheckpoint),
+    older: Boolean(selectedRows[0]?.parentId),
+    attachments: attachmentRows.map(presentAttachment),
   };
 }
