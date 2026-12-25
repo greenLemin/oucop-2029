@@ -64,16 +64,27 @@ export async function importGuestTutorChats(userId: string, value: unknown) {
       throw new FinalsError("A guest conversation contains unavailable course context.", 422);
   }
 
-  const acknowledgedIds: string[] = [];
-  for (const chat of chats) {
-    const id = await stableChatId(userId, chat.id);
-    const messages = JSON.stringify(chat.messages);
-    await db().prepare(`INSERT INTO finals_chats(id,user_id,course,title,updated_at,messages,run_id,run_until)
+  if (!chats.length) return { acknowledgedIds: [] };
+  const prepared = await Promise.all(chats.map(async (chat) => ({
+    chat,
+    id: await stableChatId(userId, chat.id),
+    messages: JSON.stringify(chat.messages),
+  })));
+  const database = db();
+  await database.batch(prepared.map(({ chat, id, messages }) =>
+    database.prepare(`INSERT INTO finals_chats(id,user_id,course,title,updated_at,messages,run_id,run_until)
       VALUES(?,?,?,?,?,?,NULL,0) ON CONFLICT(id) DO UPDATE SET title=excluded.title,updated_at=excluded.updated_at,messages=excluded.messages
       WHERE finals_chats.user_id=excluded.user_id AND finals_chats.course=excluded.course AND finals_chats.updated_at<=excluded.updated_at`)
-      .bind(id, userId, chat.course, chat.title, chat.updatedAt, messages).run();
-    const stored = await db().prepare("SELECT id,user_id,course,title,updated_at,messages FROM finals_chats WHERE id=?")
-      .bind(id).first<ChatRow>();
+      .bind(id, userId, chat.course, chat.title, chat.updatedAt, messages)));
+
+  const ids = prepared.map(({ id }) => id);
+  const storedRows = await database.prepare(`SELECT id,user_id,course,title,updated_at,messages FROM finals_chats
+    WHERE id IN (${ids.map(() => "?").join(",")})`)
+    .bind(...ids).all<ChatRow>();
+  const storedById = new Map(storedRows.results.map((row) => [row.id, row]));
+  const acknowledgedIds: string[] = [];
+  for (const { chat, id } of prepared) {
+    const stored = storedById.get(id);
     if (stored && stored.user_id === userId && stored.course === chat.course && stored.title === chat.title &&
         stored.updated_at === chat.updatedAt && canonical(JSON.parse(stored.messages)) === canonical(chat.messages))
       acknowledgedIds.push(chat.id);
