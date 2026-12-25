@@ -147,8 +147,8 @@ export type GuestExamTransport = {
   reportQuestion: (body: { qid: string; category: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
-export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, guestTransport }: {
-  customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; guestTransport?: GuestExamTransport;
+export function Exam({ customOnly, course, id, initialQuestion, formulaPages, pointsPerQuestion, guestTransport, hasDrills = true }: {
+  customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; guestTransport?: GuestExamTransport; hasDrills?: boolean;
 }) {
   const { openCitation } = useCitationDrawer();
   const [attempt, setAttempt] = useState<Attempt>();
@@ -977,7 +977,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           <button type="button" className="button primary" onClick={() => selectFilter("missed")}>Review {missed.length} missed</button>
           {(!guest || guestTransport?.retryMissed) && <button type="button" className="button secondary" disabled={retrying}
             onClick={() => void retryMisses()}>{retrying ? "Opening drill…" : "Retry missed"}</button>}
-        </> : <a className="button primary" href={courseLink(course) + "?tool=drills"}>Start a new drill</a>}
+        </> : <a className="button primary" href={courseLink(course) + (hasDrills ? "?tool=drills" : "?tool=ai")}>{hasDrills ? "Start a new drill" : "Build an AI exam"}</a>}
         {attempt.version && (
           <button
             type="button"

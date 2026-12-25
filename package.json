@@ -15,6 +15,7 @@
     "verify:exam-queue": "npx tsx scripts/verify-exam-queue.ts",
     "verify:pda": "npx tsx scripts/verify-pda.ts data/principles-of-drug-action-ii.json",
     "verify:guest-practice": "npx tsx scripts/verify-guest-practice.ts",
+    "verify:practice-tools": "npx tsx scripts/verify-practice-tools.ts",
     "verify:catalog-loaders": "npx tsx scripts/verify-catalog-loaders.ts",
     "verify:chat-runs": "npx tsx scripts/verify-chat-run-idempotency.ts",
     "verify:chat-ui": "npx tsx scripts/verify-chat-streaming-ui.ts",

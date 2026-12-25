@@ -5,9 +5,10 @@ import { useStudy } from "./useStudy";
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Bookmark, Clock, MessageCircle, RotateCcw } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
+import { getPracticeCapabilities, resolvePracticeTool, unavailableToolMessage, type PracticeTool, type UnavailablePracticeTool } from "@/lib/finals/practice-tools";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
-import { Empty, Notice, PracticeChoices, type PracticeTool } from "./Shared";
+import { Empty, Notice, PracticeChoices } from "./Shared";
 import { CustomExams } from "./CustomExams";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
@@ -40,15 +41,19 @@ function useStart(course: string) {
   return { start, busy, error };
 }
 
-export function Practice({ customOnly, documents, course, versions, objectives, versionActivity, open, expired, activityUnavailable, calculationTopics, format, initialTool }: {
+export function Practice({ customOnly, documents, course, versions, objectives, versionActivity, open, expired, activityUnavailable, calculationTopics, format, initialTool, requestedUnavailableTool }: {
   customOnly?: boolean; documents: DocumentSummary[]; course: string; versions: string[]; objectives: Objective[];
   versionActivity: VersionActivity[];
   open: AttemptSummary | null; expired: AttemptSummary | null; activityUnavailable: boolean; calculationTopics: string[]; format: PracticeFormat;
-  initialTool?: PracticeTool;
+  initialTool?: PracticeTool; requestedUnavailableTool?: UnavailablePracticeTool;
 }) {
-  const hasPreset = versions.length > 0;
-  const hasDrills = hasPreset || calculationTopics.length > 0;
-  const [tool, setTool] = useState<PracticeTool>(initialTool ?? (hasPreset ? "premade" : "ai"));
+  const capabilities = getPracticeCapabilities({ versions, calculationTopics });
+  const { hasPremade: hasPreset, hasDrills } = capabilities;
+  const initialResolution = resolvePracticeTool(initialTool, capabilities);
+  const [tool, setTool] = useState<PracticeTool>(initialResolution.tool);
+  const [fallbackFrom, setFallbackFrom] = useState<UnavailablePracticeTool | undefined>(
+    requestedUnavailableTool ?? initialResolution.requestedUnavailableTool,
+  );
   const [version, setVersion] = useState(versions[0]);
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState(() => (format.suggestedMinutes ? String(format.suggestedMinutes) : ""));
@@ -58,23 +63,43 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   const { start, busy, error } = useStart(course);
 
   useEffect(() => {
+    const url = new URL(window.location.href);
+    const requested = url.searchParams.get("tool");
+    if (!requested) return;
+    const resolved = resolvePracticeTool(requested, { hasPremade: hasPreset, hasDrills });
+    if (resolved.requestedUnavailableTool) {
+      url.searchParams.set("tool", resolved.tool);
+      window.history.replaceState(window.history.state, "", url);
+    }
+  }, [hasDrills, hasPreset]);
+
+  useEffect(() => {
     const restore = () => {
-      const tool = new URLSearchParams(location.search).get("tool");
-      setTool(tool === "drills" && hasDrills ? "drills" : tool === "ai" || !hasPreset ? "ai" : "premade");
+      const url = new URL(window.location.href);
+      const resolved = resolvePracticeTool(url.searchParams.get("tool"), { hasPremade: hasPreset, hasDrills });
+      setTool(resolved.tool);
+      setFallbackFrom(resolved.requestedUnavailableTool);
+      if (resolved.requestedUnavailableTool) {
+        url.searchParams.set("tool", resolved.tool);
+        window.history.replaceState(window.history.state, "", url);
+      }
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
   }, [hasDrills, hasPreset]);
 
   function selectTool(next: PracticeTool) {
+    const resolved = resolvePracticeTool(next, { hasPremade: hasPreset, hasDrills });
     const url = new URL(location.href);
-    url.searchParams.set("tool", next);
+    url.searchParams.set("tool", resolved.tool);
     window.history.pushState(window.history.state, "", url);
-    setTool(next);
+    setTool(resolved.tool);
+    setFallbackFrom(resolved.requestedUnavailableTool);
   }
 
   return <div className="workspace">
     <PracticeChoices selected={tool} onSelect={selectTool} hasPremade={hasPreset} hasDrills={hasDrills} />
+    {fallbackFrom && <Notice>{unavailableToolMessage(fallbackFrom)}</Notice>}
     {activityUnavailable && <Notice error>Couldn’t check for unfinished or timed practice.{" "}
       <a className="text-link" href={courseLink(course) + "?view=practice"}>Try again</a></Notice>}
     {expired && <div className="resume">
@@ -156,8 +181,8 @@ type ReviewData = {
 };
 type AttemptsData = { attempts: AttemptSummary[]; more: boolean };
 
-export function Review({ customOnly, hasPreset, course, objectives }: {
-  customOnly?: boolean; hasPreset: boolean; course: string; objectives: Objective[];
+export function Review({ customOnly, hasPreset, hasDrills = hasPreset, course, objectives }: {
+  customOnly?: boolean; hasPreset: boolean; hasDrills?: boolean; course: string; objectives: Objective[];
 }) {
   const [review, setReview] = useState<ReviewData>();
   const [history, setHistory] = useState<AttemptsData>();
@@ -267,7 +292,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
     <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
-    {section === "queue" && review && <NextFocusRibbon coverage={coverage} misses={review.items} study={study} />}
+    {section === "queue" && review && <NextFocusRibbon coverage={coverage} misses={review.items} study={study} hasDrills={hasDrills} />}
     {section === "queue" && <section className="panel" aria-labelledby="review-title">
       <div className="panel-split">
         <div>
@@ -310,7 +335,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
         {review.items.length === 0 && review.dueCount === 0 ? <Empty title="No missed, flagged, or due questions">
           {!review.hasSubmissions ? <><p>Submit a practice session to add questions to your queue.</p>
             <a href={courseLink(course) + "?view=practice"} className="text-link">Go to practice</a></>
-            : <p>You’re caught up. <a className="text-link" href={courseLink(course) + "?tool=drills"}>Start a quick drill</a></p>}
+            : <p>You’re caught up. <a className="text-link" href={courseLink(course) + (hasDrills ? "?tool=drills" : "?tool=ai")}>{hasDrills ? "Start a quick drill" : "Build an AI exam"}</a></p>}
         </Empty> : <>
           <div className="filter-chips" role="group" aria-label="Filter review questions">
             {([["all", "All"], ["missed", "Missed"], ["flagged", "Flagged"]] as const).map(([value, label]) => {
@@ -369,7 +394,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
         </>}
       </>}
     </section>}
-    {section === "queue" && review && <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} />}
+    {section === "queue" && review && <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} hasDrills={hasDrills} />}
     <div>
       {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}
       {section === "objectives" && review && (

@@ -3,20 +3,29 @@ import { getAccount } from "./account";
 import { SiteHeader } from "@/components/finals/Shell";
 import { Bookshelf } from "@/components/finals/Bookshelf";
 import { activeCourses, courseExamVersions, findCourse } from "@/lib/finals/catalog";
+import { calculationDrillCapabilities } from "@/lib/finals/calculation-templates";
 import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestLauncherPractice, latestLauncherResult, launcherReadiness } from "@/lib/finals/attempts";
 import { config, isOwner } from "@/lib/finals/db";
+import { healthExamsUnavailable } from "@/lib/finals/guest-bank";
+import { getPracticeCapabilities } from "@/lib/finals/practice-tools";
 import { GuestMerge } from "@/components/finals/GuestMerge";
 
 export const dynamic = "force-dynamic";
 
-const courses = activeCourses.map(({ id, title, code, customOnly }) => {
+const staticCourses = activeCourses.map(({ id, title, code, customOnly }) => {
   const data = findCourse(id)!.data;
+  const objectives = finalObjectives(data);
   return {
-    id, title, code, customOnly,
-    exams: courseExamVersions(data).length,
+    id,
+    title,
+    code,
+    customOnly,
+    data,
+    examVersions: courseExamVersions(data),
+    calculationTopics: calculationDrillCapabilities(id, objectives).topics,
     documents: data.documents.length,
-    objectives: finalObjectives(data).length,
+    objectives: objectives.length,
   };
 });
 
@@ -24,11 +33,28 @@ export default async function Launcher() {
   const user = await getAccount();
   const canChat = chatAllowed(user);
   const owner = Boolean(user && isOwner(user));
-  const [resume, recent, readiness] = user ? await Promise.all([
-    latestLauncherPractice(user.userId).catch(() => null),
-    latestLauncherResult(user.userId).catch(() => null),
-    launcherReadiness(user.userId).catch(() => ({})),
-  ]) : [null, null, {}];
+  const healthCourse = staticCourses.find(({ id }) => id === "pharmaceutical-care-i-health-module");
+  const [resume, recent, readiness, offlineHealthExams] = await Promise.all([
+    user ? latestLauncherPractice(user.userId).catch(() => null) : Promise.resolve(null),
+    user ? latestLauncherResult(user.userId).catch(() => null) : Promise.resolve(null),
+    user ? launcherReadiness(user.userId).catch(() => ({})) : Promise.resolve({}),
+    healthCourse ? healthExamsUnavailable(healthCourse.id, healthCourse.data).catch(() => true) : Promise.resolve(false),
+  ]);
+  const courses = staticCourses.map(({ id, title, code, customOnly, examVersions, calculationTopics, documents, objectives }) => {
+    const versions = id === "pharmaceutical-care-i-health-module" && offlineHealthExams ? [] : examVersions;
+    const { hasPremade, hasDrills } = getPracticeCapabilities({ versions, calculationTopics });
+    return {
+      id,
+      title,
+      code,
+      customOnly,
+      exams: versions.length,
+      documents,
+      objectives,
+      hasPremade,
+      hasDrills,
+    };
+  });
 
   return (
     <>

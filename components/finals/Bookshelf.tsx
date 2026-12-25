@@ -16,6 +16,8 @@ type Book = {
   exams: number;
   documents: number;
   objectives: number;
+  hasPremade?: boolean;
+  hasDrills?: boolean;
 };
 type Resume = { course: string; attempt: AttemptSummary; serverTime: number };
 const viewKey = "p2-finals-course-view";
@@ -54,6 +56,11 @@ function StudyTools({ book, list }: { book: Book; list: boolean }) {
   const label = "Study tools for " + book.title;
   const visible = list ? "Study tools" : `${book.exams} exams · ${book.documents} PDFs`;
   const accessible = list ? label : `${visible}, study tools for ${book.title}`;
+  const availableShortcuts = shortcuts.filter(([, query]) => {
+    if (query === "?tool=premade") return book.hasPremade ?? book.exams > 0;
+    if (query === "?tool=drills") return book.hasDrills ?? book.exams > 0;
+    return true;
+  });
   return <>
     <button type="button" className="book-tools" ref={triggerRef} popoverTarget={id}
       title={label} aria-expanded={open}>
@@ -64,7 +71,7 @@ function StudyTools({ book, list }: { book: Book; list: boolean }) {
     <div ref={popoverRef} id={id} popover="auto" className="app-popover app-popover-menu book-menu"
       data-align="end" aria-label={label} role="group">
       <div className="app-popover-heading">{book.title}</div>
-      {shortcuts.map(([title, query, Icon]) => (
+      {availableShortcuts.map(([title, query, Icon]) => (
         <a className="app-popover-item" key={query} href={courseLink(book.id) + (query === "?view=tutor" && book.customOnly ? "?view=ask" : query)} onClick={close}>
           <Icon size={17} aria-hidden />{title}
         </a>

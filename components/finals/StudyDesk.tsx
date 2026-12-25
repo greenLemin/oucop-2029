@@ -36,10 +36,12 @@ export function NextFocusRibbon({
   coverage,
   misses,
   study,
+  hasDrills = true,
 }: {
   coverage: Coverage[];
   misses: StudySignal[];
   study: StudyState;
+  hasDrills?: boolean;
 }) {
   const priorities = studyPriorities(coverage, misses, confidenceFrom(study.items));
   const focus = priorities[0];
@@ -55,7 +57,9 @@ export function NextFocusRibbon({
             </span>
             <span className={styles.ribbonSep} aria-hidden="true">|</span>
             <span className={styles.ribbonLinks}>
-              <a href={`?tool=drills&objective=${encodeURIComponent(focus.id)}`}>Practice</a>
+              <a href={`?tool=${hasDrills ? 'drills' : 'ai'}&objective=${encodeURIComponent(focus.id)}`}>
+                {hasDrills ? 'Practice' : 'Build AI exam'}
+              </a>
               <a href={`?view=tutor&objective=${encodeURIComponent(focus.id)}&mode=teach`}>Learn</a>
             </span>
           </>
@@ -249,9 +253,10 @@ type Props = {
   coverage: Coverage[];
   misses: Miss[];
   study: StudyState;
+  hasDrills?: boolean;
 };
 
-export default function StudyDesk({ course, coverage, misses, study }: Props) {
+export default function StudyDesk({ course, coverage, misses, study, hasDrills = true }: Props) {
   const { openCitation } = useCitationDrawer();
   const planStepIdPrefix = useId();
   const { items, save, remove } = study;
@@ -275,7 +280,7 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
   const relevantMiss = misses.find(m => m.objectiveIds.includes(focus?.id || '') && (m.missed || m.flagged));
   const plan = items.find(i => i.kind === 'plan');
   const minutes = plan?.minutes || 20;
-  const steps = planSteps(minutes, focus?.title || 'your course', focus?.id, relevantMiss?.attemptId, relevantMiss?.id);
+  const steps = planSteps(minutes, focus?.title || 'your course', focus?.id, relevantMiss?.attemptId, relevantMiss?.id, { hasDrills });
   const stepId = (index: number) => (focus?.id ?? course) + ':' + minutes + ':' + index;
   const remaining = steps.reduce(
     (sum, step, index) => sum + ((plan?.completed || []).includes(stepId(index)) ? 0 : step.minutes),

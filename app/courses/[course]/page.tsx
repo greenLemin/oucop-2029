@@ -16,6 +16,7 @@ import { calculationDrillCapabilities } from "@/lib/finals/calculation-templates
 import { config, isOwner } from "@/lib/finals/db";
 import { guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
 import { courseLink, sourceLink } from "@/lib/finals/links";
+import { getPracticeCapabilities, parsePracticeTool, resolvePracticeTool } from "@/lib/finals/practice-tools";
 
 
 export const dynamic = "force-dynamic";
@@ -152,8 +153,9 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const calculationTopics = calculationDrillCapabilities(course, objectives).topics;
   const examMeta = courseExamMeta(catalog.data);
   const examVersions = courseExamVersions(catalog.data);
-  const offlineHealthExams = current === "practice" && !attemptId
+  const offlineHealthExams = (current === "practice" || current === "review")
     && await healthExamsUnavailable(course, catalog.data).catch(() => true);
+  const showOfflineHealthNotice = offlineHealthExams && current === "practice" && !attemptId;
   const versions = offlineHealthExams ? [] : examVersions;
   const hasMocks = versions.some(isMockVersion);
   const format = {
@@ -188,9 +190,9 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
       label: practiceDocument.title,
       page: null,
     });
-  const tool = get("tool");
-  const practiceTool =
-    tool === "ai" || tool === "drills" || tool === "premade" ? tool : undefined;
+  const rawTool = parsePracticeTool(get("tool"));
+  const practiceCapabilities = getPracticeCapabilities({ versions, calculationTopics });
+  const resolvedPracticeTool = resolvePracticeTool(rawTool, practiceCapabilities);
   const inactiveCourse = isInactiveCourseStub(catalog.data);
   const guestPractice = !user && !inactiveCourse && (current === "practice" || current === "review");
   const guestData = guestPractice ? await hydrateCourseData(course, catalog.data).catch(() => null) : null;
@@ -245,7 +247,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
         {user ? (
           <>
             {!attemptId && <GuestMerge />}
-            {offlineHealthExams && (
+            {showOfflineHealthNotice && (
               <p className="notice" role="status" style={{ marginTop: "1rem" }}>
                 Health Module practice finals will appear here when their source PDFs finish importing.
               </p>
@@ -265,12 +267,13 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
               calculationTopics={calculationTopics}
               attempt={attemptId}
               question={get("question")}
-              practiceTool={practiceTool}
+              practiceTool={resolvedPracticeTool.tool}
+              requestedUnavailableTool={resolvedPracticeTool.requestedUnavailableTool}
             />
           </>
         ) : (
           <>
-            {offlineHealthExams && (
+            {showOfflineHealthNotice && (
               <p className="notice" role="status" style={{ marginTop: "1rem" }}>
                 Health Module practice finals will appear here when their source PDFs finish importing.
               </p>
@@ -297,7 +300,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                 initialSection={
                   current === "review"
                     ? "review"
-                    : practiceTool ?? (versions.length ? "premade" : "ai")
+                    : rawTool ?? (versions.length ? "premade" : "ai")
                 }
               />
             )}

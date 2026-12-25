@@ -12,12 +12,30 @@ export function studyPriorities(coverage: Coverage[], misses: StudySignal[] = []
     return { ...objective, score, reason: reasons.length ? reasons.join(' · ') : objective.answered ? `${objective.correct} of ${objective.answered} correct` : 'Not practiced yet' };
   }).sort((a, b) => b.score - a.score);
 }
-export function planSteps(minutes: number, topic: string, objectiveId?: string, attemptId?: string, questionId?: string) {
+export function planSteps(
+  minutes: number,
+  topic: string,
+  objectiveId?: string,
+  attemptId?: string,
+  questionId?: string,
+  options?: { hasDrills?: boolean },
+) {
+  const hasDrills = options?.hasDrills ?? true;
   const objective = encodeURIComponent(objectiveId || '');
-  const review = attemptId && questionId ? `?attempt=${encodeURIComponent(attemptId)}&question=${encodeURIComponent(questionId)}` : `?tool=drills&objective=${objective}`;
+  const practiceHref = `?tool=${hasDrills ? 'drills' : 'ai'}&objective=${objective}`;
+  const hasSpecificMiss = Boolean(attemptId && questionId);
+  const review = hasSpecificMiss
+    ? `?attempt=${encodeURIComponent(attemptId!)}&question=${encodeURIComponent(questionId!)}`
+    : practiceHref;
   const tasks = [
-    { label: `Review a question in ${topic}`, href: review },
-    { label: 'Practice focused questions', href: `?tool=drills&objective=${objective}` },
+    {
+      label: hasSpecificMiss || hasDrills ? `Review a question in ${topic}` : `Build an AI exam on ${topic}`,
+      href: review,
+    },
+    {
+      label: hasDrills ? 'Practice focused questions' : 'Build a focused AI exam',
+      href: practiceHref,
+    },
     { label: 'Learn the concepts you missed', href: `?view=tutor&objective=${objective}&mode=teach` },
     { label: 'Build a focused quiz', href: `?tool=ai&objective=${objective}` },
   ];
