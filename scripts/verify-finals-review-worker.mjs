@@ -2,10 +2,21 @@ import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
+import { createGuestStudyFixture } from "./fixture-guest-import.mjs";
 
 const server = new URL("../dist/server/", import.meta.url);
 const chunks = (await readdir(server, { recursive: true }))
   .filter((file) => file !== "index.js" && /\.[cm]?js$/.test(file));
+const course = "pharmacy-practice-iii";
+const api = "http://localhost/api/finals/" + course;
+const data = JSON.parse(await readFile(new URL("../data/" + course + ".json", import.meta.url), "utf8"));
+const [question] = data.exams.V1;
+const syntheticReviewQuestions = [
+  "due-only-0", "due-only-1", "due-only-2",
+  "due-flag-only-question", "stale-review-question", "stale-review-miss",
+].map((id) => ({ ...question, id }));
+const fixture = await createGuestStudyFixture();
+const fixtureOutbound = fixture.outboundService;
 const worker = new Miniflare({
   modules: ["index.js", ...chunks].map((file) => ({
     type: "ESModule", path: fileURLToPath(new URL(file, server)),
@@ -13,14 +24,18 @@ const worker = new Miniflare({
   modulesRoot: fileURLToPath(server),
   compatibilityDate: "2026-05-15",
   compatibilityFlags: ["nodejs_compat"],
-  d1Databases: { DB: "finals-review-fixture" },
   r2Buckets: ["BUCKET"],
-  bindings: { FINALS_MAINTENANCE: "false" },
+  bindings: { ...fixture.bindings, FINALS_MAINTENANCE: "false" },
+  async outboundService(request) {
+    const response = await fixtureOutbound(request);
+    const url = new URL(request.url);
+    if (url.pathname === "/rest/v1/rpc/course_question_bank") {
+      const bank = await response.json();
+      return Response.json({ ...bank, drills: [...(bank.drills ?? []), ...syntheticReviewQuestions] });
+    }
+    return response;
+  },
 });
-const course = "pharmacy-practice-iii";
-const api = "http://localhost/api/finals/" + course;
-const data = JSON.parse(await readFile(new URL("../data/" + course + ".json", import.meta.url), "utf8"));
-const [question] = data.exams.V1;
 const day = 86_400_000;
 const now = Date.now();
 const old = now - 10 * day;
@@ -29,9 +44,12 @@ async function call(user, query = "", payload, status = 200) {
   const response = await worker.dispatchFetch(api + query, {
     method: payload ? "POST" : "GET",
     headers: {
-      "Content-Type": "application/json",
-      "oai-authenticated-user-id": user,
-      "oai-authenticated-user-email": user + "@sites.test",
+      Cookie: "oucop_access=" + user + "-token",
+      ...(payload ? {
+        "Content-Type": "application/json",
+        Origin: "http://localhost",
+        "Sec-Fetch-Site": "same-origin",
+      } : {}),
     },
     body: payload && JSON.stringify(payload),
   });
@@ -41,17 +59,14 @@ async function call(user, query = "", payload, status = 200) {
 }
 
 try {
-  const database = await worker.getD1Database("DB");
-  const migrations = new URL("../drizzle/", import.meta.url);
-  const reviewMigration = (await readdir(migrations)).find((name) => /^0007_.*\.sql$/.test(name));
-  const correctionMigration = (await readdir(migrations)).find((name) => /^0006_.*\.sql$/.test(name));
-  assert.ok(reviewMigration, "review migration");
-  assert.ok(correctionMigration, "grading corrections migration");
-  for (const file of ["0004_finals_hub.sql", "0005_custom_exams.sql", correctionMigration, reviewMigration]) {
-    const sql = await readFile(new URL(file, migrations), "utf8");
-    await database.batch(sql.split("--> statement-breakpoint").map((part) => part.trim()).filter(Boolean)
-      .map((part) => database.prepare(part)));
-  }
+  const database = {
+    prepare: fixture.database.prepare,
+    async batch(statements) {
+      const results = [];
+      for (const statement of statements) results.push(await statement.run());
+      return results;
+    },
+  };
 
   function seed({ user, questions, submittedAt, flagged = [], correct = true, reviewSynced = 0, title = "Legacy practice" }) {
     const id = crypto.randomUUID();
@@ -155,7 +170,7 @@ try {
   for (const item of drill.questions.slice(1)) {
     drill = await call(learner, "", { action: "save", id: drill.id, revision: drill.revision, qid: item.id, answer: question.answer });
   }
-  const submit = (attempt) => call(learner, "", { action: "submit", id: attempt.id, revision: attempt.revision });
+  const submit = (attempt, user = learner) => call(user, "", { action: "submit", id: attempt.id, revision: attempt.revision });
   // Pretend the 3-day interval elapsed long ago: due_at is in the past relative to now,
   // but still after last_submission_at so stale-state reconciliation leaves the row alone.
   const forceDue = (id) => database.prepare(
@@ -280,7 +295,7 @@ try {
   flagDueDrill = await call(flagDueUser, "", {
     action: "save", id: flagDueDrill.id, revision: flagDueDrill.revision, qid: flagDueQuestion.id, answer: flagDueQuestion.answer,
   });
-  flagDueDrill = await submit(flagDueDrill);
+  flagDueDrill = await submit(flagDueDrill, flagDueUser);
   const flagDueAfter = await rowFor(flagDueUser, flagDueQuestion.id);
   assert.equal(flagDueAfter.missed, 0);
   assert.equal(flagDueAfter.flagged, 1);
@@ -294,7 +309,7 @@ try {
   const sameDayDraft = await call(flagDueUser, "", {
     action: "save", id: flagSameDay.id, revision: flagSameDay.revision, qid: flagDueQuestion.id, answer: flagDueQuestion.answer,
   });
-  await submit(sameDayDraft);
+  await submit(sameDayDraft, flagDueUser);
   const flagSameDayAfter = await rowFor(flagDueUser, flagDueQuestion.id);
   assert.equal(flagSameDayAfter.due_at, flagDueDrill.submittedAt + 3 * day,
     "same-day repeat correct preserves the 3-day due schedule");
@@ -390,7 +405,152 @@ try {
   assert.equal(staleQueueFlagRow.due_from_flag, 0);
   assert.equal(staleQueueFlagRow.streak, 1);
 
-  console.log("Persistent Review passed historical paging, scope isolation, flags, due ordering, schedule transitions, stale reconciliation and write recovery.");
+  // Live exam submissions can re-flag an explicitly unflagged question while older backfills stay blocked.
+  const reflagUser = "review-live-reflag";
+  const reflagQuestion = data.exams.V1[0];
+  const preservedDueQuestion = data.exams.V1[1];
+  const initialFlaggedAttempt = seed({
+    user: reflagUser,
+    questions: [reflagQuestion, preservedDueQuestion],
+    submittedAt: old,
+    flagged: [reflagQuestion.id, preservedDueQuestion.id],
+    correct: true,
+  });
+  await initialFlaggedAttempt.statement.run();
+  assert.equal((await review(reflagUser)).dueCount, 2);
+
+  // Explicitly unflag reflagQuestion (clears flag-only due_at) and preservedDueQuestion (with an existing future schedule).
+  const futureDueAt = Date.now() + 5 * day;
+  await database.prepare(
+    "UPDATE finals_review_state SET due_at=?, due_from_flag=0, streak=1 WHERE user_id=? AND course=? AND question_id=?",
+  ).bind(futureDueAt, reflagUser, course, preservedDueQuestion.id).run();
+  await setFlag(reflagUser, initialFlaggedAttempt.id, reflagQuestion.id, false);
+  await setFlag(reflagUser, initialFlaggedAttempt.id, preservedDueQuestion.id, false);
+  const unflaggedRow = await rowFor(reflagUser, reflagQuestion.id);
+  assert.equal(unflaggedRow.flagged, 0);
+  assert.equal(unflaggedRow.explicit_flag, 1);
+  assert.equal(unflaggedRow.due_at, null);
+  assert.equal((await review(reflagUser)).dueCount, 0);
+
+  // A newer live exam that leaves reflagQuestion unflagged keeps explicit_flag=1 so older backfills stay blocked.
+  let unflaggedLiveExam = await call(reflagUser, "", {
+    action: "start", id: crypto.randomUUID(), mode: "exam", version: "V1",
+  });
+  unflaggedLiveExam = await call(reflagUser, "", {
+    action: "save", id: unflaggedLiveExam.id, revision: unflaggedLiveExam.revision,
+    qid: reflagQuestion.id, answer: reflagQuestion.answer,
+  });
+  unflaggedLiveExam = await call(reflagUser, "", {
+    action: "save", id: unflaggedLiveExam.id, revision: unflaggedLiveExam.revision,
+    qid: preservedDueQuestion.id, answer: preservedDueQuestion.answer,
+  });
+  unflaggedLiveExam = await submit(unflaggedLiveExam, reflagUser);
+  assert.ok(!unflaggedLiveExam.flags.includes(reflagQuestion.id));
+  assert.equal((await rowFor(reflagUser, reflagQuestion.id)).flagged, 0);
+  assert.equal((await rowFor(reflagUser, reflagQuestion.id)).explicit_flag, 1,
+    "unflagged live submission preserves explicit_flag=1");
+
+  // Re-flag both questions in a later live exam submission.
+  let reflagExam = await call(reflagUser, "", {
+    action: "start", id: crypto.randomUUID(), mode: "exam", version: "V1",
+  });
+  reflagExam = await call(reflagUser, "", {
+    action: "save", id: reflagExam.id, revision: reflagExam.revision,
+    qid: reflagQuestion.id, answer: reflagQuestion.answer, flagged: true,
+  });
+  reflagExam = await call(reflagUser, "", {
+    action: "save", id: reflagExam.id, revision: reflagExam.revision,
+    qid: preservedDueQuestion.id, answer: preservedDueQuestion.answer, flagged: true,
+  });
+  reflagExam = await submit(reflagExam, reflagUser);
+  assert.ok(reflagExam.flags.includes(reflagQuestion.id), "submitted live exam keeps re-flagged question");
+  assert.ok(reflagExam.flags.includes(preservedDueQuestion.id), "submitted live exam keeps re-flagged scheduled question");
+  const fetchedReflagExam = await call(reflagUser, "?view=attempt&id=" + reflagExam.id);
+  assert.ok(fetchedReflagExam.flags.includes(reflagQuestion.id), "reloaded submitted attempt keeps re-flagged question");
+
+  const reflaggedRow = await rowFor(reflagUser, reflagQuestion.id);
+  assert.equal(reflaggedRow.flagged, 1);
+  assert.equal(reflaggedRow.explicit_flag, 0, "live re-flag resets explicit_flag to 0");
+  assert.equal(reflaggedRow.due_at, reflagExam.submittedAt, "live re-flag schedules immediate review");
+  assert.equal(reflaggedRow.due_from_flag, 1, "live re-flag marks due_from_flag=1 when due_at was null");
+
+  const reflaggedScheduledRow = await rowFor(reflagUser, preservedDueQuestion.id);
+  assert.equal(reflaggedScheduledRow.flagged, 1);
+  assert.equal(reflaggedScheduledRow.explicit_flag, 0);
+  assert.equal(reflaggedScheduledRow.due_at, futureDueAt, "live re-flag preserves existing non-null due_at");
+  assert.equal(reflaggedScheduledRow.due_from_flag, 0, "live re-flag preserves due_from_flag=0 for existing schedule");
+
+  const reflagQueue = await review(reflagUser);
+  assert.ok(reflagQueue.items.some((item) => item.id === reflagQuestion.id && item.flagged),
+    "re-flagged question appears in Review Queue");
+  assert.ok(reflagQueue.items.some((item) => item.id === preservedDueQuestion.id && item.flagged),
+    "re-flagged scheduled question appears in Review Queue");
+
+  // A subsequent unflagged live exam preserves existing flagged=1 rows.
+  let followUpExam = await call(reflagUser, "", {
+    action: "start", id: crypto.randomUUID(), mode: "exam", version: "V1",
+  });
+  followUpExam = await call(reflagUser, "", {
+    action: "save", id: followUpExam.id, revision: followUpExam.revision,
+    qid: reflagQuestion.id, answer: reflagQuestion.answer,
+  });
+  followUpExam = await submit(followUpExam, reflagUser);
+  assert.equal((await rowFor(reflagUser, reflagQuestion.id)).flagged, 1,
+    "subsequent unflagged live submission preserves existing flagged=1");
+
+  // Clearing the flag again removes it and restores explicit_flag=1 so older backfills remain blocked.
+  await setFlag(reflagUser, followUpExam.id, reflagQuestion.id, false);
+  const clearedAgainRow = await rowFor(reflagUser, reflagQuestion.id);
+  assert.equal(clearedAgainRow.flagged, 0);
+  assert.equal(clearedAgainRow.explicit_flag, 1);
+  assert.equal(clearedAgainRow.due_at, null, "clearing re-flagged item removes flag-only due_at");
+  assert.equal(clearedAgainRow.due_from_flag, 0);
+
+  const olderBackfill = seed({
+    user: reflagUser,
+    questions: [reflagQuestion],
+    submittedAt: old - day,
+    flagged: [reflagQuestion.id],
+    correct: true,
+    reviewSynced: 0,
+  });
+  await olderBackfill.statement.run();
+  await review(reflagUser);
+  assert.equal((await rowFor(reflagUser, reflagQuestion.id)).flagged, 0,
+    "older historical backfill stays blocked after re-flag and re-clear");
+  assert.equal((await rowFor(reflagUser, reflagQuestion.id)).explicit_flag, 1);
+
+  // Live due drill submissions can also re-flag an explicitly unflagged question.
+  const drillReflagUser = "review-drill-reflag";
+  const drillReflagQuestion = data.exams.V1[2];
+  const initialMissed = seed({
+    user: drillReflagUser,
+    questions: [drillReflagQuestion],
+    submittedAt: old,
+    flagged: [drillReflagQuestion.id],
+    correct: false,
+  });
+  await initialMissed.statement.run();
+  await review(drillReflagUser);
+  await setFlag(drillReflagUser, initialMissed.id, drillReflagQuestion.id, false);
+  assert.equal((await rowFor(drillReflagUser, drillReflagQuestion.id)).flagged, 0);
+  assert.equal((await rowFor(drillReflagUser, drillReflagQuestion.id)).explicit_flag, 1);
+  let reflagDrill = await startDue(drillReflagUser);
+  reflagDrill = await call(drillReflagUser, "", {
+    action: "save", id: reflagDrill.id, revision: reflagDrill.revision,
+    qid: drillReflagQuestion.id, answer: drillReflagQuestion.answer, flagged: true,
+  });
+  reflagDrill = await submit(reflagDrill, drillReflagUser);
+  assert.ok(reflagDrill.flags.includes(drillReflagQuestion.id), "submitted live drill keeps re-flagged question");
+  const drillReflagRow = await rowFor(drillReflagUser, drillReflagQuestion.id);
+  assert.equal(drillReflagRow.flagged, 1);
+  assert.equal(drillReflagRow.explicit_flag, 0);
+  assert.equal(drillReflagRow.due_at, reflagDrill.submittedAt + 3 * day);
+  assert.equal(drillReflagRow.due_from_flag, 0);
+  assert.ok((await review(drillReflagUser)).items.some((item) => item.id === drillReflagQuestion.id && item.flagged),
+    "re-flagged drill question appears in Review Queue");
+
+  console.log("Persistent Review passed historical paging, scope isolation, flags, live re-flagging, due ordering, schedule transitions, stale reconciliation and write recovery.");
 } finally {
   await worker.dispose();
 }
