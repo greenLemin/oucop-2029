@@ -9,6 +9,7 @@ import { questionReportStatus, reportCategories, reportQuestion } from "@/lib/fi
 import { providerAvailable } from "@/lib/finals/tutor-ai";
 import { choices, tutorModes } from "@/lib/finals/types";
 import type { TutorTurn } from "@/lib/finals/tutor";
+import { waitUntil } from "@/lib/worker-context";
 
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ course: string }> };
@@ -176,13 +177,14 @@ function tutorStream(scope: Awaited<ReturnType<typeof scopeFor>>, turn: TutorTur
       if (signal.aborted) abort();
       else signal.addEventListener("abort", abort, { once: true });
       emit({ status: "working" });
-      void sendTurn(scope, turn, aborter.signal).then((chat) => emit({ chat })).catch(async (error: unknown) => {
+      const runPromise = sendTurn(scope, turn, aborter.signal).then((chat) => emit({ chat })).catch(async (error: unknown) => {
         const response = errorResponse(error);
         emit(await response.json());
       }).finally(() => {
         signal.removeEventListener("abort", abort);
         if (open) controller.close();
       });
+      waitUntil(runPromise);
     },
     cancel() {
       open = false;

@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { z } from "zod";
 import { admitProviderCall, releaseProviderCall } from "./ai-admission";
+import { remainingSubrequests, trackedFetch } from "../subrequest-budget";
 import { settleCleanup } from "../worker-context";
 import type { AdmissionInput } from "./ai-admission";
 
@@ -174,7 +175,58 @@ const completion = z.object({
   })).min(1),
 });
 
-function streamedCompletion(text: string, status: number, headers: Headers, correlationId: string) {
+const retryBaseMs = 250;
+const retryMaxMs = 2_000;
+const maxRetries = 3;
+const minRetryBudgetMs = 150;
+const streamByteLimit = 1_000_000;
+
+function isRetryableStatus(status: number) {
+  return status === 429 || (status >= 500 && status <= 599);
+}
+
+function isTransientNetworkError(cause: unknown, callerSignal?: AbortSignal, timeout?: AbortSignal) {
+  if (callerSignal?.aborted || timeout?.aborted) return false;
+  if (cause instanceof Error && cause.name === "TimeoutError") return false;
+  return cause instanceof TypeError || (cause instanceof Error && cause.name === "AbortError");
+}
+
+function computeRetryDelay(attempt: number, response?: Response) {
+  const hinted = response ? retryDelay(response.headers.get("retry-after")) : undefined;
+  if (hinted !== undefined) {
+    return { delay: Math.min(retryMaxMs, Math.round(hinted)), hinted };
+  }
+  const ceiling = Math.min(retryMaxMs, retryBaseMs * 2 ** attempt);
+  return { delay: Math.floor(ceiling * (0.5 + Math.random() * 0.5)), hinted: undefined };
+}
+
+function canRetry(
+  attempt: number, delay: number, hinted: number | undefined, deadline: number, signal: AbortSignal,
+) {
+  if (attempt >= maxRetries || signal.aborted) return false;
+  if (remainingSubrequests(1) <= 0) return false;
+  const remainingMs = deadline - Date.now();
+  if (hinted !== undefined && hinted > remainingMs - minRetryBudgetMs) return false;
+  return delay <= remainingMs - minRetryBudgetMs;
+}
+
+function waitForRetry(ms: number, signal: AbortSignal) {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function createSseParser(status: number, headers: Headers, correlationId: string) {
   let id: string | undefined;
   let content = "";
   let refusal: string | undefined;
@@ -211,27 +263,102 @@ function streamedCompletion(text: string, status: number, headers: Headers, corr
     if (typeof value.finish_reason === "string" || value.finish_reason === null)
       finishReason = value.finish_reason as string | null;
   };
-  for (const rawLine of text.split(/\r?\n/)) {
-    if (rawLine === "") { consume(); continue; }
-    if (rawLine.startsWith(":")) continue;
-    if (!rawLine.startsWith("data:")) continue;
-    eventLines.push(rawLine.slice(5).replace(/^ /, ""));
-  }
-  consume();
-  const terminal = done || finishReason !== undefined;
-  if (!terminal)
-    throw new OuError("invalid_output", status, upstreamId(headers), "stream_incomplete", undefined, undefined, correlationId);
-  if (finishReason === "length")
-    throw new OuError("invalid_output", status, upstreamId(headers), "output_limit", undefined, undefined,
-      correlationId, finishReason);
-  if (refusal || finishReason === "content_filter")
-    throw new OuError("policy", status, upstreamId(headers), undefined, undefined, undefined, correlationId, finishReason);
-  if (!content.trim())
-    throw new OuError("invalid_output", status, upstreamId(headers), "empty_completion", undefined, undefined,
-      correlationId, finishReason);
   return {
-    id, content, refusal, finishReason: finishReason ?? (done ? "done" : null),
+    pushLine(rawLine: string) {
+      if (rawLine === "") { consume(); return; }
+      if (rawLine.startsWith(":")) return;
+      if (!rawLine.startsWith("data:")) return;
+      eventLines.push(rawLine.slice(5).replace(/^ /, ""));
+    },
+    isDone() {
+      return done;
+    },
+    finish() {
+      consume();
+      const terminal = done || finishReason !== undefined;
+      if (!terminal)
+        throw new OuError("invalid_output", status, upstreamId(headers), "stream_incomplete", undefined, undefined, correlationId);
+      if (finishReason === "length")
+        throw new OuError("invalid_output", status, upstreamId(headers), "output_limit", undefined, undefined,
+          correlationId, finishReason);
+      if (refusal || finishReason === "content_filter")
+        throw new OuError("policy", status, upstreamId(headers), undefined, undefined, undefined, correlationId, finishReason);
+      if (!content.trim())
+        throw new OuError("invalid_output", status, upstreamId(headers), "empty_completion", undefined, undefined,
+          correlationId, finishReason);
+      return {
+        id, content, refusal, finishReason: finishReason ?? (done ? "done" : null),
+      };
+    },
   };
+}
+
+function streamedCompletion(text: string, status: number, headers: Headers, correlationId: string) {
+  const parser = createSseParser(status, headers, correlationId);
+  for (const rawLine of text.split(/\r?\n/)) {
+    parser.pushLine(rawLine);
+    if (parser.isDone()) break;
+  }
+  return parser.finish();
+}
+
+async function readStreamedCompletion(
+  response: Response, limit: number, signal: AbortSignal, correlationId: string,
+) {
+  const requestId = upstreamId(response.headers);
+  const parser = createSseParser(response.status, response.headers, correlationId);
+  const reader = response.body?.getReader();
+  if (!reader) return parser.finish();
+  const decoder = new TextDecoder();
+  const stop = () => {
+    void reader.cancel(signal.reason).catch(() => undefined);
+  };
+  signal.addEventListener("abort", stop, { once: true });
+  let buffer = "";
+  let remaining = limit;
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) {
+        buffer += decoder.decode();
+        break;
+      }
+      if (value.byteLength > remaining) {
+        await reader.cancel().catch(() => undefined);
+        throw new OuError("invalid_output", response.status, requestId, "response_truncated",
+          undefined, undefined, correlationId);
+      }
+      remaining -= value.byteLength;
+      buffer += decoder.decode(value, { stream: true });
+      let end: number;
+      while ((end = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, end).replace(/\r$/, "");
+        buffer = buffer.slice(end + 1);
+        parser.pushLine(line);
+        if (parser.isDone()) break;
+      }
+      if (parser.isDone()) break;
+    }
+    if (!parser.isDone() && buffer.length) {
+      let end: number;
+      while ((end = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, end).replace(/\r$/, "");
+        buffer = buffer.slice(end + 1);
+        parser.pushLine(line);
+        if (parser.isDone()) break;
+      }
+      if (!parser.isDone() && buffer.length) {
+        parser.pushLine(buffer.replace(/\r$/, ""));
+      }
+    }
+    return parser.finish();
+  } finally {
+    signal.removeEventListener("abort", stop);
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
 }
 
 export async function completeWithOu(
@@ -242,31 +369,64 @@ export async function completeWithOu(
 ) {
   const credential = key?.trim();
   if (!credential) throw new OuError("credentials");
+  const deadline = Date.now() + timeoutMs;
   const timeout = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   const body = ouRequestBody(request);
   const correlationId = crypto.randomUUID().replaceAll("-", "");
+  const fetcher = options.fetcher ?? trackedFetch;
   const admissionId = options.admission ? await admitProviderCall(options.admission) : undefined;
   try {
     if (admissionId && options.onAdmitted) await options.onAdmitted();
-    const response = await (options.fetcher ?? fetch)(endpoint, {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer " + credential,
-        "Content-Type": "application/json",
-        Accept: request.stream ? "text/event-stream" : "application/json",
-        "User-Agent": "P2-Finals-Launcher/1.0",
-        "X-Request-Id": correlationId,
-      },
-      body, signal,
-    });
-    if (!response.ok) throw await serviceError(response);
-    const raw = await readLimited(response, request.stream ? 1_000_000 : 131072);
+    let response: Response;
+    for (let attempt = 0; ; attempt++) {
+      signal.throwIfAborted();
+      try {
+        response = await fetcher(endpoint, {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + credential,
+            "Content-Type": "application/json",
+            Accept: request.stream ? "text/event-stream" : "application/json",
+            "User-Agent": "P2-Finals-Launcher/1.0",
+            "X-Request-Id": correlationId,
+          },
+          body, signal,
+        });
+      } catch (cause) {
+        if (isTransientNetworkError(cause, options.signal, timeout)) {
+          const { delay, hinted } = computeRetryDelay(attempt);
+          if (canRetry(attempt, delay, hinted, deadline, signal)) {
+            await waitForRetry(delay, signal);
+            continue;
+          }
+        }
+        throw cause;
+      }
+      if (response.ok) break;
+      if (isRetryableStatus(response.status)) {
+        const { delay, hinted } = computeRetryDelay(attempt, response);
+        if (canRetry(attempt, delay, hinted, deadline, signal)) {
+          await response.body?.cancel().catch(() => undefined);
+          await waitForRetry(delay, signal);
+          continue;
+        }
+      }
+      throw await serviceError(response);
+    }
     const requestId = upstreamId(response.headers);
+    const isSseHeader = response.headers.get("content-type")?.toLowerCase().includes("text/event-stream");
+    if (request.stream && isSseHeader) {
+      const streamed = await readStreamedCompletion(response, streamByteLimit, signal, correlationId);
+      return {
+        text: streamed.content.trim(), requestId: requestId ?? safeId(streamed.id),
+        finishReason: streamed.finishReason, bytes: ouBytes(body), status: response.status, correlationId,
+      } satisfies OuCompletion;
+    }
+    const raw = await readLimited(response, 131072);
     if (raw.truncated)
       throw new OuError("invalid_output", response.status, requestId, "response_truncated", undefined, undefined, correlationId);
-    if (request.stream && (response.headers.get("content-type")?.includes("text/event-stream") ||
-        raw.text.trimStart().startsWith("data:"))) {
+    if (request.stream && raw.text.trimStart().startsWith("data:")) {
       const streamed = streamedCompletion(raw.text, response.status, response.headers, correlationId);
       return {
         text: streamed.content.trim(), requestId: requestId ?? safeId(streamed.id),

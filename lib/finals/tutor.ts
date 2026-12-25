@@ -14,6 +14,7 @@ import type { TutorReply } from "./tutor-output";
 import { bankPracticeReference, bankQuiz, needsTutorTopic, requestsLivePersonalData, tutorQuery } from "./tutor-study";
 import { verifyGuestExamArtifact } from "./guest-ai";
 import { applyQuestionCorrections } from "./question-grading";
+import { settleCleanup } from "../worker-context";
 import type { Answer, CourseData, Question, TutorMessage, TutorMode, TutorState } from "./types";
 
 type Scope = { user: string; course: string; data: CourseData; courseTitle?: string; customOnly?: boolean; anonymous?: boolean;
@@ -357,7 +358,7 @@ export async function sendTurn(scope: Scope, input: TutorTurn, signal: AbortSign
     console.info("finals_tutor_turn", { course: scope.course, mode, status: reply.status ?? reply.basis ?? "practice", elapsedMs: Date.now() - now });
     return publicChat(saved);
   } finally {
-    await stopChat(scope, chatId, runId);
+    await settleCleanup(stopChat(scope, chatId, runId));
   }
 }
 

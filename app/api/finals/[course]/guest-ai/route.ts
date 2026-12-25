@@ -18,6 +18,7 @@ import {
 } from "@/lib/finals/guest-ai";
 import { claimGuestStep, completeGuestStep, deleteGuestStepResults, releaseGuestStep } from "@/lib/finals/guest-step-store";
 import type { GuestStepClaim } from "@/lib/finals/guest-step-store";
+import { settleCleanup } from "@/lib/worker-context";
 import { guestTutorTurn } from "@/lib/finals/tutor";
 import { providerAvailable } from "@/lib/finals/tutor-ai";
 import { tutorModes } from "@/lib/finals/types";
@@ -338,9 +339,11 @@ export async function POST(request: Request, context: Context) {
     return await finishStep({ continuation, build: buildSummary });
   } catch (error) {
     if (step && !stepCommitted && session)
-      await releaseGuestStep({
-        sessionId: session.id, buildId: stepBuildId, stepId, leaseToken: step.leaseToken,
-      }).catch(() => undefined);
+      await settleCleanup(
+        releaseGuestStep({
+          sessionId: session.id, buildId: stepBuildId, stepId, leaseToken: step.leaseToken,
+        }),
+      );
     return withCookie(errorResponse(error), session?.setCookie);
   }
 }

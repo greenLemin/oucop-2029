@@ -1,0 +1,727 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { runWithSubrequestBudget, subrequestCount } from "../lib/subrequest-budget";
+import { runWithWaitUntil } from "../lib/worker-context";
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "cloudflare:workers") {
+      return {
+        url:
+          "data:text/javascript," +
+          encodeURIComponent(
+            `export const env = {
+              SUPABASE_URL: "https://supabase.test",
+              SUPABASE_PUBLISHABLE_KEY: "pub-key",
+              SUPABASE_SECRET_KEY: "secret-key",
+              OU_LITELLM_BASE_URL: "https://litellm.test/v1",
+              OU_LITELLM_API_KEY: "fixture-api-key",
+              FINALS_GUEST_SIGNING_KEY: "fixture-guest-signing-key",
+              FINALS_RATE_LIMIT_KEY: "fixture-rate-limit-key",
+              FINALS_LIVE_AI: "true",
+            };`,
+          ),
+        shortCircuit: true,
+      };
+    }
+    if (specifier === "next/headers") {
+      return {
+        url:
+          "data:text/javascript," +
+          encodeURIComponent(
+            `export async function headers() {
+              return new Headers({ cookie: globalThis.__testCookie ?? "" });
+            }`,
+          ),
+        shortCircuit: true,
+      };
+    }
+    if (specifier === "next/navigation") {
+      return {
+        url: "data:text/javascript,export function redirect(url) { throw new Error('redirect:' + url); }",
+        shortCircuit: true,
+      };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const { completeWithOu, OuError } = await import("../lib/finals/ou-provider");
+const { sendTurn } = await import("../lib/finals/tutor");
+const { advanceBuild } = await import("../lib/finals/custom-generator");
+const { findCourse } = await import("../lib/finals/catalog");
+const { guestSession, signGuestBuild } = await import("../lib/finals/guest-ai");
+const finalsRoute = await import("../app/api/finals/[course]/route");
+const guestAiRoute = await import("../app/api/finals/[course]/guest-ai/route");
+
+const baseRequest = {
+  model: "fixture-model",
+  system: "Return concise JSON.",
+  content: "Explain beta-blockers.",
+  maxTokens: 256,
+};
+
+function jsonCompletionResponse(content: string, extraHeaders: Record<string, string> = {}) {
+  return new Response(
+    JSON.stringify({
+      id: "chatcmpl_fixture",
+      choices: [{ message: { content }, finish_reason: "stop" }],
+    }),
+    {
+      status: 200,
+      headers: { "Content-Type": "application/json", ...extraHeaders },
+    },
+  );
+}
+
+function trackedCancelBody(text: string, onCancel: () => void) {
+  const bytes = new TextEncoder().encode(text);
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(bytes);
+    },
+    cancel() {
+      onCancel();
+    },
+  });
+}
+
+async function testRetry429And5xxWithCancelAndRetryAfter() {
+  let calls = 0;
+  let canceledBodies = 0;
+  const timestamps: number[] = [];
+  const fetcher: typeof fetch = async () => {
+    calls++;
+    timestamps.push(Date.now());
+    if (calls === 1) {
+      return new Response(
+        trackedCancelBody(JSON.stringify({ error: { message: "rate limited" } }), () => {
+          canceledBodies++;
+        }),
+        {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": "0.06" },
+        },
+      );
+    }
+    if (calls === 2) {
+      return new Response(
+        trackedCancelBody(JSON.stringify({ error: { message: "temporary 503" } }), () => {
+          canceledBodies++;
+        }),
+        {
+          status: 503,
+          headers: { "Content-Type": "application/json" },
+        },
+      );
+    }
+    return jsonCompletionResponse('{"ok":true}', { "x-request-id": "req-recovered" });
+  };
+
+  const result = await completeWithOu(baseRequest, "fixture-key", 10_000, { fetcher });
+  assert.equal(calls, 3, "should retry 429 and 503 then succeed on attempt 3");
+  assert.equal(canceledBodies, 2, "failed retryable response bodies must be canceled before retrying");
+  assert.ok(timestamps[1] - timestamps[0] >= 45, "should honor Retry-After delay on 429");
+  assert.equal(result.text, '{"ok":true}');
+  assert.equal(result.requestId, "req-recovered");
+  assert.equal(result.finishReason, "stop");
+  assert.ok(result.correlationId.length > 0);
+}
+
+async function testRetryTransientNetworkError() {
+  let calls = 0;
+  const fetcher: typeof fetch = async () => {
+    calls++;
+    if (calls === 1) {
+      throw new TypeError("network socket reset");
+    }
+    return jsonCompletionResponse("recovered-after-network-error");
+  };
+
+  const result = await completeWithOu(baseRequest, "fixture-key", 10_000, { fetcher });
+  assert.equal(calls, 2, "should retry transient TypeError network failure");
+  assert.equal(result.text, "recovered-after-network-error");
+}
+
+async function testNoRetryOnNonRetryableStatuses() {
+  for (const [status, expectedKind] of [
+    [400, "bad_request"],
+    [401, "credentials"],
+    [402, "budget"],
+    [403, "forbidden"],
+    [404, "bad_request"],
+    [413, "too_large"],
+    [422, "bad_request"],
+  ] as const) {
+    let calls = 0;
+    const fetcher: typeof fetch = async () => {
+      calls++;
+      return new Response(JSON.stringify({ error: { message: "client error" } }), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    await assert.rejects(
+      () => completeWithOu(baseRequest, "fixture-key", 5_000, { fetcher }),
+      (error: unknown) => {
+        assert.ok(error instanceof OuError);
+        assert.equal(error.kind, expectedKind);
+        assert.equal(error.status, status);
+        assert.ok(error.correlationId);
+        return true;
+      },
+    );
+    assert.equal(calls, 1, `HTTP ${status} must not be retried`);
+  }
+}
+
+async function testStopOnCallerAbortAndTimeoutBudget() {
+  // 1. Caller aborts during retry backoff -> OuError("cancelled"), no second attempt.
+  let abortCalls = 0;
+  const controller = new AbortController();
+  const abortFetcher: typeof fetch = async () => {
+    abortCalls++;
+    setTimeout(() => controller.abort(new Error("user stopped")), 25);
+    return new Response(JSON.stringify({ error: { message: "busy" } }), {
+      status: 429,
+      headers: { "Content-Type": "application/json", "Retry-After": "1" },
+    });
+  };
+  await assert.rejects(
+    () => completeWithOu(baseRequest, "fixture-key", 10_000, {
+      fetcher: abortFetcher,
+      signal: controller.signal,
+    }),
+    (error: unknown) => error instanceof OuError && error.kind === "cancelled" && Boolean(error.correlationId),
+  );
+  assert.equal(abortCalls, 1, "caller abort during retry wait must stop immediately");
+
+  // 2. Insufficient timeoutMs budget for Retry-After -> stops without sleeping or retrying.
+  let budgetCalls = 0;
+  const startedAt = Date.now();
+  const budgetFetcher: typeof fetch = async () => {
+    budgetCalls++;
+    return new Response(JSON.stringify({ error: { message: "busy" } }), {
+      status: 429,
+      headers: { "Content-Type": "application/json", "Retry-After": "10" },
+    });
+  };
+  await assert.rejects(
+    () => completeWithOu(baseRequest, "fixture-key", 500, { fetcher: budgetFetcher }),
+    (error: unknown) => error instanceof OuError && error.kind === "rate_limit" && error.status === 429 && Boolean(error.correlationId),
+  );
+  assert.equal(budgetCalls, 1, "must not retry when Retry-After exceeds timeoutMs budget");
+  assert.ok(Date.now() - startedAt < 400, "must fail fast instead of waiting past timeout budget");
+}
+
+async function testDefaultTrackedFetchAndSingleAdmission() {
+  const originalFetch = globalThis.fetch;
+  let admitCalls = 0;
+  let releaseCalls = 0;
+  let onAdmittedCalls = 0;
+  let litellmCalls = 0;
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes("/rest/v1/rpc/admit_ai_call")) {
+      admitCalls++;
+      return Response.json({ admitted: true });
+    }
+    if (url.includes("/rest/v1/rpc/study_batch")) {
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as { statements?: { query: string }[] };
+      if (parsed.statements?.some((s) => s.query.includes("DELETE FROM finals_ai_active"))) {
+        releaseCalls++;
+      }
+      return Response.json((parsed.statements ?? []).map(() => ({ results: [], meta: { changes: 1 }, success: true })));
+    }
+    if (url === "https://litellm.test/v1/chat/completions") {
+      litellmCalls++;
+      if (litellmCalls === 1) {
+        return new Response(JSON.stringify({ error: { message: "transient 502" } }), {
+          status: 502,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return jsonCompletionResponse("tracked-ok");
+    }
+    throw new Error("Unexpected URL: " + url);
+  }) as typeof fetch;
+
+  try {
+    await runWithSubrequestBudget(async () => {
+      const before = subrequestCount();
+      assert.equal(before, 0);
+      const result = await completeWithOu(baseRequest, "fixture-key", 10_000, {
+        admission: { user: "user-1", pool: "learner" },
+        onAdmitted: async () => {
+          onAdmittedCalls++;
+        },
+      });
+      assert.equal(result.text, "tracked-ok");
+      assert.equal(litellmCalls, 2, "default trackedFetch should retry transient 502");
+      assert.equal(admitCalls, 1, "admitProviderCall must be called only once across retries");
+      assert.equal(onAdmittedCalls, 1, "onAdmitted must be called only once across retries");
+      assert.equal(releaseCalls, 1, "releaseProviderCall must run once in finally");
+      assert.ok(subrequestCount() >= 2, `default completeWithOu must increment subrequestCount via trackedFetch, got ${subrequestCount()}`);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+}
+
+async function testIncrementalSseParsingAndJsonFallback() {
+  const encoder = new TextEncoder();
+
+  // 1. Chunk-by-chunk SSE parsing with split lines, split UTF-8, comments, CRLF, and [DONE].
+  const sseChunks = [
+    encoder.encode(": keep-alive\r\n\r\ndata: {\"id\":\"cmpl_sse_1\",\"choices\":[{\"delta\":{\"content\":\"Alpha "),
+    // Split multi-byte UTF-8 "β" (0xCE 0xB2) across two chunks
+    new Uint8Array([...encoder.encode("part "), 0xce]),
+    new Uint8Array([0xb2, ...encoder.encode("\"},\"finish_reason\":null}]}\r\n\r\n")]),
+    encoder.encode("data: {\"choices\":[{\"delta\":{\"content\":\" done\"},\"finish_reason\":\"stop\"}]}\n\n"),
+    encoder.encode("data: [DONE]\n\n"),
+  ];
+  let chunksPulled = 0;
+  const sseFetcher: typeof fetch = async () => {
+    let idx = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (idx < sseChunks.length) {
+          chunksPulled++;
+          controller.enqueue(sseChunks[idx++]);
+        } else {
+          controller.close();
+        }
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+    });
+  };
+  const sseResult = await completeWithOu({ ...baseRequest, stream: true }, "fixture-key", 5_000, { fetcher: sseFetcher });
+  assert.equal(sseResult.text, "Alpha part β done");
+  assert.equal(sseResult.requestId, "cmpl_sse_1");
+  assert.equal(sseResult.finishReason, "stop");
+  assert.equal(chunksPulled, sseChunks.length);
+
+  // 2. Oversized (> 1 MB) SSE stream cancels early and rejects with OuError("invalid_output", ..., "response_truncated").
+  let oversizedCanceled = false;
+  let emittedBytes = 0;
+  const oversizedFetcher: typeof fetch = async () => {
+    const chunk = encoder.encode(
+      `data: ${JSON.stringify({ choices: [{ delta: { content: "x".repeat(60_000) }, finish_reason: null }] })}\n\n`,
+    );
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        emittedBytes += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        oversizedCanceled = true;
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  };
+  await assert.rejects(
+    () => completeWithOu({ ...baseRequest, stream: true }, "fixture-key", 5_000, { fetcher: oversizedFetcher }),
+    (error: unknown) =>
+      error instanceof OuError &&
+      error.kind === "invalid_output" &&
+      error.serviceCode === "response_truncated" &&
+      Boolean(error.correlationId),
+  );
+  assert.equal(oversizedCanceled, true, "oversized SSE stream must cancel reader once 1 MB cap is exceeded");
+  assert.ok(emittedBytes < 1_200_000, `must stop reading near 1 MB cap, emitted=${emittedBytes}`);
+
+  // 3. Truncated / incomplete SSE stream (EOF without finish_reason or [DONE]) rejects with OuError("invalid_output", ..., "stream_incomplete").
+  const incompleteFetcher: typeof fetch = async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'));
+        controller.close();
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  };
+  await assert.rejects(
+    () => completeWithOu({ ...baseRequest, stream: true }, "fixture-key", 5_000, { fetcher: incompleteFetcher }),
+    (error: unknown) =>
+      error instanceof OuError &&
+      error.kind === "invalid_output" &&
+      error.serviceCode === "stream_incomplete" &&
+      Boolean(error.correlationId),
+  );
+
+  // 4. JSON fallback when request.stream is true and content-type is application/json.
+  const jsonFallbackFetcher: typeof fetch = async () =>
+    jsonCompletionResponse('{"fallback":true}', { "x-litellm-call-id": "call-json-fallback" });
+  const fallbackResult = await completeWithOu({ ...baseRequest, stream: true }, "fixture-key", 5_000, {
+    fetcher: jsonFallbackFetcher,
+  });
+  assert.equal(fallbackResult.text, '{"fallback":true}');
+  assert.equal(fallbackResult.requestId, "call-json-fallback");
+  assert.equal(fallbackResult.finishReason, "stop");
+}
+
+async function testWaitUntilAndSettleCleanupLeaseGuards() {
+  const originalFetch = globalThis.fetch;
+  const course = findCourse("pharmacy-practice-iii");
+  assert.ok(course, "expected pharmacy-practice-iii course fixture");
+
+  // 1. sendTurn calls settleCleanup(stopChat(...)) on abort/error.
+  {
+    const waitUntilRegistered: Promise<unknown>[] = [];
+    let stopChatCalled = false;
+    let releaseStopChat!: () => void;
+    const stopChatGate = new Promise<void>((resolve) => {
+      releaseStopChat = resolve;
+    });
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/rest/v1/rpc/study_batch")) {
+        const { statements } = JSON.parse(String(init?.body ?? "{}")) as {
+          statements: { query: string; args: unknown[] }[];
+        };
+        const out = [];
+        for (const stmt of statements) {
+          const sql = stmt.query.replace(/\s+/g, " ").trim();
+          if (sql.startsWith("SELECT * FROM finals_chats")) {
+            out.push({ results: [], meta: { changes: 0 }, success: true });
+          } else if (sql.startsWith("INSERT INTO finals_chats")) {
+            out.push({ results: [], meta: { changes: 1 }, success: true });
+          } else if (sql.startsWith("UPDATE finals_chats SET run_id=NULL,run_until=0")) {
+            stopChatCalled = true;
+            await stopChatGate;
+            out.push({ results: [], meta: { changes: 1 }, success: true });
+          } else if (sql.startsWith("UPDATE finals_chats SET run_id=")) {
+            out.push({
+              results: [{ id: stmt.args[2], title: "New conversation", updated_at: Date.now(), messages: "[]", run_id: stmt.args[0], run_until: stmt.args[1] }],
+              meta: { changes: 1 },
+              success: true,
+            });
+          } else {
+            out.push({ results: [], meta: { changes: 0 }, success: true });
+          }
+        }
+        return Response.json(out);
+      }
+      throw new Error("Unexpected URL in sendTurn test: " + url);
+    }) as typeof fetch;
+
+    try {
+      const aborted = new AbortController();
+      aborted.abort();
+      await runWithWaitUntil(
+        (p) => waitUntilRegistered.push(p),
+        async () => {
+          const turnPromise = sendTurn(
+            { user: "student-1", course: "pharmacy-practice-iii", data: course.data },
+            {
+              chatId: crypto.randomUUID(),
+              turnId: crypto.randomUUID(),
+              runId: crypto.randomUUID(),
+              mode: "ask",
+              text: "Explain topical corticosteroids",
+            },
+            aborted.signal,
+          );
+          setTimeout(() => releaseStopChat(), 20);
+          await assert.rejects(turnPromise);
+        },
+      );
+      assert.equal(stopChatCalled, true, "sendTurn finally must call stopChat on abort");
+      assert.ok(waitUntilRegistered.length >= 1, "sendTurn finally must register stopChat via settleCleanup/waitUntil");
+      await Promise.all(waitUntilRegistered);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  // 2. tutorStream registers sendTurn with waitUntil so stream cancel does not drop cleanup.
+  {
+    const waitUntilRegistered: Promise<unknown>[] = [];
+    let stopChatCalled = false;
+    (globalThis as Record<string, unknown>).__testCookie = "oucop_access=valid-token";
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/auth/v1/user")) {
+        return Response.json({
+          id: "student-1",
+          email: "student@ou.edu",
+          email_confirmed_at: "2026-01-01T00:00:00Z",
+          app_metadata: {},
+        });
+      }
+      if (url.includes("/rest/v1/rpc/study_batch")) {
+        const { statements } = JSON.parse(String(init?.body ?? "{}")) as {
+          statements: { query: string; args: unknown[] }[];
+        };
+        return Response.json(
+          statements.map((stmt) => {
+            const sql = stmt.query.replace(/\s+/g, " ").trim();
+            if (sql.startsWith("UPDATE finals_chats SET run_id=NULL,run_until=0")) {
+              stopChatCalled = true;
+              return { results: [], meta: { changes: 1 }, success: true };
+            }
+            if (sql.startsWith("UPDATE finals_chats SET run_id=")) {
+              return {
+                results: [{ id: stmt.args[2], title: "New conversation", updated_at: Date.now(), messages: "[]", run_id: stmt.args[0], run_until: stmt.args[1] }],
+                meta: { changes: 1 },
+                success: true,
+              };
+            }
+            return { results: [], meta: { changes: 1 }, success: true };
+          }),
+        );
+      }
+      if (url === "https://litellm.test/v1/chat/completions") {
+        // Stay pending until aborted by stream cancel.
+        return await new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason ?? new DOMException("Aborted", "AbortError")), { once: true });
+        });
+      }
+      return Response.json([]);
+    }) as typeof fetch;
+
+    try {
+      const req = new Request("https://app.test/api/finals/pharmacy-practice-iii", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://app.test",
+        },
+        body: JSON.stringify({
+          action: "send",
+          chatId: crypto.randomUUID(),
+          turnId: crypto.randomUUID(),
+          runId: crypto.randomUUID(),
+          mode: "ask",
+          text: "Explain topical corticosteroids",
+        }),
+      });
+      const response = await runWithWaitUntil(
+        (p) => waitUntilRegistered.push(p),
+        () => finalsRoute.POST(req, { params: Promise.resolve({ course: "pharmacy-practice-iii" }) }),
+      );
+      assert.equal(response.status, 200);
+      assert.ok(waitUntilRegistered.length >= 1, "tutorStream must register in-flight sendTurn promise with waitUntil");
+      await response.body?.cancel();
+      await Promise.all(waitUntilRegistered);
+      assert.equal(stopChatCalled, true, "canceling tutorStream must still settle stopChat lease cleanup");
+    } finally {
+      delete (globalThis as Record<string, unknown>).__testCookie;
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  // 3. advanceBuild wraps releaseSaved with settleCleanup on abort/error.
+  {
+    const waitUntilRegistered: Promise<unknown>[] = [];
+    let releaseSavedCalled = false;
+    const examId = crypto.randomUUID();
+    const initialState = {
+      settings: {
+        total: 5,
+        multipleChoice: 5,
+        calculations: 0,
+        mode: "study",
+        difficulty: "mixed",
+        grounded: true,
+        objectiveIds: [course.data.objectives[0].id],
+      },
+      questions: [],
+      stalls: 0,
+      issue: null,
+    };
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/rest/v1/rpc/study_batch")) {
+        const { statements } = JSON.parse(String(init?.body ?? "{}")) as {
+          statements: { query: string; args: unknown[] }[];
+        };
+        return Response.json(
+          statements.map((stmt) => {
+            const sql = stmt.query.replace(/\s+/g, " ").trim();
+            if (sql.includes("UPDATE finals_custom_exams SET lease=NULL,lease_until=0")) {
+              releaseSavedCalled = true;
+              return { results: [], meta: { changes: 1 }, success: true };
+            }
+            if (sql.includes("UPDATE finals_custom_exams SET lease=")) {
+              return {
+                results: [
+                  {
+                    id: examId,
+                    user_id: "student-1",
+                    course: "pharmacy-practice-iii",
+                    title: "Test Custom Exam",
+                    status: "building",
+                    revision: 1,
+                    settings: JSON.stringify(initialState.settings),
+                    state: JSON.stringify(initialState),
+                    lease: stmt.args[0],
+                    lease_until: stmt.args[1],
+                    created_at: Date.now(),
+                    updated_at: Date.now(),
+                  },
+                ],
+                meta: { changes: 1 },
+                success: true,
+              };
+            }
+            if (sql.includes("FROM finals_custom_exams")) {
+              throw new Error("simulated DB failure during advanceBuild");
+            }
+            return { results: [], meta: { changes: 0 }, success: true };
+          }),
+        );
+      }
+      throw new Error("Unexpected URL in advanceBuild test: " + url);
+    }) as typeof fetch;
+
+    try {
+      await runWithWaitUntil(
+        (p) => waitUntilRegistered.push(p),
+        async () => {
+          await assert.rejects(() =>
+            advanceBuild(
+              { user: "student-1", course: "pharmacy-practice-iii", courseTitle: course.title, data: course.data },
+              examId,
+              new AbortController().signal,
+            ),
+          );
+        },
+      );
+      assert.equal(releaseSavedCalled, true, "advanceBuild finally must call releaseSaved on error");
+      assert.ok(waitUntilRegistered.length >= 1, "advanceBuild finally must register releaseSaved via settleCleanup/waitUntil");
+      await Promise.all(waitUntilRegistered);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  // 4. guest-ai route wraps releaseGuestStep with settleCleanup on error.
+  {
+    const waitUntilRegistered: Promise<unknown>[] = [];
+    let releaseGuestStepCalled = false;
+    let insertedRow: {
+      operation: string;
+      continuation_hash: string;
+      lease_token: string | null;
+      lease_until: number;
+      result_key: string | null;
+    } | null = null;
+    const buildId = crypto.randomUUID();
+    const stepId = crypto.randomUUID();
+    const session = await guestSession(new Request("https://app.test/api/finals/pharmacy-practice-iii/guest-ai"));
+    const sessionCookie = session.setCookie?.split(";")[0] ?? "";
+    const continuation = await signGuestBuild({
+      version: 1,
+      id: buildId,
+      course: "pharmacy-practice-iii",
+      session: session.id,
+      expiresAt: session.expiresAt,
+      title: "Guest Exam",
+      state: {
+        settings: {
+          total: 5,
+          multipleChoice: 5,
+          calculations: 0,
+          mode: "study",
+          difficulty: "mixed",
+          grounded: true,
+          focus: { kind: "objectives", ids: [course.data.objectives[0].id] },
+        },
+        questions: [],
+        stalls: 0,
+        issue: "Rate limited",
+        pause: { kind: "provider-throttled", retryAt: Date.now() + 60_000 },
+      },
+    });
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/rest/v1/rpc/study_batch")) {
+        const { statements } = JSON.parse(String(init?.body ?? "{}")) as {
+          statements: { query: string; args: unknown[] }[];
+        };
+        return Response.json(
+          statements.map((stmt) => {
+            const sql = stmt.query.replace(/\s+/g, " ").trim();
+            if (sql.includes("INSERT INTO finals_guest_steps")) {
+              insertedRow = {
+                operation: String(stmt.args[3]),
+                continuation_hash: String(stmt.args[4]),
+                lease_token: null,
+                lease_until: 0,
+                result_key: null,
+              };
+              return { results: [], meta: { changes: 1 }, success: true };
+            }
+            if (sql.includes("SELECT operation,continuation_hash,lease_token,lease_until,result_key FROM finals_guest_steps")) {
+              return { results: insertedRow ? [insertedRow] : [], meta: { changes: 0 }, success: true };
+            }
+            if (sql.includes("UPDATE finals_guest_steps SET lease_token=NULL,lease_until=0")) {
+              releaseGuestStepCalled = true;
+              return { results: [], meta: { changes: 1 }, success: true };
+            }
+            if (sql.includes("UPDATE finals_guest_steps SET lease_token=")) {
+              if (insertedRow) {
+                insertedRow.lease_token = String(stmt.args[0]);
+                insertedRow.lease_until = Number(stmt.args[1]);
+              }
+              return { results: [], meta: { changes: 1 }, success: true };
+            }
+            return { results: [], meta: { changes: 0 }, success: true };
+          }),
+        );
+      }
+      return Response.json([]);
+    }) as typeof fetch;
+
+    try {
+      const req = new Request("https://app.test/api/finals/pharmacy-practice-iii/guest-ai", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://app.test",
+          Cookie: sessionCookie,
+        },
+        body: JSON.stringify({
+          action: "resume",
+          continuation,
+          stepId,
+        }),
+      });
+      const response = await runWithWaitUntil(
+        (p) => waitUntilRegistered.push(p),
+        () => guestAiRoute.POST(req, { params: Promise.resolve({ course: "pharmacy-practice-iii" }) }),
+      );
+      assert.equal(response.status, 429, `expected 429 retryAt error, got ${response.status}`);
+      assert.equal(releaseGuestStepCalled, true, "guest-ai catch must call releaseGuestStep on error");
+      assert.ok(waitUntilRegistered.length >= 1, "guest-ai catch must register releaseGuestStep via settleCleanup/waitUntil");
+      await Promise.all(waitUntilRegistered);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+}
+
+await testRetry429And5xxWithCancelAndRetryAfter();
+await testRetryTransientNetworkError();
+await testNoRetryOnNonRetryableStatuses();
+await testStopOnCallerAbortAndTimeoutBudget();
+await testDefaultTrackedFetchAndSingleAdmission();
+await testIncrementalSseParsingAndJsonFallback();
+await testWaitUntilAndSettleCleanupLeaseGuards();
+
+console.log("Verified finals provider retries, trackedFetch accounting, incremental SSE parsing, and waitUntil/settleCleanup lease guards.");
