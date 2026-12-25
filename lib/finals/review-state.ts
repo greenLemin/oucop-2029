@@ -35,15 +35,40 @@ type PendingAttempt = {
 const day = 86_400_000;
 const historyPageSize = 16;
 const historyBatchSize = 4;
+const questionChunkSize = 50;
+const rebuildScanPageSize = 50;
+const atomicRebuildAttemptLimit = 8;
 const advanceCondition = `(
           finals_review_state.missed=1
           OR (finals_review_state.due_from_flag=0 AND finals_review_state.due_at IS NOT NULL AND finals_review_state.due_at<=excluded.last_submission_at)
           OR (excluded.streak=1 AND (finals_review_state.due_at IS NULL OR finals_review_state.due_at<=excluded.last_submission_at))
         )`;
 
-export function reviewSubmissionStatements(scope: Scope, submission: Submission) {
+type ReviewSubmissionOptions = {
+  includeSynced?: boolean;
+  markSynced?: boolean;
+};
+
+function isDueDrillAttempt(
+  row: Pick<PendingAttempt, "title" | "version" | "custom_exam_id">,
+  state: AttemptState,
+) {
+  return (state.dueDrill === true || row.title === dueDrillTitle) && !row.version && !row.custom_exam_id;
+}
+
+function isOlderSubmission(aAt: number, aId: string, bAt: number, bId: string) {
+  return aAt < bAt || (aAt === bAt && aId < bId);
+}
+
+export function reviewSubmissionStatements(
+  scope: Scope,
+  submission: Submission,
+  options?: ReviewSubmissionOptions,
+) {
   const database = db();
   const { id, submittedAt, isDueDrill, questions, state } = submission;
+  const includeSynced = options?.includeSynced === true;
+  const markSynced = options?.markSynced !== false;
   const flagged = new Set(state.flags);
   const statements: import("@/db").Statement[] = [];
 
@@ -61,7 +86,7 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
       WITH incoming(question_id, flagged, missed) AS (VALUES ${group.map(() => "(?, ?, ?)").join(",")}),
       source AS (
         SELECT id, user_id, course, submitted_at FROM finals_attempts
-        WHERE id=? AND user_id=? AND course=? AND submitted_at=? AND review_synced<>1
+        WHERE id=? AND user_id=? AND course=? AND submitted_at=?${includeSynced ? "" : " AND review_synced<>1"}
       )
       INSERT INTO finals_review_state (
         user_id, course, question_id, attempt_id, flagged, missed, due_at, due_from_flag, streak, last_submission_at, last_submission_id
@@ -87,7 +112,7 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
         END,
         due_from_flag=CASE
           WHEN excluded.missed=1 OR ${advanceCondition} THEN 0
-          WHEN finals_review_state.due_at IS NOT NULL OR finals_review_state.explicit_flag=1 THEN finals_review_state.due_from_flag
+          WHEN finals_review_state.due_at IS NOT NULL OR (finals_review_state.flagged=0 AND finals_review_state.explicit_flag=1) THEN finals_review_state.due_from_flag
           ELSE excluded.due_from_flag
         END,
         streak=CASE
@@ -103,7 +128,7 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
       Number(isDueDrill), Number(isDueDrill), 3 * day, 7 * day));
 
     // A newer answer owns the grading state. Backfill flags from legacy (0) and pending (2) unsynced attempts independently.
-    if (legacyFlags.length) statements.push(database.prepare(`
+    if (!includeSynced && legacyFlags.length) statements.push(database.prepare(`
       UPDATE finals_review_state SET flagged=1,
         due_from_flag=CASE WHEN due_at IS NULL THEN 1 ELSE due_from_flag END,
         due_at=COALESCE(due_at, ?)
@@ -116,10 +141,12 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
     `).bind(submittedAt, scope.user, scope.course, ...legacyFlags, id, scope.user, scope.course, submittedAt));
   }
 
-  statements.push(database.prepare(`
-    UPDATE finals_attempts SET review_synced=1
-    WHERE id=? AND user_id=? AND course=? AND submitted_at=? AND review_synced<>1
-  `).bind(id, scope.user, scope.course, submittedAt));
+  if (markSynced) {
+    statements.push(database.prepare(`
+      UPDATE finals_attempts SET review_synced=1
+      WHERE id=? AND user_id=? AND course=? AND submitted_at=? AND review_synced<>1
+    `).bind(id, scope.user, scope.course, submittedAt));
+  }
   return statements;
 }
 
@@ -127,33 +154,162 @@ export async function recordReviewSubmission(scope: Scope, submission: Submissio
   await db().batch(reviewSubmissionStatements(scope, submission));
 }
 
+async function rebuildAffectedReviewState(
+  database: ReturnType<typeof db>,
+  scope: Scope,
+  affectedQuestionIds: Set<string>,
+  loadQuestions: (attemptId: string) => Promise<Question[]>,
+) {
+  const matching: Array<{ row: PendingAttempt; state: AttemptState }> = [];
+  let cursorAt: number | null = null;
+  let cursorId = "";
+  for (;;) {
+    const scanned: { results: PendingAttempt[] } = cursorAt === null
+      ? await database.prepare(`
+          SELECT id, title, version, custom_exam_id, state, submitted_at FROM finals_attempts
+          WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
+          ORDER BY submitted_at ASC, id ASC LIMIT ?
+        `).bind(scope.user, scope.course, rebuildScanPageSize).all<PendingAttempt>()
+      : await database.prepare(`
+          SELECT id, title, version, custom_exam_id, state, submitted_at FROM finals_attempts
+          WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
+            AND (submitted_at > ? OR (submitted_at = ? AND id > ?))
+          ORDER BY submitted_at ASC, id ASC LIMIT ?
+        `).bind(scope.user, scope.course, cursorAt, cursorAt, cursorId, rebuildScanPageSize).all<PendingAttempt>();
+    if (!scanned.results.length) break;
+    for (const row of scanned.results) {
+      const state = JSON.parse(row.state) as AttemptState;
+      if (state.questionIds.some((qid) => affectedQuestionIds.has(qid))) {
+        matching.push({ row, state });
+      }
+    }
+    if (scanned.results.length < rebuildScanPageSize) break;
+    const last = scanned.results[scanned.results.length - 1];
+    cursorAt = Number(last.submitted_at);
+    cursorId = last.id;
+  }
+
+  const affectedList = [...affectedQuestionIds];
+  const resetStatements: import("@/db").Statement[] = [];
+  const restoreExplicitFlagStatements: import("@/db").Statement[] = [];
+  for (let offset = 0; offset < affectedList.length; offset += questionChunkSize) {
+    const chunk = affectedList.slice(offset, offset + questionChunkSize);
+    const placeholders = chunk.map(() => "?").join(",");
+    resetStatements.push(database.prepare(`
+      UPDATE finals_review_state
+      SET attempt_id='',
+          flagged=CASE WHEN explicit_flag=1 THEN flagged ELSE 0 END,
+          missed=0,
+          due_at=NULL,
+          due_from_flag=0,
+          streak=0,
+          last_submission_at=0,
+          last_submission_id=''
+      WHERE user_id=? AND course=? AND question_id IN (${placeholders})
+    `).bind(scope.user, scope.course, ...chunk));
+    restoreExplicitFlagStatements.push(database.prepare(`
+      UPDATE finals_review_state
+      SET due_at=last_submission_at, due_from_flag=1
+      WHERE user_id=? AND course=? AND explicit_flag=1 AND flagged=1 AND due_at IS NULL
+        AND last_submission_at>0 AND question_id IN (${placeholders})
+    `).bind(scope.user, scope.course, ...chunk));
+  }
+
+  const toReplayStatements = async (group: Array<{ row: PendingAttempt; state: AttemptState }>) => {
+    const submissions = await Promise.all(group.map(async ({ row, state }): Promise<Submission> => {
+      const questions = (await loadQuestions(row.id)).filter((question) => affectedQuestionIds.has(question.id));
+      return {
+        id: row.id,
+        submittedAt: Number(row.submitted_at),
+        isDueDrill: isDueDrillAttempt(row, state),
+        state,
+        questions,
+      };
+    }));
+    return submissions
+      .filter((submission) => submission.questions.length > 0)
+      .flatMap((submission) => reviewSubmissionStatements(scope, submission, { includeSynced: true, markSynced: false }));
+  };
+
+  if (matching.length <= atomicRebuildAttemptLimit) {
+    const replayStatements = await toReplayStatements(matching);
+    await database.batch([...resetStatements, ...replayStatements, ...restoreExplicitFlagStatements]);
+    return;
+  }
+
+  for (let offset = 0; offset < matching.length; offset += historyBatchSize) {
+    const group = matching.slice(offset, offset + historyBatchSize);
+    const replayStatements = await toReplayStatements(group);
+    const batch: import("@/db").Statement[] = [];
+    if (offset === 0) batch.push(...resetStatements);
+    batch.push(...replayStatements);
+    if (offset + historyBatchSize >= matching.length) batch.push(...restoreExplicitFlagStatements);
+    if (batch.length) await database.batch(batch);
+  }
+}
+
 export async function syncReviewHistory(scope: Scope, loadQuestions: (attemptId: string) => Promise<Question[]>) {
   const database = db();
   const pending = await database.prepare(`
     SELECT id, title, version, custom_exam_id, state, submitted_at FROM finals_attempts
-    WHERE user_id=? AND course=? AND review_synced=2 AND submitted_at IS NOT NULL
-    ORDER BY submitted_at, id LIMIT ?
+    WHERE user_id=? AND course=? AND review_synced IN (0, 2) AND submitted_at IS NOT NULL
+    ORDER BY submitted_at ASC, id ASC LIMIT ?
   `).bind(scope.user, scope.course, historyPageSize + 1).all<PendingAttempt>();
-  const remaining = Math.max(0, historyPageSize + 1 - pending.results.length);
-  const legacy = remaining ? (await database.prepare(`
-    SELECT id, title, version, custom_exam_id, state, submitted_at FROM finals_attempts
-    WHERE user_id=? AND course=? AND review_synced=0 AND submitted_at IS NOT NULL
-    ORDER BY submitted_at DESC, id DESC LIMIT ?
-  `).bind(scope.user, scope.course, remaining).all<PendingAttempt>()).results : [];
-  const rows = [...pending.results, ...legacy];
+  const rows = pending.results;
+  const page = rows.slice(0, historyPageSize);
+  if (!page.length) return false;
 
-  for (let offset = 0; offset < Math.min(historyPageSize, rows.length); offset += historyBatchSize) {
-    const group = rows.slice(offset, Math.min(offset + historyBatchSize, historyPageSize));
-    const submissions = await Promise.all(group.map(async (row): Promise<Submission> => {
-      const state = JSON.parse(row.state) as AttemptState;
-      return {
-        id: row.id,
-        submittedAt: row.submitted_at,
-        isDueDrill: row.title === dueDrillTitle && !row.version && !row.custom_exam_id,
-        state,
-        questions: await loadQuestions(row.id),
-      };
-    }));
+  const parsedPage = page.map((row) => ({ row, state: JSON.parse(row.state) as AttemptState }));
+  const earliestByQuestion = new Map<string, { submittedAt: number; id: string }>();
+  for (const { row, state } of parsedPage) {
+    const submittedAt = Number(row.submitted_at);
+    for (const qid of state.questionIds) {
+      if (!earliestByQuestion.has(qid)) {
+        earliestByQuestion.set(qid, { submittedAt, id: row.id });
+      }
+    }
+  }
+
+  const affectedQuestionIds = new Set<string>();
+  const pageQuestionIds = [...earliestByQuestion.keys()];
+  for (let offset = 0; offset < pageQuestionIds.length; offset += questionChunkSize) {
+    const chunk = pageQuestionIds.slice(offset, offset + questionChunkSize);
+    const existing = await database.prepare(`
+      SELECT question_id, last_submission_at, last_submission_id FROM finals_review_state
+      WHERE user_id=? AND course=? AND question_id IN (${chunk.map(() => "?").join(",")})
+    `).bind(scope.user, scope.course, ...chunk).all<{ question_id: string; last_submission_at: number; last_submission_id: string }>();
+    for (const row of existing.results) {
+      const earliest = earliestByQuestion.get(row.question_id);
+      if (!earliest) continue;
+      if (isOlderSubmission(earliest.submittedAt, earliest.id, Number(row.last_submission_at), row.last_submission_id)) {
+        affectedQuestionIds.add(row.question_id);
+      }
+    }
+  }
+
+  const questionCache = new Map<string, Promise<Question[]>>();
+  const loadCachedQuestions = (attemptId: string) => {
+    let cached = questionCache.get(attemptId);
+    if (!cached) {
+      cached = loadQuestions(attemptId);
+      questionCache.set(attemptId, cached);
+    }
+    return cached;
+  };
+
+  if (affectedQuestionIds.size > 0) {
+    await rebuildAffectedReviewState(database, scope, affectedQuestionIds, loadCachedQuestions);
+  }
+
+  for (let offset = 0; offset < parsedPage.length; offset += historyBatchSize) {
+    const group = parsedPage.slice(offset, offset + historyBatchSize);
+    const submissions = await Promise.all(group.map(async ({ row, state }): Promise<Submission> => ({
+      id: row.id,
+      submittedAt: Number(row.submitted_at),
+      isDueDrill: isDueDrillAttempt(row, state),
+      state,
+      questions: await loadCachedQuestions(row.id),
+    })));
     await database.batch(submissions.flatMap((submission) => reviewSubmissionStatements(scope, submission)));
   }
   return rows.length > historyPageSize;

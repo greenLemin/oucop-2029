@@ -51,21 +51,25 @@ try {
  const newerUnflagged={id:crypto.randomUUID(),course:'pharmacokinetics',version:'V1',mode:'exam',createdAt:now-500,updatedAt:now-50,deadline:now+60*60*1000,submittedAt:now-50,answers:{[q2.id]:q2.answer},flags:[],checked:[],cursor:0};
  const newerTargetId=await guestAttemptId('alice',newerUnflagged.id);
  const newerRes=await request('/api/guest/import','alice',{version:1,records:[newerUnflagged]}); assert.equal(newerRes.status,200); assert.deepEqual((await newerRes.json()).acknowledgedIds,[newerUnflagged.id]);
+ assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(newerTargetId).first()).review_synced,2,'guest import stores submitted attempts as pending review sync');
+ await request('/api/finals/pharmacokinetics?view=review','alice');
  const stateBefore=await db.prepare("SELECT attempt_id,flagged,explicit_flag FROM finals_review_state WHERE user_id='alice' AND course='pharmacokinetics' AND question_id=?").bind(q2.id).first();
  assert.equal(stateBefore.attempt_id,newerTargetId); assert.equal(stateBefore.flagged,0);
  const olderFlagged={id:crypto.randomUUID(),course:'pharmacokinetics',version:'V1',mode:'exam',createdAt:now-9000,updatedAt:now-5000,deadline:now+60*60*1000,submittedAt:now-5000,answers:{[q2.id]:q2.answer},flags:[q2.id],checked:[],cursor:0};
  const olderTargetId=await guestAttemptId('alice',olderFlagged.id);
  const olderRes=await request('/api/guest/import','alice',{version:1,records:[olderFlagged]}); assert.equal(olderRes.status,200); assert.deepEqual((await olderRes.json()).acknowledgedIds,[olderFlagged.id]);
+ assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(olderTargetId).first()).review_synced,2);
+ const reviewAfter=await (await request('/api/finals/pharmacokinetics?view=review','alice')).json();
  const stateAfter=await db.prepare("SELECT attempt_id,flagged,explicit_flag FROM finals_review_state WHERE user_id='alice' AND course='pharmacokinetics' AND question_id=?").bind(q2.id).first();
  assert.equal(stateAfter.flagged,1); assert.equal(stateAfter.attempt_id,newerTargetId);
  const olderAttemptRow=await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(olderTargetId).first();
  assert.equal(olderAttemptRow.review_synced,1);
- const reviewAfter=await (await request('/api/finals/pharmacokinetics?view=review','alice')).json();
  assert.ok(reviewAfter.items.some(x=>x.id===q2.id && x.flagged && x.attemptId===newerTargetId));
  const repeatOlder=await request('/api/guest/import','alice',{version:1,records:[olderFlagged]}); assert.deepEqual((await repeatOlder.json()).acknowledgedIds,[olderFlagged.id]);
  const unflagRes=await request('/api/finals/pharmacokinetics','alice',{action:'review-flag',attemptId:newerTargetId,qid:q2.id,flagged:false}); assert.equal(unflagRes.status,200);
  const evenOlderFlagged={id:crypto.randomUUID(),course:'pharmacokinetics',version:'V1',mode:'exam',createdAt:now-15000,updatedAt:now-10000,deadline:now+60*60*1000,submittedAt:now-10000,answers:{[q2.id]:q2.answer},flags:[q2.id],checked:[],cursor:0};
  const evenOlderRes=await request('/api/guest/import','alice',{version:1,records:[evenOlderFlagged]}); assert.equal(evenOlderRes.status,200); assert.deepEqual((await evenOlderRes.json()).acknowledgedIds,[evenOlderFlagged.id]);
+ await request('/api/finals/pharmacokinetics?view=review','alice');
  const stateAfterUnflag=await db.prepare("SELECT attempt_id,flagged,explicit_flag FROM finals_review_state WHERE user_id='alice' AND course='pharmacokinetics' AND question_id=?").bind(q2.id).first();
  assert.equal(stateAfterUnflag.flagged,0); assert.equal(stateAfterUnflag.explicit_flag,1); assert.equal(stateAfterUnflag.attempt_id,newerTargetId);
 
@@ -127,7 +131,9 @@ try {
  assert.equal(legacyPremadeRows.results.length,1,'legacy raw import row must migrate without a derived duplicate');
  assert.equal(legacyPremadeRows.results[0].id,legacyPremadeTarget);
  assert.equal(legacyPremadeRows.results[0].score,1,'legacy raw import score must be repaired');
- assert.equal(legacyPremadeRows.results[0].review_synced,1,'legacy raw import pending review must sync');
+ assert.equal(legacyPremadeRows.results[0].review_synced,2,'legacy raw import pending review stays deferred until syncReviewHistory');
+ await request('/api/finals/pharmacokinetics?view=review','alice');
+ assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(legacyPremadeTarget).first()).review_synced,1);
 
  // Another user's raw-ID row is preserved and never migrated for a different importer.
  const q5=data.exams.V1[4];
@@ -164,7 +170,9 @@ try {
  const dbCorrectionRow=await db.prepare("SELECT score,state,review_synced FROM finals_attempts WHERE id=?").bind(dbCorrectionTarget).first();
  assert.equal(dbCorrectionRow.score,1,'DB question correction must score before insert');
  assert.equal(JSON.parse(dbCorrectionRow.state).gradingRevisions[correctionQuestion.id],correctionId);
- assert.equal(dbCorrectionRow.review_synced,1);
+ assert.equal(dbCorrectionRow.review_synced,2);
+ await request('/api/finals/pharmacokinetics?view=review','alice');
+ assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(dbCorrectionTarget).first()).review_synced,1);
  const bobCorrectionTarget=await guestAttemptId('bob',dbCorrectionRecord.id);
  const bobCorrectionRes=await request('/api/guest/import','bob',{version:1,records:[dbCorrectionRecord]});
  assert.equal(bobCorrectionRes.status,200,await bobCorrectionRes.clone().text());

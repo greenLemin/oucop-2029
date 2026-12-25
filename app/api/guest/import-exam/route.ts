@@ -5,7 +5,6 @@ import type { BuildState } from "@/lib/finals/custom-store";
 import { gradeAnswer, sanitizeAnswer } from "@/lib/finals/answers";
 import { db, errorResponse, FinalsError, isFinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { verifyGuestExamArtifact } from "@/lib/finals/guest-ai";
-import { reviewSubmissionStatements } from "@/lib/finals/review-state";
 import type { AttemptState } from "@/lib/finals/types";
 
 export const dynamic = "force-dynamic";
@@ -148,7 +147,6 @@ export async function POST(request: Request) {
 
     const acknowledgedIds: string[] = [];
     const attemptIdMap: Record<string, string> = {};
-    const reviewSubmissions: Array<{ id: string; submittedAt: number; state: AttemptState }> = [];
     for (const imported of validAttempts) {
       const stored = await db().prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,
         submitted_at,score,revision,review_synced,state FROM finals_attempts WHERE id=?`)
@@ -162,13 +160,7 @@ export async function POST(request: Request) {
         stable(JSON.parse(stored.state)) !== stable(imported.state)) continue;
       acknowledgedIds.push(imported.sourceId);
       attemptIdMap[imported.sourceId] = imported.id;
-      if (imported.submittedAt !== null && stored.review_synced !== 1)
-        reviewSubmissions.push({ id: imported.id, submittedAt: imported.submittedAt, state: imported.state });
     }
-    reviewSubmissions.sort((a, b) => a.submittedAt - b.submittedAt || a.id.localeCompare(b.id));
-    for (const submission of reviewSubmissions) await db().batch(reviewSubmissionStatements({ user: user.userId, course: catalog.id }, {
-      id: submission.id, submittedAt: submission.submittedAt, isDueDrill: false, state: submission.state, questions: artifact.questions,
-    }));
     return json({ exam: { id, artifactId: artifact.id, title: artifact.title, course: catalog.id, status: "ready" },
       acknowledgedArtifactIds: [artifact.id], acknowledgedIds, attemptIdMap }, 201);
   } catch (error) { return errorResponse(error); }
