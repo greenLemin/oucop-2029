@@ -26,10 +26,13 @@ type Fixture = {
   studyDbCalls: number;
   rpcCalls: { name: string; args: Record<string, unknown> }[];
   selectCalls: SelectSpec[];
+  evidenceCalls: { kind: "teaching" | "retrieve"; course: string; query: string; objectiveId?: string }[];
+  ouCalls: { system: string; content: string; model: string }[];
   rpc: (name: string, args: Record<string, unknown>) => Promise<RpcResult>;
   select: (spec: SelectSpec) => Promise<RpcResult>;
   studyRows: Map<string, Record<string, unknown>>;
   studyAll: (sql: string, values: unknown[]) => StudyResult | Promise<StudyResult>;
+  studyRun: (sql: string, values: unknown[]) => StudyResult;
   studyBatch: (statements: StudyStatement[]) => StudyResult[];
   bucketKeys: Set<string>;
   bucketHeadCalls: string[];
@@ -37,10 +40,16 @@ type Fixture = {
   bucketPutCalls: string[];
   bucketListPageSize: number;
   onBucketList?: (options: BucketListOptions) => Promise<void> | void;
+  retrieveEvidence: (scope: { course: string; data: CourseData }, query: string, objectiveId?: string) => Promise<unknown[]>;
+  completeWithOu: (request: { system: string; content: string; model: string }) => Promise<{ text: string; meta: Record<string, unknown> }>;
 };
 
 function defaultStudyAll(): StudyResult {
   return { results: [], meta: { changes: 0 }, success: true };
+}
+
+function defaultStudyRun(): StudyResult {
+  return { results: [], meta: { changes: 1 }, success: true };
 }
 
 function defaultStudyBatch(statements: StudyStatement[]): StudyResult[] {
@@ -52,10 +61,13 @@ const fixture: Fixture = {
   studyDbCalls: 0,
   rpcCalls: [],
   selectCalls: [],
+  evidenceCalls: [],
+  ouCalls: [],
   rpc: async () => { throw new Error("Unexpected catalog RPC call"); },
   select: async () => { throw new Error("Unexpected catalog PostgREST call"); },
   studyRows: new Map(),
   studyAll: defaultStudyAll,
+  studyRun: defaultStudyRun,
   studyBatch: defaultStudyBatch,
   bucketKeys: new Set(),
   bucketHeadCalls: [],
@@ -63,24 +75,31 @@ const fixture: Fixture = {
   bucketPutCalls: [],
   bucketListPageSize: 1000,
   onBucketList: undefined,
+  retrieveEvidence: async () => { throw new Error("Unexpected retrieveEvidence call"); },
+  completeWithOu: async () => { throw new Error("Unexpected completeWithOu call"); },
 };
 (globalThis as typeof globalThis & { __catalogFixture: Fixture }).__catalogFixture = fixture;
 
-function reset(next: Partial<Pick<Fixture, "rpc" | "select" | "studyAll" | "studyBatch" | "onBucketList">> = {}) {
+function reset(next: Partial<Pick<Fixture, "rpc" | "select" | "studyAll" | "studyRun" | "studyBatch" | "onBucketList" | "retrieveEvidence" | "completeWithOu">> = {}) {
   fixture.databaseCalls = 0;
   fixture.studyDbCalls = 0;
   fixture.rpcCalls = [];
   fixture.selectCalls = [];
+  fixture.evidenceCalls = [];
+  fixture.ouCalls = [];
   fixture.studyRows = new Map();
   fixture.rpc = next.rpc ?? (async () => { throw new Error("Unexpected catalog RPC call"); });
   fixture.select = next.select ?? (async () => { throw new Error("Unexpected catalog PostgREST call"); });
   fixture.studyAll = next.studyAll ?? defaultStudyAll;
+  fixture.studyRun = next.studyRun ?? defaultStudyRun;
   fixture.studyBatch = next.studyBatch ?? defaultStudyBatch;
   fixture.bucketHeadCalls = [];
   fixture.bucketListCalls = [];
   fixture.bucketPutCalls = [];
   fixture.bucketListPageSize = 1000;
   fixture.onBucketList = next.onBucketList;
+  fixture.retrieveEvidence = next.retrieveEvidence ?? (async () => { throw new Error("Unexpected retrieveEvidence call"); });
+  fixture.completeWithOu = next.completeWithOu ?? (async () => { throw new Error("Unexpected completeWithOu call"); });
 }
 
 const dataFiles: Record<string, string> = {
@@ -126,6 +145,9 @@ const bundled = await build({
       export { pdfObjectKey } from "./lib/finals/pdf-serving";
       export { isSharedQuestion } from "./lib/finals/question-subject";
       export { importGuestRecords } from "./lib/finals/guest-import";
+      export { backfillPublicHealthScores, reconcileScore } from "./lib/finals/attempts";
+      export { inspectQuestionReport, probeQuestionReport, retryQuestionReport } from "./lib/finals/question-reports";
+      export { probeBuilderProfile } from "./lib/finals/custom-generator";
     `,
     resolveDir: root,
     loader: "ts",
@@ -145,10 +167,21 @@ const bundled = await build({
           if (args.importer.includes("/lib/finals/")) return { path: "finals-db", namespace: "catalog-fixture" };
           return undefined;
         });
-        builder.onResolve({ filter: /^\.\.\/\.\.\/data\/.*\.json$/ }, (args) => ({
-          path: path.resolve(args.resolveDir, args.path),
-          namespace: "catalog-data",
-        }));
+        builder.onResolve({ filter: /^\.\/corpus$/ }, (args) => {
+          if (args.importer.includes("/lib/finals/")) return { path: "corpus-stub", namespace: "catalog-fixture" };
+          return undefined;
+        });
+        builder.onResolve({ filter: /^\.\/ou-provider$/ }, (args) => {
+          if (args.importer.includes("/lib/finals/")) return { path: "ou-provider-stub", namespace: "catalog-fixture" };
+          return undefined;
+        });
+        builder.onResolve({ filter: /^\.\.\/\.\.\/data\/.*\.json$/ }, (args) => {
+          if (args.path.endsWith("calculation-templates.json")) return undefined;
+          return {
+            path: path.resolve(args.resolveDir, args.path),
+            namespace: "catalog-data",
+          };
+        });
         builder.onLoad({ filter: /.*/, namespace: "catalog-data" }, (args) => {
           if (args.path.endsWith("edition-pages.json")) return { contents: "export default {};", loader: "js" };
           if (args.path.endsWith("public-health-policy.json")) {
@@ -195,7 +228,11 @@ const bundled = await build({
         builder.onLoad({ filter: /^finals-db$/, namespace: "catalog-fixture" }, () => ({
           contents: `
             const fixture = () => globalThis.__catalogFixture;
-            export const config = {};
+            export const config = {
+              OU_LITELLM_API_KEY: "fixture-key",
+              GUIDED_LEARNING_TEXT_MODEL: "fixture-primary",
+              GUIDED_LEARNING_TEXT_ALTERNATE: "fixture-alternate",
+            };
             export function bucket() {
               const current = fixture();
               return {
@@ -216,7 +253,15 @@ const bundled = await build({
                     ? { objects: slice.map((key) => ({ key })), truncated: true, cursor: String(end) }
                     : { objects: slice.map((key) => ({ key })), truncated: false };
                 },
-                async put(key) {
+                async put(key, value) {
+                  if (value && typeof value.getReader === "function") {
+                    const reader = value.getReader();
+                    try {
+                      while (!(await reader.read()).done) {}
+                    } finally {
+                      reader.releaseLock();
+                    }
+                  }
                   current.bucketPutCalls.push(key);
                   current.bucketKeys.add(key);
                 },
@@ -251,12 +296,47 @@ const bundled = await build({
                       const row = (await current.studyAll(sql, statement.values)).results[0] ?? null;
                       return column ? (row?.[column] ?? null) : row;
                     },
-                    run: async () => ({ results: [], meta: { changes: 1 }, success: true }),
+                    run: async () => current.studyRun(sql, statement.values),
                   };
                   return statement;
                 },
                 batch: async (items) => current.studyBatch(items.map((item) => ({ sql: item.sql, values: item.values }))),
               };
+            }
+          `,
+          loader: "js",
+        }));
+        builder.onLoad({ filter: /^corpus-stub$/, namespace: "catalog-fixture" }, () => ({
+          contents: `
+            const fixture = () => globalThis.__catalogFixture;
+            export async function questionTeachingPages(scope, _sources, query) {
+              fixture().evidenceCalls.push({ kind: "teaching", course: scope.course, query });
+              return [];
+            }
+            export async function retrieveEvidence(scope, query, objectiveId) {
+              fixture().evidenceCalls.push({ kind: "retrieve", course: scope.course, query, objectiveId });
+              return fixture().retrieveEvidence(scope, query, objectiveId);
+            }
+            export async function verifyTeachingQuote() { return true; }
+            export async function lecturePages() { return []; }
+          `,
+          loader: "js",
+        }));
+        builder.onLoad({ filter: /^ou-provider-stub$/, namespace: "catalog-fixture" }, () => ({
+          contents: `
+            const fixture = () => globalThis.__catalogFixture;
+            export class OuError extends Error {
+              constructor(kind, message, extra = {}) {
+                super(message);
+                this.kind = kind;
+                Object.assign(this, extra);
+              }
+            }
+            export function ouBytes(text) { return new TextEncoder().encode(text).length; }
+            export function parseOuJson(text) { return JSON.parse(text); }
+            export async function completeWithOu(request) {
+              fixture().ouCalls.push({ system: request.system, content: request.content, model: request.model });
+              return fixture().completeWithOu(request);
             }
           `,
           loader: "js",
@@ -293,6 +373,22 @@ type CatalogModule = {
   pdfObjectKey(course: string, document: Pick<CourseData["documents"][number], "id" | "sha256">): string;
   isSharedQuestion(drills: Question[], exams: Question[], questionId: string): boolean;
   importGuestRecords(userId: string, value: unknown): Promise<{ acknowledgedIds: string[] }>;
+  backfillPublicHealthScores(cursor?: string): Promise<{ updated: number; scanned: number; next: string | null }>;
+  reconcileScore(
+    scope: { user: string; course: string; data: CourseData; customOnly?: boolean },
+    row: {
+      id: string; version: string | null; custom_exam_id: string | null; title: string; mode: "exam" | "study";
+      created_at: number; updated_at: number; deadline: number | null; submitted_at: number | null;
+      score: number | null; revision: number; state: string;
+    },
+    grading?: { questions: Question[]; revisions: Record<string, string> },
+  ): Promise<{ score: number | null; revision: number }>;
+  inspectQuestionReport(id: string): Promise<unknown>;
+  probeQuestionReport(user: string): Promise<{ verified: boolean }>;
+  retryQuestionReport(id: string): Promise<{ id: string; status: string; detail: string | null }>;
+  probeBuilderProfile(
+    user: string, profileName: "primary" | "alternate", signal: AbortSignal, clientIp?: string, cycle?: number,
+  ): Promise<{ profile: string; valid: boolean; stages: string[]; streak: number; eligible: boolean }>;
 };
 
 const directory = await mkdtemp(path.join(tmpdir(), "verify-catalog-"));
@@ -327,6 +423,12 @@ const {
   pdfObjectKey,
   isSharedQuestion,
   importGuestRecords,
+  backfillPublicHealthScores,
+  reconcileScore,
+  inspectQuestionReport,
+  probeQuestionReport,
+  retryQuestionReport,
+  probeBuilderProfile,
 } = catalog;
 
 function makeQuestion(id: string, extra: Partial<Question> = {}): Question {
@@ -942,6 +1044,246 @@ try {
     const nodeExam = await loadCourseExam("public-health-policy", "V1", phpFull);
     assert.deepEqual(nodeExam, phpFull.exams.V1, "full local Node data remains hydrated");
     assert.equal(fixture.databaseCalls, 0);
+  }
+
+  // 8c. Default Worker admin probes target active courses and stubbed course paths fail fast.
+  {
+    const phpFull = localCourse("public-health-policy");
+    const phpStub = findCourse("public-health-policy")?.data;
+    assert.ok(phpStub && isInactiveCourseStub(phpStub), "public-health-policy is stubbed in default Worker fixture");
+
+    // backfillPublicHealthScores fails fast with HTTP 503 without touching DB.
+    reset();
+    await assert.rejects(
+      () => backfillPublicHealthScores(),
+      (error: unknown) => error instanceof Error && "status" in error && (error as { status?: number }).status === 503,
+      "backfillPublicHealthScores rejects with HTTP 503 when public-health-policy is stubbed",
+    );
+    assert.equal(fixture.databaseCalls, 0, "stubbed backfill skips Supabase");
+    assert.equal(fixture.studyDbCalls, 0, "stubbed backfill skips study DB");
+
+    // reconcileScore leaves null scores untouched when questionIds is non-empty and questions is empty.
+    reset();
+    const nullScoreRow = {
+      id: crypto.randomUUID(),
+      version: "V1",
+      custom_exam_id: null,
+      title: "Older result",
+      mode: "exam" as const,
+      created_at: 1,
+      updated_at: 2,
+      deadline: null,
+      submitted_at: 2,
+      score: null,
+      revision: 3,
+      state: JSON.stringify({
+        questionIds: ["php-v1-q11"],
+        answers: { "php-v1-q11": "C" },
+        flags: [],
+        checked: [],
+        cursor: 0,
+      }),
+    };
+    const untouched = await reconcileScore(
+      { user: "learner", course: "public-health-policy", data: phpStub },
+      nullScoreRow,
+      { questions: [], revisions: {} },
+    );
+    assert.equal(untouched, nullScoreRow, "reconcileScore returns row unchanged when questions cannot be resolved");
+    assert.equal(untouched.score, null, "null score is never zeroed on empty questions");
+    assert.equal(fixture.studyDbCalls, 0, "reconcileScore does not write to DB when questions are empty");
+
+    // reconcileScore preserves state.snapshot grading even when the course is stubbed.
+    const phpQ11 = phpFull.exams.V1.find((q) => q.id === "php-v1-q11");
+    assert.ok(phpQ11, "public-health-policy fixture contains php-v1-q11");
+    let updatedScore: number | null = null;
+    reset({
+      studyAll: (sql, values) => {
+        if (/UPDATE finals_attempts SET score=\?/i.test(sql)) {
+          updatedScore = Number(values[0]);
+          return {
+            results: [{ ...snapshotRow, score: updatedScore, revision: snapshotRow.revision + 1 }],
+            meta: { changes: 1 },
+            success: true,
+          };
+        }
+        return { results: [], meta: { changes: 0 }, success: true };
+      },
+    });
+    const snapshotRow = {
+      ...nullScoreRow,
+      id: crypto.randomUUID(),
+      state: JSON.stringify({
+        questionIds: [phpQ11.id],
+        answers: { [phpQ11.id]: "C" },
+        flags: [],
+        checked: [],
+        cursor: 0,
+        snapshot: [{ ...phpQ11, answer: "B" }],
+      }),
+    };
+    const gradedSnapshot = await reconcileScore(
+      { user: "learner", course: "public-health-policy", data: phpStub },
+      snapshotRow,
+    );
+    assert.equal(updatedScore, 1, "reconcileScore still grades historical state.snapshot on stubbed course");
+    assert.equal(gradedSnapshot.score, 1);
+
+    // processReport (via retryQuestionReport) and inspectQuestionReport guard against stubbed courses.
+    const reportRow = {
+      id: crypto.randomUUID(),
+      course: "public-health-policy",
+      subject: "",
+      question_id: "php-v1-q11",
+      reporter_id: "learner",
+      attempt_id: crypto.randomUUID(),
+      based_on: "php-v1-q11-key-c",
+      category: "answer_key",
+      status: "pending",
+      lease: null as string | null,
+      detail: null as string | null,
+      updated_at: 1,
+    };
+    reset({
+      studyAll: (sql, values) => {
+        if (/SELECT \* FROM finals_question_reports WHERE id=\?/i.test(sql)) {
+          return { results: [{ ...reportRow }], meta: { changes: 0 }, success: true };
+        }
+        if (/UPDATE finals_question_reports SET lease=\?/i.test(sql)) {
+          reportRow.lease = String(values[0]);
+          reportRow.status = "reviewing";
+          return { results: [{ id: reportRow.id }], meta: { changes: 1 }, success: true };
+        }
+        return { results: [], meta: { changes: 0 }, success: true };
+      },
+      studyRun: (sql, values) => {
+        if (/UPDATE finals_question_reports SET status=\?,detail=\?/i.test(sql)) {
+          reportRow.status = String(values[0]);
+          reportRow.detail = String(values[1]);
+          reportRow.lease = null;
+        }
+        return { results: [], meta: { changes: 1 }, success: true };
+      },
+    });
+    const retried = await retryQuestionReport(reportRow.id);
+    assert.equal(retried.status, "needs_owner", "processReport returns needs_owner for stubbed course");
+    assert.equal(retried.detail, "Course material is unavailable.");
+    assert.equal(fixture.evidenceCalls.length, 0, "stubbed processReport skips evidence retrieval");
+    assert.equal(fixture.ouCalls.length, 0, "stubbed processReport skips LiteLLM");
+
+    await assert.rejects(
+      () => inspectQuestionReport(reportRow.id),
+      (error: unknown) => error instanceof Error && "status" in error && (error as { status?: number }).status === 404,
+      "inspectQuestionReport throws HTTP 404 for stubbed course",
+    );
+
+    // probeQuestionReport targets active course pharmacy-practice-iii and recovers question.answer.
+    const pp3Full = localCourse("pharmacy-practice-iii");
+    const pp3TeachingDoc = pp3Full.documents.find((doc) => !["exam", "exam-key", "assignment-key", "scope-guide"].includes(doc.kind));
+    assert.ok(pp3TeachingDoc, "pharmacy-practice-iii has teaching documents");
+    const probePassage = "Course reference passage supporting the single verified multiple-choice answer option cleanly.";
+    let probedStem = "";
+    reset({
+      rpc: async (name, args) => {
+        assert.equal(name, "course_question_bank");
+        assert.equal(args.course_id, "pharmacy-practice-iii", "probeQuestionReport targets active pharmacy-practice-iii");
+        return { data: { exams: pp3Full.exams, drills: pp3Full.drills ?? [] }, error: null };
+      },
+      retrieveEvidence: async (scope) => {
+        assert.equal(scope.course, "pharmacy-practice-iii");
+        return [{
+          id: "S1",
+          source: { documentId: pp3TeachingDoc.id, page: 1, label: pp3TeachingDoc.title + " · p. 1" },
+          text: probePassage,
+        }];
+      },
+      completeWithOu: async (request) => {
+        const pack = JSON.parse(request.content) as { stem: string; choices: string[] };
+        probedStem = pack.stem;
+        const matched = drillPool(pp3Full).find((q) => q.stem === pack.stem);
+        assert.ok(matched?.answer, "probed question comes from active drill pool with a valid answer");
+        return {
+          text: JSON.stringify({
+            verdict: "supported",
+            choice: matched.answer,
+            rationale: "The teaching passage directly establishes the correct answer.",
+            existingRationaleSupported: true,
+            citations: [{ id: "S1", quote: probePassage.slice(0, 60) }],
+          }),
+          meta: {},
+        };
+      },
+    });
+    const probeResult = await probeQuestionReport("owner");
+    assert.deepEqual(probeResult, { verified: true }, "probeQuestionReport succeeds on active course under default Worker stub");
+    assert.ok(probedStem.length > 0, "probeQuestionReport sent a question stem to verification judges");
+    assert.equal(fixture.ouCalls.length, 2, "probeQuestionReport ran both verification judges");
+
+    // probeBuilderProfile cycle 2 targets pharmacy-practice-iii instead of stubbed public-health-policy.
+    const builderPassage = "Clinical documentation establishes continuity of care and supports pharmacy team communication across visits.";
+    reset({
+      retrieveEvidence: async (scope, _query, objectiveId) => {
+        assert.equal(scope.course, "pharmacy-practice-iii", "builder canary cycle 2 targets pharmacy-practice-iii");
+        assert.equal(objectiveId, pp3Full.objectives[0].id, "builder canary cycle 2 uses pharmacy-practice-iii first objective");
+        return [{
+          id: "S1",
+          source: { documentId: pp3TeachingDoc.id, page: 1, label: pp3TeachingDoc.title + " · p. 1" },
+          text: builderPassage,
+        }];
+      },
+      completeWithOu: async (request) => {
+        const payload = JSON.parse(request.content) as { task?: string; items?: unknown[]; evidence?: unknown[] };
+        if (payload.task?.startsWith("Write 1 original four-option applied question")) {
+          return {
+            text: JSON.stringify({
+              items: [{
+                stem: "Which outcome is directly supported by structured clinical documentation during pharmacist follow-up?",
+                options: ["Continuity of care across visits", "Eliminating medication reconciliation", "Replacing verbal handoffs entirely", "Avoiding EHR updates"],
+                answer: 0,
+                citation: "S1",
+              }],
+            }),
+            meta: {},
+          };
+        }
+        if (payload.task?.startsWith("Solve this question independently")) {
+          return {
+            text: JSON.stringify({
+              items: [{ i: 0, answer: "A", quote: builderPassage.slice(0, 60) }],
+            }),
+            meta: {},
+          };
+        }
+        if (payload.task?.startsWith("Write 1 original four-option applied foundational PharmD question")) {
+          return {
+            text: JSON.stringify({
+              items: [{
+                stem: "During a patient care transition, which documentation practice best supports medication safety?",
+                options: ["Recording accurate medication changes", "Omitting allergy updates", "Using unstandardized abbreviations", "Delaying chart entry indefinitely"],
+                answer: 0,
+              }],
+            }),
+            meta: {},
+          };
+        }
+        return {
+          text: JSON.stringify({
+            items: [{
+              i: 0,
+              decision: "verified",
+              answer: "A",
+              confidence: 0.98,
+              rationale: "Recording accurate medication changes directly supports patient safety during care transitions.",
+            }],
+          }),
+          meta: {},
+        };
+      },
+    });
+    const builderCanary = await probeBuilderProfile("owner", "primary", AbortSignal.timeout(5_000), undefined, 2);
+    assert.equal(builderCanary.valid, true, "builder canary cycle 2 passes on pharmacy-practice-iii");
+    assert.deepEqual(builderCanary.stages, ["course-proposal", "course-verification", "knowledge-proposal", "knowledge-verification"]);
+    assert.ok(fixture.evidenceCalls.some((call) => call.course === "pharmacy-practice-iii"), "builder canary retrieved pharmacy-practice-iii evidence");
   }
 
   // 9. Hydrate preserves metadata on partial banks while guest flows tolerate missing versions.
