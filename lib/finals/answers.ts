@@ -13,11 +13,11 @@ const superscriptMap: Record<string, string> = {
 
 const algebraicUnitTokens = new Set([
   "1",
-  "mg", "g", "gm", "gms", "gram", "grams", "kg", "mcg", "ug", "ng", "pg",
-  "l", "ml", "dl", "ul",
+  "mg", "g", "gm", "gms", "gram", "grams", "kg", "mcg", "ug", "µg", "μg", "ng", "pg",
+  "l", "ml", "dl", "ul", "µl", "μl",
   "h", "hr", "hrs", "hour", "hours",
   "min", "mins", "minute", "minutes",
-  "s", "sec", "secs",
+  "s", "sec", "secs", "second", "seconds",
   "d", "day", "days",
   "m", "cm", "mm",
   "meq", "mmol", "mol", "mosm", "osm", "kcal", "cal", "iu", "u",
@@ -32,6 +32,15 @@ const unitAliasMap: Record<string, string> = {
   gms: "g",
   gram: "g",
   grams: "g",
+  ug: "mcg",
+  "µg": "mcg",
+  "μg": "mcg",
+  "µl": "ul",
+  "μl": "ul",
+  sec: "s",
+  secs: "s",
+  second: "s",
+  seconds: "s",
   day: "d",
   days: "d",
   min: "min",
@@ -40,6 +49,18 @@ const unitAliasMap: Record<string, string> = {
   minutes: "min",
 };
 
+type UnitToken =
+  | { type: "unit"; value: string }
+  | { type: "one" }
+  | { type: "exp"; value: number }
+  | { type: "star" }
+  | { type: "slash" }
+  | { type: "lparen" }
+  | { type: "rparen" };
+
+const MAX_EXPONENT = 100;
+const MAX_PAREN_DEPTH = 32;
+
 function replaceSuperscripts(value: string): string {
   return value.replace(/[⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]+/g, (match) => {
     const mapped = Array.from(match, (ch) => superscriptMap[ch] ?? ch).join("");
@@ -47,24 +68,246 @@ function replaceSuperscripts(value: string): string {
   });
 }
 
-export function canonicalizeUnit(raw: string): string {
-  let unit = replaceSuperscripts(raw)
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/[−–—]/g, "-")
-    .replace(/\s+/g, " ")
-    .trim();
+function isUnitWordChar(ch: string): boolean {
+  return (ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9") || ch === "μ" || ch === "µ";
+}
 
-  if (!unit) return "";
+function isUnitLetter(ch: string): boolean {
+  return (ch >= "a" && ch <= "z") || ch === "μ" || ch === "µ";
+}
 
-  unit = unit
+function tokenizeAlgebraicUnit(input: string): UnitToken[] | null {
+  const source = input
+    .replace(/\*\*/g, "^")
+    .replace(/[·⋅•×]/g, "*");
+
+  const tokens: UnitToken[] = [];
+  let i = 0;
+
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === " ") {
+      i += 1;
+      continue;
+    }
+
+    if (ch === "(") {
+      tokens.push({ type: "lparen" });
+      i += 1;
+      continue;
+    }
+
+    if (ch === ")") {
+      tokens.push({ type: "rparen" });
+      i += 1;
+      continue;
+    }
+
+    if (ch === "*") {
+      tokens.push({ type: "star" });
+      i += 1;
+      continue;
+    }
+
+    if (ch === "/") {
+      tokens.push({ type: "slash" });
+      i += 1;
+      continue;
+    }
+
+    if (ch === "^") {
+      i += 1;
+      while (i < source.length && source[i] === " ") i += 1;
+      const start = i;
+      if (i < source.length && (source[i] === "-" || source[i] === "+")) {
+        i += 1;
+      }
+      const digitsStart = i;
+      while (i < source.length && source[i] >= "0" && source[i] <= "9") {
+        i += 1;
+      }
+      if (i === digitsStart) return null;
+      const exp = Number.parseInt(source.slice(start, i), 10);
+      if (!Number.isSafeInteger(exp) || Math.abs(exp) > MAX_EXPONENT) return null;
+      tokens.push({ type: "exp", value: exp });
+      continue;
+    }
+
+    if (ch === "-") {
+      const prev = tokens[tokens.length - 1];
+      if (!prev || (prev.type !== "unit" && prev.type !== "one" && prev.type !== "rparen" && prev.type !== "exp")) {
+        return null;
+      }
+      let nextIdx = i + 1;
+      while (nextIdx < source.length && source[nextIdx] === " ") nextIdx += 1;
+      if (nextIdx >= source.length) return null;
+      const nextCh = source[nextIdx];
+      if (!isUnitLetter(nextCh) && nextCh !== "(") return null;
+      tokens.push({ type: "star" });
+      i += 1;
+      continue;
+    }
+
+    if (isUnitWordChar(ch)) {
+      const start = i;
+      while (i < source.length && isUnitWordChar(source[i])) {
+        i += 1;
+      }
+      const word = source.slice(start, i);
+      if (word === "per") {
+        tokens.push({ type: "slash" });
+      } else if (word === "1") {
+        tokens.push({ type: "one" });
+      } else if (algebraicUnitTokens.has(word)) {
+        tokens.push({ type: "unit", value: unitAliasMap[word] ?? word });
+      } else {
+        return null;
+      }
+      continue;
+    }
+
+    return null;
+  }
+
+  return tokens.length > 0 ? tokens : null;
+}
+
+function mergeExponents(target: Map<string, number>, source: Map<string, number>, scale: number): boolean {
+  for (const [unit, exp] of source) {
+    const scaled = exp * scale;
+    if (!Number.isSafeInteger(scaled) || Math.abs(scaled) > MAX_EXPONENT * 10) return false;
+    const next = (target.get(unit) ?? 0) + scaled;
+    if (!Number.isSafeInteger(next) || Math.abs(next) > MAX_EXPONENT * 10) return false;
+    if (next === 0) {
+      target.delete(unit);
+    } else {
+      target.set(unit, next);
+    }
+  }
+  return true;
+}
+
+function parseAlgebraicUnit(tokens: UnitToken[]): Map<string, number> | null {
+  let pos = 0;
+
+  function parsePrimary(depth: number): Map<string, number> | null {
+    const token = tokens[pos];
+    if (!token) return null;
+
+    if (token.type === "unit") {
+      pos += 1;
+      return new Map([[token.value, 1]]);
+    }
+
+    if (token.type === "one") {
+      pos += 1;
+      return new Map();
+    }
+
+    if (token.type === "lparen") {
+      if (depth >= MAX_PAREN_DEPTH) return null;
+      pos += 1;
+      const inner = parseExpr(depth + 1);
+      if (!inner) return null;
+      const closing = tokens[pos];
+      if (!closing || closing.type !== "rparen") return null;
+      pos += 1;
+      return inner;
+    }
+
+    return null;
+  }
+
+  function parseFactor(depth: number): Map<string, number> | null {
+    const base = parsePrimary(depth);
+    if (!base) return null;
+
+    const next = tokens[pos];
+    if (next && next.type === "exp") {
+      pos += 1;
+      const scaled = new Map<string, number>();
+      if (!mergeExponents(scaled, base, next.value)) return null;
+      return scaled;
+    }
+
+    return base;
+  }
+
+  function parseExpr(depth: number): Map<string, number> | null {
+    const result = new Map<string, number>();
+
+    const first = tokens[pos];
+    if (!first) return null;
+
+    if (first.type === "slash") {
+      pos += 1;
+      const rhs = parseFactor(depth);
+      if (!rhs || !mergeExponents(result, rhs, -1)) return null;
+    } else {
+      const lhs = parseFactor(depth);
+      if (!lhs || !mergeExponents(result, lhs, 1)) return null;
+    }
+
+    while (pos < tokens.length) {
+      const token = tokens[pos];
+      if (token.type === "rparen") break;
+
+      if (token.type === "star") {
+        pos += 1;
+        const rhs = parseFactor(depth);
+        if (!rhs || !mergeExponents(result, rhs, 1)) return null;
+      } else if (token.type === "slash") {
+        pos += 1;
+        const rhs = parseFactor(depth);
+        if (!rhs || !mergeExponents(result, rhs, -1)) return null;
+      } else if (token.type === "unit" || token.type === "one" || token.type === "lparen") {
+        const rhs = parseFactor(depth);
+        if (!rhs || !mergeExponents(result, rhs, 1)) return null;
+      } else {
+        return null;
+      }
+    }
+
+    return result;
+  }
+
+  const parsed = parseExpr(0);
+  if (!parsed || pos !== tokens.length) return null;
+  return parsed;
+}
+
+function serializeExponentMap(exponents: Map<string, number>): string {
+  const numerator: [string, number][] = [];
+  const denominator: [string, number][] = [];
+
+  for (const [unit, exp] of exponents) {
+    if (exp > 0) {
+      numerator.push([unit, exp]);
+    } else if (exp < 0) {
+      denominator.push([unit, -exp]);
+    }
+  }
+
+  const byKey = (a: [string, number], b: [string, number]) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+  numerator.sort(byKey);
+  denominator.sort(byKey);
+
+  const formatEntry = ([unit, exp]: [string, number]) => (exp === 1 ? unit : `${unit}^${exp}`);
+  const numStr = numerator.length > 0 ? numerator.map(formatEntry).join("*") : "1";
+
+  if (denominator.length === 0) return numStr;
+  return `${numStr}/${denominator.map(formatEntry).join("/")}`;
+}
+
+function normalizeFallbackUnit(unit: string): string {
+  let result = unit
     .replace(/\*\*/g, "^")
     .replace(/\s*\^\s*/g, "^")
     .replace(/\s*\/\s*/g, "/")
     .replace(/\s*[·⋅•×*]\s*/g, "*");
 
-  if (unit.includes(" ")) {
-    const parts = unit.split(" ");
+  if (result.includes(" ")) {
+    const parts = result.split(" ");
     const allAlgebraic = parts.every((part) =>
       part.split(/[/*]/).filter(Boolean).every((segment) => {
         const base = segment.replace(/\^[+-]?\d+$/, "");
@@ -72,20 +315,39 @@ export function canonicalizeUnit(raw: string): string {
       }),
     );
     if (allAlgebraic) {
-      unit = parts.join("*");
+      result = parts.join("*");
     }
   }
 
-  unit = unit.replace(/(?<![a-z0-9])([a-z]+)(?![a-z0-9])/g, (token) => unitAliasMap[token] ?? token);
+  result = result.replace(/(?<![a-z0-9])([a-z]+)(?![a-z0-9])/g, (token) => unitAliasMap[token] ?? token);
 
-  if (unit.startsWith("/")) {
-    unit = "1" + unit;
+  if (result.startsWith("/")) {
+    result = "1" + result;
   }
 
-  unit = unit.replace(/^([a-z]+)\^-1$/, "1/$1");
-  unit = unit.replace(/\*([a-z]+)\^-1(?=$|\*|\/)/g, "/$1");
+  result = result.replace(/^([a-z]+)\^-1$/, "1/$1");
+  result = result.replace(/\*([a-z]+)\^-1(?=$|\*|\/)/g, "/$1");
 
-  return unit;
+  return result;
+}
+
+export function canonicalizeUnit(raw: string): string {
+  const fallback = replaceSuperscripts(raw)
+    .normalize("NFKC")
+    .toLowerCase()
+    .replace(/[−–—]/g, "-")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!fallback) return "";
+
+  const tokens = tokenizeAlgebraicUnit(fallback);
+  if (!tokens) return normalizeFallbackUnit(fallback);
+
+  const exponents = parseAlgebraicUnit(tokens);
+  if (!exponents) return normalizeFallbackUnit(fallback);
+
+  return serializeExponentMap(exponents);
 }
 
 export function writtenValues(values: Record<string, string>): Record<string, string> {

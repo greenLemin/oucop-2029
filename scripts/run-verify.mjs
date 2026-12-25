@@ -85,6 +85,12 @@ const OFFLINE_CHECKS = [
     args: ["scripts/verify-guest-practice.ts"],
   },
   {
+    name: "verify:guest-token-security",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-guest-token-security.ts"],
+  },
+  {
     name: "verify:pk-finals",
     phase: "Phase 1 (offline)",
     bin: "tsx",
