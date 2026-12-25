@@ -1,8 +1,13 @@
 import {meter} from "./meter";
-import {admitGuestChatWrite,admitProviderCall,releaseProviderCall} from "@/lib/finals/ai-admission";
+import {
+  admitGuestChatWrite,
+  admitProviderCall,
+  admitTutorAccountWrite,
+  releaseProviderCall,
+} from "@/lib/finals/ai-admission";
 import {settleCleanup} from "@/lib/worker-context";
 import { z } from "zod";
-import type { TutorScope } from "./tutor";
+import { tutorQuotaTier, type ChatQuotaTier, type TutorScope } from "./tutor";
 import { deleteAttachment, listAttachments, readAttachment, saveExtractedPages, uploadAttachment } from "./files";
 import { completeMultipart, startMultipart, uploadPart } from "./multipart";
 import { chatConfiguration, runProbe } from "@/lib/chat/models";
@@ -22,10 +27,7 @@ import {
   threadDetail,
   updateThread,
 } from "@/lib/chat/store";
-import {
-  GUEST_MAX_MESSAGE_CHARS,
-  GUEST_MAX_STUDY_CONTEXT_CHARS,
-} from "@/lib/chat/guest-limits";
+import { quotaPolicyForTier } from "@/lib/chat/guest-limits";
 import { config, FinalsError, json } from "@/lib/finals/db";
 
 
@@ -107,12 +109,19 @@ async function body<Shape extends z.ZodType>(
 }
 
 export async function chatAction(request: Request, path: string[], owner: string, tutor?: TutorScope) {
-  const limitGuestWrite = async () => {
-    if (!tutor?.guest) return;
-    await admitGuestChatWrite({
-      user: tutor.user,
-      clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
-    });
+  const tier = tutorQuotaTier(tutor);
+  const limitTutorWrite = async () => {
+    if (tier === "guest") {
+      await admitGuestChatWrite({
+        user: tutor!.user,
+        clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+      });
+    } else if (tier === "tutor-account") {
+      await admitTutorAccountWrite({
+        user: tutor!.user,
+        clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+      });
+    }
   };
   return meter.run(async (kind,call)=>{
     const pool=tutor?(tutor.guest?"anonymous":"tutor"):"private-chat";
@@ -124,9 +133,9 @@ export async function chatAction(request: Request, path: string[], owner: string
       await settleCleanup(releaseProviderCall(id));
       console.info("chat_provider",{pool,kind,success,ms:Date.now()-start});
     }
-  },()=>dispatchChat(request,path,owner,tutor,limitGuestWrite));
+  },()=>dispatchChat(request,path,owner,tutor,tier,limitTutorWrite));
 }
-async function dispatchChat(request: Request, path: string[], owner: string, tutor: TutorScope | undefined, limitGuestWrite: () => Promise<void>) {
+async function dispatchChat(request: Request, path: string[], owner: string, tutor: TutorScope | undefined, tier: ChatQuotaTier, limitTutorWrite: () => Promise<void>) {
   const [resource, item, action, target, subaction] = path;
   const method = request.method;
   const search = new URL(request.url).searchParams;
@@ -171,28 +180,27 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
   }
   if (resource === "sources" && !item && method === "GET")
     return json({ sources: courseSources(tutor?.course) });
-  const guest = Boolean(tutor?.guest);
-  const limitGuestAttachmentWrite = async () => {
-    await limitGuestWrite();
-    if (guest) await purgeExpiredGuestChats().catch(() => {});
+  const limitTutorAttachmentWrite = async () => {
+    await limitTutorWrite();
+    if (tier === "guest") await purgeExpiredGuestChats().catch(() => {});
   };
   if (resource === "skills" && !action) {
     if (!item && method === "GET")
       return json({ skills: await listSkills(owner) });
     if (!item && method === "POST") {
       const input = await body(request, skillShape);
-      await limitGuestWrite();
+      await limitTutorWrite();
       return json(
-        { skill: await putSkill(owner, input, undefined, guest) },
+        { skill: await putSkill(owner, input, undefined, tier) },
         201,
       );
     }
     if (id.safeParse(item).success) {
       if (method === "PATCH") {
         const input = await body(request, skillShape);
-        await limitGuestWrite();
+        await limitTutorWrite();
         return json({
-          skill: await putSkill(owner, input, item, guest),
+          skill: await putSkill(owner, input, item, tier),
         });
       }
       if (method === "DELETE") {
@@ -215,28 +223,26 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
           request,
           z.object({ title: title.optional() }),
         );
-        await limitGuestWrite();
-        return json({ thread: await createThread(owner, input.title, guest) }, 201);
+        await limitTutorWrite();
+        return json({ thread: await createThread(owner, input.title, tier) }, 201);
       }
     } else if (id.safeParse(item).success) {
       if (!action) {
         if (method === "GET") {
-          const result = await threadDetail(
-            owner,
-            item,
-            search.get("before") ?? undefined,
+          return json(
+            await threadDetail(
+              owner,
+              item,
+              search.get("before") ?? undefined,
+            ),
           );
-          return json({
-            ...result,
-            attachments: await listAttachments(item, owner),
-          });
         }
         if (method === "PATCH") {
           const input = await body(
             request,
             z.object({ title: title.optional(), headId: id.optional(), pinned:z.boolean().optional() }),
           );
-          await limitGuestWrite();
+          await limitTutorWrite();
           return json({
             thread: await updateThread(owner, item, input),
           });
@@ -252,9 +258,9 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
           owner,
           item,
           path.slice(3),
-          guest,
-          limitGuestWrite,
-          limitGuestAttachmentWrite,
+          tier,
+          limitTutorWrite,
+          limitTutorAttachmentWrite,
         );
       if (action === "runs" && !subaction) {
         if (method === "POST" && !target) {
@@ -267,14 +273,17 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
             if (input.sourceIds.some((key) => !allowed.has(key)))
               throw new FinalsError("Choose materials from this course.");
           }
+          const policy = quotaPolicyForTier(tier);
           if (
-            tutor?.guest &&
-            ((input.text?.length ?? 0) > GUEST_MAX_MESSAGE_CHARS ||
+            policy &&
+            ((input.text?.length ?? 0) > policy.maxMessageChars ||
               (input.studyContext?.context.length ?? 0) >
-                GUEST_MAX_STUDY_CONTEXT_CHARS)
+                policy.maxStudyContextChars)
           )
             throw new FinalsError(
-              "Guest messages must be 12,000 characters or fewer, with study context under 8,000 characters. Sign in for larger inputs.",
+              tier === "guest"
+                ? "Guest messages must be 12,000 characters or fewer, with study context under 8,000 characters. Sign in for larger inputs."
+                : `Tutor Chat messages must be ${policy.maxMessageChars.toLocaleString("en-US")} characters or fewer, with study context under ${policy.maxStudyContextChars.toLocaleString("en-US")} characters.`,
               413,
             );
           return startRun(request, owner, item, input, tutor);
@@ -290,7 +299,7 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
         const { key, embedding } = await chatConfiguration();
         if (!key || !embedding?.alias)
           return json({ more: false, indexed: 0, retrieval: "full-text" });
-        await limitGuestWrite();
+        await limitTutorWrite();
         return json(
           await indexAttachment(
             owner,
@@ -313,7 +322,7 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
           request,
           z.object({ answers: z.record(id, z.number().int().min(0).max(4)) }),
         );
-        await limitGuestWrite();
+        await limitTutorWrite();
         return json({
           attempt: await gradeQuiz(owner, item, target, answers),
         });
@@ -328,9 +337,9 @@ async function attachmentAction(
   owner: string,
   thread: string,
   path: string[],
-  guest = false,
-  limitGuestWrite: () => Promise<void>,
-  limitGuestAttachmentWrite: () => Promise<void>,
+  tier: ChatQuotaTier = "private-chat",
+  limitTutorWrite: () => Promise<void>,
+  limitTutorAttachmentWrite: () => Promise<void>,
 ) {
   const [file, action, part] = path;
   const method = request.method;
@@ -343,8 +352,8 @@ async function attachmentAction(
             request,
             thread,
             owner,
-            guest,
-            limitGuestAttachmentWrite,
+            tier,
+            limitTutorAttachmentWrite,
           ),
         },
         201,
@@ -360,8 +369,8 @@ async function attachmentAction(
         thread,
         owner,
         input,
-        guest,
-        limitGuestAttachmentWrite,
+        tier,
+        limitTutorAttachmentWrite,
       ),
     );
   }
@@ -379,7 +388,8 @@ async function attachmentAction(
           owner,
           file,
           Number(part),
-          limitGuestWrite,
+          tier,
+          limitTutorWrite,
         ),
       });
     if (action === "complete" && !part && method === "POST")
@@ -388,8 +398,8 @@ async function attachmentAction(
           thread,
           owner,
           file,
-          guest,
-          limitGuestWrite,
+          tier,
+          limitTutorWrite,
         ),
       });
     if (action === "extract" && !part && method === "POST") {
@@ -407,8 +417,8 @@ async function attachmentAction(
         input.pages,
         input.offset,
         input.done,
-        guest,
-        limitGuestWrite,
+        tier,
+        limitTutorWrite,
       );
       return json({ status: input.done ? "ready" : "processing" });
     }

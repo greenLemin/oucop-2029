@@ -1,22 +1,22 @@
 "use client";
 
 import { SiteHeader } from "@/components/finals/Shell";
-import { RouteErrorCard, RouteErrorFrame } from "@/components/finals/RouteError";
+import {
+  RouteErrorCard,
+  RouteErrorFrame,
+  useSessionSignedIn,
+} from "@/components/finals/RouteStatus";
 
-export default function RootError({
-  reset,
-}: {
-  error: Error & { digest?: string };
-  reset: () => void;
-}) {
+export default function RootError() {
+  const signedIn = useSessionSignedIn();
+
   return (
     <>
-      <SiteHeader library signedIn={false} />
+      <SiteHeader library signedIn={signedIn} />
       <RouteErrorFrame>
         <RouteErrorCard
           title="Could not load this page"
-          description="A temporary connection issue interrupted P2 Finals Launcher. Your saved progress on this device is safe."
-          reset={reset}
+          description="A temporary connection issue interrupted P2 Finals Launcher. Your saved study progress is safe."
         />
       </RouteErrorFrame>
     </>

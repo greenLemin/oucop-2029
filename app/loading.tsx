@@ -1,4 +1,5 @@
 import { SiteHeader } from "@/components/finals/Shell";
+import { RouteLoadingStatus } from "@/components/finals/RouteStatus";
 
 const placeholders = [0, 1, 2, 3, 4];
 
@@ -9,11 +10,10 @@ export default function Loading() {
       <main
         className="frame launcher"
         id="main-content"
-        role="status"
         aria-busy="true"
         aria-label="Loading courses"
       >
-        <span className="sr-only">Loading courses…</span>
+        <RouteLoadingStatus label="Loading courses…" />
         <div className="shelf-heading" aria-hidden="true">
           <span className="skeleton-block skeleton-shelf-title" />
           <span className="skeleton-block skeleton-shelf-action" />

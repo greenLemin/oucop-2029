@@ -10,10 +10,10 @@ import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemp
 import { calculationDrill, eligibleTemplates } from "@/lib/finals/calculation-templates";
 import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
-import { courseApi, courseLink } from "@/lib/finals/links";
+import { courseApi, courseLink, sourceLink } from "@/lib/finals/links";
 import {
   guestDashboard, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
-  guestQuestionReportSource,
+  verifyGuestAttempt, guestQuestionReportSource,
 } from "@/lib/finals/guest-store";
 import { messageFrom, readData } from "./client";
 import { GuestAIExams } from "./GuestAIExams";
@@ -59,21 +59,26 @@ function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestB
 }
 
 export function GuestPractice({
-  documents, course, examDetails, revisions, drillableIds, calculationDocuments = [], objectives, historicalObjectives = objectives, formulaPages, pointsPerQuestion, suggestedMinutes, customOnly,
+  documents, course, examDetails, revisions, bankUnavailable = false, drillableIds, calculationDocuments = [], objectives, historicalObjectives = objectives, formulaPages, pointsPerQuestion, suggestedMinutes, customOnly,
   hasPremade, practicePdf, initialAttempt, initialQuestion, initialSection,
 }: {
-  documents: import("@/lib/finals/types").DocumentSummary[]; course: string; examDetails: PracticeFormat["versions"]; revisions: GuestBanks["revisions"]; drillableIds: string[];
+  documents: import("@/lib/finals/types").DocumentSummary[]; course: string; examDetails: PracticeFormat["versions"]; revisions: GuestBanks["revisions"]; bankUnavailable?: boolean; drillableIds: string[];
   calculationDocuments?: { id: string; title: string }[];
   objectives: Objective[]; historicalObjectives?: Objective[]; formulaPages: Record<string, number>; pointsPerQuestion?: number; suggestedMinutes?: number; customOnly?: boolean;
   hasPremade: boolean; practicePdf?: string;
   initialAttempt?: string; initialQuestion?: string; initialSection: Section;
 }) {
   const versions = Object.keys(examDetails);
-  const correctionsUnavailable = !revisions;
+  const correctionsUnavailable = !bankUnavailable && !revisions;
+  const premadeUnavailable = bankUnavailable || correctionsUnavailable;
   const currentBanks = useMemo(() => courseBanks(course, revisions), [course, revisions]);
+  const objectiveTopicById = useMemo(
+    () => new Map(historicalObjectives.map((objective) => [objective.id, objective.topic])),
+    [historicalObjectives],
+  );
   const [version, setVersion] = useState(versions[0] ?? "");
   const [mode, setMode] = useState<"exam" | "study">("exam");
-  const [minutes, setMinutes] = useState(() => (suggestedMinutes ? String(suggestedMinutes) : ""));
+  const [minutes, setMinutes] = useState("");
   const [focus, setFocus] = useState("mixed");
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
@@ -125,9 +130,10 @@ export function GuestPractice({
     window.history.pushState({}, "", url);
   }, []);
 
-  const openAttempt = useCallback((id: string, questionId?: string) => {
+  const openAttempt = useCallback((id: string, questionId?: string, reviewSectionParam?: "history" | "queue") => {
     const url = courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(id) +
-      (questionId ? "&question=" + encodeURIComponent(questionId) : "");
+      (questionId ? "&question=" + encodeURIComponent(questionId) : "") +
+      (reviewSectionParam ? "&section=" + reviewSectionParam : "");
     location.assign(url);
   }, [course]);
 
@@ -183,7 +189,7 @@ export function GuestPractice({
   }, [course, currentBanks, dashboardRetry, objectives, selectedId]);
 
   const openExam = async () => {
-    if (!version || busy || correctionsUnavailable) return;
+    if (!version || busy || premadeUnavailable) return;
     setBusy(true); setError(undefined);
     try {
       const bank = await currentBanks.load(version);
@@ -239,6 +245,7 @@ export function GuestPractice({
       { kind: "calculation-drill" });
   };
   const hasCalculationDrills = eligibleTemplates(course, objectives).length > 0;
+  const hasDrills = hasPremade || hasCalculationDrills;
   const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));
   const visibleReview = filteredReview.slice(0, visibleReviewCount);
   const objectiveCoverage = useMemo(() => {
@@ -262,6 +269,7 @@ export function GuestPractice({
     .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.question.id.localeCompare(b.question.id));
   const dueBatch = dueItems.slice(0, 5);
+  const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
   const reviewSignals = useMemo(
     () => reviewItems.map(({ question: q, attemptId, flagged, missed, dueAt }) => ({
       id: q.id,
@@ -355,13 +363,26 @@ export function GuestPractice({
     const gradingState = { deferred: false };
     return {
       retryMissed: async () => {
-        if (gradingState.deferred) throw new Error("Refresh exam corrections before retrying.");
+        if (gradingState.deferred) throw new Error("Verify the current answer key before retrying missed questions.");
         const item = await startGuestReview(course, [{ attemptId: selectedId }], currentBanks);
         openAttempt(item.id);
       },
-      load: async () => {
-        const attempt = await getGuestAttempt(course, selectedId, historicalObjectives, currentBanks);
+      verify: async () => {
+        const attempt = await verifyGuestAttempt(course, selectedId, historicalObjectives, currentBanks);
         if (!attempt) throw new Error("This saved guest attempt is unavailable in this browser.");
+        gradingState.deferred = Boolean(attempt.gradingDeferred);
+        return attempt;
+      },
+      load: async () => {
+        let attempt = await getGuestAttempt(course, selectedId, historicalObjectives, currentBanks);
+        if (!attempt) throw new Error("This saved guest attempt is unavailable in this browser.");
+        if (attempt.gradingDeferred && attempt.submittedAt === null) {
+          try {
+            attempt = await verifyGuestAttempt(course, selectedId, historicalObjectives, currentBanks) ?? attempt;
+          } catch {
+            // Keep the saved snapshot available; the exam retry action can verify again later.
+          }
+        }
         gradingState.deferred = Boolean(attempt.gradingDeferred);
         return attempt;
       },
@@ -426,7 +447,10 @@ export function GuestPractice({
     {section === "premade" &&
       <section className="panel practice-primary guest-primary" aria-labelledby="guest-practice-title">
         <h2 id="guest-practice-title">Choose an exam</h2>
-        {correctionsUnavailable ? <Notice error>Exam corrections are temporarily unavailable. Your saved work is still here.{" "}
+        {bankUnavailable ? <Notice error>The question bank is temporarily unavailable. Your saved work is still here.{" "}
+          <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
+          {practicePdf && <> · <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a></>}
+        </Notice> : correctionsUnavailable ? <Notice error>Exam corrections are temporarily unavailable. Your saved work is still here.{" "}
           <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
           {practicePdf && <> · <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a></>}
         </Notice> : !versions.length ? <Notice>No premade exams are available for this course yet.</Notice> : <div className="form-stack">
@@ -476,9 +500,8 @@ export function GuestPractice({
     </>}
 
     {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} historyCount={history.length} objectives={objectiveCoverage.length} />
+      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={loadingHistory ? "…" : history.length} objectives={objectiveCoverage.length} />
       {reviewSection === "queue" && <>
-      {!loadingHistory && <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} />}
       <section className="panel" aria-labelledby="guest-review-title">
         <div className="panel-split">
           <div>
@@ -528,6 +551,7 @@ export function GuestPractice({
             </Notice>
           </div>
         )}
+        {loadingHistory ? <Notice>Loading your review queue…</Notice> : <>
         <div className="filter-chips" role="group" aria-label="Filter guest review questions">
           {([["all", "All"], ["missed", "Missed"], ["flagged", "Flagged"]] as const).map(([value, label]) =>
             <button type="button" className="filter-chip" key={value} aria-pressed={filter === value} onClick={() => { navigate("queue", value); setVisibleReviewCount(10); }}>
@@ -538,9 +562,16 @@ export function GuestPractice({
           <ul className="content-list">{visibleReview.map((item, index) => {
             const canNote = item.missed || item.flagged;
             const noteId = `mistake:${item.attemptId}:${item.question.id}`;
-            const noteItem = study.items.find((entry) => entry.id === noteId);
+            const noteItem = study.itemsById.get(noteId);
             const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
             const noteOpen = canNote && Boolean(openNotes[noteId]);
+            const topicLabel = item.question.objectiveIds
+              .map((id) => objectiveTopicById.get(id) ?? id)
+              .filter((topic, idx, list) => list.indexOf(topic) === idx)
+              .join(" · ");
+            const primarySource = item.question.sources?.[0];
+            const sourceHref = primarySource ? sourceLink(course, primarySource) : undefined;
+            const sourceLabel = primarySource?.label;
             return <li className="review-row" key={item.question.id} data-review-index={index} tabIndex={-1}>
               <div className="review-row-main">
                 <div className="review-meta">
@@ -549,12 +580,14 @@ export function GuestPractice({
                     : <span className="status-tag correct"><CheckCircle2 size={12} aria-hidden="true" />Correct</span>}
                   {item.flagged && <span className="status-tag flagged"><Bookmark size={12} aria-hidden="true" />Flagged</span>}
                   {item.dueAt !== undefined && item.dueAt <= reviewClock && <span className="status-tag due"><Clock size={12} aria-hidden="true" />Due</span>}
-                  <span>Question {item.question.number}</span>
+                  <span>{topicLabel || `Question ${item.question.number}`}</span>
                 </div>
                 <strong className="review-stem">{item.question.stem}</strong>
               </div>
               <div className="review-row-actions">
                 <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id) + "&section=queue&filter=" + filter)}>Review answer</button>
+                {canNote && <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.question.stem}
+                  onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />}
                 <button className="icon-button" type="button" aria-pressed={item.flagged} title={item.flagged ? "Remove review flag" : "Flag for review"}
                   aria-label={(item.flagged ? "Remove flag from " : "Flag for review: ") + item.question.stem.slice(0, 100)}
                   disabled={loadingHistory || Boolean(flaggingId)} onClick={() => void toggleGuestFlag(item)}>
@@ -565,10 +598,8 @@ export function GuestPractice({
                   href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id)}>
                   <MessageCircle size={16} aria-hidden="true" />
                 </a>}
-                {canNote && <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.question.stem}
-                  onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />}
               </div>
-              {canNote && noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.question.id} stem={item.question.stem} study={study} />}
+              {canNote && noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.question.id} stem={item.question.stem} study={study} sourceHref={sourceHref} sourceLabel={sourceLabel} />}
             </li>;
           })}</ul>
           {filteredReview.length > visibleReviewCount && <button className="button secondary small" style={{ marginTop: ".75rem" }} type="button" onClick={() => {
@@ -577,31 +608,53 @@ export function GuestPractice({
             requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-review-index="' + next + '"]')?.focus());
           }}>Show {Math.min(10, filteredReview.length - visibleReviewCount)} more questions</button>}
         </> : <div className="empty"><h3>{reviewItems.length ? "No questions match this filter" : "Nothing waiting for review"}</h3><p>{reviewItems.length ? "Choose another filter to see your queue." : "Complete an exam or flag a question to build your review queue."}</p>{reviewItems.length ? <button type="button" className="button secondary small" onClick={() => navigate("queue", "all")}>Show all questions</button> : <a className="text-link" href={courseLink(course) + "?view=practice"}>Start practice</a>}</div>}
+        </>}
       </section>
-      {!loadingHistory && <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} />}
-
       </>}
+      {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : <>
+        <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} clock={reviewClock} hasDrills={hasDrills} customOnly={customOnly} />
+        <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} />
+      </>)}
       <div>
         {reviewSection === "objectives" && (
-          <ObjectivesMatrix
-            course={course}
-            items={objectiveCoverage}
-            canPracticeDrill={hasPremade}
-            busy={busy}
-            customOnly={customOnly}
-            headingId="guest-objectives-title"
-            onPractice={startQuickDrill}
-          />
+          <>
+            {bankUnavailable && !drillableIds.length && (
+              <div style={{ marginBottom: "1rem" }}>
+                <Notice error>
+                  <span className="notice-layout">
+                    <span>
+                      Objective drills are temporarily unavailable while the question bank cannot be reached. You can still build an AI exam or ask Tutor.
+                    </span>
+                    <span className="notice-actions">
+                      <button className="inline-action" type="button" onClick={() => location.reload()}>
+                        Retry
+                      </button>
+                    </span>
+                  </span>
+                </Notice>
+              </div>
+            )}
+            <ObjectivesMatrix
+              course={course}
+              items={objectiveCoverage}
+              canPracticeDrill={hasPremade}
+              busy={busy}
+              customOnly={customOnly}
+              showStudyPlan
+              headingId="guest-objectives-title"
+              onPractice={startQuickDrill}
+            />
+          </>
         )}
 
-        {reviewSection === "history" && <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
+        {reviewSection === "history" && (loadingHistory ? <Notice>Loading attempt history…</Notice> : <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{entry.submittedAt ? "Results" : "Resume"}</button>} />)}
       </div>
     </>}
   </div>;
 }
 
 function AttemptHistory({ attempts, open, course, loading }: {
-  attempts: GuestAttemptSummary[]; open: (id: string) => void; course: string; loading: boolean;
+  attempts: GuestAttemptSummary[]; open: (id: string, questionId?: string, reviewSectionParam?: "history" | "queue") => void; course: string; loading: boolean;
 }) {
   if (loading) return <p role="status" className="muted">Checking for saved attempts…</p>;
   if (!attempts.length) return null;
@@ -622,8 +675,8 @@ function AttemptHistory({ attempts, open, course, loading }: {
         </div>
         <div className="button-row" style={{ flex: "none" }}>
           {pct !== null && !item.needsRefresh && <span className={"status-tag " + tone}>{pct}%</span>}
-          <button className="button secondary small" type="button" onClick={() => open(item.id)}>
-            {item.needsRefresh && item.submittedAt ? "Retry" : item.submittedAt ? "Results" : "Resume"}
+          <button className="button secondary small" type="button" onClick={() => open(item.id, undefined, item.submittedAt ? "history" : undefined)}>
+            {item.submittedAt ? "Results" : "Resume"}
           </button>
         </div>
       </li>;
