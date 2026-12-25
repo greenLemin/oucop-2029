@@ -517,7 +517,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           menuItems.push({
             key: "result",
             label: "View result",
-            href: attemptLink(course, row.latestSubmittedAttemptId),
+            href: attemptLink(course, row.latestSubmittedAttemptId, { review: true }),
           });
         }
         if (row.status === "paused" && row.pause?.kind === "evidence" && row.readyCount > 0) {

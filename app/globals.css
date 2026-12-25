@@ -1472,6 +1472,14 @@
     background: var(--good);
   }
 
+  .progress-fill.caution {
+    background: var(--caution);
+  }
+
+  .progress-fill.danger {
+    background: var(--danger);
+  }
+
   .progress-fill.info {
     background: var(--info);
   }

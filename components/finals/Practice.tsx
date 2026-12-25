@@ -79,7 +79,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
       <a className="text-link" href={courseLink(course) + "?view=practice"}>Try again</a></Notice>}
     {expired && <div className="resume">
       <div><strong>Time ended</strong><p>{expired.title}</p></div>
-      <a className="button secondary" href={attemptLink(course, expired.id)}>View results</a>
+      <a className="button secondary" href={attemptLink(course, expired.id, { review: true })}>View results</a>
     </div>}
     {open && <div className="resume">
       <div><strong>{open.title} in progress</strong><p>{open.answered} of {open.total} answered</p></div>
@@ -340,7 +340,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                   <strong className="review-stem">{item.stem}</strong>
                 </div>
                 <div className="review-row-actions">
-                  <a className="button secondary small" href={attemptLink(course, item.attemptId) + "&section=queue&filter=" + filter + "&question=" + encodeURIComponent(item.id)}>
+                  <a className="button secondary small" href={attemptLink(course, item.attemptId, { review: true }) + "&section=queue&filter=" + filter + "&question=" + encodeURIComponent(item.id)}>
                     Review answer
                     <span className="sr-only"> for {item.stem.slice(0, 100)}</span>
                   </a>
@@ -385,7 +385,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
         />
       )}
 
-      {section === "history" && (historyError ? <section className="panel"><Notice error>{historyError}</Notice><button className="button secondary small" type="button" onClick={() => { setHistoryError(""); setHistoryRetry((n) => n + 1); }}>Retry history</button></section> : !history ? <Notice>Loading attempt history…</Notice> : <ReviewHistory attempts={history.attempts} more={history.more} paging={paging} loadMore={() => void moreHistory()} action={(entry) => <a className="button secondary small" href={attemptLink(course, entry.id) + "&section=history&filter=" + filter}>{entry.submittedAt ? "Results" : "Resume"}</a>} />)}
+      {section === "history" && (historyError ? <section className="panel"><Notice error>{historyError}</Notice><button className="button secondary small" type="button" onClick={() => { setHistoryError(""); setHistoryRetry((n) => n + 1); }}>Retry history</button></section> : !history ? <Notice>Loading attempt history…</Notice> : <ReviewHistory attempts={history.attempts} more={history.more} paging={paging} loadMore={() => void moreHistory()} action={(entry) => <a className="button secondary small" href={attemptLink(course, entry.id, { review: Boolean(entry.submittedAt) }) + "&section=history&filter=" + filter}>{entry.submittedAt ? "Results" : "Resume"}</a>} />)}
     </div>
   </div>;
 }

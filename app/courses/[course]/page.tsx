@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { chatAllowed } from "@/lib/chat/access";
 import { getAccount } from "@/app/account";
 import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
+import { CourseShell } from "@/components/finals/CourseShell";
 import { CourseWorkspace } from "@/components/finals/CourseWorkspace";
 import { GuestPractice } from "@/components/finals/GuestPractice";
 import { GuestMerge } from "@/components/finals/GuestMerge";
@@ -32,8 +33,8 @@ export async function generateMetadata({ params, searchParams }: PageProps): Pro
   const view = get("view");
   const attempt = get("attempt");
   if (view === "ask" || view === "tutor") return { title: `${catalog.title} · Tutor` };
-  if (attempt) return { title: `${catalog.title} · Exam focus` };
   if (view === "review") return { title: `${catalog.title} · Review` };
+  if (attempt) return { title: `${catalog.title} · Exam focus` };
   if (view === "materials") return { title: `${catalog.title} · Materials` };
   return { title: `${catalog.title} · Practice` };
 }
@@ -61,7 +62,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const current = tabs.find((tab) => tab === normalizedView) ?? (get("attempt") ? "practice" : defaultTab);
   const isTutor = current === "tutor" || current === "ask";
   const attemptId = get("attempt");
-  const inExamFocus = Boolean(attemptId) && !isTutor;
+  const inExamFocus = Boolean(attemptId) && !isTutor && current !== "review";
   const tabLink = (tab: typeof current) => path + (tab === defaultTab ? "" : "?view=" + tab);
   const returnParams = new URLSearchParams();
   for (const name of ["view", "attempt", "question", "focus", "tool", "section", "filter", "result"]) {
@@ -203,45 +204,29 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const guestObjectives = catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic }));
   const activeIds = new Set(objectives.map(o => o.id));
 
-  return (
-    <>
-      <SiteHeader
-        signedIn={Boolean(user)}
-        showChat={canChat}
-        returnTo={returnTo}
-        owner={Boolean(user && config.FINALS_MAINTENANCE === "true" && isOwner(user))}
-        currentCourse={{ id: course, title: catalog.title, code: catalog.code }}
-        courses={courseList}
-        focus={inExamFocus ? { label: catalog.title, href: get("section") === "history" || get("section") === "queue"
-          ? path + "?view=review&section=" + get("section") + (["missed", "flagged"].includes(get("filter") ?? "") ? "&filter=" + get("filter") : "")
-          : path + "?view=practice" } : undefined}
-      />
-      <main
-        className={
-          "frame course-page" +
-          (inExamFocus ? " focus-page" : "")
-        }
-        id="main-content"
-      >
-        {!inExamFocus && (
-          <div className="course-header-band" data-course={course}>
-            <div className="course-heading">
-              <CourseGlyph course={course} />
-              <div className="course-heading-copy">
-                <h1>{catalog.title}</h1>
-                {catalog.code && <span className="course-code">{catalog.code}</span>}
-              </div>
-            </div>
-            <nav aria-label="Course navigation" className="course-nav">
-              {tabs.map((tab) => (
-                <a key={tab} href={tabLink(tab)} aria-current={current === tab ? "page" : undefined}>
-                  {tab === "ask" ? "Tutor" : tab}
-                </a>
-              ))}
-            </nav>
-          </div>
-        )}
+  const focusContext = {
+    label: catalog.title,
+    href: get("section") === "history" || get("section") === "queue"
+      ? path + "?view=review&section=" + get("section") + (["missed", "flagged"].includes(get("filter") ?? "") ? "&filter=" + get("filter") : "")
+      : path + "?view=practice",
+  };
 
+  return (
+    <CourseShell
+      initialFocus={inExamFocus}
+      hasAttempt={Boolean(attemptId)}
+      signedIn={Boolean(user)}
+      showChat={canChat}
+      returnTo={returnTo}
+      owner={Boolean(user && config.FINALS_MAINTENANCE === "true" && isOwner(user))}
+      course={course}
+      courseTitle={catalog.title}
+      courseCode={catalog.code}
+      courses={courseList}
+      tabs={tabs}
+      initialTab={current}
+      focusContext={focusContext}
+    >
         {user ? (
           <>
             {!attemptId && <GuestMerge />}
@@ -303,7 +288,6 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
             )}
           </>
         )}
-      </main>
-    </>
+      </CourseShell>
   );
 }

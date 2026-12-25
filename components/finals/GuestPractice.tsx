@@ -125,8 +125,8 @@ export function GuestPractice({
     window.history.pushState({}, "", url);
   }, []);
 
-  const openAttempt = useCallback((id: string, questionId?: string) => {
-    const url = courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(id) +
+  const openAttempt = useCallback((id: string, questionId?: string, review = false) => {
+    const url = courseLink(course) + "?view=" + (review ? "review" : "practice") + "&attempt=" + encodeURIComponent(id) +
       (questionId ? "&question=" + encodeURIComponent(questionId) : "");
     location.assign(url);
   }, [course]);
@@ -554,7 +554,7 @@ export function GuestPractice({
                 <strong className="review-stem">{item.question.stem}</strong>
               </div>
               <div className="review-row-actions">
-                <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id) + "&section=queue&filter=" + filter)}>Review answer</button>
+                <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=review&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id) + "&section=queue&filter=" + filter)}>Review answer</button>
                 <button className="icon-button" type="button" aria-pressed={item.flagged} title={item.flagged ? "Remove review flag" : "Flag for review"}
                   aria-label={(item.flagged ? "Remove flag from " : "Flag for review: ") + item.question.stem.slice(0, 100)}
                   disabled={loadingHistory || Boolean(flaggingId)} onClick={() => void toggleGuestFlag(item)}>
@@ -594,14 +594,14 @@ export function GuestPractice({
           />
         )}
 
-        {reviewSection === "history" && <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
+        {reviewSection === "history" && <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=" + (entry.submittedAt ? "review" : "practice") + "&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
       </div>
     </>}
   </div>;
 }
 
 function AttemptHistory({ attempts, open, course, loading }: {
-  attempts: GuestAttemptSummary[]; open: (id: string) => void; course: string; loading: boolean;
+  attempts: GuestAttemptSummary[]; open: (id: string, questionId?: string, review?: boolean) => void; course: string; loading: boolean;
 }) {
   if (loading) return <p role="status" className="muted">Checking for saved attempts…</p>;
   if (!attempts.length) return null;
@@ -622,7 +622,7 @@ function AttemptHistory({ attempts, open, course, loading }: {
         </div>
         <div className="button-row" style={{ flex: "none" }}>
           {pct !== null && !item.needsRefresh && <span className={"status-tag " + tone}>{pct}%</span>}
-          <button className="button secondary small" type="button" onClick={() => open(item.id)}>
+          <button className="button secondary small" type="button" onClick={() => open(item.id, undefined, Boolean(item.submittedAt))}>
             {item.needsRefresh && item.submittedAt ? "Retry" : item.submittedAt ? "Results" : "Resume"}
           </button>
         </div>
