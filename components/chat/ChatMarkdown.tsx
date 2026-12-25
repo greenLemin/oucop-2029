@@ -446,6 +446,8 @@ export type ChatMarkdownProps = {
   className?: string;
 };
 
+const DISALLOWED_MARKDOWN_ELEMENTS = ["img"];
+
 const QUIZ_REMARK_PLUGINS = [remarkMath];
 const QUIZ_REHYPE_PLUGINS = [rehypeKatex];
 const QUIZ_COMPONENTS: Components = {
@@ -457,6 +459,7 @@ export const QuizText = memo(function QuizText({ text }: { text: string }) {
     <ReactMarkdown
       remarkPlugins={QUIZ_REMARK_PLUGINS}
       rehypePlugins={QUIZ_REHYPE_PLUGINS}
+      disallowedElements={DISALLOWED_MARKDOWN_ELEMENTS}
       components={QUIZ_COMPONENTS}
     >
       {text}
@@ -550,6 +553,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     <ReactMarkdown
       remarkPlugins={remarkPlugins}
       rehypePlugins={rehypePlugins}
+      disallowedElements={DISALLOWED_MARKDOWN_ELEMENTS}
       components={components}
     >
       {text}
