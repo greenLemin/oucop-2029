@@ -31,10 +31,13 @@
     "verify:corpus-snapshots": "tsx scripts/verify-corpus-snapshots.ts",
     "verify:chat-subrequests": "tsx scripts/verify-chat-subrequests.ts",
     "verify:quote-quality": "tsx scripts/verify-quote-quality.ts",
+    "verify:provider-transport": "tsx scripts/verify-provider-transport.ts",
+    "verify:study": "tsx scripts/verify-pk-finals.ts && tsx scripts/verify-public-health.ts && tsx scripts/verify-guest-merge.ts && tsx scripts/verify-guest-review-remap.ts && tsx scripts/verify-question-report-polling.ts && tsx scripts/verify-guest-step-store.ts && tsx scripts/verify-chat-upload-deletion.ts",
     "verify:static": "node scripts/run-verify.mjs --stage=static",
     "verify:offline": "node scripts/run-verify.mjs --stage=offline",
     "verify:dist": "node scripts/run-verify.mjs --stage=dist",
     "verify:ai-exam": "node scripts/run-verify.mjs",
+    "verify:production": "node scripts/verify-classmate-ready.mjs --base-url=https://oucop-2029.app && node scripts/verify-live-banks.mjs https://oucop-2029.app",
     "verify:preview": "npm run verify:classmate && npm run verify:chat && node scripts/migration/guest.mjs https://migration-oucop-2029.jacobalmeida200211.workers.dev"
   },
   "dependencies": {

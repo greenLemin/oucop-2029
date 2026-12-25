@@ -70,6 +70,48 @@ const OFFLINE_CHECKS = [
     args: ["scripts/verify-guest-practice.ts"],
   },
   {
+    name: "verify:pk-finals",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-pk-finals.ts"],
+  },
+  {
+    name: "verify:public-health",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-public-health.ts"],
+  },
+  {
+    name: "verify:guest-merge",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-guest-merge.ts"],
+  },
+  {
+    name: "verify:guest-review-remap",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-guest-review-remap.ts"],
+  },
+  {
+    name: "verify:question-report-polling",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-question-report-polling.ts"],
+  },
+  {
+    name: "verify:guest-step-store",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-guest-step-store.ts"],
+  },
+  {
+    name: "verify:chat-upload-deletion",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-chat-upload-deletion.ts"],
+  },
+  {
     name: "verify:catalog-loaders",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -122,6 +164,12 @@ const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-quote-quality.ts"],
+  },
+  {
+    name: "verify:provider-transport",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-provider-transport.ts"],
   },
 ];
 
@@ -460,7 +508,7 @@ async function main() {
   } else if (stage === "dist") {
     allResults.push(...(await runPool(DIST_CHECKS, phase3Concurrency, runStartMs)));
   } else {
-    // Phase 1: Run tsc --noEmit first at t=0 for ~7s feedback, then lint + all 15 offline suites in parallel
+    // Phase 1: Run tsc --noEmit first at t=0 for ~7s feedback, then lint + all offline suites in parallel
     console.log("\n-- Phase 1: Static & offline checks --");
     const [typecheck, ...restStatic] = STATIC_CHECKS;
     allResults.push(await runCheck(typecheck, runStartMs));
