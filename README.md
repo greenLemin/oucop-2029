@@ -1,14 +1,21 @@
 # OUCOP 2029
 
-[Cloudflare migration preview](https://migration-oucop-2029.jacobalmeida200211.workers.dev) · [Supabase project](https://supabase.com/dashboard/project/yeixenfglbqgzbyxfsoe)
+[Production](https://oucop-2029.app) · [Supabase project](https://supabase.com/dashboard/project/yeixenfglbqgzbyxfsoe)
 
 The original P2 Finals Launcher remains independent. This project uses Vinext on Cloudflare Workers, R2 for files and Supabase for Auth, PostgreSQL and hybrid search. Existing Sites identities, personal progress and private chats were excluded.
 
 ## Build and test
 
-Use Node 22.13 or later. Run `npm ci`, then `npm run verify:ai-exam` for the build, catalog, question, size, TypeScript, lint and deployment dry-run checks. Vite and the Cloudflare plugin create `dist/server/index.js`, `dist/client` and the Wrangler deployment configuration. Run `npm run dev` with local bindings for development. Local R2 starts empty.
+The release suite runs on Node 24. Run `npm ci`, then `npm run verify:ai-exam` for the build, catalog, question, size, TypeScript, lint and deployment dry-run checks. Vite and the Cloudflare plugin create `dist/server/index.js`, `dist/client` and the Wrangler deployment configuration. Run `npm run dev` with local bindings for development. Local R2 starts empty.
 
-`npm run verify:preview` exercises live services. It downloads and hashes all PDFs, creates and removes a temporary account, tests guest import and signed-in study, probes the embedding provider and generates a small guest exam per course. OU calls consume quota. The older Sites and D1 fixture scripts are historical and excluded from these commands.
+`npm run verify:preview` exercises live services. It downloads and hashes all PDFs, creates and removes a temporary account, tests guest import and signed-in study, probes the embedding provider and generates a small guest exam per course. OU calls consume quota. Use the version URL directly when testing a release candidate. The migration preview alias may point at an older build.
+
+Run `npm run verify:production` for read-only checks of production PDFs, course availability, all exam versions and drill pools. The following tests create temporary accounts or guest records and use live AI quota. Set `ORIGIN` to the OUCOP version URL or production origin without a trailing slash.
+
+```sh
+node --env-file=.dev.vars scripts/migration/verify.mjs "$ORIGIN" --ai --embedding
+node scripts/migration/guest.mjs "$ORIGIN"
+```
 
 ## Runtime settings
 
@@ -33,9 +40,9 @@ Cloudflare binds `COURSE_PDFS` to the private bucket `course-pdfs`. Preserve das
 | FINALS_QUESTION_REPORT_AUTO | true |
 | FINALS_STORAGE_GC_DRY_RUN | Optional; set `true` to log storage GC candidate counts without mutating R2 or Postgres |
 
-The preview includes the five new Supabase and signing settings. For an authorized production rollout, promote the tested Worker version with its bindings, or supply the same settings before an independent deployment. Cloudflare Builds follows main. Set the Supabase Auth site URL and exact allowed sign-in redirect to the production origin and its `/signin` path at cutover. Keep the preview redirect only while in use.
+The production sign-in redirect is `https://oucop-2029.app/signin`. Verify the active Cloudflare build triggers before publishing. At the parity review there was no automatic build on push. Run `npx wrangler versions upload --keep-vars` from the verified build and test the returned URL. Record the previous live version and traffic split. Use `npx wrangler versions deploy VERSION_ID@100% --yes` with the tested ID and confirm the custom domain and live version. For recovery, promote the previous compatible version and retain new study records. Version promotion leaves routes and schedules separate. Review storage cleanup in dry-run mode before enabling the two schedules in wrangler.jsonc.
 
-Guests keep progress in browser storage. Sign-in uses verified Supabase email accounts and secure HttpOnly cookies. To grant administration, verify the intended account UUID and set `app_metadata.oucop_admin` to boolean true via the trusted Supabase Admin API. User-editable metadata cannot grant access. Private Chat requires that role and the private Chat flag. Maintenance remains closed. No permanent administrator was provisioned.
+Guests keep progress in browser storage. Sign-in uses verified Supabase email accounts and secure HttpOnly cookies. To grant administration, verify the intended account UUID and set `app_metadata.oucop_admin` to boolean true via the trusted Supabase Admin API. User-editable metadata cannot grant access. Private Chat requires that role and the private Chat flag. Maintenance remains closed.
 
 ## Data operations
 
@@ -66,7 +73,11 @@ node --env-file=.dev.vars scripts/migration/embed.mjs
 
 The import scripts target this catalog snapshot. For a different catalog, review OCR decisions and start with fresh staging and chunk IDs. Reusing IDs for changed text can misalign existing embeddings. The admin corpus replacement transaction invalidates changed course vectors. Rerun embedding generation after replacement.
 
-## Migration results
+## Database updates
+
+For the existing project, compare the remote migration names and definitions with the SQL files before applying missing changes. The parity release applied 006 through 009 for search filtering, AI admission and study operations, storage cleanup indexing, and catalog reads. Four noncontent chunks were excluded. All 9,433 remaining chunks had embeddings when verified.
+
+## Historical migration results
 
 Cloudflare build 051aba19-cc06-42ec-b30a-78bb93e7c6e1 compiled successfully. Its deploy failed with error 10181 because DB referenced 00000000-0000-4000-8000-000000000000. The new deployment configuration removes D1 and uses the correct Worker and R2 names.
 
