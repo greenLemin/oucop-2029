@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { ChevronDown, Search } from "lucide-react";
 import type { CustomFocus, CustomSettings } from "@/lib/finals/custom-types";
 import type { DocumentSummary, Objective } from "@/lib/finals/types";
+import { FEEDBACK_FIELD_LABEL, FEEDBACK_MODE_OPTIONS, feedbackModeLabel } from "@/lib/finals/feedback-mode";
 import { sourceLink } from "@/lib/finals/links";
 
 export function estimateBuildTime(total: number): string {
@@ -94,7 +95,7 @@ export function formatExamSettingsSummary({
   minutes: string;
   title: string;
 }): string {
-  const feedbackLabel = mode === "study" ? "After each question" : "After submission";
+  const feedbackLabel = feedbackModeLabel(mode);
   const timerLabel = minutes ? `${minutes} min` : "Untimed";
   const trimmedTitle = title.trim();
   const titleLabel = trimmedTitle ? trimmedTitle : "Optional title";
@@ -482,15 +483,18 @@ export function ExamSettingsDisclosure({
         </label>
         <div className="form-pair">
           <label className="field">
-            Feedback
+            {FEEDBACK_FIELD_LABEL}
             <select
               value={mode}
               onChange={(event) =>
                 onModeChange(event.target.value === "study" ? "study" : "exam")
               }
             >
-              <option value="exam">After submission</option>
-              <option value="study">After each question</option>
+              {FEEDBACK_MODE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
             </select>
           </label>
           <label className="field">
