@@ -1,4 +1,3 @@
-import { findDocument } from "./catalog";
 import { normalizedQuote } from "./source-quote";
 import { ftsWordPattern, normalizeFtsText } from "../fts-query";
 import type { CourseData, CoursePage, Document, Source } from "./types";
@@ -143,11 +142,4 @@ export function findEvidence(
     text: excerpt(page.text, words, opts.maxExcerptChars),
     source: { documentId: doc.id, page: page.page, label: doc.title + " · p. " + page.page },
   }));
-}
-
-export function lookupMaterial(data: CourseData, documentId: string, page: number) {
-  const document = findDocument(data, documentId);
-  const found: CoursePage | undefined = data.pages.find((item) => item.documentId === documentId && item.page === page);
-  if (!document || !found) return null;
-  return { text: excerpt(found.text, [], 1450), title: document.title };
 }
