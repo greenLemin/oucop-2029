@@ -25,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { parseCoursePdfHref } from "@/lib/finals/links";
+import { filterReferencedCitations } from "@/lib/chat/citations";
 import { SaveResponse, cardLines, type Library } from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import {
@@ -234,6 +235,11 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
   const showThinking =
     m.role === "assistant" &&
     (Boolean(thinkingText) || (isStreamingThis && !m.text));
+  const displayedCitations = useMemo(() => {
+    if (!m.citations?.length) return [];
+    if (!isStreamingThis) return m.citations;
+    return filterReferencedCitations(m.text, m.citations);
+  }, [m.citations, m.text, isStreamingThis]);
 
   if (m.role === "user") {
     return (
@@ -334,10 +340,10 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
         {m.status === "complete" && m.text && (!m.quiz || m.quiz.attempt) && (
           <SaveResponse library={library} m={m} follow={onFollow} />
         )}
-        {m.citations?.length ? (
+        {displayedCitations.length ? (
           <div className="chat-citations" role="group" aria-label="Sources">
             <div className="chat-citation-pills">
-              {m.citations.map((c) => {
+              {displayedCitations.map((c) => {
                 const parsedPdf = parseCoursePdfHref(c.href);
                 const label = formatCitationLabel(
                   cleanSourceLabel(c.label) || "Source",
@@ -380,10 +386,10 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                 );
               })}
             </div>
-            {m.citations.some((c) => c.excerpt) && (
+            {displayedCitations.some((c) => c.excerpt) && (
               <details className="chat-citation-passages">
                 <summary>Inspect cited passages</summary>
-                {m.citations
+                {displayedCitations
                   .filter((c) => c.excerpt)
                   .map((c) => {
                     const parsedPdf = parseCoursePdfHref(c.href);
@@ -598,6 +604,16 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
 
         {!isStreamingThis && (
           <div className="chat-turn-actions">
+            {(m.status === "cancelled" || m.status === "interrupted") && (
+              <span
+                className={
+                  "chat-turn-status" +
+                  (m.status === "interrupted" ? " is-interrupted" : " is-stopped")
+                }
+              >
+                {m.status === "cancelled" ? "Stopped" : "Interrupted"}
+              </span>
+            )}
             <BranchSwitcher
               messageId={m.id}
               siblingMap={siblingMap}

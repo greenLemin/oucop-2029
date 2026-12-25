@@ -1,12 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
-const base = process.argv[2];
-if (
-  !/^https:\/\/[a-z0-9-]+-oucop-2029\.jacobalmeida200211\.workers\.dev$/.test(
-    base,
-  )
-)
-  throw Error("Preview required");
+import { verificationTarget } from "./verification-target.mjs";
+const base = verificationTarget(process.argv[2]);
 for (const file of readdirSync("data").filter(
   (f) => !["edition-pages.json", "calculation-templates.json"].includes(f),
 )) {
@@ -31,6 +26,7 @@ for (const file of readdirSync("data").filter(
     if (!r.ok) throw Error(course + " " + r.status + " " + result.error);
     return result;
   }
+  let cleanup;
   try {
     const initial = await call({
       action: "create",
@@ -45,6 +41,7 @@ for (const file of readdirSync("data").filter(
         grounded: true,
       },
     });
+    cleanup = initial.continuation;
     let result = initial;
     for (let i = 0; i < 12 && result.build.status === "building"; i++) {
       const step = {
@@ -63,9 +60,13 @@ for (const file of readdirSync("data").filter(
       if (!i) assert.deepEqual(await call(step), result);
     }
     assert.ok(result.artifact && result.build.readyCount === 1);
-    await call({ action: "delete", continuation: initial.continuation });
+    const artifact = JSON.parse(Buffer.from(result.artifact.split(".")[0], "base64url"));
+    assert.equal(artifact.questions.length, 1);
+    assert.ok(artifact.questions[0].sources?.length, "Generated question has no course references");
   } catch (error) {
     console.error(course, error.message);
     process.exitCode = 1;
+  } finally {
+    if (cleanup) await call({ action: "delete", continuation: cleanup });
   }
 }
