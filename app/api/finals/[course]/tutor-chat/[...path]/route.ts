@@ -17,6 +17,7 @@ async function handle(request: Request, context: { params: Promise<{ course: str
     const session = account ? undefined : await guestSession(request);
     const scope = {
       course, title: catalog.title, guest: !account,
+      tier: account ? ("tutor-account" as const) : ("guest" as const),
       user: account?.userId ?? guestQuotaId(session!),
     };
     const response = await chatAction(request, path, tutorOwner(scope), scope);

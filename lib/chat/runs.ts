@@ -1,14 +1,11 @@
 import { z } from "zod";
-import type { TutorScope } from "./tutor";
+import { tutorQuotaTier, type TutorScope } from "./tutor";
 import {directions} from "./study";
 import {verifyQuiz} from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
-import { admitGuestChatWrite } from "@/lib/finals/ai-admission";
+import { admitGuestChatWrite, admitTutorAccountWrite } from "@/lib/finals/ai-admission";
 import { settleCleanup, waitUntil } from "@/lib/worker-context";
-import {
-  GUEST_MAX_ANSWER_CHARS,
-  GUEST_MAX_REASONING_CHARS,
-} from "./guest-limits";
+import { quotaPolicyForTier } from "./guest-limits";
 import { fitContext, jsonOutput } from "./context";
 import { auxiliaryEffort, chatConfiguration, type ChatModel } from "./models";
 import {
@@ -347,25 +344,38 @@ async function startRunWithinBudget(
   const timingStartedAt = Date.now();
   const stopper = new AbortController();
   const signal = AbortSignal.any([request.signal, timing, stopper.signal]);
-  const guest = Boolean(tutor?.guest);
-  const answerLimit = guest ? GUEST_MAX_ANSWER_CHARS : defaultAnswerLimit;
-  const reasoningLimit = guest
-    ? GUEST_MAX_REASONING_CHARS
+  const tier = tutorQuotaTier(tutor);
+  const policy = quotaPolicyForTier(tier);
+  const capped = policy !== null;
+  const storageLimitMessage =
+    tier === "guest"
+      ? "Guest chat storage limit reached. Delete an old chat or sign in for more space."
+      : "Tutor Chat storage limit reached. Delete old threads to free space.";
+  const answerLimit = policy ? policy.maxAnswerChars : defaultAnswerLimit;
+  const reasoningLimit = policy
+    ? policy.maxReasoningChars
     : defaultReasoningLimit;
   const run = await beginRun(
     owner,
     threadId,
     options,
     undefined,
-    guest,
-    guest
+    tier,
+    tier === "guest"
       ? async () => {
           await admitGuestChatWrite({
             user: tutor!.user,
             clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
           });
         }
-      : undefined,
+      : tier === "tutor-account"
+        ? async () => {
+            await admitTutorAccountWrite({
+              user: tutor!.user,
+              clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+            });
+          }
+        : undefined,
     true,
   );
   if (run.replay) return replayRun(request, run);
@@ -384,7 +394,7 @@ async function startRunWithinBudget(
   let finalizing = false;
   let heartbeatTask: Promise<void> | null = null;
   let heartbeatFailure: FinalsError | undefined;
-  const postStreamReserve = guest ? 6 : 4;
+  const postStreamReserve = capped ? 6 : 4;
   const clearHeartbeatTimer = () => {
     if (heartbeatTimer !== undefined) {
       clearTimeout(heartbeatTimer);
@@ -450,7 +460,7 @@ async function startRunWithinBudget(
         if (result.completed) return;
         if (result.rejected) {
           heartbeatFailure = new FinalsError(
-            "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
+            storageLimitMessage,
             429,
           );
           finalized = true;
@@ -517,7 +527,7 @@ async function startRunWithinBudget(
         citations,
         quizEligible,
       },
-      guest,
+      tier,
     );
   void writer.closed.catch(() => {
     cancelled = true;
@@ -588,14 +598,14 @@ async function startRunWithinBudget(
             void emitStatus().catch(() => {});
           },
         }),
-        guest
+        capped && skillSnapshot.length > 0
           ? snapshotRunSkills(
               owner,
               threadId,
               options.id,
               skillSnapshot,
               run.assistantId,
-              guest,
+              tier,
             )
           : Promise.resolve(true),
       ]);
@@ -719,7 +729,7 @@ async function startRunWithinBudget(
             questions,
             citations: [],
           },
-          guest,
+          tier,
         );
         text = parsed.data.title;
         await emit("delta", { text });
@@ -790,11 +800,11 @@ async function startRunWithinBudget(
       clearHeartbeatTimer();
       const completed = await save("complete", quizEligible);
       finalized =
-        completed.saved || completed.completed || completed.rejected || !guest;
+        completed.saved || completed.completed || completed.rejected || !capped;
       stopHeartbeat();
-      if (!completed.saved && !completed.completed && guest) {
+      if (!completed.saved && !completed.completed && capped) {
         throw new FinalsError(
-          "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
+          storageLimitMessage,
           429,
         );
       }

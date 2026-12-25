@@ -12,6 +12,7 @@ type Submission = {
   isDueDrill: boolean;
   state: AttemptState;
   questions: Question[];
+  allowReflag?: boolean;
 };
 
 export type ReviewStateRow = {
@@ -43,7 +44,8 @@ const advanceCondition = `(
 
 export function reviewSubmissionStatements(scope: Scope, submission: Submission) {
   const database = db();
-  const { id, submittedAt, isDueDrill, questions, state } = submission;
+  const { id, submittedAt, isDueDrill, questions, state, allowReflag = false } = submission;
+  const allowReflagFlag = Number(allowReflag);
   const flagged = new Set(state.flags);
   const statements: import("@/db").Statement[] = [];
 
@@ -75,19 +77,25 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
       ON CONFLICT(user_id, course, question_id) DO UPDATE SET
         attempt_id=excluded.attempt_id,
         flagged=CASE
+          WHEN ?=1 AND excluded.flagged=1 THEN 1
           WHEN finals_review_state.explicit_flag=1 THEN finals_review_state.flagged
           ELSE GREATEST(finals_review_state.flagged, excluded.flagged)
+        END,
+        explicit_flag=CASE
+          WHEN ?=1 AND excluded.flagged=1 THEN 0
+          ELSE finals_review_state.explicit_flag
         END,
         missed=excluded.missed,
         due_at=CASE
           WHEN excluded.missed=1 THEN excluded.due_at
           WHEN ${advanceCondition} THEN excluded.last_submission_at + CASE WHEN finals_review_state.streak=0 THEN ? ELSE ? END
-          WHEN finals_review_state.flagged=0 AND finals_review_state.explicit_flag=1 THEN finals_review_state.due_at
+          WHEN finals_review_state.flagged=0 AND finals_review_state.explicit_flag=1 AND (?=0 OR excluded.flagged=0) THEN finals_review_state.due_at
           ELSE COALESCE(finals_review_state.due_at, excluded.due_at)
         END,
         due_from_flag=CASE
           WHEN excluded.missed=1 OR ${advanceCondition} THEN 0
-          WHEN finals_review_state.due_at IS NOT NULL OR finals_review_state.explicit_flag=1 THEN finals_review_state.due_from_flag
+          WHEN finals_review_state.due_at IS NOT NULL
+            OR (finals_review_state.explicit_flag=1 AND (?=0 OR excluded.flagged=0)) THEN finals_review_state.due_from_flag
           ELSE excluded.due_from_flag
         END,
         streak=CASE
@@ -100,7 +108,7 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
       WHERE (finals_review_state.last_submission_at, finals_review_state.last_submission_id)
         < (excluded.last_submission_at, excluded.last_submission_id)
     `).bind(...values, id, scope.user, scope.course, submittedAt, isDueDrill ? day : 0, Number(isDueDrill), 3 * day,
-      Number(isDueDrill), Number(isDueDrill), 3 * day, 7 * day));
+      Number(isDueDrill), Number(isDueDrill), allowReflagFlag, allowReflagFlag, 3 * day, 7 * day, allowReflagFlag, allowReflagFlag));
 
     // A newer answer owns the grading state. Backfill flags from legacy (0) and pending (2) unsynced attempts independently.
     if (legacyFlags.length) statements.push(database.prepare(`
@@ -121,10 +129,6 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
     WHERE id=? AND user_id=? AND course=? AND submitted_at=? AND review_synced<>1
   `).bind(id, scope.user, scope.course, submittedAt));
   return statements;
-}
-
-export async function recordReviewSubmission(scope: Scope, submission: Submission) {
-  await db().batch(reviewSubmissionStatements(scope, submission));
 }
 
 export async function syncReviewHistory(scope: Scope, loadQuestions: (attemptId: string) => Promise<Question[]>) {

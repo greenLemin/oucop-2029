@@ -1,20 +1,13 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
   GUEST_CHAT_TTL_MS,
-  GUEST_MAX_CHUNK_CHARS,
-  GUEST_MAX_CHUNKS,
-  GUEST_MAX_EXTRACT_OFFSET,
-  GUEST_MAX_EXTRACT_PAGES,
-  GUEST_MAX_FILE_BYTES,
-  GUEST_MAX_FILES,
-  GUEST_MAX_OWNER_BYTES,
   GUEST_OWNER_LIKE,
   GUEST_UPLOAD_RESERVATION_TTL_MS,
   activeGuestAttachmentSql,
-  guestMaxGlobalBytes,
-  guestMaxGlobalChunkChars,
-  guestMaxGlobalChunks,
   guestQuotaLock,
+  ownerMatcherForTier,
+  quotaPolicyForTier,
+  type ChatQuotaTier,
   type QuotaSql,
 } from "./guest-limits";
 import {
@@ -63,7 +56,8 @@ type StaleUpload = {
   state: string | null;
 };
 
-export async function purgeExpiredGuestUploads(
+export async function purgeExpiredUploads(
+  ownerLike = GUEST_OWNER_LIKE,
   now = Date.now(),
   limit = 5,
 ) {
@@ -80,7 +74,7 @@ export async function purgeExpiredGuestUploads(
        )
        ORDER BY a.created_at LIMIT ?`,
     )
-    .bind(GUEST_OWNER_LIKE, cutoff, cutoff, cutoff, limit)
+    .bind(ownerLike, cutoff, cutoff, cutoff, limit)
     .all<StaleUpload>();
   let removed = 0;
   for (const row of results) {
@@ -179,6 +173,12 @@ export async function purgeExpiredGuestUploads(
   }
   return removed;
 }
+export async function purgeExpiredGuestUploads(
+  now = Date.now(),
+  limit = 5,
+) {
+  return purgeExpiredUploads(GUEST_OWNER_LIKE, now, limit);
+}
 export function listAttachmentsStatement(thread: string, user: string) {
   return db()
     .prepare(
@@ -198,7 +198,7 @@ export async function uploadAttachment(
   request: Request,
   thread: string,
   user: string,
-  guest = false,
+  tier: ChatQuotaTier = "private-chat",
   beforeWrite?: () => Promise<void>,
 ) {
   await owned(thread, user);
@@ -223,104 +223,134 @@ export async function uploadAttachment(
   if (!name || !allowed || !request.body)
     throw new FinalsError("Choose a supported file.", 415);
   const length = Number(request.headers.get("content-length"));
-  const maxFile = guest ? GUEST_MAX_FILE_BYTES : MAX_FILE;
-  if (
-    /\.(png|jpe?g|webp|gif)$/i.test(name) &&
-    length > Math.min(8 * 1024 * 1024, maxFile)
-  )
+  const policy = quotaPolicyForTier(tier);
+  const maxFile = policy ? policy.maxFileBytes : MAX_FILE;
+  const maxImage = Math.min(8 * 1024 * 1024, maxFile);
+  if (/\.(png|jpe?g|webp|gif)$/i.test(name) && length > maxImage)
     throw new FinalsError(
-      guest
+      tier === "guest"
         ? "Guest files must be 5 MiB or smaller."
-        : "Images must be 8 MiB or smaller.",
+        : `Images must be ${Math.max(1, Math.floor(maxImage / (1024 * 1024)))} MiB or smaller.`,
       413,
     );
   if (!Number.isSafeInteger(length) || length <= 0 || length > maxFile)
     throw new FinalsError(
-      guest
+      tier === "guest"
         ? "Guest files must be between 1 byte and 5 MiB."
-        : "Files must be between 1 byte and 25 MiB.",
+        : tier === "tutor-account"
+          ? `Tutor Chat files must be between 1 byte and ${Math.max(1, Math.floor(maxFile / (1024 * 1024)))} MiB.`
+          : "Files must be between 1 byte and 25 MiB.",
       413,
     );
   await beforeWrite?.();
+  if (policy && policy.tier !== "guest")
+    await purgeExpiredUploads(policy.globalOwnerLike).catch(() => {});
   const id = crypto.randomUUID(),
-    key = `${guest ? "guest-chat" : "private-chat"}/${crypto.randomUUID()}/${id}`;
+    prefix = policy ? policy.r2Prefix : "private-chat",
+    key = `${prefix}/${crypto.randomUUID()}/${id}`;
   const created = Date.now();
   const cutoff = created - GUEST_UPLOAD_RESERVATION_TTL_MS;
   const threadCutoff = created - GUEST_CHAT_TTL_MS;
   const active = activeGuestAttachmentSql("a");
-  const reservation = guest
-    ? (
-        await db().batch([
-          guestQuotaLock(),
-          db()
-            .prepare(
-              `INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at)
-               SELECT ?, ?, ?, ?, ?, ?, ?, 'uploading', NULL, ?
-               WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting')
-                 AND (SELECT COUNT(*) FROM chat_attachments a JOIN chat_threads t ON t.id = a.thread_id WHERE a.user_id = ? AND t.updated_at >= ? AND ${active}) < ?
-                 AND (SELECT COALESCE(SUM(a.size), 0) FROM chat_attachments a JOIN chat_threads t ON t.id = a.thread_id WHERE a.user_id = ? AND t.updated_at >= ? AND ${active}) + ? <= ?
-                 AND (SELECT COALESCE(SUM(a.size), 0) FROM chat_attachments a JOIN chat_threads t ON t.id = a.thread_id WHERE a.user_id LIKE ? AND t.updated_at >= ? AND ${active}) + ? <= ?`,
-            )
-            .bind(
-              id,
-              thread,
-              user,
-              name,
-              mime,
-              length,
-              key,
-              created,
-              thread,
-              user,
-              user,
-              threadCutoff,
-              cutoff,
-              cutoff,
-              cutoff,
-              GUEST_MAX_FILES,
-              user,
-              threadCutoff,
-              cutoff,
-              cutoff,
-              cutoff,
-              length,
-              GUEST_MAX_OWNER_BYTES,
-              GUEST_OWNER_LIKE,
-              threadCutoff,
-              cutoff,
-              cutoff,
-              cutoff,
-              length,
-              guestMaxGlobalBytes(),
-            ),
-        ])
-      )[1]
-    : await db()
-        .prepare(
-          "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at) SELECT ?, ?, ?, ?, ?, ?, ?, 'uploading', NULL, ? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id = ? AND user_id = ?) < ?",
-        )
-        .bind(
-          id,
-          thread,
-          user,
-          name,
-          mime,
-          length,
-          key,
-          created,
-          thread,
-          user,
-          thread,
-          user,
-          MAX_FILES,
-        )
-        .run();
+  let reservation;
+  if (policy) {
+    const ownerMatch = ownerMatcherForTier(policy.tier, user, "a.user_id");
+    const isGuest = policy.tier === "guest";
+    const threadJoin = isGuest ? " JOIN chat_threads t ON t.id = a.thread_id" : "";
+    const threadFilter = isGuest ? " AND t.updated_at >= ?" : "";
+    const threadArgs = isGuest ? [threadCutoff] : [];
+    const globalFileClause =
+      policy.maxGlobalFiles !== null
+        ? ` AND (SELECT COUNT(*) FROM chat_attachments a${threadJoin} WHERE a.user_id LIKE ?${threadFilter} AND ${active}) < ?`
+        : "";
+    const globalFileArgs =
+      policy.maxGlobalFiles !== null
+        ? [
+            policy.globalOwnerLike,
+            ...threadArgs,
+            cutoff,
+            cutoff,
+            cutoff,
+            policy.maxGlobalFiles,
+          ]
+        : [];
+    reservation = (
+      await db().batch([
+        guestQuotaLock(),
+        db()
+          .prepare(
+            `INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at)
+             SELECT ?, ?, ?, ?, ?, ?, ?, 'uploading', NULL, ?
+             WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting')
+               AND (SELECT COUNT(*) FROM chat_attachments a${threadJoin} WHERE ${ownerMatch.sql}${threadFilter} AND ${active}) < ?
+               AND (SELECT COALESCE(SUM(a.size), 0) FROM chat_attachments a${threadJoin} WHERE ${ownerMatch.sql}${threadFilter} AND ${active}) + ? <= ?${globalFileClause}
+               AND (SELECT COALESCE(SUM(a.size), 0) FROM chat_attachments a${threadJoin} WHERE a.user_id LIKE ?${threadFilter} AND ${active}) + ? <= ?`,
+          )
+          .bind(
+            id,
+            thread,
+            user,
+            name,
+            mime,
+            length,
+            key,
+            created,
+            thread,
+            user,
+            ownerMatch.value,
+            ...threadArgs,
+            cutoff,
+            cutoff,
+            cutoff,
+            policy.maxFiles,
+            ownerMatch.value,
+            ...threadArgs,
+            cutoff,
+            cutoff,
+            cutoff,
+            length,
+            policy.maxOwnerBytes,
+            ...globalFileArgs,
+            policy.globalOwnerLike,
+            ...threadArgs,
+            cutoff,
+            cutoff,
+            cutoff,
+            length,
+            policy.maxGlobalBytes,
+          ),
+      ])
+    )[1];
+  } else {
+    reservation = await db()
+      .prepare(
+        "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at) SELECT ?, ?, ?, ?, ?, ?, ?, 'uploading', NULL, ? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id = ? AND user_id = ?) < ?",
+      )
+      .bind(
+        id,
+        thread,
+        user,
+        name,
+        mime,
+        length,
+        key,
+        created,
+        thread,
+        user,
+        thread,
+        user,
+        MAX_FILES,
+      )
+      .run();
+  }
   if (!reservation?.meta.changes)
     throw new FinalsError(
-      guest
+      tier === "guest"
         ? "Guest file storage limit reached. Delete an existing file or sign in for more space."
-        : "A chat can have up to 50 files.",
-      guest ? 429 : 400,
+        : tier === "tutor-account"
+          ? "Tutor Chat file storage limit reached. Delete old threads or files to free space."
+          : "A chat can have up to 50 files.",
+      policy ? 429 : 400,
     );
   try {
     if (length <= 8 * 1024 * 1024) {
@@ -379,7 +409,7 @@ export async function uploadAttachment(
       id,
       key,
       name,
-      guest ? { owner: user, maxChunks: GUEST_MAX_CHUNKS } : undefined,
+      policy ? { owner: user, tier: policy.tier } : undefined,
     );
     return presentAttachment({
       id,
@@ -575,13 +605,15 @@ export type ExtractPage = {
   locator?: { page?: number; slide?: number; section?: string };
 };
 
-function guestChunkQuotaSql(
+function chunkQuotaSql(
+  tier: "guest" | "tutor-account",
   owner: string,
   excludeRange: { attachmentId: string; start?: number; end?: number },
   incomingCount: number,
   incomingChars: number,
-  maxChunks = GUEST_MAX_CHUNKS,
 ): QuotaSql {
+  const policy = quotaPolicyForTier(tier)!;
+  const ownerMatch = ownerMatcherForTier(tier, owner, "a.user_id");
   const args: unknown[] = [];
   const exclusion = () => {
     if (
@@ -598,32 +630,37 @@ function guestChunkQuotaSql(
     args.push(excludeRange.attachmentId);
     return " AND c.attachment_id!=?";
   };
+  const isGuest = policy.tier === "guest";
   const threadCutoff = Date.now() - GUEST_CHAT_TTL_MS;
   const ownerClause = (metric: string) => {
-    let sql = `(SELECT ${metric} FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id JOIN chat_threads t ON t.id=a.thread_id WHERE a.user_id=? AND t.updated_at>=?`;
-    args.push(owner, threadCutoff);
+    let sql = isGuest
+      ? `(SELECT ${metric} FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id JOIN chat_threads t ON t.id=a.thread_id WHERE ${ownerMatch.sql} AND t.updated_at>=?`
+      : `(SELECT ${metric} FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${ownerMatch.sql}`;
+    args.push(ownerMatch.value);
+    if (isGuest) args.push(threadCutoff);
     sql += exclusion() + ")";
     return sql;
   };
   const globalClause = (metric: string) => {
-    let sql = `(SELECT ${metric} FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id JOIN chat_threads t ON t.id=a.thread_id WHERE t.owner_id LIKE ? AND t.updated_at>=?`;
-    args.push(GUEST_OWNER_LIKE, threadCutoff);
+    let sql = `(SELECT ${metric} FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id JOIN chat_threads t ON t.id=a.thread_id WHERE t.owner_id LIKE ?${isGuest ? " AND t.updated_at>=?" : ""}`;
+    args.push(policy.globalOwnerLike);
+    if (isGuest) args.push(threadCutoff);
     sql += exclusion() + ")";
     return sql;
   };
   const parts: string[] = [];
   parts.push(`${ownerClause("COUNT(*)")}+?<=?`);
-  args.push(incomingCount, maxChunks);
+  args.push(incomingCount, policy.maxChunks);
   parts.push(
     `${ownerClause("COALESCE(SUM(length(c.content)),0)")}+?<=?`,
   );
-  args.push(incomingChars, GUEST_MAX_CHUNK_CHARS);
+  args.push(incomingChars, policy.maxChunkChars);
   parts.push(`${globalClause("COUNT(*)")}+?<=?`);
-  args.push(incomingCount, guestMaxGlobalChunks());
+  args.push(incomingCount, policy.maxGlobalChunks);
   parts.push(
     `${globalClause("COALESCE(SUM(length(c.content)),0)")}+?<=?`,
   );
-  args.push(incomingChars, guestMaxGlobalChunkChars());
+  args.push(incomingChars, policy.maxGlobalChunkChars);
   return { sql: parts.join(" AND "), args };
 }
 
@@ -670,7 +707,7 @@ export async function saveExtractedPages(
   pages: ExtractPage[],
   offset: number,
   done: boolean,
-  guest = false,
+  tier: ChatQuotaTier = "private-chat",
   beforeWrite?: () => Promise<void>,
 ) {
   await owned(thread, user);
@@ -696,15 +733,18 @@ export async function saveExtractedPages(
     )
   )
     throw new FinalsError("Invalid extracted pages.");
+  const policy = quotaPolicyForTier(tier);
   if (
-    guest &&
-    (offset > GUEST_MAX_EXTRACT_OFFSET ||
-      pages.length > GUEST_MAX_EXTRACT_PAGES ||
-      offset + pages.length > GUEST_MAX_CHUNKS)
+    policy &&
+    (offset > policy.maxExtractOffset ||
+      pages.length > policy.maxExtractPages ||
+      offset + pages.length > policy.maxAttachmentChunks)
   )
     throw new FinalsError(
-      "Guest document extraction limit exceeded. Sign in to upload larger documents.",
-      403,
+      tier === "guest"
+        ? "Guest document extraction limit exceeded. Sign in to upload larger documents."
+        : "This document exceeds the Tutor Chat extraction limit. Upload a shorter file or delete old files to free space.",
+      tier === "guest" ? 403 : 413,
     );
   const row = await db()
     .prepare(
@@ -714,7 +754,7 @@ export async function saveExtractedPages(
     .first();
   if (!row) throw new FinalsError("File not found.", 404);
   await beforeWrite?.();
-  if (guest && pages.length) {
+  if (policy && pages.length) {
     const rows = pages.map((page, i) => ({
       id: crypto.randomUUID(),
       ordinal: offset + i,
@@ -722,7 +762,8 @@ export async function saveExtractedPages(
       locator: JSON.stringify(page.locator ?? {}),
     }));
     const chars = pages.reduce((total, page) => total + page.content.length, 0);
-    const quota = guestChunkQuotaSql(
+    const quota = chunkQuotaSql(
+      policy.tier,
       user,
       {
         attachmentId: id,
@@ -735,10 +776,12 @@ export async function saveExtractedPages(
     const result = await guestChunksInsert(id, rows, quota);
     if (Number(result[1]?.meta.changes ?? 0) !== pages.length)
       throw new FinalsError(
-        "Guest document extraction limit reached. Delete an existing file or sign in for more space.",
+        tier === "guest"
+          ? "Guest document extraction limit reached. Delete an existing file or sign in for more space."
+          : "Tutor Chat document storage limit reached. Delete old threads or files to free space.",
         429,
       );
-  } else if (!guest) {
+  } else if (!policy) {
     const statements = pages.map((page, i) =>
       db()
         .prepare(
@@ -774,13 +817,19 @@ export async function indexTextAttachment(
   id: string,
   key: string,
   name: string,
-  guestQuota?: { owner: string; maxChunks: number },
+  quotaScope?: {
+    owner: string;
+    tier: "guest" | "tutor-account";
+    skipStatusUpdate?: boolean;
+  },
 ) {
   if (!/\.(txt|md|csv)$/i.test(name)) {
-    await db()
-      .prepare("UPDATE chat_attachments SET status='uploaded' WHERE id=?")
-      .bind(id)
-      .run();
+    if (!quotaScope?.skipStatusUpdate) {
+      await db()
+        .prepare("UPDATE chat_attachments SET status='uploaded' WHERE id=?")
+        .bind(id)
+        .run();
+    }
     return "uploaded";
   }
   const object = await bucket().get(key, {
@@ -789,7 +838,15 @@ export async function indexTextAttachment(
   if (!object) throw new FinalsError("File not found.", 404);
   const text = (await object.text()).slice(0, 1000000);
   const chunks: string[] = text.match(/[\s\S]{1,4000}/g) ?? [];
-  if (guestQuota) {
+  if (quotaScope) {
+    const policy = quotaPolicyForTier(quotaScope.tier)!;
+    if (chunks.length > policy.maxAttachmentChunks)
+      throw new FinalsError(
+        quotaScope.tier === "guest"
+          ? "Guest document extraction limit reached. Delete an existing file or sign in for more space."
+          : "This document exceeds the Tutor Chat extraction limit. Upload a shorter file or delete old files to free space.",
+        quotaScope.tier === "guest" ? 429 : 413,
+      );
     if (chunks.length) {
       const rows = chunks.map((content, ordinal) => ({
         id: crypto.randomUUID(),
@@ -798,24 +855,28 @@ export async function indexTextAttachment(
         locator: JSON.stringify({ section: `Section ${ordinal + 1}` }),
       }));
       const chars = chunks.reduce((total, content) => total + content.length, 0);
-      const quota = guestChunkQuotaSql(
-        guestQuota.owner,
+      const quota = chunkQuotaSql(
+        quotaScope.tier,
+        quotaScope.owner,
         { attachmentId: id },
         chunks.length,
         chars,
-        guestQuota.maxChunks,
       );
       const result = await guestChunksInsert(id, rows, quota);
       if (Number(result[1]?.meta.changes ?? 0) !== chunks.length)
         throw new FinalsError(
-          "Guest document extraction limit reached. Delete an existing file or sign in for more space.",
+          quotaScope.tier === "guest"
+            ? "Guest document extraction limit reached. Delete an existing file or sign in for more space."
+            : "Tutor Chat document storage limit reached. Delete old threads or files to free space.",
           429,
         );
     }
-    await db()
-      .prepare("UPDATE chat_attachments SET status='ready' WHERE id=?")
-      .bind(id)
-      .run();
+    if (!quotaScope.skipStatusUpdate) {
+      await db()
+        .prepare("UPDATE chat_attachments SET status='ready' WHERE id=?")
+        .bind(id)
+        .run();
+    }
     return "ready";
   }
   const statements = chunks.map((content, ordinal) =>

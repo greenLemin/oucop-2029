@@ -324,6 +324,16 @@ const server = createServer(async (req, res) => {
       }));
       return;
     }
+    if (auth === "Bearer student2-token") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        id: "student-2",
+        email: "student2@ou.edu",
+        email_confirmed_at: "2026-01-01T00:00:00Z",
+        app_metadata: {},
+      }));
+      return;
+    }
     if (auth === "Bearer admin-token") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({
@@ -748,7 +758,7 @@ try {
   assert.equal(uploadAfterExpired.status, 201, "attachments on expired guest threads must not block new guest uploads");
   console.log("PASS 6: expired guest threads/attachments do not block quotas and are not purged inline");
 
-  // 7. Signed-in student tutor chat and admin private chat keep existing limits & private-chat/ prefix
+  // 7. Signed-in student tutor chat uses tutor-chat/ prefix & higher limits; admin private chat keeps private-chat/ prefix
   let studentThreadId = "";
   for (let i = 0; i < 4; i++) {
     const r = await mf.dispatchFetch(`${base}/threads`, {
@@ -773,7 +783,7 @@ try {
   assert.equal(studentFile.status, 201);
   const studentFileId = (await studentFile.json()).attachment.id;
   const studentKey = sqlite.prepare("SELECT object_key FROM chat_attachments WHERE id = ?").get(studentFileId).object_key;
-  assert.ok(studentKey.startsWith("private-chat/"), `signed-in attachment must keep private-chat/ prefix, got ${studentKey}`);
+  assert.ok(studentKey.startsWith("tutor-chat/"), `signed-in tutor attachment must use tutor-chat/ prefix, got ${studentKey}`);
 
   const studentExtract = await mf.dispatchFetch(`${base}/threads/${studentThreadId}/attachments/${studentFileId}/extract`, {
     method: "POST",
@@ -782,6 +792,7 @@ try {
   });
   assert.equal(studentExtract.status, 200, "signed-in student extract at offset 600 must still succeed");
 
+  let adminThreadId = "";
   for (let i = 0; i < 4; i++) {
     const r = await mf.dispatchFetch("http://localhost/api/chat/threads", {
       method: "POST",
@@ -789,8 +800,33 @@ try {
       body: JSON.stringify({ title: `admin-thread-${i}` }),
     });
     assert.equal(r.status, 201, `admin private chat thread ${i} must succeed`);
+    adminThreadId = (await r.json()).thread.id;
   }
-  console.log("PASS 7: signed-in student tutor chat and admin private chat preserve existing limits");
+  const adminFile = await mf.dispatchFetch(`http://localhost/api/chat/threads/${adminThreadId}/attachments?name=archive.pdf`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Length": "9",
+      Origin: "http://localhost",
+      Cookie: "oucop_access=admin-token",
+      "CF-Connecting-IP": "198.51.100.10",
+    },
+    body: "%PDF-1.4\n",
+  });
+  assert.equal(adminFile.status, 201, "admin private chat direct upload must succeed");
+  const adminFileId = (await adminFile.json()).attachment.id;
+  const adminKey = sqlite.prepare("SELECT object_key FROM chat_attachments WHERE id = ?").get(adminFileId).object_key;
+  assert.ok(adminKey.startsWith("private-chat/"), `admin private chat attachment must keep private-chat/ prefix, got ${adminKey}`);
+  const adminMp = await mf.dispatchFetch(`http://localhost/api/chat/threads/${adminThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.10", "oucop_access=admin-token"),
+    body: JSON.stringify({ name: "archive-mp.pdf", mimeType: "application/pdf", size: 1024 }),
+  });
+  assert.equal(adminMp.status, 200, "admin private chat multipart start must succeed");
+  const adminMpId = (await adminMp.json()).attachment.id;
+  const adminMpKey = sqlite.prepare("SELECT object_key FROM chat_attachments WHERE id = ?").get(adminMpId).object_key;
+  assert.ok(adminMpKey.startsWith("private-chat/"), `admin private chat multipart must keep private-chat/ prefix, got ${adminMpKey}`);
+  console.log("PASS 7: signed-in tutor chat uses tutor-chat/ prefix and admin private chat preserves private-chat/ prefix");
 
   // 8. Guest thread + attachment transfer cleanly on sign-in via importTutorThreads
   const syncThreadRes = await mf.dispatchFetch(`${base}/threads`, {
@@ -1503,7 +1539,616 @@ try {
   assert.match(batchSql, /revoke all on function public\.study_batch\(jsonb\) from public, anon, authenticated;/);
   assert.match(batchSql, /grant execute on function public\.study_batch\(jsonb\) to service_role;/);
   console.log("PASS 18: 0007 study_batch retains guest admission advisory-lock marker and grants");
-  console.log("ALL GUEST CHAT QUOTA & RATE LIMIT CHECKS PASSED");
+
+  // 19-24. Signed-in tutor-account quota tier, write rate limits, tutor-chat/ prefix,
+  // stale upload cleanup, extraction caps, and importTutorThreads cap enforcement.
+  sqlite.exec(`
+    DELETE FROM finals_ai_admissions;
+    DELETE FROM finals_ai_active;
+    DELETE FROM chat_attachment_chunks;
+    DELETE FROM chat_upload_parts;
+    DELETE FROM chat_upload_sessions;
+    DELETE FROM chat_attachments;
+    DELETE FROM chat_message_reasoning;
+    DELETE FROM chat_messages;
+    DELETE FROM chat_runs;
+    DELETE FROM chat_quizzes;
+    DELETE FROM chat_quiz_attempts;
+    DELETE FROM chat_checkpoints;
+    DELETE FROM chat_skills;
+    DELETE FROM chat_threads;
+  `);
+
+  const tutorWorker = new Miniflare({
+    compatibilityDate: "2026-05-15",
+    compatibilityFlags: ["nodejs_compat"],
+    modules: loadServerModules("dist/server"),
+    r2Buckets: ["COURSE_PDFS"],
+    bindings: {
+      SUPABASE_URL: supabaseUrl,
+      SUPABASE_PUBLISHABLE_KEY: "test-pub-key",
+      SUPABASE_SECRET_KEY: "test-secret-key",
+      OU_LITELLM_BASE_URL: supabaseUrl,
+      OU_LITELLM_API_KEY: "test-litellm-key",
+      FINALS_RATE_LIMIT_KEY: "test-rate-limit-key",
+      FINALS_GUEST_SIGNING_KEY: "test-guest-signing-key",
+      FINALS_PRIVATE_CHAT: "true",
+      FINALS_TUTOR_CHAT_WRITES_USER_PER_MINUTE: "40",
+      FINALS_TUTOR_CHAT_WRITES_IP_PER_MINUTE: "60",
+      FINALS_TUTOR_CHAT_WRITES_GLOBAL_PER_MINUTE: "200",
+      FINALS_TUTOR_CHAT_MAX_THREADS: "4",
+      FINALS_TUTOR_CHAT_MAX_GLOBAL_THREADS: "6",
+      FINALS_TUTOR_CHAT_MAX_SKILLS: "3",
+      FINALS_TUTOR_CHAT_MAX_GLOBAL_SKILLS: "5",
+      FINALS_TUTOR_CHAT_MAX_FILES: "3",
+      FINALS_TUTOR_CHAT_MAX_GLOBAL_FILES: "5",
+      FINALS_TUTOR_CHAT_MAX_FILE_BYTES: String(2 * 1024 * 1024),
+      FINALS_TUTOR_CHAT_MAX_OWNER_BYTES: String(3 * 1024 * 1024),
+      FINALS_TUTOR_CHAT_MAX_GLOBAL_BYTES: String(4 * 1024 * 1024),
+      FINALS_TUTOR_CHAT_MAX_EXTRACT_PAGES: "5",
+      FINALS_TUTOR_CHAT_MAX_ATTACHMENT_CHUNKS: "6",
+      FINALS_TUTOR_CHAT_MAX_CHUNKS: "8",
+      FINALS_TUTOR_CHAT_MAX_CHUNK_CHARS: "5000",
+      FINALS_TUTOR_CHAT_MAX_GLOBAL_CHUNKS: "10",
+      FINALS_TUTOR_CHAT_MAX_GLOBAL_CHUNK_CHARS: "7000",
+      FINALS_TUTOR_CHAT_MAX_MESSAGE_CHARS: "500",
+      FINALS_TUTOR_CHAT_MAX_STUDY_CONTEXT_CHARS: "300",
+      FINALS_TUTOR_CHAT_MAX_MESSAGES: "4",
+      FINALS_TUTOR_CHAT_MAX_TRANSCRIPT_CHARS: "8000",
+      FINALS_TUTOR_CHAT_MAX_GLOBAL_MESSAGES: "100",
+      FINALS_TUTOR_CHAT_MAX_GLOBAL_MESSAGE_CHARS: "50000",
+    },
+  });
+  const baseCourse2 = "http://localhost/api/finals/pharmaceutical-care-i-health-module/tutor-chat";
+
+  try {
+    // PASS 19: Concurrent per-account thread cap across courses, global cap, skill cap, and NO 7-day TTL deletion
+    const tutorLogStart = studyBatchLog.length;
+    const concurrentAcctThreads = await Promise.all(
+      Array.from({ length: 6 }, (_, i) =>
+        tutorWorker.dispatchFetch(`${i < 3 ? base : baseCourse2}/threads`, {
+          method: "POST",
+          headers: jsonHeaders("198.51.100.70", "oucop_access=student-token"),
+          body: JSON.stringify({ title: `acct-race-${i}` }),
+        }),
+      ),
+    );
+    assert.deepEqual(
+      concurrentAcctThreads.map((r) => r.status).sort(),
+      [201, 201, 201, 201, 429, 429],
+      "concurrent tutor-account thread cap must hold at 4 across courses",
+    );
+    const createdStudentThreads = sqlite
+      .prepare("SELECT id, owner_id FROM chat_threads WHERE owner_id LIKE 'tutor:%:account:student-1'")
+      .all();
+    assert.equal(createdStudentThreads.length, 4);
+    const overThread = await tutorWorker.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.70", "oucop_access=student-token"),
+      body: JSON.stringify({ title: "acct-over" }),
+    });
+    assert.equal(overThread.status, 429);
+    const overThreadJson = await overThread.json();
+    assert.match(overThreadJson.error, /Delete old threads/i);
+
+    // Second student hits global thread cap (6 total: 4 from student-1 + 2 from student-2)
+    const s2Threads = [];
+    for (let i = 0; i < 2; i++) {
+      const r = await tutorWorker.dispatchFetch(`${base}/threads`, {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.71", "oucop_access=student2-token"),
+        body: JSON.stringify({ title: `s2-thread-${i}` }),
+      });
+      assert.equal(r.status, 201);
+      s2Threads.push((await r.json()).thread.id);
+    }
+    const s2GlobalBlocked = await tutorWorker.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.71", "oucop_access=student2-token"),
+      body: JSON.stringify({ title: "s2-global-over" }),
+    });
+    assert.equal(s2GlobalBlocked.status, 429, "tutor-account global thread cap must reject 7th thread");
+
+    // Verify old (>7d) tutor-account thread is NOT deleted when guest TTL purge runs
+    const oldAccountTs = Date.now() - 10 * 24 * 60 * 60 * 1000;
+    sqlite.prepare("UPDATE chat_threads SET updated_at=? WHERE id=?").run(oldAccountTs, createdStudentThreads[0].id);
+    const guestTrigger = await tutorWorker.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.72"),
+      body: JSON.stringify({ title: "guest-purge-check" }),
+    });
+    assert.equal(guestTrigger.status, 201);
+    assert.ok(
+      sqlite.prepare("SELECT id FROM chat_threads WHERE id=?").get(createdStudentThreads[0].id),
+      "7-day guest TTL must NOT delete signed-in tutor-account threads",
+    );
+
+    // Skills cap (3 per account across courses)
+    for (let i = 0; i < 3; i++) {
+      const r = await tutorWorker.dispatchFetch(`${i < 2 ? base : baseCourse2}/skills`, {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.70", "oucop_access=student-token"),
+        body: JSON.stringify({
+          name: `Acct Skill ${i}`,
+          slug: `acct-skill-${i}`,
+          description: "d",
+          instructions: "help",
+        }),
+      });
+      assert.equal(r.status, 201);
+    }
+    const overSkill = await tutorWorker.dispatchFetch(`${base}/skills`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.70", "oucop_access=student-token"),
+      body: JSON.stringify({
+        name: "Acct Skill 4",
+        slug: "acct-skill-4",
+        description: "d",
+        instructions: "help",
+      }),
+    });
+    assert.equal(overSkill.status, 429, "4th tutor-account skill across courses must return 429");
+    const tutorQuotaBatches = studyBatchLog
+      .slice(tutorLogStart)
+      .filter((queries) => queries.some((query) => /INSERT INTO chat_(threads|skills)\b/i.test(query)));
+    assert.ok(tutorQuotaBatches.length > 0);
+    for (const queries of tutorQuotaBatches) {
+      assert.match(queries[0] || "", /INSERT INTO finals_ai_admissions/i);
+    }
+    console.log("PASS 19: tutor-account thread/skill per-account & global caps serialize atomically without guest TTL deletion");
+
+    // PASS 20: Direct & multipart uploads (tutor-chat/ prefix, 413 file size, 429 owner/global bytes & count, stale upload cleanup)
+    const pkStudentThread = createdStudentThreads.find((t) => t.owner_id.includes("pharmacokinetics")).id;
+    const s2Thread = s2Threads[0];
+
+    const oversizedDirect = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/attachments?name=too-big.pdf`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Length": String(2 * 1024 * 1024 + 1),
+          Origin: "http://localhost",
+          Cookie: "oucop_access=student-token",
+          "CF-Connecting-IP": "198.51.100.73",
+        },
+        body: new Uint8Array(2 * 1024 * 1024 + 1),
+      },
+    );
+    assert.equal(oversizedDirect.status, 413, "tutor-account direct upload > maxFileBytes must return 413");
+
+    const oversizedMultipart = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/attachments/multipart`,
+      {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.73", "oucop_access=student-token"),
+        body: JSON.stringify({ name: "too-big.pdf", mimeType: "application/pdf", size: 2 * 1024 * 1024 + 1 }),
+      },
+    );
+    assert.equal(oversizedMultipart.status, 413, "tutor-account multipart > maxFileBytes must return 413");
+
+    // Direct upload uses tutor-chat/ prefix
+    const directPdf = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/attachments?name=notes.pdf`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/pdf",
+          "Content-Length": "9",
+          Origin: "http://localhost",
+          Cookie: "oucop_access=student-token",
+          "CF-Connecting-IP": "198.51.100.73",
+        },
+        body: "%PDF-1.4\n",
+      },
+    );
+    assert.equal(directPdf.status, 201);
+    const directPdfId = (await directPdf.json()).attachment.id;
+    const directKey = sqlite.prepare("SELECT object_key FROM chat_attachments WHERE id=?").get(directPdfId).object_key;
+    assert.ok(directKey.startsWith("tutor-chat/"), `direct upload must use tutor-chat/, got ${directKey}`);
+
+    // Concurrent multipart uploads: 2x 1.5 MiB fit in 3 MiB owner cap, 3rd rejected with 429
+    const concurrentMp = await Promise.all(
+      Array.from({ length: 4 }, (_, i) =>
+        tutorWorker.dispatchFetch(`${base}/threads/${pkStudentThread}/attachments/multipart`, {
+          method: "POST",
+          headers: jsonHeaders("198.51.100.73", "oucop_access=student-token"),
+          body: JSON.stringify({ name: `mp-${i}.pdf`, mimeType: "application/pdf", size: 1500 * 1024 }),
+        }),
+      ),
+    );
+    assert.deepEqual(
+      concurrentMp.map((r) => r.status).sort(),
+      [200, 200, 429, 429],
+      "concurrent tutor-account multipart byte quota must hold at 3 MiB",
+    );
+    const mpKeys = sqlite
+      .prepare("SELECT object_key FROM chat_attachments WHERE user_id LIKE 'tutor:%:account:student-1' AND status='uploading'")
+      .all();
+    assert.equal(mpKeys.length, 2);
+    for (const row of mpKeys) {
+      assert.ok(row.object_key.startsWith("tutor-chat/"), `multipart upload must use tutor-chat/, got ${row.object_key}`);
+    }
+
+    // Second student hits global byte cap (4 MiB: student-1 has ~3 MiB, student-2 1.5 MiB rejected)
+    const s2GlobalByteOver = await tutorWorker.dispatchFetch(
+      `${base}/threads/${s2Thread}/attachments/multipart`,
+      {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.74", "oucop_access=student2-token"),
+        body: JSON.stringify({ name: "s2-over.pdf", mimeType: "application/pdf", size: 1500 * 1024 }),
+      },
+    );
+    assert.equal(s2GlobalByteOver.status, 429, "tutor-account global byte cap must reject overflow");
+
+    // Stale 'uploading' reservations (>1h) for tutor:%:account:% are excluded & purged automatically
+    const staleTutorAt = Date.now() - 2 * 60 * 60 * 1000;
+    sqlite.prepare("UPDATE chat_attachments SET created_at=? WHERE status='uploading'").run(staleTutorAt);
+    sqlite.prepare("UPDATE chat_upload_sessions SET created_at=? WHERE state='open'").run(staleTutorAt);
+    const s2AfterStale = await tutorWorker.dispatchFetch(
+      `${base}/threads/${s2Thread}/attachments/multipart`,
+      {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.74", "oucop_access=student2-token"),
+        body: JSON.stringify({ name: "s2-after-stale.pdf", mimeType: "application/pdf", size: 1500 * 1024 }),
+      },
+    );
+    assert.equal(s2AfterStale.status, 200, "expired tutor-account uploading reservations must be reclaimed");
+    const staleRemaining = sqlite
+      .prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE user_id LIKE 'tutor:%:account:student-1' AND status='uploading'")
+      .get().c;
+    assert.equal(staleRemaining, 0, "stale tutor-account uploading rows must be purged automatically");
+    console.log("PASS 20: tutor-account uploads enforce tutor-chat/ prefix, byte/count caps, and stale reservation purge");
+
+    // PASS 20b: tutor-account multipart sessions reject aged resumes/parts/completions with 410,
+    // keep completed retries idempotent, and re-check tier quotas atomically on completion.
+    const tutorR2Bucket = await tutorWorker.getR2Bucket("COURSE_PDFS");
+    const tutorMpIp = "198.51.100.80";
+    const tutorMpStart = (name, size = 9) =>
+      tutorWorker.dispatchFetch(`${base}/threads/${pkStudentThread}/attachments/multipart`, {
+        method: "POST",
+        headers: jsonHeaders(tutorMpIp, "oucop_access=student-token"),
+        body: JSON.stringify({ name, mimeType: "application/pdf", size }),
+      });
+    const tutorMpPartPut = (id) =>
+      tutorWorker.dispatchFetch(`${base}/threads/${pkStudentThread}/attachments/${id}/parts/1`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": "9",
+          Origin: "http://localhost",
+          Cookie: "oucop_access=student-token",
+          "CF-Connecting-IP": tutorMpIp,
+        },
+        body: "%PDF-1.4\n",
+      });
+    const tutorMpComplete = (id) =>
+      tutorWorker.dispatchFetch(`${base}/threads/${pkStudentThread}/attachments/${id}/complete`, {
+        method: "POST",
+        headers: jsonHeaders(tutorMpIp, "oucop_access=student-token"),
+        body: "{}",
+      });
+    const tutorTestAttachmentIds = [];
+
+    const expiredCompleteStart = await tutorMpStart("tutor-expired-complete.pdf");
+    assert.equal(expiredCompleteStart.status, 200);
+    const tutorExpiredCompleteId = (await expiredCompleteStart.json()).attachment.id;
+    tutorTestAttachmentIds.push(tutorExpiredCompleteId);
+    assert.equal((await tutorMpPartPut(tutorExpiredCompleteId)).status, 200);
+
+    const expiredPartStart = await tutorMpStart("tutor-expired-part.pdf");
+    assert.equal(expiredPartStart.status, 200);
+    const tutorExpiredPartId = (await expiredPartStart.json()).attachment.id;
+    tutorTestAttachmentIds.push(tutorExpiredPartId);
+
+    const tutorExpiredAt = Date.now() - 61 * 60 * 1000;
+    sqlite
+      .prepare("UPDATE chat_upload_sessions SET created_at=? WHERE attachment_id IN (?,?)")
+      .run(tutorExpiredAt, tutorExpiredCompleteId, tutorExpiredPartId);
+
+    const expiredTutorResume = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/attachments/multipart`,
+      {
+        method: "POST",
+        headers: jsonHeaders(tutorMpIp, "oucop_access=student-token"),
+        body: JSON.stringify({ attachmentId: tutorExpiredCompleteId }),
+      },
+    );
+    assert.equal(expiredTutorResume.status, 410, "resuming an expired tutor-account multipart session must return 410");
+
+    const expiredTutorPart = await tutorMpPartPut(tutorExpiredPartId);
+    assert.equal(expiredTutorPart.status, 410, "uploading a part to an expired tutor-account session must return 410");
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_upload_parts WHERE attachment_id=?").get(tutorExpiredPartId).c,
+      0,
+      "expired tutor-account part upload must not record a part",
+    );
+
+    const expiredTutorComplete = await tutorMpComplete(tutorExpiredCompleteId);
+    assert.equal(expiredTutorComplete.status, 410, "completing an expired tutor-account session must return 410");
+    const expiredTutorRow = sqlite
+      .prepare("SELECT status, object_key FROM chat_attachments WHERE id=?")
+      .get(tutorExpiredCompleteId);
+    assert.equal(expiredTutorRow.status, "uploading", "expired tutor-account completion must not transition status");
+    assert.equal(
+      await tutorR2Bucket.head(expiredTutorRow.object_key),
+      null,
+      "expired tutor-account completion must not complete the R2 object",
+    );
+
+    // Fresh tutor-account multipart completion works and stays idempotent after its session is aged
+    const validTutorMpStart = await tutorMpStart("tutor-valid-mp.pdf");
+    assert.equal(validTutorMpStart.status, 200);
+    const tutorValidMpId = (await validTutorMpStart.json()).attachment.id;
+    tutorTestAttachmentIds.push(tutorValidMpId);
+    assert.equal((await tutorMpPartPut(tutorValidMpId)).status, 200);
+    assert.equal((await tutorMpComplete(tutorValidMpId)).status, 200, "fresh tutor-account multipart upload should complete");
+    sqlite
+      .prepare("UPDATE chat_upload_sessions SET created_at=? WHERE attachment_id=?")
+      .run(tutorExpiredAt, tutorValidMpId);
+    assert.equal(
+      (await tutorMpComplete(tutorValidMpId)).status,
+      200,
+      "retrying completion on an already-complete tutor-account upload must stay idempotent",
+    );
+
+    // Completion-time quota re-check rejects with 429, releases the lease, and leaves no completed R2 object
+    const quotaTutorMpStart = await tutorMpStart("tutor-quota-race.pdf");
+    assert.equal(quotaTutorMpStart.status, 200);
+    const tutorQuotaRaceId = (await quotaTutorMpStart.json()).attachment.id;
+    tutorTestAttachmentIds.push(tutorQuotaRaceId);
+    assert.equal((await tutorMpPartPut(tutorQuotaRaceId)).status, 200);
+    const tutorOwnerId = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(pkStudentThread).owner_id;
+    const tutorFillId = crypto.randomUUID();
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,extracted_text,created_at) VALUES (?,?,?,?,?,?,?,'uploaded',NULL,?)",
+      )
+      .run(
+        tutorFillId,
+        pkStudentThread,
+        tutorOwnerId,
+        "tutor-quota-fill.pdf",
+        "application/pdf",
+        3 * 1024 * 1024,
+        `tutor-chat/fill/${crypto.randomUUID()}`,
+        Date.now(),
+      );
+    const quotaBlockedTutorComplete = await tutorMpComplete(tutorQuotaRaceId);
+    assert.equal(
+      quotaBlockedTutorComplete.status,
+      429,
+      "completing a tutor-account multipart upload when quota is full must return 429",
+    );
+    const tutorQuotaRaceRow = sqlite
+      .prepare(
+        "SELECT a.status, a.object_key, s.state FROM chat_attachments a JOIN chat_upload_sessions s ON s.attachment_id=a.id WHERE a.id=?",
+      )
+      .get(tutorQuotaRaceId);
+    assert.equal(tutorQuotaRaceRow.status, "uploading", "quota-blocked tutor-account completion must keep uploading status");
+    assert.equal(tutorQuotaRaceRow.state, "open", "quota-blocked tutor-account completion must release its lease");
+    assert.equal(
+      await tutorR2Bucket.head(tutorQuotaRaceRow.object_key),
+      null,
+      "quota-blocked tutor-account completion must not leave a completed R2 object",
+    );
+
+    // Remove test rows so later tutor-account chunk/import assertions see the original quota state
+    sqlite.prepare("DELETE FROM chat_attachments WHERE id=?").run(tutorFillId);
+    for (const attachmentId of tutorTestAttachmentIds) {
+      sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(attachmentId);
+      sqlite.prepare("DELETE FROM chat_upload_parts WHERE attachment_id=?").run(attachmentId);
+      sqlite.prepare("DELETE FROM chat_upload_sessions WHERE attachment_id=?").run(attachmentId);
+      sqlite.prepare("DELETE FROM chat_attachments WHERE id=?").run(attachmentId);
+    }
+    console.log("PASS 20b: tutor-account multipart sessions enforce 410 TTL, idempotent complete, and atomic completion quotas");
+
+    // PASS 21: Extracted chunk caps (per-attachment 413, per-account & global 429, and text attachment indexing)
+    const overAttachmentOffset = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/attachments/${directPdfId}/extract`,
+      {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.75", "oucop_access=student-token"),
+        body: JSON.stringify({ pages: [{ content: "p" }], offset: 6, done: true }),
+      },
+    );
+    assert.equal(overAttachmentOffset.status, 413, "tutor-account extract over per-attachment chunk cap must return 413");
+
+    const okExtract = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/attachments/${directPdfId}/extract`,
+      {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.75", "oucop_access=student-token"),
+        body: JSON.stringify({
+          pages: [
+            { content: "c".repeat(2000), locator: { page: 1 } },
+            { content: "c".repeat(2000), locator: { page: 2 } },
+          ],
+          offset: 0,
+          done: false,
+        }),
+      },
+    );
+    assert.equal(okExtract.status, 200);
+
+    const overOwnerChars = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/attachments/${directPdfId}/extract`,
+      {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.75", "oucop_access=student-token"),
+        body: JSON.stringify({
+          pages: [{ content: "c".repeat(1500), locator: { page: 3 } }],
+          offset: 2,
+          done: true,
+        }),
+      },
+    );
+    assert.equal(overOwnerChars.status, 429, "tutor-account extract exceeding per-account chunk char cap must return 429");
+
+    // indexTextAttachment also enforces tutor-account chunk char cap (4000 existing + 1200 > 5000)
+    const overTextUpload = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/attachments?name=big-notes.txt`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/plain",
+          "Content-Length": "1200",
+          Origin: "http://localhost",
+          Cookie: "oucop_access=student-token",
+          "CF-Connecting-IP": "198.51.100.75",
+        },
+        body: "n".repeat(1200),
+      },
+    );
+    assert.equal(overTextUpload.status, 429, "indexTextAttachment must enforce tutor-account chunk char cap");
+
+    // Global chunk char cap (7000 total: student-1 has 4000, student-2 uploading 3500 fails with 429)
+    const s2TextOverGlobal = await tutorWorker.dispatchFetch(
+      `${base}/threads/${s2Thread}/attachments?name=global-notes.txt`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "text/plain",
+          "Content-Length": "3500",
+          Origin: "http://localhost",
+          Cookie: "oucop_access=student2-token",
+          "CF-Connecting-IP": "198.51.100.76",
+        },
+        body: "g".repeat(3500),
+      },
+    );
+    assert.equal(s2TextOverGlobal.status, 429, "tutor-account global chunk char cap must reject overflow");
+    console.log("PASS 21: tutor-account extraction and text indexing enforce per-attachment, per-account, and global chunk caps");
+
+    // PASS 22: Message size (413) and message count / transcript char caps (429)
+    const longTutorMsg = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/runs`,
+      {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.77", "oucop_access=student-token"),
+        body: JSON.stringify({ id: crypto.randomUUID(), text: "m".repeat(501), model: "deepseek", effort: "off" }),
+      },
+    );
+    assert.equal(longTutorMsg.status, 413, "tutor-account message over maxMessageChars must return 413");
+
+    for (let i = 0; i < 4; i++) {
+      sqlite.prepare(
+        "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,'x','complete','{}')",
+      ).run(crypto.randomUUID(), pkStudentThread, Date.now() + i);
+    }
+    const overTutorMsgs = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/runs`,
+      {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.77", "oucop_access=student-token"),
+        body: JSON.stringify({ id: crypto.randomUUID(), text: "hello", model: "deepseek", effort: "off" }),
+      },
+    );
+    assert.equal(overTutorMsgs.status, 429, "tutor-account message count cap must reject beginRun with 429");
+    console.log("PASS 22: tutor-account message length (413) and message count (429) caps enforced");
+
+    // PASS 23: Guest-to-account importTutorThreads enforces tutor-account thread/skill caps
+    const guestImportSeed = await tutorWorker.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.78"),
+      body: JSON.stringify({ title: "guest-to-import" }),
+    });
+    assert.equal(guestImportSeed.status, 201);
+    const guestImportCookie = guestImportSeed.headers.get("set-cookie")?.split(";")[0] || "";
+    const guestImportThreadId = (await guestImportSeed.json()).thread.id;
+
+    // student-1 already has 4 threads (= maxThreads), so importing 1 guest thread must fail with 429
+    const blockedImport = await tutorWorker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+      method: "POST",
+      headers: {
+        Origin: "http://localhost",
+        Cookie: `${guestImportCookie}; oucop_access=student-token`,
+        "CF-Connecting-IP": "198.51.100.78",
+      },
+    });
+    assert.equal(blockedImport.status, 429, "importTutorThreads must return 429 when over tutor-account thread cap");
+    assert.ok(
+      sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(guestImportThreadId).owner_id.includes(":guest:"),
+      "rejected import must leave guest thread untouched",
+    );
+
+    // Delete 1 student-1 thread, then retry import -> succeeds!
+    const delForImport = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}`,
+      {
+        method: "DELETE",
+        headers: { Origin: "http://localhost", Cookie: "oucop_access=student-token", "CF-Connecting-IP": "198.51.100.78" },
+      },
+    );
+    assert.equal(delForImport.status, 204);
+    const okImport = await tutorWorker.dispatchFetch("http://localhost/api/finals/tutor-import", {
+      method: "POST",
+      headers: {
+        Origin: "http://localhost",
+        Cookie: `${guestImportCookie}; oucop_access=student-token`,
+        "CF-Connecting-IP": "198.51.100.78",
+      },
+    });
+    assert.equal(okImport.status, 200, "importTutorThreads must succeed once account has room");
+    assert.equal((await okImport.json()).status, "imported");
+    console.log("PASS 23: importTutorThreads enforces tutor-account caps atomically");
+  } finally {
+    await tutorWorker.dispose();
+  }
+
+  // PASS 24: Signed-in tutor-account write rate limiting returns 429 + Retry-After, while admin Private Chat is exempt
+  const tutorRateWorker = new Miniflare({
+    compatibilityDate: "2026-05-15",
+    compatibilityFlags: ["nodejs_compat"],
+    modules: loadServerModules("dist/server"),
+    r2Buckets: ["COURSE_PDFS"],
+    bindings: {
+      SUPABASE_URL: supabaseUrl,
+      SUPABASE_PUBLISHABLE_KEY: "test-pub-key",
+      SUPABASE_SECRET_KEY: "test-secret-key",
+      OU_LITELLM_BASE_URL: supabaseUrl,
+      OU_LITELLM_API_KEY: "test-litellm-key",
+      FINALS_RATE_LIMIT_KEY: "test-rate-limit-key",
+      FINALS_GUEST_SIGNING_KEY: "test-guest-signing-key",
+      FINALS_PRIVATE_CHAT: "true",
+      FINALS_TUTOR_CHAT_WRITES_USER_PER_MINUTE: "2",
+      FINALS_TUTOR_CHAT_WRITES_IP_PER_MINUTE: "10",
+      FINALS_TUTOR_CHAT_WRITES_GLOBAL_PER_MINUTE: "50",
+    },
+  });
+  try {
+    sqlite.prepare("DELETE FROM finals_ai_admissions").run();
+    for (let i = 0; i < 2; i++) {
+      const r = await tutorRateWorker.dispatchFetch(`${base}/threads`, {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.80", "oucop_access=student2-token"),
+        body: JSON.stringify({ title: `rate-${i}` }),
+      });
+      assert.equal(r.status, 201);
+    }
+    const rateBlocked = await tutorRateWorker.dispatchFetch(`${base}/threads`, {
+      method: "POST",
+      headers: jsonHeaders("198.51.100.80", "oucop_access=student2-token"),
+      body: JSON.stringify({ title: "rate-blocked" }),
+    });
+    assert.equal(rateBlocked.status, 429, "3rd tutor-account write within minute must return 429");
+    assert.ok(Number(rateBlocked.headers.get("retry-after")) >= 1, "tutor-account 429 must include Retry-After");
+
+    // Admin Private Chat on /api/chat/threads is completely exempt from tutor write rate limits
+    for (let i = 0; i < 4; i++) {
+      const r = await tutorRateWorker.dispatchFetch("http://localhost/api/chat/threads", {
+        method: "POST",
+        headers: jsonHeaders("198.51.100.80", "oucop_access=admin-token"),
+        body: JSON.stringify({ title: `admin-exempt-${i}` }),
+      });
+      assert.equal(r.status, 201, `admin private chat write ${i} must stay exempt from tutor write limits`);
+    }
+    console.log("PASS 24: tutor-account write rate limiting returns 429 + Retry-After and exempts admin Private Chat");
+  } finally {
+    await tutorRateWorker.dispose();
+  }
+
+  console.log("ALL GUEST & TUTOR ACCOUNT CHAT QUOTA & RATE LIMIT CHECKS PASSED");
 } finally {
   await mf.dispose();
   server.close();
