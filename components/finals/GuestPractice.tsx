@@ -539,7 +539,7 @@ export function GuestPractice({
           <ul className="content-list">{visibleReview.map((item, index) => {
             const canNote = item.missed || item.flagged;
             const noteId = `mistake:${item.attemptId}:${item.question.id}`;
-            const noteItem = study.items.find((entry) => entry.id === noteId);
+            const noteItem = study.itemsById.get(noteId);
             const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
             const noteOpen = canNote && Boolean(openNotes[noteId]);
             const primarySource = item.question.sources?.[0];
@@ -584,7 +584,7 @@ export function GuestPractice({
       </section>
       </>}
       {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : <>
-        <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} />
+        <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} clock={reviewClock} hasDrills={hasDrills} customOnly={customOnly} />
         <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} />
       </>)}
       <div>
