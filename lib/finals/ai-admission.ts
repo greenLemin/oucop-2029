@@ -119,39 +119,32 @@ export async function admitGuestChatWrite(input: { user: string; clientIp?: stri
   const clientIp = input.clientIp?.trim();
   const ipKey = clientIp ? await rateLimitDigest("chat-write-ip", clientIp) : undefined;
   const ipLimit = positiveLimit(config.FINALS_GUEST_CHAT_WRITES_IP_PER_MINUTE, 30);
-  const scopes = [
-    {
-      key: "chat-write:user:" + userKey,
-      perMinute: positiveLimit(config.FINALS_GUEST_CHAT_WRITES_USER_PER_MINUTE, 20),
-    },
-    ipKey
-      ? {
-          key: "chat-write:ip:" + ipKey,
-          perMinute: ipLimit,
-        }
-      : {
-          key: "chat-write:ip:missing",
-          perMinute: Math.min(10, ipLimit),
-        },
-    {
-      key: "chat-write:global",
-      perMinute: positiveLimit(config.FINALS_GUEST_CHAT_WRITES_GLOBAL_PER_MINUTE, 120),
-    },
-  ];
-  await db().prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(now).run();
-  const statements = scopes.map((scope) =>
-    db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
-      SELECT ?,?,?,? WHERE (
-        SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?
-      )<?`).bind(callId, scope.key, windowStart, expiresAt, scope.key, windowStart, now, scope.perMinute),
-  );
-  const results = await db().batch(statements);
-  if (results.some((result) => Number(result.meta.changes ?? 0) !== 1)) {
-    const failed = results.findIndex((result) => Number(result.meta.changes ?? 0) !== 1);
+  const userScope = "chat-write:user:" + userKey;
+  const userPerMinute = positiveLimit(config.FINALS_GUEST_CHAT_WRITES_USER_PER_MINUTE, 20);
+  const ipScope = ipKey ? "chat-write:ip:" + ipKey : "chat-write:ip:missing";
+  const ipPerMinute = ipKey ? ipLimit : Math.min(10, ipLimit);
+  const globalPerMinute = positiveLimit(config.FINALS_GUEST_CHAT_WRITES_GLOBAL_PER_MINUTE, 120);
+
+  const { data, error } = await database().rpc("admit_guest_chat_write", {
+    p_call_id: callId,
+    p_user_scope: userScope,
+    p_user_per_minute: userPerMinute,
+    p_ip_scope: ipScope,
+    p_ip_per_minute: ipPerMinute,
+    p_global_per_minute: globalPerMinute,
+    p_now: now,
+    p_window_start: windowStart,
+    p_admission_expires_at: expiresAt,
+  });
+  if (error) {
+    console.error("admit_guest_chat_write", error.code);
+    throw Error(error.message);
+  }
+  const outcome = data as { admitted?: boolean; scope?: string; kind?: string } | null;
+  if (!outcome?.admitted) {
     console.warn("finals_guest_chat_write_denied", {
-      scope: scopes[failed]?.key.split(":")[1],
+      scope: outcome?.scope ?? "unknown",
     });
-    await db().prepare("DELETE FROM finals_ai_admissions WHERE call_id=?").bind(callId).run();
     const retryAfter = Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000));
     throw new FinalsError("Too many guest tutor write requests. Try again in a moment.", 429, {
       "Retry-After": String(retryAfter),

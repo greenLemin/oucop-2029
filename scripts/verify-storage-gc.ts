@@ -12,6 +12,7 @@ import {
   isDryRunEnabled,
   SAFE_SUBREQUEST_BUDGET,
   reconcileFinalsR2,
+  reconcileGuestQuotaCounters,
   REPORT_RETENTION_GRACE_MS,
   resolveGcMode,
   runStorageGc,
@@ -56,6 +57,18 @@ type ChatVectorShardRow = { attachment_id: string; model: string; ordinal: numbe
 type QuestionReportRow = { id: string; status: string; updated_at: number };
 type ReportSnapshotRow = { report_id: string; item: string };
 type ReportProposalRow = { report_id: string; proposal: string; created_at: number };
+type GuestUsageRow = {
+  owner_id: string;
+  threads: number;
+  skills: number;
+  messages: number;
+  transcript_chars: number;
+  attachment_files: number;
+  attachment_bytes: number;
+  attachment_chunks: number;
+  attachment_chunk_chars: number;
+  updated_at: number;
+};
 
 const PROTECTED_TABLES = [
   "finals_attempts",
@@ -108,6 +121,7 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
   finalsQuestionReports: QuestionReportRow[] = [];
   finalsReportSnapshots: ReportSnapshotRow[] = [];
   finalsReportProposals: ReportProposalRow[] = [];
+  chatGuestUsage: GuestUsageRow[] = [];
   finalsAttempts: Array<{ id: string }> = [{ id: "active-attempt-1" }];
   events: string[] = [];
   mutations = 0;
@@ -424,6 +438,110 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       const before = this.finalsReportProposals.length;
       this.finalsReportProposals = this.finalsReportProposals.filter((p) => !ids.has(p.report_id));
       const changes = before - this.finalsReportProposals.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+
+    // 6. Guest quota counter reconciliation
+    if (sql === "SELECT COUNT(*) AS count FROM chat_guest_usage") {
+      return { results: [{ count: this.chatGuestUsage.length }], meta: { changes: 1 }, success: true };
+    }
+    if (sql.startsWith("WITH guest_threads AS") && sql.includes("INSERT INTO chat_guest_usage")) {
+      const now = args[args.length - 1] as number;
+      const guestOwners = new Map<string, { files: number; bytes: number; chunks: number; chunkChars: number }>();
+      for (const att of this.chatAttachments) {
+        if (!/^tutor:[^:]+:guest:.+$/.test(att.user_id)) continue;
+        const entry = guestOwners.get(att.user_id) ?? { files: 0, bytes: 0, chunks: 0, chunkChars: 0 };
+        entry.files += 1;
+        const attChunks = this.chatAttachmentChunks.filter((c) => c.attachment_id === att.id);
+        entry.chunks += attChunks.length;
+        entry.chunkChars += attChunks.reduce((sum, c) => sum + c.content.length, 0);
+        guestOwners.set(att.user_id, entry);
+      }
+      const usageDiffers = (a: GuestUsageRow, b: GuestUsageRow) =>
+        a.threads !== b.threads ||
+        a.skills !== b.skills ||
+        a.messages !== b.messages ||
+        a.transcript_chars !== b.transcript_chars ||
+        a.attachment_files !== b.attachment_files ||
+        a.attachment_bytes !== b.attachment_bytes ||
+        a.attachment_chunks !== b.attachment_chunks ||
+        a.attachment_chunk_chars !== b.attachment_chunk_chars;
+      let changes = 0;
+      for (const [ownerId, entry] of guestOwners) {
+        const idx = this.chatGuestUsage.findIndex((r) => r.owner_id === ownerId);
+        const row: GuestUsageRow = {
+          owner_id: ownerId,
+          threads: 0,
+          skills: 0,
+          messages: 0,
+          transcript_chars: 0,
+          attachment_files: entry.files,
+          attachment_bytes: entry.bytes,
+          attachment_chunks: entry.chunks,
+          attachment_chunk_chars: entry.chunkChars,
+          updated_at: now,
+        };
+        if (idx >= 0) {
+          if (usageDiffers(this.chatGuestUsage[idx], row)) {
+            this.chatGuestUsage[idx] = row;
+            changes += 1;
+          }
+        } else {
+          this.chatGuestUsage.push(row);
+          changes += 1;
+        }
+      }
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_guest_usage WHERE owner_id <> ?")) {
+      const [globalOwner] = args as [string];
+      const liveAttachmentOwners = new Set(this.chatAttachments.map((a) => a.user_id));
+      const before = this.chatGuestUsage.length;
+      this.chatGuestUsage = this.chatGuestUsage.filter(
+        (r) => r.owner_id === globalOwner || liveAttachmentOwners.has(r.owner_id),
+      );
+      const changes = before - this.chatGuestUsage.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("INSERT INTO chat_guest_usage") && sql.includes("FROM chat_guest_usage WHERE owner_id <> ?")) {
+      const [globalOwner, now] = args as [string, number];
+      const others = this.chatGuestUsage.filter((r) => r.owner_id !== globalOwner);
+      const total: GuestUsageRow = {
+        owner_id: globalOwner,
+        threads: others.reduce((s, r) => s + r.threads, 0),
+        skills: others.reduce((s, r) => s + r.skills, 0),
+        messages: others.reduce((s, r) => s + r.messages, 0),
+        transcript_chars: others.reduce((s, r) => s + r.transcript_chars, 0),
+        attachment_files: others.reduce((s, r) => s + r.attachment_files, 0),
+        attachment_bytes: others.reduce((s, r) => s + r.attachment_bytes, 0),
+        attachment_chunks: others.reduce((s, r) => s + r.attachment_chunks, 0),
+        attachment_chunk_chars: others.reduce((s, r) => s + r.attachment_chunk_chars, 0),
+        updated_at: now,
+      };
+      const idx = this.chatGuestUsage.findIndex((r) => r.owner_id === globalOwner);
+      let changes = 0;
+      if (idx >= 0) {
+        const cur = this.chatGuestUsage[idx];
+        const differs =
+          cur.threads !== total.threads ||
+          cur.skills !== total.skills ||
+          cur.messages !== total.messages ||
+          cur.transcript_chars !== total.transcript_chars ||
+          cur.attachment_files !== total.attachment_files ||
+          cur.attachment_bytes !== total.attachment_bytes ||
+          cur.attachment_chunks !== total.attachment_chunks ||
+          cur.attachment_chunk_chars !== total.attachment_chunk_chars;
+        if (differs) {
+          this.chatGuestUsage[idx] = total;
+          changes = 1;
+        }
+      } else {
+        this.chatGuestUsage.push(total);
+        changes = 1;
+      }
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
@@ -1623,6 +1741,81 @@ async function main() {
     assert.ok(bucket.objects.has(activeKey), "active catalog PDF preserved across daily runs");
     assert.ok(bucket.objects.has(activeSnapshot), "active corpus snapshot preserved across daily runs");
     assert.equal(bucket.objects.size, 2, "only active catalog PDF and corpus snapshot remain");
+  }
+
+  // Guest quota counter reconciliation repairs drift and preserves dry-run safety.
+  {
+    const db = new FakeStudyDb();
+    const now = 1_800_000_000_000;
+    db.chatAttachments.push({
+      id: "att-g1",
+      thread_id: "t-g1",
+      user_id: "tutor:pk:guest:g1",
+      object_key: "guest-chat/x/att-g1",
+      status: "ready",
+      created_at: now - 10_000,
+    });
+    db.chatAttachmentChunks.push({
+      id: "chk-g1",
+      attachment_id: "att-g1",
+      ordinal: 0,
+      content: "hello",
+    });
+    // Seed drifted owner + stale deleted owner + drifted __global__
+    db.chatGuestUsage.push(
+      {
+        owner_id: "tutor:pk:guest:g1",
+        threads: 99,
+        skills: 0,
+        messages: 0,
+        transcript_chars: 0,
+        attachment_files: 50,
+        attachment_bytes: 0,
+        attachment_chunks: 99,
+        attachment_chunk_chars: 999,
+        updated_at: now - 5_000,
+      },
+      {
+        owner_id: "tutor:pk:guest:gone",
+        threads: 2,
+        skills: 0,
+        messages: 0,
+        transcript_chars: 0,
+        attachment_files: 0,
+        attachment_bytes: 0,
+        attachment_chunks: 0,
+        attachment_chunk_chars: 0,
+        updated_at: now - 5_000,
+      },
+      {
+        owner_id: "__global__",
+        threads: 101,
+        skills: 0,
+        messages: 0,
+        transcript_chars: 0,
+        attachment_files: 50,
+        attachment_bytes: 0,
+        attachment_chunks: 99,
+        attachment_chunk_chars: 999,
+        updated_at: now - 5_000,
+      },
+    );
+    const dryRes = await reconcileGuestQuotaCounters(db, now, true);
+    assert.equal(dryRes.reconciled, 3, "dry-run reports existing usage rows");
+    assert.equal(db.mutations, 0, "dry-run must not mutate chat_guest_usage");
+
+    const liveRes = await reconcileGuestQuotaCounters(db, now, false);
+    assert.ok(liveRes.reconciled >= 3, "reconciliation updates owner, prunes stale owner, and updates __global__");
+    assert.equal(db.chatGuestUsage.find((r) => r.owner_id === "tutor:pk:guest:gone"), undefined, "stale guest owner must be pruned");
+    const g1 = db.chatGuestUsage.find((r) => r.owner_id === "tutor:pk:guest:g1");
+    const glob = db.chatGuestUsage.find((r) => r.owner_id === "__global__");
+    assert.equal(g1?.attachment_files, 1);
+    assert.equal(g1?.attachment_chunks, 1);
+    assert.equal(g1?.attachment_chunk_chars, 5);
+    assert.equal(glob?.attachment_files, 1);
+    assert.equal(glob?.attachment_chunks, 1);
+    assert.equal(glob?.attachment_chunk_chars, 5);
+    assert.equal(glob?.threads, 0);
   }
 
   console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");

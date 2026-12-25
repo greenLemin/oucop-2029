@@ -275,6 +275,13 @@ function createStudyStore() {
       return ok([], before - active.length);
     }
 
+    if (
+      sql.startsWith("INSERT INTO chat_guest_usage") ||
+      sql.startsWith("UPDATE chat_guest_usage")
+    ) {
+      return ok([{ ok: 1 }], 1);
+    }
+
     if (sql.startsWith("INSERT INTO chat_threads")) {
       const [id, ownerId, title, , updatedAt] = args;
       threads.set(String(id), {
@@ -628,12 +635,72 @@ function createStudyStore() {
     return { admitted: true };
   }
 
+  function admitGuestChatWrite(params: Record<string, unknown>) {
+    const now = Number(params.p_now);
+    const windowStart = Number(params.p_window_start);
+    const admissionExpires = Number(params.p_admission_expires);
+    const callId = String(params.p_call_id);
+    const globalScope = `chat-write:global:${Number(params.p_stripe ?? 0)}`;
+    const checks: {
+      scopeKey: string;
+      match: (key: string) => boolean;
+      perMinute: number;
+      deniedScope: string;
+    }[] = [];
+    if (typeof params.p_user_scope === "string" && params.p_user_scope) {
+      const key = params.p_user_scope;
+      checks.push({
+        scopeKey: key,
+        match: (rowKey) => rowKey === key,
+        perMinute: Number(params.p_user_per_minute),
+        deniedScope: "user",
+      });
+    }
+    if (typeof params.p_ip_scope === "string" && params.p_ip_scope) {
+      const key = params.p_ip_scope;
+      checks.push({
+        scopeKey: key,
+        match: (rowKey) => rowKey === key,
+        perMinute: Number(params.p_ip_per_minute),
+        deniedScope: "ip",
+      });
+    }
+    checks.push({
+      scopeKey: globalScope,
+      match: (rowKey) =>
+        rowKey === "chat-write:global" || rowKey.startsWith("chat-write:global:"),
+      perMinute: Number(params.p_global_per_minute),
+      deniedScope: "global",
+    });
+    for (const check of checks) {
+      const rateCount = admissions.filter(
+        (row) =>
+          check.match(row.scope_key) &&
+          row.window_start === windowStart &&
+          row.expires_at > now,
+      ).length;
+      if (rateCount >= check.perMinute) {
+        return { admitted: false, scope: check.deniedScope };
+      }
+    }
+    for (const check of checks) {
+      admissions.push({
+        call_id: callId,
+        scope_key: check.scopeKey,
+        window_start: windowStart,
+        expires_at: admissionExpires,
+      });
+    }
+    return { admitted: true };
+  }
+
   return {
     threads,
     runs,
     messages,
     getActiveCount: () => active.length,
     admitAiCall,
+    admitGuestChatWrite,
     batch(statements: { query: string; args: unknown[] }[]) {
       return statements.map(({ query, args }) => execute(query, args));
     },
@@ -729,6 +796,10 @@ export default {
         if (url.pathname === "/rest/v1/rpc/admit_ai_call") {
           const body = (await request.json()) as Record<string, unknown>;
           return Response.json(store.admitAiCall(body));
+        }
+        if (url.pathname === "/rest/v1/rpc/admit_guest_chat_write") {
+          const body = (await request.json()) as Record<string, unknown>;
+          return Response.json(store.admitGuestChatWrite(body));
         }
         if (url.pathname === "/rest/v1/rpc/course_question_bank") {
           const body = (await request.json()) as { course_id?: string; exam_version?: string | null };

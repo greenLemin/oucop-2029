@@ -1,5 +1,9 @@
 import { courses } from "@/lib/finals/catalog";
 import { db, FinalsError } from "@/lib/finals/db";
+import {
+  GUEST_GLOBAL_USAGE_OWNER,
+  clampNonNegativeExpr,
+} from "./guest-limits";
 
 export type TutorScope = {
   course: string;
@@ -32,6 +36,9 @@ export async function importTutorThreads(guestId: string, account: string) {
 
   // One atomic transfer, keeping thread IDs, quiz results and files together.
   // Rename conflicting skills without changing the IDs referenced by threads.
+  const now = Date.now();
+  const sumCol = (col: string) =>
+    `(SELECT COALESCE(SUM(${col}),0) FROM chat_guest_usage WHERE owner_id IN (${slots}))`;
   const statements = transfers.map(({ from, to }) => database.prepare(`
     UPDATE chat_skills SET owner_id=?, slug=CASE WHEN slug IN
       (SELECT slug FROM chat_skills WHERE owner_id=?) THEN 'g-' || id ELSE slug END
@@ -42,9 +49,36 @@ export async function importTutorThreads(guestId: string, account: string) {
     statements.push(database.prepare(`UPDATE ${table} SET ${column}=CASE ${column} ${mapping} END
       WHERE ${column} IN (${slots})`).bind(...transfers.flatMap(({ from, to }) => [from, to]), ...owners));
   }
+  const usageCols = [
+    "threads",
+    "skills",
+    "messages",
+    "transcript_chars",
+    "attachment_files",
+    "attachment_bytes",
+    "attachment_chunks",
+    "attachment_chunk_chars",
+  ];
+  const usageSetSql = usageCols
+    .map((col) => `${col}=${clampNonNegativeExpr(col, `-${sumCol(col)}`)}`)
+    .join(",");
+  statements.push(
+    database
+      .prepare(
+        `UPDATE chat_guest_usage SET ${usageSetSql},updated_at=? WHERE owner_id=?`,
+      )
+      .bind(
+        ...usageCols.flatMap(() => [...owners, ...owners]),
+        now,
+        GUEST_GLOBAL_USAGE_OWNER,
+      ),
+    database
+      .prepare(`DELETE FROM chat_guest_usage WHERE owner_id IN (${slots})`)
+      .bind(...owners),
+  );
   const results = await database.batch(statements);
   const skills = results.slice(0, transfers.length).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
   const threads = results[transfers.length]?.meta?.changes ?? 0;
-  const other = results.slice(transfers.length + 1).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
+  const other = results.slice(transfers.length + 1, transfers.length + 6).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
   return { threads, skills, imported: threads + skills + other };
 }

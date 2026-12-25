@@ -152,12 +152,105 @@ CREATE TABLE chat_capabilities (
   payload TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE chat_guest_usage (
+  owner_id TEXT PRIMARY KEY NOT NULL,
+  threads INTEGER NOT NULL DEFAULT 0,
+  skills INTEGER NOT NULL DEFAULT 0,
+  messages INTEGER NOT NULL DEFAULT 0,
+  transcript_chars INTEGER NOT NULL DEFAULT 0,
+  attachment_files INTEGER NOT NULL DEFAULT 0,
+  attachment_bytes INTEGER NOT NULL DEFAULT 0,
+  attachment_chunks INTEGER NOT NULL DEFAULT 0,
+  attachment_chunk_chars INTEGER NOT NULL DEFAULT 0,
+  last_op TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO chat_guest_usage(owner_id, updated_at) VALUES ('__global__', 0);
 `;
 
 const studyBatchLog = [];
+const guestWriteRpcLog = [];
 
 const sqlite = new DatabaseSync(":memory:");
 sqlite.exec(schemaSql);
+
+function computeActualGuestUsage() {
+  const owners = new Set();
+  for (const row of sqlite.prepare("SELECT DISTINCT owner_id FROM chat_threads WHERE owner_id LIKE 'tutor:%:guest:%'").all()) owners.add(row.owner_id);
+  for (const row of sqlite.prepare("SELECT DISTINCT owner_id FROM chat_skills WHERE owner_id LIKE 'tutor:%:guest:%'").all()) owners.add(row.owner_id);
+  for (const row of sqlite.prepare("SELECT DISTINCT user_id AS owner_id FROM chat_attachments WHERE user_id LIKE 'tutor:%:guest:%'").all()) owners.add(row.owner_id);
+  const perOwner = new Map();
+  const total = {
+    threads: 0,
+    skills: 0,
+    messages: 0,
+    transcript_chars: 0,
+    attachment_files: 0,
+    attachment_bytes: 0,
+    attachment_chunks: 0,
+    attachment_chunk_chars: 0,
+  };
+  for (const owner of owners) {
+    const threads = Number(sqlite.prepare("SELECT COUNT(*) AS c FROM chat_threads WHERE owner_id=?").get(owner).c);
+    const skills = Number(sqlite.prepare("SELECT COUNT(*) AS c FROM chat_skills WHERE owner_id=?").get(owner).c);
+    const messages = Number(sqlite.prepare("SELECT COUNT(*) AS c FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id=?").get(owner).c);
+    const transcript_chars =
+      Number(sqlite.prepare("SELECT COALESCE(SUM(length(m.text)+length(m.payload)+length(COALESCE(m.citations,''))+length(COALESCE(m.usage,''))),0) AS c FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id=?").get(owner).c) +
+      Number(sqlite.prepare("SELECT COALESCE(SUM(length(r.content)+length(r.summary)),0) AS c FROM chat_message_reasoning r JOIN chat_messages m ON m.id=r.message_id JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id=?").get(owner).c) +
+      Number(sqlite.prepare("SELECT COALESCE(SUM(length(cr.payload)),0) AS c FROM chat_runs cr JOIN chat_threads t ON t.id=cr.thread_id WHERE t.owner_id=?").get(owner).c) +
+      Number(sqlite.prepare("SELECT COALESCE(SUM(length(q.payload)),0) AS c FROM chat_quizzes q JOIN chat_threads t ON t.id=q.thread_id WHERE t.owner_id=?").get(owner).c);
+    const attRow = sqlite.prepare("SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS b FROM chat_attachments WHERE user_id=?").get(owner);
+    const chunkRow = sqlite.prepare("SELECT COUNT(*) AS c, COALESCE(SUM(length(c.content)),0) AS chars FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE a.user_id=?").get(owner);
+    const entry = {
+      threads,
+      skills,
+      messages,
+      transcript_chars,
+      attachment_files: Number(attRow.c),
+      attachment_bytes: Number(attRow.b),
+      attachment_chunks: Number(chunkRow.c),
+      attachment_chunk_chars: Number(chunkRow.chars),
+    };
+    perOwner.set(owner, entry);
+    for (const k of Object.keys(total)) total[k] += entry[k];
+  }
+  return { perOwner, total };
+}
+
+function reconcileGuestUsageSqlite() {
+  const now = Date.now();
+  const { perOwner, total } = computeActualGuestUsage();
+  sqlite.prepare("DELETE FROM chat_guest_usage WHERE owner_id <> '__global__'").run();
+  const upsert = sqlite.prepare(
+    `INSERT INTO chat_guest_usage(owner_id,threads,skills,messages,transcript_chars,attachment_files,attachment_bytes,attachment_chunks,attachment_chunk_chars,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(owner_id) DO UPDATE SET
+       threads=excluded.threads, skills=excluded.skills, messages=excluded.messages,
+       transcript_chars=excluded.transcript_chars, attachment_files=excluded.attachment_files,
+       attachment_bytes=excluded.attachment_bytes, attachment_chunks=excluded.attachment_chunks,
+       attachment_chunk_chars=excluded.attachment_chunk_chars, updated_at=excluded.updated_at`,
+  );
+  for (const [owner, u] of perOwner) {
+    upsert.run(owner, u.threads, u.skills, u.messages, u.transcript_chars, u.attachment_files, u.attachment_bytes, u.attachment_chunks, u.attachment_chunk_chars, now);
+  }
+  upsert.run("__global__", total.threads, total.skills, total.messages, total.transcript_chars, total.attachment_files, total.attachment_bytes, total.attachment_chunks, total.attachment_chunk_chars, now);
+}
+
+function assertGuestUsageMatchesActual(label) {
+  const { perOwner, total } = computeActualGuestUsage();
+  const globalRow = sqlite.prepare("SELECT * FROM chat_guest_usage WHERE owner_id='__global__'").get();
+  assert.ok(globalRow, `${label}: __global__ usage row must exist`);
+  for (const key of Object.keys(total)) {
+    assert.equal(Number(globalRow[key]), total[key], `${label}: global ${key} counter mismatch`);
+  }
+  for (const [owner, expected] of perOwner) {
+    const row = sqlite.prepare("SELECT * FROM chat_guest_usage WHERE owner_id=?").get(owner);
+    assert.ok(row, `${label}: owner ${owner} usage row must exist`);
+    for (const key of Object.keys(expected)) {
+      assert.equal(Number(row[key]), expected[key], `${label}: owner ${owner} ${key} counter mismatch`);
+    }
+  }
+}
 
 function assertBooleanWhere(sql) {
   if (
@@ -310,6 +403,41 @@ function admitAiCall(params) {
   return { admitted: true };
 }
 
+function admitGuestChatWrite(params) {
+  guestWriteRpcLog.push(params);
+  const now = Number(params.p_now);
+  const windowStart = Number(params.p_window_start);
+  const callId = String(params.p_call_id);
+  const admissionExpires = Number(params.p_admission_expires_at);
+  let hash = 0;
+  for (const ch of callId) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
+  const stripe = hash & 15;
+  const globalScope = `chat-write:global:${stripe}`;
+  const pruneScopes = [String(params.p_user_scope), String(params.p_ip_scope), globalScope];
+  for (const s of pruneScopes) {
+    sqlite.prepare("DELETE FROM finals_ai_admissions WHERE scope_key=? AND expires_at<=?").run(s, now);
+  }
+  const checks = [
+    { scopeKey: String(params.p_user_scope), exact: true, perMinute: Number(params.p_user_per_minute), deniedScope: "user" },
+    { scopeKey: String(params.p_ip_scope), exact: true, perMinute: Number(params.p_ip_per_minute), deniedScope: "ip" },
+    { scopeKey: globalScope, legacy: "chat-write:global", exact: false, perMinute: Number(params.p_global_per_minute), deniedScope: "global" },
+  ];
+  for (const check of checks) {
+    const count = check.exact
+      ? sqlite.prepare("SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?").get(check.scopeKey, windowStart, now).c
+      : sqlite.prepare("SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE (scope_key=? OR scope_key LIKE ?) AND window_start=? AND expires_at>?").get(check.legacy, check.legacy + ":%", windowStart, now).c;
+    if (Number(count) >= check.perMinute) {
+      return { admitted: false, scope: check.deniedScope, kind: "rate" };
+    }
+  }
+  for (const check of checks) {
+    sqlite.prepare(
+      "INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) VALUES (?,?,?,?)",
+    ).run(callId, check.scopeKey, windowStart, admissionExpires);
+  }
+  return { admitted: true };
+}
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, "http://127.0.0.1");
   if (url.pathname === "/auth/v1/user") {
@@ -358,6 +486,14 @@ const server = createServer(async (req, res) => {
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify(admitAiCall(body)));
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/admit_guest_chat_write" && req.method === "POST") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(admitGuestChatWrite(body)));
     return;
   }
   if (url.pathname === "/rest/v1/rpc/course_question_bank" && req.method === "POST") {
@@ -520,6 +656,7 @@ try {
     }),
   });
   assert.equal(skill4.status, 429, "4th skill for same guest must return 429");
+  assertGuestUsageMatchesActual("PASS 2 after thread/skill create & delete");
   console.log("PASS 2: per-guest thread cap (3) and skill cap (3) enforced");
 
   // 3. Guest attachment size cap (5 MiB), count cap (5), guest-chat/ prefix, and extract caps
@@ -644,6 +781,7 @@ try {
   for (let o = 1; o <= 495; o++) {
     insertChunk.run(crypto.randomUUID(), pdfId, o, `chunk-${o}`);
   }
+  reconcileGuestUsageSqlite();
   const overChunks = await mf.dispatchFetch(`${base}/threads/${fileThreadId}/attachments/${pdfId}/extract`, {
     method: "POST",
     headers: jsonHeaders("198.51.100.15", fileCookie),
@@ -711,6 +849,7 @@ try {
     body: JSON.stringify({ name: "global-after-delete.pdf", mimeType: "application/pdf", size: 2 * 1024 * 1024 }),
   });
   assert.equal(q2AfterDel.status, 200, "deleting a guest attachment must reclaim global byte quota");
+  assertGuestUsageMatchesActual("PASS 5 after attachment reserve & delete");
   console.log("PASS 5: atomic per-guest (15 MiB) and global guest byte quotas enforced and reclaimed on delete");
 
   // 6. Expired guest thread cleanup (> 7 days old)
@@ -726,6 +865,7 @@ try {
   assert.equal(expiredRow, undefined, "expired guest thread (>7d) must be purged");
   const expiredAtt = sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE thread_id = ?").get(fileThreadId).c;
   assert.equal(expiredAtt, 0, "expired guest thread attachments must be purged");
+  assertGuestUsageMatchesActual("PASS 6 after expired guest thread purge");
   console.log("PASS 6: expired guest threads and attachments purged cleanly");
 
   // 7. Signed-in student tutor chat and admin private chat keep existing limits & private-chat/ prefix
@@ -813,6 +953,7 @@ try {
   assert.equal(transferred.status, 200, "signed-in student should access transferred guest thread");
   const transferredData = await transferred.json();
   assert.equal(transferredData.attachments.length, 1, "transferred thread should preserve guest attachment");
+  assertGuestUsageMatchesActual("PASS 8 after importTutorThreads");
   console.log("PASS 8: importTutorThreads transfers guest threads and attachments cleanly on sign-in");
 
   // 9. Invalid requests do not spend guest write rate-limit budget
@@ -875,18 +1016,22 @@ try {
     .filter((queries) => queries.some((query) => /INSERT INTO chat_(threads|skills|attachments|attachment_chunks)\b/i.test(query)));
   assert.ok(quotaBatches.length > 0, "expected guest quota batches in log");
   for (const queries of quotaBatches) {
-    assert.match(
-      queries[0] || "",
-      /INSERT INTO finals_ai_admissions/i,
-      "every guest quota write batch must include the study_batch advisory-lock marker",
+    assert.ok(
+      !queries.some((query) => /INSERT INTO finals_ai_admissions/i.test(query)),
+      "guest quota write batches must no longer emit finals_ai_admissions lock markers",
     );
-    assert.match(
-      queries[0] || "",
-      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
-      "guest quota advisory-lock marker must use a valid boolean WHERE predicate",
+    assert.ok(
+      queries.some((query) => /chat_guest_usage/i.test(query)),
+      "guest quota write batches must lock and update chat_guest_usage",
     );
   }
-  console.log("PASS 10: concurrent guest thread writes serialize with advisory-lock marker and honor cap");
+  assert.ok(guestWriteRpcLog.length > 0, "admitGuestChatWrite must invoke admit_guest_chat_write RPC");
+  assert.ok(
+    !studyBatchLog.some((queries) => queries.some((query) => /DELETE FROM finals_ai_admissions WHERE expires_at/i.test(query))),
+    "admitGuestChatWrite must not run standalone DELETE FROM finals_ai_admissions",
+  );
+  assertGuestUsageMatchesActual("PASS 10 after concurrent guest threads");
+  console.log("PASS 10: concurrent guest thread writes use per-owner chat_guest_usage locking and honor cap");
 
   // 11. Stale upload reservations are reclaimed/ignored instead of locking out global quota
   const staleAt = Date.now() - 2 * 60 * 60 * 1000;
@@ -899,6 +1044,7 @@ try {
   );
   insertStale.run(crypto.randomUUID(), staleTemplate.thread_id, staleTemplate.user_id, "stale-old.txt", "text/plain", 1024, "guest-chat/stale/old", staleAt);
   insertStale.run(crypto.randomUUID(), staleTemplate.thread_id, staleTemplate.user_id, "stale-huge.txt", "text/plain", 20 * 1024 * 1024, "guest-chat/stale/huge", staleAt + 2000);
+  reconcileGuestUsageSqlite();
   const staleIp = "198.51.100.23";
   const staleThreadRes = await mf.dispatchFetch(`${base}/threads`, {
     method: "POST",
@@ -983,6 +1129,7 @@ try {
     0,
     "unreferenced expired guest skill should be purged",
   );
+  assertGuestUsageMatchesActual("PASS 12 after expired guest skill purge");
   console.log("PASS 12: expired guest skill purge preserves active thread references");
 
   // 13. Per-owner and global extracted chunk text caps
@@ -1012,6 +1159,7 @@ try {
   sqlite.prepare(
     "INSERT INTO chat_attachment_chunks (id,attachment_id,ordinal,content,locator) VALUES (?,?,?,?, '{}')",
   ).run(crypto.randomUUID(), chunkPdfId, 0, "x".repeat(2_000_000));
+  reconcileGuestUsageSqlite();
   const overOwnerChunkChars = await mf.dispatchFetch(`${base}/threads/${chunkThreadId}/attachments/${chunkPdfId}/extract`, {
     method: "POST",
     headers: jsonHeaders(chunkIp, chunkCookie),
@@ -1052,6 +1200,7 @@ try {
   sqlite.prepare(
     "INSERT INTO chat_attachment_chunks (id,attachment_id,ordinal,content,locator) VALUES (?,?,?,?, '{}')",
   ).run(crypto.randomUUID(), globalChunkPdfId, 0, "a".repeat(1_500_000));
+  reconcileGuestUsageSqlite();
   const globalChunkIpB = "198.51.100.28";
   const globalChunkThreadB = await mf.dispatchFetch(`${base}/threads`, {
     method: "POST",
@@ -1094,12 +1243,10 @@ try {
     .filter((queries) => queries.some((query) => /INSERT INTO chat_attachment_chunks\(id,attachment_id,ordinal,content,locator\)/i.test(query)));
   assert.ok(chunkBatches.length >= 2, "expected guest chunk insert batches");
   for (const queries of chunkBatches) {
-    assert.match(queries[0] || "", /INSERT INTO finals_ai_admissions/i);
-    assert.match(
-      queries[0] || "",
-      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
-    );
+    assert.ok(!queries.some((query) => /INSERT INTO finals_ai_admissions/i.test(query)));
+    assert.ok(queries.some((query) => /chat_guest_usage/i.test(query)));
   }
+  assertGuestUsageMatchesActual("PASS 13 after chunk extracts & replace");
   console.log("PASS 13: per-owner and global extracted chunk text caps enforced atomically");
 
   // 14. Guest message/run count and transcript text caps
@@ -1124,6 +1271,7 @@ try {
     "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,'x','complete','{}')",
   );
   for (let i = 0; i < 300; i++) insertMessage.run(crypto.randomUUID(), messageCapThreadId, Date.now() + i);
+  reconcileGuestUsageSqlite();
   const overMessages = await mf.dispatchFetch(`${base}/threads/${messageCapThreadId}/runs`, {
     method: "POST",
     headers: jsonHeaders(messageCapIp, messageCapCookie),
@@ -1147,6 +1295,7 @@ try {
   sqlite.prepare(
     "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,?,'complete','{}')",
   ).run(crypto.randomUUID(), transcriptThreadId, Date.now(), "t".repeat(2_000_000));
+  reconcileGuestUsageSqlite();
   const overTranscript = await mf.dispatchFetch(`${base}/threads/${transcriptThreadId}/runs`, {
     method: "POST",
     headers: jsonHeaders(transcriptIp, transcriptCookie),
@@ -1181,11 +1330,9 @@ try {
     .filter((queries) => queries.some((query) => /UPDATE chat_threads SET title=/i.test(query)));
   assert.ok(runBatches.length >= 2, "expected guest beginRun quota batches");
   for (const queries of runBatches) {
-    assert.match(queries[0] || "", /INSERT INTO finals_ai_admissions/i);
-    assert.match(
-      queries[0] || "",
-      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
-    );
+    assert.ok(!queries.some((query) => /INSERT INTO finals_ai_admissions/i.test(query)));
+    assert.ok(queries.some((query) => /chat_guest_usage/i.test(query)));
+    assert.ok(!queries.some((query) => /SUM\(length\(/i.test(query)), "beginRun must not scan transcript tables with SUM(length(...))");
   }
   console.log("PASS 14: guest message/run count and transcript text caps enforced");
 
@@ -1233,6 +1380,7 @@ try {
       Date.now(),
       "q".repeat(1_998_000),
     );
+  reconcileGuestUsageSqlite();
   const consistencyRunId = crypto.randomUUID();
   const consistencyRunRes = await mf.dispatchFetch(
     `${base}/threads/${runThreadId}/runs`,
@@ -1325,12 +1473,11 @@ try {
     .filter((queries) => queries.some((query) => /UPDATE chat_runs SET payload=/i.test(query)));
   assert.ok(snapshotBatches.length > 0, "expected guarded guest skill snapshot batch");
   for (const queries of snapshotBatches) {
-    assert.match(queries[0] || "", /INSERT INTO finals_ai_admissions/i);
-    assert.match(
-      queries[0] || "",
-      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
-    );
+    assert.ok(!queries.some((query) => /INSERT INTO finals_ai_admissions/i.test(query)));
+    assert.ok(queries.some((query) => /chat_guest_usage/i.test(query)));
+    assert.ok(!queries.some((query) => /SUM\(length\(/i.test(query)), "snapshotRunSkills/saveRun must not scan transcript tables with SUM(length(...))");
   }
+  assertGuestUsageMatchesActual("PASS 15 after quota-rejected saveRun");
   console.log(
     "PASS 15: quota-rejected saveRun keeps message/run/thread consistent and guards skill snapshots",
   );
@@ -1384,8 +1531,12 @@ try {
     "built worker must include the missing-IP write-limit fallback scope",
   );
   assert.ok(
-    builtSource.includes("WHERE FALSE"),
-    "built worker must use boolean WHERE FALSE for the guest quota lock marker",
+    builtSource.includes("admit_guest_chat_write"),
+    "built worker must invoke the admit_guest_chat_write RPC",
+  );
+  assert.ok(
+    !builtSource.includes("guest-quota-lock"),
+    "built worker must not retain the removed guestQuotaLock marker",
   );
   console.log("PASS 16: missing CF-Connecting-IP write limiter fallback scope enforced");
 

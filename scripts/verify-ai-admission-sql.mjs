@@ -5,6 +5,10 @@ const migrationSql = await readFile(
   new URL("../supabase/migrations/202612180007_ai_admission_and_study_batch.sql", import.meta.url),
   "utf8",
 );
+const guestQuotaMigrationSql = await readFile(
+  new URL("../supabase/migrations/202612180010_guest_quota_counters_and_admission.sql", import.meta.url),
+  "utf8",
+);
 const overviewSource = await readFile(
   new URL("../components/finals/AiOverview.tsx", import.meta.url),
   "utf8",
@@ -232,8 +236,78 @@ if (!PGlite) {
         id text primary key,
         thread_id text not null,
         owner_id text not null,
+        assistant_id text not null default '',
         updated_at bigint not null,
-        status text not null
+        status text not null,
+        payload text not null default '{}'
+      );
+      create table study.chat_threads (
+        id text primary key,
+        owner_id text not null,
+        title text not null default 'New chat',
+        created_at bigint not null default 0,
+        updated_at bigint not null default 0,
+        head_id text,
+        revision bigint not null default 0,
+        thread_skill_ids text not null default '[]',
+        active_run_id text,
+        pinned bigint not null default 0
+      );
+      create table study.chat_skills (
+        id text primary key,
+        owner_id text not null,
+        name text not null,
+        slug text not null,
+        description text not null,
+        instructions text not null,
+        updated_at bigint not null
+      );
+      create table study.chat_messages (
+        id text primary key,
+        thread_id text not null,
+        parent_id text,
+        role text not null,
+        created_at bigint not null,
+        text text not null default '',
+        status text not null default 'complete',
+        citations text,
+        quiz_eligible bigint,
+        usage text,
+        payload text not null default '{}'
+      );
+      create table study.chat_message_reasoning (
+        message_id text primary key,
+        content text not null,
+        summary text not null,
+        replay text
+      );
+      create table study.chat_quizzes (
+        id text primary key,
+        owner_id text not null,
+        thread_id text not null,
+        message_id text not null unique,
+        payload text not null,
+        created_at bigint not null
+      );
+      create table study.chat_attachments (
+        id text primary key,
+        thread_id text not null,
+        user_id text not null,
+        name text not null,
+        mime_type text not null,
+        size bigint not null,
+        object_key text not null,
+        status text not null,
+        extracted_text text,
+        created_at bigint not null
+      );
+      create table study.chat_attachment_chunks (
+        id text primary key,
+        attachment_id text not null,
+        ordinal bigint not null,
+        content text not null,
+        locator text,
+        unique (attachment_id, ordinal)
       );
       create table study.finals_probe (id bigint primary key, value text);
       insert into study.finals_probe(id, value) values (1, 'one'), (2, 'two');
@@ -391,8 +465,132 @@ if (!PGlite) {
         `unexpected AiOverview global/striped count (user/expired rows excluded) for ${query}`,
       );
     }
+
+    // Verify 202612180010_guest_quota_counters_and_admission.sql backfill, idempotency,
+    // admit_guest_chat_write RPC, and chat_guest_usage rollback semantics.
+    await pg.exec(`
+      insert into study.chat_threads(id, owner_id) values
+        ('gt1', 'tutor:pk:guest:g1'),
+        ('at1', 'tutor:pk:account:u1');
+      insert into study.chat_skills(id, owner_id, name, slug, description, instructions, updated_at) values
+        ('gs1', 'tutor:pk:guest:g1', 'S1', 's1', 'd', 'i', 1),
+        ('as1', 'tutor:pk:account:u1', 'S2', 's2', 'd', 'i', 1);
+      insert into study.chat_messages(id, thread_id, role, created_at, text, payload, citations, usage) values
+        ('gm1', 'gt1', 'user', 1, 'hello', '{"a":1}', '[]', '{}'),
+        ('am1', 'at1', 'user', 1, 'auth-message', '{}', null, null);
+      insert into study.chat_message_reasoning(message_id, content, summary) values
+        ('gm1', 'think', 'sum');
+      insert into study.chat_runs(id, thread_id, owner_id, assistant_id, updated_at, status, payload) values
+        ('gr1', 'gt1', 'tutor:pk:guest:g1', 'gm1', 1, 'complete', '{"m":1}');
+      insert into study.chat_quizzes(id, owner_id, thread_id, message_id, payload, created_at) values
+        ('gq1', 'tutor:pk:guest:g1', 'gt1', 'gm1', '{"q":1}', 1);
+      insert into study.chat_attachments(id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) values
+        ('ga1', 'gt1', 'tutor:pk:guest:g1', 'a.txt', 'text/plain', 4096, 'guest-chat/x/ga1', 'ready', 1),
+        ('aa1', 'at1', 'tutor:pk:account:u1', 'b.txt', 'text/plain', 8192, 'private-chat/x/aa1', 'ready', 1);
+      insert into study.chat_attachment_chunks(id, attachment_id, ordinal, content) values
+        ('gc1', 'ga1', 0, 'abcdef'),
+        ('ac1', 'aa1', 0, 'ignored');
+    `);
+    await pg.exec(guestQuotaMigrationSql);
+    await pg.exec(guestQuotaMigrationSql);
+
+    const usageRows = (
+      await pg.query("select * from study.chat_guest_usage order by owner_id")
+    ).rows;
+    assert.equal(usageRows.length, 2, "backfill must include only guest owner + __global__");
+    const globalUsage = usageRows.find((r) => r.owner_id === "__global__");
+    const g1Usage = usageRows.find((r) => r.owner_id === "tutor:pk:guest:g1");
+    assert.ok(globalUsage && g1Usage);
+    // expected transcript_chars: msg(5+7+2+2=16) + reasoning(5+3=8) + run(7) + quiz(7) = 38
+    for (const row of [g1Usage, globalUsage]) {
+      assert.equal(Number(row.threads), 1);
+      assert.equal(Number(row.skills), 1);
+      assert.equal(Number(row.messages), 1);
+      assert.equal(Number(row.transcript_chars), 38);
+      assert.equal(Number(row.attachment_files), 1);
+      assert.equal(Number(row.attachment_bytes), 4096);
+      assert.equal(Number(row.attachment_chunks), 1);
+      assert.equal(Number(row.attachment_chunk_chars), 6);
+    }
+
+    // Test admit_guest_chat_write RPC atomicity, rollback, scoped pruning, and global striping
+    const nowMs = 1_800_000_000_000;
+    const windowStart = Math.floor(nowMs / 60_000) * 60_000;
+    const expiresAt = windowStart + 120_000;
+    await pg.query(
+      "insert into study.finals_ai_admissions(call_id, scope_key, window_start, expires_at) values ($1, $2, $3, $4), ($5, $6, $7, $8)",
+      [
+        "expired-user", "chat-write:user:u1", windowStart - 60_000, nowMs - 1,
+        "legacy-global", "chat-write:global", windowStart, expiresAt,
+      ],
+    );
+    async function callGuestWriteRpc(callId, userScope, userLimit, ipScope, ipLimit, globalLimit) {
+      const { rows } = await pg.query(
+        "select public.admit_guest_chat_write($1,$2,$3,$4,$5,$6,$7,$8,$9) as out",
+        [callId, userScope, userLimit, ipScope, ipLimit, globalLimit, nowMs, windowStart, expiresAt],
+      );
+      return rows[0].out;
+    }
+    // Global limit=2 with 1 legacy row -> 1st call succeeds (2/2), 2nd call denied on global with full rollback
+    let rpcOut = await callGuestWriteRpc("gw-1", "chat-write:user:u1", 5, "chat-write:ip:ip1", 5, 2);
+    assert.deepEqual(rpcOut, { admitted: true });
+    // Expired user row must have been pruned
+    const expiredLeft = (
+      await pg.query("select count(*) as c from study.finals_ai_admissions where call_id='expired-user'")
+    ).rows[0].c;
+    assert.equal(Number(expiredLeft), 0, "scoped pruning must remove expired user rows");
+
+    // Denied on global -> must roll back user & ip inserts for gw-2
+    rpcOut = await callGuestWriteRpc("gw-2", "chat-write:user:u2", 5, "chat-write:ip:ip2", 5, 2);
+    assert.deepEqual(rpcOut, { admitted: false, scope: "global", kind: "rate" });
+    const leakedGw2 = (
+      await pg.query("select count(*) as c from study.finals_ai_admissions where call_id='gw-2'")
+    ).rows[0].c;
+    assert.equal(Number(leakedGw2), 0, "denied admit_guest_chat_write must roll back all inserted scopes");
+
+    // Denied on IP -> must roll back user insert for gw-3
+    rpcOut = await callGuestWriteRpc("gw-3", "chat-write:user:u3", 5, "chat-write:ip:ip1", 1, 10);
+    assert.deepEqual(rpcOut, { admitted: false, scope: "ip", kind: "rate" });
+    const leakedGw3 = (
+      await pg.query("select count(*) as c from study.finals_ai_admissions where call_id='gw-3'")
+    ).rows[0].c;
+    assert.equal(Number(leakedGw3), 0, "IP-denied admit_guest_chat_write must roll back user insert");
+
+    // Verify study_batch succeeds when global RETURNING cap check is within limit (no plan-time 1/0 constant folding)
+    const okCapRes = await pg.query("select public.study_batch($1::jsonb) as out", [
+      JSON.stringify([
+        {
+          query: "UPDATE chat_guest_usage SET updated_at=updated_at WHERE owner_id=($1->>0) RETURNING 1 / CASE WHEN threads > ($1->>1)::bigint THEN 0 ELSE 1 END AS ok",
+          args: ["__global__", 100],
+        },
+      ]),
+    ]);
+    assert.equal(okCapRes.rows[0].out[0].results[0].ok, 1, "within-cap RETURNING guard must return 1");
+
+    // Verify study_batch rolls back entire batch when global RETURNING cap check triggers 1/0
+    await assert.rejects(
+      () =>
+        pg.query("select public.study_batch($1::jsonb)", [
+          JSON.stringify([
+            {
+              query: "INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at) VALUES (($1->>0),($1->>1),($1->>2),($1->>3)::bigint,($1->>4)::bigint)",
+              args: ["gt-overflow", "tutor:pk:guest:g1", "overflow", nowMs, nowMs],
+            },
+            {
+              query: "UPDATE chat_guest_usage SET threads=threads+1 WHERE owner_id=($1->>0) RETURNING 1 / CASE WHEN threads > ($1->>1)::bigint THEN 0 ELSE 1 END AS ok",
+              args: ["__global__", 1],
+            },
+          ]),
+        ]),
+      /division by zero/i,
+    );
+    const overflowThread = (
+      await pg.query("select count(*) as c from study.chat_threads where id='gt-overflow'")
+    ).rows[0].c;
+    assert.equal(Number(overflowThread), 0, "global cap abort must roll back inserted thread");
+
     console.log(
-      `Verified ${classifierCases.length} study_batch scanner cases, guest marker, and AiOverview SQL against PGlite.`,
+      `Verified ${classifierCases.length} study_batch scanner cases, guest quota backfill, admit_guest_chat_write RPC, and AiOverview SQL against PGlite.`,
     );
   } finally {
     await pg.close();

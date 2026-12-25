@@ -12,8 +12,9 @@ export const CATALOG_LOADER_SUBREQUESTS = 2;
 export const STEP_SUBREQUEST_CAPS = {
   ai: 6,
   guestSteps: 9,
-  chatUploads: 15,
+  chatUploads: 14,
   reports: 3,
+  guestQuotaCounters: 1,
   finalsR2: 6,
   guestR2: 6,
 } as const;
@@ -139,6 +140,7 @@ export interface StorageGcCounts {
   chatAttachmentsDeleted: number;
   finalsReportSnapshotsDeleted: number;
   finalsReportProposalsDeleted: number;
+  guestQuotaCountersReconciled: number;
   finalsR2ObjectsDeleted: number;
   guestStepR2OrphansDeleted: number;
 }
@@ -1139,6 +1141,229 @@ export async function sweepResolvedReportArtifacts<S extends StudyPreparedStatem
   return { snapshotsDeleted, proposalsDeleted };
 }
 
+export async function reconcileGuestQuotaCounters<S extends StudyPreparedStatement>(
+  db: StorageGcDb<S>,
+  now: number,
+  dryRun: boolean,
+  budget: StorageGcBudget = new StorageGcBudget(1),
+): Promise<{ reconciled: number }> {
+  if (!budget.tryConsume(1)) return { reconciled: 0 };
+  const guestLike = "tutor:%:guest:%";
+  const globalOwner = "__global__";
+  if (dryRun) {
+    const { results } = await db
+      .prepare("SELECT COUNT(*) AS count FROM chat_guest_usage")
+      .all<{ count: number | string }>();
+    return { reconciled: Number(results[0]?.count ?? 0) };
+  }
+  const upsertOwnersSql = `WITH
+    guest_threads AS (
+      SELECT owner_id, COUNT(*) AS threads
+      FROM chat_threads
+      WHERE owner_id LIKE ?
+      GROUP BY owner_id
+    ),
+    guest_skills AS (
+      SELECT owner_id, COUNT(*) AS skills
+      FROM chat_skills
+      WHERE owner_id LIKE ?
+      GROUP BY owner_id
+    ),
+    guest_messages AS (
+      SELECT
+        t.owner_id,
+        COUNT(*) AS messages,
+        COALESCE(SUM(
+          length(m.text) + length(m.payload) +
+          length(COALESCE(m.citations, '')) + length(COALESCE(m.usage, ''))
+        ), 0) AS chars
+      FROM chat_messages m
+      JOIN chat_threads t ON t.id = m.thread_id
+      WHERE t.owner_id LIKE ?
+      GROUP BY t.owner_id
+    ),
+    guest_reasoning AS (
+      SELECT
+        t.owner_id,
+        COALESCE(SUM(length(r.content) + length(r.summary)), 0) AS chars
+      FROM chat_message_reasoning r
+      JOIN chat_messages m ON m.id = r.message_id
+      JOIN chat_threads t ON t.id = m.thread_id
+      WHERE t.owner_id LIKE ?
+      GROUP BY t.owner_id
+    ),
+    guest_runs AS (
+      SELECT
+        t.owner_id,
+        COALESCE(SUM(length(cr.payload)), 0) AS chars
+      FROM chat_runs cr
+      JOIN chat_threads t ON t.id = cr.thread_id
+      WHERE t.owner_id LIKE ?
+      GROUP BY t.owner_id
+    ),
+    guest_quizzes AS (
+      SELECT
+        t.owner_id,
+        COALESCE(SUM(length(q.payload)), 0) AS chars
+      FROM chat_quizzes q
+      JOIN chat_threads t ON t.id = q.thread_id
+      WHERE t.owner_id LIKE ?
+      GROUP BY t.owner_id
+    ),
+    guest_attachments AS (
+      SELECT
+        a.user_id AS owner_id,
+        COUNT(*) AS attachment_files,
+        COALESCE(SUM(a.size), 0) AS attachment_bytes
+      FROM chat_attachments a
+      WHERE a.user_id LIKE ?
+      GROUP BY a.user_id
+    ),
+    guest_chunks AS (
+      SELECT
+        a.user_id AS owner_id,
+        COUNT(*) AS attachment_chunks,
+        COALESCE(SUM(length(c.content)), 0) AS attachment_chunk_chars
+      FROM chat_attachment_chunks c
+      JOIN chat_attachments a ON a.id = c.attachment_id
+      WHERE a.user_id LIKE ?
+      GROUP BY a.user_id
+    ),
+    all_owners AS (
+      SELECT owner_id FROM guest_threads
+      UNION SELECT owner_id FROM guest_skills
+      UNION SELECT owner_id FROM guest_messages
+      UNION SELECT owner_id FROM guest_reasoning
+      UNION SELECT owner_id FROM guest_runs
+      UNION SELECT owner_id FROM guest_quizzes
+      UNION SELECT owner_id FROM guest_attachments
+      UNION SELECT owner_id FROM guest_chunks
+    )
+  INSERT INTO chat_guest_usage (
+    owner_id,
+    threads,
+    skills,
+    messages,
+    transcript_chars,
+    attachment_files,
+    attachment_bytes,
+    attachment_chunks,
+    attachment_chunk_chars,
+    updated_at
+  )
+  SELECT
+    o.owner_id,
+    COALESCE(gt.threads, 0),
+    COALESCE(gs.skills, 0),
+    COALESCE(gm.messages, 0),
+    COALESCE(gm.chars, 0) + COALESCE(gr.chars, 0) + COALESCE(grun.chars, 0) + COALESCE(gq.chars, 0),
+    COALESCE(ga.attachment_files, 0),
+    COALESCE(ga.attachment_bytes, 0),
+    COALESCE(gc.attachment_chunks, 0),
+    COALESCE(gc.attachment_chunk_chars, 0),
+    ?
+  FROM all_owners o
+  LEFT JOIN guest_threads gt ON gt.owner_id = o.owner_id
+  LEFT JOIN guest_skills gs ON gs.owner_id = o.owner_id
+  LEFT JOIN guest_messages gm ON gm.owner_id = o.owner_id
+  LEFT JOIN guest_reasoning gr ON gr.owner_id = o.owner_id
+  LEFT JOIN guest_runs grun ON grun.owner_id = o.owner_id
+  LEFT JOIN guest_quizzes gq ON gq.owner_id = o.owner_id
+  LEFT JOIN guest_attachments ga ON ga.owner_id = o.owner_id
+  LEFT JOIN guest_chunks gc ON gc.owner_id = o.owner_id
+  ON CONFLICT (owner_id) DO UPDATE SET
+    threads = excluded.threads,
+    skills = excluded.skills,
+    messages = excluded.messages,
+    transcript_chars = excluded.transcript_chars,
+    attachment_files = excluded.attachment_files,
+    attachment_bytes = excluded.attachment_bytes,
+    attachment_chunks = excluded.attachment_chunks,
+    attachment_chunk_chars = excluded.attachment_chunk_chars,
+    updated_at = excluded.updated_at
+  WHERE chat_guest_usage.threads <> excluded.threads
+     OR chat_guest_usage.skills <> excluded.skills
+     OR chat_guest_usage.messages <> excluded.messages
+     OR chat_guest_usage.transcript_chars <> excluded.transcript_chars
+     OR chat_guest_usage.attachment_files <> excluded.attachment_files
+     OR chat_guest_usage.attachment_bytes <> excluded.attachment_bytes
+     OR chat_guest_usage.attachment_chunks <> excluded.attachment_chunks
+     OR chat_guest_usage.attachment_chunk_chars <> excluded.attachment_chunk_chars`;
+
+  const pruneStaleOwnersSql = `DELETE FROM chat_guest_usage
+    WHERE owner_id <> ?
+      AND NOT EXISTS (SELECT 1 FROM chat_threads t WHERE t.owner_id = chat_guest_usage.owner_id)
+      AND NOT EXISTS (SELECT 1 FROM chat_skills s WHERE s.owner_id = chat_guest_usage.owner_id)
+      AND NOT EXISTS (SELECT 1 FROM chat_attachments a WHERE a.user_id = chat_guest_usage.owner_id)`;
+
+  const upsertGlobalSql = `INSERT INTO chat_guest_usage (
+    owner_id,
+    threads,
+    skills,
+    messages,
+    transcript_chars,
+    attachment_files,
+    attachment_bytes,
+    attachment_chunks,
+    attachment_chunk_chars,
+    updated_at
+  )
+  SELECT
+    ?,
+    COALESCE(SUM(threads), 0),
+    COALESCE(SUM(skills), 0),
+    COALESCE(SUM(messages), 0),
+    COALESCE(SUM(transcript_chars), 0),
+    COALESCE(SUM(attachment_files), 0),
+    COALESCE(SUM(attachment_bytes), 0),
+    COALESCE(SUM(attachment_chunks), 0),
+    COALESCE(SUM(attachment_chunk_chars), 0),
+    ?
+  FROM chat_guest_usage
+  WHERE owner_id <> ?
+  ON CONFLICT (owner_id) DO UPDATE SET
+    threads = excluded.threads,
+    skills = excluded.skills,
+    messages = excluded.messages,
+    transcript_chars = excluded.transcript_chars,
+    attachment_files = excluded.attachment_files,
+    attachment_bytes = excluded.attachment_bytes,
+    attachment_chunks = excluded.attachment_chunks,
+    attachment_chunk_chars = excluded.attachment_chunk_chars,
+    updated_at = excluded.updated_at
+  WHERE chat_guest_usage.threads <> excluded.threads
+     OR chat_guest_usage.skills <> excluded.skills
+     OR chat_guest_usage.messages <> excluded.messages
+     OR chat_guest_usage.transcript_chars <> excluded.transcript_chars
+     OR chat_guest_usage.attachment_files <> excluded.attachment_files
+     OR chat_guest_usage.attachment_bytes <> excluded.attachment_bytes
+     OR chat_guest_usage.attachment_chunks <> excluded.attachment_chunks
+     OR chat_guest_usage.attachment_chunk_chars <> excluded.attachment_chunk_chars`;
+
+  const results = await db.batch([
+    db
+      .prepare(upsertOwnersSql)
+      .bind(
+        guestLike,
+        guestLike,
+        guestLike,
+        guestLike,
+        guestLike,
+        guestLike,
+        guestLike,
+        guestLike,
+        now,
+      ),
+    db.prepare(pruneStaleOwnersSql).bind(globalOwner),
+    db.prepare(upsertGlobalSql).bind(globalOwner, now, globalOwner),
+  ]);
+  const reconciled = results.reduce(
+    (sum, item) => sum + Number(item?.meta.changes ?? 0),
+    0,
+  );
+  return { reconciled };
+}
+
 export interface ReconcileFinalsOptions {
   finalsAllowlist?: ReadonlySet<string>;
   finalsSnapshots?: ReadonlySet<string>;
@@ -1382,6 +1607,7 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
     chatAttachmentsDeleted: 0,
     finalsReportSnapshotsDeleted: 0,
     finalsReportProposalsDeleted: 0,
+    guestQuotaCountersReconciled: 0,
     finalsR2ObjectsDeleted: 0,
     guestStepR2OrphansDeleted: 0,
   };
@@ -1468,6 +1694,22 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
       errors += 1;
       logger.error("storage_gc_step_error", {
         step: "finals_report_artifacts",
+        name: error instanceof Error ? error.name : "Unknown",
+      });
+    }
+
+    try {
+      const quotaResult = await reconcileGuestQuotaCounters(
+        deps.db,
+        startedAt,
+        dryRun,
+        rootBudget.fork(STEP_SUBREQUEST_CAPS.guestQuotaCounters),
+      );
+      counts.guestQuotaCountersReconciled = quotaResult.reconciled;
+    } catch (error) {
+      errors += 1;
+      logger.error("storage_gc_step_error", {
+        step: "guest_quota_counters",
         name: error instanceof Error ? error.name : "Unknown",
       });
     }

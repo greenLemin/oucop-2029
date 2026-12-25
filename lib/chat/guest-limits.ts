@@ -63,22 +63,52 @@ export function guestMaxGlobalTranscriptChars() {
   );
 }
 
-// study_batch serializes batches containing this marker with the existing
-// pg_advisory_xact_lock(290010) used by finals_ai_admissions. The no-op insert
-// lets guest quota check+write batches run serially in one transaction without
-// requiring a schema migration.
-export function guestQuotaLock() {
-  return db()
-    .prepare(
-      "INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) SELECT ?,?,?,? WHERE FALSE",
-    )
-    .bind("guest-quota-lock", "guest-quota-lock", 0, 0);
+export const GUEST_GLOBAL_USAGE_OWNER = "__global__";
+
+export function isGuestOwner(owner: string) {
+  return /^tutor:[^:]+:guest:.+$/.test(owner);
 }
 
-// Stale upload reservations (abandoned direct uploads or multipart sessions
-// older than the one-hour lease) do not count against guest quotas.
-export function activeGuestAttachmentSql(alias = "a") {
-  return `(${alias}.status != 'uploading' OR EXISTS (
+export function charLength(value: string) {
+  return Array.from(value).length;
+}
+
+export function isGuestQuotaAbortError(error: unknown) {
+  return error instanceof Error && /division by zero/i.test(error.message);
+}
+
+export function clampNonNegativeExpr(col: string, deltaExpr: string) {
+  return `CASE WHEN ${col} + (${deltaExpr}) > 0 THEN ${col} + (${deltaExpr}) ELSE 0 END`;
+}
+
+// Ensures the per-owner and global counter rows exist and acquires a row lock
+// on the guest owner's chat_guest_usage row. Concurrent writes for the same
+// guest serialize here while different guests proceed in parallel.
+export function guestUsageLockStatements(owner: string, now: number) {
+  return [
+    db()
+      .prepare(
+        "INSERT INTO chat_guest_usage(owner_id,updated_at) VALUES(?,?) ON CONFLICT(owner_id) DO NOTHING",
+      )
+      .bind(owner, now),
+    db()
+      .prepare(
+        "INSERT INTO chat_guest_usage(owner_id,updated_at) VALUES(?,?) ON CONFLICT(owner_id) DO NOTHING",
+      )
+      .bind(GUEST_GLOBAL_USAGE_OWNER, now),
+    db()
+      .prepare(
+        "UPDATE chat_guest_usage SET updated_at=updated_at WHERE owner_id=?",
+      )
+      .bind(owner),
+  ];
+}
+
+// Predicate matching stale 'uploading' reservations (abandoned direct uploads
+// or multipart sessions older than the one-hour lease). Uses the partial index
+// chat_attachments_guest_uploading so stale exclusions stay O(stale uploads).
+export function staleGuestUploadWhereSql(alias = "a") {
+  return `${alias}.status = 'uploading' AND NOT (EXISTS (
     SELECT 1 FROM chat_upload_sessions s
     WHERE s.attachment_id = ${alias}.id
       AND ((s.state = 'open' AND s.created_at >= ?)
@@ -91,33 +121,41 @@ export function activeGuestAttachmentSql(alias = "a") {
 
 export type QuotaSql = { sql: string; args: unknown[] };
 
-function transcriptCharsSql(
-  op: "=" | "LIKE",
-  ownerValue: string,
-  excludeMessageId: string | undefined,
-  args: unknown[],
-) {
-  const exclude = excludeMessageId ? " AND m.id<>?" : "";
-  const messages =
-    `(SELECT COALESCE(SUM(length(m.text)+length(m.payload)+length(COALESCE(m.citations,''))+length(COALESCE(m.usage,''))),0) FROM chat_messages m ` +
-    `JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id ${op} ?${exclude})`;
-  args.push(ownerValue);
-  if (excludeMessageId) args.push(excludeMessageId);
-  const reasoning =
-    `(SELECT COALESCE(SUM(length(r.content)+length(r.summary)),0) ` +
-    `FROM chat_message_reasoning r JOIN chat_messages m ON m.id=r.message_id ` +
-    `JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id ${op} ?${exclude})`;
-  args.push(ownerValue);
-  if (excludeMessageId) args.push(excludeMessageId);
-  const runs =
-    `(SELECT COALESCE(SUM(length(cr.payload)),0) FROM chat_runs cr ` +
-    `JOIN chat_threads t ON t.id=cr.thread_id WHERE t.owner_id ${op} ?)`;
-  args.push(ownerValue);
-  const quizzes =
-    `(SELECT COALESCE(SUM(length(q.payload)),0) FROM chat_quizzes q ` +
-    `JOIN chat_threads t ON t.id=q.thread_id WHERE t.owner_id ${op} ?)`;
-  args.push(ownerValue);
-  return `(${messages}+${reasoning}+${runs}+${quizzes})`;
+export function guestAttachmentQuotaSql(
+  owner: string,
+  size: number,
+  cutoff: number,
+): QuotaSql {
+  const stale = staleGuestUploadWhereSql("a");
+  return {
+    sql: [
+      `(COALESCE((SELECT attachment_files FROM chat_guest_usage WHERE owner_id=?),0) - (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id=? AND ${stale})) < ?`,
+      `(COALESCE((SELECT attachment_bytes FROM chat_guest_usage WHERE owner_id=?),0) - (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id=? AND ${stale})) + ? <= ?`,
+      `(COALESCE((SELECT attachment_bytes FROM chat_guest_usage WHERE owner_id=?),0) - (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${stale})) + ? <= ?`,
+    ].join(" AND "),
+    args: [
+      owner,
+      owner,
+      cutoff,
+      cutoff,
+      cutoff,
+      GUEST_MAX_FILES,
+      owner,
+      owner,
+      cutoff,
+      cutoff,
+      cutoff,
+      size,
+      GUEST_MAX_OWNER_BYTES,
+      GUEST_GLOBAL_USAGE_OWNER,
+      GUEST_OWNER_LIKE,
+      cutoff,
+      cutoff,
+      cutoff,
+      size,
+      guestMaxGlobalBytes(),
+    ],
+  };
 }
 
 export function guestBeginRunQuotaSql(
@@ -125,41 +163,95 @@ export function guestBeginRunQuotaSql(
   incomingMessages: number,
   incomingChars: number,
 ): QuotaSql {
-  const args: unknown[] = [];
-  const clauses: string[] = [];
-  clauses.push(
-    "(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id=?)+?<=?",
-  );
-  args.push(owner, incomingMessages, GUEST_MAX_MESSAGES);
-  clauses.push(
-    `(${transcriptCharsSql("=", owner, undefined, args)})+?<=?`,
-  );
-  args.push(incomingChars, GUEST_MAX_TRANSCRIPT_CHARS);
-  clauses.push(
-    "(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id LIKE ?)+?<=?",
-  );
-  args.push(GUEST_OWNER_LIKE, incomingMessages, guestMaxGlobalMessages());
-  clauses.push(
-    `(${transcriptCharsSql("LIKE", GUEST_OWNER_LIKE, undefined, args)})+?<=?`,
-  );
-  args.push(incomingChars, guestMaxGlobalTranscriptChars());
-  return { sql: clauses.join(" AND "), args };
+  return {
+    sql: [
+      "COALESCE((SELECT messages FROM chat_guest_usage WHERE owner_id=?),0)+?<=?",
+      "COALESCE((SELECT transcript_chars FROM chat_guest_usage WHERE owner_id=?),0)+?<=?",
+      "COALESCE((SELECT messages FROM chat_guest_usage WHERE owner_id=?),0)+?<=?",
+      "COALESCE((SELECT transcript_chars FROM chat_guest_usage WHERE owner_id=?),0)+?<=?",
+    ].join(" AND "),
+    args: [
+      owner,
+      incomingMessages,
+      GUEST_MAX_MESSAGES,
+      owner,
+      incomingChars,
+      GUEST_MAX_TRANSCRIPT_CHARS,
+      GUEST_GLOBAL_USAGE_OWNER,
+      incomingMessages,
+      guestMaxGlobalMessages(),
+      GUEST_GLOBAL_USAGE_OWNER,
+      incomingChars,
+      guestMaxGlobalTranscriptChars(),
+    ],
+  };
+}
+
+export function existingAssistantCharsSql(
+  assistantId: string,
+  threadId: string,
+  includeReasoning: boolean,
+): QuotaSql {
+  const messageSql =
+    "COALESCE((SELECT length(m.text)+length(m.payload)+length(COALESCE(m.citations,''))+length(COALESCE(m.usage,'')) FROM chat_messages m WHERE m.id=? AND m.thread_id=?),0)";
+  if (!includeReasoning) {
+    return { sql: messageSql, args: [assistantId, threadId] };
+  }
+  const reasoningSql =
+    "COALESCE((SELECT length(r.content)+length(r.summary) FROM chat_message_reasoning r WHERE r.message_id=?),0)";
+  return {
+    sql: `(${messageSql}+${reasoningSql})`,
+    args: [assistantId, threadId, assistantId],
+  };
 }
 
 export function guestSaveRunQuotaSql(
   owner: string,
   incomingChars: number,
-  excludeMessageId: string,
+  assistantId: string,
+  threadId: string,
+  includeReasoning = true,
 ): QuotaSql {
-  const args: unknown[] = [];
-  const clauses: string[] = [];
-  clauses.push(
-    `(${transcriptCharsSql("=", owner, excludeMessageId, args)})+?<=?`,
+  const existing = existingAssistantCharsSql(
+    assistantId,
+    threadId,
+    includeReasoning,
   );
-  args.push(incomingChars, GUEST_MAX_TRANSCRIPT_CHARS);
-  clauses.push(
-    `(${transcriptCharsSql("LIKE", GUEST_OWNER_LIKE, excludeMessageId, args)})+?<=?`,
-  );
-  args.push(incomingChars, guestMaxGlobalTranscriptChars());
-  return { sql: clauses.join(" AND "), args };
+  const deltaSql = `(? - ${existing.sql})`;
+  return {
+    sql: [
+      `COALESCE((SELECT transcript_chars FROM chat_guest_usage WHERE owner_id=?),0)+${deltaSql}<=?`,
+      `COALESCE((SELECT transcript_chars FROM chat_guest_usage WHERE owner_id=?),0)+${deltaSql}<=?`,
+    ].join(" AND "),
+    args: [
+      owner,
+      incomingChars,
+      ...existing.args,
+      GUEST_MAX_TRANSCRIPT_CHARS,
+      GUEST_GLOBAL_USAGE_OWNER,
+      incomingChars,
+      ...existing.args,
+      guestMaxGlobalTranscriptChars(),
+    ],
+  };
+}
+
+export function guestTranscriptDeltaQuotaSql(
+  owner: string,
+  deltaChars: number,
+): QuotaSql {
+  return {
+    sql: [
+      "COALESCE((SELECT transcript_chars FROM chat_guest_usage WHERE owner_id=?),0)+?<=?",
+      "COALESCE((SELECT transcript_chars FROM chat_guest_usage WHERE owner_id=?),0)+?<=?",
+    ].join(" AND "),
+    args: [
+      owner,
+      deltaChars,
+      GUEST_MAX_TRANSCRIPT_CHARS,
+      GUEST_GLOBAL_USAGE_OWNER,
+      deltaChars,
+      guestMaxGlobalTranscriptChars(),
+    ],
+  };
 }

@@ -1,15 +1,17 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import { indexTextAttachment, purgeExpiredGuestUploads } from "@/lib/chat/files";
 import {
+  GUEST_GLOBAL_USAGE_OWNER,
   GUEST_MAX_CHUNKS,
   GUEST_MAX_FILE_BYTES,
-  GUEST_MAX_FILES,
-  GUEST_MAX_OWNER_BYTES,
   GUEST_OWNER_LIKE,
   GUEST_UPLOAD_RESERVATION_TTL_MS,
-  activeGuestAttachmentSql,
+  clampNonNegativeExpr,
+  guestAttachmentQuotaSql,
   guestMaxGlobalBytes,
-  guestQuotaLock,
+  guestUsageLockStatements,
+  isGuestQuotaAbortError,
+  staleGuestUploadWhereSql,
 } from "./guest-limits";
 const PART = 8 * 1024 * 1024;
 type Upload = {
@@ -189,19 +191,21 @@ export async function startMultipart(
     key = `${guest ? "guest-chat" : "private-chat"}/${crypto.randomUUID()}/${id}`,
     now = Date.now();
   const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
-  const active = activeGuestAttachmentSql("a");
-  const result = guest
-    ? (
+  const stale = staleGuestUploadWhereSql("a");
+  let result;
+  if (guest) {
+    const quota = guestAttachmentQuotaSql(user, size, cutoff);
+    const globalMax = guestMaxGlobalBytes();
+    try {
+      result = (
         await db().batch([
-          guestQuotaLock(),
+          ...guestUsageLockStatements(user, now),
           db()
             .prepare(
               `INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at)
                SELECT ?,?,?,?,?,?,?,'uploading',?
                WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting')
-                 AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id=? AND ${active})<?
-                 AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id=? AND ${active})+?<=?
-                 AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active})+?<=?`,
+                 AND ${quota.sql}`,
             )
             .bind(
               id,
@@ -214,45 +218,62 @@ export async function startMultipart(
               now,
               thread,
               user,
-              user,
-              cutoff,
-              cutoff,
-              cutoff,
-              GUEST_MAX_FILES,
-              user,
-              cutoff,
-              cutoff,
-              cutoff,
+              ...quota.args,
+            ),
+          db()
+            .prepare(
+              `UPDATE chat_guest_usage SET attachment_files=attachment_files+1,attachment_bytes=attachment_bytes+?,updated_at=?
+               WHERE owner_id=? AND EXISTS (SELECT 1 FROM chat_attachments WHERE id=?)`,
+            )
+            .bind(size, now, user, id),
+          db()
+            .prepare(
+              `UPDATE chat_guest_usage SET attachment_files=attachment_files+1,attachment_bytes=attachment_bytes+?,updated_at=?
+               WHERE owner_id=? AND EXISTS (SELECT 1 FROM chat_attachments WHERE id=?)
+               RETURNING 1 / CASE WHEN attachment_bytes - (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${stale}) > ? THEN 0 ELSE 1 END AS ok`,
+            )
+            .bind(
               size,
-              GUEST_MAX_OWNER_BYTES,
+              now,
+              GUEST_GLOBAL_USAGE_OWNER,
+              id,
               GUEST_OWNER_LIKE,
               cutoff,
               cutoff,
               cutoff,
-              size,
-              guestMaxGlobalBytes(),
+              globalMax,
             ),
         ])
-      )[1]
-    : await db()
-        .prepare(
-          "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at) SELECT ?,?,?,?,?,?,?,'uploading',? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id=? AND user_id=?)<50",
-        )
-        .bind(
-          id,
-          thread,
-          user,
-          name,
-          mime,
-          size,
-          key,
-          now,
-          thread,
-          user,
-          thread,
-          user,
-        )
-        .run();
+      )[3];
+    } catch (error) {
+      if (isGuestQuotaAbortError(error))
+        throw new FinalsError(
+          "Guest file storage limit reached. Delete an existing file or sign in for more space.",
+          429,
+        );
+      throw error;
+    }
+  } else {
+    result = await db()
+      .prepare(
+        "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at) SELECT ?,?,?,?,?,?,?,'uploading',? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id=? AND user_id=?)<50",
+      )
+      .bind(
+        id,
+        thread,
+        user,
+        name,
+        mime,
+        size,
+        key,
+        now,
+        thread,
+        user,
+        thread,
+        user,
+      )
+      .run();
+  }
   if (!result?.meta.changes)
     throw new FinalsError(
       guest
@@ -284,10 +305,38 @@ export async function startMultipart(
     };
   } catch (error) {
     if (upload) await upload.abort();
-    await db()
-      .prepare("DELETE FROM chat_attachments WHERE id=? AND user_id=?")
-      .bind(id, user)
-      .run();
+    if (guest) {
+      const rollbackNow = Date.now();
+      await db().batch([
+        ...guestUsageLockStatements(user, rollbackNow),
+        db()
+          .prepare(
+            `UPDATE chat_guest_usage
+             SET attachment_files=${clampNonNegativeExpr("attachment_files", "-1")},
+                 attachment_bytes=${clampNonNegativeExpr("attachment_bytes", "-?")},
+                 updated_at=?
+             WHERE owner_id=? AND EXISTS (SELECT 1 FROM chat_attachments WHERE id=? AND user_id=?)`,
+          )
+          .bind(size, size, rollbackNow, user, id, user),
+        db()
+          .prepare(
+            `UPDATE chat_guest_usage
+             SET attachment_files=${clampNonNegativeExpr("attachment_files", "-1")},
+                 attachment_bytes=${clampNonNegativeExpr("attachment_bytes", "-?")},
+                 updated_at=?
+             WHERE owner_id=? AND EXISTS (SELECT 1 FROM chat_attachments WHERE id=? AND user_id=?)`,
+          )
+          .bind(size, size, rollbackNow, GUEST_GLOBAL_USAGE_OWNER, id, user),
+        db()
+          .prepare("DELETE FROM chat_attachments WHERE id=? AND user_id=?")
+          .bind(id, user),
+      ]);
+    } else {
+      await db()
+        .prepare("DELETE FROM chat_attachments WHERE id=? AND user_id=?")
+        .bind(id, user)
+        .run();
+    }
     throw error;
   }
 }
