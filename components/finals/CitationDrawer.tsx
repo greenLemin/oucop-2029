@@ -31,6 +31,11 @@ import {
   type DocumentTotalState,
 } from "@/lib/finals/citation-navigation";
 import {
+  DEFAULT_PAGE_TEXT_CACHE_LIMIT,
+  LruCache,
+  shouldFetchPageText,
+} from "@/lib/finals/citation-cache";
+import {
   getVisibleFocusableElements,
   resolveNextTrapFocusIndex,
 } from "@/hooks/use-modal-focus-trap";
@@ -212,6 +217,8 @@ const MIN_ZOOM = 70;
 const MAX_ZOOM = 175;
 const ZOOM_STEP = 15;
 
+const pageTextCache = new LruCache<string, PageTextResponse>(DEFAULT_PAGE_TEXT_CACHE_LIMIT);
+
 export function CitationDrawerProvider({ children }: { children: ReactNode }) {
   const isDesktop = useSyncExternalStore(
     subscribeDesktop,
@@ -248,7 +255,13 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     ? `${activeCitation.course}::${activeCitation.documentId}`
     : "";
   const pageKey = activeCitation ? `${docKey}::${currentPage}` : "";
-  const activePageText = pageTextState?.key === pageKey ? pageTextState : null;
+  const cachedPageText = pageKey ? pageTextCache.peek(pageKey) : undefined;
+  const activePageText =
+    pageTextState?.key === pageKey
+      ? pageTextState
+      : cachedPageText
+        ? { key: pageKey, data: cachedPageText }
+        : null;
   const totalPages = totalPagesState?.key === docKey ? totalPagesState.total : null;
   const resolvedTotalPages = totalPages ?? activePageText?.data?.totalPages ?? null;
 
@@ -326,12 +339,15 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [activeCitation, isDesktop, closeCitation]);
 
-  // Fetch indexed CoursePage text for Page text tab and 404 fallback
+  // Fetch indexed CoursePage text lazily when Page text tab is active (including 404 fallback)
   useEffect(() => {
     if (!activeCitation) return;
-    const controller = new AbortController();
     const requestDocKey = `${activeCitation.course}::${activeCitation.documentId}`;
     const requestKey = `${requestDocKey}::${currentPage}`;
+    const cached = tab === "text" ? pageTextCache.get(requestKey) : undefined;
+    if (!shouldFetchPageText(true, tab, Boolean(cached))) return;
+
+    const controller = new AbortController();
     const url =
       courseApi(activeCitation.course) +
       "?" +
@@ -367,6 +383,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
           return;
         }
         const data = body as PageTextResponse;
+        pageTextCache.set(requestKey, data);
         setPageTextState({ key: requestKey, data });
         applyReportedTotal(data.totalPages);
       })
@@ -379,7 +396,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
       });
 
     return () => controller.abort();
-  }, [activeCitation, currentPage]);
+  }, [activeCitation, currentPage, tab]);
 
   const goToPage = useCallback(
     (next: number) => {

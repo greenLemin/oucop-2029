@@ -3,18 +3,27 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import {
+  DEFAULT_PDF_DOCUMENT_CACHE_LIMIT,
+  PdfDocumentCache,
+} from "@/lib/finals/citation-cache";
 import { clampPageNumber } from "@/lib/finals/citation-navigation";
+import {
+  PDF_RANGE_CHUNK_SIZE,
+  loadPdfjs,
+  mapPdfLoadError,
+  type PdfLoadError,
+} from "@/lib/finals/pdf-client-loader";
 import styles from "./CitationDrawer.module.css";
-
-type PdfLoadError = {
-  status?: number;
-  message: string;
-};
 
 type LoadedDocument = {
   url: string;
   pdf: PDFDocumentProxy;
 };
+
+const pdfDocumentCache = new PdfDocumentCache<PDFDocumentProxy>(
+  DEFAULT_PDF_DOCUMENT_CACHE_LIMIT,
+);
 
 export function PdfPageCanvas({
   pdfUrl,
@@ -58,53 +67,53 @@ export function PdfPageCanvas({
 
   useEffect(() => {
     let active = true;
-    const controller = new AbortController();
     let loadingTask: PDFDocumentLoadingTask | null = null;
-    let openedPdf: PDFDocumentProxy | null = null;
+    let cachedOnLoad = false;
+
+    pdfDocumentCache.pin(pdfUrl);
+
+    const existing = pdfDocumentCache.get(pdfUrl);
+    if (existing) {
+      onTotalPagesRef.current(existing.numPages);
+      return () => {
+        pdfDocumentCache.unpin(pdfUrl);
+      };
+    }
 
     async function loadDocument() {
       try {
-        const response = await fetch(pdfUrl, { signal: controller.signal });
-        if (!response.ok) {
-          let message = "This PDF isn’t available yet.";
-          try {
-            const payload = (await response.json()) as { error?: string };
-            if (payload?.error) message = payload.error;
-          } catch {
-            // Non-JSON error body
-          }
-          if (active) {
-            setLoaded(null);
-            onLoadErrorRef.current({ status: response.status, message });
-          }
-          return;
-        }
-        const bytes = await response.arrayBuffer();
+        const pdfjs = await loadPdfjs();
         if (!active) return;
 
-        const [pdfjs, worker] = await Promise.all([
-          import("pdfjs-dist"),
-          import("pdfjs-dist/build/pdf.worker.min.mjs?url"),
-        ]);
-        if (!active) return;
-
-        pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
-        loadingTask = pdfjs.getDocument({ data: new Uint8Array(bytes) });
+        loadingTask = pdfjs.getDocument({
+          url: pdfUrl,
+          disableAutoFetch: true,
+          disableStream: true,
+          rangeChunkSize: PDF_RANGE_CHUNK_SIZE,
+        });
         const pdf = await loadingTask.promise;
-        openedPdf = pdf;
         if (!active) {
-          void pdf.cleanup();
+          void Promise.resolve(pdf.cleanup()).catch(() => {});
+          void Promise.resolve(loadingTask.destroy()).catch(() => {});
           return;
         }
+        pdfDocumentCache.set(pdfUrl, pdf);
+        cachedOnLoad = true;
         onTotalPagesRef.current(pdf.numPages);
         setRenderError(null);
         setLoaded({ url: pdfUrl, pdf });
       } catch (cause) {
-        if (!active || controller.signal.aborted) return;
-        const message =
-          cause instanceof Error ? cause.message : "Could not render this PDF right now.";
+        if (!active) return;
+        if (
+          cause &&
+          typeof cause === "object" &&
+          "name" in cause &&
+          cause.name === "AbortException"
+        ) {
+          return;
+        }
         setLoaded(null);
-        onLoadErrorRef.current({ message });
+        onLoadErrorRef.current(mapPdfLoadError(cause));
       }
     }
 
@@ -112,17 +121,15 @@ export function PdfPageCanvas({
 
     return () => {
       active = false;
-      controller.abort();
-      if (openedPdf) {
-        void openedPdf.cleanup();
+      if (loadingTask && !cachedOnLoad) {
+        void loadingTask.destroy().catch(() => {});
       }
-      if (loadingTask) {
-        void loadingTask.destroy();
-      }
+      pdfDocumentCache.unpin(pdfUrl);
     };
   }, [pdfUrl]);
 
-  const activeDoc = loaded?.url === pdfUrl ? loaded.pdf : null;
+  const cachedDoc = pdfDocumentCache.peek(pdfUrl) ?? null;
+  const activeDoc = cachedDoc ?? (loaded?.url === pdfUrl ? loaded.pdf : null);
 
   useEffect(() => {
     if (!activeDoc) return;
