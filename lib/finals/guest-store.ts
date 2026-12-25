@@ -547,41 +547,41 @@ export async function guestQuestionReportSource(course: string, attemptId: strin
 
   const visited = new Set<string>();
   const maxHops = 20;
-  for (let hop = 0; hop <= maxHops; hop++) {
+  let hops = 0;
+  while (true) {
     visited.add(current.id);
-    if (current.kind === "ai") {
-      if (!current.guestAIId) return;
-      const generated = await getGuestAI(current.guestAIId);
-      if (!generated?.artifact) return;
-      return { kind: "ai" as const, artifact: generated.artifact, artifactId: current.guestAIId, qid: questionId };
-    }
-    if (current.version) return { kind: "premade" as const, version: current.version, qid: questionId };
-    const question = current.questions[questionIndex];
-    if (question?.calculationSource) {
-      return {
-        kind: "calculation" as const,
-        calculation: {
-          id: question.id,
-          templateId: question.calculationSource.templateId,
-          inputs: { ...question.calculationSource.inputs },
-          objectiveIds: [...question.objectiveIds],
-        } satisfies CalculationImportItem,
-      };
-    }
     const nextId = current.reviewSources?.[questionIndex];
-    if (!nextId || visited.has(nextId) || hop === maxHops) {
-      return { kind: "drill" as const, qid: questionId };
+    if (nextId && !visited.has(nextId) && hops < maxHops) {
+      const next = await transact("readonly", (store) => store.get(nextId)) as GuestRecord | undefined;
+      const nextIndex = next?.course === course ? next.questions.findIndex(({ id }) => id === questionId) : -1;
+      if (next && next.course === course && nextIndex !== -1) {
+        current = next;
+        questionIndex = nextIndex;
+        hops++;
+        continue;
+      }
     }
-    const next = await transact("readonly", (store) => store.get(nextId)) as GuestRecord | undefined;
-    if (!next || next.course !== course) {
-      return { kind: "drill" as const, qid: questionId };
-    }
-    const nextIndex = next.questions.findIndex(({ id }) => id === questionId);
-    if (nextIndex === -1) {
-      return { kind: "drill" as const, qid: questionId };
-    }
-    current = next;
-    questionIndex = nextIndex;
+    break;
+  }
+
+  if (current.kind === "ai") {
+    if (!current.guestAIId) return;
+    const generated = await getGuestAI(current.guestAIId);
+    if (!generated?.artifact) return;
+    return { kind: "ai" as const, artifact: generated.artifact, artifactId: current.guestAIId, qid: questionId };
+  }
+  if (current.version) return { kind: "premade" as const, version: current.version, qid: questionId };
+  const question = current.questions[questionIndex];
+  if (question?.calculationSource) {
+    return {
+      kind: "calculation" as const,
+      calculation: {
+        id: question.id,
+        templateId: question.calculationSource.templateId,
+        inputs: { ...question.calculationSource.inputs },
+        objectiveIds: [...question.objectiveIds],
+      } satisfies CalculationImportItem,
+    };
   }
   return { kind: "drill" as const, qid: questionId };
 }

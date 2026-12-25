@@ -1016,6 +1016,17 @@ function pause() {
     await updateGuestAttempt(course.id, aiAttempt.id, { qid: aiQ.id, answer: "B" }, course.data.objectives);
     await updateGuestAttempt(course.id, aiAttempt.id, { submit: true }, course.data.objectives);
 
+    const aiCalcQ: Question = { ...calcQ, id: "ai-calc-report-q1", number: 1, stem: "AI generated calculation question" };
+    const aiCalcId = crypto.randomUUID();
+    const aiCalcArtifact = "signed.ai.calc.artifact.token";
+    await putGuestAI({
+      id: aiCalcId, course: course.id, title: "AI Calculation Exam", createdAt: Date.now() - 1000,
+      updatedAt: Date.now() - 500, status: "ready", artifact: aiCalcArtifact,
+    });
+    const aiCalcAttempt = await startGuestAIExam(course.id, "AI Calculation Exam", [aiCalcQ], "study", undefined, aiCalcId);
+    await updateGuestAttempt(course.id, aiCalcAttempt.id, { qid: aiCalcQ.id, answer: { result: "0" } }, course.data.objectives);
+    await updateGuestAttempt(course.id, aiCalcAttempt.id, { submit: true }, course.data.objectives);
+
     const expectedCalcSource = {
       kind: "calculation" as const,
       calculation: {
@@ -1032,6 +1043,9 @@ function pause() {
       { kind: "premade", version: "V1", qid: premadeQ.id }, "direct premade attempt resolves to kind 'premade'");
     assert.deepEqual(await guestQuestionReportSource(course.id, aiAttempt.id, aiQ.id),
       { kind: "ai", artifact: aiArtifact, artifactId: aiId, qid: aiQ.id }, "direct AI attempt resolves to kind 'ai'");
+    assert.deepEqual(await guestQuestionReportSource(course.id, aiCalcAttempt.id, aiCalcQ.id),
+      { kind: "ai", artifact: aiCalcArtifact, artifactId: aiCalcId, qid: aiCalcQ.id },
+      "direct AI calculation attempt resolves AI artifact provenance");
     assert.deepEqual(await guestQuestionReportSource(course.id, catalogAttempt.id, catalogQ.id),
       { kind: "drill", qid: catalogQ.id }, "direct catalog drill resolves to kind 'drill'");
 
@@ -1039,6 +1053,10 @@ function pause() {
       revisions: { V1: "rev-1" },
       load: async () => ({ version: "V1", revision: "rev-1", questions: course.data.exams.V1 }),
     };
+    const aiCalcReview = await startGuestReview(course.id, [{ attemptId: aiCalcAttempt.id, qid: aiCalcQ.id }], banks);
+    assert.deepEqual(await guestQuestionReportSource(course.id, aiCalcReview.id, aiCalcQ.id),
+      { kind: "ai", artifact: aiCalcArtifact, artifactId: aiCalcId, qid: aiCalcQ.id },
+      "review drill wrapping AI calculation question resolves AI artifact provenance");
     const review1 = await startGuestReview(course.id, [
       { attemptId: premadeAttempt.id, qid: premadeQ.id },
       { attemptId: aiAttempt.id, qid: aiQ.id },

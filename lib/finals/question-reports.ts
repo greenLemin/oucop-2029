@@ -395,7 +395,9 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
 export async function listQuestionReports() {
   const rows = await db().prepare(`SELECT id,course,question_id,category,status,detail,updated_at,
     CASE WHEN subject='' THEN 1 ELSE 0 END AS shared,
-    CASE WHEN subject LIKE 'ai:%' THEN 1 ELSE 0 END AS guest_ai
+    CASE WHEN subject LIKE 'ai:%' THEN 1 ELSE 0 END AS guest_ai,
+    CASE WHEN subject LIKE 'calc:%' THEN 1 ELSE 0 END AS guest_calc,
+    CASE WHEN subject LIKE 'ai:%' OR subject LIKE 'calc:%' THEN 1 ELSE 0 END AS private_guest
     FROM finals_question_reports
     ORDER BY status IN ('pending','needs_owner','reviewing') DESC,
       CASE WHEN subject='' THEN 0 WHEN subject LIKE 'ai:%' OR subject LIKE 'calc:%' THEN 2 ELSE 1 END ASC,
@@ -538,6 +540,7 @@ export async function inspectQuestionReport(id: string) {
   const correction = await db().prepare("SELECT prior,revision,proofs FROM finals_question_corrections WHERE report_id=?")
     .bind(id).first<{ prior: string; revision: string; proofs: string }>();
   return { question, rationale: feedback.rationale, answer: feedback.answer, sources: feedback.sources,
+    fieldResults: feedback.fieldResults,
     proposal: proposalRow ? JSON.parse(proposalRow.proposal) as Proposal : undefined,
     proof: correction ? { prior: JSON.parse(correction.prior) as CorrectionValue, revision: JSON.parse(correction.revision) as CorrectionValue,
       sources: (JSON.parse(correction.proofs) as Proof[]).map(({ source }) => source) } : undefined };

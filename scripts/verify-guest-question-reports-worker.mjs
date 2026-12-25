@@ -565,11 +565,19 @@ try {
     "Shared course-bank report must appear first and never be evicted by guest AI reports",
   );
   assert.equal(adminBody.reports[0].shared, 1);
+  assert.equal(adminBody.reports[0].guest_calc, 0, "Shared report keeps guest_calc=0");
+  assert.equal(adminBody.reports[0].private_guest, 0, "Shared report is not a private guest report");
   assert.equal(
     adminBody.reports[1].id,
     signedInPrivateId,
     "Signed-in private student report must appear ahead of anonymous guest AI reports",
   );
+  assert.equal(adminBody.reports[1].guest_calc, 0, "Signed-in private report keeps guest_calc=0");
+  assert.equal(adminBody.reports[1].private_guest, 0, "Signed-in private report is not a private guest report");
+  const floodAi = adminBody.reports.find((row) => row.guest_ai === 1);
+  assert.ok(floodAi, "Guest AI reports carry guest_ai=1");
+  assert.equal(floodAi.guest_calc, 0, "Guest AI reports keep guest_calc=0");
+  assert.equal(floodAi.private_guest, 1, "Guest AI reports carry private_guest=1");
 
   // 7. Global daily cap enforces 429 even when CF-Connecting-IP is omitted and cookies rotate,
   //    while duplicate reports of already-accepted rows remain idempotent.
@@ -810,7 +818,7 @@ try {
   assert.match((await publishGuestAi.json()).error, /Guest AI questions cannot be published/);
 
   // 12. Guest calculation reports reconstruct server-side, persist snapshots, reject tampering with 422,
-  // sort alongside ai: with guest_ai=0, and cannot be published as shared corrections.
+  // carry guest_calc/private_guest metadata, and cannot be published as shared corrections.
   const calcQuestionId = "custom-" + crypto.randomUUID();
   const validCalcPayload = {
     kind: "calculation",
@@ -849,6 +857,17 @@ try {
   const calcSnapshotItem = JSON.parse(calcSnapshot.item);
   assert.equal(calcSnapshotItem.question.id, calcQuestionId);
   assert.equal(calcSnapshotItem.feedback.fieldResults?.[0]?.expected, "480.0");
+  const calcDetailRes = await mf.dispatchFetch(
+    "http://localhost/api/finals-admin?view=question-report&id=" + calcBody.id,
+    {
+      method: "GET",
+      headers: { Cookie: "oucop_access=owner-token" },
+    },
+  );
+  assert.equal(calcDetailRes.status, 200);
+  const calcDetail = await calcDetailRes.json();
+  assert.equal(calcDetail.fieldResults?.[0]?.expected, "480.0", "Owner inspection must include calculation field results");
+  assert.ok(calcDetail.fieldResults[0].label, "Owner inspection preserves calculation field labels");
 
   // Tampered calculation inputs must return HTTP 422.
   const tamperedCalcRes = await mf.dispatchFetch(
@@ -873,7 +892,7 @@ try {
   );
   assert.equal(tamperedCalcRes.status, 422, "Tampered calculation inputs must be rejected with HTTP 422");
 
-  // Owner queue labels calc: with guest_ai=0 and sorts it after shared/private alongside ai:.
+  // Owner queue exposes guest_calc/private_guest flags and sorts calc: after shared/private alongside ai:.
   // Bump updated_at above the future-dated AI flood rows from section 6 so it sits at the top of bucket 2.
   sqlite.prepare("UPDATE finals_question_reports SET updated_at=? WHERE id=?").run(newerBase + 10_000, calcBody.id);
   const queueRes = await mf.dispatchFetch(
@@ -895,7 +914,12 @@ try {
     "Newer calculation report sorts ahead of older guest AI reports in the same bucket");
   const queuedCalc = queueBody.reports[queuedCalcIndex];
   assert.equal(queuedCalc.shared, 0, "Calculation report is not shared");
-  assert.equal(queuedCalc.guest_ai, 0, "Calculation report keeps guest_ai=0 so admin label stays accurate");
+  assert.equal(queuedCalc.guest_ai, 0, "Calculation report keeps guest_ai=0");
+  assert.equal(queuedCalc.guest_calc, 1, "Calculation report carries guest_calc=1");
+  assert.equal(queuedCalc.private_guest, 1, "Calculation report carries private_guest=1");
+  const queuedPrivate = queueBody.reports[queuedPrivateIndex];
+  assert.equal(queuedPrivate.guest_calc, 0, "Signed-in private report keeps guest_calc=0");
+  assert.equal(queuedPrivate.private_guest, 0, "Signed-in private report keeps private_guest=0");
 
   // Guest calculation reports remain non-publishable even with a proposal.
   sqlite
