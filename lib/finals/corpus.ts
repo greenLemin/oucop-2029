@@ -14,7 +14,7 @@ import {
   HINT_SELECTED_SEARCH_PURPOSES,
   selectedSearchPurposes,
 } from "./search-purposes";
-import { fileAvailable } from "./files";
+import { availableFiles } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
 import { canonicalQuote, normalizedQuote, quoteMatchesSource } from "./source-quote";
@@ -231,6 +231,7 @@ async function searchCandidatePages(input: {
   extraPages?: PageKey[];
   requestedPage?: number;
   includeScopedFallback?: boolean;
+  respectFinalScope?: boolean;
   signal?: AbortSignal;
 }): Promise<PageRow[]> {
   const { allowedPurposes } = input;
@@ -245,6 +246,7 @@ async function searchCandidatePages(input: {
       extra_pages: input.extraPages ?? [],
       requested_page: input.requestedPage ?? null,
       include_scoped_fallback: Boolean(input.includeScopedFallback),
+      respect_final_scope: input.respectFinalScope ?? true,
     }),
     input.signal,
   );
@@ -259,6 +261,7 @@ async function surveyCandidatePages(input: {
   perDocLimit: number;
   totalLimit: number;
   extraPages?: PageKey[];
+  respectFinalScope?: boolean;
   signal?: AbortSignal;
 }): Promise<PageRow[]> {
   const { allowedPurposes } = input;
@@ -270,6 +273,7 @@ async function surveyCandidatePages(input: {
       per_doc_limit: input.perDocLimit,
       total_limit: input.totalLimit,
       extra_pages: input.extraPages ?? [],
+      respect_final_scope: input.respectFinalScope ?? true,
     }),
     input.signal,
   );
@@ -282,7 +286,9 @@ async function workspaceHybridCandidates(input: {
   keywords: string;
   vector?: number[];
   docIds?: string[];
+  docIdsByCourse?: ReadonlyMap<string, string[]>;
   allowedPurposes?: string[];
+  requestedPage?: number;
   limit: number;
   signal: AbortSignal;
 }): Promise<WorkspacePageRow[]> {
@@ -296,6 +302,7 @@ async function workspaceHybridCandidates(input: {
       doc_ids: input.docIds ?? null,
       limit_count: input.limit,
       ...(allowedPurposes ? { allowed_purposes: allowedPurposes } : {}),
+      requested_page: input.requestedPage ?? null,
     }),
     input.signal,
   );
@@ -309,9 +316,11 @@ async function workspaceHybridCandidates(input: {
         course,
         keywords: input.keywords,
         vector: input.vector,
-        docIds: input.docIds,
+        docIds: input.docIdsByCourse?.get(course) ?? input.docIds,
         limit: perCourseLimit,
         allowedPurposes,
+        requestedPage: input.requestedPage,
+        respectFinalScope: true,
         signal: input.signal,
       });
       return rows.map((row) => ({ ...row, course }));
@@ -446,8 +455,8 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
     pageKeys.size !== corpus.pages.length || corpus.pages.some(({ documentId, page }) => page > (catalog.get(documentId)?.pages ?? 0)))
     throw new FinalsError("The index must match every original and physical page in the course catalog.");
   if (scope.customOnly) {
-    const files = await Promise.all(scope.data.documents.map((document) => fileAvailable(scope.course, document)));
-    if (files.some((available) => !available))
+    const files = await availableFiles(scope.course, scope.data.documents);
+    if (files.some(({ available }) => !available))
       throw new FinalsError("Upload all matching course PDFs before activating the course index.", 409);
     if (!corpus.pages.some(({ text, purpose }) => purpose !== "noncontent" && text.trim()))
       throw new FinalsError("The course index must contain searchable teaching material.");
@@ -1052,6 +1061,7 @@ export async function retrieveEvidence(
       perDocLimit: group ? 4 : 3,
       totalLimit: 48,
       extraPages,
+      respectFinalScope: activeTeaching,
       signal,
     });
   } else {
@@ -1080,6 +1090,7 @@ export async function retrieveEvidence(
       extraPages,
       requestedPage: Number.isFinite(requestedPage) ? requestedPage : undefined,
       includeScopedFallback: Boolean(lectureDocs || variant || opts.survey),
+      respectFinalScope: activeTeaching,
       signal,
     });
   }
@@ -1292,6 +1303,7 @@ export async function retrieveWorkspaceCourseEvidence(
       allowedPurposes,
       requestedPage: requestedPage > 0 ? requestedPage : undefined,
       includeScopedFallback: Boolean(selectedDocs?.length),
+      respectFinalScope: !selectedDocs,
       signal,
     });
   }
@@ -1316,10 +1328,20 @@ export async function retrieveWorkspaceMultiCourseEvidence(
   const terms = askTerms(query).slice(0, 24);
   const hint = /\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt ?? query);
   const keywords = ftsQuery(ftsTerms(query).slice(0, 16));
+  const docIdsByCourse = new Map(scopes.map((scope) => [
+    scope.course,
+    scope.data.documents.filter((doc) =>
+      !["exam", "exam-key", "assignment-key", "scope-guide"].includes(doc.kind) &&
+      documentAllowedInFinalScope(scope.data, doc.id),
+    ).map((doc) => doc.id),
+  ]));
   const candidates = await workspaceHybridCandidates({
     courseIds: scopes.map((scope) => scope.course),
     keywords,
     vector: workspaceQueryVector(embedding),
+    docIdsByCourse,
+    allowedPurposes: [...DEFAULT_SEARCH_PURPOSES],
+    requestedPage: requestedPage > 0 ? requestedPage : undefined,
     limit: Math.min(100, Math.max(40, scopes.length * 12)),
     signal,
   });

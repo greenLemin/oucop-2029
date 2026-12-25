@@ -83,11 +83,12 @@ for (const file of migrationFiles) {
 
 // Verify service_role-only execution grants on all 5 new RPCs.
 const rpcSignatures = [
+  "public.corpus_final_scope_allows(jsonb, text, int)",
   "public.corpus_status(text)",
   "public.corpus_pages_by_keys(text, jsonb)",
-  "public.search_course_pages(text, text, extensions.halfvec, text[], int, text[], jsonb, int, boolean)",
-  "public.survey_course_pages(text, text[], text[], int, int, jsonb)",
-  "public.workspace_hybrid_search(text[], text, extensions.halfvec, text[], int, text[])",
+  "public.search_course_pages(text, text, extensions.halfvec, text[], int, text[], jsonb, int, boolean, boolean)",
+  "public.survey_course_pages(text, text[], text[], int, int, jsonb, boolean)",
+  "public.workspace_hybrid_search(text[], text, extensions.halfvec, text[], int, text[], int)",
 ];
 for (const sig of rpcSignatures) {
   const { rows } = await pg.query<{
@@ -114,12 +115,14 @@ const metrics = {
   r2Reads: 0,
   pageRowsReturned: 0,
   rpcCalls: [] as string[],
+  rpcArgs: [] as { name: string; args: Record<string, unknown> }[],
   tableQueries: [] as string[],
 };
 function resetMetrics() {
   metrics.r2Reads = 0;
   metrics.pageRowsReturned = 0;
   metrics.rpcCalls.length = 0;
+  metrics.rpcArgs.length = 0;
   metrics.tableQueries.length = 0;
 }
 
@@ -136,6 +139,7 @@ const rpcParamOrder: Record<string, string[]> = {
     "extra_pages",
     "requested_page",
     "include_scoped_fallback",
+    "respect_final_scope",
   ],
   survey_course_pages: [
     "course_id",
@@ -144,6 +148,7 @@ const rpcParamOrder: Record<string, string[]> = {
     "per_doc_limit",
     "total_limit",
     "extra_pages",
+    "respect_final_scope",
   ],
   workspace_hybrid_search: [
     "course_ids",
@@ -152,12 +157,14 @@ const rpcParamOrder: Record<string, string[]> = {
     "doc_ids",
     "limit_count",
     "allowed_purposes",
+    "requested_page",
   ],
   replace_corpus: ["course_id", "expected_manifest", "new_revision", "items"],
 };
 
 async function executeRpc(name: string, args: Record<string, unknown>) {
   metrics.rpcCalls.push(name);
+  metrics.rpcArgs.push({ name, args });
   const order = rpcParamOrder[name];
   assert.ok(order, `Unexpected RPC call: ${name}`);
   const present: string[] = [];
@@ -374,13 +381,13 @@ try {
     const manifest = await corpus.manifestDigest(data);
     const revision = sha(`rev:${courseId}:${manifest}`);
     await pg.query(
-      `insert into public.courses(id, manifest, revision) values ($1, $2, $3)`,
-      [courseId, manifest, revision],
+      `insert into public.courses(id, manifest, revision, final_scope) values ($1, $2, $3, $4::jsonb)`,
+      [courseId, manifest, revision, finalScope ? JSON.stringify(finalScope) : null],
     );
     for (const d of data.documents) {
       await pg.query(
-        `insert into public.documents(course, id, r2_key, sha256, pages, metadata) values ($1, $2, $3, $4, $5, '{}'::jsonb)`,
-        [courseId, d.id, `${courseId}/${d.id}.pdf`, d.sha256, d.pages],
+        `insert into public.documents(course, id, r2_key, sha256, pages, metadata) values ($1, $2, $3, $4, $5, $6::jsonb)`,
+        [courseId, d.id, `${courseId}/${d.id}.pdf`, d.sha256, d.pages, JSON.stringify({ id: d.id, title: d.title, group: d.group, kind: d.kind })],
       );
     }
     const items = docs.flatMap((d) =>
@@ -671,8 +678,125 @@ try {
     );
   }
 
+  // 9. Regression: excluded pages inside an allowed document must not starve a
+  // page-level finalScope page. Query matches 120 excluded pages more strongly
+  // than the single allowed page; SQL must filter final_scope before LIMIT 80/60.
+  const starvationPages = Array.from({ length: 121 }, (_, idx) => ({
+    page: idx + 1,
+    purpose: "teaching",
+    text: idx === 0
+      ? "Vancomycin renal dosing overview for the target trough."
+      : `Vancomycin renal clearance vancomycin renal clearance ${idx} vancomycin renal clearance vancomycin renal clearance vancomycin renal clearance.`,
+  }));
+  const starvation = await seedCourse(
+    "scope-starvation",
+    [{
+      id: "starvation-doc",
+      title: "Starvation Lecture",
+      group: "renal",
+      kind: "slide",
+      pages: starvationPages,
+    }],
+    {
+      teaching: { "starvation-doc": [1] },
+      excludedObjectiveIds: [],
+      topics: ["renal"],
+    },
+  );
+
+  resetMetrics();
+  const starvedAsk = await corpus.retrieveEvidence(
+    starvation.scope,
+    "vancomycin renal",
+    undefined,
+    { purpose: "course-ask", signal: new AbortController().signal },
+  );
+  assert.ok(starvedAsk.length > 0, "page-level finalScope allowed page must not be starved by excluded pages");
+  assert.equal(starvedAsk[0].source.documentId, "starvation-doc");
+  assert.equal(starvedAsk[0].source.page, 1, "only the finalScope-allowed page may be returned");
+  assert.equal(metrics.pageRowsReturned, 1, "SQL must filter excluded finalScope pages before LIMIT");
+  assert.equal(metrics.r2Reads, 0);
+
+  resetMetrics();
+  const starvedWorkspace = await corpus.retrieveWorkspaceCourseEvidence(
+    starvation.scope,
+    "vancomycin renal",
+    undefined,
+    undefined,
+    new AbortController().signal,
+    undefined,
+    starvation.revision,
+  );
+  assert.ok(starvedWorkspace.length > 0, "workspace search must not lose page-level finalScope matches");
+  assert.equal(starvedWorkspace[0].source.page, 1);
+  assert.equal(metrics.pageRowsReturned, 1, "workspace SQL must filter excluded finalScope pages before LIMIT");
+  assert.equal(metrics.r2Reads, 0);
+
+  // 10. Regression: a dominant excluded course (finalScope-excluded document)
+  // and a dominant excluded document kind must not consume the global candidate
+  // budget before allowed courses are ranked.
+  const dominantText = (label: string, idx: number) =>
+    `${label} vancomycin nephrotoxicity vancomycin nephrotoxicity ${idx} ${label} vancomycin nephrotoxicity vancomycin nephrotoxicity.`;
+  const dominantScope = await seedCourse(
+    "dominant-scope-excluded",
+    [{
+      id: "dom-scope-doc",
+      title: "Dominant Excluded Scope",
+      group: "excluded",
+      kind: "slide",
+      pages: Array.from({ length: 100 }, (_, idx) => ({
+        page: idx + 1,
+        purpose: "teaching",
+        text: dominantText("scopeexcluded", idx + 1),
+      })),
+    }],
+    { teaching: {}, excludedObjectiveIds: [], topics: ["excluded"] },
+  );
+  const dominantKind = await seedCourse(
+    "dominant-kind-excluded",
+    [{
+      id: "dom-kind-doc",
+      title: "Dominant Excluded Kind",
+      group: "excluded",
+      kind: "exam",
+      pages: Array.from({ length: 100 }, (_, idx) => ({
+        page: idx + 1,
+        purpose: "teaching",
+        text: dominantText("kindexcluded", idx + 1),
+      })),
+    }],
+    { teaching: { "dom-kind-doc": true }, excludedObjectiveIds: [], topics: ["excluded"] },
+  );
+
+  resetMetrics();
+  const multiWithExcluded = await corpus.retrieveWorkspaceMultiCourseEvidence(
+    [pk.scope, ...otherCourses.map((c) => c.scope), dominantScope.scope, dominantKind.scope],
+    "vancomycin nephrotoxicity",
+    undefined,
+    new AbortController().signal,
+  );
+  assert.equal(metrics.rpcCalls.filter((name) => name === "workspace_hybrid_search").length, 1);
+  assert.ok((multiWithExcluded.get("pharmacokinetics") ?? []).length > 0,
+    "finalScope-excluded and kind-excluded dominant courses must not starve pharmacokinetics");
+  assert.ok((multiWithExcluded.get("course-2") ?? []).length > 0,
+    "allowed course must still match alongside dominant excluded courses");
+  assert.equal((multiWithExcluded.get("dominant-scope-excluded") ?? []).length, 0);
+  assert.equal((multiWithExcluded.get("dominant-kind-excluded") ?? []).length, 0);
+  assert.equal(metrics.r2Reads, 0);
+
+  // 11. Multi-course SQL receives requested page constraint.
+  resetMetrics();
+  await corpus.retrieveWorkspaceMultiCourseEvidence(
+    [pk.scope, ...otherCourses.map((c) => c.scope)],
+    "vancomycin slide 2",
+    undefined,
+    new AbortController().signal,
+  );
+  const workspaceArgs = metrics.rpcArgs.find(({ name }) => name === "workspace_hybrid_search")?.args;
+  assert.equal(workspaceArgs?.requested_page, 2, "multi-course workspace RPC must receive requested_page");
+
   console.log(
-    `Narrow Postgres corpus retrieval checks passed (6 courses, 1 multi-course RPC returning ${metrics.pageRowsReturned} rows, 0 R2 reads, 0 .range() scans).`,
+    `Narrow Postgres corpus retrieval checks passed (8 courses, 1 multi-course RPC returning ${metrics.pageRowsReturned} rows, 0 R2 reads, 0 .range() scans).`,
   );
 } finally {
   await rm(tempDir, { recursive: true, force: true });
