@@ -21,6 +21,7 @@ import {
   exportGuestDrillAttempts,
   exportGuestMergeSnapshot,
   exportGuestTutorChats,
+  getGuestAttempt,
   guestCourseReadiness,
   guestDashboard,
   guestReadinessProjection,
@@ -33,6 +34,7 @@ import {
   startGuestAttempt,
   startGuestDrill,
   updateGuestAttempt,
+  verifyGuestAttempt,
 } from "../lib/finals/guest-store";
 import type { GuestReadinessProjection, GuestRecord, GuestReviewItem } from "../lib/finals/guest-store";
 import type { Answer, Question } from "../lib/finals/types";
@@ -997,7 +999,109 @@ function pause() {
   }
 }
 
-// 7. Single-snapshot guest merge export parity and open-count reduction (7 -> 2 opens).
+// 7. Offline unverified submitted guest attempts render immutably and verify on retry.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const bankQuestion = all.find((item) => Boolean(item.answer))!;
+    const newAnswer = bankQuestion.answer === "A" ? ("B" as const) : ("A" as const);
+    const attempt = await startGuestAttempt(course.id, "V1", [bankQuestion], "exam", undefined, "rev-original");
+    await updateGuestAttempt(course.id, attempt.id, { qid: bankQuestion.id, answer: bankQuestion.answer! }, course.data.objectives);
+    await updateGuestAttempt(course.id, attempt.id, { submit: true }, course.data.objectives);
+
+    const attemptsStore = fake.databases.get("p2-finals-guest-v1")!.stores.get("attempts")!;
+    const beforeSnapshot = structuredClone(attemptsStore.data.get(attempt.id));
+
+    let loadCalls = 0;
+    const offlineBanks = {
+      revisions: null,
+      load: async () => {
+        loadCalls++;
+        throw new Error("Supabase unavailable");
+      },
+    };
+    const opened = await getGuestAttempt(course.id, attempt.id, course.data.objectives, offlineBanks);
+    assert.ok(opened, "getGuestAttempt returns locally saved submitted attempt when revisions is null");
+    assert.equal(opened.gradingDeferred, true, "unverified submitted attempt sets gradingDeferred: true");
+    assert.equal(opened.score, 1, "unverified submitted attempt preserves saved score");
+    assert.equal(opened.feedback[bankQuestion.id]?.correct, true, "unverified submitted attempt renders saved feedback");
+    assert.equal(loadCalls, 0, "offline getGuestAttempt does not issue network load when revisions is null");
+    assert.deepEqual(attemptsStore.data.get(attempt.id), beforeSnapshot,
+      "opening an unverified submitted attempt never mutates the saved IndexedDB snapshot");
+
+    const flagged = await updateGuestAttempt(
+      course.id,
+      attempt.id,
+      { qid: bankQuestion.id, flagged: true },
+      course.data.objectives,
+      true,
+    );
+    assert.equal(flagged?.gradingDeferred, true, "toggling a flag on an unverified submitted attempt preserves gradingDeferred");
+    assert.deepEqual(flagged?.flags, [bankQuestion.id]);
+
+    let verifiedLoads = 0;
+    const recoveredBanks = {
+      revisions: null,
+      load: async (version: string) => {
+        verifiedLoads++;
+        assert.equal(version, "V1");
+        return {
+          version: "V1",
+          revision: "rev-updated",
+          questions: [{ ...bankQuestion, answer: newAnswer }],
+        };
+      },
+    };
+    const verified = await verifyGuestAttempt(course.id, attempt.id, course.data.objectives, recoveredBanks);
+    assert.equal(verifiedLoads, 1, "verifyGuestAttempt loads only the attempt's version");
+    assert.equal(verified?.gradingDeferred, undefined, "verifyGuestAttempt clears gradingDeferred on success");
+    assert.equal(verified?.score, 0, "verifyGuestAttempt applies reconciled answer key");
+    assert.equal(verified?.feedback[bankQuestion.id]?.correct, false);
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 8. In-progress attempts resumed from history stay resumable when the bank is loaded.
+{
+  installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const bankQuestion = all.find((item) => Boolean(item.answer))!;
+    const attempt = await startGuestAttempt(course.id, "V1", [bankQuestion], "exam", undefined, "rev-current");
+    const liveBanks = {
+      revisions: { V1: "rev-current" },
+      load: async () => {
+        throw new Error("matching revision should not need a network bank load");
+      },
+    };
+    const resumed = await getGuestAttempt(course.id, attempt.id, course.data.objectives, liveBanks);
+    assert.ok(resumed, "getGuestAttempt returns the saved in-progress attempt from section=history");
+    assert.equal(resumed.submittedAt, null, "in-progress attempt remains unsubmitted");
+    assert.equal(resumed.gradingDeferred, undefined,
+      "in-progress history attempt with a current bank revision is not deferred");
+    const saved = await updateGuestAttempt(
+      course.id,
+      attempt.id,
+      { qid: bankQuestion.id, answer: bankQuestion.answer! },
+      course.data.objectives,
+      Boolean(resumed.gradingDeferred),
+    );
+    assert.equal(saved?.answers[bankQuestion.id], bankQuestion.answer, "resumed attempt saves answers");
+    const submitted = await updateGuestAttempt(
+      course.id,
+      attempt.id,
+      { submit: true },
+      course.data.objectives,
+      Boolean(resumed.gradingDeferred),
+    );
+    assert.ok(submitted?.submittedAt, "resumed attempt can still submit");
+    assert.equal(submitted?.gradingDeferred, undefined, "submitted resumed attempt grades with the verified bank");
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 9. Single-snapshot guest merge export parity and open-count reduction (7 -> 2 opens).
 {
   const fake = installFakeIndexedDB(createFakeIndexedDB());
   try {
@@ -1095,7 +1199,7 @@ function pause() {
   }
 }
 
-// 8. Batched useStudy sync: 40-item batching, 409 bisection, >500KB isolation, conflicts, concurrent edits, and multi-course concurrency.
+// 10. Batched useStudy sync: 40-item batching, 409 bisection, >500KB isolation, conflicts, concurrent edits, and multi-course concurrency.
 {
   const fake = installFakeIndexedDB(createFakeIndexedDB());
   const previousFetch = globalThis.fetch;
@@ -1131,7 +1235,7 @@ function pause() {
     }>;
 
   try {
-    // 8a. 40 pending guest study items -> 2 POSTs of 20 items each (was 40 POSTs, 80+ IDB opens).
+    // 10a. 40 pending guest study items -> 2 POSTs of 20 items each (was 40 POSTs, 80+ IDB opens).
     const now = Date.now();
     await seedStudyEntries(Array.from({ length: 40 }, (_, index) => ({
       owner: "guest",
@@ -1170,7 +1274,7 @@ function pause() {
     assert.equal(remainingAfterBatch.filter((e) => e.owner === "user-1" && !e.pending).length, 40, "all 40 owner entries saved");
     console.log(`Benchmark [40 pending study items]: HTTP POSTs 40 -> ${postSizes.length}, IndexedDB opens 84 -> ${batchOpens}.`);
 
-    // 8b. Permanent 409 on one clock-skewed item bisects batch without dropping valid siblings.
+    // 10b. Permanent 409 on one clock-skewed item bisects batch without dropping valid siblings.
     fake.databases.get("finals-study-v1")!.stores.get("items")!.data.clear();
     const skewedAt = Date.now() + 600_000;
     await seedStudyEntries([
@@ -1197,7 +1301,7 @@ function pause() {
     assert.equal(readAllStudyEntries().filter((e) => e.owner === "guest").map((e) => e.item.id).join(","), "skewed",
       "only the clock-skewed guest item remains in IndexedDB");
 
-    // 8c. Single item > 500,000 bytes fails alone without blocking valid siblings or posting >500KB.
+    // 10c. Single item > 500,000 bytes fails alone without blocking valid siblings or posting >500KB.
     fake.databases.get("finals-study-v1")!.stores.get("items")!.data.clear();
     await seedStudyEntries([
       { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "small-1", kind: "note", title: "S1", body: "ok", updatedAt: now - 300 } },
@@ -1222,7 +1326,7 @@ function pause() {
     assert.equal(readAllStudyEntries().filter((e) => e.owner === "guest").map((e) => e.item.id).join(","), "huge-1",
       "oversized item remains locally");
 
-    // 8d. Conflict (saved === 0) + concurrent local guest edit during sync preserves edited guest entry.
+    // 10d. Conflict (saved === 0) + concurrent local guest edit during sync preserves edited guest entry.
     fake.databases.get("finals-study-v1")!.stores.get("items")!.data.clear();
     await seedStudyEntries([
       { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "edited-concurrently", kind: "note", title: "V1", body: "v1", updatedAt: now - 300 } },
@@ -1253,7 +1357,7 @@ function pause() {
     assert.deepEqual(guestIdsLeft, ["conflict-item", "edited-concurrently"],
       "concurrently edited and conflicted guest entries remain in IndexedDB");
 
-    // 8e. payload.saved length mismatch is rejected as a transient error without deleting guest entries.
+    // 10e. payload.saved length mismatch is rejected as a transient error without deleting guest entries.
     fake.databases.get("finals-study-v1")!.stores.get("items")!.data.clear();
     await seedStudyEntries([
       { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "len-1", kind: "note", title: "L1", body: "a", updatedAt: now - 200 } },
@@ -1271,7 +1375,7 @@ function pause() {
     assert.equal(mismatchResult.transientErrors.length, 1, "saved length mismatch records transient error");
     assert.equal(readAllStudyEntries().filter((e) => e.owner === "guest").length, 2, "guest items preserved on saved length mismatch");
 
-    // 8f. Multi-course importStudy runs independent courses concurrently.
+    // 10f. Multi-course importStudy runs independent courses concurrently.
     fake.databases.get("finals-study-v1")!.stores.get("items")!.data.clear();
     await seedStudyEntries([
       { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "c1-item", kind: "note", title: "C1", body: "a", updatedAt: now - 200 } },
@@ -1300,7 +1404,7 @@ function pause() {
   }
 }
 
-// 9. Retry-drill wave batching: 20 independent drills -> 1 batch, DAG waves, and cyclic dependency detection.
+// 11. Retry-drill wave batching: 20 independent drills -> 1 batch, DAG waves, and cyclic dependency detection.
 {
   const independent20 = Array.from({ length: 20 }, (_, i) => ({ id: `r-${i}`, reviewSources: ["external-attempt"] }));
   const planned20 = planRetryDrillWaves(independent20, 20);

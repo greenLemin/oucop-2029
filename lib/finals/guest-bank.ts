@@ -5,6 +5,17 @@ import type { CourseData, Question } from "./types";
 import { guestBankDigest } from "./guest-practice";
 export { guestDrillPool } from "./guest-practice";
 
+// Only submitted-result navigation skips hydrating the full course bank.
+// section=history is also used by in-progress Resume links, so it cannot be
+// treated as proof that an attempt is already submitted.
+export function guestAttemptSkipsBank(params: {
+  attemptId?: string | null;
+  section?: string | null;
+  result?: string | null;
+}) {
+  return Boolean(params.attemptId && (params.result || params.section === "queue" || params.section === "result"));
+}
+
 type Corrections = Awaited<ReturnType<typeof loadQuestionCorrections>>;
 
 export async function healthExamsUnavailable(course: string, data: CourseData) {
