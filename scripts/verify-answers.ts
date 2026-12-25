@@ -72,6 +72,24 @@ assert.ok(fieldCorrect(numericField("%", "58.1", 1), "58.1 %"));
 assert.ok(fieldCorrect(numericField("fraction", "0.75", 2), "0.75 fraction"));
 assert.ok(fieldCorrect(numericField("unitless", "1.2", 1), "1.2 unitless"));
 
+// 2b. Parse-failure fallback still applies boundary-safe alias replacement and delimiter cleanup
+assert.equal(canonicalizeUnit("MME/day"), "mme/d");
+assert.equal(canonicalizeUnit("applications/day"), "applications/d");
+assert.equal(canonicalizeUnit("mg/day PO"), "mg/d po");
+assert.equal(canonicalizeUnit("units/kg/day"), "units/kg/d");
+assert.equal(canonicalizeUnit("mg IV q12 hr"), "mg iv q12 h");
+assert.equal(canonicalizeUnit("mg / day PO"), "mg/d po");
+assert.equal(canonicalizeUnit("units / kg / day"), "units/kg/d");
+assert.equal(canonicalizeUnit("applications / days"), "applications/d");
+assert.ok(fieldCorrect(numericField("MME/day", "1000", 0), "1000 MME/day"));
+assert.ok(fieldCorrect(numericField("applications/day", "3", 0), "3 applications/day"));
+assert.ok(fieldCorrect(numericField("mg/day PO", "100", 0), "100 mg/day PO"));
+assert.ok(fieldCorrect(numericField("mg/day PO", "100", 0), "100 mg/d po"));
+assert.ok(fieldCorrect(numericField("units/kg/day", "0.1", 1), "0.1 units/kg/day"));
+assert.ok(fieldCorrect(numericField("mg IV q12 hr", "500", 0), "500 mg IV q12 hr"));
+assert.ok(fieldCorrect(numericField("mg IV q12 hr", "500", 0), "500 mg iv q12 h"));
+assert.ok(!fieldCorrect(numericField("mg IV q12 hr", "500", 0), "500 mg iv q12 min"));
+
 // 3. Incompatible units and cross-scale conversions remain rejected
 assert.ok(!fieldCorrect(clearanceField, "2.07 mg/L"));
 assert.ok(!fieldCorrect(aucField, "480 mg/L"));

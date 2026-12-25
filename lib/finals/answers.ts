@@ -299,6 +299,38 @@ function serializeExponentMap(exponents: Map<string, number>): string {
   return `${numStr}/${denominator.map(formatEntry).join("/")}`;
 }
 
+function normalizeFallbackUnit(unit: string): string {
+  let result = unit
+    .replace(/\*\*/g, "^")
+    .replace(/\s*\^\s*/g, "^")
+    .replace(/\s*\/\s*/g, "/")
+    .replace(/\s*[·⋅•×*]\s*/g, "*");
+
+  if (result.includes(" ")) {
+    const parts = result.split(" ");
+    const allAlgebraic = parts.every((part) =>
+      part.split(/[/*]/).filter(Boolean).every((segment) => {
+        const base = segment.replace(/\^[+-]?\d+$/, "");
+        return algebraicUnitTokens.has(base);
+      }),
+    );
+    if (allAlgebraic) {
+      result = parts.join("*");
+    }
+  }
+
+  result = result.replace(/(?<![a-z0-9])([a-z]+)(?![a-z0-9])/g, (token) => unitAliasMap[token] ?? token);
+
+  if (result.startsWith("/")) {
+    result = "1" + result;
+  }
+
+  result = result.replace(/^([a-z]+)\^-1$/, "1/$1");
+  result = result.replace(/\*([a-z]+)\^-1(?=$|\*|\/)/g, "/$1");
+
+  return result;
+}
+
 export function canonicalizeUnit(raw: string): string {
   const fallback = replaceSuperscripts(raw)
     .normalize("NFKC")
@@ -310,10 +342,10 @@ export function canonicalizeUnit(raw: string): string {
   if (!fallback) return "";
 
   const tokens = tokenizeAlgebraicUnit(fallback);
-  if (!tokens) return fallback;
+  if (!tokens) return normalizeFallbackUnit(fallback);
 
   const exponents = parseAlgebraicUnit(tokens);
-  if (!exponents) return fallback;
+  if (!exponents) return normalizeFallbackUnit(fallback);
 
   return serializeExponentMap(exponents);
 }
