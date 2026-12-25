@@ -27,6 +27,10 @@ import {
   type BranchRef,
   type Message,
 } from "../components/chat/types";
+import {
+  classifyStudySyncStatus,
+  resolveFollowUpAction,
+} from "../components/chat/tutor-status";
 
 const root = process.cwd();
 const read = (relPath: string) =>
@@ -437,6 +441,121 @@ assert.match(messageList, /const checkpointsByMessage = useMemo/);
 assert.match(studyOptions, /<ChatMarkdown text=\{title\} citations=\{citations\} inline \/>/);
 assert.match(studyOptions, /cardCitationSources\(c,\s*m\.citations\)/);
 
+// 7. Tutor study sync banner, guarded follow-ups, and unified citations.
+assert.deepEqual(classifyStudySyncStatus(""), {
+  visible: false,
+  retryable: false,
+  tone: "idle",
+});
+assert.deepEqual(classifyStudySyncStatus("Loading…"), {
+  visible: false,
+  retryable: false,
+  tone: "idle",
+});
+assert.deepEqual(classifyStudySyncStatus("Synced"), {
+  visible: false,
+  retryable: false,
+  tone: "idle",
+});
+assert.deepEqual(classifyStudySyncStatus("Saved on this device"), {
+  visible: false,
+  retryable: false,
+  tone: "idle",
+});
+assert.deepEqual(classifyStudySyncStatus("Saving…"), {
+  visible: true,
+  retryable: false,
+  tone: "active",
+});
+assert.deepEqual(
+  classifyStudySyncStatus("Still loading. Your changes will save when ready."),
+  {
+    visible: true,
+    retryable: false,
+    tone: "active",
+  },
+);
+assert.deepEqual(classifyStudySyncStatus("Saved locally · retry when online"), {
+  visible: true,
+  retryable: true,
+  tone: "caution",
+});
+assert.deepEqual(
+  classifyStudySyncStatus("Could not save. Check device storage."),
+  {
+    visible: true,
+    retryable: true,
+    tone: "error",
+  },
+);
+assert.deepEqual(
+  classifyStudySyncStatus("Study storage unavailable. Reload to retry."),
+  {
+    visible: true,
+    retryable: true,
+    tone: "error",
+  },
+);
+
+assert.equal(
+  resolveFollowUpAction("", "Show me a worked example using the same concept."),
+  "insert",
+);
+assert.equal(
+  resolveFollowUpAction("   ", "Show me a worked example using the same concept."),
+  "insert",
+);
+assert.equal(
+  resolveFollowUpAction(
+    "Show me a worked example using the same concept.",
+    "Show me a worked example using the same concept.",
+  ),
+  "insert",
+);
+assert.equal(
+  resolveFollowUpAction(
+    "My unsent pharmacology question",
+    "Show me a worked example using the same concept.",
+  ),
+  "confirm",
+);
+
+assert.doesNotMatch(
+  studyOptions,
+  /library\.status/,
+  "SaveResponse must not repeat course-level library.status under each assistant turn",
+);
+assert.doesNotMatch(
+  studyOptions,
+  /target="_blank"/,
+  "SaveResponse must not render duplicate target=_blank cited passages",
+);
+assert.match(
+  studyOptions,
+  /!m\.citations\?\.length&&!m\.quiz&&library/,
+  "SaveResponse keeps no-passage verification notice when an answer has no citations",
+);
+assert.match(
+  desk,
+  /chat-study-sync-banner[\s\S]*?role="status"[\s\S]*?onClick=\{desk\.retry\}[\s\S]*?Retry sync/,
+  "ChatDesk renders a single polite study sync status banner with Retry sync wired to desk.retry",
+);
+assert.doesNotMatch(
+  desk,
+  /onFollow=\{\(prompt\) => \{[\s\S]*?setPreferences\(initialPreferences\(\)\)/,
+  "onFollow preserves the student's current study preferences",
+);
+assert.match(
+  desk,
+  /onFollow=\{\(prompt\) => \{[\s\S]*?resolveFollowUpAction\(text, prompt\)[\s\S]*?setFocusSignal\(\(n\) => n \+ 1\)/,
+  "onFollow guards unsent drafts and focuses the composer",
+);
+assert.match(
+  messageList,
+  /chat-citation-passages[\s\S]*?Inspect cited passages[\s\S]*?parsedPdf \?[\s\S]*?onOpenCitation\(/,
+  "ChatMessageList unifies cited passages inside div.chat-citations and routes course PDFs through CitationDrawer",
+);
+
 console.log(
-  "All chat streaming, reconciliation, citation popover, and flashcard assertions passed.",
+  "All chat streaming, reconciliation, citation popover, flashcard, and tutor status assertions passed.",
 );

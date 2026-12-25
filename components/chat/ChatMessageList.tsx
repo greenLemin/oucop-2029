@@ -336,48 +336,103 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
         )}
         {m.citations?.length ? (
           <div className="chat-citations" role="group" aria-label="Sources">
-            {m.citations.map((c) => {
-              const parsedPdf = parseCoursePdfHref(c.href);
-              const label = formatCitationLabel(
-                cleanSourceLabel(c.label) || "Source",
-                parsedPdf?.page,
-              );
-              if (parsedPdf) {
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    className="chat-citation-pill"
-                    onClick={(event) =>
-                      onOpenCitation(
-                        {
-                          course: parsedPdf.course,
-                          documentId: parsedPdf.documentId,
-                          page: parsedPdf.page,
-                          label: cleanSourceLabel(c.label) || label,
-                        },
-                        event.currentTarget,
-                      )
-                    }
-                  >
-                    <FileText size={13} aria-hidden="true" />
-                    <span>{label}</span>
-                  </button>
+            <div className="chat-citation-pills">
+              {m.citations.map((c) => {
+                const parsedPdf = parseCoursePdfHref(c.href);
+                const label = formatCitationLabel(
+                  cleanSourceLabel(c.label) || "Source",
+                  parsedPdf?.page,
                 );
-              }
-              return (
-                <a
-                  href={c.href}
-                  key={c.id}
-                  className="chat-citation-pill"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <span>{label}</span>
-                  <ArrowUpRight size={13} aria-hidden="true" />
-                </a>
-              );
-            })}
+                if (parsedPdf) {
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className="chat-citation-pill"
+                      onClick={(event) =>
+                        onOpenCitation(
+                          {
+                            course: parsedPdf.course,
+                            documentId: parsedPdf.documentId,
+                            page: parsedPdf.page,
+                            label: cleanSourceLabel(c.label) || label,
+                          },
+                          event.currentTarget,
+                        )
+                      }
+                    >
+                      <FileText size={13} aria-hidden="true" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                }
+                return (
+                  <a
+                    href={c.href}
+                    key={c.id}
+                    className="chat-citation-pill"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <span>{label}</span>
+                    <ArrowUpRight size={13} aria-hidden="true" />
+                  </a>
+                );
+              })}
+            </div>
+            {m.citations.some((c) => c.excerpt) && (
+              <details className="chat-citation-passages">
+                <summary>Inspect cited passages</summary>
+                {m.citations
+                  .filter((c) => c.excerpt)
+                  .map((c) => {
+                    const parsedPdf = parseCoursePdfHref(c.href);
+                    const label = formatCitationLabel(
+                      cleanSourceLabel(c.label) || "Source",
+                      parsedPdf?.page,
+                    );
+                    return (
+                      <blockquote key={c.id} className="chat-citation-passage">
+                        {parsedPdf ? (
+                          <button
+                            type="button"
+                            className="chat-citation-passage-link"
+                            onClick={(event) =>
+                              onOpenCitation(
+                                {
+                                  course: parsedPdf.course,
+                                  documentId: parsedPdf.documentId,
+                                  page: parsedPdf.page,
+                                  label: cleanSourceLabel(c.label) || label,
+                                },
+                                event.currentTarget,
+                              )
+                            }
+                          >
+                            <FileText size={13} aria-hidden="true" />
+                            <span>
+                              {c.id} · {label}
+                            </span>
+                          </button>
+                        ) : (
+                          <a
+                            className="chat-citation-passage-link"
+                            href={c.href}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            <span>
+                              {c.id} · {label}
+                            </span>
+                            <ArrowUpRight size={13} aria-hidden="true" />
+                          </a>
+                        )}
+                        <p>{c.excerpt}</p>
+                      </blockquote>
+                    );
+                  })}
+              </details>
+            )}
           </div>
         ) : null}
 
