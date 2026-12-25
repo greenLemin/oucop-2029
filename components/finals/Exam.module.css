@@ -2,7 +2,7 @@
 .exam :global(.exam-grid) { align-items: start; }
 .exam :global(.question-panel .question-stem) { max-width: 72ch; font-size: 1.1rem; line-height: 1.6; }
 .exam :global(.answer) { min-height: 3.5rem; font-size: 1rem; line-height: 1.5; }
-.exam :global(.answer:has(input:focus-visible)) { outline: 3px solid var(--focus); outline-offset: 2px; }
+.exam :global(.answer:has(input:focus-visible)) { outline: var(--focus-ring-width) solid var(--focus); outline-offset: var(--focus-ring-offset); }
 .exam :global(.score-panel) { border-left: 1px solid var(--line); }
 .exam :global(.score) { align-items: center; gap: 1.15rem; }
 .exam :global(.score strong) { color: var(--accent-ink); font-size: clamp(2.2rem, 4vw, 3rem); font-weight: 600; letter-spacing: -.04em; }
