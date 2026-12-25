@@ -97,7 +97,7 @@ function chunksAtStatement(
           `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_search s
       JOIN chat_attachment_chunks c ON s.item_id=c.id
       JOIN chat_attachments a ON a.id=c.attachment_id
-      WHERE (to_tsvector('english',translate(replace(s.content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',translate(replace(s.content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('simple',?)) AND s.kind='chunk' AND s.thread_id=? AND a.user_id=? AND a.id IN (${param})
+      WHERE (to_tsvector('english',public.pharmacy_search_text(s.content)) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',public.pharmacy_search_text(s.content)) @@ websearch_to_tsquery('simple',?)) AND s.kind='chunk' AND s.thread_id=? AND a.user_id=? AND a.id IN (${param})
       ORDER BY item_id, c.id LIMIT 36`,
         )
         .bind(match, match, thread, owner, ...ids)
@@ -607,7 +607,7 @@ export async function retrieveContext(input: {
       ? sqlStatements.push(
           db()
             .prepare(
-              `SELECT item_id AS id FROM chat_search WHERE (to_tsvector('english',translate(replace(content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',translate(replace(content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('simple',?)) AND thread_id=?
+              `SELECT item_id AS id FROM chat_search WHERE (to_tsvector('english',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('simple',?)) AND thread_id=?
             AND kind='message' ORDER BY item_id LIMIT 30`,
             )
             .bind(fts, fts, thread),

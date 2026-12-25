@@ -22,6 +22,12 @@ export const STEP_SUBREQUEST_CAPS = {
   guestR2: 6,
 } as const;
 
+export const CHAT_ATTACHMENT_R2_PREFIXES = [
+  "guest-chat/",
+  "tutor-chat/",
+  "private-chat/",
+] as const;
+
 export type StorageGcMode = "hourly" | "daily" | "full";
 
 export type StudyStatementResult<T = Record<string, unknown>> = {
