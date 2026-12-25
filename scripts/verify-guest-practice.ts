@@ -16,6 +16,7 @@ import {
   exportGuestAIImports,
   exportGuestAttempts,
   exportGuestDrillAttempts,
+  getGuestAttempt,
   guestCourseReadiness,
   guestDashboard,
   guestReadinessProjection,
@@ -25,6 +26,7 @@ import {
   startGuestAttempt,
   startGuestDrill,
   updateGuestAttempt,
+  verifyGuestAttempt,
 } from "../lib/finals/guest-store";
 import type { GuestReadinessProjection, GuestRecord, GuestReviewItem } from "../lib/finals/guest-store";
 import type { Question } from "../lib/finals/types";
@@ -868,6 +870,69 @@ function pause() {
     await pause();
     assert.equal(fake.databases.get("p2-finals-guest-v1")!.stores.get("guest-readiness-meta")!.data.get("backfill")?.complete, true,
       "fallback backfill still completes the marker");
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 7. Offline unverified submitted guest attempts render immutably and verify on retry.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const bankQuestion = all.find((item) => Boolean(item.answer))!;
+    const newAnswer = bankQuestion.answer === "A" ? ("B" as const) : ("A" as const);
+    const attempt = await startGuestAttempt(course.id, "V1", [bankQuestion], "exam", undefined, "rev-original");
+    await updateGuestAttempt(course.id, attempt.id, { qid: bankQuestion.id, answer: bankQuestion.answer! }, course.data.objectives);
+    await updateGuestAttempt(course.id, attempt.id, { submit: true }, course.data.objectives);
+
+    const attemptsStore = fake.databases.get("p2-finals-guest-v1")!.stores.get("attempts")!;
+    const beforeSnapshot = structuredClone(attemptsStore.data.get(attempt.id));
+
+    let loadCalls = 0;
+    const offlineBanks = {
+      revisions: null,
+      load: async () => {
+        loadCalls++;
+        throw new Error("Supabase unavailable");
+      },
+    };
+    const opened = await getGuestAttempt(course.id, attempt.id, course.data.objectives, offlineBanks);
+    assert.ok(opened, "getGuestAttempt returns locally saved submitted attempt when revisions is null");
+    assert.equal(opened.gradingDeferred, true, "unverified submitted attempt sets gradingDeferred: true");
+    assert.equal(opened.score, 1, "unverified submitted attempt preserves saved score");
+    assert.equal(opened.feedback[bankQuestion.id]?.correct, true, "unverified submitted attempt renders saved feedback");
+    assert.equal(loadCalls, 0, "offline getGuestAttempt does not issue network load when revisions is null");
+    assert.deepEqual(attemptsStore.data.get(attempt.id), beforeSnapshot,
+      "opening an unverified submitted attempt never mutates the saved IndexedDB snapshot");
+
+    const flagged = await updateGuestAttempt(
+      course.id,
+      attempt.id,
+      { qid: bankQuestion.id, flagged: true },
+      course.data.objectives,
+      true,
+    );
+    assert.equal(flagged?.gradingDeferred, true, "toggling a flag on an unverified submitted attempt preserves gradingDeferred");
+    assert.deepEqual(flagged?.flags, [bankQuestion.id]);
+
+    let verifiedLoads = 0;
+    const recoveredBanks = {
+      revisions: null,
+      load: async (version: string) => {
+        verifiedLoads++;
+        assert.equal(version, "V1");
+        return {
+          version: "V1",
+          revision: "rev-updated",
+          questions: [{ ...bankQuestion, answer: newAnswer }],
+        };
+      },
+    };
+    const verified = await verifyGuestAttempt(course.id, attempt.id, course.data.objectives, recoveredBanks);
+    assert.equal(verifiedLoads, 1, "verifyGuestAttempt loads only the attempt's version");
+    assert.equal(verified?.gradingDeferred, undefined, "verifyGuestAttempt clears gradingDeferred on success");
+    assert.equal(verified?.score, 0, "verifyGuestAttempt applies reconciled answer key");
+    assert.equal(verified?.feedback[bankQuestion.id]?.correct, false);
   } finally {
     restoreIndexedDB();
   }
