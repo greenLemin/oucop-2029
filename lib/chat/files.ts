@@ -20,6 +20,7 @@ import {
   abortMultipartUploadIfExists,
   UPLOAD_LEASE_MS,
 } from "@/lib/chat/multipart";
+import { encodeUploadLeaseToken } from "./upload-lease";
 
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 50;
@@ -572,7 +573,8 @@ export async function readAttachment(
   let safeType = "";
   let body: BodyInit | null = object.body;
   if (shouldSniff) {
-    if (offset === 0) {
+    const rangeLength = end - offset + 1;
+    if (offset === 0 && (!range || rangeLength >= 16)) {
       if (object.body) {
         const peeked = await peekStreamPrefix(object.body, 16);
         safeType = sniffSafeMimeType(row.name, peeked.prefix);
@@ -620,17 +622,23 @@ export async function deleteAttachment(
     .bind(id)
     .first<{ upload_id: string; state: string }>();
   const token = crypto.randomUUID();
+  const leaseToken = upload
+    ? encodeUploadLeaseToken(token, row.object_key)
+    : token;
   if (upload) {
     const now = Date.now();
     const lock = await db()
       .prepare(
         "UPDATE chat_upload_sessions SET state='deleting', lease_token=?, lease_at=? WHERE attachment_id=? AND (state IN ('open','complete') OR (state IN ('part','completing','deleting') AND lease_at < ?))",
       )
-      .bind(token, now, id, now - UPLOAD_LEASE_MS)
+      .bind(leaseToken, now, id, now - UPLOAD_LEASE_MS)
       .run();
     if (!lock.meta.changes)
       throw new FinalsError("Upload operation is in progress.", 409);
   }
+  const keepSession = Boolean(
+    upload && upload.state !== "complete" && upload.upload_id,
+  );
   let r2Keys: string[] = [];
   try {
     const shards = await db()
@@ -646,15 +654,12 @@ export async function deleteAttachment(
         ),
       ),
     ];
-    await db().batch([
+    const statements = [
       db()
         .prepare("DELETE FROM chat_vector_shards WHERE attachment_id = ?")
         .bind(id),
       db()
         .prepare("DELETE FROM chat_upload_parts WHERE attachment_id = ?")
-        .bind(id),
-      db()
-        .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ?")
         .bind(id),
       db()
         .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
@@ -664,20 +669,35 @@ export async function deleteAttachment(
           "DELETE FROM chat_attachments WHERE id = ? AND thread_id = ? AND user_id = ?",
         )
         .bind(id, thread, user),
-    ]);
+    ];
+    if (!keepSession)
+      statements.splice(
+        2,
+        0,
+        db()
+          .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ?")
+          .bind(id),
+      );
+    await db().batch(statements);
   } catch (error) {
     if (upload)
       await db()
         .prepare(
           "UPDATE chat_upload_sessions SET state='open', lease_token=NULL, lease_at=NULL WHERE attachment_id=? AND lease_token=?",
         )
-        .bind(id, token)
+        .bind(id, leaseToken)
         .run();
     throw error;
   }
-  if (upload && upload.state !== "complete" && upload.upload_id) {
+  if (keepSession && upload) {
     try {
       await abortMultipartUploadIfExists(row.object_key, upload.upload_id);
+      await db()
+        .prepare(
+          "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
+        )
+        .bind(id, leaseToken)
+        .run();
     } catch (error) {
       console.warn("chat_attachment_multipart_abort_failed", {
         attachmentId: id,

@@ -4,6 +4,7 @@ import { courses, findCourse } from "../lib/finals/catalog";
 import {
   activeFinalsSnapshotKey,
   buildActiveFinalsPdfAllowlist,
+  CHAT_ATTACHMENT_R2_PREFIXES,
   CHAT_UPLOAD_LEASE_MS,
   isCorpusSnapshotKey,
   DAILY_CRON,
@@ -16,6 +17,7 @@ import {
   REPORT_RETENTION_GRACE_MS,
   resolveGcMode,
   runStorageGc,
+  sweepAbandonedChatUploads,
   type CatalogDocumentLoader,
   type StorageGcBucket,
   type StorageGcDb,
@@ -25,6 +27,10 @@ import {
   type StudyPreparedStatement,
   type StudyStatementResult,
 } from "../lib/storage-gc";
+import {
+  decodeUploadLeaseToken,
+  encodeUploadLeaseToken,
+} from "../lib/chat/upload-lease";
 
 type AiAdmissionRow = { call_id: string; scope_key: string; window_start: number; expires_at: number };
 type AiActiveRow = { call_id: string; scope_key: string; expires_at: number };
@@ -237,7 +243,7 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
     }
 
     // 4. Abandoned chat uploads
-    if (sql.startsWith("SELECT s.attachment_id, s.upload_id, s.state, s.created_at, s.lease_at, a.object_key, a.status AS attachment_status FROM chat_upload_sessions s")) {
+    if (sql.startsWith("SELECT s.attachment_id, s.upload_id, s.state, s.created_at, s.lease_at, a.object_key, a.status AS attachment_status")) {
       const [c1, c2, c3, c4, limit] = args as [number, number, number, number, number];
       const rows = this.chatUploadSessions
         .map((s) => ({ s, a: this.chatAttachments.find((att) => att.id === s.attachment_id) ?? null }))
@@ -260,10 +266,11 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
           lease_at: s.lease_at,
           object_key: a?.object_key ?? null,
           attachment_status: a?.status ?? null,
+          lease_token: s.lease_token,
         }));
       return { results: rows, meta: { changes: rows.length }, success: true };
     }
-    if (sql.startsWith("UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ?")) {
+    if (sql.startsWith("UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id IN (")) {
       const [token, now] = args as [string, number];
       const tail = args.slice(2);
       assert.ok(tail.length >= 4, "batch lock requires ids and cutoffs");
@@ -294,6 +301,18 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
         row.state = "open";
         row.lease_token = null;
         row.lease_at = null;
+        this.mutations += 1;
+        return { results: [], meta: { changes: 1 }, success: true };
+      }
+      return { results: [], meta: { changes: 0 }, success: true };
+    }
+    if (sql === "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND lease_token = ?") {
+      const [leaseToken, leaseAt, attachmentId, token] = args as [string, number, string, string];
+      const row = this.chatUploadSessions.find((s) => s.attachment_id === attachmentId && s.lease_token === token);
+      if (row) {
+        row.state = "deleting";
+        row.lease_token = leaseToken;
+        row.lease_at = leaseAt;
         this.mutations += 1;
         return { results: [], meta: { changes: 1 }, success: true };
       }
@@ -1644,7 +1663,7 @@ async function main() {
     assert.equal(bucket.objects.size, 2, "only active catalog PDF and corpus snapshot remain");
   }
 
-  // 14. reconcileChatAttachmentsR2 deletes old unreferenced guest-chat/ and private-chat/ objects while sparing active/recent ones
+  // 14. reconcileChatAttachmentsR2 deletes old unreferenced guest-chat/, private-chat/, and tutor-chat/ objects while sparing active/recent ones
   {
     const chatNow = 1_800_500_000_000;
     const oldDate = new Date(chatNow - CHAT_UPLOAD_LEASE_MS - 60_000);
@@ -1655,6 +1674,7 @@ async function main() {
 
     const activeGuestKey = "guest-chat/u1/active-att";
     const activePrivateKey = "private-chat/u2/active-att";
+    const activeTutorKey = "tutor-chat/u3/active-att";
     const activeShardKey = `${activePrivateKey}/vectors/qwen/0`;
     const recentGuestKey = "guest-chat/u1/recent-upload";
     const boundaryPrivateKey = "private-chat/u2/boundary-upload";
@@ -1663,6 +1683,8 @@ async function main() {
     const orphanGuestShardKey = "guest-chat/u1/orphan-att/vectors/qwen/0";
     const orphanPrivateKey = "private-chat/u2/orphan-att";
     const orphanPrivateShardKey = "private-chat/u2/orphan-att/vectors/qwen/8";
+    const orphanTutorKey = "tutor-chat/u3/orphan-att";
+    const orphanTutorShardKey = "tutor-chat/u3/orphan-att/vectors/qwen/0";
 
     db.chatAttachments.push(
       {
@@ -1681,6 +1703,14 @@ async function main() {
         status: "ready",
         created_at: oldDate.getTime(),
       },
+      {
+        id: "active-tutor",
+        thread_id: "t-t",
+        user_id: "tutor:course:account:user",
+        object_key: activeTutorKey,
+        status: "ready",
+        created_at: oldDate.getTime(),
+      },
     );
     db.chatVectorShards.push({
       attachment_id: "active-private",
@@ -1691,6 +1721,7 @@ async function main() {
 
     bucket.put(activeGuestKey, undefined, oldDate);
     bucket.put(activePrivateKey, undefined, oldDate);
+    bucket.put(activeTutorKey, undefined, oldDate);
     bucket.put(activeShardKey, undefined, oldDate);
     bucket.put(recentGuestKey, undefined, recentDate);
     bucket.put(boundaryPrivateKey, undefined, boundaryDate);
@@ -1699,6 +1730,8 @@ async function main() {
     bucket.put(orphanGuestShardKey, undefined, oldDate);
     bucket.put(orphanPrivateKey, undefined, oldDate);
     bucket.put(orphanPrivateShardKey, undefined, oldDate);
+    bucket.put(orphanTutorKey, undefined, oldDate);
+    bucket.put(orphanTutorShardKey, undefined, oldDate);
 
     // Dry-run counts orphans without deleting
     const { logger } = makeSilentLogger();
@@ -1713,10 +1746,10 @@ async function main() {
       },
     );
     assert.equal(drySummary.errors, 0);
-    assert.equal(drySummary.counts.chatAttachmentR2OrphansDeleted, 4, "dry-run detects 4 chat R2 orphans");
-    assert.equal(bucket.objects.size, 10, "dry-run does not delete any R2 objects");
+    assert.equal(drySummary.counts.chatAttachmentR2OrphansDeleted, 6, "dry-run detects 6 chat R2 orphans across three prefixes");
+    assert.equal(bucket.objects.size, 13, "dry-run does not delete any R2 objects");
 
-    // Live daily run deletes only the 4 old unreferenced objects within subrequest budget
+    // Live daily run deletes only the 6 old unreferenced objects within subrequest budget
     const dbBefore = db.requests;
     const r2Before = bucket.requests;
     const liveSummary = await runStorageGc(
@@ -1731,15 +1764,18 @@ async function main() {
     );
     const actualRequests = db.requests - dbBefore + (bucket.requests - r2Before);
     assert.equal(liveSummary.errors, 0);
-    assert.equal(liveSummary.counts.chatAttachmentR2OrphansDeleted, 4);
+    assert.equal(liveSummary.counts.chatAttachmentR2OrphansDeleted, 6);
     assert.ok(liveSummary.subrequests <= SAFE_SUBREQUEST_BUDGET);
     assert.equal(actualRequests, liveSummary.subrequests, "chat R2 reconciliation subrequests accurately tracked");
     assert.ok(!bucket.objects.has(orphanGuestKey), "orphan guest attachment deleted");
     assert.ok(!bucket.objects.has(orphanGuestShardKey), "orphan guest vector shard deleted");
     assert.ok(!bucket.objects.has(orphanPrivateKey), "orphan private attachment deleted");
     assert.ok(!bucket.objects.has(orphanPrivateShardKey), "orphan private vector shard deleted");
+    assert.ok(!bucket.objects.has(orphanTutorKey), "orphan tutor attachment deleted");
+    assert.ok(!bucket.objects.has(orphanTutorShardKey), "orphan tutor vector shard deleted");
     assert.ok(bucket.objects.has(activeGuestKey), "active guest attachment spared");
     assert.ok(bucket.objects.has(activePrivateKey), "active private attachment spared");
+    assert.ok(bucket.objects.has(activeTutorKey), "active tutor attachment spared");
     assert.ok(bucket.objects.has(activeShardKey), "active vector shard spared");
     assert.ok(bucket.objects.has(recentGuestKey), "recent upload spared");
     assert.ok(bucket.objects.has(boundaryPrivateKey), "boundary-age upload spared");
@@ -1761,8 +1797,60 @@ async function main() {
       logger,
     );
     assert.equal(errResult.deleted, 0, "no objects deleted when DB active check fails");
-    assert.equal(errResult.errors, 2, "DB check errors counted across both prefixes");
+    assert.equal(errResult.errors, 3, "DB check errors counted across all three prefixes");
     assert.ok(bucket.objects.has(orphanAfterErr), "object spared when DB active check fails");
+  }
+
+  // 15. Retained deleting session rows retry multipart aborts after the attachment row is gone.
+  {
+    assert.ok(CHAT_ATTACHMENT_R2_PREFIXES.includes("tutor-chat/"));
+    const retryNow = 1_800_600_000_000;
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    const attachmentId = "att-tombstone";
+    const objectKey = "tutor-chat/u3/att-tombstone";
+    const uploadId = "upload-tombstone";
+    db.chatUploadSessions.push({
+      attachment_id: attachmentId,
+      upload_id: uploadId,
+      state: "deleting",
+      created_at: retryNow - 2 * CHAT_UPLOAD_LEASE_MS,
+      lease_token: encodeUploadLeaseToken("retained-token", objectKey),
+      lease_at: retryNow - 2 * CHAT_UPLOAD_LEASE_MS,
+    });
+    bucket.abortErrors.set(`${objectKey}:${uploadId}`, new Error("transient abort failure"));
+    const { logger, warnings } = makeSilentLogger();
+    const limits = { ...DEFAULT_STORAGE_GC_LIMITS };
+    const failed = await sweepAbandonedChatUploads(
+      db,
+      bucket,
+      retryNow,
+      false,
+      limits,
+      logger,
+    );
+    assert.equal(failed.sessionsAborted, 0);
+    assert.equal(failed.errors, 1);
+    assert.ok(warnings.some((entry) => entry[0] === "storage_gc_chat_upload_abort_failed"));
+    const retained = db.chatUploadSessions.find((row) => row.attachment_id === attachmentId);
+    assert.ok(retained, "failed abort keeps retryable session row");
+    assert.equal(retained.state, "deleting");
+    assert.equal(decodeUploadLeaseToken(retained.lease_token)?.objectKey, objectKey);
+    assert.equal(retained.lease_at, retryNow);
+
+    bucket.abortErrors.clear();
+    const retried = await sweepAbandonedChatUploads(
+      db,
+      bucket,
+      retryNow + CHAT_UPLOAD_LEASE_MS + 1,
+      false,
+      limits,
+      logger,
+    );
+    assert.equal(retried.sessionsAborted, 1);
+    assert.equal(retried.sessionsDeleted, 1);
+    assert.deepEqual(bucket.abortedUploads, [{ key: objectKey, uploadId }]);
+    assert.equal(db.chatUploadSessions.length, 0, "successful retry deletes session row");
   }
 
   console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");

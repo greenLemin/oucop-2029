@@ -238,9 +238,14 @@ function bytesToStream(data: Uint8Array, chunkSize: number): ReadableStream<Uint
 }
 
 const mockBucket = {
+  async list(): Promise<R2Objects> {
+    return { objects: [], truncated: false, delimitedPrefixes: [] };
+  },
   async head(key: string) {
     bucketState.headCalls.push(key);
-    return bucketState.existingKeys.has(key) ? { key, size: 128 } : null;
+    return bucketState.existingKeys.has(key)
+      ? ({ key, size: 128 } as unknown as R2Object)
+      : null;
   },
   async put(key: string, body: ReadableStream<Uint8Array> | Uint8Array | string) {
     let bytes: Uint8Array;
@@ -376,6 +381,10 @@ const { deleteAttachment, readAttachment, uploadAttachment } = await import(
 );
 const { abortMultipartUploadIfExists, UPLOAD_LEASE_MS } = await import(
   "@/lib/chat/multipart"
+);
+const { uploadLeaseObjectKey } = await import("@/lib/chat/upload-lease");
+const { DEFAULT_STORAGE_GC_LIMITS, sweepAbandonedChatUploads } = await import(
+  "@/lib/storage-gc"
 );
 const { isFinalsError } = await import("@/lib/finals/db");
 
@@ -837,6 +846,22 @@ for (const [idx, err] of missingErrors.entries()) {
     assert.equal(attachmentExists(attId2), false, "attachment DB row remains deleted");
     assert.ok(warnings.some((w) => w[0] === "chat_thread_multipart_abort_failed"), "R2 abort error logged");
     assert.ok(warnings.some((w) => w[0] === "chat_thread_r2_delete_failed"), "R2 delete error logged");
+    const retainedThreadSession = sqlite
+      .prepare(
+        "SELECT upload_id, state, lease_token FROM chat_upload_sessions WHERE attachment_id=?",
+      )
+      .get(attId2) as {
+      upload_id: string;
+      state: string;
+      lease_token: string | null;
+    };
+    assert.equal(retainedThreadSession.upload_id, "up-r2-err", "failed abort retains upload id");
+    assert.equal(retainedThreadSession.state, "deleting");
+    assert.equal(
+      uploadLeaseObjectKey(retainedThreadSession.lease_token),
+      `private-chat/test/${attId2}`,
+      "retained session keeps object key for GC abort retry",
+    );
 
     // 9c. uploadAttachment catch block deletes DB chunks + attachment row first, then guards R2 delete
     warnings.length = 0;
@@ -880,8 +905,14 @@ for (const [idx, err] of missingErrors.entries()) {
   const readThread = "thread-read-sniff";
   seedThread(readThread);
 
-  const seedReadFile = (id: string, name: string, mime: string, bytes: Uint8Array) => {
-    const key = `private-chat/read/${id}`;
+  const seedReadFile = (
+    id: string,
+    name: string,
+    mime: string,
+    bytes: Uint8Array,
+    prefix = "private-chat/read",
+  ) => {
+    const key = `${prefix}/${id}`;
     sqlite
       .prepare(
         "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'ready', ?)",
@@ -1000,6 +1031,246 @@ for (const [idx, err] of missingErrors.entries()) {
     assert.equal(res.headers.get("Content-Range"), `bytes 12-17/${mp4Bytes.byteLength}`);
     assert.equal(res.headers.get("Content-Length"), "6");
     assert.deepEqual(new Uint8Array(await res.arrayBuffer()), mp4Bytes.subarray(12, 18));
+  }
+
+  // 10f. Short range reads starting at offset 0 fetch the separate 16-byte prefix for sniffing
+  const shortRangeCases: Array<{
+    ext: string;
+    name: string;
+    mime: string;
+    range: string;
+    length: number;
+    bytes: Uint8Array;
+    expectedLength: number;
+  }> = [
+    {
+      ext: "pdf-0-0",
+      name: "slides.pdf",
+      mime: "application/pdf",
+      range: "bytes=0-0",
+      length: 1,
+      bytes: new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55, 10, 65, 66, 67, 68, 69, 70, 71, 72, 73]),
+      expectedLength: 1,
+    },
+    {
+      ext: "pdf-0-7",
+      name: "slides.pdf",
+      mime: "application/pdf",
+      range: "bytes=0-7",
+      length: 8,
+      bytes: new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55, 10, 65, 66, 67, 68, 69]),
+      expectedLength: 8,
+    },
+    {
+      ext: "mp4-0-7",
+      name: "lecture.mp4",
+      mime: "video/mp4",
+      range: "bytes=0-7",
+      length: 8,
+      bytes: new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112, 105, 115, 111, 109, 0, 0, 2, 0]),
+      expectedLength: 8,
+    },
+  ];
+  for (const tc of shortRangeCases) {
+    resetBucketState();
+    const id = `att-short-range-${tc.ext}`;
+    seedReadFile(id, tc.name, tc.mime, tc.bytes);
+    const res = await readAttachment(
+      new Request(`http://localhost/api/chat/threads/${readThread}/attachments/${id}`, {
+        headers: { range: tc.range },
+      }),
+      readThread,
+      OWNER,
+      id,
+    );
+    assert.equal(res.status, 206);
+    assert.equal(bucketState.getCalls.length, 2, "offset 0 short range uses ranged GET + 16-byte prefix fallback");
+    assert.deepEqual(bucketState.getCalls[1]?.options, {
+      range: { offset: 0, length: Math.min(16, tc.bytes.byteLength) },
+    });
+    assert.equal(res.headers.get("Content-Type"), tc.mime);
+    assert.equal(res.headers.get("Content-Range"), `bytes 0-${tc.length - 1}/${tc.bytes.byteLength}`);
+    assert.equal(res.headers.get("Content-Length"), String(tc.expectedLength));
+    assert.match(res.headers.get("Content-Disposition") ?? "", /^inline;/);
+    assert.deepEqual(new Uint8Array(await res.arrayBuffer()), tc.bytes.subarray(0, tc.length));
+  }
+
+  // 10g. tutor-chat/ objects reconstruct through stream-peek inline reads
+  {
+    resetBucketState();
+    const bytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55, 10, 1, 2, 3, 4, 5, 6, 7]);
+    const id = "att-tutor-prefix";
+    const key = seedReadFile(id, "tutor.pdf", "application/pdf", bytes, "tutor-chat/read");
+    assert.ok(key.startsWith("tutor-chat/"));
+    const res = await readAttachment(
+      new Request(`http://localhost/api/chat/threads/${readThread}/attachments/${id}`),
+      readThread,
+      OWNER,
+      id,
+    );
+    assert.equal(res.status, 200);
+    assert.equal(bucketState.getCalls.length, 1);
+    assert.equal(res.headers.get("Content-Type"), "application/pdf");
+    assert.match(res.headers.get("Content-Disposition") ?? "", /^inline;/);
+    assert.deepEqual(new Uint8Array(await res.arrayBuffer()), bytes);
+  }
+}
+
+// 11. Failed multipart aborts retain retryable session rows and GC completes the abort
+{
+  const warnings: unknown[][] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => warnings.push(args);
+  const logger = {
+    log: () => {},
+    warn: (...args: unknown[]) => warnings.push(args),
+    error: (...args: unknown[]) => warnings.push(args),
+  };
+  sqlite.exec("DELETE FROM chat_upload_sessions");
+  try {
+    // 11a. deleteAttachment keeps deleting session after abort failure, then GC retries It
+    resetBucketState();
+    const now = Date.now();
+    const threadId = "thread-delete-attach-retry";
+    const attId = "att-delete-attach-retry";
+    seedThread(threadId);
+    const key = seedAttachment({
+      id: attId,
+      threadId,
+      status: "uploading",
+      createdAt: now - 2 * UPLOAD_LEASE_MS,
+      session: {
+        uploadId: "up-delete-attach-retry",
+        state: "part",
+        leaseAt: now - UPLOAD_LEASE_MS - 1000,
+        createdAt: now - 2 * UPLOAD_LEASE_MS,
+      },
+    });
+    bucketState.abortBehavior = {
+      kind: "throw",
+      error: Object.assign(new Error("R2 abort 503"), { status: 503 }),
+    };
+    await deleteAttachment(threadId, OWNER, attId);
+    assert.equal(attachmentExists(attId), false, "DB attachment row deleted first even when abort fails");
+    assert.equal(bucketState.events[0], "db:batch", "DB batch still commits before R2 abort");
+    const retained = sqlite
+      .prepare(
+        "SELECT upload_id, state, lease_token, lease_at FROM chat_upload_sessions WHERE attachment_id=?",
+      )
+      .get(attId) as {
+      upload_id: string;
+      state: string;
+      lease_token: string | null;
+      lease_at: number | null;
+    };
+    assert.ok(retained, "failed deleteAttachment keeps upload session row");
+    assert.equal(retained.upload_id, "up-delete-attach-retry");
+    assert.equal(retained.state, "deleting");
+    assert.equal(uploadLeaseObjectKey(retained.lease_token), key);
+    assert.ok(typeof retained.lease_at === "number");
+    assert.equal(bucketState.aborted.length, 1, "failed deleteAttachment attempted abort once");
+    bucketState.aborted.length = 0;
+
+    const futureNow = retained.lease_at + UPLOAD_LEASE_MS + 1000;
+    const dry = await sweepAbandonedChatUploads(
+      mockStudy,
+      mockBucket,
+      futureNow,
+      true,
+      DEFAULT_STORAGE_GC_LIMITS,
+      logger,
+    );
+    assert.equal(dry.sessionsAborted, 1, "dry-run sees retained abort");
+    assert.equal(bucketState.aborted.length, 0, "dry-run does not abort R2");
+
+    bucketState.abortBehavior = { kind: "ok" };
+    const live = await sweepAbandonedChatUploads(
+      mockStudy,
+      mockBucket,
+      futureNow,
+      false,
+      DEFAULT_STORAGE_GC_LIMITS,
+      logger,
+    );
+    assert.equal(live.sessionsAborted, 1);
+    assert.equal(live.sessionsDeleted, 1);
+    assert.deepEqual(bucketState.aborted, [
+      { key, uploadId: "up-delete-attach-retry" },
+    ]);
+    assert.equal(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM chat_upload_sessions WHERE attachment_id=?")
+        .get(attId)?.n,
+      0,
+      "successful GC retry removes retained session",
+    );
+
+    // 11b. deleteThread keeps deleting session after abort failure, then GC retries it
+    resetBucketState();
+    const threadId2 = "thread-delete-thread-retry";
+    const attId2 = "att-delete-thread-retry";
+    seedThread(threadId2);
+    const key2 = seedAttachment({
+      id: attId2,
+      threadId: threadId2,
+      status: "uploading",
+      createdAt: now - 2 * UPLOAD_LEASE_MS,
+      session: {
+        uploadId: "up-delete-thread-retry",
+        state: "part",
+        leaseAt: now - UPLOAD_LEASE_MS - 1000,
+        createdAt: now - 2 * UPLOAD_LEASE_MS,
+      },
+    });
+    bucketState.abortBehavior = {
+      kind: "throw",
+      error: Object.assign(new Error("R2 abort 503"), { status: 503 }),
+    };
+    await deleteThread(OWNER, threadId2);
+    assert.equal(threadExists(threadId2), false);
+    assert.equal(attachmentExists(attId2), false);
+    const retained2 = sqlite
+      .prepare(
+        "SELECT upload_id, state, lease_token, lease_at FROM chat_upload_sessions WHERE attachment_id=?",
+      )
+      .get(attId2) as {
+      upload_id: string;
+      state: string;
+      lease_token: string | null;
+      lease_at: number | null;
+    };
+    assert.ok(retained2, "failed deleteThread keeps upload session row");
+    assert.equal(retained2.upload_id, "up-delete-thread-retry");
+    assert.equal(retained2.state, "deleting");
+    assert.equal(uploadLeaseObjectKey(retained2.lease_token), key2);
+    assert.ok(typeof retained2.lease_at === "number");
+    assert.equal(bucketState.aborted.length, 1, "failed deleteThread attempted abort once");
+    bucketState.aborted.length = 0;
+
+    bucketState.abortBehavior = { kind: "ok" };
+    const futureNow2 = retained2.lease_at + UPLOAD_LEASE_MS + 1000;
+    const live2 = await sweepAbandonedChatUploads(
+      mockStudy,
+      mockBucket,
+      futureNow2,
+      false,
+      DEFAULT_STORAGE_GC_LIMITS,
+      logger,
+    );
+    assert.equal(live2.sessionsAborted, 1);
+    assert.equal(live2.sessionsDeleted, 1);
+    assert.deepEqual(bucketState.aborted, [
+      { key: key2, uploadId: "up-delete-thread-retry" },
+    ]);
+    assert.equal(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM chat_upload_sessions WHERE attachment_id=?")
+        .get(attId2)?.n,
+      0,
+      "successful GC retry removes retained thread upload session",
+    );
+  } finally {
+    console.warn = origWarn;
   }
 }
 

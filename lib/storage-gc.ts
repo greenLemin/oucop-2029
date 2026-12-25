@@ -3,6 +3,10 @@ import {
   UPLOAD_LEASE_MS,
   abortMultipartUploadIdempotent,
 } from "./r2-multipart-abort";
+import {
+  encodeUploadLeaseToken,
+  uploadLeaseObjectKey,
+} from "./chat/upload-lease";
 
 export const HOURLY_CRON = "0 * * * *";
 export const DAILY_CRON = "15 3 * * *";
@@ -20,12 +24,13 @@ export const STEP_SUBREQUEST_CAPS = {
   reports: 3,
   finalsR2: 6,
   guestR2: 6,
-  chatR2: 6,
+  chatR2: 9,
 } as const;
 
 export const CHAT_ATTACHMENT_R2_PREFIXES = [
   "guest-chat/",
   "private-chat/",
+  "tutor-chat/",
 ] as const;
 
 export type StorageGcMode = "hourly" | "daily" | "full";
@@ -682,7 +687,12 @@ type AbandonedUploadSessionRow = {
   lease_at: number | null;
   object_key: string | null;
   attachment_status: string | null;
+  lease_token?: string | null;
 };
+
+function abortObjectKey(row: AbandonedUploadSessionRow): string | null {
+  return row.object_key ?? uploadLeaseObjectKey(row.lease_token);
+}
 
 type OrphanUploadingAttachmentRow = {
   id: string;
@@ -705,7 +715,7 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
   errors: number;
 }> {
   const cutoff = now - CHAT_UPLOAD_LEASE_MS;
-  const abandonedSelectSql = `SELECT s.attachment_id, s.upload_id, s.state, s.created_at, s.lease_at, a.object_key, a.status AS attachment_status
+  const abandonedSelectSql = `SELECT s.attachment_id, s.upload_id, s.state, s.created_at, s.lease_at, a.object_key, a.status AS attachment_status, s.lease_token
        FROM chat_upload_sessions s
        LEFT JOIN chat_attachments a ON a.id = s.attachment_id
        WHERE (a.id IS NULL OR (a.status = 'uploading' AND a.created_at < ?))
@@ -741,7 +751,9 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
       ).results;
     }
     sessionsDeleted += abandonedSessions.length;
-    sessionsAborted += abandonedSessions.filter((row) => Boolean(row.object_key)).length;
+    sessionsAborted += abandonedSessions.filter((row) =>
+      Boolean(abortObjectKey(row)),
+    ).length;
     attachmentsDeleted += abandonedSessions.filter((row) => row.attachment_status === "uploading").length;
     const remaining = Math.max(0, limits.chatUploadLimit - abandonedSessions.length);
     if (remaining > 0 && budget.tryConsume(1)) {
@@ -790,13 +802,14 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
       const failedRows: AbandonedUploadSessionRow[] = [];
       const objectKeysToDelete: string[] = [];
       for (const row of lockedRows) {
-        if (row.object_key && row.upload_id) {
+        const objectKey = abortObjectKey(row);
+        if (objectKey && row.upload_id) {
           if (!budget.tryConsume(1)) {
             failedRows.push(row);
             continue;
           }
           try {
-            await abortMultipartUploadIdempotent(bucket, row.object_key, row.upload_id);
+            await abortMultipartUploadIdempotent(bucket, objectKey, row.upload_id);
             sessionsAborted += 1;
           } catch (error) {
             errors += 1;
@@ -883,13 +896,29 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
           resultsOrder.push({ kind: "dependent", row });
         }
         for (const row of failedRows) {
-          statements.push(
-            db
-              .prepare(
-                "UPDATE chat_upload_sessions SET state = 'open', lease_token = NULL, lease_at = NULL WHERE attachment_id = ? AND lease_token = ?",
-              )
-              .bind(row.attachment_id, token),
-          );
+          const objectKey = abortObjectKey(row);
+          if (!row.object_key && objectKey) {
+            statements.push(
+              db
+                .prepare(
+                  "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND lease_token = ?",
+                )
+                .bind(
+                  encodeUploadLeaseToken(token, objectKey),
+                  now,
+                  row.attachment_id,
+                  token,
+                ),
+            );
+          } else {
+            statements.push(
+              db
+                .prepare(
+                  "UPDATE chat_upload_sessions SET state = 'open', lease_token = NULL, lease_at = NULL WHERE attachment_id = ? AND lease_token = ?",
+                )
+                .bind(row.attachment_id, token),
+            );
+          }
           resultsOrder.push({ kind: "restore", row });
         }
         if (statements.length) {
