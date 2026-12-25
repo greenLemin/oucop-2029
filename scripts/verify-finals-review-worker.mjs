@@ -420,10 +420,10 @@ try {
   assert.equal((await review(reflagUser)).dueCount, 2);
 
   // Explicitly unflag reflagQuestion (clears flag-only due_at) and preservedDueQuestion (with an existing future schedule).
-  const futureDueAt = Date.now() + 5 * day;
+  const reflagFutureDueAt = Date.now() + 5 * day;
   await database.prepare(
     "UPDATE finals_review_state SET due_at=?, due_from_flag=0, streak=1 WHERE user_id=? AND course=? AND question_id=?",
-  ).bind(futureDueAt, reflagUser, course, preservedDueQuestion.id).run();
+  ).bind(reflagFutureDueAt, reflagUser, course, preservedDueQuestion.id).run();
   await setFlag(reflagUser, initialFlaggedAttempt.id, reflagQuestion.id, false);
   await setFlag(reflagUser, initialFlaggedAttempt.id, preservedDueQuestion.id, false);
   const unflaggedRow = await rowFor(reflagUser, reflagQuestion.id);
@@ -477,7 +477,7 @@ try {
   const reflaggedScheduledRow = await rowFor(reflagUser, preservedDueQuestion.id);
   assert.equal(reflaggedScheduledRow.flagged, 1);
   assert.equal(reflaggedScheduledRow.explicit_flag, 0);
-  assert.equal(reflaggedScheduledRow.due_at, futureDueAt, "live re-flag preserves existing non-null due_at");
+  assert.equal(reflaggedScheduledRow.due_at, reflagFutureDueAt, "live re-flag preserves existing non-null due_at");
   assert.equal(reflaggedScheduledRow.due_from_flag, 0, "live re-flag preserves due_from_flag=0 for existing schedule");
 
   const reflagQueue = await review(reflagUser);
