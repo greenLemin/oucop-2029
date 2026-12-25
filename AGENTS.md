@@ -1,0 +1,82 @@
+# AGENTS.md
+
+Local verification instructions for developers and coding agents working in `oucop-2029`.
+
+## Prerequisites
+
+- Node.js `>=22.13.0` (`package.json` `engines.node`)
+- Dependencies installed with `npm ci`
+
+## Full Release Verification
+
+Run the full 23-check verification gate before opening a pull request:
+
+```sh
+npm run verify:ai-exam
+```
+
+`npm run verify:ai-exam` invokes `node scripts/run-verify.mjs`, which runs all 23 checks across three phases using local binaries from `node_modules/.bin`:
+
+1. **Phase 1 (Static and offline)** — Starts `tsc --noEmit` immediately alongside `eslint . --ignore-pattern dist --ignore-pattern .next` and all 15 `dist/`-independent verification suites in a bounded-concurrency worker pool.
+2. **Phase 2 (Build)** — Runs `vite build` once to produce `dist/server/` and `dist/client/`.
+3. **Phase 3 (Build-artifact checks)** — Runs the 5 `dist/`-dependent checks (`verify:worker-size`, `verify:body-caps`, `verify:waituntil-cleanup`, `verify:guest-chat-quotas`, and `wrangler deploy --dry-run`) in parallel with bounded concurrency. Phase 3 is skipped automatically if Phase 2 fails.
+
+Failures are isolated within each phase so all scheduled checks run to completion and a per-suite timing table plus buffered failure logs are printed at the end.
+
+## Stage Sub-Scripts
+
+Re-run only the domain you are editing:
+
+| Command | Runner flag | What it runs |
+| --- | --- | --- |
+| `npm run verify:static` | `--stage=static` | `tsc --noEmit` and `eslint . --ignore-pattern dist --ignore-pattern .next` |
+| `npm run verify:offline` | `--stage=offline` | All 15 `dist/`-independent verification scripts |
+| `npm run verify:dist` | `--stage=dist` | All 5 `dist/`-dependent checks (requires an existing `dist/` build from `npm run build`) |
+
+You can also run the build stage directly via `npm run build` or `node scripts/run-verify.mjs --stage=build`.
+
+## Concurrency and Serial Debugging
+
+By default, `scripts/run-verify.mjs` caps concurrency at `Math.min(os.availableParallelism(), 4)` (and caps Phase 3 at 3 to bound parallel Miniflare memory usage).
+
+Override concurrency with `VERIFY_CONCURRENCY` or `--concurrency=<n>`:
+
+```sh
+# Deterministic serial debugging
+VERIFY_CONCURRENCY=1 npm run verify:ai-exam
+
+# Explicit CLI concurrency override
+node scripts/run-verify.mjs --stage=offline --concurrency=2
+```
+
+## Standalone `verify:*` Scripts
+
+All standalone verification scripts invoke `node` or local `tsx` directly (no `npx` wrapper overhead):
+
+### Offline (`dist/`-independent)
+- `npm run verify:contrast`
+- `npm run verify:citation-drawer`
+- `npm run verify:final-sync`
+- `npm run verify:exam-queue`
+- `npm run verify:pda`
+- `npm run verify:guest-practice`
+- `npm run verify:catalog-loaders`
+- `npm run verify:chat-runs`
+- `npm run verify:chat-ui`
+- `npm run verify:storage-gc`
+- `npm run verify:ai-admission-sql`
+- `npm run verify:dual-fts`
+- `npm run verify:corpus-snapshots`
+- `npm run verify:chat-subrequests`
+- `npm run verify:quote-quality`
+
+### Build-artifact (`dist/`-dependent; run `npm run build` first)
+- `npm run verify:worker-size`
+- `npm run verify:body-caps`
+- `npm run verify:waituntil-cleanup`
+- `npm run verify:guest-chat-quotas`
+
+### Live / Preview (networked; not part of `verify:ai-exam`)
+- `npm run verify:classmate`
+- `npm run verify:chat`
+- `npm run verify:preview`

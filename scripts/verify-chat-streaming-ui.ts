@@ -341,14 +341,29 @@ assert.match(
   /@media \(max-width: 767px\)\s*\{[^}]*\.tools select,[^}]*\.ocrLabel\s*\{[^}]*min-height:\s*44px;/,
   "mobile 44px targets remain",
 );
+const verifyRunner = read("scripts/run-verify.mjs");
 assert.match(
   pkg.scripts["verify:ai-exam"],
-  /npm run verify:chat-ui/,
+  /node scripts\/run-verify\.mjs/,
+  "verify:ai-exam runs scripts/run-verify.mjs",
+);
+assert.match(
+  verifyRunner,
+  /verify:chat-ui[\s\S]*scripts\/verify-chat-streaming-ui\.ts/,
   "verify:ai-exam runs verify:chat-ui",
 );
-assert.match(pkg.scripts["verify:ai-exam"], /npm run verify:chat-runs/);
-assert.match(pkg.scripts["verify:ai-exam"], /npm run verify:citation-drawer/);
-assert.match(pkg.scripts["verify:ai-exam"], /npm run verify:guest-practice/);
+assert.match(
+  verifyRunner,
+  /verify:chat-runs[\s\S]*scripts\/verify-chat-run-idempotency\.ts/,
+);
+assert.match(
+  verifyRunner,
+  /verify:citation-drawer[\s\S]*scripts\/verify-citation-drawer\.ts/,
+);
+assert.match(
+  verifyRunner,
+  /verify:guest-practice[\s\S]*scripts\/verify-guest-practice\.ts/,
+);
 
 assert.match(desk, /deltaBufferRef\.current \+= d\.text;\s*scheduleStreamFlush\(\);/);
 assert.match(desk, /summaryBufferRef\.current \+= d\.text;\s*else reasoningBufferRef\.current \+= d\.text;\s*scheduleStreamFlush\(\);/);
