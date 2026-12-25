@@ -555,30 +555,50 @@ async function refreshCorrectedReviewEntries(
 ) {
   if (!candidates.length) return;
   const changed = (await loader.reviewDetails(candidates)).filter(({ entry, missed }) => Number(missed) !== entry.missed);
+  const now = Date.now();
   for (let offset = 0; offset < changed.length; offset += 25) {
     await db().batch(changed.slice(offset, offset + 25).map(({ entry, missed }) => db().prepare(`
-      UPDATE finals_review_state SET missed=?,due_at=CASE WHEN ?=1 THEN COALESCE(due_at,?)
-        WHEN flagged=0 AND streak=0 THEN NULL ELSE due_at END,
-        due_from_flag=CASE WHEN ?=1 THEN 0 ELSE due_from_flag END
+      UPDATE finals_review_state SET missed=?,
+        due_at=CASE WHEN ?=1 THEN CASE WHEN due_at IS NULL OR due_at>? THEN ? ELSE due_at END
+          WHEN flagged=0 AND streak=0 THEN NULL ELSE due_at END,
+        streak=CASE WHEN ?=1 THEN 0 ELSE streak END,
+        due_from_flag=CASE WHEN ?=1 THEN 0 WHEN flagged=1 AND streak=0 THEN 1 ELSE due_from_flag END
       WHERE user_id=? AND course=? AND question_id=? AND attempt_id=? AND missed=?`)
-      .bind(Number(missed), Number(missed), Date.now(), Number(missed), scope.user, scope.course, entry.question_id, entry.attempt_id, entry.missed)));
+      .bind(Number(missed), Number(missed), now, now, Number(missed), Number(missed),
+        scope.user, scope.course, entry.question_id, entry.attempt_id, entry.missed)));
   }
+}
+
+function createCachedReview() {
+  const reviewCache = new Map<string, ReturnType<typeof reviewQuestion>>();
+  return (record: { question: Question; state: AttemptState; attemptId: string }) => {
+    const key = `${record.attemptId}:${record.question.id}`;
+    let reviewed = reviewCache.get(key);
+    if (!reviewed) {
+      reviewed = reviewQuestion(record.question, record.state);
+      reviewCache.set(key, reviewed);
+    }
+    return reviewed;
+  };
 }
 
 function buildObjectivePerformance(
   scope: Scope,
   records: { question: Question; state: AttemptState; attemptId: string }[],
+  toReview: (record: { question: Question; state: AttemptState; attemptId: string }) => ReturnType<typeof reviewQuestion> =
+    ({ question, state }) => reviewQuestion(question, state),
 ) {
-  return objectiveScores(scope.data.objectives, records.map(({ question, state }) => reviewQuestion(question, state)));
+  return objectiveScores(scope.data.objectives, records.map(toReview));
 }
 
 function buildCoverage(
   scope: Scope,
   answered: { question: Question; state: AttemptState; attemptId: string }[],
   pool: Question[],
+  toReview: (record: { question: Question; state: AttemptState; attemptId: string }) => ReturnType<typeof reviewQuestion> =
+    ({ question, state }) => reviewQuestion(question, state),
 ) {
-  const scores = new Map(objectiveScores(scope.data.objectives, answered.map(({ question, state }) =>
-    reviewQuestion(question, state))).map((score) => [score.id, score]));
+  const scores = new Map(objectiveScores(scope.data.objectives, answered.map(toReview)).map((score) => [score.id, score]));
   const available = new Set(pool.flatMap(({ objectiveIds }) => objectiveIds));
   return scope.data.objectives.map((objective) => {
     const score = scores.get(objective.id);
@@ -593,9 +613,10 @@ export async function objectiveCoverage(scope: Scope) {
     courseDataPromise,
   ]);
   const pool = drillPool(hydratedData);
+  const cachedReview = createCachedReview();
   return {
-    objectives: buildObjectivePerformance(scope, records),
-    coverage: buildCoverage(scope, answered, pool),
+    objectives: buildObjectivePerformance(scope, records, cachedReview),
+    coverage: buildCoverage(scope, answered, pool, cachedReview),
     hasSubmissions,
   };
 }
@@ -634,9 +655,10 @@ export async function reviewQueue(scope: Scope) {
       response:typeof response==="string"?response:response?Object.values(response).join(", "):"Unanswered",
       rationale:question.rationale,sourceLabel:question.sources[0]?.label,sourceHref:question.sources[0]?reviewSourceLink(scope.course,question.sources[0]):undefined }] : [];
   });
-  const objectivePerformance = buildObjectivePerformance(scope, records);
+  const cachedReview = createCachedReview();
+  const objectivePerformance = buildObjectivePerformance(scope, records, cachedReview);
   const pool = drillPool(await loader.ensureCourseData());
-  const coverage = buildCoverage(scope, answered, pool);
+  const coverage = buildCoverage(scope, answered, pool, cachedReview);
   return { items, objectives: objectivePerformance, coverage, hasSubmissions, importingHistory, dueCount };
 }
 
