@@ -186,7 +186,7 @@ export function SiteHeader({
 }: {
   owner?: boolean;
   library?: boolean;
-  signedIn?: boolean;
+  signedIn?: boolean | null;
   showChat?: boolean;
   returnTo?: string;
   focus?: FocusContext;
@@ -245,20 +245,24 @@ export function SiteHeader({
                 <OwnerToolsMenu showCourseSetup={owner} showQuestionReports={showChat} />
               )}
               <AppearanceControl />
-              <span
-                className={"persistence-badge hide-mobile" + (signedIn ? " account" : "")}
-                title={signedIn ? "Signed in to your account" : "Saved locally in this browser"}
-              >
-                {signedIn ? "Signed in" : "On this device"}
-              </span>
-              {signedIn ? (
-                <a className="header-quiet-link" href={accountSignOutPath("/")} target="_top">
-                  Sign out
-                </a>
-              ) : (
-                <a className="button secondary small" href={accountSignInPath(returnTo)} target="_top">
-                  Sign in
-                </a>
+              {signedIn !== null && (
+                <>
+                  <span
+                    className={"persistence-badge hide-mobile" + (signedIn ? " account" : "")}
+                    title={signedIn ? "Signed in to your account" : "Saved locally in this browser"}
+                  >
+                    {signedIn ? "Signed in" : "On this device"}
+                  </span>
+                  {signedIn ? (
+                    <a className="header-quiet-link" href={accountSignOutPath("/")} target="_top">
+                      Sign out
+                    </a>
+                  ) : (
+                    <a className="button secondary small" href={accountSignInPath(returnTo)} target="_top">
+                      Sign in
+                    </a>
+                  )}
+                </>
               )}
             </div>
           </>
