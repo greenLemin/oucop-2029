@@ -124,7 +124,7 @@ async function transact<T>(mode: IDBTransactionMode, operation: (store: IDBObjec
 function summary(item: GuestRecord, needsRefresh = false): GuestAttemptSummary {
   return { id: item.id, version: item.version, kind: item.kind ?? (item.version ? "premade" : "drill"),
     title: item.title ?? (item.version ? versionTitle(item.version) : "Quick drill"), mode: item.mode, createdAt: item.createdAt,
-    updatedAt: item.updatedAt, deadline: item.deadline, submittedAt: item.submittedAt, score: item.submittedAt === null ? null : item.questions.filter((q) => review(q, item.answers[q.id]).correct).length,
+    updatedAt: item.updatedAt, deadline: item.deadline, submittedAt: item.submittedAt, score: item.submittedAt === null ? null : item.questions.filter((q) => gradeAnswer(q, item.answers[q.id])).length,
     total: item.questions.length, answered: item.questions.filter((q) => answerComplete(q, item.answers[q.id])).length, ...(needsRefresh ? { needsRefresh: true } : {}) };
 }
 function viewQuestion(question: Question): QuestionView {
@@ -153,17 +153,20 @@ export type GuestReadinessProjection = {
   flags: string[];
   questions: { id: string; correct: boolean }[];
 };
+function isDueDrillRecord(item: GuestRecord): boolean {
+  return (item.dueDrill === true || item.title === dueDrillTitle) && !item.version && item.kind !== "ai";
+}
 export function guestReadinessProjection(item: GuestRecord): GuestReadinessProjection {
   return {
     id: item.id,
     course: item.course,
     submittedAt: item.submittedAt,
     updatedAt: item.updatedAt,
-    dueDrill: (item.dueDrill === true || item.title === dueDrillTitle) && !item.version && item.kind !== "ai",
+    dueDrill: isDueDrillRecord(item),
     flags: [...item.flags],
     questions: item.questions.map((question) => ({
       id: question.id,
-      correct: review(question, item.answers[question.id]).correct,
+      correct: gradeAnswer(question, item.answers[question.id]),
     })),
   };
 }
@@ -282,6 +285,21 @@ function backfillReadinessRecords(
 function reviewFlagKey(course: string, questionId: string): string {
   return `${course}\u0000${questionId}`;
 }
+type GuestReviewFlagMap = Map<string, Map<string, GuestReviewFlagRecord>>;
+function groupReviewFlags(rows: GuestReviewFlagRecord[] | undefined): GuestReviewFlagMap {
+  const byCourse: GuestReviewFlagMap = new Map();
+  for (const row of rows ?? []) {
+    if (!row || typeof row.course !== "string" || typeof row.questionId !== "string" ||
+        typeof row.flagged !== "boolean" || typeof row.flaggedAt !== "number") continue;
+    let overrides = byCourse.get(row.course);
+    if (!overrides) { overrides = new Map(); byCourse.set(row.course, overrides); }
+    overrides.set(row.questionId, row);
+  }
+  return byCourse;
+}
+function flagsForCourse(flagsByCourse: GuestReviewFlagMap, course: string) {
+  return flagsByCourse.get(course) ?? new Map<string, GuestReviewFlagRecord>();
+}
 function indexReviewFlags(rows: GuestReviewFlagRecord[] | undefined): Map<string, GuestReviewFlagRecord> {
   const overrides = new Map<string, GuestReviewFlagRecord>();
   for (const row of rows ?? []) {
@@ -291,7 +309,7 @@ function indexReviewFlags(rows: GuestReviewFlagRecord[] | undefined): Map<string
   }
   return overrides;
 }
-function overlayAttemptFlags(item: GuestRecord, overrides: ReadonlyMap<string, Pick<GuestReviewFlagRecord, "flagged">>): GuestRecord {
+function overlayAttemptFlags<T extends GuestRecord>(item: T, overrides: ReadonlyMap<string, Pick<GuestReviewFlagRecord, "flagged">>): T {
   if (item.submittedAt === null || !overrides.size) return item;
   const flags = new Set(item.flags);
   let changed = false;
@@ -337,6 +355,107 @@ async function readReviewFlags(course: string): Promise<Map<string, GuestReviewF
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest review flag read was interrupted.")); };
   });
 }
+async function readAttemptsWithFlags(course?: string): Promise<{ attempts: GuestRecord[]; flagsByCourse: GuestReviewFlagMap }> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const hasFlags = db.objectStoreNames.contains(reviewFlagStoreName);
+    const tx = db.transaction(hasFlags ? [storeName, reviewFlagStoreName] : [storeName], "readonly");
+    const store = tx.objectStore(storeName);
+    const flagStore = hasFlags ? tx.objectStore(reviewFlagStoreName) : null;
+    let attempts: GuestRecord[] = [];
+    let flagRows: GuestReviewFlagRecord[] = [];
+    let failed: DOMException | null = null;
+    const attemptRequest = course ? store.index("course").getAll(course) : store.getAll();
+    attemptRequest.onsuccess = () => { attempts = (attemptRequest.result as GuestRecord[] | undefined) ?? []; };
+    attemptRequest.onerror = () => { failed = attemptRequest.error; };
+    if (flagStore) {
+      const flagRequest = course ? flagStore.index("course").getAll(course) : flagStore.getAll();
+      flagRequest.onsuccess = () => { flagRows = (flagRequest.result as GuestReviewFlagRecord[] | undefined) ?? []; };
+      flagRequest.onerror = () => { failed = flagRequest.error; };
+    }
+    tx.oncomplete = () => {
+      db.close();
+      if (failed) { reject(failed); return; }
+      resolve({ attempts, flagsByCourse: groupReviewFlags(flagRows) });
+    };
+    tx.onerror = () => { db.close(); reject(tx.error ?? failed ?? new Error("Could not read guest attempts.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? failed ?? new Error("Guest attempt read was interrupted.")); };
+  });
+}
+
+function pruneOrphanReviewFlags(
+  flagStore: IDBObjectStore | null,
+  attempts: GuestRecord[],
+  removedIds: ReadonlySet<string>,
+  flagRows: GuestReviewFlagRecord[],
+) {
+  if (!flagStore) return;
+  const attached = new Set<string>();
+  for (const item of attempts) {
+    if (!item || removedIds.has(item.id) || item.submittedAt === null) continue;
+    for (const question of item.questions ?? []) {
+      if (question && typeof question.id === "string") attached.add(reviewFlagKey(item.course, question.id));
+    }
+  }
+  for (const row of flagRows) {
+    if (!row || typeof row.key !== "string" || typeof row.course !== "string" || typeof row.questionId !== "string") continue;
+    if (!attached.has(reviewFlagKey(row.course, row.questionId))) flagStore.delete(row.key);
+  }
+}
+
+async function mutateAttemptsWithFlags<T>(
+  operation: (context: {
+    attemptStore: IDBObjectStore;
+    readinessStore: IDBObjectStore;
+    flagStore: IDBObjectStore | null;
+    attempts: GuestRecord[];
+    flagRows: GuestReviewFlagRecord[];
+    flagsByCourse: GuestReviewFlagMap;
+  }) => T,
+): Promise<T> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const hasFlags = db.objectStoreNames.contains(reviewFlagStoreName);
+    const names = hasFlags ? [storeName, readinessStoreName, reviewFlagStoreName] : [storeName, readinessStoreName];
+    const tx = db.transaction(names, "readwrite");
+    const attemptStore = tx.objectStore(storeName);
+    const readinessStore = tx.objectStore(readinessStoreName);
+    const flagStore = hasFlags ? tx.objectStore(reviewFlagStoreName) : null;
+    let attempts: GuestRecord[] | undefined;
+    let flagRows: GuestReviewFlagRecord[] | undefined;
+    let result: T;
+    let ran = false;
+    let failed: Error | DOMException | null = null;
+    const run = () => {
+      if (ran || !attempts || !flagRows) return;
+      ran = true;
+      try {
+        result = operation({ attemptStore, readinessStore, flagStore, attempts, flagRows, flagsByCourse: groupReviewFlags(flagRows) });
+      } catch (error) {
+        failed = error instanceof Error ? error : new Error(String(error));
+      }
+    };
+    const attemptRequest = attemptStore.getAll();
+    attemptRequest.onsuccess = () => { attempts = (attemptRequest.result as GuestRecord[] | undefined) ?? []; run(); };
+    attemptRequest.onerror = () => { failed = attemptRequest.error; };
+    if (flagStore) {
+      const flagRequest = flagStore.getAll();
+      flagRequest.onsuccess = () => { flagRows = (flagRequest.result as GuestReviewFlagRecord[] | undefined) ?? []; run(); };
+      flagRequest.onerror = () => { failed = flagRequest.error; };
+    } else {
+      flagRows = [];
+    }
+    tx.oncomplete = () => {
+      db.close();
+      if (failed) { reject(failed); return; }
+      if (!ran) { reject(new Error("Could not read guest attempts.")); return; }
+      resolve(result);
+    };
+    tx.onerror = () => { db.close(); reject(tx.error ?? failed ?? new Error("Could not update guest attempts.")); };
+    tx.onabort = () => { db.close(); reject(tx.error ?? failed ?? new Error("Guest attempt update was interrupted.")); };
+  });
+}
+
 async function readReadinessSnapshot(database: IDBDatabase, ids: string[]) {
   const hasMeta = database.objectStoreNames.contains(readinessMetaStoreName);
   const hasFlags = database.objectStoreNames.contains(reviewFlagStoreName);
@@ -613,9 +732,10 @@ export async function guestDashboard(course: string, objectives: Objective[], ba
       if (row.submittedAt !== null) staleCount++;
     }
   }
+  const submitted = reconciled.filter(({ submittedAt }) => submittedAt !== null);
   return {
     attempts: attempts.sort((a, b) => b.updatedAt - a.updatedAt),
-    review: reviewItems(reconciled, resolvedFlags(rows, flagOverrides), flagOverrides),
+    review: reviewItems(reconciled, resolvedFlags(submitted, flagOverrides), Date.now(), flagOverrides),
     staleCount,
     contexts: tutorContexts(reconciled, objectives),
   };
@@ -728,6 +848,7 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
       const item = request.result as GuestRecord | undefined;
       if (!item || item.course !== course) return;
       if (item.submittedAt !== null) {
+        const gradingDeferred = correctionsUnavailable && preset(item);
         if (changes.qid && changes.flagged !== undefined && item.questions.some(({ id: qid }) => qid === changes.qid)) {
           const override: GuestReviewFlagRecord = {
             key: reviewFlagKey(course, changes.qid),
@@ -741,7 +862,7 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
         const flagRequest = reviewFlagStore.index("course").getAll(course);
         flagRequest.onsuccess = () => {
           const overrides = indexReviewFlags(flagRequest.result as GuestReviewFlagRecord[] | undefined);
-          result = toAttempt(overlayAttemptFlags(item, overrides), objectives);
+          result = toAttempt(overlayAttemptFlags(item, overrides), objectives, gradingDeferred);
         };
         return;
       }
@@ -788,46 +909,85 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
 
 const dayMs = 86_400_000;
 
+type ReviewQuestionState = {
+  missed: boolean;
+  streak: number;
+  dueAt: number | undefined;
+  dueFromFlag: boolean;
+};
+
+function applyReviewOutcome(
+  states: Map<string, ReviewQuestionState>,
+  qid: string,
+  correct: boolean,
+  submittedAt: number,
+  isDueDrill: boolean,
+  rowFlagged: boolean,
+) {
+  const current = states.get(qid) ?? { missed: false, streak: 0, dueAt: undefined, dueFromFlag: false };
+  if (!correct) {
+    current.missed = true;
+    current.streak = 0;
+    current.dueAt = submittedAt + (isDueDrill ? dayMs : 0);
+    current.dueFromFlag = false;
+  } else {
+    const shouldAdvance = current.missed
+      || (!current.dueFromFlag && current.dueAt !== undefined && current.dueAt <= submittedAt)
+      || (isDueDrill && (current.dueAt === undefined || current.dueAt <= submittedAt));
+    current.missed = false;
+    if (shouldAdvance) {
+      current.dueAt = submittedAt + (current.streak === 0 ? 3 : 7) * dayMs;
+      current.streak = Math.min(current.streak + 1, 2);
+      current.dueFromFlag = false;
+    } else if (current.dueAt === undefined && rowFlagged) {
+      current.dueAt = submittedAt;
+      current.dueFromFlag = true;
+    }
+  }
+  states.set(qid, current);
+}
+
+function resolveReviewDueAt(
+  state: ReviewQuestionState,
+  flagged: boolean,
+  updatedAt: number,
+  override?: Pick<GuestReviewFlagRecord, "flaggedAt">,
+): number | undefined {
+  if (flagged) {
+    if (state.dueAt === undefined) return override ? override.flaggedAt : updatedAt;
+    if (state.dueFromFlag && override) return override.flaggedAt;
+    return state.dueAt;
+  }
+  if (state.dueFromFlag) return undefined;
+  return state.dueAt;
+}
+
 function computeGuestReviewSchedule(
   rows: GuestReadinessProjection[],
   globalFlags: Set<string>,
   flagOverrides?: ReadonlyMap<string, Pick<GuestReviewFlagRecord, "flagged" | "flaggedAt">>,
-) {
-  const submitted = rows.filter(({ submittedAt }) => submittedAt !== null)
+) {  const submitted = rows.filter(({ submittedAt }) => submittedAt !== null)
     .sort((a, b) => (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.id.localeCompare(b.id));
   const latest = new Map<string, GuestReadinessProjection>();
-  for (const item of submitted) {
-    for (const question of item.questions) latest.set(question.id, item);
-  }
-  const states = new Map<string, { missed: boolean; streak: number; dueAt: number | undefined; dueFromFlag: boolean }>();
+  const states = new Map<string, ReviewQuestionState>();
   for (const item of submitted) {
     const submittedAt = item.submittedAt ?? item.updatedAt;
     const isDueDrill = item.dueDrill;
+    const rowFlags = item.flags.length ? new Set(item.flags) : null;
+    const seenInAttempt = new Set<string>();
     for (const entry of item.questions) {
       const qid = entry.id;
-      const correct = entry.correct;
-      const rowFlagged = item.flags.includes(qid);
-      const current = states.get(qid) ?? { missed: false, streak: 0, dueAt: undefined, dueFromFlag: false };
-      if (!correct) {
-        current.missed = true;
-        current.streak = 0;
-        current.dueAt = submittedAt + (isDueDrill ? dayMs : 0);
-        current.dueFromFlag = false;
-      } else {
-        const shouldAdvance = current.missed
-          || (!current.dueFromFlag && current.dueAt !== undefined && current.dueAt <= submittedAt)
-          || (isDueDrill && (current.dueAt === undefined || current.dueAt <= submittedAt));
-        current.missed = false;
-        if (shouldAdvance) {
-          current.dueAt = submittedAt + (current.streak === 0 ? 3 : 7) * dayMs;
-          current.streak = Math.min(current.streak + 1, 2);
-          current.dueFromFlag = false;
-        } else if (current.dueAt === undefined && rowFlagged) {
-          current.dueAt = submittedAt;
-          current.dueFromFlag = true;
-        }
-      }
-      states.set(qid, current);
+      latest.set(qid, item);
+      if (seenInAttempt.has(qid)) continue;
+      seenInAttempt.add(qid);
+      applyReviewOutcome(
+        states,
+        qid,
+        entry.correct,
+        submittedAt,
+        isDueDrill,
+        rowFlags !== null && rowFlags.has(qid),
+      );
     }
   }
   const schedule = new Map<string, { missed: boolean; flagged: boolean; dueAt: number | undefined }>();
@@ -835,13 +995,7 @@ function computeGuestReviewSchedule(
     const state = states.get(qid)!;
     const override = flagOverrides?.get(qid);
     const flagged = override ? override.flagged : globalFlags.has(qid);
-    let dueAt = state.dueAt;
-    if (flagged) {
-      if (dueAt === undefined) dueAt = override ? override.flaggedAt : (item.submittedAt ?? item.updatedAt);
-      else if (state.dueFromFlag && override) dueAt = override.flaggedAt;
-    } else if (state.dueFromFlag) {
-      dueAt = undefined;
-    }
+    const dueAt = resolveReviewDueAt(state, flagged, item.submittedAt ?? item.updatedAt, override);
     schedule.set(qid, { missed: state.missed, flagged, dueAt });
   }
   return { latest, schedule };
@@ -856,17 +1010,46 @@ export function computeGuestReviewItems(
   const submittedRows = rows.filter(({ submittedAt }) => submittedAt !== null)
     .sort((a, b) => (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.id.localeCompare(b.id));
   const latest = new Map<string, { question: Question; item: GuestRecord }>();
+  const states = new Map<string, ReviewQuestionState>();
   for (const item of submittedRows) {
-    for (const question of item.questions) latest.set(question.id, { question, item });
+    const submittedAt = item.submittedAt ?? item.updatedAt;
+    const isDueDrill = isDueDrillRecord(item);
+    const rowFlags = item.flags.length ? new Set(item.flags) : null;
+    const seenInAttempt = new Set<string>();
+    for (const question of item.questions) {
+      const qid = question.id;
+      latest.set(qid, { question, item });
+      if (seenInAttempt.has(qid)) continue;
+      seenInAttempt.add(qid);
+      applyReviewOutcome(
+        states,
+        qid,
+        gradeAnswer(question, item.answers[qid]),
+        submittedAt,
+        isDueDrill,
+        rowFlags !== null && rowFlags.has(qid),
+      );
+    }
   }
-  const { schedule } = computeGuestReviewSchedule(rows.map(guestReadinessProjection), globalFlags, flagOverrides);
-  return [...latest.entries()].flatMap(([qid, { question, item }]) => {
-    const result = review(question, item.answers[qid]);
-    const entry = schedule.get(qid)!;
-    return entry.missed || entry.flagged || (entry.dueAt !== undefined && entry.dueAt <= now)
-      ? [{ question, dueAt: entry.dueAt, review: result, attemptId: item.id, flagged: entry.flagged, missed: entry.missed, updatedAt: item.submittedAt ?? item.updatedAt }]
-      : [];
-  }).sort((a, b) => Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt);
+  const items: GuestReviewItem[] = [];
+  for (const [qid, { question, item }] of latest) {
+    const state = states.get(qid)!;
+    const override = flagOverrides?.get(qid);
+    const flagged = override ? override.flagged : globalFlags.has(qid);
+    const updatedAt = item.submittedAt ?? item.updatedAt;
+    const dueAt = resolveReviewDueAt(state, flagged, updatedAt, override);
+    if (!state.missed && !flagged && (dueAt === undefined || dueAt > now)) continue;
+    items.push({
+      question,
+      dueAt,
+      review: review(question, item.answers[qid]),
+      attemptId: item.id,
+      flagged,
+      missed: state.missed,
+      updatedAt,
+    });
+  }
+  return items.sort((a, b) => Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt);
 }
 
 export function computeGuestCourseReadiness(
@@ -894,46 +1077,43 @@ export function computeGuestCourseReadiness(
   return { due, latestPercent };
 }
 
-function reviewItems(
+export function reviewItems(
   rows: GuestRecord[],
   globalFlags: Set<string>,
+  now = Date.now(),
   flagOverrides?: ReadonlyMap<string, Pick<GuestReviewFlagRecord, "flagged" | "flaggedAt">>,
 ): GuestReviewItem[] {
-  return computeGuestReviewItems(rows, globalFlags, Date.now(), flagOverrides);
+  return computeGuestReviewItems(rows, globalFlags, now, flagOverrides);
 }
 export async function acknowledgeGuestAttempts(ids: string[]): Promise<void> {
   if (!ids.length) return;
-  const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction([storeName, readinessStoreName], "readwrite");
-    const store = tx.objectStore(storeName);
-    const readinessStore = tx.objectStore(readinessStoreName);
-    ids.forEach((id) => { store.delete(id); readinessStore.delete(id); });
-    tx.oncomplete = () => { db.close(); resolve(); };
-    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest attempts.")); };
-    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest attempts.")); };
+  await mutateAttemptsWithFlags(({ attemptStore, readinessStore, flagStore, attempts, flagRows }) => {
+    for (const id of ids) {
+      attemptStore.delete(id);
+      readinessStore.delete(id);
+    }
+    pruneOrphanReviewFlags(flagStore, attempts, new Set(ids), flagRows);
   });
 }
 export async function acknowledgeUnchangedGuestAttempts(records: GuestExportRecord[]): Promise<string[]> {
   if (!records.length) return [];
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction([storeName, readinessStoreName], "readwrite");
-    const store = tx.objectStore(storeName);
-    const readinessStore = tx.objectStore(readinessStoreName);
+  return mutateAttemptsWithFlags(({ attemptStore, readinessStore, flagStore, attempts, flagRows, flagsByCourse }) => {
     const deleted: string[] = [];
+    const removed = new Set<string>();
+    const byId = new Map(attempts.map((item) => [item.id, item]));
     for (const expected of records) {
-      const request = store.get(expected.id);
-      request.onsuccess = () => {
-        const current = request.result as GuestRecord | undefined;
-        const currentExport = current && isImportableGuestExam(current) ? toExportRecord(current) : undefined;
-        const unchanged = currentExport && JSON.stringify(stableValue(currentExport)) === JSON.stringify(stableValue(expected));
-        if (unchanged) { store.delete(expected.id); readinessStore.delete(expected.id); deleted.push(expected.id); }
-      };
+      if (removed.has(expected.id)) continue;
+      const current = byId.get(expected.id);
+      if (!current || !isImportableGuestExam(current)) continue;
+      const currentExport = toExportRecord(overlayAttemptFlags(current, flagsForCourse(flagsByCourse, current.course)));
+      if (JSON.stringify(stableValue(currentExport)) !== JSON.stringify(stableValue(expected))) continue;
+      attemptStore.delete(expected.id);
+      readinessStore.delete(expected.id);
+      deleted.push(expected.id);
+      removed.add(expected.id);
     }
-    tx.oncomplete = () => { db.close(); resolve(deleted); };
-    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest attempts.")); };
-    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest attempts.")); };
+    pruneOrphanReviewFlags(flagStore, attempts, removed, flagRows);
+    return deleted;
   });
 }
 function toExportRecord(row: GuestRecord & { version: string }): GuestExportRecord {
@@ -948,10 +1128,9 @@ function stableValue(value: unknown): unknown {
   return value;
 }
 export async function exportGuestAttempts(course?: string): Promise<GuestExportRecord[]> {
-  const rows = course
-    ? await transact("readonly", (store) => store.index("course").getAll(course))
-    : await transact("readonly", (store) => store.getAll());
-  return (rows as GuestRecord[]).filter(isImportableGuestExam).map(toExportRecord);
+  const { attempts, flagsByCourse } = await readAttemptsWithFlags(course);
+  return attempts.filter(isImportableGuestExam)
+    .map((row) => toExportRecord(overlayAttemptFlags(row, flagsForCourse(flagsByCourse, row.course))));
 }
 function toGuestDrillExport(row: GuestRecord): GuestDrillExportRecord | undefined {
   if (row.kind !== "drill" || !row.questions.length) return;
@@ -971,30 +1150,31 @@ function toGuestDrillExport(row: GuestRecord): GuestDrillExportRecord | undefine
   return { ...common, kind: "catalog", questionIds: row.questions.map(({ id }) => id) };
 }
 export async function exportGuestDrillAttempts(course?: string): Promise<GuestDrillExportRecord[]> {
-  const rows = course ? await transact("readonly", (store) => store.index("course").getAll(course)) : await transact("readonly", (store) => store.getAll());
-  return (rows as GuestRecord[]).flatMap((row) => { const exported = toGuestDrillExport(row); return exported ? [exported] : []; });
+  const { attempts, flagsByCourse } = await readAttemptsWithFlags(course);
+  return attempts.flatMap((row) => {
+    const exported = toGuestDrillExport(overlayAttemptFlags(row, flagsForCourse(flagsByCourse, row.course)));
+    return exported ? [exported] : [];
+  });
 }
 export async function acknowledgeUnchangedGuestDrills(records: GuestDrillExportRecord[]): Promise<string[]> {
   if (!records.length) return [];
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction([storeName, readinessStoreName], "readwrite");
-    const store = tx.objectStore(storeName);
-    const readinessStore = tx.objectStore(readinessStoreName);
+  return mutateAttemptsWithFlags(({ attemptStore, readinessStore, flagStore, attempts, flagRows, flagsByCourse }) => {
     const deleted: string[] = [];
+    const removed = new Set<string>();
+    const byId = new Map(attempts.map((item) => [item.id, item]));
     for (const expected of records) {
-      const request = store.get(expected.id);
-      request.onsuccess = () => {
-        const current = request.result as GuestRecord | undefined;
-        const currentExport = current && toGuestDrillExport(current);
-        if (currentExport && JSON.stringify(stableValue(currentExport)) === JSON.stringify(stableValue(expected))) {
-          store.delete(expected.id); readinessStore.delete(expected.id); deleted.push(expected.id);
-        }
-      };
+      if (removed.has(expected.id)) continue;
+      const current = byId.get(expected.id);
+      if (!current) continue;
+      const currentExport = toGuestDrillExport(overlayAttemptFlags(current, flagsForCourse(flagsByCourse, current.course)));
+      if (!currentExport || JSON.stringify(stableValue(currentExport)) !== JSON.stringify(stableValue(expected))) continue;
+      attemptStore.delete(expected.id);
+      readinessStore.delete(expected.id);
+      deleted.push(expected.id);
+      removed.add(expected.id);
     }
-    tx.oncomplete = () => { db.close(); resolve(deleted); };
-    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest drills.")); };
-    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest drills.")); };
+    pruneOrphanReviewFlags(flagStore, attempts, removed, flagRows);
+    return deleted;
   });
 }
 export async function countUnimportableGuestAttempts(course?: string): Promise<number> {
@@ -1185,22 +1365,27 @@ export async function getGuestTutorChat(id: string): Promise<GuestTutorChat | un
 export async function putGuestTutorChat(chat: GuestTutorChat): Promise<void> { await aiTransact("readwrite", (store) => store.put(chat), tutorStoreName); }
 export async function deleteGuestTutorChat(id: string): Promise<void> { await aiTransact("readwrite", (store) => store.delete(id), tutorStoreName); }
 
-export async function exportGuestAIImports(): Promise<GuestAIImportBatch[]> {
-  const [aiRecords, attemptRecords] = await Promise.all([
-    listAllGuestAI(), transact("readonly", (store) => store.getAll()),
-  ]);
-  const attempts = attemptRecords as GuestRecord[];
+function buildGuestAIImports(aiRecords: GuestAIRecord[], attempts: GuestRecord[], flagsByCourse?: GuestReviewFlagMap): GuestAIImportBatch[] {
   return aiRecords.flatMap((record) => {
     if (!record.artifact) return [];
-    const linked = attempts.filter((item) => item.kind === "ai" && item.guestAIId === record.id).map((item) => ({
-      id: item.id, guestAIId: record.id, mode: item.mode, createdAt: item.createdAt, updatedAt: item.updatedAt,
-      deadline: item.deadline, submittedAt: item.submittedAt, answers: item.answers, flags: item.flags, checked: item.checked, cursor: item.cursor,
-    }));
+    const linked = attempts.filter((item) => item.kind === "ai" && item.guestAIId === record.id).map((item) => {
+      const overlaid = overlayAttemptFlags(item, flagsByCourse ? flagsForCourse(flagsByCourse, item.course) : new Map());
+      return {
+        id: overlaid.id, guestAIId: record.id, mode: overlaid.mode, createdAt: overlaid.createdAt, updatedAt: overlaid.updatedAt,
+        deadline: overlaid.deadline, submittedAt: overlaid.submittedAt, answers: overlaid.answers, flags: overlaid.flags,
+        checked: overlaid.checked, cursor: overlaid.cursor,
+      };
+    });
     return [{ id: record.id, updatedAt: record.updatedAt, artifact: record.artifact, attempts: linked }];
   });
 }
-export async function exportGuestAIDrafts(now = Date.now()): Promise<GuestAIDraftExport[]> {
-  const records = await listAllGuestAI();
+export async function exportGuestAIImports(): Promise<GuestAIImportBatch[]> {
+  const [{ attempts, flagsByCourse }, aiRecords] = await Promise.all([
+    readAttemptsWithFlags(), listAllGuestAI(),
+  ]);
+  return buildGuestAIImports(aiRecords, attempts, flagsByCourse);
+}
+function buildGuestAIDrafts(records: GuestAIRecord[], now = Date.now()): GuestAIDraftExport[] {
   return records.flatMap((record) => {
     if (!record.continuation || record.artifact) return [];
     if (isGuestDraftContinuationExpired(record.continuation, now)) return [];
@@ -1209,6 +1394,10 @@ export async function exportGuestAIDrafts(now = Date.now()): Promise<GuestAIDraf
     if (record.manualPause && pause?.kind !== "user") return [];
     return [{ id: record.id, course: record.course, title: record.title, updatedAt: record.updatedAt, continuation: record.continuation }];
   });
+}
+export async function exportGuestAIDrafts(now = Date.now()): Promise<GuestAIDraftExport[]> {
+  const records = await listAllGuestAI();
+  return buildGuestAIDrafts(records, now);
 }
 export async function acknowledgeUnchangedGuestAIDrafts(records: GuestAIDraftExport[]): Promise<string[]> {
   if (!records.length) return [];
@@ -1296,27 +1485,28 @@ export async function remapGuestReviewSources(attemptIdMap: Record<string, strin
 }
 export async function acknowledgeGuestAIImports(records: GuestAIImportAttempt[]): Promise<string[]> {
   if (!records.length) return [];
-  const db = await openDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction([storeName, readinessStoreName], "readwrite");
-    const store = tx.objectStore(storeName);
-    const readinessStore = tx.objectStore(readinessStoreName);
+  return mutateAttemptsWithFlags(({ attemptStore, readinessStore, flagStore, attempts, flagRows, flagsByCourse }) => {
     const deleted: string[] = [];
+    const removed = new Set<string>();
+    const byId = new Map(attempts.map((item) => [item.id, item]));
     for (const expected of records) {
-      const request = store.get(expected.id);
-      request.onsuccess = () => {
-        const current = request.result as GuestRecord | undefined;
-        if (!current || current.kind !== "ai" || current.guestAIId !== expected.guestAIId) return;
-        const snapshot: GuestAIImportAttempt = {
-          id: current.id, guestAIId: current.guestAIId, mode: current.mode, createdAt: current.createdAt, updatedAt: current.updatedAt,
-          deadline: current.deadline, submittedAt: current.submittedAt, answers: current.answers, flags: current.flags, checked: current.checked, cursor: current.cursor,
-        };
-        if (JSON.stringify(stableValue(snapshot)) === JSON.stringify(stableValue(expected))) { store.delete(expected.id); readinessStore.delete(expected.id); deleted.push(expected.id); }
+      if (removed.has(expected.id)) continue;
+      const current = byId.get(expected.id);
+      if (!current || current.kind !== "ai" || current.guestAIId !== expected.guestAIId) continue;
+      const overlaid = overlayAttemptFlags(current, flagsForCourse(flagsByCourse, current.course));
+      const snapshot: GuestAIImportAttempt = {
+        id: overlaid.id, guestAIId: overlaid.guestAIId!, mode: overlaid.mode, createdAt: overlaid.createdAt, updatedAt: overlaid.updatedAt,
+        deadline: overlaid.deadline, submittedAt: overlaid.submittedAt, answers: overlaid.answers, flags: overlaid.flags,
+        checked: overlaid.checked, cursor: overlaid.cursor,
       };
+      if (JSON.stringify(stableValue(snapshot)) !== JSON.stringify(stableValue(expected))) continue;
+      attemptStore.delete(expected.id);
+      readinessStore.delete(expected.id);
+      deleted.push(expected.id);
+      removed.add(expected.id);
     }
-    tx.oncomplete = () => { db.close(); resolve(deleted); };
-    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest AI attempts.")); };
-    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest AI attempts.")); };
+    pruneOrphanReviewFlags(flagStore, attempts, removed, flagRows);
+    return deleted;
   });
 }
 
@@ -1345,6 +1535,91 @@ function openStudyDb(): Promise<IDBDatabase> {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error("Could not open local study storage."));
   });
+}
+
+export type GuestMergeSnapshot = {
+  attempts: GuestExportRecord[];
+  drills: GuestDrillExportRecord[];
+  aiBatches: GuestAIImportBatch[];
+  aiDrafts: GuestAIDraftExport[];
+  tutorChats: GuestTutorChat[];
+  studyEntries: GuestStudyEntry[];
+  unimportableAttempts: number;
+  unimportableAIRecords: number;
+};
+
+function countUnimportableAttemptsFromRows(attempts: GuestRecord[], ai: GuestAIRecord[]): number {
+  const validArtifacts = new Set(ai.filter(({ artifact }) => typeof artifact === "string" && artifact.length > 0).map(({ id }) => id));
+  return attempts.filter((row) => !isImportableGuestExam(row) && !toGuestDrillExport(row) && !(row.kind === "ai" && row.guestAIId && validArtifacts.has(row.guestAIId))).length;
+}
+
+function countUnimportableAIRecordsFromRows(rows: GuestAIRecord[], now = Date.now()): number {
+  return rows.filter(({ artifact, continuation }) => !artifact && (!continuation || isGuestDraftContinuationExpired(continuation, now))).length;
+}
+
+async function readGuestMergeStores(): Promise<{
+  attempts: GuestRecord[];
+  ai: GuestAIRecord[];
+  tutor: GuestTutorChat[];
+  flagsByCourse: GuestReviewFlagMap;
+}> {
+  const database = await openDb();
+  return new Promise((resolve, reject) => {
+    const hasFlags = database.objectStoreNames.contains(reviewFlagStoreName);
+    const tx = database.transaction(hasFlags ? [storeName, aiStoreName, tutorStoreName, reviewFlagStoreName] : [storeName, aiStoreName, tutorStoreName], "readonly");
+    let attempts: GuestRecord[] = [];
+    let ai: GuestAIRecord[] = [];
+    let tutor: GuestTutorChat[] = [];
+    let flagRows: GuestReviewFlagRecord[] = [];
+    const attemptsReq = tx.objectStore(storeName).getAll();
+    attemptsReq.onsuccess = () => { attempts = (attemptsReq.result as GuestRecord[] | undefined) ?? []; };
+    const aiReq = tx.objectStore(aiStoreName).getAll();
+    aiReq.onsuccess = () => { ai = (aiReq.result as GuestAIRecord[] | undefined) ?? []; };
+    const tutorReq = tx.objectStore(tutorStoreName).getAll();
+    tutorReq.onsuccess = () => { tutor = (tutorReq.result as GuestTutorChat[] | undefined) ?? []; };
+    if (hasFlags) {
+      const flagReq = tx.objectStore(reviewFlagStoreName).getAll();
+      flagReq.onsuccess = () => { flagRows = (flagReq.result as GuestReviewFlagRecord[] | undefined) ?? []; };
+    }
+    tx.oncomplete = () => {
+      database.close();
+      resolve({ attempts, ai, tutor, flagsByCourse: groupReviewFlags(flagRows) });
+    };
+    tx.onerror = () => { database.close(); reject(tx.error ?? new Error("Could not read guest study data.")); };
+    tx.onabort = () => { database.close(); reject(tx.error ?? new Error("Guest data read was interrupted.")); };
+  });
+}
+
+export async function exportGuestMergeSnapshot(now = Date.now()): Promise<GuestMergeSnapshot> {
+  const [guestStores, studyRows] = await Promise.all([
+    readGuestMergeStores(),
+    listGuestStudyEntries(),
+  ]);
+  const sortedAI = [...guestStores.ai].sort((a, b) => b.updatedAt - a.updatedAt);
+  const attempts = guestStores.attempts
+    .filter(isImportableGuestExam)
+    .map((row) => toExportRecord(overlayAttemptFlags(row, flagsForCourse(guestStores.flagsByCourse, row.course))))
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const drills = guestStores.attempts
+    .flatMap((row) => {
+      const exported = toGuestDrillExport(overlayAttemptFlags(row, flagsForCourse(guestStores.flagsByCourse, row.course)));
+      return exported ? [exported] : [];
+    })
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const aiBatches = buildGuestAIImports(sortedAI, guestStores.attempts, guestStores.flagsByCourse);
+  const aiDrafts = buildGuestAIDrafts(sortedAI, now);
+  const tutorChats = [...guestStores.tutor].sort((a, b) => b.updatedAt - a.updatedAt);
+  const studyEntries = [...studyRows].sort((a, b) => b.item.updatedAt - a.item.updatedAt);
+  return {
+    attempts,
+    drills,
+    aiBatches,
+    aiDrafts,
+    tutorChats,
+    studyEntries,
+    unimportableAttempts: countUnimportableAttemptsFromRows(guestStores.attempts, sortedAI),
+    unimportableAIRecords: countUnimportableAIRecordsFromRows(sortedAI, now),
+  };
 }
 
 export async function listGuestStudyEntries(): Promise<GuestStudyEntry[]> {
@@ -1383,13 +1658,15 @@ async function clearGuestStudyEntries(): Promise<void> {
 }
 
 export async function exportGuestBrowserData() {
-  const [attempts, ai, tutor, study] = await Promise.all([
-    transact("readonly", (store) => store.getAll()),
+  const [{ attempts, flagsByCourse }, ai, tutor, study] = await Promise.all([
+    readAttemptsWithFlags(),
     listAllGuestAI(),
     aiTransact("readonly", (store) => store.getAll(), tutorStoreName),
     listGuestStudyEntries(),
   ]);
-  return { version: 1 as const, exportedAt: Date.now(), attempts, ai, tutor, study };
+  const overlaidAttempts = attempts.map((row) => overlayAttemptFlags(row, flagsForCourse(flagsByCourse, row.course)));
+  const reviewFlags = [...flagsByCourse.values()].flatMap((overrides) => [...overrides.values()]);
+  return { version: 1 as const, exportedAt: Date.now(), attempts: overlaidAttempts, reviewFlags, ai, tutor, study };
 }
 
 export async function clearGuestBrowserData(): Promise<void> {
