@@ -55,7 +55,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const [extras, setExtras] = useState<Pick<CustomSettings, "difficulty" | "documentIds" | "preset">>({});
   const [coverage, setCoverage] = useState<{ id: string; answered: number; correct: number }[]>([]);
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some((item) => item.id === id)) setForm((current) => ({ ...current, scope: "objectives", ids: [id] })); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
-  useEffect(() => { void getData<{ coverage: { id: string; answered: number; correct: number }[] }>(course, { view: "review" }).then((result) => setCoverage(result.coverage)).catch(() => {}); }, [course]);
+  useEffect(() => { void getData<{ coverage: { id: string; answered: number; correct: number }[] }>(course, { view: "coverage" }).then((result) => setCoverage(result.coverage)).catch(() => {}); }, [course]);
   const [active, setActive] = useState<{ id: string; revision: number }>();
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState<string>();
