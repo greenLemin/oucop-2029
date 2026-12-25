@@ -10,7 +10,7 @@ import { calculationDrill } from "@/lib/finals/calculation-templates";
 import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-capabilities";
 import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
-import { courseApi, courseLink } from "@/lib/finals/links";
+import { courseApi, courseLink, sourceLink } from "@/lib/finals/links";
 import {
   guestDashboard, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
   guestQuestionReportSource,
@@ -247,16 +247,21 @@ export function GuestPractice({
   const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));
   const reviewQueueRows = useMemo<ReviewQueueRow[]>(
     () =>
-      reviewItems.map((item) => ({
-        id: item.question.id,
-        attemptId: item.attemptId,
-        stem: item.question.stem,
-        missed: item.missed,
-        flagged: item.flagged,
-        dueAt: item.dueAt,
-        objectiveIds: item.question.objectiveIds,
-      })),
-    [reviewItems],
+      reviewItems.map((item) => {
+        const primarySource = item.question.sources?.[0];
+        return {
+          id: item.question.id,
+          attemptId: item.attemptId,
+          stem: item.question.stem,
+          missed: item.missed,
+          flagged: item.flagged,
+          dueAt: item.dueAt,
+          objectiveIds: item.question.objectiveIds,
+          sourceHref: primarySource ? sourceLink(course, primarySource) : undefined,
+          sourceLabel: primarySource?.label,
+        };
+      }),
+    [course, reviewItems],
   );
   const objectiveCoverage = useMemo(() => {
     const totals = new Map<string, { answered: number; correct: number }>();
@@ -279,6 +284,7 @@ export function GuestPractice({
     .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.question.id.localeCompare(b.question.id));
   const dueBatch = dueItems.slice(0, 5);
+  const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
   const reviewSignals = useMemo(
     () => reviewItems.map(({ question: q, attemptId, flagged, missed, dueAt }) => ({
       id: q.id,
@@ -476,66 +482,67 @@ export function GuestPractice({
     )}
 
     {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} historyCount={history.length} objectives={objectiveCoverage.length} />
-      {reviewSection === "queue" && <>
-      {!loadingHistory && <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} />}
-      <ReviewQueuePanel
-        course={course}
-        customOnly={customOnly}
-        hasDrills={hasDrills}
-        headingId="guest-review-title"
-        description="Missed, flagged, and due questions from your completed attempts stay in this browser."
-        items={reviewQueueRows}
-        dueCount={dueItems.length}
-        hasSubmissions={history.some((entry) => Boolean(entry.submittedAt))}
-        objectives={historicalObjectives}
-        filter={filter}
-        onFilterChange={(next) => navigate("queue", next)}
-        reviewClock={reviewClock}
-        busy={busy}
-        flagDisabled={loadingHistory || Boolean(flaggingId)}
-        onStartQueuedReview={() => void startQueuedReview()}
-        onStartSpacedReview={() => void startSpacedReview()}
-        onToggleFlag={(row) => {
-          const match = reviewItems.find((entry) => entry.attemptId === row.attemptId && entry.question.id === row.id);
-          if (match) void toggleGuestFlag(match);
-        }}
-        reviewAnswerHref={(row) =>
-          courseLink(course) +
-          "?view=practice&attempt=" +
-          encodeURIComponent(row.attemptId) +
-          "&question=" +
-          encodeURIComponent(row.id) +
-          "&section=queue&filter=" +
-          filter
-        }
-        study={study}
-        loading={loadingHistory}
-        banner={
-          staleReviewCount > 0 && !staleDismissed ? (
-            <div style={{ marginTop: ".75rem" }}>
-              <Notice>
-                <span className="notice-layout">
-                  <span>
-                    {staleReviewCount} saved attempt{staleReviewCount === 1 ? " is" : "s are"} awaiting answer key verification.
+      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={history.length} objectives={objectiveCoverage.length} />
+      {reviewSection === "queue" && (
+        <ReviewQueuePanel
+          course={course}
+          customOnly={customOnly}
+          hasDrills={hasDrills}
+          headingId="guest-review-title"
+          description="Missed, flagged, and due questions from your completed attempts stay in this browser."
+          items={reviewQueueRows}
+          dueCount={dueItems.length}
+          hasSubmissions={history.some((entry) => Boolean(entry.submittedAt))}
+          objectives={historicalObjectives}
+          filter={filter}
+          onFilterChange={(next) => navigate("queue", next)}
+          reviewClock={reviewClock}
+          busy={busy}
+          flagDisabled={loadingHistory || Boolean(flaggingId)}
+          onStartQueuedReview={() => void startQueuedReview()}
+          onStartSpacedReview={() => void startSpacedReview()}
+          onToggleFlag={(row) => {
+            const match = reviewItems.find((entry) => entry.attemptId === row.attemptId && entry.question.id === row.id);
+            if (match) void toggleGuestFlag(match);
+          }}
+          reviewAnswerHref={(row) =>
+            courseLink(course) +
+            "?view=practice&attempt=" +
+            encodeURIComponent(row.attemptId) +
+            "&question=" +
+            encodeURIComponent(row.id) +
+            "&section=queue&filter=" +
+            filter
+          }
+          study={study}
+          loading={loadingHistory}
+          banner={
+            staleReviewCount > 0 && !staleDismissed ? (
+              <div style={{ marginTop: ".75rem" }}>
+                <Notice>
+                  <span className="notice-layout">
+                    <span>
+                      {staleReviewCount} saved attempt{staleReviewCount === 1 ? " is" : "s are"} awaiting answer key verification.
+                    </span>
+                    <span className="notice-actions">
+                      <button className="inline-action" type="button" disabled={loadingHistory} onClick={refreshDashboard}>
+                        {loadingHistory ? "Retrying…" : "Retry"}
+                      </button>
+                      <button className="inline-action notice-dismiss" type="button" onClick={() => setStaleDismissed(true)}>
+                        Dismiss
+                      </button>
+                    </span>
                   </span>
-                  <span className="notice-actions">
-                    <button className="inline-action" type="button" disabled={loadingHistory} onClick={refreshDashboard}>
-                      {loadingHistory ? "Retrying…" : "Retry"}
-                    </button>
-                    <button className="inline-action notice-dismiss" type="button" onClick={() => setStaleDismissed(true)}>
-                      Dismiss
-                    </button>
-                  </span>
-                </span>
-              </Notice>
-            </div>
-          ) : undefined
-        }
-      />
-      {!loadingHistory && <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} />}
-
-      </>}
+                </Notice>
+              </div>
+            ) : undefined
+          }
+        />
+      )}
+      {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : <>
+        <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} clock={reviewClock} hasDrills={hasDrills} customOnly={customOnly} />
+        <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} />
+      </>)}
       <div>
         {reviewSection === "objectives" && (
           <ObjectivesMatrix
@@ -545,6 +552,7 @@ export function GuestPractice({
             busy={busy}
             customOnly={customOnly}
             showStudyPlan
+            onOpenStudyDesk={() => navigate("desk")}
             headingId="guest-objectives-title"
             onPractice={startQuickDrill}
           />

@@ -2,7 +2,7 @@
 import StudyDesk, { NextFocusRibbon } from "./StudyDesk";
 import { useStudy } from "./useStudy";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { courseLink } from "@/lib/finals/links";
 import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-capabilities";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
@@ -135,8 +135,9 @@ type ReviewData = {
 type AttemptsData = { attempts: AttemptSummary[]; more: boolean };
 
 export function Review({ customOnly, hasPreset, hasDrills, course, objectives }: {
-  customOnly?: boolean; hasPreset: boolean; hasDrills: boolean; course: string; objectives: Objective[];
+  customOnly?: boolean; hasPreset: boolean; hasDrills?: boolean; course: string; objectives: Objective[];
 }) {
+  const canDrill = hasDrills ?? hasPreset;
   const [review, setReview] = useState<ReviewData>();
   const [history, setHistory] = useState<AttemptsData>();
   const { section, filter, navigate } = useReviewNavigation();
@@ -236,17 +237,20 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     finally { setPaging(false); }
   }
 
-  const coverage = (review?.coverage ?? []).filter((item) => objectives.some((objective) => objective.id === item.id));
+  const coverage = useMemo(() => {
+    const objectiveIds = new Set(objectives.map((objective) => objective.id));
+    return (review?.coverage ?? []).filter((item) => objectiveIds.has(item.id));
+  }, [objectives, review?.coverage]);
+  const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
 
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
-    <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
-    {section === "queue" && review && <NextFocusRibbon coverage={coverage} misses={review.items} study={study} />}
+    <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} desk={dueCardsCount} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
     {section === "queue" && (
       <ReviewQueuePanel
         course={course}
         customOnly={customOnly}
-        hasDrills={hasDrills}
+        hasDrills={canDrill}
         headingId="review-title"
         description="Missed, flagged, and due questions from submitted practice."
         items={review?.items ?? []}
@@ -288,7 +292,11 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
         }
       />
     )}
-    {section === "queue" && review && <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} />}
+    {section === "desk" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry study desk</button></section> : <Notice>Loading study desk…</Notice>)}
+    {section === "desk" && review && <>
+      <NextFocusRibbon coverage={coverage} misses={review.items} study={study} clock={reviewClock} hasDrills={canDrill} customOnly={customOnly} />
+      <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} hasDrills={canDrill} customOnly={customOnly} />
+    </>}
     <div>
       {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}
       {section === "objectives" && review && (
@@ -299,6 +307,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
           busy={start.busy}
           customOnly={customOnly}
           showStudyPlan
+          onOpenStudyDesk={() => navigate("desk")}
           headingId="objectives-title"
           onPractice={(id) => void start.start({ mode: "study", focus: id })}
         />

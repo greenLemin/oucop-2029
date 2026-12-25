@@ -1,6 +1,10 @@
 "use client";
 import {useStudy} from "../finals/useStudy";
 import {initialPreferences, type Preferences} from "@/lib/chat/study";
+import {
+  filterReferencedCitations,
+  normalizeCitationMarkers,
+} from "@/lib/chat/citations";
 import {StudyOptions} from "./StudyOptions";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
@@ -48,8 +52,6 @@ import {
   upsertBranches,
 } from "./reconciliation";
 import "./chat.css";
-import "katex/dist/katex.min.css";
-import "highlight.js/styles/github.css";
 
 type ThreadDraft = {
   text: string;
@@ -331,18 +333,31 @@ export function ChatDesk({
     deltaBufferRef.current = "";
     reasoningBufferRef.current = "";
     summaryBufferRef.current = "";
-    if (delta) {
+    if (delta || reasoning || summary) {
       const targetId = activeAssistantIdRef.current;
-      setMessages((m) => {
-        const idx = targetId
-          ? m.findIndex((x) => x.id === targetId)
-          : m.length - 1;
-        const target = idx >= 0 ? idx : m.length - 1;
-        if (target < 0) return m;
-        return m.map((x, j) =>
-          j === target ? { ...x, text: x.text + delta } : x,
-        );
-      });
+      if (targetId) {
+        setMessages((m) => {
+          const target = m.findIndex((x) => x.id === targetId);
+          if (target < 0) return m;
+          return m.map((x, j) =>
+            j === target
+              ? {
+                  ...x,
+                  ...(delta ? { text: x.text + delta } : {}),
+                  ...(reasoning
+                    ? { reasoning: (x.reasoning ?? "") + reasoning }
+                    : {}),
+                  ...(summary
+                    ? {
+                        reasoningSummary:
+                          (x.reasoningSummary ?? "") + summary,
+                      }
+                    : {}),
+                }
+              : x,
+          );
+        });
+      }
     }
     if (summary) setLiveSummary((x) => x + summary);
     if (reasoning) setLiveReasoning((x) => x + reasoning);
@@ -1440,7 +1455,9 @@ export function ChatDesk({
         }
       }
     } finally {
-      if (streamFrameRef.current !== null) {
+      if (mountedRef.current) {
+        flushStreamBuffers();
+      } else if (streamFrameRef.current !== null) {
         cancelAnimationFrame(streamFrameRef.current);
         streamFrameRef.current = null;
       }
@@ -1509,12 +1526,35 @@ export function ChatDesk({
 
   const stop = () => {
     pendingSendRef.current = null;
+    flushStreamBuffers();
+    const assistantId = activeAssistantIdRef.current;
+    const threadId = currentRef.current?.id ?? current?.id;
+    const runId = runRef.current;
+    if (assistantId) {
+      setMessages((m) =>
+        m.map((x) => {
+          if (x.id !== assistantId) return x;
+          const normalizedText = normalizeCitationMarkers(x.text);
+          const filteredCitations = x.citations?.length
+            ? filterReferencedCitations(normalizedText, x.citations)
+            : x.citations;
+          return {
+            ...x,
+            text: normalizedText,
+            citations: filteredCitations,
+            status: "cancelled",
+          };
+        }),
+      );
+    }
+    setLiveReasoning("");
+    setLiveSummary("");
+    setLiveUsage(null);
     abortRef.current?.abort();
-    if (current && runRef.current)
-      void fetch(apiBase + "/threads/" + current.id + "/runs/" + runRef.current, {
+    if (threadId && runId)
+      void fetch(apiBase + "/threads/" + threadId + "/runs/" + runId, {
         method: "DELETE",
-      });
-    if (current) void open(current.id, false, true);
+      }).catch(() => {});
   };
 
   const togglePin = async (thread: Thread) => {
@@ -1563,6 +1603,7 @@ export function ChatDesk({
   const hasVerifiedModel = models.some((m) => m.status === "verified");
   const mobileOpen = isMobile && mobileHistoryOpen;
   const deskItems = desk.items;
+  const deskItemsById = desk.itemsById;
   const deskStatus = desk.status;
   const deskReady = desk.ready;
   const library = useMemo(
@@ -1570,6 +1611,7 @@ export function ChatDesk({
       tutor && current && courseHref
         ? {
             items: deskItems,
+            itemsById: deskItemsById,
             status: deskStatus,
             ready: deskReady,
             save: (item: Parameters<typeof deskRef.current.save>[0]) =>
@@ -1581,7 +1623,7 @@ export function ChatDesk({
             review: courseHref + "?view=review",
           }
         : undefined,
-    [tutor, current, courseHref, deskItems, deskStatus, deskReady],
+    [tutor, current, courseHref, deskItems, deskItemsById, deskStatus, deskReady],
   );
   const showTopbar = !embedded || isMobile || desktopHistoryCollapsed || Boolean(current);
   const ShellTag = embedded ? "div" : "main";
