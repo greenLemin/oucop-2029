@@ -11,6 +11,7 @@ import {
   HOURLY_CRON,
   isDryRunEnabled,
   SAFE_SUBREQUEST_BUDGET,
+  reconcileChatAttachmentsR2,
   reconcileFinalsR2,
   REPORT_RETENTION_GRACE_MS,
   resolveGcMode,
@@ -113,6 +114,7 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
   mutations = 0;
   requests = 0;
   onGuestActiveCheck?: () => void;
+  onChatR2ActiveCheck?: () => void;
 
   prepare(sql: string): FakeStatement {
     return new FakeStatement(this, sql);
@@ -349,6 +351,21 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       if (changes > 0) this.mutations += changes;
       return { results: [], meta: { changes }, success: true };
     }
+    if (sql.startsWith("SELECT object_key FROM chat_attachments WHERE object_key IN (")) {
+      this.onChatR2ActiveCheck?.();
+      const keys = new Set(args as string[]);
+      const rows = this.chatAttachments
+        .filter((a) => a.object_key !== null && keys.has(a.object_key))
+        .map((a) => ({ object_key: a.object_key }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
+    if (sql.startsWith("SELECT object_key FROM chat_vector_shards WHERE object_key IN (")) {
+      const keys = new Set(args as string[]);
+      const rows = this.chatVectorShards
+        .filter((v) => keys.has(v.object_key))
+        .map((v) => ({ object_key: v.object_key }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
     if (sql.startsWith("SELECT a.id, a.object_key FROM chat_attachments a LEFT JOIN chat_upload_sessions s")) {
       const [cutoff, limit] = args as [number, number];
       const sessionIds = new Set(this.chatUploadSessions.map((s) => s.attachment_id));
@@ -435,6 +452,7 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
 type FakeR2Entry = {
   key: string;
   customMetadata?: Record<string, string>;
+  uploaded?: Date;
 };
 
 class FakeR2Bucket implements StorageGcBucket {
@@ -452,8 +470,8 @@ class FakeR2Bucket implements StorageGcBucket {
     this.events = events;
   }
 
-  put(key: string, customMetadata?: Record<string, string>) {
-    this.objects.set(key, { key, customMetadata });
+  put(key: string, customMetadata?: Record<string, string>, uploaded?: Date) {
+    this.objects.set(key, { key, customMetadata, uploaded });
   }
 
   async list(options?: StorageGcR2ListOptions): Promise<R2Objects> {
@@ -478,6 +496,7 @@ class FakeR2Bucket implements StorageGcBucket {
         ({
           key: entry.key,
           ...(includeCustom && entry.customMetadata ? { customMetadata: entry.customMetadata } : {}),
+          ...(entry.uploaded ? { uploaded: entry.uploaded } : {}),
         }) as R2Object,
     );
     const lastKey = slice[slice.length - 1]?.key;
@@ -1623,6 +1642,127 @@ async function main() {
     assert.ok(bucket.objects.has(activeKey), "active catalog PDF preserved across daily runs");
     assert.ok(bucket.objects.has(activeSnapshot), "active corpus snapshot preserved across daily runs");
     assert.equal(bucket.objects.size, 2, "only active catalog PDF and corpus snapshot remain");
+  }
+
+  // 14. reconcileChatAttachmentsR2 deletes old unreferenced guest-chat/ and private-chat/ objects while sparing active/recent ones
+  {
+    const chatNow = 1_800_500_000_000;
+    const oldDate = new Date(chatNow - CHAT_UPLOAD_LEASE_MS - 60_000);
+    const boundaryDate = new Date(chatNow - CHAT_UPLOAD_LEASE_MS);
+    const recentDate = new Date(chatNow - 5 * 60 * 1000);
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+
+    const activeGuestKey = "guest-chat/u1/active-att";
+    const activePrivateKey = "private-chat/u2/active-att";
+    const activeShardKey = `${activePrivateKey}/vectors/qwen/0`;
+    const recentGuestKey = "guest-chat/u1/recent-upload";
+    const boundaryPrivateKey = "private-chat/u2/boundary-upload";
+    const noTimestampKey = "private-chat/u2/no-uploaded-date";
+    const orphanGuestKey = "guest-chat/u1/orphan-att";
+    const orphanGuestShardKey = "guest-chat/u1/orphan-att/vectors/qwen/0";
+    const orphanPrivateKey = "private-chat/u2/orphan-att";
+    const orphanPrivateShardKey = "private-chat/u2/orphan-att/vectors/qwen/8";
+
+    db.chatAttachments.push(
+      {
+        id: "active-guest",
+        thread_id: "t-g",
+        user_id: "guest:1",
+        object_key: activeGuestKey,
+        status: "ready",
+        created_at: oldDate.getTime(),
+      },
+      {
+        id: "active-private",
+        thread_id: "t-p",
+        user_id: "owner",
+        object_key: activePrivateKey,
+        status: "ready",
+        created_at: oldDate.getTime(),
+      },
+    );
+    db.chatVectorShards.push({
+      attachment_id: "active-private",
+      model: "qwen",
+      ordinal: 0,
+      object_key: activeShardKey,
+    });
+
+    bucket.put(activeGuestKey, undefined, oldDate);
+    bucket.put(activePrivateKey, undefined, oldDate);
+    bucket.put(activeShardKey, undefined, oldDate);
+    bucket.put(recentGuestKey, undefined, recentDate);
+    bucket.put(boundaryPrivateKey, undefined, boundaryDate);
+    bucket.put(noTimestampKey); // missing uploaded date -> fail-closed
+    bucket.put(orphanGuestKey, undefined, oldDate);
+    bucket.put(orphanGuestShardKey, undefined, oldDate);
+    bucket.put(orphanPrivateKey, undefined, oldDate);
+    bucket.put(orphanPrivateShardKey, undefined, oldDate);
+
+    // Dry-run counts orphans without deleting
+    const { logger } = makeSilentLogger();
+    const drySummary = await runStorageGc(
+      { db, bucket },
+      {
+        cron: DAILY_CRON,
+        dryRun: true,
+        now: chatNow,
+        finalsAllowlist: new Set(["finals/x/doc/" + "a".repeat(64) + ".pdf"]),
+        logger,
+      },
+    );
+    assert.equal(drySummary.errors, 0);
+    assert.equal(drySummary.counts.chatAttachmentR2OrphansDeleted, 4, "dry-run detects 4 chat R2 orphans");
+    assert.equal(bucket.objects.size, 10, "dry-run does not delete any R2 objects");
+
+    // Live daily run deletes only the 4 old unreferenced objects within subrequest budget
+    const dbBefore = db.requests;
+    const r2Before = bucket.requests;
+    const liveSummary = await runStorageGc(
+      { db, bucket },
+      {
+        cron: DAILY_CRON,
+        dryRun: false,
+        now: chatNow,
+        finalsAllowlist: new Set(["finals/x/doc/" + "a".repeat(64) + ".pdf"]),
+        logger,
+      },
+    );
+    const actualRequests = db.requests - dbBefore + (bucket.requests - r2Before);
+    assert.equal(liveSummary.errors, 0);
+    assert.equal(liveSummary.counts.chatAttachmentR2OrphansDeleted, 4);
+    assert.ok(liveSummary.subrequests <= SAFE_SUBREQUEST_BUDGET);
+    assert.equal(actualRequests, liveSummary.subrequests, "chat R2 reconciliation subrequests accurately tracked");
+    assert.ok(!bucket.objects.has(orphanGuestKey), "orphan guest attachment deleted");
+    assert.ok(!bucket.objects.has(orphanGuestShardKey), "orphan guest vector shard deleted");
+    assert.ok(!bucket.objects.has(orphanPrivateKey), "orphan private attachment deleted");
+    assert.ok(!bucket.objects.has(orphanPrivateShardKey), "orphan private vector shard deleted");
+    assert.ok(bucket.objects.has(activeGuestKey), "active guest attachment spared");
+    assert.ok(bucket.objects.has(activePrivateKey), "active private attachment spared");
+    assert.ok(bucket.objects.has(activeShardKey), "active vector shard spared");
+    assert.ok(bucket.objects.has(recentGuestKey), "recent upload spared");
+    assert.ok(bucket.objects.has(boundaryPrivateKey), "boundary-age upload spared");
+    assert.ok(bucket.objects.has(noTimestampKey), "object without uploaded timestamp spared");
+
+    // Fail-closed when DB lookup throws during reconcileChatAttachmentsR2
+    const orphanAfterErr = "private-chat/u2/fail-closed-orphan";
+    bucket.put(orphanAfterErr, undefined, oldDate);
+    db.onChatR2ActiveCheck = () => {
+      throw new Error("Simulated DB outage during chat R2 check");
+    };
+    const errResult = await reconcileChatAttachmentsR2(
+      db,
+      bucket,
+      chatNow,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS },
+      undefined,
+      logger,
+    );
+    assert.equal(errResult.deleted, 0, "no objects deleted when DB active check fails");
+    assert.equal(errResult.errors, 2, "DB check errors counted across both prefixes");
+    assert.ok(bucket.objects.has(orphanAfterErr), "object spared when DB active check fails");
   }
 
   console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");

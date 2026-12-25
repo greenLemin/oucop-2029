@@ -331,23 +331,17 @@ export async function deleteThread(owner: string, id: string) {
     )
     .bind(id, owner, id, owner)
     .all<{ object_key: string }>();
+  let uploads: Array<{ object_key: string; upload_id: string }> = [];
   try {
-    const uploads = await db()
-      .prepare(
-        `SELECT a.object_key,s.upload_id FROM chat_upload_sessions s
+    uploads = (
+      await db()
+        .prepare(
+          `SELECT a.object_key,s.upload_id FROM chat_upload_sessions s
       JOIN chat_attachments a ON a.id=s.attachment_id WHERE a.thread_id=? AND a.user_id=? AND s.state != 'complete'`,
-      )
-      .bind(id, owner)
-      .all<{ object_key: string; upload_id: string }>();
-    for (const { object_key, upload_id } of uploads.results) {
-      if (!(await bucket().head(object_key))) {
-        await abortMultipartUploadIfExists(object_key, upload_id);
-      }
-    }
-    for (let i = 0; i < results.length; i += 1000)
-      await bucket().delete(
-        results.slice(i, i + 1000).map(({ object_key }) => object_key),
-      );
+        )
+        .bind(id, owner)
+        .all<{ object_key: string; upload_id: string }>()
+    ).results;
     await db().batch([
       db()
         .prepare(
@@ -403,6 +397,32 @@ export async function deleteThread(owner: string, id: string) {
       .bind(id, owner)
       .run();
     throw error;
+  }
+  for (const { object_key, upload_id } of uploads) {
+    try {
+      await abortMultipartUploadIfExists(object_key, upload_id);
+    } catch (error) {
+      console.warn("chat_thread_multipart_abort_failed", {
+        threadId: id,
+        objectKey: object_key,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  const r2Keys = [
+    ...new Set(results.map(({ object_key }) => object_key).filter(Boolean)),
+  ];
+  for (let i = 0; i < r2Keys.length; i += 1000) {
+    const chunk = r2Keys.slice(i, i + 1000);
+    try {
+      await bucket().delete(chunk);
+    } catch (error) {
+      console.warn("chat_thread_r2_delete_failed", {
+        threadId: id,
+        count: chunk.length,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 }
 
