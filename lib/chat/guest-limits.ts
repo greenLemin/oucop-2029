@@ -1,6 +1,9 @@
 import { config, db } from "@/lib/finals/db";
 
+export type ChatQuotaTier = "guest" | "tutor-account" | "private-chat";
+
 export const GUEST_OWNER_LIKE = "tutor:%:guest:%";
+export const TUTOR_ACCOUNT_OWNER_LIKE = "tutor:%:account:%";
 export const GUEST_CHAT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const GUEST_UPLOAD_RESERVATION_TTL_MS = 60 * 60 * 1000;
 
@@ -63,9 +66,251 @@ export function guestMaxGlobalTranscriptChars() {
   );
 }
 
+export function tutorAccountMaxThreads() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_THREADS, 25);
+}
+
+export function tutorAccountMaxGlobalThreads() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_GLOBAL_THREADS, 10_000);
+}
+
+export function tutorAccountMaxSkills() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_SKILLS, 25);
+}
+
+export function tutorAccountMaxGlobalSkills() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_GLOBAL_SKILLS, 10_000);
+}
+
+export function tutorAccountMaxFiles() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_FILES, 25);
+}
+
+export function tutorAccountMaxGlobalFiles() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_GLOBAL_FILES, 10_000);
+}
+
+export function tutorAccountMaxFileBytes() {
+  return configuredLimit(
+    config.FINALS_TUTOR_CHAT_MAX_FILE_BYTES,
+    25 * 1024 * 1024,
+  );
+}
+
+export function tutorAccountMaxOwnerBytes() {
+  return configuredLimit(
+    config.FINALS_TUTOR_CHAT_MAX_OWNER_BYTES,
+    100 * 1024 * 1024,
+  );
+}
+
+export function tutorAccountMaxGlobalBytes() {
+  return configuredLimit(
+    config.FINALS_TUTOR_CHAT_MAX_GLOBAL_BYTES,
+    2 * 1024 * 1024 * 1024,
+  );
+}
+
+export function tutorAccountMaxExtractPages() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_EXTRACT_PAGES, 100);
+}
+
+export function tutorAccountMaxAttachmentChunks() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_ATTACHMENT_CHUNKS, 1_000);
+}
+
+export function tutorAccountMaxChunks() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_CHUNKS, 2_500);
+}
+
+export function tutorAccountMaxChunkChars() {
+  return configuredLimit(
+    config.FINALS_TUTOR_CHAT_MAX_CHUNK_CHARS,
+    10_000_000,
+  );
+}
+
+export function tutorAccountMaxGlobalChunks() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_GLOBAL_CHUNKS, 500_000);
+}
+
+export function tutorAccountMaxGlobalChunkChars() {
+  return configuredLimit(
+    config.FINALS_TUTOR_CHAT_MAX_GLOBAL_CHUNK_CHARS,
+    200_000_000,
+  );
+}
+
+export function tutorAccountMaxMessageChars() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_MESSAGE_CHARS, 32_000);
+}
+
+export function tutorAccountMaxStudyContextChars() {
+  return configuredLimit(
+    config.FINALS_TUTOR_CHAT_MAX_STUDY_CONTEXT_CHARS,
+    16_000,
+  );
+}
+
+export function tutorAccountMaxMessages() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_MESSAGES, 2_000);
+}
+
+export function tutorAccountMaxTranscriptChars() {
+  return configuredLimit(
+    config.FINALS_TUTOR_CHAT_MAX_TRANSCRIPT_CHARS,
+    12_000_000,
+  );
+}
+
+export function tutorAccountMaxGlobalMessages() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_GLOBAL_MESSAGES, 200_000);
+}
+
+export function tutorAccountMaxGlobalTranscriptChars() {
+  return configuredLimit(
+    config.FINALS_TUTOR_CHAT_MAX_GLOBAL_MESSAGE_CHARS,
+    200_000_000,
+  );
+}
+
+export function tutorAccountMaxAnswerChars() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_ANSWER_CHARS, 64_000);
+}
+
+export function tutorAccountMaxReasoningChars() {
+  return configuredLimit(config.FINALS_TUTOR_CHAT_MAX_REASONING_CHARS, 64_000);
+}
+
+function escapeLike(value: string) {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
+
+// Match all course-scoped tutor principals belonging to one signed-in account.
+export function tutorAccountOwnerLike(ownerOrUserId: string) {
+  const marker = ":account:";
+  const idx = ownerOrUserId.indexOf(marker);
+  const userId = idx >= 0 ? ownerOrUserId.slice(idx + marker.length) : ownerOrUserId;
+  return "tutor:%:account:" + escapeLike(userId);
+}
+
+export type OwnerMatcher = {
+  sql: string;
+  value: string;
+};
+
+export function ownerMatcherForTier(
+  tier: "guest" | "tutor-account",
+  owner: string,
+  column: string,
+): OwnerMatcher {
+  if (tier === "tutor-account") {
+    return {
+      sql: `${column} LIKE ? ESCAPE '\\'`,
+      value: tutorAccountOwnerLike(owner),
+    };
+  }
+  return { sql: `${column} = ?`, value: owner };
+}
+
+export type TierQuotaPolicy = {
+  tier: "guest" | "tutor-account";
+  r2Prefix: "guest-chat" | "tutor-chat";
+  globalOwnerLike: string;
+  maxThreads: number;
+  maxGlobalThreads: number;
+  maxSkills: number;
+  maxGlobalSkills: number;
+  maxFiles: number;
+  maxGlobalFiles: number | null;
+  maxFileBytes: number;
+  maxOwnerBytes: number;
+  maxGlobalBytes: number;
+  maxExtractOffset: number;
+  maxExtractPages: number;
+  maxAttachmentChunks: number;
+  maxChunks: number;
+  maxChunkChars: number;
+  maxGlobalChunks: number;
+  maxGlobalChunkChars: number;
+  maxMessageChars: number;
+  maxStudyContextChars: number;
+  maxMessages: number;
+  maxTranscriptChars: number;
+  maxGlobalMessages: number;
+  maxGlobalTranscriptChars: number;
+  maxAnswerChars: number;
+  maxReasoningChars: number;
+};
+
+export function quotaPolicyForTier(tier: ChatQuotaTier): TierQuotaPolicy | null {
+  if (tier === "private-chat") return null;
+  if (tier === "guest") {
+    return {
+      tier: "guest",
+      r2Prefix: "guest-chat",
+      globalOwnerLike: GUEST_OWNER_LIKE,
+      maxThreads: GUEST_MAX_THREADS,
+      maxGlobalThreads: guestMaxGlobalThreads(),
+      maxSkills: GUEST_MAX_SKILLS,
+      maxGlobalSkills: guestMaxGlobalSkills(),
+      maxFiles: GUEST_MAX_FILES,
+      maxGlobalFiles: null,
+      maxFileBytes: GUEST_MAX_FILE_BYTES,
+      maxOwnerBytes: GUEST_MAX_OWNER_BYTES,
+      maxGlobalBytes: guestMaxGlobalBytes(),
+      maxExtractOffset: GUEST_MAX_EXTRACT_OFFSET,
+      maxExtractPages: GUEST_MAX_EXTRACT_PAGES,
+      maxAttachmentChunks: GUEST_MAX_CHUNKS,
+      maxChunks: GUEST_MAX_CHUNKS,
+      maxChunkChars: GUEST_MAX_CHUNK_CHARS,
+      maxGlobalChunks: guestMaxGlobalChunks(),
+      maxGlobalChunkChars: guestMaxGlobalChunkChars(),
+      maxMessageChars: GUEST_MAX_MESSAGE_CHARS,
+      maxStudyContextChars: GUEST_MAX_STUDY_CONTEXT_CHARS,
+      maxMessages: GUEST_MAX_MESSAGES,
+      maxTranscriptChars: GUEST_MAX_TRANSCRIPT_CHARS,
+      maxGlobalMessages: guestMaxGlobalMessages(),
+      maxGlobalTranscriptChars: guestMaxGlobalTranscriptChars(),
+      maxAnswerChars: GUEST_MAX_ANSWER_CHARS,
+      maxReasoningChars: GUEST_MAX_REASONING_CHARS,
+    };
+  }
+  const maxAttachmentChunks = tutorAccountMaxAttachmentChunks();
+  return {
+    tier: "tutor-account",
+    r2Prefix: "tutor-chat",
+    globalOwnerLike: TUTOR_ACCOUNT_OWNER_LIKE,
+    maxThreads: tutorAccountMaxThreads(),
+    maxGlobalThreads: tutorAccountMaxGlobalThreads(),
+    maxSkills: tutorAccountMaxSkills(),
+    maxGlobalSkills: tutorAccountMaxGlobalSkills(),
+    maxFiles: tutorAccountMaxFiles(),
+    maxGlobalFiles: tutorAccountMaxGlobalFiles(),
+    maxFileBytes: tutorAccountMaxFileBytes(),
+    maxOwnerBytes: tutorAccountMaxOwnerBytes(),
+    maxGlobalBytes: tutorAccountMaxGlobalBytes(),
+    maxExtractOffset: maxAttachmentChunks - 1,
+    maxExtractPages: tutorAccountMaxExtractPages(),
+    maxAttachmentChunks,
+    maxChunks: tutorAccountMaxChunks(),
+    maxChunkChars: tutorAccountMaxChunkChars(),
+    maxGlobalChunks: tutorAccountMaxGlobalChunks(),
+    maxGlobalChunkChars: tutorAccountMaxGlobalChunkChars(),
+    maxMessageChars: tutorAccountMaxMessageChars(),
+    maxStudyContextChars: tutorAccountMaxStudyContextChars(),
+    maxMessages: tutorAccountMaxMessages(),
+    maxTranscriptChars: tutorAccountMaxTranscriptChars(),
+    maxGlobalMessages: tutorAccountMaxGlobalMessages(),
+    maxGlobalTranscriptChars: tutorAccountMaxGlobalTranscriptChars(),
+    maxAnswerChars: tutorAccountMaxAnswerChars(),
+    maxReasoningChars: tutorAccountMaxReasoningChars(),
+  };
+}
+
 // study_batch serializes batches containing this marker with the existing
 // pg_advisory_xact_lock(290010) used by finals_ai_admissions. The no-op insert
-// lets guest quota check+write batches run serially in one transaction without
+// lets tutor quota check+write batches run serially in one transaction without
 // requiring a schema migration.
 export function guestQuotaLock() {
   return db()
@@ -76,7 +321,7 @@ export function guestQuotaLock() {
 }
 
 // Stale upload reservations (abandoned direct uploads or multipart sessions
-// older than the one-hour lease) do not count against guest quotas.
+// older than the one-hour lease) do not count against tutor quotas.
 export function activeGuestAttachmentSql(alias = "a") {
   return `(${alias}.status != 'uploading' OR EXISTS (
     SELECT 1 FROM chat_upload_sessions s
@@ -92,7 +337,7 @@ export function activeGuestAttachmentSql(alias = "a") {
 export type QuotaSql = { sql: string; args: unknown[] };
 
 function transcriptCharsSql(
-  op: "=" | "LIKE",
+  ownerPredicate: string,
   ownerValue: string,
   excludeMessageId: string | undefined,
   args: unknown[],
@@ -100,24 +345,74 @@ function transcriptCharsSql(
   const exclude = excludeMessageId ? " AND m.id<>?" : "";
   const messages =
     `(SELECT COALESCE(SUM(length(m.text)+length(m.payload)+length(COALESCE(m.citations,''))+length(COALESCE(m.usage,''))),0) FROM chat_messages m ` +
-    `JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id ${op} ?${exclude})`;
+    `JOIN chat_threads t ON t.id=m.thread_id WHERE ${ownerPredicate}${exclude})`;
   args.push(ownerValue);
   if (excludeMessageId) args.push(excludeMessageId);
   const reasoning =
     `(SELECT COALESCE(SUM(length(r.content)+length(r.summary)),0) ` +
     `FROM chat_message_reasoning r JOIN chat_messages m ON m.id=r.message_id ` +
-    `JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id ${op} ?${exclude})`;
+    `JOIN chat_threads t ON t.id=m.thread_id WHERE ${ownerPredicate}${exclude})`;
   args.push(ownerValue);
   if (excludeMessageId) args.push(excludeMessageId);
   const runs =
     `(SELECT COALESCE(SUM(length(cr.payload)),0) FROM chat_runs cr ` +
-    `JOIN chat_threads t ON t.id=cr.thread_id WHERE t.owner_id ${op} ?)`;
+    `JOIN chat_threads t ON t.id=cr.thread_id WHERE ${ownerPredicate})`;
   args.push(ownerValue);
   const quizzes =
     `(SELECT COALESCE(SUM(length(q.payload)),0) FROM chat_quizzes q ` +
-    `JOIN chat_threads t ON t.id=q.thread_id WHERE t.owner_id ${op} ?)`;
+    `JOIN chat_threads t ON t.id=q.thread_id WHERE ${ownerPredicate})`;
   args.push(ownerValue);
   return `(${messages}+${reasoning}+${runs}+${quizzes})`;
+}
+
+export function beginRunQuotaSql(
+  tier: "guest" | "tutor-account",
+  owner: string,
+  incomingMessages: number,
+  incomingChars: number,
+): QuotaSql {
+  const policy = quotaPolicyForTier(tier)!;
+  const ownerMatch = ownerMatcherForTier(tier, owner, "t.owner_id");
+  const args: unknown[] = [];
+  const clauses: string[] = [];
+  clauses.push(
+    `(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${ownerMatch.sql})+?<=?`,
+  );
+  args.push(ownerMatch.value, incomingMessages, policy.maxMessages);
+  clauses.push(
+    `(${transcriptCharsSql(ownerMatch.sql, ownerMatch.value, undefined, args)})+?<=?`,
+  );
+  args.push(incomingChars, policy.maxTranscriptChars);
+  clauses.push(
+    "(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id LIKE ?)+?<=?",
+  );
+  args.push(policy.globalOwnerLike, incomingMessages, policy.maxGlobalMessages);
+  clauses.push(
+    `(${transcriptCharsSql("t.owner_id LIKE ?", policy.globalOwnerLike, undefined, args)})+?<=?`,
+  );
+  args.push(incomingChars, policy.maxGlobalTranscriptChars);
+  return { sql: clauses.join(" AND "), args };
+}
+
+export function saveRunQuotaSql(
+  tier: "guest" | "tutor-account",
+  owner: string,
+  incomingChars: number,
+  excludeMessageId: string,
+): QuotaSql {
+  const policy = quotaPolicyForTier(tier)!;
+  const ownerMatch = ownerMatcherForTier(tier, owner, "t.owner_id");
+  const args: unknown[] = [];
+  const clauses: string[] = [];
+  clauses.push(
+    `(${transcriptCharsSql(ownerMatch.sql, ownerMatch.value, excludeMessageId, args)})+?<=?`,
+  );
+  args.push(incomingChars, policy.maxTranscriptChars);
+  clauses.push(
+    `(${transcriptCharsSql("t.owner_id LIKE ?", policy.globalOwnerLike, excludeMessageId, args)})+?<=?`,
+  );
+  args.push(incomingChars, policy.maxGlobalTranscriptChars);
+  return { sql: clauses.join(" AND "), args };
 }
 
 export function guestBeginRunQuotaSql(
@@ -125,25 +420,7 @@ export function guestBeginRunQuotaSql(
   incomingMessages: number,
   incomingChars: number,
 ): QuotaSql {
-  const args: unknown[] = [];
-  const clauses: string[] = [];
-  clauses.push(
-    "(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id=?)+?<=?",
-  );
-  args.push(owner, incomingMessages, GUEST_MAX_MESSAGES);
-  clauses.push(
-    `(${transcriptCharsSql("=", owner, undefined, args)})+?<=?`,
-  );
-  args.push(incomingChars, GUEST_MAX_TRANSCRIPT_CHARS);
-  clauses.push(
-    "(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE t.owner_id LIKE ?)+?<=?",
-  );
-  args.push(GUEST_OWNER_LIKE, incomingMessages, guestMaxGlobalMessages());
-  clauses.push(
-    `(${transcriptCharsSql("LIKE", GUEST_OWNER_LIKE, undefined, args)})+?<=?`,
-  );
-  args.push(incomingChars, guestMaxGlobalTranscriptChars());
-  return { sql: clauses.join(" AND "), args };
+  return beginRunQuotaSql("guest", owner, incomingMessages, incomingChars);
 }
 
 export function guestSaveRunQuotaSql(
@@ -151,15 +428,5 @@ export function guestSaveRunQuotaSql(
   incomingChars: number,
   excludeMessageId: string,
 ): QuotaSql {
-  const args: unknown[] = [];
-  const clauses: string[] = [];
-  clauses.push(
-    `(${transcriptCharsSql("=", owner, excludeMessageId, args)})+?<=?`,
-  );
-  args.push(incomingChars, GUEST_MAX_TRANSCRIPT_CHARS);
-  clauses.push(
-    `(${transcriptCharsSql("LIKE", GUEST_OWNER_LIKE, excludeMessageId, args)})+?<=?`,
-  );
-  args.push(incomingChars, guestMaxGlobalTranscriptChars());
-  return { sql: clauses.join(" AND "), args };
+  return saveRunQuotaSql("guest", owner, incomingChars, excludeMessageId);
 }

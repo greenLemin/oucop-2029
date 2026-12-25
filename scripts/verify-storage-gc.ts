@@ -1673,17 +1673,17 @@ async function main() {
     const bucket = new FakeR2Bucket(db.events);
 
     const activeGuestKey = "guest-chat/u1/active-att";
-    const activePrivateKey = "private-chat/u2/active-att";
     const activeTutorKey = "tutor-chat/u3/active-att";
+    const activePrivateKey = "private-chat/u2/active-att";
     const activeShardKey = `${activePrivateKey}/vectors/qwen/0`;
     const recentGuestKey = "guest-chat/u1/recent-upload";
     const boundaryPrivateKey = "private-chat/u2/boundary-upload";
     const noTimestampKey = "private-chat/u2/no-uploaded-date";
     const orphanGuestKey = "guest-chat/u1/orphan-att";
     const orphanGuestShardKey = "guest-chat/u1/orphan-att/vectors/qwen/0";
+    const orphanTutorKey = "tutor-chat/u3/orphan-att";
     const orphanPrivateKey = "private-chat/u2/orphan-att";
     const orphanPrivateShardKey = "private-chat/u2/orphan-att/vectors/qwen/8";
-    const orphanTutorKey = "tutor-chat/u3/orphan-att";
     const orphanTutorShardKey = "tutor-chat/u3/orphan-att/vectors/qwen/0";
 
     db.chatAttachments.push(

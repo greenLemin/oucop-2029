@@ -883,7 +883,7 @@ for (const [idx, err] of missingErrors.entries()) {
     bucketState.failNextDbBatch = new Error("Simulated indexing DB failure");
     bucketState.deleteBehavior = { kind: "throw", error: new Error("R2 cleanup 503") };
     await assert.rejects(
-      () => uploadAttachment(req, uploadThread, OWNER, false),
+      () => uploadAttachment(req, uploadThread, OWNER, "private-chat"),
       /Simulated indexing DB failure/,
     );
     const remainingAtts = sqlite

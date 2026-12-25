@@ -18,10 +18,10 @@ export const SAFE_SUBREQUEST_BUDGET = 45;
 export const CATALOG_LOADER_SUBREQUESTS = 2;
 
 export const STEP_SUBREQUEST_CAPS = {
-  ai: 5,
+  ai: 3,
   guestSteps: 8,
   chatUploads: 11,
-  reports: 3,
+  reports: 2,
   finalsR2: 6,
   guestR2: 6,
   chatR2: 9,
