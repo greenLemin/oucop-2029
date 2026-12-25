@@ -63,7 +63,7 @@ export function ObjectivesMatrix({
   const [activeFilter, setActiveFilter] = useState<ObjectiveFilter>("all");
   const [query, setQuery] = useState("");
   const [manualExpanded, setManualExpanded] = useState<Record<string, boolean>>({});
-  const [searchCollapsed, setSearchCollapsed] = useState<Record<string, boolean>>({});
+  const [filteredCollapsed, setFilteredCollapsed] = useState<Record<string, boolean>>({});
 
   const summary = useMemo(() => summarizeCourseMastery(items), [items]);
   const groups = useMemo(
@@ -83,14 +83,20 @@ export function ObjectivesMatrix({
     { value: "mastered", label: "Mastered", count: summary.mastered },
   ];
 
+  function handleFilterChange(next: ObjectiveFilter) {
+    if (next === activeFilter) return;
+    setActiveFilter(next);
+    setFilteredCollapsed({});
+  }
+
   function handleQueryChange(next: string) {
     setQuery(next);
-    setSearchCollapsed({});
+    setFilteredCollapsed({});
   }
 
   function toggleTopic(topic: string, currentlyOpen: boolean) {
-    if (hasSearch) {
-      setSearchCollapsed((current) => ({ ...current, [topic]: currentlyOpen }));
+    if (hasActiveFilters) {
+      setFilteredCollapsed((current) => ({ ...current, [topic]: currentlyOpen }));
     } else {
       setManualExpanded((current) => ({ ...current, [topic]: !currentlyOpen }));
     }
@@ -99,7 +105,7 @@ export function ObjectivesMatrix({
   function resetFilters() {
     setActiveFilter("all");
     setQuery("");
-    setSearchCollapsed({});
+    setFilteredCollapsed({});
   }
 
   return (
@@ -147,7 +153,7 @@ export function ObjectivesMatrix({
               type="button"
               className={styles.filterChip}
               aria-pressed={activeFilter === chip.value}
-              onClick={() => setActiveFilter(chip.value)}
+              onClick={() => handleFilterChange(chip.value)}
             >
               {chip.label} · {chip.count}
             </button>
@@ -206,8 +212,8 @@ export function ObjectivesMatrix({
       ) : (
         <div className={styles.groups}>
           {groups.map((group, index) => {
-            const isOpen = hasSearch
-              ? searchCollapsed[group.topic] !== true
+            const isOpen = hasActiveFilters
+              ? filteredCollapsed[group.topic] !== true
               : (manualExpanded[group.topic] ?? index === 0);
             const contentId = `${baseId}-topic-${index}`;
             const accuracyText =
@@ -228,7 +234,14 @@ export function ObjectivesMatrix({
                       className={`${styles.chevron} ${isOpen ? styles.chevronOpen : ""}`}
                       aria-hidden="true"
                     />
-                    <span className={styles.topicTitle}>{group.topic}</span>
+                    <span className={styles.topicTitleContent}>
+                      <span className={styles.topicTitle}>{group.topic}</span>
+                      {hasActiveFilters && (
+                        <span className={styles.matchCount}>
+                          {group.visibleItems.length} of {group.totalCount} shown
+                        </span>
+                      )}
+                    </span>
                   </span>
 
                   <span className={styles.bars}>
@@ -294,7 +307,7 @@ export function ObjectivesMatrix({
                           </div>
 
                           <div className={styles.actions}>
-                            {showDrill ? (
+                            {showDrill && (
                               <button
                                 type="button"
                                 className={styles.practiceButton}
@@ -303,16 +316,13 @@ export function ObjectivesMatrix({
                               >
                                 Practice
                               </button>
-                            ) : (
-                              <>
-                                <a className={styles.fallbackButton} href={aiHref}>
-                                  Build AI exam
-                                </a>
-                                <a className={styles.tutorLink} href={tutorHref}>
-                                  Ask Tutor
-                                </a>
-                              </>
                             )}
+                            <a className={styles.secondaryAction} href={aiHref}>
+                              Build AI exam
+                            </a>
+                            <a className={styles.secondaryAction} href={tutorHref}>
+                              Ask Tutor
+                            </a>
                           </div>
                         </li>
                       );
