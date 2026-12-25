@@ -16,6 +16,7 @@ import {
   exportGuestAIImports,
   exportGuestAttempts,
   exportGuestDrillAttempts,
+  getGuestAttempt,
   guestCourseReadiness,
   guestDashboard,
   guestReadinessProjection,
@@ -26,7 +27,7 @@ import {
   startGuestDrill,
   updateGuestAttempt,
 } from "../lib/finals/guest-store";
-import type { GuestReadinessProjection, GuestRecord, GuestReviewItem } from "../lib/finals/guest-store";
+import type { GuestReadinessProjection, GuestRecord, GuestReviewFlagRecord, GuestReviewItem } from "../lib/finals/guest-store";
 import type { Question } from "../lib/finals/types";
 import { dueDrillTitle } from "../lib/finals/review-constants";
 
@@ -638,6 +639,28 @@ function prepareV4Database(fake: ReturnType<typeof createFakeIndexedDB>): Promis
     req.onerror = () => reject(req.error);
   });
 }
+function prepareV5Database(fake: ReturnType<typeof createFakeIndexedDB>): Promise<FakeDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = fake.indexedDB.open("p2-finals-guest-v1", 5);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      const attempts = db.createObjectStore("attempts", { keyPath: "id" });
+      attempts.createIndex("course", "course");
+      attempts.createIndex("updatedAt", "updatedAt");
+      attempts.createIndex("guestAIId", "guestAIId");
+      for (const name of ["guest-ai", "guest-tutor"]) {
+        const store = db.createObjectStore(name, { keyPath: "id" });
+        store.createIndex("course", "course");
+        store.createIndex("updatedAt", "updatedAt");
+      }
+      const readiness = db.createObjectStore("guest-readiness", { keyPath: "id" });
+      readiness.createIndex("course", "course");
+      db.createObjectStore("guest-readiness-meta", { keyPath: "key" });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
 function putRaw(fake: ReturnType<typeof createFakeIndexedDB>, storeName: string, values: Record<string, unknown>[]) {
   return new Promise<void>((resolve, reject) => {
     const db = fake.databases.get("p2-finals-guest-v1");
@@ -683,7 +706,8 @@ function pause() {
     assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: expected },
       "v4 to v5 upgrade backfills readiness from legacy attempts");
     const upgraded = fake.databases.get("p2-finals-guest-v1")!;
-    assert.equal(upgraded.version, 5, "readiness migration upgrades to schema v5");
+    assert.equal(upgraded.version, 6, "readiness migration upgrades to schema v6");
+    assert.ok(upgraded.stores.has("guest-review-flags"), "migration creates guest-review-flags store");
     const readinessStore = upgraded.stores.get("guest-readiness")!;
     assert.equal(readinessStore.data.size, 1, "only submitted legacy attempts are projected");
     const saved = [...readinessStore.data.values()][0] as unknown as GuestReadinessProjection;
@@ -699,28 +723,155 @@ function pause() {
   }
 }
 
-// 2. Submitted + global flag updates keep projections synchronized.
+// 2. Submitted review flag overrides stay separate from attempts and readiness projections.
 {
   const fake = installFakeIndexedDB(createFakeIndexedDB());
   try {
     const q = all.find((item) => Boolean(item.answer))!;
     const wrong = q.answer === "A" ? "B" : "A";
+    const emptyBanks = { revisions: null, load: async () => { throw new Error("unused"); } };
     const a = await startGuestDrill(course.id, "Flag A", [q]);
     await updateGuestAttempt(course.id, a.id, { qid: q.id, answer: q.answer! }, course.data.objectives);
     await updateGuestAttempt(course.id, a.id, { submit: true }, course.data.objectives);
     const b = await startGuestDrill(course.id, "Flag B", [q]);
     await updateGuestAttempt(course.id, b.id, { qid: q.id, answer: wrong }, course.data.objectives);
     await updateGuestAttempt(course.id, b.id, { submit: true }, course.data.objectives);
-    const readinessStore = fake.databases.get("p2-finals-guest-v1")!.stores.get("guest-readiness")!;
-    const flagsOf = (id: string) => (readinessStore.data.get(id) as unknown as GuestReadinessProjection).flags;
-    assert.deepEqual(flagsOf(a.id), []);
-    assert.deepEqual(flagsOf(b.id), []);
-    await updateGuestAttempt(course.id, a.id, { qid: q.id, flagged: true }, course.data.objectives);
-    assert.deepEqual(flagsOf(a.id), [q.id], "flagging a submitted attempt updates its own projection");
-    assert.deepEqual(flagsOf(b.id), [q.id], "global flag sync updates other submitted projections");
-    await updateGuestAttempt(course.id, a.id, { qid: q.id, flagged: false }, course.data.objectives);
-    assert.deepEqual(flagsOf(a.id), [], "unflagging clears the source projection");
-    assert.deepEqual(flagsOf(b.id), [], "unflagging clears globally synced projections");
+
+    const db = fake.databases.get("p2-finals-guest-v1")!;
+    const attemptsStore = db.stores.get("attempts")!;
+    const readinessStore = db.stores.get("guest-readiness")!;
+    const flagStore = db.stores.get("guest-review-flags")!;
+    const attemptOf = (id: string) => attemptsStore.data.get(id) as unknown as GuestRecord;
+    const projectionFlagsOf = (id: string) => (readinessStore.data.get(id) as unknown as GuestReadinessProjection).flags;
+    const originalUpdatedA = attemptOf(a.id).updatedAt;
+    const originalUpdatedB = attemptOf(b.id).updatedAt;
+    assert.deepEqual(projectionFlagsOf(a.id), []);
+    assert.deepEqual(projectionFlagsOf(b.id), []);
+
+    const flaggedA = await updateGuestAttempt(course.id, a.id, { qid: q.id, flagged: true }, course.data.objectives);
+    assert.deepEqual(flaggedA?.flags, [q.id], "updateGuestAttempt overlays the flag override onto the returned attempt");
+    assert.deepEqual(attemptOf(a.id).flags, [], "flagging a submitted attempt does not mutate attempts.flags");
+    assert.deepEqual(attemptOf(b.id).flags, [], "flagging a submitted attempt does not mutate other attempts.flags");
+    assert.equal(attemptOf(a.id).updatedAt, originalUpdatedA, "flagging does not mutate source updatedAt");
+    assert.equal(attemptOf(b.id).updatedAt, originalUpdatedB, "flagging does not mutate other attempt updatedAt");
+    assert.deepEqual(projectionFlagsOf(a.id), [], "flagging does not rewrite guest-readiness source projection");
+    assert.deepEqual(projectionFlagsOf(b.id), [], "flagging does not rewrite other guest-readiness projections");
+    assert.equal(flagStore.data.size, 1, "flag override is stored in guest-review-flags");
+    const savedFlag = [...flagStore.data.values()][0] as unknown as GuestReviewFlagRecord;
+    assert.equal(savedFlag.course, course.id);
+    assert.equal(savedFlag.questionId, q.id);
+    assert.equal(savedFlag.flagged, true);
+    assert.deepEqual((await getGuestAttempt(course.id, a.id, course.data.objectives, emptyBanks))?.flags, [q.id],
+      "getGuestAttempt overlays flag override on source submitted attempt");
+    assert.deepEqual((await getGuestAttempt(course.id, b.id, course.data.objectives, emptyBanks))?.flags, [q.id],
+      "getGuestAttempt overlays flag override on other submitted attempts containing the question");
+
+    const unflaggedA = await updateGuestAttempt(course.id, a.id, { qid: q.id, flagged: false }, course.data.objectives);
+    assert.deepEqual(unflaggedA?.flags, [], "unflagging overlays false on updateGuestAttempt");
+    assert.deepEqual((await getGuestAttempt(course.id, b.id, course.data.objectives, emptyBanks))?.flags, [],
+      "unflagging overlays false on other submitted attempts");
+    assert.equal(attemptOf(a.id).updatedAt, originalUpdatedA);
+    assert.equal(attemptOf(b.id).updatedAt, originalUpdatedB);
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 2b. Preserved updatedAt ordering, Date.now() dueAt scheduling, unflag/re-flag, draft isolation, and export authenticity.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const [q1, q2] = all.filter((item) => Boolean(item.answer));
+    assert.ok(q1 && q2 && q1.id !== q2.id, "two choice questions exist");
+    const emptyBanks = { revisions: null, load: async () => { throw new Error("unused"); } };
+    const oldTime = Date.now() - 14 * 86_400_000;
+    const newerTime = Date.now() - 2 * 86_400_000;
+
+    // Seed two historical submitted drills (older with q1 correct, newer with q2 correct & flagged at submission).
+    await prepareV5Database(fake);
+    const olderAttempt: GuestRecord = {
+      id: "older-attempt", course: course.id, version: null, kind: "drill", title: "Older drill", mode: "study",
+      createdAt: oldTime - 1000, updatedAt: oldTime, deadline: null, submittedAt: oldTime,
+      answers: { [q1.id]: q1.answer! }, flags: [], checked: [q1.id], cursor: 0, questions: [q1],
+    };
+    const newerAttempt: GuestRecord = {
+      id: "newer-attempt", course: course.id, version: null, kind: "drill", title: "Newer drill", mode: "study",
+      createdAt: newerTime - 1000, updatedAt: newerTime, deadline: null, submittedAt: newerTime,
+      answers: { [q2.id]: q2.answer! }, flags: [q2.id], checked: [q2.id], cursor: 0, questions: [q2],
+    };
+    await putRaw(fake, "attempts", [
+      olderAttempt as unknown as Record<string, unknown>,
+      newerAttempt as unknown as Record<string, unknown>,
+    ]);
+    await putRaw(fake, "guest-readiness", [
+      guestReadinessProjection(olderAttempt) as unknown as Record<string, unknown>,
+      guestReadinessProjection(newerAttempt) as unknown as Record<string, unknown>,
+    ]);
+    await putRaw(fake, "guest-readiness-meta", [{ key: "backfill", complete: true }]);
+
+    // v5 -> v6 upgrade preserves legacy submission-time flags with an empty guest-review-flags store.
+    const initialDash = await guestDashboard(course.id, course.data.objectives, emptyBanks);
+    const db = fake.databases.get("p2-finals-guest-v1")!;
+    assert.equal(db.version, 6, "v5 database upgrades to v6");
+    assert.equal(db.stores.get("guest-review-flags")!.data.size, 0, "v5 -> v6 starts with empty guest-review-flags");
+    assert.deepEqual(initialDash.attempts.map(({ id }) => id), ["newer-attempt", "older-attempt"],
+      "Recent Attempts starts sorted newest first");
+    assert.deepEqual(initialDash.review.map(({ question }) => question.id), [q2.id],
+      "legacy submission-time flag remains active after v5 -> v6 upgrade");
+    assert.equal(initialDash.review[0]!.dueAt, newerTime, "legacy submission-time flag keeps its submission dueAt");
+    assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: { due: 1, latestPercent: 100 } });
+
+    // Post-submission flagging on the older attempt must preserve Recent Attempts order and set dueAt ~ Date.now().
+    const beforeFlag = Date.now();
+    await updateGuestAttempt(course.id, olderAttempt.id, { qid: q1.id, flagged: true }, course.data.objectives);
+    const afterFlag = Date.now();
+    const afterFlagDash = await guestDashboard(course.id, course.data.objectives, emptyBanks);
+    assert.deepEqual(afterFlagDash.attempts.map(({ id }) => id), ["newer-attempt", "older-attempt"],
+      "flagging an older submitted attempt preserves Recent Attempts updatedAt ordering");
+    const q1Review = afterFlagDash.review.find(({ question }) => question.id === q1.id);
+    assert.ok(q1Review && q1Review.flagged, "post-submission flag appears in guestDashboard review");
+    assert.ok(q1Review.dueAt !== undefined && q1Review.dueAt >= beforeFlag && q1Review.dueAt <= afterFlag,
+      "post-submission flagging schedules dueAt at Date.now() instead of backdating to historical submittedAt");
+    assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: { due: 2, latestPercent: 100 } },
+      "guestCourseReadiness reflects post-submission flag override");
+
+    // Unflagging a legacy submission-time flag clears its dueAt; re-flagging uses the new flaggedAt, not older submittedAt.
+    await updateGuestAttempt(course.id, newerAttempt.id, { qid: q2.id, flagged: false }, course.data.objectives);
+    const afterUnflagDash = await guestDashboard(course.id, course.data.objectives, emptyBanks);
+    assert.equal(afterUnflagDash.review.some(({ question }) => question.id === q2.id), false,
+      "unflagging a submission-flagged flag-only question clears it from review");
+    assert.deepEqual(await guestCourseReadiness([course.id]), { [course.id]: { due: 1, latestPercent: 100 } },
+      "unflagging a submission-flagged flag-only question decrements readiness due count");
+
+    const beforeReflag = Date.now();
+    await updateGuestAttempt(course.id, newerAttempt.id, { qid: q2.id, flagged: true }, course.data.objectives);
+    const afterReflag = Date.now();
+    const afterReflagDash = await guestDashboard(course.id, course.data.objectives, emptyBanks);
+    const q2Review = afterReflagDash.review.find(({ question }) => question.id === q2.id);
+    assert.ok(q2Review && q2Review.flagged, "re-flagging restores question to review");
+    assert.ok(q2Review.dueAt !== undefined && q2Review.dueAt >= beforeReflag && q2Review.dueAt <= afterReflag,
+      "re-flagging prefers override.flaggedAt over older submission timestamp when dueFromFlag is true");
+
+    // In-progress draft flag toggles stay scoped to the draft and never leak into submitted attempts, review, or exports.
+    await updateGuestAttempt(course.id, olderAttempt.id, { qid: q1.id, flagged: false }, course.data.objectives);
+    const draft = await startGuestDrill(course.id, "Draft drill", [q1]);
+    await updateGuestAttempt(course.id, draft.id, { qid: q1.id, flagged: true }, course.data.objectives);
+    const dashWithDraft = await guestDashboard(course.id, course.data.objectives, emptyBanks);
+    assert.equal(dashWithDraft.review.some(({ question }) => question.id === q1.id), false,
+      "in-progress draft flag does not leak into guestDashboard review");
+    assert.deepEqual((await getGuestAttempt(course.id, draft.id, course.data.objectives, emptyBanks))?.flags, [q1.id],
+      "in-progress draft keeps its own flag");
+    assert.deepEqual((await getGuestAttempt(course.id, olderAttempt.id, course.data.objectives, emptyBanks))?.flags, [],
+      "in-progress draft flag does not affect submitted attempts");
+
+    // Exports carry authentic historical updatedAt and submission-time flags.
+    const exportedDrills = await exportGuestDrillAttempts(course.id);
+    const exportedOlder = exportedDrills.find(({ id }) => id === olderAttempt.id)!;
+    const exportedNewer = exportedDrills.find(({ id }) => id === newerAttempt.id)!;
+    assert.equal(exportedOlder.updatedAt, oldTime, "exported older attempt preserves original updatedAt");
+    assert.deepEqual(exportedOlder.flags, [], "exported older attempt preserves original flags");
+    assert.equal(exportedNewer.updatedAt, newerTime, "exported newer attempt preserves original updatedAt");
+    assert.deepEqual(exportedNewer.flags, [q2.id], "exported newer attempt preserves original submission-time flags");
   } finally {
     restoreIndexedDB();
   }
@@ -803,9 +954,13 @@ function pause() {
     assert.equal(await acknowledgeGuestAIArtifact(aiId, artifact), true);
 
     const clearId = await submitDrill("Clear all");
+    await updateGuestAttempt(course.id, clearId, { qid: q.id, flagged: true }, course.data.objectives);
+    const flagStore = fake.databases.get("p2-finals-guest-v1")!.stores.get("guest-review-flags")!;
     assert.ok(readinessStore().data.has(clearId));
+    assert.equal(flagStore.data.size, 1, "review flag override exists before clearGuestBrowserData");
     await clearGuestBrowserData();
     assert.equal(readinessStore().data.size, 0, "clearGuestBrowserData clears projections");
+    assert.equal(flagStore.data.size, 0, "clearGuestBrowserData clears guest-review-flags");
   } finally {
     restoreIndexedDB();
   }
