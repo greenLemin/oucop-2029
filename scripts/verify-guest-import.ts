@@ -16,7 +16,9 @@ registerHooks({
   },
 });
 const { applyQuestionCorrections, originalRevision } = await import("../lib/finals/question-grading");
+import { isSameGuestDrill, type GuestDrillIdentity, type StoredGuestDrill } from "../lib/finals/guest-drill-contract";
 import { guestAttemptId, isSameGuestAttempt } from "../lib/finals/guest-import-contract";
+import { canonicalJson, stableUuidV5 } from "../lib/finals/guest-import-utils";
 import type { AttemptState, Question } from "../lib/finals/types";
 
 const record = {
@@ -75,4 +77,104 @@ assert.equal(phpRepair.revisions["php-v1-q11"], "php-v1-q11-key-c",
 assert.equal(phpRepair.questions[0].answer, "C", "built-in public health repair must replace the answer key");
 assert.equal(gradeAnswer(phpRepair.questions[0], "C"), true);
 assert.equal(gradeAnswer(phpRepair.questions[0], "B"), false);
-console.log("Guest import idempotency and built-in repair checks passed.");
+
+// Shared guest-import-utils: stableUuidV5 deterministic byte output
+const uuidInput = "alice\0guest-ai-draft-v1\0continuation-token-1";
+const refDigest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(uuidInput)));
+refDigest[6] = (refDigest[6] & 0x0f) | 0x50;
+refDigest[8] = (refDigest[8] & 0x3f) | 0x80;
+const refHex = [...refDigest.subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+const expectedUuid = `${refHex.slice(0, 8)}-${refHex.slice(8, 12)}-${refHex.slice(12, 16)}-${refHex.slice(16, 20)}-${refHex.slice(20)}`;
+const derivedUuid = await stableUuidV5(uuidInput);
+assert.equal(derivedUuid, expectedUuid, "stableUuidV5 must match exact SHA-256 v5-style bitmasked bytes");
+assert.equal(await stableUuidV5(uuidInput), derivedUuid, "stableUuidV5 must be deterministic");
+assert.match(derivedUuid, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  "stableUuidV5 must format a lowercase v5-style UUID");
+assert.equal(await stableUuidV5(`alice\0guest-attempt-v1\0${record.id}`), aliceId,
+  "stableUuidV5 must be byte-identical to guestAttemptId for the same input");
+assert.notEqual(
+  await stableUuidV5("alice\0guest-tutor-chat-v1\0chat-1"),
+  await stableUuidV5("bob\0guest-tutor-chat-v1\0chat-1"),
+  "stableUuidV5 must isolate distinct users",
+);
+
+// Shared guest-import-utils: canonicalJson nested key sorting
+assert.equal(canonicalJson(null), "null");
+assert.equal(canonicalJson("hello\"world"), '"hello\\"world"');
+assert.equal(canonicalJson([3, 1, 2]), "[3,1,2]", "canonicalJson must preserve array order");
+assert.equal(
+  canonicalJson({ z: 1, a: { d: [2, { b: true, a: null }], c: "ok" } }),
+  '{"a":{"c":"ok","d":[2,{"a":null,"b":true}]},"z":1}',
+  "canonicalJson must recursively sort object keys",
+);
+assert.equal(
+  canonicalJson({ outer: { second: 2, first: 1 }, list: [{ b: "x", a: "y" }] }),
+  canonicalJson({ list: [{ a: "y", b: "x" }], outer: { first: 1, second: 2 } }),
+  "canonicalJson must produce identical output regardless of key insertion order",
+);
+
+// Shared drill contract: isSameGuestDrill idempotency behavior
+const drillRecord: GuestDrillIdentity = {
+  id: "f9000000-0000-4000-8000-000000000002",
+  course: "pharmacy-practice-iii",
+  kind: "catalog",
+  title: "Quick Drill",
+  mode: "study",
+  createdAt: 10_000,
+  updatedAt: 20_000,
+  deadline: null,
+  submittedAt: 20_000,
+  answers: { q2: "A", q1: { f2: "10", f1: "5" } },
+  flags: ["q1"],
+  checked: ["q1", "q2"],
+  cursor: 1,
+};
+const drillState: AttemptState = {
+  questionIds: ["q1", "q2"],
+  answers: { q2: "A", q1: { f2: "10", f1: "5" } },
+  flags: ["q1"],
+  checked: ["q1", "q2"],
+  cursor: 1,
+  requiredFields: { q1: ["f1", "f2"], q2: [] },
+  gradingRevisions: { q1: "rev-1" },
+};
+const reorderedStoredState = {
+  cursor: 1,
+  checked: ["q1", "q2"],
+  flags: ["q1"],
+  requiredFields: { q2: [], q1: ["f1", "f2"] },
+  answers: { q1: { f1: "5", f2: "10" }, q2: "A" },
+  questionIds: ["q1", "q2"],
+};
+const drillTargetId = await guestAttemptId("alice", drillRecord.id);
+const drillRow: StoredGuestDrill = {
+  id: drillTargetId,
+  course: drillRecord.course,
+  version: null,
+  custom_exam_id: null,
+  title: drillRecord.title,
+  mode: drillRecord.mode,
+  created_at: drillRecord.createdAt,
+  updated_at: drillRecord.updatedAt,
+  deadline: drillRecord.deadline,
+  submitted_at: drillRecord.submittedAt,
+  state: JSON.stringify(reorderedStoredState),
+};
+assert.equal(isSameGuestDrill(drillRow, drillRecord, drillState, drillTargetId), true,
+  "isSameGuestDrill must match equivalent states regardless of key order or gradingRevisions");
+assert.equal(isSameGuestDrill({ ...drillRow, id: drillRecord.id }, drillRecord, drillState), true,
+  "isSameGuestDrill must default targetId to record.id");
+assert.equal(isSameGuestDrill({ ...drillRow, id: drillRecord.id }, drillRecord, drillState, drillTargetId), false,
+  "isSameGuestDrill must reject mismatched targetId");
+assert.equal(isSameGuestDrill({ ...drillRow, course: "other-course" }, drillRecord, drillState, drillTargetId), false,
+  "isSameGuestDrill must reject mismatched course");
+assert.equal(isSameGuestDrill({ ...drillRow, version: "V1" }, drillRecord, drillState, drillTargetId), false,
+  "isSameGuestDrill must reject rows with non-null version");
+assert.equal(isSameGuestDrill({ ...drillRow, custom_exam_id: "exam-1" }, drillRecord, drillState, drillTargetId), false,
+  "isSameGuestDrill must reject rows with non-null custom_exam_id");
+assert.equal(isSameGuestDrill({ ...drillRow, title: "Different Drill" }, drillRecord, drillState, drillTargetId), false,
+  "isSameGuestDrill must reject mismatched title");
+assert.equal(isSameGuestDrill({ ...drillRow, state: JSON.stringify({ ...reorderedStoredState, flags: [] }) }, drillRecord, drillState, drillTargetId), false,
+  "isSameGuestDrill must reject changed flags");
+
+console.log("Guest import idempotency, shared helper, and built-in repair checks passed.");
