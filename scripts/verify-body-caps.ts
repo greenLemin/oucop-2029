@@ -4,7 +4,10 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { convertV4MiniflareOptions, Miniflare } from "miniflare";
+import { z } from "zod";
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
+import { FinalsError, isFinalsError } from "../lib/finals/errors";
+import { readBoundedJson } from "../lib/finals/request-body";
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url));
 const distServerDir = path.join(rootDir, "dist", "server");
@@ -221,6 +224,209 @@ async function runUnitTests() {
     } as RequestInit);
     await assert.rejects(() => readBoundedText(req, 64), /boom/);
     assert.equal(stream.locked, false);
+  }
+
+  // --- readBoundedJson unit tests ---
+  async function assertFinalsError(
+    promise: Promise<unknown>,
+    expectedStatus: number,
+    expectedMessage: string,
+  ) {
+    await assert.rejects(promise, (error: unknown) => {
+      assert.ok(isFinalsError(error), `expected FinalsError, got ${String(error)}`);
+      assert.equal(error.status, expectedStatus);
+      assert.equal(error.message, expectedMessage);
+      return true;
+    });
+  }
+
+  // 415 on missing body
+  {
+    const req = new Request("http://localhost/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+    });
+    await assertFinalsError(
+      readBoundedJson(req, { maxBytes: 128 }),
+      415,
+      "This action needs a JSON request.",
+    );
+  }
+
+  // 415 on missing or non-JSON Content-Type
+  {
+    const missingTypeReq = new Request("http://localhost/test", {
+      method: "POST",
+      body: JSON.stringify({ ok: true }),
+    });
+    await assertFinalsError(
+      readBoundedJson(missingTypeReq, { maxBytes: 128 }),
+      415,
+      "This action needs a JSON request.",
+    );
+
+    const textReq = new Request("http://localhost/test", {
+      method: "POST",
+      headers: { "Content-Type": "text/plain" },
+      body: JSON.stringify({ ok: true }),
+    });
+    await assertFinalsError(
+      readBoundedJson(textReq, { maxBytes: 128 }),
+      415,
+      "This action needs a JSON request.",
+    );
+  }
+
+  // Accepts mixed-case Application/JSON with charset and chunked UTF-8 at exact boundary
+  {
+    const payload = JSON.stringify({ greeting: "héllo€" });
+    const encoded = new TextEncoder().encode(payload);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoded.subarray(0, 15));
+        controller.enqueue(encoded.subarray(15, 19));
+        controller.enqueue(encoded.subarray(19));
+        controller.close();
+      },
+    });
+    const req = new Request("http://localhost/test", {
+      method: "POST",
+      headers: { "Content-Type": "Application/JSON; charset=utf-8" },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    const parsed = await readBoundedJson(req, { maxBytes: encoded.byteLength });
+    assert.deepEqual(parsed, { greeting: "héllo€" });
+    assert.equal(stream.locked, false);
+  }
+
+  // 413 with reader.cancel() and lock release on byte-limit overflow (default and custom message)
+  {
+    let pulls = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(new Uint8Array(10));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const req = new Request("http://localhost/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    await assertFinalsError(
+      readBoundedJson(req, { maxBytes: 15 }),
+      413,
+      "This request is too large.",
+    );
+    assert.equal(cancelled, true);
+    assert.equal(stream.locked, false);
+    assert.ok(pulls <= 3, `expected early cancel after <=3 pulls, got ${pulls}`);
+  }
+
+  {
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(10));
+      },
+      cancel() {
+        cancelled = true;
+        throw new Error("cancel failed");
+      },
+    });
+    const req = new Request("http://localhost/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    await assertFinalsError(
+      readBoundedJson(req, { maxBytes: 15, tooLargeMessage: "This guest import is too large." }),
+      413,
+      "This guest import is too large.",
+    );
+    assert.equal(cancelled, true);
+    assert.equal(stream.locked, false);
+  }
+
+  // 400 on invalid JSON (default and custom message)
+  {
+    const req = new Request("http://localhost/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{not-json",
+    });
+    await assertFinalsError(
+      readBoundedJson(req, { maxBytes: 128 }),
+      400,
+      "This request is invalid.",
+    );
+
+    const customReq = new Request("http://localhost/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{not-json",
+    });
+    await assertFinalsError(
+      readBoundedJson(customReq, { maxBytes: 128, invalidMessage: "This exam setting is invalid." }),
+      400,
+      "This exam setting is invalid.",
+    );
+  }
+
+  // Zod schema validation: typed output on valid input, 400 on invalid input, rethrow FinalsError
+  {
+    const schema = z.object({ course: z.string().min(1), count: z.number().int().positive() }).strict();
+    const validReq = new Request("http://localhost/test", {
+      method: "POST",
+      headers: { "Content-Type": "APPLICATION/JSON" },
+      body: JSON.stringify({ course: "pk", count: 3 }),
+    });
+    const typed: { course: string; count: number } = await readBoundedJson(validReq, {
+      maxBytes: 128,
+      invalidMessage: "This guest draft import is invalid.",
+      schema,
+    });
+    assert.deepEqual(typed, { course: "pk", count: 3 });
+
+    const invalidSchemaReq = new Request("http://localhost/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ course: "pk", count: -1 }),
+    });
+    await assertFinalsError(
+      readBoundedJson(invalidSchemaReq, {
+        maxBytes: 128,
+        invalidMessage: "This guest draft import is invalid.",
+        schema,
+      }),
+      400,
+      "This guest draft import is invalid.",
+    );
+
+    const finalsErrorSchema = z.object({ id: z.string() }).transform(() => {
+      throw new FinalsError("Custom domain failure.", 422);
+    });
+    const rethrowReq = new Request("http://localhost/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: "abc" }),
+    });
+    await assertFinalsError(
+      readBoundedJson(rethrowReq, {
+        maxBytes: 128,
+        invalidMessage: "Should not mask FinalsError.",
+        schema: finalsErrorSchema,
+      }),
+      422,
+      "Custom domain failure.",
+    );
   }
 
   console.log("Unit tests passed.");
