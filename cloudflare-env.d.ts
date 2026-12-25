@@ -58,5 +58,9 @@ declare namespace Cloudflare {
     FINALS_MAINTENANCE?: string;
     FINALS_QUESTION_REPORT_AUTO?: string;
     FINALS_STORAGE_GC_DRY_RUN?: string;
+
+    // Optional guest question report daily rate-limit overrides
+    FINALS_GUEST_REPORT_IP_PER_DAY?: string;
+    FINALS_GUEST_REPORT_GLOBAL_PER_DAY?: string;
   }
 }

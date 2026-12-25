@@ -1,7 +1,7 @@
 .nav {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  width: min(100%, 34rem);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: min(100%, 42rem);
   gap: .25rem;
   padding: .25rem;
   border: 1px solid var(--line);
@@ -12,8 +12,8 @@
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: .55rem;
-  padding: .5rem .3rem;
+  gap: .45rem;
+  padding: .5rem .45rem;
   min-height: 2.75rem;
   border: 0;
   border-radius: .55rem;
@@ -21,6 +21,7 @@
   color: var(--muted);
   font-size: .925rem;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 .item:hover { color: var(--ink); }
@@ -33,9 +34,9 @@
 @media (max-width: 42rem) {
   .controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .controls label:first-child { grid-column: 1 / -1; }
-  .item { font-size: .875rem; gap: .25rem; }
+  .item { font-size: .875rem; gap: .3rem; padding: .5rem .25rem; }
 }
 @media (max-width: 26rem) {
-  .item { flex-direction: column; padding: .35rem .1rem; gap: .1rem; }
-  .item span { background: transparent; font-size: .8125rem; padding: 0; }
+  .nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .item { padding: .45rem .4rem; gap: .35rem; }
 }
