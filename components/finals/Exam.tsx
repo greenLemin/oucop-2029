@@ -177,6 +177,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState("");
   const [flagBusy, setFlagBusy] = useState(false);
+  const flagBusyRef = useRef(false);
   const [flagError, setFlagError] = useState("");
   const [serverClock, setServerClock] = useState({ time: 0, received: 0 });
   const finalSyncDraft = useRef<Draft | undefined>(undefined);
@@ -581,7 +582,8 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     }
   };
   async function updateReviewFlag(questionId: string, flagged: boolean) {
-    if (flagBusy) return;
+    if (flagBusyRef.current) return;
+    flagBusyRef.current = true;
     setFlagBusy(true);
     setFlagError("");
     try {
@@ -602,6 +604,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     } catch (cause) {
       setFlagError(messageFrom(cause));
     } finally {
+      flagBusyRef.current = false;
       setFlagBusy(false);
     }
   }
@@ -645,6 +648,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 
   const selectChoice = (qid: string, letter: Choice) => {
     if (!attempt || attempt.submittedAt !== null || expired || submitting || Boolean(attempt.feedback[qid])) return;
+    if (queueState.checkingQid === qid) return;
     setLoadError("");
     queueRef.current?.enqueue({ qid, answer: letter });
   };
@@ -657,6 +661,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   };
 
   const currentAnswerForCheck = current ? effectiveAnswer(current.id) : undefined;
+  const currentAnswerComplete = Boolean(current && answerComplete(current, currentAnswerForCheck));
   const canCheckCurrent = Boolean(
     attempt &&
     current &&
@@ -666,8 +671,17 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     !expired &&
     !gradingDeferred &&
     !submitting &&
-    !queueState.checkingQid &&
-    answerComplete(current, currentAnswerForCheck),
+    queueState.checkingQid !== current.id &&
+    currentAnswerComplete,
+  );
+  const canSelectCurrent = Boolean(
+    attempt &&
+    current &&
+    !review &&
+    !submitted &&
+    !expired &&
+    !submitting &&
+    queueState.checkingQid !== current.id,
   );
 
   const checkCurrentAnswer = () => {
@@ -692,8 +706,10 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         hasReview: Boolean(review),
         hasFields: Boolean(current.fields?.length),
         optionCount: current.options.length,
+        answerComplete: currentAnswerComplete,
         canCheck: canCheckCurrent,
-        flagBusy,
+        canSelect: canSelectCurrent,
+        flagBusy: flagBusyRef.current,
         shortcutsEnabled,
         canGoPrev: activeIndex > 0 || (activeIndex === -1 && shown.length > 0),
         canGoNext: (activeIndex >= 0 && activeIndex < shown.length - 1) || (activeIndex === -1 && shown.length > 0),

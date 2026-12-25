@@ -60,7 +60,9 @@ export type ExamShortcutContext = {
   hasReview: boolean;
   hasFields: boolean;
   optionCount: number;
+  answerComplete: boolean;
   canCheck: boolean;
+  canSelect: boolean;
   flagBusy: boolean;
   shortcutsEnabled: boolean;
   canGoPrev: boolean;
@@ -86,11 +88,15 @@ export function resolveExamShortcut(ctx: ExamShortcutContext): ExamShortcutActio
 
   if (ctx.submitted) return null;
 
-  if (upper === "C" && ctx.mode === "study" && !ctx.hasReview && ctx.canCheck) {
-    return { type: "check" };
+  if (upper === "C" && ctx.mode === "study" && !ctx.hasReview) {
+    // Once a study-mode MCQ answer is complete, C means check only; never fall
+    // through to selecting choice C while a check is unavailable or in flight.
+    if (ctx.answerComplete) {
+      return ctx.canCheck ? { type: "check" } : null;
+    }
   }
 
-  if (!ctx.hasFields && !ctx.hasReview) {
+  if (!ctx.hasFields && !ctx.hasReview && ctx.canSelect) {
     const choiceIdx = choices.indexOf(upper as Choice);
     if (choiceIdx >= 0 && choiceIdx < ctx.optionCount) {
       return { type: "select", choice: choices[choiceIdx] };

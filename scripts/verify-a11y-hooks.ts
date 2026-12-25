@@ -86,7 +86,9 @@ const baseShortcutCtx = {
   hasReview: false,
   hasFields: false,
   optionCount: 4,
+  answerComplete: false,
   canCheck: false,
+  canSelect: true,
   flagBusy: false,
   shortcutsEnabled: true,
   canGoPrev: true,
@@ -105,14 +107,19 @@ assert.equal(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasRevie
 
 // Active study mode: C selects choice C when answer is incomplete, checks when complete, and does nothing when shortcuts off
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", canCheck: false }), { type: "select", choice: "C" });
-assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", canCheck: true }), { type: "check" });
-assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", canCheck: true, shortcutsEnabled: false }), null);
-assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", canCheck: true, repeat: true }), null);
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: true }), { type: "check" });
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: true, shortcutsEnabled: false }), null);
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: true, repeat: true }), null);
+// Completed study MCQ never falls through to selecting C when check is unavailable (checkingQid/gradingDeferred)
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: false }), null);
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: false, canSelect: false }), null);
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "a", canCheck: false, canSelect: false }), null);
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "a", canCheck: true }), { type: "select", choice: "A" });
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "f" }), { type: "flag-active" });
 
-// Active exam mode: C selects choice C even when complete; F flags
-assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "exam", key: "c", canCheck: true }), { type: "select", choice: "C" });
+// Active exam mode: C selects choice C even when complete (if selection allowed); F flags
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "exam", key: "c", answerComplete: true, canCheck: true }), { type: "select", choice: "C" });
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "exam", key: "c", answerComplete: true, canCheck: false, canSelect: false }), null);
 assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "exam", key: "f" }), { type: "flag-active" });
 
 // Hint bar formatting
