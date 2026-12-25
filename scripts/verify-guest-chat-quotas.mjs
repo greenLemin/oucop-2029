@@ -1522,6 +1522,34 @@ try {
     "tutor-chat GET without Origin/Sec-Fetch-Site must succeed",
   );
   assert.equal(
+    (await mf.dispatchFetch(`${base}/models`, {
+      headers: { Origin: "http://localhost" },
+    })).status,
+    200,
+    "tutor-chat GET with matching Origin must succeed",
+  );
+  assert.equal(
+    (await mf.dispatchFetch(`${base}/models`, {
+      headers: { Origin: "null" },
+    })).status,
+    403,
+    "tutor-chat GET with opaque Origin: null must return 403",
+  );
+  assert.equal(
+    (await mf.dispatchFetch(`${base}/models`, {
+      headers: { Origin: "https://evil.example" },
+    })).status,
+    403,
+    "tutor-chat GET with mismatched Origin must return 403",
+  );
+  assert.equal(
+    (await mf.dispatchFetch(`${base}/models`, {
+      headers: { "Sec-Fetch-Site": "cross-site" },
+    })).status,
+    403,
+    "tutor-chat GET with Sec-Fetch-Site: cross-site must return 403",
+  );
+  assert.equal(
     (await mf.dispatchFetch("http://localhost/api/finals/pharmacokinetics/guest-ai")).status,
     200,
     "guest-ai GET without Origin/Sec-Fetch-Site must succeed",
