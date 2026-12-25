@@ -66,11 +66,14 @@ type Props = {
   onOpenCheckpoint: (checkpoint: Checkpoint) => void;
 };
 
+const DISALLOWED_QUIZ_ELEMENTS = ["img"];
+
 function QuizText({ text }: { text: string }) {
   return (
     <ReactMarkdown
       remarkPlugins={[remarkMath]}
       rehypePlugins={[rehypeKatex]}
+      disallowedElements={DISALLOWED_QUIZ_ELEMENTS}
       components={{ p: ({ children }) => <span>{children}</span> }}
     >
       {text}

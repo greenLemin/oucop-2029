@@ -385,6 +385,8 @@ type ChatMarkdownProps = {
   className?: string;
 };
 
+const DISALLOWED_MARKDOWN_ELEMENTS = ["img"];
+
 export const ChatMarkdown = memo(function ChatMarkdown({
   text,
   citations,
@@ -471,6 +473,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     <ReactMarkdown
       remarkPlugins={remarkPlugins}
       rehypePlugins={rehypePlugins}
+      disallowedElements={DISALLOWED_MARKDOWN_ELEMENTS}
       components={components}
     >
       {text}
