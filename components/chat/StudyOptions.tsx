@@ -6,7 +6,7 @@ import { modes, type Preferences } from "@/lib/chat/study";
 import type { Message } from "./types";
 import type { useStudy } from "../finals/useStudy";
 import { CourseDocumentTrigger } from "../finals/CourseDocumentTrigger";
-import { ChatMarkdown } from "./ChatMarkdown";
+import { ChatMarkdown } from "./LazyChatMarkdown";
 import { cardCitationSources, cardLines } from "./flashcards";
 import styles from "./StudyOptions.module.css";
 

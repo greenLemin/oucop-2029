@@ -7,14 +7,26 @@ import {
   clearBlockedFingerprint,
   computeMergeFingerprint,
   computeRetryCooldownMs,
+  computeRetryDelayMs,
+  createGuestMergeRetryScheduler,
   isGuestDraftContinuationExpired,
   isPermanentHttpStatus,
+  isRetryableConflict,
   isTransientHttpStatus,
+  MAX_AUTO_RETRIES,
+  parseRetryAfterMs,
   PermanentMergeError,
   postMergeJson,
   readBlockedFingerprint,
+  TransientMergeError,
   writeBlockedFingerprint,
 } from "../lib/finals/guest-merge";
+import {
+  clearGuestTutorMarker,
+  hasGuestTutorMarker,
+  noteGuestTutorActivity,
+  syncGuestTutor,
+} from "../components/chat/tutorSync";
 
 // 1. HTTP status classification
 for (const status of [400, 403, 404, 409, 413, 422]) {
@@ -157,7 +169,236 @@ const c10 = computeRetryCooldownMs(10);
 assert.ok(c0 > 0 && c1 > c0 && c2 > c1, "retry cooldown increases with attempt index");
 assert.ok(c10 <= 30_000, "retry cooldown is bounded");
 
-// 7. Inline recovery banner and retry-lifecycle invariants
+// 7. Retry-After parsing, retryable 409 classification, and bounded retry delay
+assert.equal(parseRetryAfterMs(new Headers({ "Retry-After": "3" })), 3_000);
+assert.equal(parseRetryAfterMs(new Headers({ "Retry-After": "0" })), 0);
+assert.equal(parseRetryAfterMs(new Headers({ "Retry-After": "120" })), 30_000, "Retry-After is clamped to max cooldown");
+assert.equal(parseRetryAfterMs(new Headers({ "Retry-After": "not-a-delay" })), undefined);
+assert.equal(parseRetryAfterMs(new Headers()), undefined);
+assert.equal(
+  parseRetryAfterMs(new Headers({ "Retry-After": new Date(t0 + 5_000).toUTCString() }), t0),
+  5_000,
+  "HTTP-date Retry-After is parsed relative to now",
+);
+
+assert.equal(isRetryableConflict(409, new Headers({ "Retry-After": "3" })), true, "409 with Retry-After is retryable");
+assert.equal(isRetryableConflict(409, new Headers()), false, "409 without Retry-After is not retryable");
+assert.equal(isRetryableConflict(409, new Headers({ "Retry-After": "invalid" })), false, "409 with invalid Retry-After is not retryable");
+assert.equal(isRetryableConflict(400, new Headers({ "Retry-After": "3" })), false, "400 with Retry-After remains non-retryable");
+assert.equal(classifyHttpStatus(409, new Headers({ "Retry-After": "3" })), "transient");
+assert.equal(classifyHttpStatus(409, new Headers()), "permanent");
+assert.equal(classifyHttpStatus(409), "permanent");
+
+assert.equal(computeRetryDelayMs(0, 3_000), 3_000, "first retry respects server Retry-After");
+assert.equal(computeRetryDelayMs(1, 3_000), 4_000, "subsequent retry respects exponential backoff floor");
+assert.equal(computeRetryDelayMs(2, 3_000), 16_000, "third retry respects exponential backoff");
+assert.equal(computeRetryDelayMs(0, 90_000), 30_000, "server Retry-After is bounded");
+assert.equal(computeRetryDelayMs(0, undefined), c0, "missing Retry-After falls back to backoff");
+
+// 8. postMergeJson distinguishes retryable 409 from permanent 409
+{
+  const retryableConflictFetch = (async () =>
+    new Response(JSON.stringify({ error: "Finish the guest response before syncing Tutor chats." }), {
+      status: 409,
+      headers: { "Retry-After": "3" },
+    })) as unknown as typeof fetch;
+  const res = await postMergeJson("/api/finals/tutor-import", {}, messages, retryableConflictFetch);
+  assert.equal(res.kind, "transient", "409 with Retry-After classifies as transient in postMergeJson");
+  if (res.kind === "transient") {
+    assert.equal(res.status, 409);
+    assert.equal(res.retryAfterMs, 3_000);
+  }
+}
+
+{
+  const permanentConflictFetch = (async () =>
+    new Response(JSON.stringify({ error: "This guest draft conflicts with an existing saved exam." }), {
+      status: 409,
+    })) as unknown as typeof fetch;
+  const res = await postMergeJson("/api/guest/import-draft", {}, messages, permanentConflictFetch);
+  assert.equal(res.kind, "permanent", "409 without Retry-After remains permanent in postMergeJson");
+  if (res.kind === "permanent") {
+    assert.equal(res.status, 409);
+  }
+}
+
+// 9. syncGuestTutor handles retryable 409 as TransientMergeError, preserves marker/session state, and imports after run ends
+{
+  const localMem = createMemoryStorage();
+  const sessionMem = createMemoryStorage();
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+  const prevFetch = globalThis.fetch;
+
+  Object.defineProperty(globalThis, "localStorage", { value: localMem, configurable: true, writable: true });
+  Object.defineProperty(globalThis, "sessionStorage", { value: sessionMem, configurable: true, writable: true });
+
+  try {
+    clearGuestTutorMarker();
+    noteGuestTutorActivity();
+    assert.equal(hasGuestTutorMarker(), true, "marker is set after guest tutor activity");
+
+    let calls = 0;
+    globalThis.fetch = (async () => {
+      calls += 1;
+      if (calls === 1) {
+        return new Response(JSON.stringify({ error: "Finish the guest response before syncing Tutor chats." }), {
+          status: 409,
+          headers: { "Retry-After": "3" },
+        });
+      }
+      return new Response(JSON.stringify({ status: "imported", threads: 1, skills: 2, imported: 3 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    await assert.rejects(
+      () => syncGuestTutor(),
+      (err: unknown) => {
+        assert.ok(err instanceof TransientMergeError, "retryable 409 must throw TransientMergeError");
+        assert.equal(err.status, 409);
+        assert.equal(err.retryAfterMs, 3_000);
+        assert.equal(err.message, "Finish the guest response before syncing Tutor chats.");
+        return true;
+      },
+    );
+    assert.equal(hasGuestTutorMarker(), true, "marker must remain set after retryable 409");
+    assert.equal(sessionMem.getItem("p2-tutor-sync-checked"), null, "session must remain unchecked after retryable 409");
+
+    // Once the active run ends, retry imports cleanly and clears marker
+    const imported = await syncGuestTutor();
+    assert.equal(imported.status, "imported");
+    assert.equal(imported.threads, 1);
+    assert.equal(imported.skills, 2);
+    assert.equal(imported.imported, 3);
+    assert.equal(hasGuestTutorMarker(), false, "marker clears after successful import");
+    assert.equal(sessionMem.getItem("p2-tutor-sync-checked"), "1", "session is marked checked after import");
+
+    // Non-retryable 409 (without Retry-After) still throws PermanentMergeError
+    noteGuestTutorActivity();
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ error: "Permanent conflict" }), { status: 409 })) as unknown as typeof fetch;
+    await assert.rejects(
+      () => syncGuestTutor({ force: true }),
+      (err: unknown) => {
+        assert.ok(err instanceof PermanentMergeError, "409 without Retry-After must throw PermanentMergeError");
+        assert.equal(err.status, 409);
+        return true;
+      },
+    );
+  } finally {
+    clearGuestTutorMarker();
+    globalThis.fetch = prevFetch;
+    Object.defineProperty(globalThis, "localStorage", { value: prevLocal, configurable: true, writable: true });
+    Object.defineProperty(globalThis, "sessionStorage", { value: prevSession, configurable: true, writable: true });
+  }
+}
+
+// 10. Bounded retry timer scheduler: post-run import, retry cap, manual retry reset, and unmount disposal
+{
+  let now = 1_000;
+  let nextId = 1;
+  const activeTimers = new Map<number, { fn: () => void; at: number; delay: number }>();
+  const fakeTimers = {
+    setTimeout: (fn: () => void, delayMs: number) => {
+      const id = nextId++;
+      activeTimers.set(id, { fn, at: now + delayMs, delay: delayMs });
+      return id;
+    },
+    clearTimeout: (id: number) => {
+      activeTimers.delete(id);
+    },
+    now: () => now,
+  };
+
+  // 10a. Successful post-run import via scheduled timer without writing blocked fingerprint
+  const testStorage = createMemoryStorage();
+  writeBlockedFingerprint(fpBase, testStorage, now);
+  let activeRun = true;
+  let errorBanner = "";
+  let statusBanner = "";
+  let retryCount = 0;
+
+  const runMerge = () => {
+    retryCount += 1;
+    errorBanner = "";
+    if (activeRun) {
+      errorBanner = "Finish the guest response before syncing Tutor chats.";
+      clearBlockedFingerprint(testStorage);
+      scheduler.scheduleAfterFailure(3_000);
+      return;
+    }
+    clearBlockedFingerprint(testStorage);
+    scheduler.reset();
+    statusBanner = "1 guest Tutor thread was imported into your account.";
+  };
+
+  const scheduler = createGuestMergeRetryScheduler(runMerge, { timers: fakeTimers });
+  runMerge();
+  assert.equal(errorBanner, "Finish the guest response before syncing Tutor chats.");
+  assert.equal(readBlockedFingerprint(testStorage, now), null, "active-run conflict must clear blocked fingerprint");
+  assert.equal(activeTimers.size, 1, "transient active-run conflict schedules a retry timer");
+  const [firstTimer] = [...activeTimers.values()];
+  assert.equal(firstTimer.delay, 3_000, "first timer uses server Retry-After delay");
+
+  // Guest run finishes before timer fires
+  activeRun = false;
+  now += 3_000;
+  activeTimers.clear();
+  firstTimer.fn();
+  assert.equal(retryCount, 2, "scheduled retry executed automatically");
+  assert.equal(errorBanner, "", "error banner clears after successful scheduled import");
+  assert.equal(statusBanner, "1 guest Tutor thread was imported into your account.");
+  assert.equal(activeTimers.size, 0, "no pending timers remain after success");
+
+  // 10b. Bounded retry budget (MAX_AUTO_RETRIES) and backoff progression
+  const delays: number[] = [];
+  const boundedScheduler = createGuestMergeRetryScheduler(
+    () => {
+      const d = boundedScheduler.scheduleAfterFailure(3_000);
+      if (d !== null) delays.push(d);
+    },
+    { timers: fakeTimers },
+  );
+  const d0 = boundedScheduler.scheduleAfterFailure(3_000);
+  assert.equal(d0, 3_000);
+  delays.push(d0);
+  for (let i = 0; i < MAX_AUTO_RETRIES + 2; i++) {
+    const entry = [...activeTimers.entries()][0];
+    if (!entry) break;
+    const [id, timer] = entry;
+    now = timer.at;
+    activeTimers.delete(id);
+    timer.fn();
+  }
+  assert.deepEqual(delays, [3_000, 4_000, 16_000], "retries follow Retry-After then exponential backoff up to MAX_AUTO_RETRIES");
+  assert.equal(boundedScheduler.getState().retries, MAX_AUTO_RETRIES);
+  assert.equal(activeTimers.size, 0, "no timers scheduled after retry budget is exhausted");
+
+  // 10c. Manual retry (reset) cancels pending timer and resets retry counter
+  let manualFired = 0;
+  const manualScheduler = createGuestMergeRetryScheduler(() => { manualFired += 1; }, { timers: fakeTimers });
+  manualScheduler.scheduleAfterFailure(3_000);
+  assert.equal(activeTimers.size, 1);
+  manualScheduler.reset();
+  assert.equal(activeTimers.size, 0, "manual retry reset cancels pending timer");
+  assert.equal(manualScheduler.getState().retries, 0);
+  assert.equal(manualFired, 0);
+
+  // 10d. Unmount (dispose) cancels pending timer and blocks post-unmount scheduling
+  let unmountFired = 0;
+  const unmountScheduler = createGuestMergeRetryScheduler(() => { unmountFired += 1; }, { timers: fakeTimers });
+  unmountScheduler.scheduleAfterFailure(3_000);
+  assert.equal(activeTimers.size, 1);
+  unmountScheduler.dispose();
+  assert.equal(activeTimers.size, 0, "dispose cancels pending timer on unmount");
+  assert.equal(unmountScheduler.scheduleAfterFailure(3_000), null, "disposed scheduler refuses new timers");
+  assert.equal(activeTimers.size, 0);
+  assert.equal(unmountFired, 0);
+}
+
+// 11. Inline recovery banner and retry-lifecycle invariants
 const fs = await import("node:fs");
 const path = await import("node:path");
 const guestMergeSrc = fs.readFileSync(path.join(process.cwd(), "components/finals/GuestMerge.tsx"), "utf8");
@@ -178,4 +419,4 @@ assert.ok(!catchBlock.includes("writeBlockedFingerprint"), "GuestMerge must neve
 
 assert.ok(!/reload/i.test(tutorSyncSrc), "tutorSync must not instruct students to reload on failure");
 
-console.log("Guest merge error classification, TTL fingerprint, draft expiration, retry backoff, and inline banner checks passed.");
+console.log("Guest merge error classification, retryable 409, timer retry, TTL fingerprint, draft expiration, retry backoff, and inline banner checks passed.");
