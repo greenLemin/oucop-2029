@@ -26,6 +26,8 @@ import {
   CANCELLATION_RESERVE,
   heartbeatDelayMs,
   remainingSubrequests,
+  replayDelayMs,
+  TURN_TIMEOUT_MS,
   withOrCreateSubrequestBudget,
 } from "@/lib/subrequest-budget";
 import {
@@ -208,9 +210,10 @@ async function replayRun(request: Request, run: RunReplay) {
     () => disconnect.abort(),
   );
   const timeoutController = new AbortController();
+  const startedAt = Date.now();
   const timeoutTimer = setTimeout(
     () => timeoutController.abort(),
-    120_000,
+    TURN_TIMEOUT_MS,
   );
   const signal = AbortSignal.any([
     request.signal,
@@ -231,8 +234,12 @@ async function replayRun(request: Request, run: RunReplay) {
         assistantId: run.assistantId,
       });
       let lastText = "";
+      let polls = 0;
       for (;;) {
         signal.throwIfAborted();
+        if (remainingSubrequests() <= 0) {
+          throw new DOMException("The response timed out.", "TimeoutError");
+        }
         const message = await getMessage(run.threadId, run.assistantId);
         if (
           message.text.length > lastText.length &&
@@ -259,15 +266,31 @@ async function replayRun(request: Request, run: RunReplay) {
             message.status === "cancelled" ? 409 : 502,
           );
         }
-        await replayDelay(250, signal);
+        const delay = replayDelayMs({
+          elapsedMs: Date.now() - startedAt,
+          available: remainingSubrequests(),
+          polls,
+        });
+        if (delay === undefined) {
+          throw new DOMException("The response timed out.", "TimeoutError");
+        }
+        polls++;
+        await replayDelay(delay, signal);
       }
     } catch (error) {
-      if (!signal.aborted) {
+      const timedOut =
+        timeoutController.signal.aborted &&
+        !request.signal.aborted &&
+        !disconnect.signal.aborted;
+      if (timedOut || !signal.aborted) {
+        const displayed = timedOut
+          ? shownError(new DOMException("The response timed out.", "TimeoutError"))
+          : shownError(error);
         await writer
           .write(
             encoder.encode(
               "event: error\ndata: " +
-                JSON.stringify({ error: shownError(error) }) +
+                JSON.stringify({ error: displayed }) +
                 "\n\n",
             ),
           )
