@@ -16,14 +16,16 @@ import {
 
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 50;
-type Row = {
+export type AttachmentSummaryRow = {
   id: string;
   name: string;
   mime_type: string;
   size: number;
-  object_key: string;
   status: string;
   created_at: number;
+};
+type Row = AttachmentSummaryRow & {
+  object_key: string;
 };
 
 async function owned(thread: string, user: string) {
@@ -33,7 +35,7 @@ async function owned(thread: string, user: string) {
     .first();
   if (!row) throw new FinalsError("Chat not found.", 404);
 }
-function present(row: Row) {
+export function presentAttachment(row: AttachmentSummaryRow) {
   return {
     id: row.id,
     name: row.name,
@@ -176,15 +178,20 @@ export async function purgeExpiredGuestUploads(
 ) {
   return purgeExpiredUploads(GUEST_OWNER_LIKE, now, limit);
 }
+export function listAttachmentsStatement(thread: string, user: string) {
+  return db()
+    .prepare(
+      `SELECT id, name, mime_type, size, status, created_at FROM chat_attachments
+       WHERE thread_id = ? AND user_id = ?
+         AND EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ?)
+       ORDER BY created_at, id LIMIT 50`,
+    )
+    .bind(thread, user, thread, user);
+}
 export async function listAttachments(thread: string, user: string) {
   await owned(thread, user);
-  const rows = await db()
-    .prepare(
-      "SELECT * FROM chat_attachments WHERE thread_id = ? AND user_id = ? ORDER BY created_at, id LIMIT 50",
-    )
-    .bind(thread, user)
-    .all<Row>();
-  return rows.results.map(present);
+  const rows = await listAttachmentsStatement(thread, user).all<AttachmentSummaryRow>();
+  return rows.results.map(presentAttachment);
 }
 export async function uploadAttachment(
   request: Request,
@@ -387,12 +394,11 @@ export async function uploadAttachment(
       name,
       policy ? { owner: user, tier: policy.tier } : undefined,
     );
-    return present({
+    return presentAttachment({
       id,
       name,
       mime_type: mime,
       size: length,
-      object_key: key,
       status,
       created_at: created,
     });
@@ -788,13 +794,19 @@ export async function indexTextAttachment(
   id: string,
   key: string,
   name: string,
-  quotaScope?: { owner: string; tier: "guest" | "tutor-account" },
+  quotaScope?: {
+    owner: string;
+    tier: "guest" | "tutor-account";
+    skipStatusUpdate?: boolean;
+  },
 ) {
   if (!/\.(txt|md|csv)$/i.test(name)) {
-    await db()
-      .prepare("UPDATE chat_attachments SET status='uploaded' WHERE id=?")
-      .bind(id)
-      .run();
+    if (!quotaScope?.skipStatusUpdate) {
+      await db()
+        .prepare("UPDATE chat_attachments SET status='uploaded' WHERE id=?")
+        .bind(id)
+        .run();
+    }
     return "uploaded";
   }
   const object = await bucket().get(key, {
@@ -836,10 +848,12 @@ export async function indexTextAttachment(
           429,
         );
     }
-    await db()
-      .prepare("UPDATE chat_attachments SET status='ready' WHERE id=?")
-      .bind(id)
-      .run();
+    if (!quotaScope.skipStatusUpdate) {
+      await db()
+        .prepare("UPDATE chat_attachments SET status='ready' WHERE id=?")
+        .bind(id)
+        .run();
+    }
     return "ready";
   }
   const statements = chunks.map((content, ordinal) =>

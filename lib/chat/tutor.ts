@@ -45,7 +45,11 @@ export async function importTutorThreads(guestId: string, account: string) {
   const busy = await database.prepare(`SELECT id FROM chat_threads
     WHERE owner_id IN (${slots}) AND active_run_id IS NOT NULL AND updated_at>? LIMIT 1`)
     .bind(...owners, Date.now() - 125000).first();
-  if (busy) throw new FinalsError("Finish the guest response before syncing Tutor chats.", 409);
+  if (busy) {
+    throw new FinalsError("Finish the guest response before syncing Tutor chats.", 409, {
+      "Retry-After": "3",
+    });
+  }
 
   const policy = quotaPolicyForTier("tutor-account")!;
   const accountLike = tutorAccountOwnerLike(account);

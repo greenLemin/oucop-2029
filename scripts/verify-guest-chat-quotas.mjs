@@ -829,6 +829,28 @@ try {
     body: "sync",
   });
   assert.equal(syncFileRes.status, 201);
+  // Active guest run blocks import with HTTP 409 + Retry-After header
+  sqlite.prepare("UPDATE chat_threads SET active_run_id = ?, updated_at = ? WHERE id = ?").run(
+    "active-guest-run",
+    Date.now(),
+    syncThreadId,
+  );
+  const busyImportRes = await mf.dispatchFetch("http://localhost/api/finals/tutor-import", {
+    method: "POST",
+    headers: {
+      Origin: "http://localhost",
+      Cookie: `${syncGuestCookie}; oucop_access=student-token`,
+      "CF-Connecting-IP": "198.51.100.19",
+    },
+  });
+  assert.equal(busyImportRes.status, 409, "active guest run must block tutor-import with HTTP 409");
+  assert.equal(busyImportRes.headers.get("retry-after"), "3", "active-run 409 must include Retry-After header");
+  assert.equal(
+    (await busyImportRes.json()).error,
+    "Finish the guest response before syncing Tutor chats.",
+    "active-run 409 must preserve user-facing message",
+  );
+  sqlite.prepare("UPDATE chat_threads SET active_run_id = NULL WHERE id = ?").run(syncThreadId);
   const importRes = await mf.dispatchFetch("http://localhost/api/finals/tutor-import", {
     method: "POST",
     headers: {
@@ -1754,6 +1776,149 @@ try {
       .get().c;
     assert.equal(staleRemaining, 0, "stale tutor-account uploading rows must be purged automatically");
     console.log("PASS 20: tutor-account uploads enforce tutor-chat/ prefix, byte/count caps, and stale reservation purge");
+
+    // PASS 20b: tutor-account multipart sessions reject aged resumes/parts/completions with 410,
+    // keep completed retries idempotent, and re-check tier quotas atomically on completion.
+    const tutorR2Bucket = await tutorWorker.getR2Bucket("COURSE_PDFS");
+    const tutorMpIp = "198.51.100.80";
+    const tutorMpStart = (name, size = 9) =>
+      tutorWorker.dispatchFetch(`${base}/threads/${pkStudentThread}/attachments/multipart`, {
+        method: "POST",
+        headers: jsonHeaders(tutorMpIp, "oucop_access=student-token"),
+        body: JSON.stringify({ name, mimeType: "application/pdf", size }),
+      });
+    const tutorMpPartPut = (id) =>
+      tutorWorker.dispatchFetch(`${base}/threads/${pkStudentThread}/attachments/${id}/parts/1`, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "Content-Length": "9",
+          Origin: "http://localhost",
+          Cookie: "oucop_access=student-token",
+          "CF-Connecting-IP": tutorMpIp,
+        },
+        body: "%PDF-1.4\n",
+      });
+    const tutorMpComplete = (id) =>
+      tutorWorker.dispatchFetch(`${base}/threads/${pkStudentThread}/attachments/${id}/complete`, {
+        method: "POST",
+        headers: jsonHeaders(tutorMpIp, "oucop_access=student-token"),
+        body: "{}",
+      });
+    const tutorTestAttachmentIds = [];
+
+    const expiredCompleteStart = await tutorMpStart("tutor-expired-complete.pdf");
+    assert.equal(expiredCompleteStart.status, 200);
+    const tutorExpiredCompleteId = (await expiredCompleteStart.json()).attachment.id;
+    tutorTestAttachmentIds.push(tutorExpiredCompleteId);
+    assert.equal((await tutorMpPartPut(tutorExpiredCompleteId)).status, 200);
+
+    const expiredPartStart = await tutorMpStart("tutor-expired-part.pdf");
+    assert.equal(expiredPartStart.status, 200);
+    const tutorExpiredPartId = (await expiredPartStart.json()).attachment.id;
+    tutorTestAttachmentIds.push(tutorExpiredPartId);
+
+    const tutorExpiredAt = Date.now() - 61 * 60 * 1000;
+    sqlite
+      .prepare("UPDATE chat_upload_sessions SET created_at=? WHERE attachment_id IN (?,?)")
+      .run(tutorExpiredAt, tutorExpiredCompleteId, tutorExpiredPartId);
+
+    const expiredTutorResume = await tutorWorker.dispatchFetch(
+      `${base}/threads/${pkStudentThread}/attachments/multipart`,
+      {
+        method: "POST",
+        headers: jsonHeaders(tutorMpIp, "oucop_access=student-token"),
+        body: JSON.stringify({ attachmentId: tutorExpiredCompleteId }),
+      },
+    );
+    assert.equal(expiredTutorResume.status, 410, "resuming an expired tutor-account multipart session must return 410");
+
+    const expiredTutorPart = await tutorMpPartPut(tutorExpiredPartId);
+    assert.equal(expiredTutorPart.status, 410, "uploading a part to an expired tutor-account session must return 410");
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS c FROM chat_upload_parts WHERE attachment_id=?").get(tutorExpiredPartId).c,
+      0,
+      "expired tutor-account part upload must not record a part",
+    );
+
+    const expiredTutorComplete = await tutorMpComplete(tutorExpiredCompleteId);
+    assert.equal(expiredTutorComplete.status, 410, "completing an expired tutor-account session must return 410");
+    const expiredTutorRow = sqlite
+      .prepare("SELECT status, object_key FROM chat_attachments WHERE id=?")
+      .get(tutorExpiredCompleteId);
+    assert.equal(expiredTutorRow.status, "uploading", "expired tutor-account completion must not transition status");
+    assert.equal(
+      await tutorR2Bucket.head(expiredTutorRow.object_key),
+      null,
+      "expired tutor-account completion must not complete the R2 object",
+    );
+
+    // Fresh tutor-account multipart completion works and stays idempotent after its session is aged
+    const validTutorMpStart = await tutorMpStart("tutor-valid-mp.pdf");
+    assert.equal(validTutorMpStart.status, 200);
+    const tutorValidMpId = (await validTutorMpStart.json()).attachment.id;
+    tutorTestAttachmentIds.push(tutorValidMpId);
+    assert.equal((await tutorMpPartPut(tutorValidMpId)).status, 200);
+    assert.equal((await tutorMpComplete(tutorValidMpId)).status, 200, "fresh tutor-account multipart upload should complete");
+    sqlite
+      .prepare("UPDATE chat_upload_sessions SET created_at=? WHERE attachment_id=?")
+      .run(tutorExpiredAt, tutorValidMpId);
+    assert.equal(
+      (await tutorMpComplete(tutorValidMpId)).status,
+      200,
+      "retrying completion on an already-complete tutor-account upload must stay idempotent",
+    );
+
+    // Completion-time quota re-check rejects with 429, releases the lease, and leaves no completed R2 object
+    const quotaTutorMpStart = await tutorMpStart("tutor-quota-race.pdf");
+    assert.equal(quotaTutorMpStart.status, 200);
+    const tutorQuotaRaceId = (await quotaTutorMpStart.json()).attachment.id;
+    tutorTestAttachmentIds.push(tutorQuotaRaceId);
+    assert.equal((await tutorMpPartPut(tutorQuotaRaceId)).status, 200);
+    const tutorOwnerId = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(pkStudentThread).owner_id;
+    const tutorFillId = crypto.randomUUID();
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,extracted_text,created_at) VALUES (?,?,?,?,?,?,?,'uploaded',NULL,?)",
+      )
+      .run(
+        tutorFillId,
+        pkStudentThread,
+        tutorOwnerId,
+        "tutor-quota-fill.pdf",
+        "application/pdf",
+        3 * 1024 * 1024,
+        `tutor-chat/fill/${crypto.randomUUID()}`,
+        Date.now(),
+      );
+    const quotaBlockedTutorComplete = await tutorMpComplete(tutorQuotaRaceId);
+    assert.equal(
+      quotaBlockedTutorComplete.status,
+      429,
+      "completing a tutor-account multipart upload when quota is full must return 429",
+    );
+    const tutorQuotaRaceRow = sqlite
+      .prepare(
+        "SELECT a.status, a.object_key, s.state FROM chat_attachments a JOIN chat_upload_sessions s ON s.attachment_id=a.id WHERE a.id=?",
+      )
+      .get(tutorQuotaRaceId);
+    assert.equal(tutorQuotaRaceRow.status, "uploading", "quota-blocked tutor-account completion must keep uploading status");
+    assert.equal(tutorQuotaRaceRow.state, "open", "quota-blocked tutor-account completion must release its lease");
+    assert.equal(
+      await tutorR2Bucket.head(tutorQuotaRaceRow.object_key),
+      null,
+      "quota-blocked tutor-account completion must not leave a completed R2 object",
+    );
+
+    // Remove test rows so later tutor-account chunk/import assertions see the original quota state
+    sqlite.prepare("DELETE FROM chat_attachments WHERE id=?").run(tutorFillId);
+    for (const attachmentId of tutorTestAttachmentIds) {
+      sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(attachmentId);
+      sqlite.prepare("DELETE FROM chat_upload_parts WHERE attachment_id=?").run(attachmentId);
+      sqlite.prepare("DELETE FROM chat_upload_sessions WHERE attachment_id=?").run(attachmentId);
+      sqlite.prepare("DELETE FROM chat_attachments WHERE id=?").run(attachmentId);
+    }
+    console.log("PASS 20b: tutor-account multipart sessions enforce 410 TTL, idempotent complete, and atomic completion quotas");
 
     // PASS 21: Extracted chunk caps (per-attachment 413, per-account & global 429, and text attachment indexing)
     const overAttachmentOffset = await tutorWorker.dispatchFetch(
