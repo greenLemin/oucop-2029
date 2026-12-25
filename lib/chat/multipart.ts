@@ -1,16 +1,6 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
-import { indexTextAttachment, purgeExpiredGuestUploads } from "@/lib/chat/files";
-import {
-  GUEST_MAX_CHUNKS,
-  GUEST_MAX_FILE_BYTES,
-  GUEST_MAX_FILES,
-  GUEST_MAX_OWNER_BYTES,
-  GUEST_OWNER_LIKE,
-  GUEST_UPLOAD_RESERVATION_TTL_MS,
-  activeGuestAttachmentSql,
-  guestMaxGlobalBytes,
-  guestQuotaLock,
-} from "./guest-limits";
+import { indexTextAttachment, reserveAttachmentSlot } from "@/lib/chat/files";
+import { GUEST_MAX_CHUNKS, GUEST_MAX_FILE_BYTES } from "./guest-limits";
 const PART = 8 * 1024 * 1024;
 type Upload = {
   id: string;
@@ -183,83 +173,16 @@ export async function startMultipart(
       input.duration > 600)
   )
     throw new FinalsError("Video duration must be between 0 and 600 seconds.");
-  await beforeWrite?.();
-  if (guest) await purgeExpiredGuestUploads().catch(() => {});
-  const id = crypto.randomUUID(),
-    key = `${guest ? "guest-chat" : "private-chat"}/${crypto.randomUUID()}/${id}`,
-    now = Date.now();
-  const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
-  const active = activeGuestAttachmentSql("a");
-  const result = guest
-    ? (
-        await db().batch([
-          guestQuotaLock(),
-          db()
-            .prepare(
-              `INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at)
-               SELECT ?,?,?,?,?,?,?,'uploading',?
-               WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting')
-                 AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id=? AND ${active})<?
-                 AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id=? AND ${active})+?<=?
-                 AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active})+?<=?`,
-            )
-            .bind(
-              id,
-              thread,
-              user,
-              name,
-              mime,
-              size,
-              key,
-              now,
-              thread,
-              user,
-              user,
-              cutoff,
-              cutoff,
-              cutoff,
-              GUEST_MAX_FILES,
-              user,
-              cutoff,
-              cutoff,
-              cutoff,
-              size,
-              GUEST_MAX_OWNER_BYTES,
-              GUEST_OWNER_LIKE,
-              cutoff,
-              cutoff,
-              cutoff,
-              size,
-              guestMaxGlobalBytes(),
-            ),
-        ])
-      )[1]
-    : await db()
-        .prepare(
-          "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at) SELECT ?,?,?,?,?,?,?,'uploading',? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id=? AND user_id=?)<50",
-        )
-        .bind(
-          id,
-          thread,
-          user,
-          name,
-          mime,
-          size,
-          key,
-          now,
-          thread,
-          user,
-          thread,
-          user,
-        )
-        .run();
-  if (!result?.meta.changes)
-    throw new FinalsError(
-      guest
-        ? "Guest file storage limit reached. Delete an existing file or sign in for more space."
-        : "Chat unavailable or file limit reached.",
-      guest ? 429 : 400,
-    );
+  const { id, key, created } = await reserveAttachmentSlot({
+    thread,
+    user,
+    name,
+    mime,
+    size,
+    guest,
+    beforeWrite,
+    signedInLimitMessage: "Chat unavailable or file limit reached.",
+  });
   let upload: R2MultipartUpload | undefined;
   try {
     upload = await bucket().createMultipartUpload(key, {
@@ -269,7 +192,7 @@ export async function startMultipart(
       .prepare(
         "INSERT INTO chat_upload_sessions (attachment_id,upload_id,created_at) VALUES (?,?,?)",
       )
-      .bind(id, upload.uploadId, now)
+      .bind(id, upload.uploadId, created)
       .run();
     return {
       attachment: {
@@ -278,7 +201,7 @@ export async function startMultipart(
         mimeType: mime,
         size,
         status: "uploading",
-        createdAt: now,
+        createdAt: created,
       },
       parts: [],
     };
