@@ -5,7 +5,7 @@ import type { BuildState } from "@/lib/finals/custom-store";
 import { gradeAnswer, sanitizeAnswer } from "@/lib/finals/answers";
 import { db, errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
-import { verifyGuestExamArtifact } from "@/lib/finals/guest-ai";
+import { verifyGuestExamArtifactWithToken } from "@/lib/finals/guest-ai";
 import { canonicalJson, stableUuidV5 } from "@/lib/finals/guest-import-utils";
 import { reviewSubmissionStatements } from "@/lib/finals/review-state";
 import type { AttemptState } from "@/lib/finals/types";
@@ -39,7 +39,7 @@ export async function POST(request: Request) {
       invalidMessage: "This guest exam import is invalid.",
       schema: importBodySchema,
     });
-    const artifact = await verifyGuestExamArtifact(token);
+    const { artifact, canonicalToken } = await verifyGuestExamArtifactWithToken(token);
     const catalog = findCourse(artifact.course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
     const scope = { user: user.userId, course: catalog.id, courseTitle: catalog.title, data: catalog.data, customOnly: catalog.customOnly };
@@ -54,7 +54,7 @@ export async function POST(request: Request) {
         !question.objectiveIds.length || question.objectiveIds.some((id) => !objectives.has(id))))
       throw new FinalsError("This guest exam does not match the selected course.", 422);
 
-    const id = await importId(user.userId, token);
+    const id = await importId(user.userId, canonicalToken);
     const state: BuildState = { settings: artifact.settings, questions: artifact.questions, stalls: 0, issue: null };
     const serialized = JSON.stringify(state);
     const existing = await db().prepare("SELECT user_id,course,title,status,state FROM finals_custom_exams WHERE id=?")
@@ -102,7 +102,7 @@ export async function POST(request: Request) {
       };
       const score = attempt.submittedAt === null ? null : artifact.questions.filter((question) =>
         gradeAnswer(question, attemptState.answers[question.id])).length;
-      return { ...attempt, sourceId: attempt.id, id: await importAttemptId(user.userId, token, attempt.id), state: attemptState, score };
+      return { ...attempt, sourceId: attempt.id, id: await importAttemptId(user.userId, canonicalToken, attempt.id), state: attemptState, score };
     }));
     for (const imported of validAttempts) {
       await db().prepare(`INSERT INTO finals_attempts
