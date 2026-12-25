@@ -131,10 +131,6 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
   return statements;
 }
 
-export async function recordReviewSubmission(scope: Scope, submission: Submission) {
-  await db().batch(reviewSubmissionStatements(scope, submission));
-}
-
 export function pendingReviewAttemptsStatement(scope: Scope) {
   return db().prepare(`
     SELECT id, title, version, custom_exam_id, state, submitted_at FROM finals_attempts

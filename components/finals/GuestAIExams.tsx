@@ -9,6 +9,7 @@ import type { CustomFocus, CustomSettings, LeaseOwner, ProviderProgress } from "
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import { courseApi } from "@/lib/finals/links";
+import { FEEDBACK_FIELD_LABEL, FEEDBACK_MODE_OPTIONS } from "@/lib/finals/feedback-mode";
 import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, type GuestAIRecord } from "@/lib/finals/guest-store";
 import { isObservableGuestDraft, observeGuestDraftOnce, runWithGuestBuildLock } from "./guest-ai-lock";
 import { isTransientRequestError, requestError } from "./client";
@@ -561,8 +562,8 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
           <div className="form-stack">
             <label className="field">Exam title<input maxLength={80} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="AI practice exam" /></label>
             <div className="form-pair">
-              <label className="field">Feedback<select value={mode} onChange={(event) => { markCustomPreset(); setMode(event.target.value === "study" ? "study" : "exam"); }}>
-                <option value="exam">After submission</option><option value="study">After each question</option>
+              <label className="field">{FEEDBACK_FIELD_LABEL}<select value={mode} onChange={(event) => { markCustomPreset(); setMode(event.target.value === "study" ? "study" : "exam"); }}>
+                {FEEDBACK_MODE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select></label>
               <label className="field">Timer<select value={minutes} onChange={(event) => { markCustomPreset(); setMinutes(event.target.value); }}>
                 <option value="">Untimed</option>{[15, 30, 45, 60, 75, 90, 100, 120, 180, 240].map((value) => <option key={value} value={value}>{value} minutes</option>)}
