@@ -1,6 +1,6 @@
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
-import { activeCourses, drillPool, findCourse, hasCourseExams, hydrateCourseData, loadCourseBank, loadCourseExam, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, reviewQuestion, versionTitle } from "./catalog";
+import { activeCourses, drillPool, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseBank, loadCourseExam, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, reviewQuestion, versionTitle } from "./catalog";
 import { calculationDrill, calculationDrillCapabilities } from "./calculation-templates";
 import { db, FinalsError } from "./db";
 import { readySet, readySets } from "./custom-store";
@@ -77,12 +77,13 @@ async function questionsFor(scope: Scope, row: AttemptRow, state: AttemptState, 
   return applyQuestionCorrections(scope, await originalQuestions(scope, row, state, ctx), ctx?.corrections);
 }
 
-async function reconcileScore(
+export async function reconcileScore(
   scope: Scope, row: AttemptRow, grading?: Awaited<ReturnType<typeof questionsFor>>,
 ): Promise<AttemptRow> {
   if (row.submitted_at === null) return row;
   const state = parse(row);
   const { questions, revisions } = grading ?? await questionsFor(scope, row, state);
+  if (state.questionIds.length > 0 && questions.length === 0) return row;
   if (row.score !== null && Object.entries(revisions).every(([id, revision]) => state.gradingRevisions?.[id] === revision)) return row;
   const score = questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
   if (Object.keys(revisions).length) state.gradingRevisions = revisions;
@@ -850,6 +851,9 @@ export async function gradedQuestion(scope: Scope, attemptId: string, qid: strin
 export async function backfillPublicHealthScores(cursor?: string) {
   const course = findCourse(publicHealthRepair.course);
   if (!course) throw new FinalsError("This course is unavailable.", 404);
+  if (isInactiveCourseStub(course.data)) {
+    throw new FinalsError("Public Health & Policy course data is not bundled in this build.", 503);
+  }
   const rows = await db().prepare(`SELECT * FROM finals_attempts WHERE course=? AND submitted_at IS NOT NULL
     AND id>? AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(state::jsonb->'questionIds') WHERE value=?)
     ORDER BY id LIMIT 26`).bind(course.id, cursor ?? "", publicHealthRepair.questionId)
