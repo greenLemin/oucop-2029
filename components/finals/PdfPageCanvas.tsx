@@ -13,6 +13,7 @@ type PdfLoadError = {
 
 type LoadedDocument = {
   url: string;
+  retryToken: number;
   pdf: PDFDocumentProxy;
 };
 
@@ -20,12 +21,14 @@ export function PdfPageCanvas({
   pdfUrl,
   page,
   zoom,
+  retryToken = 0,
   onTotalPages,
   onLoadError,
 }: {
   pdfUrl: string;
   page: number;
   zoom: number;
+  retryToken?: number;
   onTotalPages: (total: number) => void;
   onLoadError: (error: PdfLoadError) => void;
 }) {
@@ -98,7 +101,7 @@ export function PdfPageCanvas({
         }
         onTotalPagesRef.current(pdf.numPages);
         setRenderError(null);
-        setLoaded({ url: pdfUrl, pdf });
+        setLoaded({ url: pdfUrl, retryToken, pdf });
       } catch (cause) {
         if (!active || controller.signal.aborted) return;
         const message =
@@ -120,9 +123,10 @@ export function PdfPageCanvas({
         void loadingTask.destroy();
       }
     };
-  }, [pdfUrl]);
+  }, [pdfUrl, retryToken]);
 
-  const activeDoc = loaded?.url === pdfUrl ? loaded.pdf : null;
+  const activeDoc =
+    loaded?.url === pdfUrl && loaded.retryToken === retryToken ? loaded.pdf : null;
 
   useEffect(() => {
     if (!activeDoc) return;

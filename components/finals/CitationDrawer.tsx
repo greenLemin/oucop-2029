@@ -19,6 +19,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  RotateCw,
   X,
 } from "lucide-react";
 import { Group as ResizablePanelGroup, Panel as ResizablePanel, Separator as ResizableSeparator } from "react-resizable-panels";
@@ -225,6 +226,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
   const [tab, setTab] = useState<CitationTab>("pdf");
   const [zoom, setZoom] = useState(100);
   const [drawerWidthPct, setDrawerWidthPct] = useState(48);
+  const [retryToken, setRetryToken] = useState(0);
   const [pdfUnavailable, setPdfUnavailable] = useState<{
     key: string;
     message: string;
@@ -404,6 +406,12 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     },
     [docKey],
   );
+
+  const handleRetryPdf = useCallback(() => {
+    setPdfUnavailable(null);
+    setRetryToken((token) => token + 1);
+    setTab("pdf");
+  }, []);
 
   const handleTotalPages = useCallback(
     (total: number) => {
@@ -638,7 +646,15 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
         {activePdfUnavailable && (
           <div className={styles.recoveryNotice} role="status">
             <AlertCircle size={16} className={styles.recoveryIcon} aria-hidden="true" />
-            <span>{activePdfUnavailable.message}</span>
+            <span className={styles.recoveryMessage}>{activePdfUnavailable.message}</span>
+            <button
+              type="button"
+              className={styles.retryBtn}
+              onClick={handleRetryPdf}
+            >
+              <RotateCw size={14} aria-hidden="true" />
+              <span>Retry PDF</span>
+            </button>
           </div>
         )}
 
@@ -651,13 +667,24 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
         >
           {activePdfUnavailable ? (
             <div className={styles.loadingState}>
-              Switch to <strong>Page text</strong> to read the indexed lecture slide.
+              <p className={styles.fallbackCopy}>
+                Switch to <strong>Page text</strong> to read the indexed lecture slide.
+              </p>
+              <button
+                type="button"
+                className={styles.retryBtn}
+                onClick={handleRetryPdf}
+              >
+                <RotateCw size={14} aria-hidden="true" />
+                <span>Retry PDF</span>
+              </button>
             </div>
           ) : (
             <PdfPageCanvas
               pdfUrl={pdfBaseUrl}
               page={currentPage}
               zoom={zoom}
+              retryToken={retryToken}
               onTotalPages={handleTotalPages}
               onLoadError={handlePdfError}
             />
@@ -756,6 +783,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
                 ref={desktopAsideRef}
                 tabIndex={-1}
                 aria-label="PDF verification drawer"
+                data-citation-drawer="true"
                 style={{ height: "100%", width: "100%" }}
               >
                 {drawerContent}

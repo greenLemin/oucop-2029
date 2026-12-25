@@ -49,15 +49,50 @@ assert.equal(resolveNextTrapFocusIndex(0, 1, false), 0); // single item stays tr
 assert.equal(resolveNextTrapFocusIndex(0, 1, true), 0);
 assert.equal(resolveNextTrapFocusIndex(0, 0, false), null);
 
-// 4. Exam single-key shortcuts: form/interactive controls suppress shortcuts and
-//    the character-shortcut preference has an explicit persisted opt-out.
-for (const token of ["input", "textarea", "select", "button", "a[href]", "summary", "[contenteditable", "[role]", "dialog[open]"]) {
+// 4. Exam single-key shortcuts: form/interactive controls and the citation drawer
+//    suppress shortcuts, and the character-shortcut preference has an explicit persisted opt-out.
+for (const token of [
+  "input",
+  "textarea",
+  "select",
+  "button",
+  "a[href]",
+  "summary",
+  "[contenteditable",
+  "[role]",
+  "dialog[open]",
+  "[data-citation-drawer]",
+]) {
   assert.ok(EXAM_SHORTCUT_BLOCK_SELECTOR.includes(token), `shortcut blocker includes ${token}`);
 }
 assert.equal(
   isExamShortcutBlockedTarget({ closest: (selector) => selector === EXAM_SHORTCUT_BLOCK_SELECTOR ? {} : null }),
   true,
   "form controls, links, buttons, summaries, contenteditable and role elements block shortcuts",
+);
+const matchesDrawerSelector = (selector: string) =>
+  selector
+    .split(",")
+    .map((part) => part.trim())
+    .includes("[data-citation-drawer]");
+const drawerAsideTarget = {
+  closest: (selector: string) => (matchesDrawerSelector(selector) ? { dataset: { citationDrawer: "true" } } : null),
+};
+const drawerStageTextNode = {
+  parentElement: {
+    closest: (selector: string) =>
+      matchesDrawerSelector(selector) ? { dataset: { citationDrawer: "true" } } : null,
+  },
+};
+assert.equal(
+  isExamShortcutBlockedTarget(drawerAsideTarget),
+  true,
+  'elements inside [data-citation-drawer="true"] block exam shortcuts',
+);
+assert.equal(
+  isExamShortcutBlockedTarget(drawerStageTextNode),
+  true,
+  'text nodes inside [data-citation-drawer="true"] block exam shortcuts via parentElement',
 );
 assert.equal(
   isExamShortcutBlockedTarget({ isContentEditable: true }),

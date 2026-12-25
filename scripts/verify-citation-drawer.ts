@@ -11,6 +11,10 @@ import {
   mergeDocumentTotal,
   nextCitationTab,
 } from "../lib/finals/citation-navigation";
+import {
+  EXAM_SHORTCUT_BLOCK_SELECTOR,
+  isExamShortcutBlockedTarget,
+} from "../lib/finals/exam-shortcuts";
 import { parseCoursePdfHref } from "../lib/finals/links";
 import {
   pdfObjectKey,
@@ -206,6 +210,42 @@ assert.equal(
   isDrawerEscapeFocus(workspaceButton, null, drawerContainer, resizeContainer),
   false,
   "Escape without active focus in drawer/handle is not intercepted",
+);
+
+// 3c. Exam shortcut blocking inside desktop citation drawer
+assert.ok(
+  EXAM_SHORTCUT_BLOCK_SELECTOR.split(",")
+    .map((part) => part.trim())
+    .includes("[data-citation-drawer]"),
+  "EXAM_SHORTCUT_BLOCK_SELECTOR includes [data-citation-drawer]",
+);
+const matchesCitationDrawer = (selector: string) =>
+  selector
+    .split(",")
+    .map((part) => part.trim())
+    .includes("[data-citation-drawer]");
+assert.equal(
+  isExamShortcutBlockedTarget({
+    closest: (selector: string) =>
+      matchesCitationDrawer(selector) ? { getAttribute: () => "true" } : null,
+  }),
+  true,
+  'element inside [data-citation-drawer="true"] blocks exam shortcuts',
+);
+assert.equal(
+  isExamShortcutBlockedTarget({
+    parentElement: {
+      closest: (selector: string) =>
+        matchesCitationDrawer(selector) ? { getAttribute: () => "true" } : null,
+    },
+  }),
+  true,
+  'text node inside [data-citation-drawer="true"] blocks exam shortcuts',
+);
+assert.equal(
+  isExamShortcutBlockedTarget({ closest: () => null }),
+  false,
+  "exam workspace elements outside the drawer still allow exam shortcuts",
 );
 
 // 4. Pure PDF serving checks against a fake R2 bucket (no Worker/module hooks required).
