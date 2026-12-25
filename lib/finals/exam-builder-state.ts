@@ -1,0 +1,83 @@
+import type { CustomSettings } from "./custom-types";
+
+export type BlueprintSettings = CustomSettings & {
+  preset?: string;
+  difficulty?: "foundational" | "applied" | "challenging" | "mixed";
+  documentIds?: string[];
+};
+
+export type NumericDraft = { synced: number; value: string };
+
+export function commitBoundedInteger(
+  raw: string,
+  min: number,
+  max: number,
+  fallback: number,
+): number {
+  const trimmed = raw.trim();
+  if (!/^[+-]?\d+$/.test(trimmed)) return fallback;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(parsed)) return fallback;
+  const upper = Math.max(min, max);
+  return Math.max(min, Math.min(upper, parsed));
+}
+
+export function numericDraftValue(draft: NumericDraft | null, boundedValue: number): string {
+  return draft && draft.synced === boundedValue ? draft.value : String(boundedValue);
+}
+
+export function commitNumericDraft(
+  draft: NumericDraft | null,
+  boundedValue: number,
+  min: number,
+  max: number,
+): number | null {
+  if (!draft || draft.synced !== boundedValue) return null;
+  return commitBoundedInteger(draft.value, min, max, boundedValue);
+}
+
+const simulationFormats: Record<string, [number, number, number?]> = {
+  "pharmacokinetics": [34, 11, 120],
+  "pharmacy-practice-iii": [50, 7],
+  "pharmaceutical-biotechnology": [50, 0],
+  "principles-of-drug-action-ii": [50, 0, 100],
+  "pharmaceutical-care-i-health-module": [65, 0],
+  "public-health-policy": [50, 0],
+};
+
+export function applyBlueprintPreset(
+  course: string,
+  settings: BlueprintSettings,
+  name: string,
+  weakObjectiveIds: string[],
+): BlueprintSettings {
+  const next: BlueprintSettings = { ...settings, preset: name, documentIds: undefined };
+  if (name === "quick" || name === "weak" || name === "challenge") {
+    next.total = name === "quick" ? 5 : 10;
+    next.multipleChoice = next.total;
+    next.calculations = 0;
+    next.mode = "study";
+    next.minutes = undefined;
+    next.difficulty = name === "challenge" ? "challenging" : "mixed";
+    next.focus =
+      name === "weak" && weakObjectiveIds.length
+        ? { kind: "objectives", ids: weakObjectiveIds }
+        : { kind: "all" };
+  } else if (name === "simulation") {
+    next.mode = "exam";
+    next.difficulty = "mixed";
+    const format = simulationFormats[course];
+    if (format) {
+      next.total = format[0];
+      next.calculations = format[1];
+      next.multipleChoice = format[0] - format[1];
+      next.minutes = format[2];
+    }
+    next.focus = { kind: "all" };
+    if (course === "pharmaceutical-care-i-health-module") {
+      next.calculations = 0;
+      next.multipleChoice = next.total;
+    }
+  }
+  return next;
+}

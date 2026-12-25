@@ -7,6 +7,7 @@ import { AlertTriangle, CheckCircle2, ChevronDown, Clock, Info, Pause, Play, Spa
 import type { DocumentSummary, Objective, Question } from "@/lib/finals/types";
 import type { CustomFocus, CustomSettings, LeaseOwner, ProviderProgress } from "@/lib/finals/custom-types";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
+import { canCalculateForSelection, type CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import { courseApi } from "@/lib/finals/links";
 import { FEEDBACK_FIELD_LABEL, FEEDBACK_MODE_OPTIONS } from "@/lib/finals/feedback-mode";
@@ -30,6 +31,7 @@ type ApiResult = { id?: string; continuation?: string; build: Build; artifact?: 
 type Availability = {
   available: boolean; generationReady: boolean; corpusReady: boolean;
   generationMode: "grounded" | "hybrid"; calculationObjectives?: string[];
+  calculationTemplates?: CalculationTemplateCapability[];
 };
 
 const endpoint = (course: string) => courseApi(course) + "/guest-ai";
@@ -139,8 +141,9 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const selected = useMemo(() => selectedObjectives(objectives, focus), [objectives, focus]);
   const { questionLimit } = buildLimits(selected, customOnly);
   const selectionValid = selected.length > 0 && (scope === "all" || focusIds.length > 0);
-  const calculationObjectives = availability?.calculationObjectives ?? [];
-  const canCalculate = !customOnly && selected.some(({ id }) => calculationObjectives.includes(id));
+  const selectedIds = useMemo(() => selected.map(({ id }) => id), [selected]);
+  const canCalculateWithoutDocuments = !customOnly && canCalculateForSelection(selectedIds, availability);
+  const canCalculate = !customOnly && canCalculateForSelection(selectedIds, availability, extras.documentIds);
   const boundedTotal = Math.max(1, Math.min(total, questionLimit));
   const effectiveCalculations = canCalculate ? Math.max(0, Math.min(calculations, boundedTotal)) : 0;
   const currentRef = useRef<GuestAIRecord | undefined>(undefined);
@@ -554,6 +557,17 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
             setCalculations(nextCalc);
           }}
         />
+        {availability && !canCalculate && selected.length > 0 && (
+          extras.documentIds?.length && canCalculateWithoutDocuments ? (
+            <p className="muted" style={{ fontSize: ".86rem" }}>
+              Selected document filters exclude all calculation formulas. Clear filters or include calculation source documents to add calculations.
+            </p>
+          ) : calculations > 0 ? (
+            <p className="muted" style={{ fontSize: ".86rem" }}>
+              This focus has no calculation problems yet. Adjust your selection or mix.
+            </p>
+          ) : null
+        )}
         <details className="builder-options">
           <summary>
             <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
