@@ -398,4 +398,25 @@ assert.equal(computeRetryDelayMs(0, undefined), c0, "missing Retry-After falls b
   assert.equal(unmountFired, 0);
 }
 
-console.log("Guest merge error classification, retryable 409, timer retry, TTL fingerprint, draft expiration, and retry backoff checks passed.");
+// 11. Inline recovery banner and retry-lifecycle invariants
+const fs = await import("node:fs");
+const path = await import("node:path");
+const guestMergeSrc = fs.readFileSync(path.join(process.cwd(), "components/finals/GuestMerge.tsx"), "utf8");
+const tutorSyncSrc = fs.readFileSync(path.join(process.cwd(), "components/chat/tutorSync.ts"), "utf8");
+
+assert.ok(!/<details[\s>]/i.test(guestMergeSrc), "GuestMerge must not hide recovery controls inside <details>");
+assert.ok(!/<summary[\s>]/i.test(guestMergeSrc), "GuestMerge must not use a <summary> disclosure toggle");
+assert.ok(guestMergeSrc.includes('role="alert"'), "GuestMerge must render an inline role=\"alert\" banner");
+assert.ok(guestMergeSrc.includes("Retry import"), "GuestMerge must expose Retry import");
+assert.ok(guestMergeSrc.includes("Export backup"), "GuestMerge must expose Export backup");
+assert.ok(guestMergeSrc.includes("Remove browser guest data"), "GuestMerge must expose Remove browser guest data");
+
+const catchStart = guestMergeSrc.lastIndexOf("} catch (cause) {");
+const finallyStart = guestMergeSrc.indexOf("} finally {", catchStart);
+assert.ok(catchStart !== -1 && finallyStart > catchStart, "GuestMerge must have a catch/finally block in run()");
+const catchBlock = guestMergeSrc.slice(catchStart, finallyStart);
+assert.ok(!catchBlock.includes("writeBlockedFingerprint"), "GuestMerge must never persist blockedKey inside the transient catch block");
+
+assert.ok(!/reload/i.test(tutorSyncSrc), "tutorSync must not instruct students to reload on failure");
+
+console.log("Guest merge error classification, retryable 409, timer retry, TTL fingerprint, draft expiration, retry backoff, and inline banner checks passed.");

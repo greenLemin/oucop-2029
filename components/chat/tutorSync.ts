@@ -60,7 +60,7 @@ export async function syncGuestTutor(options?: { force?: boolean }): Promise<Tut
     })
     .then(async (response): Promise<TutorSyncResult> => {
       if (!response.ok) {
-        let message = "Guest Tutor chats couldn’t sync. Retry to try again.";
+        let message = "Guest Tutor chats could not sync yet. Use Retry import to try again.";
         try {
           const payload = await response.json() as { error?: unknown };
           if (typeof payload?.error === "string" && payload.error) message = payload.error;
@@ -79,10 +79,10 @@ export async function syncGuestTutor(options?: { force?: boolean }): Promise<Tut
       try {
         payload = await response.json() as typeof payload;
       } catch {
-        throw new TransientMergeError("Guest Tutor sync returned an unreadable response. Retry to try again.");
+        throw new TransientMergeError("Guest Tutor sync returned an unreadable response. Use Retry import to try again.");
       }
       if (!payload || typeof payload !== "object") {
-        throw new TransientMergeError("Guest Tutor sync returned an unreadable response. Retry to try again.");
+        throw new TransientMergeError("Guest Tutor sync returned an unreadable response. Use Retry import to try again.");
       }
       const status = payload.status;
       const threads = typeof payload.threads === "number" && Number.isFinite(payload.threads) && payload.threads >= 0 ? payload.threads : 0;
@@ -100,7 +100,7 @@ export async function syncGuestTutor(options?: { force?: boolean }): Promise<Tut
         markSessionChecked();
         return { status, threads, skills, imported, expiredSession: false };
       }
-      throw new TransientMergeError("Guest Tutor sync returned an unexpected response. Retry to try again.");
+      throw new TransientMergeError("Guest Tutor sync returned an unexpected response. Use Retry import to try again.");
     })
     .finally(() => { pending = undefined; });
   return pending;
