@@ -14,7 +14,12 @@ const mockKeyPages = [
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === "cloudflare:workers") return { url: "data:text/javascript,export const env = {};", shortCircuit: true };
+    if (specifier === "cloudflare:workers") {
+      return {
+        url: "data:text/javascript,export const env = (globalThis.__mockEnv ??= { OU_LITELLM_BASE_URL: 'https://mock.litellm.invalid' });",
+        shortCircuit: true,
+      };
+    }
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
@@ -23,18 +28,47 @@ registerHooks({
         format: "module",
         shortCircuit: true,
         source: `
-          export const study = () => { throw new Error("stub"); };
+          export const study = {
+            prepare(sql) {
+              return {
+                bind(...args) {
+                  return {
+                    all: async () => {
+                      if (sql.includes("finals_question_corrections")) {
+                        const course = args[0];
+                        const rows = (globalThis.__mockCorrections ?? []).filter((row) => row.course === course);
+                        return { results: rows };
+                      }
+                      return { results: [] };
+                    },
+                    first: async () => null,
+                    run: async () => ({ success: true }),
+                  };
+                },
+              };
+            },
+          };
           export const database = () => ({
+            rpc(name) {
+              if (name === "admit_ai_call") {
+                const outcome = globalThis.__mockAdmission ?? { admitted: true };
+                return Promise.resolve({ data: outcome, error: null });
+              }
+              return Promise.resolve({ data: null, error: null });
+            },
             from(table) {
               return {
                 select() {
                   return {
                     eq() {
                       if (table === "courses") {
-                        return { maybeSingle: async () => ({ data: { manifest: "m1", revision: "r1" }, error: null }) };
+                        return { maybeSingle: async () => ({ data: { manifest: globalThis.__mockManifest ?? "m1", revision: globalThis.__mockRevision ?? "r1" }, error: null }) };
                       }
                       if (table === "documents") {
-                        return Promise.resolve({ data: [{ id: "practice-v1-key", sha256: "abc", pages: 1 }], error: null });
+                        return Promise.resolve({
+                          data: globalThis.__mockDocuments ?? [{ id: "practice-v1-key", sha256: "abc", pages: 1 }],
+                          error: null,
+                        });
                       }
                       return {
                         order() {
@@ -60,7 +94,17 @@ registerHooks({
   },
 });
 
-(globalThis as Record<string, unknown>).__mockKeyPages = mockKeyPages;
+const mockGlobal = globalThis as Record<string, unknown> & {
+  __mockEnv?: Record<string, string | undefined>;
+  __mockCorrections?: { course: string; id: string; question_id: string; revision: string }[];
+  __mockAdmission?: { admitted: boolean; scope?: string; kind?: string };
+  __mockKeyPages?: typeof mockKeyPages;
+  __mockDocuments?: { id: string; sha256: string; pages: number }[];
+  __mockManifest?: string;
+  __mockRevision?: string;
+};
+mockGlobal.__mockKeyPages = mockKeyPages;
+mockGlobal.__mockCorrections = [];
 
 const { validateTutorCitations } = await import("../lib/finals/tutor-output");
 const { verifyQuiz } = await import("../lib/chat/quiz-check");
