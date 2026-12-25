@@ -942,6 +942,192 @@ try {
   assert.equal(Number(activeGuestFiles.bytes), 3 * 5 * 1024 * 1024);
   console.log("PASS 11: stale upload reservations are reclaimed/ignored and concurrent byte quota stays atomic");
 
+  // 11b. Expired guest multipart sessions cannot resume, upload parts, or complete, and completion re-checks quotas atomically
+  const r2Bucket = await mf.getR2Bucket("COURSE_PDFS");
+  const ttlIp = "198.51.100.70";
+  const ttlThreadRes = await mf.dispatchFetch(`${base}/threads`, {
+    method: "POST",
+    headers: jsonHeaders(ttlIp),
+    body: JSON.stringify({ title: "multipart-ttl-thread" }),
+  });
+  assert.equal(ttlThreadRes.status, 201);
+  const ttlCookie = ttlThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
+  const ttlThreadId = (await ttlThreadRes.json()).thread.id;
+
+  // Start two multipart sessions and upload part 1 to the first while fresh
+  const mpStart1 = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders(ttlIp, ttlCookie),
+    body: JSON.stringify({ name: "expired-complete.pdf", mimeType: "application/pdf", size: 9 }),
+  });
+  assert.equal(mpStart1.status, 200);
+  const expiredCompleteId = (await mpStart1.json()).attachment.id;
+  const partPut1 = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/${expiredCompleteId}/parts/1`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": "9",
+      Origin: "http://localhost",
+      Cookie: ttlCookie,
+      "CF-Connecting-IP": ttlIp,
+    },
+    body: "%PDF-1.4\n",
+  });
+  assert.equal(partPut1.status, 200);
+
+  const mpStart2 = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders(ttlIp, ttlCookie),
+    body: JSON.stringify({ name: "expired-part.pdf", mimeType: "application/pdf", size: 9 }),
+  });
+  assert.equal(mpStart2.status, 200);
+  const expiredPartId = (await mpStart2.json()).attachment.id;
+
+  // Age both sessions past the 1-hour guest reservation TTL
+  const expiredSessionAt = Date.now() - 61 * 60 * 1000;
+  sqlite
+    .prepare("UPDATE chat_upload_sessions SET created_at=? WHERE attachment_id IN (?,?)")
+    .run(expiredSessionAt, expiredCompleteId, expiredPartId);
+
+  // Resume, part upload, and completion on expired sessions must all return 410 with zero R2 completion
+  const expiredResume = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders(ttlIp, ttlCookie),
+    body: JSON.stringify({ attachmentId: expiredCompleteId }),
+  });
+  assert.equal(expiredResume.status, 410, "resuming an expired guest multipart session must return 410");
+
+  const expiredPartUpload = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/${expiredPartId}/parts/1`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": "9",
+      Origin: "http://localhost",
+      Cookie: ttlCookie,
+      "CF-Connecting-IP": ttlIp,
+    },
+    body: "%PDF-1.4\n",
+  });
+  assert.equal(expiredPartUpload.status, 410, "uploading a part to an expired guest multipart session must return 410");
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_upload_parts WHERE attachment_id=?").get(expiredPartId).c,
+    0,
+    "expired part upload must not record any uploaded part",
+  );
+
+  const expiredComplete = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/${expiredCompleteId}/complete`, {
+    method: "POST",
+    headers: jsonHeaders(ttlIp, ttlCookie),
+    body: "{}",
+  });
+  assert.equal(expiredComplete.status, 410, "completing an expired guest multipart session must return 410");
+  const expiredCompleteRow = sqlite
+    .prepare("SELECT status, object_key FROM chat_attachments WHERE id=?")
+    .get(expiredCompleteId);
+  assert.equal(expiredCompleteRow.status, "uploading", "expired completion must not transition attachment status");
+  assert.equal(
+    await r2Bucket.head(expiredCompleteRow.object_key),
+    null,
+    "expired completion must not complete the R2 object",
+  );
+
+  // Fresh multipart upload completes normally and remains idempotent on retry even after >1 hour
+  const ttlIp2 = "198.51.100.71";
+  const mpStartValid = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders(ttlIp2, ttlCookie),
+    body: JSON.stringify({ name: "valid-mp.pdf", mimeType: "application/pdf", size: 9 }),
+  });
+  assert.equal(mpStartValid.status, 200);
+  const validMpId = (await mpStartValid.json()).attachment.id;
+  const partPutValid = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/${validMpId}/parts/1`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": "9",
+      Origin: "http://localhost",
+      Cookie: ttlCookie,
+      "CF-Connecting-IP": ttlIp2,
+    },
+    body: "%PDF-1.4\n",
+  });
+  assert.equal(partPutValid.status, 200);
+  const completeValid = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/${validMpId}/complete`, {
+    method: "POST",
+    headers: jsonHeaders(ttlIp2, ttlCookie),
+    body: "{}",
+  });
+  assert.equal(completeValid.status, 200, "fresh guest multipart upload should complete");
+  sqlite
+    .prepare("UPDATE chat_upload_sessions SET created_at=? WHERE attachment_id=?")
+    .run(expiredSessionAt, validMpId);
+  const completeRetry = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/${validMpId}/complete`, {
+    method: "POST",
+    headers: jsonHeaders(ttlIp2, ttlCookie),
+    body: "{}",
+  });
+  assert.equal(completeRetry.status, 200, "retrying completion on an already-complete guest upload must stay idempotent");
+
+  // Completion-time quota re-check rejects with 429 and leaves no completed R2 object if quota is full
+  const mpStartQuota = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders(ttlIp2, ttlCookie),
+    body: JSON.stringify({ name: "quota-race.pdf", mimeType: "application/pdf", size: 9 }),
+  });
+  assert.equal(mpStartQuota.status, 200);
+  const quotaRaceId = (await mpStartQuota.json()).attachment.id;
+  const partPutQuota = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/${quotaRaceId}/parts/1`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": "9",
+      Origin: "http://localhost",
+      Cookie: ttlCookie,
+      "CF-Connecting-IP": ttlIp2,
+    },
+    body: "%PDF-1.4\n",
+  });
+  assert.equal(partPutQuota.status, 200);
+  const ttlOwnerId = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(ttlThreadId).owner_id;
+  for (let i = 0; i < 4; i++) {
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,extracted_text,created_at) VALUES (?,?,?,?,?,?,?,'uploaded',NULL,?)",
+      )
+      .run(
+        crypto.randomUUID(),
+        ttlThreadId,
+        ttlOwnerId,
+        `quota-fill-${i}.pdf`,
+        "application/pdf",
+        9,
+        `guest-chat/fill/${crypto.randomUUID()}`,
+        Date.now(),
+      );
+  }
+  const quotaBlockedComplete = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/${quotaRaceId}/complete`, {
+    method: "POST",
+    headers: jsonHeaders(ttlIp2, ttlCookie),
+    body: "{}",
+  });
+  assert.equal(quotaBlockedComplete.status, 429, "completing a guest multipart upload when quota is full must return 429");
+  const quotaRaceRow = sqlite
+    .prepare("SELECT a.status, a.object_key, s.state FROM chat_attachments a JOIN chat_upload_sessions s ON s.attachment_id=a.id WHERE a.id=?")
+    .get(quotaRaceId);
+  assert.equal(quotaRaceRow.status, "uploading", "quota-blocked completion must keep attachment in uploading state");
+  assert.equal(quotaRaceRow.state, "open", "quota-blocked completion must release upload lease");
+  assert.equal(
+    await r2Bucket.head(quotaRaceRow.object_key),
+    null,
+    "quota-blocked completion must not leave a completed R2 object",
+  );
+  const cleanupTtlThread = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}`, {
+    method: "DELETE",
+    headers: { Origin: "http://localhost", Cookie: ttlCookie, "CF-Connecting-IP": ttlIp2 },
+  });
+  assert.equal(cleanupTtlThread.status, 204);
+  console.log("PASS 11b: expired guest multipart sessions return 410 and completion enforces guest quotas atomically");
+
   // 12. Expired guest skill purge skips skills referenced by active threads
   const skillIp = "198.51.100.24";
   const skillThreadRes = await mf.dispatchFetch(`${base}/threads`, {

@@ -763,13 +763,19 @@ export async function indexTextAttachment(
   id: string,
   key: string,
   name: string,
-  guestQuota?: { owner: string; maxChunks: number },
+  guestQuota?: {
+    owner: string;
+    maxChunks: number;
+    skipStatusUpdate?: boolean;
+  },
 ) {
   if (!/\.(txt|md|csv)$/i.test(name)) {
-    await db()
-      .prepare("UPDATE chat_attachments SET status='uploaded' WHERE id=?")
-      .bind(id)
-      .run();
+    if (!guestQuota?.skipStatusUpdate) {
+      await db()
+        .prepare("UPDATE chat_attachments SET status='uploaded' WHERE id=?")
+        .bind(id)
+        .run();
+    }
     return "uploaded";
   }
   const object = await bucket().get(key, {
@@ -801,10 +807,12 @@ export async function indexTextAttachment(
           429,
         );
     }
-    await db()
-      .prepare("UPDATE chat_attachments SET status='ready' WHERE id=?")
-      .bind(id)
-      .run();
+    if (!guestQuota.skipStatusUpdate) {
+      await db()
+        .prepare("UPDATE chat_attachments SET status='ready' WHERE id=?")
+        .bind(id)
+        .run();
+    }
     return "ready";
   }
   const statements = chunks.map((content, ordinal) =>

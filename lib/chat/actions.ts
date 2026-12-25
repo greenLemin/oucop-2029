@@ -379,6 +379,7 @@ async function attachmentAction(
           owner,
           file,
           Number(part),
+          guest,
           limitGuestWrite,
         ),
       });

@@ -24,6 +24,8 @@ type Upload = {
   created_at: number;
   upload_id: string;
   state: string;
+  session_created_at: number;
+  lease_at: number | null;
 };
 const display = (r: Upload) => ({
   id: r.id,
@@ -36,12 +38,119 @@ const display = (r: Upload) => ({
 async function session(thread: string, user: string, id: string) {
   const r = await db()
     .prepare(
-      "SELECT a.*, s.upload_id, s.state FROM chat_attachments a JOIN chat_upload_sessions s ON s.attachment_id=a.id JOIN chat_threads t ON t.id=a.thread_id WHERE a.id=? AND a.thread_id=? AND a.user_id=? AND t.owner_id=? AND COALESCE(t.active_run_id,'')!='deleting'",
+      "SELECT a.*, s.upload_id, s.state, s.created_at AS session_created_at, s.lease_at FROM chat_attachments a JOIN chat_upload_sessions s ON s.attachment_id=a.id JOIN chat_threads t ON t.id=a.thread_id WHERE a.id=? AND a.thread_id=? AND a.user_id=? AND t.owner_id=? AND COALESCE(t.active_run_id,'')!='deleting'",
     )
     .bind(id, thread, user, user)
     .first<Upload>();
   if (!r) throw new FinalsError("Upload not found.", 404);
   return r;
+}
+function assertGuestSessionFresh(r: Upload, now = Date.now()) {
+  if (Number(r.session_created_at) < now - GUEST_UPLOAD_RESERVATION_TTL_MS) {
+    throw new FinalsError(
+      "Guest upload session expired. Start a new upload.",
+      410,
+    );
+  }
+}
+async function assertGuestCompletionQuota(
+  id: string,
+  user: string,
+  size: number,
+  now = Date.now(),
+) {
+  const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
+  const active = activeGuestAttachmentSql("a");
+  const [, result] = await db().batch([
+    guestQuotaLock(),
+    db()
+      .prepare(
+        `SELECT target.id
+         FROM chat_attachments target
+         WHERE target.id=? AND target.user_id=? AND target.status='uploading'
+           AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id=? AND a.id!=? AND ${active})<?
+           AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id=? AND a.id!=? AND ${active})+?<=?
+           AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND a.id!=? AND ${active})+?<=?`,
+      )
+      .bind(
+        id,
+        user,
+        user,
+        id,
+        cutoff,
+        cutoff,
+        cutoff,
+        GUEST_MAX_FILES,
+        user,
+        id,
+        cutoff,
+        cutoff,
+        cutoff,
+        size,
+        GUEST_MAX_OWNER_BYTES,
+        GUEST_OWNER_LIKE,
+        id,
+        cutoff,
+        cutoff,
+        cutoff,
+        size,
+        guestMaxGlobalBytes(),
+      ),
+  ]);
+  if (!result?.results?.length) {
+    throw new FinalsError(
+      "Guest file storage limit reached. Delete an existing file or sign in for more space.",
+      429,
+    );
+  }
+}
+async function transitionGuestAttachmentStatus(
+  id: string,
+  user: string,
+  size: number,
+  status: string,
+  now = Date.now(),
+) {
+  const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
+  const active = activeGuestAttachmentSql("a");
+  const [, result] = await db().batch([
+    guestQuotaLock(),
+    db()
+      .prepare(
+        `UPDATE chat_attachments
+         SET status=?
+         WHERE id=? AND user_id=? AND status='uploading'
+           AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id=? AND a.id!=? AND ${active})<?
+           AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id=? AND a.id!=? AND ${active})+?<=?
+           AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND a.id!=? AND ${active})+?<=?`,
+      )
+      .bind(
+        status,
+        id,
+        user,
+        user,
+        id,
+        cutoff,
+        cutoff,
+        cutoff,
+        GUEST_MAX_FILES,
+        user,
+        id,
+        cutoff,
+        cutoff,
+        cutoff,
+        size,
+        GUEST_MAX_OWNER_BYTES,
+        GUEST_OWNER_LIKE,
+        id,
+        cutoff,
+        cutoff,
+        cutoff,
+        size,
+        guestMaxGlobalBytes(),
+      ),
+  ]);
+  return Boolean(result?.meta.changes);
 }
 export const UPLOAD_LEASE_MS = 60 * 60 * 1000;
 
@@ -98,17 +207,43 @@ export async function abortMultipartUploadIfExists(
   }
 }
 
-export async function acquireUpload(id: string, state: string) {
+export async function acquireUpload(
+  id: string,
+  state: string,
+  maxAgeMs?: number,
+) {
   const token = crypto.randomUUID(),
     now = Date.now();
-  const result = await db()
-    .prepare(
-      "UPDATE chat_upload_sessions SET state=?, lease_token=?, lease_at=? WHERE attachment_id=? AND (state='open' OR (state IN ('part','completing','deleting') AND lease_at < ?))",
-    )
-    .bind(state, token, now, id, now - UPLOAD_LEASE_MS)
-    .run();
-  if (!result.meta.changes)
+  const result =
+    maxAgeMs !== undefined
+      ? await db()
+          .prepare(
+            "UPDATE chat_upload_sessions SET state=?, lease_token=?, lease_at=? WHERE attachment_id=? AND created_at >= ? AND (state='open' OR (state IN ('part','completing','deleting') AND lease_at < ?))",
+          )
+          .bind(state, token, now, id, now - maxAgeMs, now - UPLOAD_LEASE_MS)
+          .run()
+      : await db()
+          .prepare(
+            "UPDATE chat_upload_sessions SET state=?, lease_token=?, lease_at=? WHERE attachment_id=? AND (state='open' OR (state IN ('part','completing','deleting') AND lease_at < ?))",
+          )
+          .bind(state, token, now, id, now - UPLOAD_LEASE_MS)
+          .run();
+  if (!result.meta.changes) {
+    if (maxAgeMs !== undefined) {
+      const current = await db()
+        .prepare(
+          "SELECT created_at FROM chat_upload_sessions WHERE attachment_id=?",
+        )
+        .bind(id)
+        .first<{ created_at: number }>();
+      if (current && Number(current.created_at) < now - maxAgeMs)
+        throw new FinalsError(
+          "Guest upload session expired. Start a new upload.",
+          410,
+        );
+    }
     throw new FinalsError("Another upload operation is in progress.", 409);
+  }
   return token;
 }
 export async function releaseUpload(id: string, token: string, state = "open") {
@@ -144,6 +279,7 @@ export async function startMultipart(
 ) {
   if (input.attachmentId) {
     const r = await session(thread, user, input.attachmentId);
+    if (guest && r.state !== "complete") assertGuestSessionFresh(r);
     await beforeWrite?.();
     return { attachment: display(r), parts: await parts(r.id) };
   }
@@ -297,9 +433,11 @@ export async function uploadPart(
   user: string,
   id: string,
   number: number,
+  guest = false,
   beforeWrite?: () => Promise<void>,
 ) {
   const r = await session(thread, user, id);
+  if (guest) assertGuestSessionFresh(r);
   const count = Math.ceil(r.size / PART),
     expected = number === count ? r.size - PART * (count - 1) : PART;
   if (
@@ -311,7 +449,11 @@ export async function uploadPart(
   )
     throw new FinalsError("Invalid upload part.");
   await beforeWrite?.();
-  const token = await acquireUpload(id, "part");
+  const token = await acquireUpload(
+    id,
+    "part",
+    guest ? GUEST_UPLOAD_RESERVATION_TTL_MS : undefined,
+  );
   try {
     const fixed = new FixedLengthStream(expected);
     const upload = bucket().resumeMultipartUpload(r.object_key, r.upload_id);
@@ -339,8 +481,13 @@ export async function completeMultipart(
 ) {
   const r = await session(thread, user, id);
   if (r.state === "complete") return display(r);
+  if (guest) assertGuestSessionFresh(r);
   await beforeWrite?.();
-  const token = await acquireUpload(id, "completing");
+  const token = await acquireUpload(
+    id,
+    "completing",
+    guest ? GUEST_UPLOAD_RESERVATION_TTL_MS : undefined,
+  );
   try {
     const ps = await parts(id),
       count = Math.ceil(r.size / PART);
@@ -349,20 +496,45 @@ export async function completeMultipart(
     const existing = await bucket().head(r.object_key);
     if (existing && existing.size !== r.size)
       throw new FinalsError("Stored file size does not match upload.", 409);
+    if (guest) await assertGuestCompletionQuota(id, user, r.size);
     if (!existing)
       await bucket()
         .resumeMultipartUpload(r.object_key, r.upload_id)
         .complete(ps);
-    await indexTextAttachment(
+    const status = await indexTextAttachment(
       id,
       r.object_key,
       r.name,
-      guest ? { owner: user, maxChunks: GUEST_MAX_CHUNKS } : undefined,
+      guest
+        ? { owner: user, maxChunks: GUEST_MAX_CHUNKS, skipStatusUpdate: true }
+        : undefined,
     );
+    if (guest) {
+      const transitioned = await transitionGuestAttachmentStatus(
+        id,
+        user,
+        r.size,
+        status,
+      );
+      if (!transitioned) {
+        await bucket().delete(r.object_key).catch(() => {});
+        if (status === "ready") {
+          await db()
+            .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?")
+            .bind(id)
+            .run()
+            .catch(() => {});
+        }
+        throw new FinalsError(
+          "Guest file storage limit reached. Delete an existing file or sign in for more space.",
+          429,
+        );
+      }
+    }
     await releaseUpload(id, token, "complete");
     return display({
       ...r,
-      status: /\.(txt|md|csv)$/i.test(r.name) ? "ready" : "uploaded",
+      status,
     });
   } catch (error) {
     await releaseUpload(id, token);
