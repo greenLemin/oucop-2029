@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import http from "node:http";
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { Miniflare } from "miniflare";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import {
   runWithExecutionContext,
   runWithWaitUntil,
@@ -681,7 +681,7 @@ export default {
 };
 `;
 
-  const worker = new Miniflare({
+  const worker = new Miniflare(convertV4MiniflareOptions({
     modules: [
       {
         type: "ESModule",
@@ -814,7 +814,7 @@ export default {
 
       return new Response("Not found", { status: 404 });
     },
-  });
+  }));
 
   const baseUrl = await worker.ready;
 

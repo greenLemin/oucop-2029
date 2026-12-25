@@ -6,7 +6,7 @@ The original P2 Finals Launcher remains independent. This project uses Vinext on
 
 ## Build and test
 
-Use Node 22.13 or later. Run `npm ci`, then `npm run verify:ai-exam` for the build, catalog, question, size, TypeScript, lint and deployment dry-run checks. Vite and the Cloudflare plugin create `dist/server/index.js`, `dist/client` and the Wrangler deployment configuration. Run `npm run dev` with local bindings for development. Local R2 starts empty.
+Use Node 22.13 or later. Run `npm ci`, then `npm run verify:ai-exam` for the build, catalog, question, size, TypeScript, lint and deployment dry-run checks, and `npm run verify:audit` to audit all dependencies (including bundled devDependencies) for high and critical advisories. Vite and the Cloudflare plugin create `dist/server/index.js`, `dist/client` and the Wrangler deployment configuration. Run `npm run dev` with local bindings for development. Local R2 starts empty.
 
 `npm run verify:preview` exercises live services. It downloads and hashes all PDFs, creates and removes a temporary account, tests guest import and signed-in study, probes the embedding provider and generates a small guest exam per course. OU calls consume quota. The older Sites and D1 fixture scripts are historical and excluded from these commands.
 
