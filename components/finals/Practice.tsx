@@ -146,9 +146,10 @@ type ReviewData = {
 };
 type AttemptsData = { attempts: AttemptSummary[]; more: boolean };
 
-export function Review({ customOnly, hasPreset, course, objectives }: {
-  customOnly?: boolean; hasPreset: boolean; course: string; objectives: Objective[];
+export function Review({ customOnly, hasPreset, hasDrills, course, objectives }: {
+  customOnly?: boolean; hasPreset: boolean; hasDrills?: boolean; course: string; objectives: Objective[];
 }) {
+  const canDrill = hasDrills ?? hasPreset;
   const [review, setReview] = useState<ReviewData>();
   const [history, setHistory] = useState<AttemptsData>();
   const { section, filter, navigate } = useReviewNavigation();
@@ -253,11 +254,11 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   const items = review?.items.filter((item) => filter === "all" || (filter === "missed" && item.missed) || (filter === "flagged" && item.flagged)) ?? [];
   const visibleItems = items.slice(0, visibleCount);
   const coverage = (review?.coverage ?? []).filter((item) => objectives.some((objective) => objective.id === item.id));
+  const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
 
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
-    <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
-    {section === "queue" && review && <NextFocusRibbon coverage={coverage} misses={review.items} study={study} />}
+    <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} desk={dueCardsCount} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
     {section === "queue" && <section className="panel" aria-labelledby="review-title">
       <div className="panel-split">
         <div>
@@ -300,7 +301,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
         {review.items.length === 0 && review.dueCount === 0 ? <Empty title="No missed, flagged, or due questions">
           {!review.hasSubmissions ? <><p>Submit a practice session to add questions to your queue.</p>
             <a href={courseLink(course) + "?view=practice"} className="text-link">Go to practice</a></>
-            : <p>You’re caught up. <a className="text-link" href={courseLink(course) + "?tool=drills"}>Start a quick drill</a></p>}
+            : <p>You’re caught up. <a className="text-link" href={courseLink(course) + (canDrill ? "?tool=drills" : "?tool=ai")}>{canDrill ? "Start a quick drill" : "Build an AI quiz"}</a></p>}
         </Empty> : <>
           <ReviewQueueFilterChips
             items={review.items}
@@ -332,6 +333,8 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                     Review answer
                     <span className="sr-only"> for {item.stem.slice(0, 100)}</span>
                   </a>
+                  {canNote && <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.stem}
+                    onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />}
                   <button className="icon-button" type="button" aria-pressed={item.flagged} title={item.flagged ? "Remove review flag" : "Flag for review"}
                     aria-label={(item.flagged ? "Remove flag from " : "Flag for review: ") + item.stem.slice(0, 100)}
                     disabled={reviewLoading || Boolean(flaggingId)} onClick={() => void toggleFlag(item)}>
@@ -342,10 +345,8 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
                     href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.id)}>
                     <MessageCircle size={16} aria-hidden="true" />
                   </a>}
-                  {canNote && <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.stem}
-                    onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />}
                 </div>
-                {canNote && noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.id} stem={item.stem} study={study} />}
+                {canNote && noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.id} stem={item.stem} study={study} sourceHref={item.sourceHref} sourceLabel={item.sourceLabel} />}
               </li>;
             })}
           </ul>
@@ -357,7 +358,11 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
         </>}
       </>}
     </section>}
-    {section === "queue" && review && <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} />}
+    {section === "desk" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry study desk</button></section> : <Notice>Loading study desk…</Notice>)}
+    {section === "desk" && review && <>
+      <NextFocusRibbon coverage={coverage} misses={review.items} study={study} hasDrills={canDrill} customOnly={customOnly} />
+      <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} hasDrills={canDrill} customOnly={customOnly} />
+    </>}
     <div>
       {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}
       {section === "objectives" && review && (
@@ -368,6 +373,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
           busy={start.busy}
           customOnly={customOnly}
           showStudyPlan
+          onOpenStudyDesk={() => navigate("desk")}
           headingId="objectives-title"
           onPractice={(id) => void start.start({ mode: "study", focus: id })}
         />

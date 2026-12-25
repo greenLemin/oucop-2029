@@ -10,7 +10,7 @@ import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemp
 import { calculationDrill, eligibleTemplates } from "@/lib/finals/calculation-templates";
 import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
-import { courseApi, courseLink } from "@/lib/finals/links";
+import { courseApi, courseLink, sourceLink } from "@/lib/finals/links";
 import {
   guestDashboard, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
   guestQuestionReportSource,
@@ -246,6 +246,7 @@ export function GuestPractice({
     () => [...new Set(objectives.map(({ topic }) => topic))].filter((topic) => eligibleTemplates(course, objectives.filter((item) => item.topic === topic)).length > 0),
     [course, objectives],
   );
+  const hasDrills = hasPremade || hasCalculationDrills;
   const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));
   const visibleReview = filteredReview.slice(0, visibleReviewCount);
   const objectiveCoverage = useMemo(() => {
@@ -269,6 +270,7 @@ export function GuestPractice({
     .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.question.id.localeCompare(b.question.id));
   const dueBatch = dueItems.slice(0, 5);
+  const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
   const reviewSignals = useMemo(
     () => reviewItems.map(({ question: q, attemptId, flagged, missed, dueAt }) => ({
       id: q.id,
@@ -473,9 +475,8 @@ export function GuestPractice({
     </>}
 
     {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} historyCount={history.length} objectives={objectiveCoverage.length} />
+      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={history.length} objectives={objectiveCoverage.length} />
       {reviewSection === "queue" && <>
-      {!loadingHistory && <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} />}
       <section className="panel" aria-labelledby="guest-review-title">
         <div className="panel-split">
           <div>
@@ -538,6 +539,9 @@ export function GuestPractice({
             const noteItem = study.items.find((entry) => entry.id === noteId);
             const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
             const noteOpen = canNote && Boolean(openNotes[noteId]);
+            const primarySource = item.question.sources?.[0];
+            const sourceHref = primarySource ? sourceLink(course, primarySource) : undefined;
+            const sourceLabel = primarySource?.label;
             return <li className="review-row" key={item.question.id} data-review-index={index} tabIndex={-1}>
               <div className="review-row-main">
                 <div className="review-meta">
@@ -552,6 +556,8 @@ export function GuestPractice({
               </div>
               <div className="review-row-actions">
                 <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id) + "&section=queue&filter=" + filter)}>Review answer</button>
+                {canNote && <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.question.stem}
+                  onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />}
                 <button className="icon-button" type="button" aria-pressed={item.flagged} title={item.flagged ? "Remove review flag" : "Flag for review"}
                   aria-label={(item.flagged ? "Remove flag from " : "Flag for review: ") + item.question.stem.slice(0, 100)}
                   disabled={loadingHistory || Boolean(flaggingId)} onClick={() => void toggleGuestFlag(item)}>
@@ -562,10 +568,8 @@ export function GuestPractice({
                   href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id)}>
                   <MessageCircle size={16} aria-hidden="true" />
                 </a>}
-                {canNote && <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.question.stem}
-                  onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />}
               </div>
-              {canNote && noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.question.id} stem={item.question.stem} study={study} />}
+              {canNote && noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.question.id} stem={item.question.stem} study={study} sourceHref={sourceHref} sourceLabel={sourceLabel} />}
             </li>;
           })}</ul>
           <ReviewQueueLoadMore
@@ -575,9 +579,11 @@ export function GuestPractice({
           />
         </> : <div className="empty"><h3>{reviewItems.length ? "No questions match this filter" : "Nothing waiting for review"}</h3><p>{reviewItems.length ? "Choose another filter to see your queue." : "Complete an exam or flag a question to build your review queue."}</p>{reviewItems.length ? <button type="button" className="button secondary small" onClick={() => navigate("queue", "all")}>Show all questions</button> : <a className="text-link" href={courseLink(course) + "?view=practice"}>Start practice</a>}</div>}
       </section>
-      {!loadingHistory && <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} />}
-
       </>}
+      {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : <>
+        <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} />
+        <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} />
+      </>)}
       <div>
         {reviewSection === "objectives" && (
           <ObjectivesMatrix
