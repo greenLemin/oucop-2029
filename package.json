@@ -15,6 +15,7 @@
     "verify:exam-queue": "npx tsx scripts/verify-exam-queue.ts",
     "verify:pda": "npx tsx scripts/verify-pda.ts data/principles-of-drug-action-ii.json",
     "verify:guest-practice": "npx tsx scripts/verify-guest-practice.ts",
+    "verify:guest-token-security": "npx tsx scripts/verify-guest-token-security.ts",
     "verify:catalog-loaders": "npx tsx scripts/verify-catalog-loaders.ts",
     "verify:chat-runs": "npx tsx scripts/verify-chat-run-idempotency.ts",
     "verify:chat-ui": "npx tsx scripts/verify-chat-streaming-ui.ts",
@@ -33,7 +34,7 @@
     "verify:corpus-snapshots": "npx tsx scripts/verify-corpus-snapshots.ts",
     "verify:chat-subrequests": "npx tsx scripts/verify-chat-subrequests.ts",
     "verify:chat-thread-detail": "npx tsx scripts/verify-chat-thread-detail.ts",
-    "verify:ai-exam": "npm run build && npm run verify:contrast && npm run verify:citation-drawer && npm run verify:final-sync && npm run verify:exam-queue && npm run verify:pda && npm run verify:guest-practice && npm run verify:study && npm run verify:catalog-loaders && npm run verify:chat-runs && npm run verify:chat-ui && npm run verify:storage-gc && npm run verify:waituntil-cleanup && npm run verify:worker-size && npm run verify:body-caps && npm run verify:guest-chat-quotas && npm run verify:ai-admission-sql && npm run verify:migrations && tsx scripts/verify-dual-fts.ts && tsx scripts/verify-corpus-snapshots.ts && tsx scripts/verify-chat-subrequests.ts && tsx scripts/verify-quote-quality.ts && tsx scripts/verify-provider-transport.ts && tsc --noEmit && npm run lint && wrangler deploy --dry-run",
+    "verify:ai-exam": "npm run build && npm run verify:contrast && npm run verify:citation-drawer && npm run verify:final-sync && npm run verify:exam-queue && npm run verify:pda && npm run verify:guest-practice && npm run verify:guest-token-security && npm run verify:study && npm run verify:catalog-loaders && npm run verify:chat-runs && npm run verify:chat-ui && npm run verify:storage-gc && npm run verify:waituntil-cleanup && npm run verify:worker-size && npm run verify:body-caps && npm run verify:guest-chat-quotas && npm run verify:ai-admission-sql && npm run verify:migrations && tsx scripts/verify-dual-fts.ts && tsx scripts/verify-corpus-snapshots.ts && tsx scripts/verify-chat-subrequests.ts && tsx scripts/verify-quote-quality.ts && tsx scripts/verify-provider-transport.ts && tsc --noEmit && npm run lint && wrangler deploy --dry-run",
     "verify:study": "tsx scripts/verify-pk-finals.ts && tsx scripts/verify-public-health.ts && tsx scripts/verify-guest-merge.ts && tsx scripts/verify-guest-review-remap.ts && tsx scripts/verify-question-report-polling.ts && tsx scripts/verify-guest-step-store.ts && tsx scripts/verify-chat-upload-deletion.ts",
     "verify:production": "node scripts/verify-classmate-ready.mjs --base-url=https://oucop-2029.app && node scripts/verify-live-banks.mjs https://oucop-2029.app",
     "verify:preview": "npm run verify:classmate && npm run verify:chat && node scripts/migration/guest.mjs https://migration-oucop-2029.jacobalmeida200211.workers.dev"
