@@ -6,7 +6,7 @@ import { admitGuestQuestionReport, refundGuestQuestionReport, saveGuestReportIte
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
 import { findCourse, isInactiveCourseStub, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
 import { GuestReportSourceError, guestReportSourceSchema, resolveGuestReportSource } from "@/lib/finals/guest-report-source";
-import { calculationObjectives } from "@/lib/finals/custom-capabilities";
+import { calculationObjectives, calculationTemplates } from "@/lib/finals/custom-capabilities";
 import { advanceGuestBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
 import { providerAttemptLimit } from "@/lib/finals/custom-types";
@@ -116,7 +116,8 @@ export async function GET(request: Request, context: Context) {
     const available = providerAvailable() && signingAvailable;
     return json({ available, generationReady: available,
       corpusReady, generationMode: corpusReady ? "grounded" : "hybrid",
-      calculationObjectives: calculationObjectives(course) });
+      calculationObjectives: calculationObjectives(course),
+      calculationTemplates: calculationTemplates(course) });
   } catch (error) { return errorResponse(error); }
 }
 
@@ -240,7 +241,40 @@ export async function POST(request: Request, context: Context) {
     const { build, canonicalToken } = await verifyGuestBuildWithToken(action.continuation, course, session);
     // Renew only after the signed draft and same-browser session have both been verified.
     build.expiresAt = session.expiresAt;
-    if ((action.action === "advance" || action.action === "resume") && action.stepId) {
+    if (action.action === "resume") {
+      if (build.state.pause && "retryAt" in build.state.pause && build.state.pause.kind !== "daily-limit" && build.state.pause.retryAt && build.state.pause.retryAt > Date.now())
+        throw new FinalsError("This build can be resumed when its retry time arrives.", 429);
+      if (build.state.pause?.kind === "evidence") {
+        build.state.stalls = 0;
+        delete build.state.objectiveFailures;
+        delete build.state.objectiveCooldowns;
+        delete build.state.unavailableProposalObjectives;
+        delete build.state.failedProposalObjective;
+      }
+      if (build.state.pause?.kind === "provider-output" || build.state.pause?.kind === "provider-access" ||
+          build.state.pause?.kind === "provider-timeout") {
+        if (build.state.providerFailure) build.state.providerFailure.attempts = 0;
+      }
+      build.state.issue = null;
+      delete build.state.pause;
+      return withCookie(json({
+        continuation: await signGuestBuild(build), build: summary(build.title, build.state),
+      }), session.setCookie);
+    }
+    if (action.action === "pause") {
+      build.state.pause = { kind: "user" };
+      build.state.issue = null;
+      return withCookie(json({
+        continuation: await signGuestBuild(build), build: summary(build.title, build.state),
+      }), session.setCookie);
+    }
+    if (action.action === "delete") {
+      await deleteGuestStepResults(session.id, build.id);
+      return withCookie(json({ deleted: true }), session.setCookie);
+    }
+    if (!providerAvailable()) throw new FinalsError("AI exam generation is unavailable.", 503);
+
+    if (action.stepId) {
       const claim = await claimGuestStep({
         sessionId: session.id, buildId: build.id, stepId: action.stepId,
         operation: action.action, continuation: canonicalToken,
@@ -273,36 +307,6 @@ export async function POST(request: Request, context: Context) {
       }
       return payloadResponse(body, session!.setCookie);
     };
-    if (action.action === "resume") {
-      if (build.state.pause && "retryAt" in build.state.pause && build.state.pause.kind !== "daily-limit" && build.state.pause.retryAt && build.state.pause.retryAt > Date.now())
-        throw new FinalsError("This build can be resumed when its retry time arrives.", 429);
-      if (build.state.pause?.kind === "evidence") {
-        build.state.stalls = 0;
-        delete build.state.objectiveFailures;
-        delete build.state.objectiveCooldowns;
-        delete build.state.unavailableProposalObjectives;
-        delete build.state.failedProposalObjective;
-      }
-      if (build.state.pause?.kind === "provider-output" || build.state.pause?.kind === "provider-access" ||
-          build.state.pause?.kind === "provider-timeout") {
-        if (build.state.providerFailure) build.state.providerFailure.attempts = 0;
-      }
-      build.state.issue = null;
-      delete build.state.pause;
-      return await finishStep({ continuation: await signGuestBuild(build), build: summary(build.title, build.state) });
-    }
-    if (action.action === "pause") {
-      build.state.pause = { kind: "user" };
-      build.state.issue = null;
-      return withCookie(json({
-        continuation: await signGuestBuild(build), build: summary(build.title, build.state),
-      }), session.setCookie);
-    }
-    if (action.action === "delete") {
-      await deleteGuestStepResults(session.id, build.id);
-      return withCookie(json({ deleted: true }), session.setCookie);
-    }
-    if (!providerAvailable()) throw new FinalsError("AI exam generation is unavailable.", 503);
 
     const state = await advanceGuestBuild(scope, build.state, AbortSignal.any([request.signal, AbortSignal.timeout(95_000)]));
     const buildSummary = summary(build.title, state);
