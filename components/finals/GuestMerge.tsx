@@ -5,9 +5,9 @@ import { clearGuestTutorMarker, hasGuestTutorMarker, syncGuestTutor } from "@/co
 import { useRouter } from "next/navigation";
 import type { GuestAIImportAttempt, GuestExportRecord, GuestTutorChat } from "@/lib/finals/guest-store";
 import { acknowledgeGuestAIArtifact, acknowledgeGuestAIImports, acknowledgeUnchangedGuestAIDrafts, acknowledgeUnchangedGuestAttempts,
-  clearGuestBrowserData, countUnimportableGuestAIRecords, acknowledgeUnchangedGuestDrills, countUnimportableGuestAttempts, exportGuestAIDrafts,
-  exportGuestAIImports, exportGuestAttempts, exportGuestBrowserData, exportGuestDrillAttempts, listGuestStudyEntries, remapGuestReviewSources } from "@/lib/finals/guest-store";
-import { acknowledgeGuestTutorChats, exportGuestTutorChats } from "@/lib/finals/guest-store";
+  clearGuestBrowserData, countUnimportableGuestAIRecords, acknowledgeUnchangedGuestDrills, exportGuestBrowserData,
+  exportGuestMergeSnapshot, remapGuestReviewSources } from "@/lib/finals/guest-store";
+import { acknowledgeGuestTutorChats } from "@/lib/finals/guest-store";
 import type { GuestDrillExportRecord } from "@/lib/finals/guest-drill-contract";
 import {
   clearBlockedFingerprint,
@@ -29,6 +29,27 @@ type ExportRecord = GuestExportRecord;
 const maxRecords = 20;
 const maxBytes = 512 * 1024;
 function sizeOf(records: unknown[]) { return new TextEncoder().encode(JSON.stringify({ version: 1, records })).byteLength; }
+
+export function planRetryDrillWaves<T extends { id: string; reviewSources?: string[] }>(
+  records: T[],
+  maxBatchSize = maxRecords,
+): { waves: T[][]; hasCycle: boolean } {
+  const remaining = new Map(records.map((row) => [row.id, row] as const));
+  const waves: T[][] = [];
+  let hasCycle = false;
+  while (remaining.size) {
+    const ready = [...remaining.values()].filter((row) => !row.reviewSources?.some((id) => remaining.has(id)));
+    if (!ready.length) {
+      hasCycle = true;
+      break;
+    }
+    for (const row of ready) remaining.delete(row.id);
+    for (let i = 0; i < ready.length; i += maxBatchSize) {
+      waves.push(ready.slice(i, i + maxBatchSize));
+    }
+  }
+  return { waves, hasCycle };
+}
 
 export function GuestMerge() {
   const router = useRouter();
@@ -77,12 +98,16 @@ export function GuestMerge() {
       if (message && !transientErrors.includes(message)) transientErrors.push(message);
     };
     try {
-      const all = (await exportGuestAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
-      const drills = (await exportGuestDrillAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
-      const aiBatches = await exportGuestAIImports();
-      const aiDrafts = (await exportGuestAIDrafts()).sort((a, b) => b.updatedAt - a.updatedAt);
-      const tutorChats = (await exportGuestTutorChats()).sort((a, b) => b.updatedAt - a.updatedAt);
-      const studyEntries = (await listGuestStudyEntries()).sort((a, b) => b.item.updatedAt - a.item.updatedAt);
+      const {
+        attempts: all,
+        drills,
+        aiBatches,
+        aiDrafts,
+        tutorChats,
+        studyEntries,
+        unimportableAttempts,
+        unimportableAIRecords,
+      } = await exportGuestMergeSnapshot();
       const hasTutorMarker = hasGuestTutorMarker();
       const aiAttempts = aiBatches.flatMap((batch) => batch.attempts);
       const pendingCount = all.length + drills.length + aiAttempts.length + aiBatches.length + aiDrafts.length + tutorChats.length + studyEntries.length;
@@ -341,25 +366,23 @@ export function GuestMerge() {
       }
 
       // A retry may reference a previous retry or AI attempt. Resolve dependencies before children.
-      const retries = new Map(drills.filter(record => record.kind === "review").map(row => {
-        const remapped = row.reviewSources?.some(id => attemptIdMap.has(id))
+      const remappedRetries = drills.filter(record => record.kind === "review").map(row =>
+        row.reviewSources?.some(id => attemptIdMap.has(id))
           ? { ...row, reviewSources: row.reviewSources.map(id => attemptIdMap.get(id) ?? id) }
-          : row;
-        return [remapped.id, remapped] as const;
-      }));
-      while (retries.size) {
-        const next = [...retries.values()].find(row => !row.reviewSources?.some(id => retries.has(id)));
-        if (!next) { rejected = true; break; }
-        retries.delete(next.id);
-        drillsImported += await importBatch("/api/guest/import-drill", [next], acknowledgeUnchangedGuestDrills);
+          : row,
+      );
+      const { waves: retryWaves, hasCycle } = planRetryDrillWaves(remappedRetries, maxRecords);
+      for (const wave of retryWaves) {
+        drillsImported += await importBatch("/api/guest/import-drill", wave, acknowledgeUnchangedGuestDrills);
       }
+      if (hasCycle) rejected = true;
 
       const totalImported = imported + drillsImported + aiImported;
       const anyImported = Boolean(
         totalImported || chatsImported || aiArtifactsImported || aiDraftsImported || studyImported || tutorAnyImported,
       );
-      const unsupportedCount = await countUnimportableGuestAttempts();
-      const unsupportedAIRecords = (await countUnimportableGuestAIRecords()) + expiredDraftsSkipped;
+      const unsupportedCount = unimportableAttempts;
+      const unsupportedAIRecords = unimportableAIRecords + expiredDraftsSkipped;
       if (anyImported) {
         const importedParts = [
           ...(totalImported ? [`${totalImported} guest ${totalImported === 1 ? "attempt was" : "attempts were"}`] : []),

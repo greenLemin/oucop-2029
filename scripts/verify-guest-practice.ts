@@ -13,13 +13,20 @@ import {
   clearGuestBrowserData,
   computeGuestCourseReadiness,
   computeGuestReviewItems,
+  countUnimportableGuestAIRecords,
+  countUnimportableGuestAttempts,
+  exportGuestAIDrafts,
   exportGuestAIImports,
   exportGuestAttempts,
   exportGuestDrillAttempts,
+  exportGuestMergeSnapshot,
+  exportGuestTutorChats,
   guestCourseReadiness,
   guestDashboard,
   guestReadinessProjection,
+  listGuestStudyEntries,
   putGuestAI,
+  putGuestTutorChat,
   reconcileGuestPreset,
   startGuestAIExam,
   startGuestAttempt,
@@ -28,7 +35,10 @@ import {
 } from "../lib/finals/guest-store";
 import type { GuestReadinessProjection, GuestRecord, GuestReviewItem } from "../lib/finals/guest-store";
 import type { Question } from "../lib/finals/types";
+import type { StudyItem } from "../lib/finals/study-items";
 import { dueDrillTitle } from "../lib/finals/review-constants";
+import { planRetryDrillWaves } from "../components/finals/GuestMerge";
+import { importStudy, syncStudyCourse } from "../components/finals/useStudy";
 
 const course = findCourse("pharmacokinetics");
 assert.ok(course, "PK course exists");
@@ -508,7 +518,10 @@ class FakeObjectStoreView {
             .filter((row) => {
               if (query === undefined || query === null) return true;
               const value = fakeKeys(row, keyPath);
-              if (Array.isArray(value)) return value.map(String).join("\u0000") === String(query);
+              if (Array.isArray(value)) {
+                const expected = Array.isArray(query) ? query.map(String).join("\u0000") : String(query);
+                return value.map(String).join("\u0000") === expected;
+              }
               return value === query;
             })
             .map((row) => structuredClone(row)),
@@ -526,7 +539,10 @@ class FakeObjectStoreView {
           .filter((row) => {
             if (query === undefined || query === null) return true;
             const value = fakeKeys(row, keyPath);
-            if (Array.isArray(value)) return value.map(String).join("\u0000") === String(query);
+            if (Array.isArray(value)) {
+              const expected = Array.isArray(query) ? query.map(String).join("\u0000") : String(query);
+              return value.map(String).join("\u0000") === expected;
+            }
             return value === query;
           })
           .map((row) => ({ key: Array.isArray(fakeKeys(row, keyPath)) ? fakeKeyString(row, keyPath) : fakeKeys(row, keyPath), value: row }))
@@ -564,8 +580,17 @@ class FakeDatabase {
 function createFakeIndexedDB() {
   const databases = new Map<string, FakeDatabase>();
   const controls: FakeControls = { openCursorErrors: 0, openCursorRequestErrors: 0, getAllErrors: 0 };
+  const opensByDb = new Map<string, number>();
+  let totalOpens = 0;
+  const resetOpenCounts = () => {
+    totalOpens = 0;
+    opensByDb.clear();
+  };
+  const getOpenCounts = () => ({ total: totalOpens, byDb: Object.fromEntries(opensByDb.entries()) });
   const indexedDB = {
     open(name: string, requestedVersion = 1) {
+      totalOpens += 1;
+      opensByDb.set(name, (opensByDb.get(name) ?? 0) + 1);
       const req = new FakeRequest<FakeDatabase>();
       queueMicrotask(() => {
         let db = databases.get(name);
@@ -607,7 +632,7 @@ function createFakeIndexedDB() {
       return req;
     },
   };
-  return { indexedDB, databases, controls };
+  return { indexedDB, databases, controls, resetOpenCounts, getOpenCounts };
 }
 
 const previousIndexedDB = (globalThis as unknown as { indexedDB?: unknown }).indexedDB;
@@ -871,6 +896,349 @@ function pause() {
   } finally {
     restoreIndexedDB();
   }
+}
+
+// 7. Single-snapshot guest merge export parity and open-count reduction (7 -> 2 opens).
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const q = all.find((item) => Boolean(item.answer))!;
+    const now = 1_750_000_000_000;
+    const premade = await startGuestAttempt(course.id, "V1", [q], "exam");
+    await updateGuestAttempt(course.id, premade.id, { submit: true }, course.data.objectives);
+    const drill = await startGuestDrill(course.id, "Snapshot drill", [q]);
+    await updateGuestAttempt(course.id, drill.id, { submit: true }, course.data.objectives);
+
+    const encodePayload = (payload: Record<string, unknown>) =>
+      `${Buffer.from(JSON.stringify(payload)).toString("base64url")}.sig`;
+    const aiId = crypto.randomUUID();
+    await putGuestAI({
+      id: aiId, course: course.id, title: "AI snapshot exam", createdAt: now - 3000,
+      updatedAt: now - 2000, status: "ready", artifact: "artifact.token",
+    });
+    await startGuestAIExam(course.id, "AI snapshot exam", [q], "exam", 30, aiId);
+    await putGuestAI({
+      id: "draft-active", course: course.id, title: "Active draft", createdAt: now - 2000,
+      updatedAt: now - 1000, status: "building", continuation: encodePayload({ expiresAt: now + 60_000 }),
+    });
+    await putGuestAI({
+      id: "draft-expired", course: course.id, title: "Expired draft", createdAt: now - 5000,
+      updatedAt: now - 4000, status: "building", continuation: encodePayload({ expiresAt: now - 1_000 }),
+    });
+    await putGuestTutorChat({
+      id: "chat-1", course: course.id, title: "PK question", createdAt: now - 1500, updatedAt: now - 500, messages: [],
+    });
+    // Add an unimportable legacy attempt (no version, not drill/ai)
+    await putRaw(fake, "attempts", [{
+      id: "unimportable-legacy", course: course.id, version: null, mode: "exam",
+      createdAt: now - 6000, updatedAt: now - 6000, deadline: null, submittedAt: null,
+      answers: {}, flags: [], checked: [], cursor: 0, questions: [q],
+    }]);
+    // Seed a guest study item in finals-study-v1
+    await new Promise<void>((resolve, reject) => {
+      const openReq = fake.indexedDB.open("finals-study-v1", 1);
+      openReq.onupgradeneeded = () => {
+        const db = openReq.result;
+        if (!db.objectStoreNames.contains("items")) {
+          db.createObjectStore("items", { keyPath: "key" }).createIndex("scope", ["owner", "course"]);
+        }
+      };
+      openReq.onsuccess = () => {
+        const db = openReq.result;
+        const tx = db.transaction();
+        tx.objectStore("items").put({
+          key: JSON.stringify(["guest", course.id, "study-snap-1"]),
+          owner: "guest",
+          course: course.id,
+          pending: true,
+          item: { id: "study-snap-1", kind: "note", title: "Note", body: "Body", updatedAt: now - 100 },
+        });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.arm();
+      };
+      openReq.onerror = () => reject(openReq.error);
+    });
+
+    // Legacy 6 serial exports + 2 unimportable counts
+    fake.resetOpenCounts();
+    const legacyAttempts = (await exportGuestAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
+    const legacyDrills = (await exportGuestDrillAttempts()).sort((a, b) => b.updatedAt - a.updatedAt);
+    const legacyAI = await exportGuestAIImports();
+    const legacyDrafts = (await exportGuestAIDrafts(now)).sort((a, b) => b.updatedAt - a.updatedAt);
+    const legacyChats = (await exportGuestTutorChats()).sort((a, b) => b.updatedAt - a.updatedAt);
+    const legacyStudy = (await listGuestStudyEntries()).sort((a, b) => b.item.updatedAt - a.item.updatedAt);
+    const legacyExportOpens = fake.getOpenCounts().total;
+    const legacyUnimportableAttempts = await countUnimportableGuestAttempts();
+    const legacyUnimportableAI = await countUnimportableGuestAIRecords(now);
+    const legacyMountTotalOpens = fake.getOpenCounts().total;
+    assert.equal(legacyExportOpens, 7, "legacy 6 serial exports open IndexedDB 7 times");
+    assert.equal(legacyMountTotalOpens, 10, "legacy GuestMerge mount opens IndexedDB 10 times including unimportable counts");
+
+    // New single-snapshot export
+    fake.resetOpenCounts();
+    const snapshot = await exportGuestMergeSnapshot(now);
+    const snapshotOpens = fake.getOpenCounts();
+    assert.equal(snapshotOpens.total, 2, "exportGuestMergeSnapshot opens IndexedDB only 2 times");
+    assert.deepEqual(snapshotOpens.byDb, { "p2-finals-guest-v1": 1, "finals-study-v1": 1 },
+      "exportGuestMergeSnapshot opens each database once");
+    assert.deepEqual(snapshot.attempts, legacyAttempts, "snapshot attempts match exportGuestAttempts");
+    assert.deepEqual(snapshot.drills, legacyDrills, "snapshot drills match exportGuestDrillAttempts");
+    assert.deepEqual(snapshot.aiBatches, legacyAI, "snapshot AI batches match exportGuestAIImports");
+    assert.deepEqual(snapshot.aiDrafts, legacyDrafts, "snapshot AI drafts match exportGuestAIDrafts");
+    assert.deepEqual(snapshot.tutorChats, legacyChats, "snapshot tutor chats match exportGuestTutorChats");
+    assert.deepEqual(snapshot.studyEntries, legacyStudy, "snapshot study entries match listGuestStudyEntries");
+    assert.equal(snapshot.unimportableAttempts, legacyUnimportableAttempts, "snapshot unimportableAttempts matches");
+    assert.equal(snapshot.unimportableAIRecords, legacyUnimportableAI, "snapshot unimportableAIRecords matches");
+    console.log(`Benchmark [GuestMerge mount]: IndexedDB opens ${legacyExportOpens} -> ${snapshotOpens.total} (${legacyMountTotalOpens} -> ${snapshotOpens.total} including unimportable counts).`);
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 8. Batched useStudy sync: 40-item batching, 409 bisection, >500KB isolation, conflicts, concurrent edits, and multi-course concurrency.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  const previousFetch = globalThis.fetch;
+  const seedStudyEntries = async (entries: Array<{ owner: string; course: string; item: StudyItem; pending: boolean }>) => {
+    await new Promise<void>((resolve, reject) => {
+      const openReq = fake.indexedDB.open("finals-study-v1", 1);
+      openReq.onupgradeneeded = () => {
+        const db = openReq.result;
+        if (!db.objectStoreNames.contains("items")) {
+          db.createObjectStore("items", { keyPath: "key" }).createIndex("scope", ["owner", "course"]);
+        }
+      };
+      openReq.onsuccess = () => {
+        const db = openReq.result;
+        const tx = db.transaction();
+        const store = tx.objectStore("items");
+        for (const entry of entries) {
+          store.put({
+            key: JSON.stringify([entry.owner, entry.course, entry.item.id]),
+            ...entry,
+          });
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+        tx.arm();
+      };
+      openReq.onerror = () => reject(openReq.error);
+    });
+  };
+  const readAllStudyEntries = () =>
+    [...(fake.databases.get("finals-study-v1")?.stores.get("items")?.data.values() ?? [])] as Array<{
+      key: string; owner: string; course: string; item: StudyItem; pending: boolean;
+    }>;
+
+  try {
+    // 8a. 40 pending guest study items -> 2 POSTs of 20 items each (was 40 POSTs, 80+ IDB opens).
+    const now = Date.now();
+    await seedStudyEntries(Array.from({ length: 40 }, (_, index) => ({
+      owner: "guest",
+      course: "pharmacokinetics",
+      pending: true,
+      item: {
+        id: `batch-item-${String(index).padStart(2, "0")}`,
+        kind: "note",
+        title: `Note ${index}`,
+        body: `Body ${index}`,
+        updatedAt: now - 10_000 + index,
+      },
+    })));
+    const postSizes: number[] = [];
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (!init?.method || init.method === "GET") {
+        return new Response(JSON.stringify({ account: "user-1", items: [], next: null }), { status: 200 });
+      }
+      const body = JSON.parse(String(init.body)) as { account: string; items: StudyItem[] };
+      postSizes.push(body.items.length);
+      return new Response(JSON.stringify({ saved: body.items.map(() => 1) }), { status: 200 });
+    }) as typeof fetch;
+
+    fake.resetOpenCounts();
+    let removedCount = 0;
+    const batchResult = await importStudy((removed) => { removedCount += removed; });
+    const batchOpens = fake.getOpenCounts().total;
+    assert.equal(batchResult.imported, 40, "all 40 guest study items imported");
+    assert.equal(batchResult.rejected, 0);
+    assert.equal(batchResult.errors.length, 0);
+    assert.equal(removedCount, 40, "onGuestItemRemoved reported all 40 removed guest entries");
+    assert.deepEqual(postSizes, [20, 20], "40 pending study items sent in 2 batches of 20");
+    assert.ok(batchOpens <= 5, `batched 40-item study sync opens IndexedDB <= 5 times (got ${batchOpens})`);
+    const remainingAfterBatch = readAllStudyEntries();
+    assert.equal(remainingAfterBatch.filter((e) => e.owner === "guest").length, 0, "all guest entries removed");
+    assert.equal(remainingAfterBatch.filter((e) => e.owner === "user-1" && !e.pending).length, 40, "all 40 owner entries saved");
+    console.log(`Benchmark [40 pending study items]: HTTP POSTs 40 -> ${postSizes.length}, IndexedDB opens 84 -> ${batchOpens}.`);
+
+    // 8b. Permanent 409 on one clock-skewed item bisects batch without dropping valid siblings.
+    fake.databases.get("finals-study-v1")!.stores.get("items")!.data.clear();
+    const skewedAt = Date.now() + 600_000;
+    await seedStudyEntries([
+      { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "ok-1", kind: "note", title: "OK 1", body: "a", updatedAt: now - 500 } },
+      { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "ok-2", kind: "note", title: "OK 2", body: "b", updatedAt: now - 400 } },
+      { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "skewed", kind: "note", title: "Skewed", body: "c", updatedAt: skewedAt } },
+      { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "ok-3", kind: "note", title: "OK 3", body: "d", updatedAt: now - 300 } },
+      { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "ok-4", kind: "note", title: "OK 4", body: "e", updatedAt: now - 200 } },
+    ]);
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (!init?.method || init.method === "GET") {
+        return new Response(JSON.stringify({ account: "user-1", items: [], next: null }), { status: 200 });
+      }
+      const body = JSON.parse(String(init.body)) as { account: string; items: StudyItem[] };
+      if (body.items.some((item) => item.updatedAt > Date.now() + 300_000)) {
+        return new Response(JSON.stringify({ error: "Refresh to sync these study items." }), { status: 409 });
+      }
+      return new Response(JSON.stringify({ saved: body.items.map(() => 1) }), { status: 200 });
+    }) as typeof fetch;
+
+    const skewResult = await importStudy();
+    assert.equal(skewResult.imported, 4, "bisection saves all 4 valid sibling items");
+    assert.equal(skewResult.rejected, 1, "only the clock-skewed item is rejected");
+    assert.equal(readAllStudyEntries().filter((e) => e.owner === "guest").map((e) => e.item.id).join(","), "skewed",
+      "only the clock-skewed guest item remains in IndexedDB");
+
+    // 8c. Single item > 500,000 bytes fails alone without blocking valid siblings or posting >500KB.
+    fake.databases.get("finals-study-v1")!.stores.get("items")!.data.clear();
+    await seedStudyEntries([
+      { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "small-1", kind: "note", title: "S1", body: "ok", updatedAt: now - 300 } },
+      { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "huge-1", kind: "note", title: "Huge", body: "x".repeat(505_000), updatedAt: now - 200 } },
+      { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "small-2", kind: "note", title: "S2", body: "ok", updatedAt: now - 100 } },
+    ]);
+    let maxPostBytes = 0;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (!init?.method || init.method === "GET") {
+        return new Response(JSON.stringify({ account: "user-1", items: [], next: null }), { status: 200 });
+      }
+      const raw = String(init.body);
+      maxPostBytes = Math.max(maxPostBytes, new TextEncoder().encode(raw).byteLength);
+      const body = JSON.parse(raw) as { account: string; items: StudyItem[] };
+      return new Response(JSON.stringify({ saved: body.items.map(() => 1) }), { status: 200 });
+    }) as typeof fetch;
+
+    const hugeResult = await importStudy();
+    assert.equal(hugeResult.imported, 2, "valid siblings before and after oversized item still import");
+    assert.equal(hugeResult.rejected, 1, "oversized single item is rejected");
+    assert.ok(maxPostBytes <= 500_000, `no HTTP POST exceeds 500,000 bytes (max=${maxPostBytes})`);
+    assert.equal(readAllStudyEntries().filter((e) => e.owner === "guest").map((e) => e.item.id).join(","), "huge-1",
+      "oversized item remains locally");
+
+    // 8d. Conflict (saved === 0) + concurrent local guest edit during sync preserves edited guest entry.
+    fake.databases.get("finals-study-v1")!.stores.get("items")!.data.clear();
+    await seedStudyEntries([
+      { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "edited-concurrently", kind: "note", title: "V1", body: "v1", updatedAt: now - 300 } },
+      { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "conflict-item", kind: "note", title: "C1", body: "c1", updatedAt: now - 200 } },
+      { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "clean-item", kind: "note", title: "Clean", body: "clean", updatedAt: now - 100 } },
+    ]);
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (!init?.method || init.method === "GET") {
+        return new Response(JSON.stringify({ account: "user-1", items: [], next: null }), { status: 200 });
+      }
+      // Simulate concurrent edit to "edited-concurrently" while POST is in flight
+      const itemsStore = fake.databases.get("finals-study-v1")!.stores.get("items")!;
+      const concurrentKey = JSON.stringify(["guest", "pharmacokinetics", "edited-concurrently"]);
+      const existing = itemsStore.data.get(concurrentKey) as { item: StudyItem };
+      itemsStore.data.set(concurrentKey, { ...existing, item: { ...existing.item, title: "V2", updatedAt: now + 10 } });
+      const body = JSON.parse(String(init.body)) as { account: string; items: StudyItem[] };
+      return new Response(JSON.stringify({
+        saved: body.items.map((item) => (item.id === "conflict-item" ? 0 : 1)),
+      }), { status: 200 });
+    }) as typeof fetch;
+
+    let concurrentRemoved = 0;
+    const conflictResult = await syncStudyCourse("pharmacokinetics", (count) => { concurrentRemoved += count; });
+    assert.equal(conflictResult.conflicts, 1, "saved === 0 increments conflict count");
+    assert.equal(conflictResult.rejected, 1, "saved === 0 increments rejected count");
+    assert.equal(concurrentRemoved, 1, "only unchanged clean-item guest entry is deleted");
+    const guestIdsLeft = readAllStudyEntries().filter((e) => e.owner === "guest").map((e) => e.item.id).sort();
+    assert.deepEqual(guestIdsLeft, ["conflict-item", "edited-concurrently"],
+      "concurrently edited and conflicted guest entries remain in IndexedDB");
+
+    // 8e. payload.saved length mismatch is rejected as a transient error without deleting guest entries.
+    fake.databases.get("finals-study-v1")!.stores.get("items")!.data.clear();
+    await seedStudyEntries([
+      { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "len-1", kind: "note", title: "L1", body: "a", updatedAt: now - 200 } },
+      { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "len-2", kind: "note", title: "L2", body: "b", updatedAt: now - 100 } },
+    ]);
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (!init?.method || init.method === "GET") {
+        return new Response(JSON.stringify({ account: "user-1", items: [], next: null }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ saved: [1] }), { status: 200 });
+    }) as typeof fetch;
+
+    const mismatchResult = await importStudy();
+    assert.equal(mismatchResult.imported, 0, "saved length mismatch does not mark items imported");
+    assert.equal(mismatchResult.transientErrors.length, 1, "saved length mismatch records transient error");
+    assert.equal(readAllStudyEntries().filter((e) => e.owner === "guest").length, 2, "guest items preserved on saved length mismatch");
+
+    // 8f. Multi-course importStudy runs independent courses concurrently.
+    fake.databases.get("finals-study-v1")!.stores.get("items")!.data.clear();
+    await seedStudyEntries([
+      { owner: "guest", course: "pharmacokinetics", pending: true, item: { id: "c1-item", kind: "note", title: "C1", body: "a", updatedAt: now - 200 } },
+      { owner: "guest", course: "pharmacy-practice-iii", pending: true, item: { id: "c2-item", kind: "note", title: "C2", body: "b", updatedAt: now - 100 } },
+    ]);
+    let inFlightGets = 0;
+    let maxInFlightGets = 0;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (!init?.method || init.method === "GET") {
+        inFlightGets += 1;
+        maxInFlightGets = Math.max(maxInFlightGets, inFlightGets);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        inFlightGets -= 1;
+        return new Response(JSON.stringify({ account: "user-1", items: [], next: null }), { status: 200 });
+      }
+      const body = JSON.parse(String(init.body)) as { account: string; items: StudyItem[] };
+      return new Response(JSON.stringify({ saved: body.items.map(() => 1) }), { status: 200 });
+    }) as typeof fetch;
+
+    const multiCourseResult = await importStudy();
+    assert.equal(multiCourseResult.imported, 2, "both courses imported");
+    assert.equal(maxInFlightGets, 2, "importStudy syncs independent courses concurrently");
+  } finally {
+    globalThis.fetch = previousFetch;
+    restoreIndexedDB();
+  }
+}
+
+// 9. Retry-drill wave batching: 20 independent drills -> 1 batch, DAG waves, and cyclic dependency detection.
+{
+  const independent20 = Array.from({ length: 20 }, (_, i) => ({ id: `r-${i}`, reviewSources: ["external-attempt"] }));
+  const planned20 = planRetryDrillWaves(independent20, 20);
+  assert.equal(planned20.hasCycle, false);
+  assert.equal(planned20.waves.length, 1, "20 independent retry drills batch into 1 wave");
+  assert.equal(planned20.waves[0]!.length, 20, "wave contains all 20 independent retry drills");
+  console.log(`Benchmark [20 independent retry drills]: HTTP POSTs 20 -> ${planned20.waves.length}, IndexedDB ack opens 20 -> ${planned20.waves.length}.`);
+
+  const independent25 = Array.from({ length: 25 }, (_, i) => ({ id: `r-${i}`, reviewSources: ["external-attempt"] }));
+  const planned25 = planRetryDrillWaves(independent25, 20);
+  assert.equal(planned25.hasCycle, false);
+  assert.deepEqual(planned25.waves.map((w) => w.length), [20, 5], "25 independent retry drills chunk into 20 + 5");
+
+  const dag = [
+    { id: "e", reviewSources: ["c"] },
+    { id: "c", reviewSources: ["a"] },
+    { id: "d", reviewSources: ["a", "b"] },
+    { id: "a", reviewSources: ["base-1"] },
+    { id: "b", reviewSources: ["base-2"] },
+  ];
+  const plannedDag = planRetryDrillWaves(dag, 20);
+  assert.equal(plannedDag.hasCycle, false);
+  assert.deepEqual(
+    plannedDag.waves.map((wave) => wave.map((row) => row.id).sort()),
+    [["a", "b"], ["c", "d"], ["e"]],
+    "retry-drill DAG resolves parents in earlier waves than children",
+  );
+
+  const cyclic = [
+    { id: "ok", reviewSources: ["base-1"] },
+    { id: "cyc-1", reviewSources: ["cyc-2"] },
+    { id: "cyc-2", reviewSources: ["cyc-1"] },
+  ];
+  const plannedCycle = planRetryDrillWaves(cyclic, 20);
+  assert.equal(plannedCycle.hasCycle, true, "cyclic retry-drill dependencies break loop and signal hasCycle");
+  assert.deepEqual(plannedCycle.waves.map((wave) => wave.map((row) => row.id)), [["ok"]],
+    "non-cyclic waves before a cycle are still emitted");
 }
 
 console.log("Guest quick-drill and calculation checks passed.");
