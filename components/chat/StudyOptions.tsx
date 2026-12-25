@@ -9,7 +9,7 @@ import type { Message } from "./types";
 import { useCitationDrawer } from "../finals/citation-drawer-context";
 import { cleanSourceLabel } from "../finals/Shared";
 import type { useStudy } from "../finals/useStudy";
-import { ChatMarkdown } from "./ChatMarkdown";
+import { ChatMarkdown } from "./LazyChatMarkdown";
 import { cardCitationSources, cardLines } from "./flashcards";
 import styles from "./StudyOptions.module.css";
 
