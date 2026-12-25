@@ -1,15 +1,12 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
-import { indexTextAttachment, purgeExpiredGuestUploads } from "@/lib/chat/files";
+import { indexTextAttachment, purgeExpiredUploads } from "@/lib/chat/files";
 import {
-  GUEST_MAX_CHUNKS,
-  GUEST_MAX_FILE_BYTES,
-  GUEST_MAX_FILES,
-  GUEST_MAX_OWNER_BYTES,
-  GUEST_OWNER_LIKE,
   GUEST_UPLOAD_RESERVATION_TTL_MS,
   activeGuestAttachmentSql,
-  guestMaxGlobalBytes,
   guestQuotaLock,
+  ownerMatcherForTier,
+  quotaPolicyForTier,
+  type ChatQuotaTier,
 } from "./guest-limits";
 import {
   UPLOAD_LEASE_MS,
@@ -50,110 +47,103 @@ async function session(thread: string, user: string, id: string) {
   if (!r) throw new FinalsError("Upload not found.", 404);
   return r;
 }
-function assertGuestSessionFresh(r: Upload, now = Date.now()) {
-  if (Number(r.session_created_at) < now - GUEST_UPLOAD_RESERVATION_TTL_MS) {
-    throw new FinalsError(
-      "Guest upload session expired. Start a new upload.",
-      410,
-    );
-  }
+function sessionExpiredMessage(tier: "guest" | "tutor-account") {
+  return tier === "guest"
+    ? "Guest upload session expired. Start a new upload."
+    : "Tutor Chat upload session expired. Start a new upload.";
 }
-async function assertGuestCompletionQuota(
+function quotaReachedMessage(tier: "guest" | "tutor-account") {
+  return tier === "guest"
+    ? "Guest file storage limit reached. Delete an existing file or sign in for more space."
+    : "Tutor Chat file storage limit reached. Delete old threads or files to free space.";
+}
+function assertSessionFresh(
+  r: Upload,
+  tier: "guest" | "tutor-account",
+  now = Date.now(),
+) {
+  if (Number(r.session_created_at) < now - GUEST_UPLOAD_RESERVATION_TTL_MS)
+    throw new FinalsError(sessionExpiredMessage(tier), 410);
+}
+function attachmentCompletionQuotaSql(
+  tier: "guest" | "tutor-account",
+  user: string,
+  excludeId: string,
+  size: number,
+  now = Date.now(),
+): { sql: string; args: unknown[] } {
+  const policy = quotaPolicyForTier(tier)!;
+  const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
+  const active = activeGuestAttachmentSql("a");
+  const ownerMatch = ownerMatcherForTier(tier, user, "a.user_id");
+  const args: unknown[] = [];
+  const parts: string[] = [];
+  const pushActive = () => args.push(cutoff, cutoff, cutoff);
+  parts.push(
+    `(SELECT COUNT(*) FROM chat_attachments a WHERE ${ownerMatch.sql} AND a.id!=? AND ${active}) < ?`,
+  );
+  args.push(ownerMatch.value, excludeId);
+  pushActive();
+  args.push(policy.maxFiles);
+  parts.push(
+    `(SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE ${ownerMatch.sql} AND a.id!=? AND ${active}) + ? <= ?`,
+  );
+  args.push(ownerMatch.value, excludeId);
+  pushActive();
+  args.push(size, policy.maxOwnerBytes);
+  if (policy.maxGlobalFiles !== null) {
+    parts.push(
+      `(SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id LIKE ? AND a.id!=? AND ${active}) < ?`,
+    );
+    args.push(policy.globalOwnerLike, excludeId);
+    pushActive();
+    args.push(policy.maxGlobalFiles);
+  }
+  parts.push(
+    `(SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND a.id!=? AND ${active}) + ? <= ?`,
+  );
+  args.push(policy.globalOwnerLike, excludeId);
+  pushActive();
+  args.push(size, policy.maxGlobalBytes);
+  return { sql: parts.join(" AND "), args };
+}
+async function assertCompletionQuota(
+  tier: "guest" | "tutor-account",
   id: string,
   user: string,
   size: number,
   now = Date.now(),
 ) {
-  const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
-  const active = activeGuestAttachmentSql("a");
+  const quota = attachmentCompletionQuotaSql(tier, user, id, size, now);
   const [, result] = await db().batch([
     guestQuotaLock(),
     db()
       .prepare(
-        `SELECT target.id
-         FROM chat_attachments target
-         WHERE target.id=? AND target.user_id=? AND target.status='uploading'
-           AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id=? AND a.id!=? AND ${active})<?
-           AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id=? AND a.id!=? AND ${active})+?<=?
-           AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND a.id!=? AND ${active})+?<=?`,
+        `SELECT target.id FROM chat_attachments target
+         WHERE target.id=? AND target.user_id=? AND target.status='uploading' AND ${quota.sql}`,
       )
-      .bind(
-        id,
-        user,
-        user,
-        id,
-        cutoff,
-        cutoff,
-        cutoff,
-        GUEST_MAX_FILES,
-        user,
-        id,
-        cutoff,
-        cutoff,
-        cutoff,
-        size,
-        GUEST_MAX_OWNER_BYTES,
-        GUEST_OWNER_LIKE,
-        id,
-        cutoff,
-        cutoff,
-        cutoff,
-        size,
-        guestMaxGlobalBytes(),
-      ),
+      .bind(id, user, ...quota.args),
   ]);
-  if (!result?.results?.length) {
-    throw new FinalsError(
-      "Guest file storage limit reached. Delete an existing file or sign in for more space.",
-      429,
-    );
-  }
+  if (!result?.results?.length)
+    throw new FinalsError(quotaReachedMessage(tier), 429);
 }
-async function transitionGuestAttachmentStatus(
+async function transitionAttachmentStatus(
+  tier: "guest" | "tutor-account",
   id: string,
   user: string,
   size: number,
   status: string,
   now = Date.now(),
 ) {
-  const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
-  const active = activeGuestAttachmentSql("a");
+  const quota = attachmentCompletionQuotaSql(tier, user, id, size, now);
   const [, result] = await db().batch([
     guestQuotaLock(),
     db()
       .prepare(
-        `UPDATE chat_attachments
-         SET status=?
-         WHERE id=? AND user_id=? AND status='uploading'
-           AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id=? AND a.id!=? AND ${active})<?
-           AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id=? AND a.id!=? AND ${active})+?<=?
-           AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND a.id!=? AND ${active})+?<=?`,
+        `UPDATE chat_attachments SET status=?
+         WHERE id=? AND user_id=? AND status='uploading' AND ${quota.sql}`,
       )
-      .bind(
-        status,
-        id,
-        user,
-        user,
-        id,
-        cutoff,
-        cutoff,
-        cutoff,
-        GUEST_MAX_FILES,
-        user,
-        id,
-        cutoff,
-        cutoff,
-        cutoff,
-        size,
-        GUEST_MAX_OWNER_BYTES,
-        GUEST_OWNER_LIKE,
-        id,
-        cutoff,
-        cutoff,
-        cutoff,
-        size,
-        guestMaxGlobalBytes(),
-      ),
+      .bind(status, id, user, ...quota.args),
   ]);
   return Boolean(result?.meta.changes);
 }
@@ -215,6 +205,7 @@ export async function acquireUpload(
   id: string,
   state: string,
   maxAgeMs?: number,
+  expiredMessage = "Upload session expired. Start a new upload.",
 ) {
   const token = crypto.randomUUID(),
     now = Date.now();
@@ -241,10 +232,7 @@ export async function acquireUpload(
         .bind(id)
         .first<{ created_at: number }>();
       if (current && Number(current.created_at) < now - maxAgeMs)
-        throw new FinalsError(
-          "Guest upload session expired. Start a new upload.",
-          410,
-        );
+        throw new FinalsError(expiredMessage, 410);
     }
     throw new FinalsError("Another upload operation is in progress.", 409);
   }
@@ -278,12 +266,13 @@ export async function startMultipart(
     size?: number;
     duration?: number;
   },
-  guest = false,
+  tier: ChatQuotaTier = "private-chat",
   beforeWrite?: () => Promise<void>,
 ) {
+  const policy = quotaPolicyForTier(tier);
   if (input.attachmentId) {
     const r = await session(thread, user, input.attachmentId);
-    if (guest && r.state !== "complete") assertGuestSessionFresh(r);
+    if (policy && r.state !== "complete") assertSessionFresh(r, policy.tier);
     await beforeWrite?.();
     return { attachment: display(r), parts: await parts(r.id) };
   }
@@ -295,7 +284,7 @@ export async function startMultipart(
       typeof input.mimeType === "string"
         ? input.mimeType.split(";")[0].slice(0, 200)
         : "application/octet-stream";
-  const maxFile = guest ? GUEST_MAX_FILE_BYTES : 25 * 1024 * 1024;
+  const maxFile = policy ? policy.maxFileBytes : 25 * 1024 * 1024;
   if (
     !/\.(pdf|pptx|docx|txt|md|csv|png|jpe?g|webp|gif|mp4|webm|mov)$/i.test(
       name,
@@ -310,10 +299,12 @@ export async function startMultipart(
     (/\.(png|jpe?g|webp|gif)$/i.test(name) && size > Math.min(PART, maxFile))
   )
     throw new FinalsError(
-      guest
+      tier === "guest"
         ? "Guest files must be 5 MiB or smaller."
-        : "Choose a supported file within the size limit.",
-      guest ? 413 : 400,
+        : tier === "tutor-account"
+          ? `Tutor Chat files must be ${Math.max(1, Math.floor(maxFile / (1024 * 1024)))} MiB or smaller.`
+          : "Choose a supported file within the size limit.",
+      policy ? 413 : 400,
     );
   if (
     /\.(mp4|mov|webm)$/i.test(name) &&
@@ -324,81 +315,97 @@ export async function startMultipart(
   )
     throw new FinalsError("Video duration must be between 0 and 600 seconds.");
   await beforeWrite?.();
-  if (guest) await purgeExpiredGuestUploads().catch(() => {});
+  if (policy) await purgeExpiredUploads(policy.globalOwnerLike).catch(() => {});
   const id = crypto.randomUUID(),
-    key = `${guest ? "guest-chat" : "private-chat"}/${crypto.randomUUID()}/${id}`,
+    prefix = policy ? policy.r2Prefix : "private-chat",
+    key = `${prefix}/${crypto.randomUUID()}/${id}`,
     now = Date.now();
   const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
   const active = activeGuestAttachmentSql("a");
-  const result = guest
-    ? (
-        await db().batch([
-          guestQuotaLock(),
-          db()
-            .prepare(
-              `INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at)
-               SELECT ?,?,?,?,?,?,?,'uploading',?
-               WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting')
-                 AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id=? AND ${active})<?
-                 AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id=? AND ${active})+?<=?
-                 AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active})+?<=?`,
-            )
-            .bind(
-              id,
-              thread,
-              user,
-              name,
-              mime,
-              size,
-              key,
-              now,
-              thread,
-              user,
-              user,
-              cutoff,
-              cutoff,
-              cutoff,
-              GUEST_MAX_FILES,
-              user,
-              cutoff,
-              cutoff,
-              cutoff,
-              size,
-              GUEST_MAX_OWNER_BYTES,
-              GUEST_OWNER_LIKE,
-              cutoff,
-              cutoff,
-              cutoff,
-              size,
-              guestMaxGlobalBytes(),
-            ),
-        ])
-      )[1]
-    : await db()
-        .prepare(
-          "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at) SELECT ?,?,?,?,?,?,?,'uploading',? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id=? AND user_id=?)<50",
-        )
-        .bind(
-          id,
-          thread,
-          user,
-          name,
-          mime,
-          size,
-          key,
-          now,
-          thread,
-          user,
-          thread,
-          user,
-        )
-        .run();
+  let result;
+  if (policy) {
+    const ownerMatch = ownerMatcherForTier(policy.tier, user, "a.user_id");
+    const globalFileClause =
+      policy.maxGlobalFiles !== null
+        ? ` AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active})<?`
+        : "";
+    const globalFileArgs =
+      policy.maxGlobalFiles !== null
+        ? [policy.globalOwnerLike, cutoff, cutoff, cutoff, policy.maxGlobalFiles]
+        : [];
+    result = (
+      await db().batch([
+        guestQuotaLock(),
+        db()
+          .prepare(
+            `INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at)
+             SELECT ?,?,?,?,?,?,?,'uploading',?
+             WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting')
+               AND (SELECT COUNT(*) FROM chat_attachments a WHERE ${ownerMatch.sql} AND ${active})<?
+               AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE ${ownerMatch.sql} AND ${active})+?<=?${globalFileClause}
+               AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active})+?<=?`,
+          )
+          .bind(
+            id,
+            thread,
+            user,
+            name,
+            mime,
+            size,
+            key,
+            now,
+            thread,
+            user,
+            ownerMatch.value,
+            cutoff,
+            cutoff,
+            cutoff,
+            policy.maxFiles,
+            ownerMatch.value,
+            cutoff,
+            cutoff,
+            cutoff,
+            size,
+            policy.maxOwnerBytes,
+            ...globalFileArgs,
+            policy.globalOwnerLike,
+            cutoff,
+            cutoff,
+            cutoff,
+            size,
+            policy.maxGlobalBytes,
+          ),
+      ])
+    )[1];
+  } else {
+    result = await db()
+      .prepare(
+        "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at) SELECT ?,?,?,?,?,?,?,'uploading',? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id=? AND user_id=?)<50",
+      )
+      .bind(
+        id,
+        thread,
+        user,
+        name,
+        mime,
+        size,
+        key,
+        now,
+        thread,
+        user,
+        thread,
+        user,
+      )
+      .run();
+  }
   if (!result?.meta.changes)
     throw new FinalsError(
-      guest
+      tier === "guest"
         ? "Guest file storage limit reached. Delete an existing file or sign in for more space."
-        : "Chat unavailable or file limit reached.",
-      guest ? 429 : 400,
+        : tier === "tutor-account"
+          ? "Tutor Chat file storage limit reached. Delete old threads or files to free space."
+          : "Chat unavailable or file limit reached.",
+      policy ? 429 : 400,
     );
   let upload: R2MultipartUpload | undefined;
   try {
@@ -437,11 +444,12 @@ export async function uploadPart(
   user: string,
   id: string,
   number: number,
-  guest = false,
+  tier: ChatQuotaTier = "private-chat",
   beforeWrite?: () => Promise<void>,
 ) {
   const r = await session(thread, user, id);
-  if (guest) assertGuestSessionFresh(r);
+  const policy = quotaPolicyForTier(tier);
+  if (policy) assertSessionFresh(r, policy.tier);
   const count = Math.ceil(r.size / PART),
     expected = number === count ? r.size - PART * (count - 1) : PART;
   if (
@@ -456,7 +464,8 @@ export async function uploadPart(
   const token = await acquireUpload(
     id,
     "part",
-    guest ? GUEST_UPLOAD_RESERVATION_TTL_MS : undefined,
+    policy ? GUEST_UPLOAD_RESERVATION_TTL_MS : undefined,
+    policy ? sessionExpiredMessage(policy.tier) : undefined,
   );
   try {
     const fixed = new FixedLengthStream(expected);
@@ -480,17 +489,19 @@ export async function completeMultipart(
   thread: string,
   user: string,
   id: string,
-  guest = false,
+  tier: ChatQuotaTier = "private-chat",
   beforeWrite?: () => Promise<void>,
 ) {
   const r = await session(thread, user, id);
   if (r.state === "complete") return display(r);
-  if (guest) assertGuestSessionFresh(r);
+  const policy = quotaPolicyForTier(tier);
+  if (policy) assertSessionFresh(r, policy.tier);
   await beforeWrite?.();
   const token = await acquireUpload(
     id,
     "completing",
-    guest ? GUEST_UPLOAD_RESERVATION_TTL_MS : undefined,
+    policy ? GUEST_UPLOAD_RESERVATION_TTL_MS : undefined,
+    policy ? sessionExpiredMessage(policy.tier) : undefined,
   );
   try {
     const ps = await parts(id),
@@ -500,11 +511,15 @@ export async function completeMultipart(
     const existing = await bucket().head(r.object_key);
     if (existing && existing.size !== r.size)
       throw new FinalsError("Stored file size does not match upload.", 409);
-    if (guest) {
+    if (policy) {
       try {
-        await assertGuestCompletionQuota(id, user, r.size);
+        await assertCompletionQuota(policy.tier, id, user, r.size);
       } catch (error) {
-        if (error instanceof FinalsError && error.status === 429) {
+        if (
+          policy.tier === "guest" &&
+          error instanceof FinalsError &&
+          error.status === 429
+        ) {
           await cleanupRejectedGuestCompletion(
             id,
             user,
@@ -524,36 +539,41 @@ export async function completeMultipart(
       id,
       r.object_key,
       r.name,
-      guest
-        ? { owner: user, maxChunks: GUEST_MAX_CHUNKS, skipStatusUpdate: true }
+      policy
+        ? { owner: user, tier: policy.tier, skipStatusUpdate: true }
         : undefined,
     );
-    if (guest) {
-      const transitioned = await transitionGuestAttachmentStatus(
+    if (policy) {
+      const transitioned = await transitionAttachmentStatus(
+        policy.tier,
         id,
         user,
         r.size,
         status,
       );
       if (!transitioned) {
-        await cleanupRejectedGuestCompletion(
-          id,
-          user,
-          r.object_key,
-          r.upload_id,
-          token,
-        );
-        throw new FinalsError(
-          "Guest file storage limit reached. Delete an existing file or sign in for more space.",
-          429,
-        );
+        if (policy.tier === "guest") {
+          await cleanupRejectedGuestCompletion(
+            id,
+            user,
+            r.object_key,
+            r.upload_id,
+            token,
+          );
+        } else {
+          await bucket().delete(r.object_key).catch(() => {});
+          if (status === "ready")
+            await db()
+              .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?")
+              .bind(id)
+              .run()
+              .catch(() => {});
+        }
+        throw new FinalsError(quotaReachedMessage(policy.tier), 429);
       }
     }
     await releaseUpload(id, token, "complete");
-    return display({
-      ...r,
-      status,
-    });
+    return display({ ...r, status });
   } catch (error) {
     await releaseUpload(id, token);
     throw error;

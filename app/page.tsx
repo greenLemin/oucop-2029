@@ -1,7 +1,8 @@
 import { chatAllowed } from "@/lib/chat/access";
-import { getAccount } from "./account";
+import { getAccountStatus } from "./account";
 import { SiteHeader } from "@/components/finals/Shell";
 import { Bookshelf } from "@/components/finals/Bookshelf";
+import { AuthOutageNotice } from "@/components/finals/RouteStatus";
 import { activeCourses, courseExamVersions, findCourse } from "@/lib/finals/catalog";
 import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestLauncherPractice, latestLauncherResult, launcherReadiness } from "@/lib/finals/attempts";
@@ -21,7 +22,7 @@ const courses = activeCourses.map(({ id, title, code, customOnly }) => {
 });
 
 export default async function Launcher() {
-  const user = await getAccount();
+  const { user, authUnavailable } = await getAccountStatus();
   const canChat = chatAllowed(user);
   const owner = Boolean(user && isOwner(user));
   const [resume, recent, readiness] = user ? await Promise.all([
@@ -39,6 +40,7 @@ export default async function Launcher() {
         owner={Boolean(owner && config.FINALS_MAINTENANCE === "true")}
       />
       <main className="frame launcher" id="main-content">
+        {authUnavailable && <AuthOutageNotice />}
         {user && <GuestMerge />}
         <Bookshelf courses={courses} signedIn={Boolean(user)} resume={resume} recent={recent} readiness={readiness} />
         {owner && (

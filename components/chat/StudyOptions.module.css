@@ -241,22 +241,6 @@
   margin-bottom: 0;
 }
 
-.passages {
-  border-top: 1px solid var(--line);
-  padding: 8px 2px 2px;
-}
-
-.passages summary {
-  display: list-item;
-  min-height: var(--target-min, 2.75rem);
-  cursor: pointer;
-  font-weight: 500;
-  color: var(--muted);
-  font-size: 0.85rem;
-  line-height: 1.5;
-  padding: 0.5rem 0;
-}
-
 .actions button:hover,
 .tools select:hover {
   background: var(--surface-subtle);
@@ -268,21 +252,11 @@
   cursor: default;
 }
 
-.saved blockquote {
-  margin: 10px 0;
-  padding-left: 12px;
-  border-left: 3px solid var(--accent-line);
-}
-
-.passages a,
 .actions a {
   color: var(--accent-ink, inherit);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 2px;
-}
-
-.actions a {
   display: inline-flex;
   align-items: center;
   min-height: var(--target-min, 2.75rem);
