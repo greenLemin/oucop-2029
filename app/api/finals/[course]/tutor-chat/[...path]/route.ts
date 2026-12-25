@@ -1,5 +1,6 @@
 import { getAccount } from "@/app/account";
 import { chatAction } from "@/lib/chat/actions";
+import { expectsSignedInChat } from "@/lib/chat/auth";
 import { tutorOwner } from "@/lib/chat/tutor";
 import { findCourse } from "@/lib/finals/catalog";
 import { errorResponse, FinalsError } from "@/lib/finals/db";
@@ -14,6 +15,9 @@ async function handle(request: Request, context: { params: Promise<{ course: str
     const catalog = findCourse(course);
     if (!catalog) throw new FinalsError("Course not found.", 404);
     const account = await getAccount();
+    if (!account && expectsSignedInChat(request)) {
+      throw new FinalsError("Your session expired. Sign in to continue.", 401);
+    }
     const session = account ? undefined : await guestSession(request);
     const scope = {
       course, title: catalog.title, guest: !account,

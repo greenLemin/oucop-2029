@@ -27,6 +27,17 @@ import {
   type BranchRef,
   type Message,
 } from "../components/chat/types";
+import {
+  CHAT_AUTH_HEADER,
+  CHAT_AUTH_SIGNED_IN,
+  expectsSignedInChat,
+} from "../lib/chat/auth";
+import {
+  ChatRequestError,
+  chatErrorFromResponse,
+  isAuthExpiredError,
+  parseChatResponse,
+} from "../components/chat/chat-errors";
 
 const root = process.cwd();
 const read = (relPath: string) =>
@@ -437,6 +448,146 @@ assert.match(messageList, /const checkpointsByMessage = useMemo/);
 assert.match(studyOptions, /<ChatMarkdown text=\{title\} citations=\{citations\} inline \/>/);
 assert.match(studyOptions, /cardCitationSources\(c,\s*m\.citations\)/);
 
+// 7. Signed-in auth header detection, safe JSON parsing, and 401 sign-in recovery.
+async function verifyAuthAndResponseParsing() {
+  assert.equal(
+    expectsSignedInChat(
+      new Request("https://app.local/api/finals/pk/tutor-chat/threads", {
+        headers: { [CHAT_AUTH_HEADER]: CHAT_AUTH_SIGNED_IN },
+      }),
+    ),
+    true,
+  );
+  assert.equal(
+    expectsSignedInChat(
+      new Request("https://app.local/api/finals/pk/tutor-chat/threads", {
+        headers: { "x-chat-auth": " SIGNED-IN " },
+      }),
+    ),
+    true,
+  );
+  assert.equal(
+    expectsSignedInChat(
+      new Request("https://app.local/api/finals/pk/tutor-chat/threads"),
+    ),
+    false,
+  );
+
+  // 204 No Content returns empty object without parsing JSON.
+  assert.deepEqual(
+    await parseChatResponse(new Response(null, { status: 204 })),
+    {},
+  );
+
+  // Valid JSON 200 returns parsed payload.
+  assert.deepEqual(
+    await parseChatResponse(
+      new Response(JSON.stringify({ threads: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ),
+    { threads: [] },
+  );
+
+  // 401 JSON produces ChatRequestError with authExpired=true.
+  await assert.rejects(
+    () =>
+      parseChatResponse(
+        new Response(
+          JSON.stringify({ error: "Your session expired. Sign in to continue." }),
+          { status: 401, headers: { "Content-Type": "application/json" } },
+        ),
+      ),
+    (err: unknown) => {
+      assert.ok(err instanceof ChatRequestError);
+      assert.equal(err.status, 401);
+      assert.equal(isAuthExpiredError(err), true);
+      assert.match(err.message, /session expired/i);
+      return true;
+    },
+  );
+
+  // 502 and 503 HTML gateway responses never throw SyntaxError.
+  for (const status of [502, 503]) {
+    await assert.rejects(
+      () =>
+        parseChatResponse(
+          new Response("<html><body><h1>502 Bad Gateway</h1></body></html>", {
+            status,
+            headers: { "Content-Type": "text/html" },
+          }),
+        ),
+      (err: unknown) => {
+        assert.ok(err instanceof ChatRequestError);
+        assert.notEqual((err as Error).name, "SyntaxError");
+        assert.equal(err.status, status);
+        assert.equal(isAuthExpiredError(err), false);
+        assert.match(err.message, new RegExp(`temporarily unavailable \\(${status}\\)`));
+        return true;
+      },
+    );
+  }
+
+  // Non-JSON 200 response produces readable error instead of SyntaxError.
+  await assert.rejects(
+    () =>
+      parseChatResponse(
+        new Response("<html>unexpected proxy page</html>", {
+          status: 200,
+          headers: { "Content-Type": "text/html" },
+        }),
+      ),
+    (err: unknown) => {
+      assert.ok(err instanceof ChatRequestError);
+      assert.notEqual((err as Error).name, "SyntaxError");
+      assert.match(err.message, /unreadable response/i);
+      return true;
+    },
+  );
+
+  // Streaming error helper preserves 401 status and guards HTML bodies.
+  const stream401 = await chatErrorFromResponse(
+    new Response(JSON.stringify({ error: "Your session expired. Sign in to continue." }), {
+      status: 401,
+      headers: { "Content-Type": "application/json" },
+    }),
+    "Could not start response",
+  );
+  assert.equal(stream401.status, 401);
+  assert.equal(isAuthExpiredError(stream401), true);
+
+  const stream503 = await chatErrorFromResponse(
+    new Response("<html>503 Service Unavailable</html>", {
+      status: 503,
+      headers: { "Content-Type": "text/html" },
+    }),
+    "Could not start response",
+  );
+  assert.equal(stream503.status, 503);
+  assert.equal(isAuthExpiredError(stream503), false);
+  assert.match(stream503.message, /temporarily unavailable \(503\)/);
+}
+
+await verifyAuthAndResponseParsing();
+
+const tutorRoute = read("app/api/finals/[course]/tutor-chat/[...path]/route.ts");
+const chatAccess = read("lib/chat/access.ts");
+assert.match(tutorRoute, /if \(!account && expectsSignedInChat\(request\)\)/);
+assert.ok(
+  tutorRoute.indexOf("expectsSignedInChat(request)") <
+    tutorRoute.indexOf("guestSession(request)"),
+  "tutor-chat checks signed-in header before falling back to guestSession",
+);
+assert.match(chatAccess, /config\.FINALS_PRIVATE_CHAT === "true" && expectsSignedInChat\(request\)/);
+assert.match(desk, /CHAT_AUTH_HEADER/);
+assert.match(desk, /parseChatResponse\(r\)/);
+assert.match(desk, /chatErrorFromResponse\(r,/);
+assert.match(desk, /markSessionExpired/);
+assert.match(desk, /signInHref=\{errorState\?\.authExpired \? signInHref : undefined\}/);
+assert.match(composer, /props\.signInHref \?/);
+assert.match(composer, /chat-error-signin/);
+
 console.log(
-  "All chat streaming, reconciliation, citation popover, and flashcard assertions passed.",
+  "All chat streaming, reconciliation, citation popover, flashcard, and auth recovery assertions passed.",
 );
