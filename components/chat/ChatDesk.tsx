@@ -1,7 +1,10 @@
 "use client";
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import {useStudy} from "../finals/useStudy";
 import {initialPreferences, type Preferences} from "@/lib/chat/study";
+import {
+  filterReferencedCitations,
+  normalizeCitationMarkers,
+} from "@/lib/chat/citations";
 import {StudyOptions} from "./StudyOptions";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
@@ -129,6 +132,49 @@ type PendingSend = {
   selectedAttachmentIds: string[];
   uploads: PendingUpload[];
   threadId?: string;
+};
+
+type ThreadsResponse = {
+  threads: Thread[];
+};
+
+type ThreadDetailResponse = {
+  thread: Thread;
+  messages: Message[];
+  branches?: BranchRef[];
+  checkpoints?: Checkpoint[];
+  attachments?: AttachmentItem[];
+  older?: boolean;
+};
+
+type ThreadMessagesResponse = {
+  messages: Message[];
+  older?: boolean;
+};
+
+type CreateThreadResponse = {
+  thread?: Thread;
+};
+
+type ModelsResponse = {
+  models: Model[];
+  embedding?: EmbeddingInfo;
+};
+
+type SourcesResponse = {
+  sources: CourseSource[];
+};
+
+type SkillsResponse = {
+  skills: Skill[];
+};
+
+type IndexAttachmentResponse = {
+  more?: boolean;
+};
+
+type ThreadAttachmentsResponse = {
+  attachments?: AttachmentItem[];
 };
 
 function draftKey(id?: string | null) {
@@ -289,18 +335,31 @@ export function ChatDesk({
     deltaBufferRef.current = "";
     reasoningBufferRef.current = "";
     summaryBufferRef.current = "";
-    if (delta) {
+    if (delta || reasoning || summary) {
       const targetId = activeAssistantIdRef.current;
-      setMessages((m) => {
-        const idx = targetId
-          ? m.findIndex((x) => x.id === targetId)
-          : m.length - 1;
-        const target = idx >= 0 ? idx : m.length - 1;
-        if (target < 0) return m;
-        return m.map((x, j) =>
-          j === target ? { ...x, text: x.text + delta } : x,
-        );
-      });
+      if (targetId) {
+        setMessages((m) => {
+          const target = m.findIndex((x) => x.id === targetId);
+          if (target < 0) return m;
+          return m.map((x, j) =>
+            j === target
+              ? {
+                  ...x,
+                  ...(delta ? { text: x.text + delta } : {}),
+                  ...(reasoning
+                    ? { reasoning: (x.reasoning ?? "") + reasoning }
+                    : {}),
+                  ...(summary
+                    ? {
+                        reasoningSummary:
+                          (x.reasoningSummary ?? "") + summary,
+                      }
+                    : {}),
+                }
+              : x,
+          );
+        });
+      }
     }
     if (summary) setLiveSummary((x) => x + summary);
     if (reasoning) setLiveReasoning((x) => x + reasoning);
@@ -332,7 +391,7 @@ export function ChatDesk({
   const sendRef = useRef<(extra?: Record<string, unknown>) => Promise<void>>(async () => {});
   const executeSendRef = useRef<(pending: PendingSend) => Promise<void>>(async () => {});
   const retryInitialRef = useRef<() => Promise<void>>(async () => {});
-  const applyModelsRef = useRef<(data: any, preferKey?: string) => void>(() => {});
+  const applyModelsRef = useRef<(data: ModelsResponse, preferKey?: string) => void>(() => {});
   const openRef = useRef<(id: string, switching?: boolean, keepSelection?: boolean) => Promise<Message[] | undefined>>(async () => undefined);
   const saveCurrentDraftRef = useRef<() => void>(() => {});
   const mountedRef = useRef(true);
@@ -600,7 +659,10 @@ export function ChatDesk({
     draftSyncSignal,
   ]);
 
-  const api = async (path: string, options?: RequestInit) => {
+  const api = async <T = Record<string, unknown>>(
+    path: string,
+    options?: RequestInit,
+  ): Promise<T> => {
     if (
       tutor?.signedIn &&
       !sessionExpired &&
@@ -615,7 +677,7 @@ export function ChatDesk({
     if (r.ok && tutor && !tutor.signedIn && options?.method === "POST" && (path === "/threads" || path === "/skills"))
       noteGuestTutorActivity();
     try {
-      return (await parseChatResponse(r)) as any;
+      return (await parseChatResponse(r)) as T;
     } catch (e) {
       if (isAuthExpiredError(e)) {
         markSessionExpired((e as Error).message);
@@ -661,11 +723,11 @@ export function ChatDesk({
 
   const refresh = async () => {
     try {
-      const d = await api("/threads?q=" + encodeURIComponent(searchRef.current));
+      const d = await api<ThreadsResponse>("/threads?q=" + encodeURIComponent(searchRef.current));
       setThreads(d.threads);
       const existing = currentRef.current;
       if (existing) {
-        const fresh = (d.threads as Thread[]).find(
+        const fresh = d.threads.find(
           (thread) => thread.id === existing.id,
         );
         if (fresh) {
@@ -700,7 +762,7 @@ export function ChatDesk({
       draftDirtyRef.current = false;
     }
     try {
-      const d = await api("/threads/" + id);
+      const d = await api<ThreadDetailResponse>("/threads/" + id);
       const nextAttachments: AttachmentItem[] = d.attachments || [];
       currentRef.current = d.thread;
       draftBaselineRef.current = id;
@@ -739,8 +801,8 @@ export function ChatDesk({
     openRef.current = open;
   });
 
-  const applyModels = (d: any, preferKey?: string) => {
-    const next = (d.models as Model[]).map((m) =>
+  const applyModels = (d: ModelsResponse, preferKey?: string) => {
+    const next = d.models.map((m) =>
       m.label === "DeepSeek V4.1 Flash 1017"
         ? { ...m, label: "DeepSeek V4.1 Flash 1214" }
         : m,
@@ -769,7 +831,7 @@ export function ChatDesk({
   const loadModels = async (preferKey?: string) => {
     setLoadingModels(true);
     try {
-      const d = await api("/models");
+      const d = await api<ModelsResponse>("/models");
       applyModelsRef.current(d, preferKey);
       clearErrorFor("models");
     } catch (e) {
@@ -787,8 +849,8 @@ export function ChatDesk({
     setLoadingThreads(true);
     setLoadingModels(true);
     const [threadsResult, modelsResult] = await Promise.allSettled([
-      api("/threads?q=" + encodeURIComponent(searchRef.current)),
-      api("/models"),
+      api<ThreadsResponse>("/threads?q=" + encodeURIComponent(searchRef.current)),
+      api<ModelsResponse>("/models"),
     ]);
     let failure: unknown;
     let failedTag: RetryTag = "initial-threads";
@@ -825,7 +887,7 @@ export function ChatDesk({
     retryInitialRef.current = retryInitial;
   });
 
-  const readInitial=useEffectEvent((path:string)=>api(path));
+  const readInitial=useEffectEvent(<T = Record<string, unknown>>(path:string)=>api<T>(path));
   const openSaved=useEffectEvent((id:string)=>open(id, true));
   const reportInitialError = useEffectEvent(
     (caught: unknown, retry: Omit<RetryAction, "id">) =>
@@ -833,7 +895,7 @@ export function ChatDesk({
   );
   useEffect(() => {
     let active = true;
-    void readInitial("/threads?q=" + encodeURIComponent(search))
+    void readInitial<ThreadsResponse>("/threads?q=" + encodeURIComponent(search))
       .then((d) => {
         if (active) {
           setThreads(d.threads);
@@ -860,7 +922,7 @@ export function ChatDesk({
     let active = true;
     const thread=tutor?.thread;
     if(thread&&/^[a-zA-Z0-9_-]{1,100}$/.test(thread))queueMicrotask(()=>{if(active)void openSaved(thread)});
-    void readInitial("/models")
+    void readInitial<ModelsResponse>("/models")
       .then((d) => {
         if (!active) return;
         applyModelsRef.current(d);
@@ -877,12 +939,12 @@ export function ChatDesk({
       .finally(() => {
         if (active) setLoadingModels(false);
       });
-    void readInitial("/sources")
+    void readInitial<SourcesResponse>("/sources")
       .then((d) => {
         if (active) setSources(d.sources);
       })
       .catch(() => {});
-    void readInitial("/skills")
+    void readInitial<SkillsResponse>("/skills")
       .then((d) => {
         if (active) setSkills(d.skills);
       })
@@ -957,7 +1019,7 @@ export function ChatDesk({
     try {
       ensureActive();
       if (!pending.threadId) {
-        const d = await api("/threads", {
+        const d = await api<CreateThreadResponse>("/threads", {
           ...jsonReq({ title: pending.studyContext?.label.slice(0, 120) }),
           signal: controller.signal,
         });
@@ -1065,7 +1127,7 @@ export function ChatDesk({
           try {
             for (let n = 0; n < 20; n++) {
               if (controller.signal.aborted) break;
-              const result = await api("/threads/" + threadId + "/index", {
+              const result = await api<IndexAttachmentResponse>("/threads/" + threadId + "/index", {
                 ...jsonReq({ id: attachmentId }),
                 signal: controller.signal,
               });
@@ -1417,12 +1479,12 @@ export function ChatDesk({
         }
       } else if (pending.uploads.length > 0) {
         try {
-          const meta = await api(
+          const meta = await api<ThreadAttachmentsResponse>(
             "/threads/" + threadId + "/attachments",
             { signal: controller.signal },
           );
           if (Array.isArray(meta.attachments)) {
-            const serverAttachments = meta.attachments as AttachmentItem[];
+            const serverAttachments = meta.attachments;
             setAttachments((prev) =>
               mergeAttachments(serverAttachments, prev),
             );
@@ -1461,7 +1523,9 @@ export function ChatDesk({
         }
       }
     } finally {
-      if (streamFrameRef.current !== null) {
+      if (mountedRef.current) {
+        flushStreamBuffers();
+      } else if (streamFrameRef.current !== null) {
         cancelAnimationFrame(streamFrameRef.current);
         streamFrameRef.current = null;
       }
@@ -1530,13 +1594,36 @@ export function ChatDesk({
 
   const stop = () => {
     pendingSendRef.current = null;
+    flushStreamBuffers();
+    const assistantId = activeAssistantIdRef.current;
+    const threadId = currentRef.current?.id ?? current?.id;
+    const runId = runRef.current;
+    if (assistantId) {
+      setMessages((m) =>
+        m.map((x) => {
+          if (x.id !== assistantId) return x;
+          const normalizedText = normalizeCitationMarkers(x.text);
+          const filteredCitations = x.citations?.length
+            ? filterReferencedCitations(normalizedText, x.citations)
+            : x.citations;
+          return {
+            ...x,
+            text: normalizedText,
+            citations: filteredCitations,
+            status: "cancelled",
+          };
+        }),
+      );
+    }
+    setLiveReasoning("");
+    setLiveSummary("");
+    setLiveUsage(null);
     abortRef.current?.abort();
-    if (current && runRef.current)
-      void fetch(apiBase + "/threads/" + current.id + "/runs/" + runRef.current, {
+    if (threadId && runId)
+      void fetch(apiBase + "/threads/" + threadId + "/runs/" + runId, {
         method: "DELETE",
         headers: withChatAuthHeaders(),
-      });
-    if (current) void open(current.id, false, true);
+      }).catch(() => {});
   };
 
   const togglePin = async (thread: Thread) => {
@@ -1811,7 +1898,7 @@ export function ChatDesk({
           onLoadOlder={async () => {
             if (!current || !messages.length) return;
             try {
-              const d = await api(
+              const d = await api<ThreadMessagesResponse>(
                 "/threads/" +
                   current.id +
                   "?before=" +
@@ -2034,7 +2121,7 @@ export function ChatDesk({
           } else if (confirmDelete.kind === "skill") {
             const id = confirmDelete.skill.id;
             await api("/skills/" + id, { method: "DELETE" });
-            setSkills((await api("/skills")).skills);
+            setSkills((await api<SkillsResponse>("/skills")).skills);
             markDraftEdited();
             setSkillIds((prev) => prev.filter((x) => x !== id));
             setThreadSkillIds((prev) => prev.filter((x) => x !== id));
@@ -2074,7 +2161,7 @@ export function ChatDesk({
           } else {
             await api("/skills", jsonReq(data));
           }
-          setSkills((await api("/skills")).skills);
+          setSkills((await api<SkillsResponse>("/skills")).skills);
         }}
         onDeleteSkill={(skill) => setConfirmDelete({ kind: "skill", skill })}
       />
