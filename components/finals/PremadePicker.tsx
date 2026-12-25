@@ -1,8 +1,9 @@
 "use client";
 
 import { Check, FileText } from "lucide-react";
+import { FEEDBACK_FIELD_LABEL, FEEDBACK_MODE_OPTIONS, type FeedbackMode } from "@/lib/finals/feedback-mode";
 import { sourceLink } from "@/lib/finals/links";
-import { bookletVersion, examDocumentId, isMockVersion, versionTitle } from "@/lib/finals/premade";
+import { bookletVersion, examDocumentId, isMockVersion, premadeTimerOptions, versionTitle } from "@/lib/finals/premade";
 import { attemptLink } from "./client";
 import type { PracticeFormat, VersionActivity } from "@/lib/finals/types";
 
@@ -74,44 +75,49 @@ export function PremadePicker({ activity, course, versions, details, minutes, po
   </>;
 }
 
-const timerPresets = [45, 60, 75, 90, 120];
-
 export function ExamSettings({ course, version, previous, mode, minutes, suggestedMinutes, setMode, setMinutes, busy, onStart }: {
-  course: string; version: string; previous?: VersionActivity; mode: "exam" | "study"; minutes: string; suggestedMinutes?: number; busy: boolean;
-  setMode: (value: "exam" | "study") => void; setMinutes: (value: string) => void; onStart?: () => void;
+  course: string; version: string; previous?: VersionActivity; mode: FeedbackMode; minutes: string; suggestedMinutes?: number; busy: boolean;
+  setMode: (value: FeedbackMode) => void; setMinutes: (value: string) => void; onStart?: () => void;
 }) {
   const examLabel = (isMockVersion(version) ? "mock exam " : "practice exam ") + bookletVersion(version);
-  const timerOptions = suggestedMinutes && !timerPresets.includes(suggestedMinutes)
-    ? [...timerPresets, suggestedMinutes].sort((a, b) => a - b)
-    : timerPresets;
+  const timerOptions = premadeTimerOptions(suggestedMinutes);
   const resumable = Boolean(previous && !previous.submittedAt);
   const completed = Boolean(previous && previous.submittedAt);
 
   return <>
     <div className="exam-preferences">
-      <fieldset>
-        <legend>Feedback mode</legend>
-        <div className="segmented-control mode-control" role="group" aria-label="Feedback mode">
-          <button type="button" aria-pressed={mode === "exam"} onClick={() => setMode("exam")}>
-            <span className="mode-title">Exam mode</span>
-            <span className="mode-hint">Answers after submission</span>
-          </button>
-          <button type="button" aria-pressed={mode === "study"} onClick={() => setMode("study")}>
-            <span className="mode-title">Study mode</span>
-            <span className="mode-hint">Answers after each question</span>
-          </button>
+      <div className="exam-preference-fields">
+        <fieldset>
+          <legend>{FEEDBACK_FIELD_LABEL}</legend>
+          <div className="segmented-control" role="group" aria-label={FEEDBACK_FIELD_LABEL}>
+            {FEEDBACK_MODE_OPTIONS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                aria-pressed={mode === option.value}
+                onClick={() => setMode(option.value)}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+        </fieldset>
+        <div className="timer-group">
+          <label className="field">Timer
+            <select value={minutes} onChange={event => setMinutes(event.target.value)}>
+              <option value="">Untimed</option>
+              {timerOptions.map((option) => (
+                <option key={option.value} value={String(option.value)}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {suggestedMinutes ? (
+            <p className="timer-hint">{suggestedMinutes} minutes (suggested) available</p>
+          ) : null}
         </div>
-      </fieldset>
-      <label className="field">Timer
-        <select value={minutes} onChange={event => setMinutes(event.target.value)}>
-          <option value="">Untimed</option>
-          {timerOptions.map(n => (
-            <option key={n} value={String(n)}>
-              {n} minutes{suggestedMinutes === n ? " (Suggested)" : ""}
-            </option>
-          ))}
-        </select>
-      </label>
+      </div>
       <div className="launch-bar">
         {resumable && previous ? (
           <>
@@ -121,18 +127,22 @@ export function ExamSettings({ course, version, previous, mode, minutes, suggest
             <button className="button secondary" type={onStart ? "button" : "submit"} disabled={busy} onClick={onStart}>
               {busy ? "Starting…" : "Start new attempt"}
             </button>
+            <p className="launch-note">Settings apply to a new attempt</p>
+          </>
+        ) : completed && previous ? (
+          <>
+            <a className="button primary" href={attemptLink(course, previous.id) + "&section=history"}>
+              View results
+            </a>
+            <button className="button secondary" type={onStart ? "button" : "submit"} disabled={busy} onClick={onStart}>
+              {busy ? "Starting…" : "Retake " + examLabel}
+            </button>
+            <p className="launch-note">Settings apply to a new attempt</p>
           </>
         ) : (
-          <>
-            <button className="button primary" type={onStart ? "button" : "submit"} disabled={busy} onClick={onStart}>
-              {busy ? "Starting…" : "Start " + examLabel}
-            </button>
-            {completed && previous && (
-              <a className="button secondary" href={attemptLink(course, previous.id) + "&section=history"}>
-                View results
-              </a>
-            )}
-          </>
+          <button className="button primary" type={onStart ? "button" : "submit"} disabled={busy} onClick={onStart}>
+            {busy ? "Starting…" : "Start " + examLabel}
+          </button>
         )}
       </div>
     </div>
