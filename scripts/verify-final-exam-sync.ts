@@ -4,9 +4,10 @@ import { edition, editionPages } from "../lib/finals/editions";
 import { existsSync } from "node:fs";
 import { finalObjectives, finalQuestionTargets, finalTeachingPage } from "../lib/finals/final-scope";
 import { examDocumentId, featuredVersions, isMockVersion, versionTitle } from "../lib/finals/premade";
-import { courses, drillPool, findCourse, questionBank, resolveQuestions, validateCourse } from "../lib/finals/catalog";
+import { allQuestions, courses, drillPool, findCourse, objectiveScores, questionBank, resolveQuestions, reviewQuestion, validateCourse } from "../lib/finals/catalog";
 import { balancedObjectiveTargets } from "../lib/finals/custom-types";
-import type { CourseData, Document, Question } from "../lib/finals/types";
+import { studyPriorities, type Coverage, type StudySignal } from "../lib/finals/study-plan";
+import type { Answer, CourseData, Document, Objective, Question, QuestionReview } from "../lib/finals/types";
 
 const expected: Record<string, { documents: number; pages: number }> = {
   pharmacokinetics: { documents: 31, pages: 823 },
@@ -150,6 +151,9 @@ assert.ok(biotechnologyTargets);
 const precisionObjectives = biotechnologyTargets.data.objectives.filter(({ topic }) => topic === "Precision Cancer Medicine");
 assert.deepEqual(balancedObjectiveTargets(precisionObjectives, 5).map(({ target }) => target), [2, 2, 1]);
 assert.deepEqual(balancedObjectiveTargets(precisionObjectives, 10).map(({ target }) => target), [4, 3, 3]);
+const twoLectures = finalObjectives(pharmacokinetics.data).filter(o => ["Vancomycin", "Warfarin PK"].includes(o.topic));
+const shortExam = balancedObjectiveTargets(twoLectures, 4);
+assert.deepEqual(shortExam.filter(t => t.target).map(t => t.id.slice(0, 2)).sort(), ["L1", "L1", "L2", "L2"]);
 const phenytoin = pharmacokinetics.data.documents.find(({ id }) => id === "l5-slides");
 assert.equal(phenytoin?.sha256, "23f981bc8d3f1c834bd66445232793290860045376dfe665fd1ed7e4883e5182");
 assert.equal(phenytoin?.pages, 60);
@@ -228,5 +232,123 @@ for (let number = 1; number <= 32; number++) {
 assert.ok(Object.values(pda.data.exams).flat().some(({ figures }) => figures?.length), "PDA figures were not preserved");
 assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures ?? [])
   .every(({ image }) => image.startsWith("/finals/figures/") && image.endsWith(".webp")));
+
+// Regression coverage for the indexed objective/priority aggregations and clock-sensitive due counts.
+{
+  const naiveStudyPriorities = (
+    coverage: Coverage[],
+    misses: StudySignal[] = [],
+    confidence: Record<string, number> = {},
+    now = Date.now(),
+  ) => coverage.map((objective) => {
+    const related = misses.filter((m) => m.objectiveIds.includes(objective.id));
+    const missed = related.filter((m) => m.missed).length;
+    const flagged = related.filter((m) => m.flagged).length;
+    const lowConfidence = related.filter((m) => confidence[m.id] === 1).length;
+    const due = related.filter((m) => m.dueAt && m.dueAt <= now).length;
+    const score = missed * 4 + flagged * 2 + lowConfidence * 3 + due * 2 +
+      (objective.answered ? 1 - objective.correct / objective.answered : 0.5);
+    const reasons = [
+      missed && `${missed} missed`,
+      flagged && `${flagged} flagged`,
+      lowConfidence && `${lowConfidence} low confidence`,
+      due && `${due} due`,
+    ].filter(Boolean);
+    return {
+      ...objective,
+      score,
+      reason: reasons.length
+        ? reasons.join(" · ")
+        : objective.answered
+          ? `${objective.correct} of ${objective.answered} correct`
+          : "Not practiced yet",
+    };
+  }).sort((a, b) => b.score - a.score);
+
+  const naiveObjectiveScores = (objectives: Objective[], reviews: QuestionReview[]) =>
+    objectives.flatMap((objective) => {
+      const matching = reviews.filter((item) => item.objectiveIds.includes(objective.id));
+      return matching.length
+        ? [{ ...objective, total: matching.length, correct: matching.filter((item) => item.correct).length }]
+        : [];
+    });
+
+  const now = 1_700_000_000_000;
+  const edgeObjectives: Objective[] = [
+    { id: "OBJ-A", title: "Alpha", topic: "Topic 1" },
+    { id: "OBJ-B", title: "Beta", topic: "Topic 1" },
+    { id: "OBJ-C", title: "Gamma", topic: "Topic 2" },
+    { id: "OBJ-D", title: "Delta", topic: "Topic 2" },
+  ];
+  const edgeCoverage: Coverage[] = [
+    { id: "OBJ-A", title: "Alpha", topic: "Topic 1", answered: 0, correct: 0 },
+    { id: "OBJ-B", title: "Beta", topic: "Topic 1", answered: 4, correct: 3 },
+    { id: "OBJ-C", title: "Gamma", topic: "Topic 2", answered: 2, correct: 2 },
+    { id: "OBJ-D", title: "Delta", topic: "Topic 2", answered: 0, correct: 0 },
+  ];
+  const edgeMisses: StudySignal[] = [
+    { id: "q1", missed: true, flagged: true, objectiveIds: ["OBJ-A", "OBJ-A", "OBJ-B"], dueAt: now },
+    { id: "q2", missed: false, flagged: false, objectiveIds: ["OBJ-B", "UNKNOWN"], dueAt: now - 1 },
+    { id: "q3", missed: false, flagged: true, objectiveIds: ["OBJ-C", "OBJ-C"], dueAt: now + 1 },
+    { id: "q4", missed: false, flagged: false, objectiveIds: ["OBJ-D"], dueAt: 0 },
+    { id: "q5", missed: true, flagged: false, objectiveIds: [], dueAt: now - 500 },
+  ];
+  const edgeConfidence: Record<string, number> = { q1: 1, q2: 1, q3: 2, q4: 0 };
+
+  assert.deepEqual(studyPriorities([], edgeMisses, edgeConfidence, now), []);
+  assert.deepEqual(studyPriorities(edgeCoverage, [], {}, now), naiveStudyPriorities(edgeCoverage, [], {}, now));
+  const beforeTick = studyPriorities(edgeCoverage, edgeMisses, edgeConfidence, now);
+  const afterTick = studyPriorities(edgeCoverage, edgeMisses, edgeConfidence, now + 60_000);
+  assert.deepEqual(beforeTick, naiveStudyPriorities(edgeCoverage, edgeMisses, edgeConfidence, now));
+  assert.deepEqual(afterTick, naiveStudyPriorities(edgeCoverage, edgeMisses, edgeConfidence, now + 60_000));
+  assert.equal(beforeTick.find(({ id }) => id === "OBJ-A")?.reason, "1 missed · 1 flagged · 1 low confidence · 1 due");
+  assert.equal(beforeTick.find(({ id }) => id === "OBJ-B")?.reason, "1 missed · 1 flagged · 2 low confidence · 2 due");
+  assert.equal(beforeTick.find(({ id }) => id === "OBJ-C")?.reason, "1 flagged");
+  assert.equal(afterTick.find(({ id }) => id === "OBJ-C")?.reason, "1 flagged · 1 due");
+
+  const edgeReviews: QuestionReview[] = [
+    { id: "r1", response: "A", correct: true, rationale: "", objectiveIds: ["OBJ-A", "OBJ-A", "OBJ-B"], sources: [] },
+    { id: "r2", response: "B", correct: false, rationale: "", objectiveIds: ["OBJ-B", "UNKNOWN"], sources: [] },
+    { id: "r3", response: "C", correct: true, rationale: "", objectiveIds: [], sources: [] },
+  ];
+  assert.deepEqual(objectiveScores([], edgeReviews), []);
+  assert.deepEqual(objectiveScores(edgeObjectives, []), []);
+  assert.deepEqual(objectiveScores(edgeObjectives, edgeReviews), naiveObjectiveScores(edgeObjectives, edgeReviews));
+  const edgeScores = objectiveScores(edgeObjectives, edgeReviews);
+  assert.deepEqual(edgeScores.find(({ id }) => id === "OBJ-A"), { ...edgeObjectives[0], total: 1, correct: 1 });
+  assert.deepEqual(edgeScores.find(({ id }) => id === "OBJ-B"), { ...edgeObjectives[1], total: 2, correct: 1 });
+
+  const health = findCourse("pharmaceutical-care-i-health-module");
+  assert.ok(health, "health module course exists");
+  const healthData = health.data;
+  const fullBank = [...allQuestions(healthData), ...(healthData.drills ?? [])];
+  assert.ok(healthData.objectives.length > 0 && fullBank.length > 0);
+  const fullAnswers: Record<string, Answer> = Object.fromEntries(
+    fullBank.map((q, i) => [q.id, i % 3 === 0 ? (q.answer === "A" ? "B" : "A") : (q.answer ?? "A")]),
+  );
+  const fullState = { questionIds: fullBank.map((q) => q.id), answers: fullAnswers, flags: [], checked: [], cursor: 0 };
+  const fullReviews = fullBank.map((q) => reviewQuestion(q, fullState));
+  const fullCoverage: Coverage[] = healthData.objectives.map((o, i) => ({
+    id: o.id, title: o.title, topic: o.topic, answered: i % 5 === 0 ? 0 : 10, correct: i % 5 === 0 ? 0 : 7,
+  }));
+  const fullMisses: StudySignal[] = fullBank.map((q, i) => ({
+    id: q.id,
+    missed: i % 3 === 0,
+    flagged: i % 5 === 0,
+    objectiveIds: q.objectiveIds,
+    dueAt: i % 4 === 0 ? now - 1000 : now + 100_000,
+  }));
+  const fullConfidence = Object.fromEntries(fullBank.map((q, i) => [q.id, i % 7 === 0 ? 1 : 3]));
+  assert.deepEqual(objectiveScores(healthData.objectives, fullReviews), naiveObjectiveScores(healthData.objectives, fullReviews));
+  assert.deepEqual(
+    studyPriorities(fullCoverage, fullMisses, fullConfidence, now),
+    naiveStudyPriorities(fullCoverage, fullMisses, fullConfidence, now),
+  );
+  assert.deepEqual(
+    studyPriorities(fullCoverage, fullMisses, fullConfidence, now + 60_000),
+    naiveStudyPriorities(fullCoverage, fullMisses, fullConfidence, now + 60_000),
+  );
+  console.log(`Verified objectiveScores and studyPriorities equivalence on ${healthData.objectives.length} objectives x ${fullBank.length} questions.`);
+}
 
 console.log(`Verified ${totalDocuments} Final Exam PDF catalog entries, ${totalPages} pages, ${totalMocks} current mocks with ${totalMockQuestions} questions, and legacy compatibility.`);

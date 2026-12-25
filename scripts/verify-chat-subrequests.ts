@@ -102,7 +102,7 @@ type FixtureState = {
   fetchCalls: string[];
   r2Gets: string[];
   batchLog: string[][];
-  providerMode: "fast" | "slow" | "deferredComplete";
+  providerMode: "fast" | "slow" | "deferredComplete" | "slowCited" | "interruptCited";
   pendingSaves: number;
   lookupChunkQueries: number;
   cancelPolls: number;
@@ -379,6 +379,7 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     if (!message || message.threadId !== String(args[0])) return ok([]);
     return ok([messageColumnsRow(message)]);
   }
+  if (sql.startsWith("SELECT content,summary FROM chat_message_reasoning")) return ok([]);
   if (sql.startsWith("SELECT q.payload AS quiz,a.payload AS attempt FROM chat_quizzes")) return ok([]);
   if (sql.startsWith("SELECT q.payload,a.payload AS attempt FROM chat_quizzes")) return ok([]);
   if (sql.startsWith("SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_search s")) return ok([]);
@@ -607,7 +608,7 @@ const bundled = await build({
   stdin: {
     contents: `
       export { startRun } from './lib/chat/runs';
-      export { beginRun, cancelRun } from './lib/chat/store';
+      export { beginRun, cancelRun, getMessage } from './lib/chat/store';
       export { manifestDigest } from './lib/finals/corpus';
       export { selectDeterministicVectorShards } from './lib/chat/retrieval';
       export { admitProviderCall, releaseProviderCall } from './lib/finals/ai-admission';
@@ -616,10 +617,13 @@ const bundled = await build({
         subrequestCount,
         trackSubrequest,
         heartbeatDelayMs,
+        replayDelayMs,
         meteredBucket,
         SUBREQUEST_TARGET,
         SUBREQUEST_LIMIT,
         HEARTBEAT_MIN_MS,
+        REPLAY_MIN_MS,
+        TURN_TIMEOUT_MS,
         CANCELLATION_RESERVE,
         CANCELLATION_MAX_LATENCY_MS,
       } from './lib/subrequest-budget';
@@ -682,6 +686,7 @@ try {
     startRun,
     beginRun,
     cancelRun,
+    getMessage,
     manifestDigest,
     selectDeterministicVectorShards,
     admitProviderCall,
@@ -690,16 +695,20 @@ try {
     subrequestCount,
     trackSubrequest,
     heartbeatDelayMs,
+    replayDelayMs,
     meteredBucket,
     SUBREQUEST_TARGET,
     SUBREQUEST_LIMIT,
     HEARTBEAT_MIN_MS,
+    REPLAY_MIN_MS,
+    TURN_TIMEOUT_MS,
     CANCELLATION_RESERVE,
     CANCELLATION_MAX_LATENCY_MS,
   } = chat as {
     startRun(request: Request, owner: string, threadId: string, options: Record<string, unknown>, tutor?: Record<string, unknown>): Promise<Response>;
     beginRun(owner: string, threadId: string, input: Record<string, unknown>, existingThread?: unknown, guest?: boolean, beforeWrite?: () => Promise<void>): Promise<unknown>;
     cancelRun(owner: string, threadId: string, runId: string): Promise<void>;
+    getMessage(thread: string, id: string): Promise<{ id: string; text: string; status: string }>;
     manifestDigest(data: unknown): Promise<string>;
     selectDeterministicVectorShards<T>(shards: readonly T[], limit?: number): T[];
     admitProviderCall(input: { user: string; pool: string; clientIp?: string }): Promise<string>;
@@ -708,10 +717,13 @@ try {
     subrequestCount(): number;
     trackSubrequest(count?: number): void;
     heartbeatDelayMs(input: { elapsedMs: number; available: number; ticks: number }): number | undefined;
+    replayDelayMs(input: { elapsedMs: number; available: number; polls: number }): number | undefined;
     meteredBucket<T extends object>(value: T): T;
     SUBREQUEST_TARGET: number;
     SUBREQUEST_LIMIT: number;
     HEARTBEAT_MIN_MS: number;
+    REPLAY_MIN_MS: number;
+    TURN_TIMEOUT_MS: number;
     CANCELLATION_RESERVE: number;
     CANCELLATION_MAX_LATENCY_MS: number;
   };
@@ -801,6 +813,35 @@ try {
                 /* already closed */
               }
             }, { once: true });
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }
+      if (state.providerMode === "slowCited") {
+        const signal = init?.signal ?? null;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `data: ${JSON.stringify({ choices: [{ delta: { content: "Partial dosing rule [S1, S2] " }, finish_reason: null }] })}\n\n`,
+            ));
+            signal?.addEventListener("abort", () => {
+              try {
+                controller.error(new DOMException("Aborted", "AbortError"));
+              } catch {
+                /* already closed */
+              }
+            }, { once: true });
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }
+      if (state.providerMode === "interruptCited") {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `data: ${JSON.stringify({ choices: [{ delta: { content: "Interrupted dosing note [S1, S2]" }, finish_reason: null }] })}\n\n`,
+            ));
+            controller.close();
           },
         });
         return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
@@ -1259,6 +1300,333 @@ try {
     assert.ok(HEARTBEAT_MIN_MS <= 5_000);
   }
 
+  // 5b. Single-subrequest getMessage and budget-paced replayRun over 120s.
+  {
+    const owner = "owner-replay-budget";
+    const threadId = "thread-replay-budget";
+    seedThread(owner, threadId);
+    const msgId = crypto.randomUUID();
+    state.messages.set(msgId, {
+      id: msgId,
+      threadId,
+      parentId: null,
+      role: "assistant",
+      text: "Batched message",
+      status: "complete",
+      citations: "[]",
+      usage: null,
+      quizEligible: 0,
+      payload: "{}",
+    });
+    resetCounters();
+    await runWithSubrequestBudget(async () => {
+      const found = await getMessage(threadId, msgId);
+      assert.equal(found.id, msgId);
+      assert.equal(found.text, "Batched message");
+      assert.equal(subrequestCount(), 1, "getMessage must use a single subrequest");
+      assert.equal(state.outbound, 1, "getMessage must issue a single study_batch HTTP call");
+      assert.equal(state.batchLog.length, 1);
+      assert.equal(state.batchLog[0].length, 3, "getMessage batches all 3 SELECT statements");
+    });
+    resetCounters();
+    await runWithSubrequestBudget(async () => {
+      await assert.rejects(
+        () => getMessage(threadId, "missing-message-id"),
+        (error: unknown) => Boolean(error && typeof error === "object" && "status" in error && (error as { status?: number }).status === 404),
+      );
+      assert.equal(subrequestCount(), 1, "missing getMessage still uses a single subrequest");
+    });
+
+    // replayDelayMs pure pacing invariants across 2, 3, and 4 setup subrequests.
+    assert.equal(REPLAY_MIN_MS, 250);
+    assert.equal(
+      replayDelayMs({ elapsedMs: 0, available: Number.POSITIVE_INFINITY, polls: 0 }),
+      REPLAY_MIN_MS,
+      "unbudgeted replayDelayMs falls back to 250ms",
+    );
+    assert.equal(
+      replayDelayMs({ elapsedMs: 0, available: 0, polls: 0 }),
+      undefined,
+      "exhausted budget returns undefined",
+    );
+    for (const setup of [2, 3, 4]) {
+      let count = setup;
+      let elapsed = 0;
+      let polls = 0;
+      const delays: number[] = [];
+      while (true) {
+        if (SUBREQUEST_TARGET - count <= 0) break;
+        count += 1;
+        const delay = replayDelayMs({
+          elapsedMs: elapsed,
+          available: SUBREQUEST_TARGET - count,
+          polls,
+        });
+        if (delay === undefined) break;
+        delays.push(delay);
+        elapsed += delay;
+        polls += 1;
+        if (elapsed >= TURN_TIMEOUT_MS) break;
+      }
+      assert.equal(delays[0], REPLAY_MIN_MS, `setup=${setup}: first poll delay stays 250ms`);
+      assert.equal(delays[1], REPLAY_MIN_MS, `setup=${setup}: second poll delay stays 250ms`);
+      assert.ok(delays[2] > REPLAY_MIN_MS, `setup=${setup}: third poll paces across 120s (${delays[2]}ms)`);
+      assert.ok(elapsed >= TURN_TIMEOUT_MS, `setup=${setup}: replay pacing spans 120s (reached ${elapsed}ms)`);
+      assert.ok(count <= SUBREQUEST_TARGET && count < SUBREQUEST_LIMIT, `setup=${setup}: total=${count} <= ${SUBREQUEST_TARGET}`);
+    }
+
+    // End-to-end replayRun pacing: completes after several polls without exceeding budget.
+    {
+      const runId = crypto.randomUUID();
+      const userId = crypto.randomUUID();
+      const assistantId = crypto.randomUUID();
+      state.messages.set(userId, {
+        id: userId,
+        threadId,
+        parentId: null,
+        role: "user",
+        text: "Replay prompt",
+        status: "complete",
+        citations: "[]",
+        usage: null,
+        quizEligible: 0,
+        payload: "{}",
+      });
+      state.messages.set(assistantId, {
+        id: assistantId,
+        threadId,
+        parentId: userId,
+        role: "assistant",
+        text: "Partial",
+        status: "pending",
+        citations: "[]",
+        usage: null,
+        quizEligible: 0,
+        payload: "{}",
+      });
+      state.runs.set(runId, {
+        id: runId,
+        threadId,
+        owner,
+        assistantId,
+        status: "running",
+        updatedAt: Date.now(),
+        payload: "{}",
+      });
+      state.threads.get(threadId)!.activeRunId = runId;
+      resetCounters();
+      const realDateNow = Date.now.bind(Date);
+      let virtualElapsed = 0;
+      const capturedReplayDelays: number[] = [];
+      Date.now = () => realDateNow() + virtualElapsed;
+      globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+        if (typeof timeout === "number" && timeout >= REPLAY_MIN_MS && timeout < TURN_TIMEOUT_MS) {
+          capturedReplayDelays.push(timeout);
+          virtualElapsed += timeout;
+          if (capturedReplayDelays.length === 4) {
+            const assistant = state.messages.get(assistantId)!;
+            assistant.text = "Partial completed answer";
+            assistant.status = "complete";
+            state.runs.get(runId)!.status = "complete";
+            state.threads.get(threadId)!.activeRunId = null;
+          }
+          return realSetTimeout(handler as (...values: unknown[]) => void, 1, ...args);
+        }
+        return realSetTimeout(handler as (...values: unknown[]) => void, timeout, ...args);
+      }) as unknown as typeof setTimeout;
+      try {
+        await runWithSubrequestBudget(async () => {
+          trackSubrequest(3); // simulate setup subrequests (auth + config + admission)
+          const response = await startRun(
+            new Request("https://example.test/api/chat/runs", { method: "POST" }),
+            owner,
+            threadId,
+            { id: runId, text: "Replay prompt", model: "deepseek", effort: "low" },
+          );
+          const body = await response.text();
+          assert.ok(!body.includes("event: error"), `paced replay must not error: ${body}`);
+          assert.ok(body.includes("event: done"), "paced replay must emit done");
+          assert.ok(body.includes("Partial completed answer"), "paced replay must stream final text");
+          assert.equal(capturedReplayDelays[0], REPLAY_MIN_MS);
+          assert.equal(capturedReplayDelays[1], REPLAY_MIN_MS);
+          assert.ok(capturedReplayDelays[2] > REPLAY_MIN_MS, `expected paced delay > 250ms, got ${capturedReplayDelays[2]}`);
+          assert.ok(subrequestCount() <= SUBREQUEST_TARGET, `budget=${subrequestCount()} <= ${SUBREQUEST_TARGET}`);
+        });
+      } finally {
+        globalThis.setTimeout = realSetTimeout;
+        Date.now = realDateNow;
+      }
+    }
+
+    // End-to-end replayRun exits cleanly with TimeoutError when budget is exhausted (never exceeds 48/50).
+    for (const preUsed of [SUBREQUEST_TARGET - 4, SUBREQUEST_TARGET - 1]) {
+      const runId = crypto.randomUUID();
+      const userId = crypto.randomUUID();
+      const assistantId = crypto.randomUUID();
+      state.messages.set(userId, {
+        id: userId,
+        threadId,
+        parentId: null,
+        role: "user",
+        text: "Exhausted prompt",
+        status: "complete",
+        citations: "[]",
+        usage: null,
+        quizEligible: 0,
+        payload: "{}",
+      });
+      state.messages.set(assistantId, {
+        id: assistantId,
+        threadId,
+        parentId: userId,
+        role: "assistant",
+        text: "",
+        status: "pending",
+        citations: "[]",
+        usage: null,
+        quizEligible: 0,
+        payload: "{}",
+      });
+      state.runs.set(runId, {
+        id: runId,
+        threadId,
+        owner,
+        assistantId,
+        status: "running",
+        updatedAt: Date.now(),
+        payload: "{}",
+      });
+      state.threads.get(threadId)!.activeRunId = runId;
+      resetCounters();
+      const realDateNow = Date.now.bind(Date);
+      let virtualElapsed = 0;
+      Date.now = () => realDateNow() + virtualElapsed;
+      globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+        if (typeof timeout === "number" && timeout >= REPLAY_MIN_MS && timeout < TURN_TIMEOUT_MS) {
+          virtualElapsed += timeout;
+          return realSetTimeout(handler as (...values: unknown[]) => void, 1, ...args);
+        }
+        return realSetTimeout(handler as (...values: unknown[]) => void, timeout, ...args);
+      }) as unknown as typeof setTimeout;
+      try {
+        await runWithSubrequestBudget(async () => {
+          trackSubrequest(preUsed);
+          const response = await startRun(
+            new Request("https://example.test/api/chat/runs", { method: "POST" }),
+            owner,
+            threadId,
+            { id: runId, text: "Exhausted prompt", model: "deepseek", effort: "low" },
+          );
+          const body = await response.text();
+          assert.ok(body.includes("event: error"), `exhausted replay (preUsed=${preUsed}) should emit error`);
+          assert.ok(
+            body.includes("The response timed out. Regenerate to continue."),
+            `exhausted replay (preUsed=${preUsed}) should surface retryable timeout message, got: ${body}`,
+          );
+          assert.ok(
+            subrequestCount() <= SUBREQUEST_TARGET,
+            `exhausted replay (preUsed=${preUsed}) must not exceed SUBREQUEST_TARGET (${subrequestCount()} <= ${SUBREQUEST_TARGET})`,
+          );
+          assert.ok(
+            preUsed + state.outbound <= SUBREQUEST_TARGET && preUsed + state.outbound < SUBREQUEST_LIMIT,
+            `actual outbound (${preUsed + state.outbound}) must stay within budget`,
+          );
+        });
+      } finally {
+        globalThis.setTimeout = realSetTimeout;
+        Date.now = realDateNow;
+      }
+    }
+
+    // End-to-end replayRun timeout: when the 120s timer fires while budget
+    // remains, it must emit the timeout error event instead of closing silently.
+    {
+      const runId = crypto.randomUUID();
+      const userId = crypto.randomUUID();
+      const assistantId = crypto.randomUUID();
+      state.messages.set(userId, {
+        id: userId,
+        threadId,
+        parentId: null,
+        role: "user",
+        text: "Timeout replay prompt",
+        status: "complete",
+        citations: "[]",
+        usage: null,
+        quizEligible: 0,
+        payload: "{}",
+      });
+      state.messages.set(assistantId, {
+        id: assistantId,
+        threadId,
+        parentId: userId,
+        role: "assistant",
+        text: "",
+        status: "pending",
+        citations: "[]",
+        usage: null,
+        quizEligible: 0,
+        payload: "{}",
+      });
+      state.runs.set(runId, {
+        id: runId,
+        threadId,
+        owner,
+        assistantId,
+        status: "running",
+        updatedAt: Date.now(),
+        payload: "{}",
+      });
+      state.threads.get(threadId)!.activeRunId = runId;
+      resetCounters();
+      let timeoutHandler: (() => void) | undefined;
+      let timeoutFired = false;
+      globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+        if (timeout === TURN_TIMEOUT_MS && typeof handler === "function") {
+          timeoutHandler = handler as () => void;
+          return realSetTimeout(() => {}, 60_000);
+        }
+        if (
+          typeof timeout === "number" &&
+          timeout >= REPLAY_MIN_MS &&
+          timeout < TURN_TIMEOUT_MS
+        ) {
+          if (!timeoutFired && timeoutHandler) {
+            timeoutFired = true;
+            realSetTimeout(timeoutHandler, 2);
+          }
+          return realSetTimeout(handler as (...values: unknown[]) => void, 2, ...args);
+        }
+        return realSetTimeout(handler as (...values: unknown[]) => void, timeout, ...args);
+      }) as unknown as typeof setTimeout;
+      try {
+        await runWithSubrequestBudget(async () => {
+          trackSubrequest(3); // simulate setup subrequests (auth + config + admission)
+          const response = await startRun(
+            new Request("https://example.test/api/chat/runs", { method: "POST" }),
+            owner,
+            threadId,
+            { id: runId, text: "Timeout replay prompt", model: "deepseek", effort: "low" },
+          );
+          const body = await response.text();
+          assert.ok(timeoutFired, "120s replay timeout timer should be armed and fired");
+          assert.ok(body.includes("event: error"), `timed out replay must emit error: ${body}`);
+          assert.ok(
+            body.includes("The response timed out. Regenerate to continue."),
+            `timed out replay must surface retryable timeout message, got: ${body}`,
+          );
+          assert.ok(!body.includes("event: done"), "timed out replay must not emit done");
+          assert.ok(
+            subrequestCount() <= SUBREQUEST_TARGET,
+            `timed out replay must stay within budget (${subrequestCount()} <= ${SUBREQUEST_TARGET})`,
+          );
+        });
+      } finally {
+        globalThis.setTimeout = realSetTimeout;
+      }
+    }
+  }
+
   // 6. Cross-tab cancellation after 4+ heartbeats and partial pending-save.
   {
     state.courses.length = 0;
@@ -1546,6 +1914,116 @@ try {
   assert.match(retrievalSource, /ROW_NUMBER\(\) OVER \(PARTITION BY attachment_id/);
   assert.match(retrievalSource, /chunkLookupStatements/);
   assert.match(storageGcSource, /isCorpusSnapshotKey/);
+
+  // 12. Citations emit before streaming deltas and persist filtered citations on cancel and interrupt.
+  {
+    state.courses.length = 0;
+    const added = await addCourses("cite", 3);
+    const owner = "owner-cite";
+    const threadId = "thread-cite";
+    state.attachments = [];
+    state.chunks = [];
+    state.lookupChunks = [];
+    state.shards = [];
+    seedThread(owner, threadId);
+
+    // 12a. Normal turn emits event: citations before event: delta.
+    state.providerMode = "fast";
+    resetCounters();
+    await runWithSubrequestBudget(async () => {
+      const runId = crypto.randomUUID();
+      const request = new Request("https://example.test/api/chat/runs", { method: "POST" });
+      const response = await startRun(request, owner, threadId, {
+        id: runId,
+        text: "Explain the unique evidence marker for cite-0 cite-1 cite-2",
+        model: "deepseek",
+        effort: "low",
+      });
+      const body = await response.text();
+      const citationsAt = body.indexOf("event: citations");
+      const deltaAt = body.indexOf("event: delta");
+      assert.ok(citationsAt > 0, "citations event must be emitted");
+      assert.ok(deltaAt > citationsAt, "citations event must be emitted before first delta");
+      const savedMsg = state.messages.get(state.runs.get(runId)!.assistantId);
+      const savedCitations = JSON.parse(savedMsg?.citations ?? "[]") as { id: string; href: string; excerpt?: string }[];
+      assert.deepEqual(savedCitations.map((c) => c.id), ["S1"], "completed turn saves only referenced citations");
+      assert.ok(savedCitations[0]?.href.startsWith("/api/finals/"), "saved citation preserves full href");
+      assert.ok((savedCitations[0]?.excerpt?.length ?? 0) > 0, "saved citation preserves verbatim excerpt");
+    });
+
+    // 12b. Cancelled turn before first heartbeat persists normalized partial text and referenced citations.
+    state.providerMode = "slowCited";
+    resetCounters();
+    await runWithSubrequestBudget(async () => {
+      const runId = crypto.randomUUID();
+      const abortController = new AbortController();
+      const request = new Request("https://example.test/api/chat/runs", {
+        method: "POST",
+        signal: abortController.signal,
+      });
+      const response = await startRun(request, owner, threadId, {
+        id: runId,
+        text: "Explain the unique evidence marker for cite-0 cite-1 cite-2",
+        model: "deepseek",
+        effort: "low",
+      });
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let seen = "";
+      while (!seen.includes("event: delta")) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        seen += decoder.decode(value, { stream: true });
+      }
+      assert.ok(seen.includes("event: citations"), "citations arrived before abort");
+      assert.ok(seen.indexOf("event: citations") < seen.indexOf("event: delta"), "citations arrived before delta");
+      abortController.abort();
+      await reader.cancel().catch(() => {});
+      const deadline = Date.now() + 2_000;
+      const assistantId = state.runs.get(runId)!.assistantId;
+      while (Date.now() < deadline && state.messages.get(assistantId)?.status !== "cancelled") {
+        await new Promise((resolve) => realSetTimeout(resolve, 10));
+      }
+      const cancelledMsg = state.messages.get(assistantId);
+      assert.equal(cancelledMsg?.status, "cancelled", "aborted turn persists cancelled status");
+      assert.ok(cancelledMsg?.text.includes("[S1][S2]"), "grouped markers normalized before cancelled save");
+      const cancelledCitations = JSON.parse(cancelledMsg?.citations ?? "[]") as { id: string; href: string; excerpt?: string }[];
+      assert.deepEqual(
+        cancelledCitations.map((c) => c.id),
+        ["S1", "S2"],
+        "cancelled turn persists only referenced citations (excluding unreferenced S3)",
+      );
+      assert.ok(cancelledCitations.every((c) => c.href.startsWith("/api/finals/") && (c.excerpt?.length ?? 0) > 0));
+    });
+
+    // 12c. Interrupted turn persists normalized partial text and referenced citations.
+    state.providerMode = "interruptCited";
+    resetCounters();
+    await runWithSubrequestBudget(async () => {
+      const runId = crypto.randomUUID();
+      const request = new Request("https://example.test/api/chat/runs", { method: "POST" });
+      const response = await startRun(request, owner, threadId, {
+        id: runId,
+        text: "Explain the unique evidence marker for cite-0 cite-1 cite-2",
+        model: "deepseek",
+        effort: "low",
+      });
+      const body = await response.text();
+      assert.ok(body.includes("event: error"), "interrupted stream emits error event");
+      const assistantId = state.runs.get(runId)!.assistantId;
+      const interruptedMsg = state.messages.get(assistantId);
+      assert.equal(interruptedMsg?.status, "interrupted", "failed stream persists interrupted status");
+      assert.ok(interruptedMsg?.text.includes("[S1][S2]"), "grouped markers normalized before interrupted save");
+      const interruptedCitations = JSON.parse(interruptedMsg?.citations ?? "[]") as { id: string }[];
+      assert.deepEqual(
+        interruptedCitations.map((c) => c.id),
+        ["S1", "S2"],
+        "interrupted turn persists only referenced citations",
+      );
+    });
+    assert.equal(added.length, 3);
+    state.providerMode = "fast";
+  }
 
   console.log(
     `Chat subrequest, recall determinism, heartbeat/cancellation race, beginRun rejection, and dual-FTS/purpose checks passed (warm chat=${warmChatTotal}, attachment=${attachmentTotal}, target<=${SUBREQUEST_TARGET}).`,
