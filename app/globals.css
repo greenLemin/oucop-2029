@@ -88,7 +88,7 @@
 
     /* Shape & Rhythm */
     --radius-xs: 6px;
-    --radius-sm: 8px;
+    --radius-sm: 10px;
     --radius-md: 10px;
     --radius: 14px;
     --radius-lg: 18px;
@@ -3476,7 +3476,7 @@
 
   .answer-strike-btn:hover {
     color: var(--ink);
-    background: var(--surface-raised);
+    background: var(--paper-raised);
   }
 
   .answer-strike-btn[aria-pressed="true"] {
