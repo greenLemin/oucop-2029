@@ -11,6 +11,7 @@ import {
 } from "react";
 import {
   AlertCircle,
+  ArrowLeftRight,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -18,12 +19,19 @@ import {
   FileText,
   X,
 } from "lucide-react";
-import { Group as ResizablePanelGroup, Panel as ResizablePanel, Separator as ResizableSeparator } from "react-resizable-panels";
+import {
+  Group as ResizablePanelGroup,
+  Panel as ResizablePanel,
+  Separator as ResizableSeparator,
+  useGroupRef,
+} from "react-resizable-panels";
 import {
   clampPageNumber,
+  describeDrawerWidth,
   isDrawerEscapeFocus,
   mergeDocumentTotal,
   nextCitationTab,
+  nextDrawerWidthPreset,
   type CitationTab,
   type DocumentTotalState,
 } from "@/lib/finals/citation-navigation";
@@ -188,6 +196,7 @@ export type CitationDrawerProps = {
   currentPage: number;
   openNonce: number;
   isDesktop: boolean;
+  drawerWidthPct: number;
   onPageChange: (page: number) => void;
   onDrawerWidthChange: (widthPct: number) => void;
   onClose: () => void;
@@ -198,6 +207,7 @@ export default function CitationDrawer({
   currentPage,
   openNonce,
   isDesktop,
+  drawerWidthPct,
   onPageChange,
   onDrawerWidthChange,
   onClose,
@@ -212,6 +222,7 @@ export default function CitationDrawer({
     tab: "pdf",
   });
   const [zoom, setZoom] = useState(100);
+  const [widthAnnouncement, setWidthAnnouncement] = useState("");
   const [pdfUnavailable, setPdfUnavailable] = useState<{
     nonce: number;
     key: string;
@@ -227,6 +238,7 @@ export default function CitationDrawer({
   const desktopCloseButtonRef = useRef<HTMLButtonElement | null>(null);
   const desktopAsideRef = useRef<HTMLElement | null>(null);
   const desktopResizeHandleRef = useRef<HTMLDivElement | null>(null);
+  const desktopGroupRef = useGroupRef();
   const pdfTabRef = useRef<HTMLButtonElement | null>(null);
   const textTabRef = useRef<HTMLButtonElement | null>(null);
 
@@ -387,6 +399,27 @@ export default function CitationDrawer({
     (next === "pdf" ? pdfTabRef : textTabRef).current?.focus();
   };
 
+  const currentWidthLabel = describeDrawerWidth(drawerWidthPct);
+  const nextWidthPreset = nextDrawerWidthPreset(drawerWidthPct);
+
+  const handleCycleDrawerWidth = useCallback(() => {
+    const targetPreset = nextDrawerWidthPreset(drawerWidthPct);
+    const nextLayout = {
+      "citation-workspace-spacer": 100 - targetPreset.widthPct,
+      "citation-drawer-panel": targetPreset.widthPct,
+    };
+    const applied = desktopGroupRef.current?.setLayout(nextLayout);
+    const appliedWidth = applied?.["citation-drawer-panel"];
+    const finalWidth =
+      typeof appliedWidth === "number" && appliedWidth >= 25 && appliedWidth <= 75
+        ? appliedWidth
+        : targetPreset.widthPct;
+    onDrawerWidthChange(finalWidth);
+    setWidthAnnouncement(
+      `PDF drawer width set to ${targetPreset.label} (${targetPreset.widthPct}%).`,
+    );
+  }, [drawerWidthPct, desktopGroupRef, onDrawerWidthChange]);
+
   const activePdfUnavailable =
     pdfUnavailable?.nonce === openNonce && pdfUnavailable.key === docKey ? pdfUnavailable : null;
   const resolvedTitle =
@@ -461,6 +494,17 @@ export default function CitationDrawer({
 
           <div className={styles.headerButtons}>
             <div className={styles.divider} aria-hidden="true" />
+            {isDesktop && (
+              <button
+                type="button"
+                className={styles.iconAction}
+                aria-label={`Resize PDF drawer: current ${currentWidthLabel}, switch to ${nextWidthPreset.label} (${nextWidthPreset.widthPct}%)`}
+                title={`Drawer width: ${currentWidthLabel} — switch to ${nextWidthPreset.label} (${nextWidthPreset.widthPct}%)`}
+                onClick={handleCycleDrawerWidth}
+              >
+                <ArrowLeftRight size={16} aria-hidden="true" />
+              </button>
+            )}
             <a
               href={downloadUrl}
               download
@@ -600,6 +644,8 @@ export default function CitationDrawer({
               pdfUrl={pdfBaseUrl}
               page={currentPage}
               zoom={zoom}
+              documentTitle={resolvedTitle}
+              totalPages={resolvedTotalPages}
               onTotalPages={handleTotalPages}
               onLoadError={handlePdfError}
             />
@@ -637,6 +683,11 @@ export default function CitationDrawer({
           )}
         </div>
       </div>
+      {isDesktop && (
+        <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {widthAnnouncement}
+        </span>
+      )}
     </div>
   );
 
@@ -644,6 +695,7 @@ export default function CitationDrawer({
     return (
       <div className={styles.desktopOverlay}>
         <ResizablePanelGroup
+          groupRef={desktopGroupRef}
           orientation="horizontal"
           className={styles.desktopGroup}
           onLayoutChange={(layout) => {
@@ -655,7 +707,7 @@ export default function CitationDrawer({
         >
           <ResizablePanel
             id="citation-workspace-spacer"
-            defaultSize="52%"
+            defaultSize={`${100 - drawerWidthPct}%`}
             minSize="32%"
             maxSize="72%"
             className={styles.spacerPanel}
@@ -673,7 +725,7 @@ export default function CitationDrawer({
 
           <ResizablePanel
             id="citation-drawer-panel"
-            defaultSize="48%"
+            defaultSize={`${drawerWidthPct}%`}
             minSize="28%"
             maxSize="68%"
             className={styles.drawerPanel}

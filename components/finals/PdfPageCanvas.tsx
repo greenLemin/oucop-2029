@@ -19,12 +19,16 @@ export function PdfPageCanvas({
   pdfUrl,
   page,
   zoom,
+  documentTitle,
+  totalPages,
   onTotalPages,
   onLoadError,
 }: {
   pdfUrl: string;
   page: number;
   zoom: number;
+  documentTitle?: string;
+  totalPages?: number | null;
   onTotalPages: (total: number) => void;
   onLoadError: (error: PdfLoadError) => void;
 }) {
@@ -166,6 +170,15 @@ export function PdfPageCanvas({
   }, [activeDoc, page, zoom, containerWidth]);
 
   const isLoading = !activeDoc;
+  const trimmedTitle = documentTitle?.trim();
+  const knownTotal =
+    typeof totalPages === "number" && Number.isInteger(totalPages) && totalPages > 0
+      ? totalPages
+      : activeDoc?.numPages ?? null;
+  const pageContext = knownTotal ? `page ${page} of ${knownTotal}` : `page ${page}`;
+  const canvasLabel = trimmedTitle
+    ? `${trimmedTitle}, ${pageContext}`
+    : `Rendered PDF ${pageContext}`;
 
   return (
     <div ref={stageRef} className={styles.canvasWrap}>
@@ -181,9 +194,12 @@ export function PdfPageCanvas({
       )}
       <canvas
         ref={canvasRef}
+        role="img"
         className={isLoading ? styles.canvasHidden : styles.canvas}
-        aria-label={`Rendered PDF page ${page}`}
-      />
+        aria-label={canvasLabel}
+      >
+        {canvasLabel}. Switch to the Page text tab to read the full selectable text for this page.
+      </canvas>
     </div>
   );
 }
