@@ -152,7 +152,7 @@ async function sync(
     if(entry.item.updatedAt>Math.max(remoteUpdatedAt,localPendingUpdatedAt)){
       pending.set(entry.item.id,{item:entry.item,fromGuest:true});
     }else{
-      const winner=localPendingItem&&localPendingUpdatedAt>=remoteUpdatedAt?localPendingItem:remoteItem;
+      const winner=localPendingItem&&localPendingUpdatedAt>remoteUpdatedAt?localPendingItem:remoteItem;
       if(winner){
         if(canonicalStudyItem(winner)===canonicalStudyItem(entry.item)){
           if(await deleteGuestEntryIfUnchanged(entry)){

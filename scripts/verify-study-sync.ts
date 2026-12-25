@@ -425,6 +425,36 @@ for (const fixture of fixtures) {
     });
   }
 
+  // Case 5: equal timestamps for remote, localPending, and matching guest.
+  // Local pending must not win a tie because it is not uploaded when remoteUpdatedAt === localPendingUpdatedAt.
+  {
+    const remoteItem = fixture.makeItem("remote", 300);
+    const localPendingItem = fixture.makeItem("localPending", 300);
+    const guestItem = fixture.makeItem("matching", 300);
+
+    await withMockEnv([remoteItem], async ({ db, posted }) => {
+      db.seed(account, course, localPendingItem, true);
+      db.seed("guest", course, guestItem, true);
+
+      const removedCounts: number[] = [];
+      const result = await importStudy((count) => removedCounts.push(count));
+
+      assert.equal(posted.length, 0, `${fixture.label} equal-ts: nothing uploaded on tie`);
+      assert.equal(result.imported, 0, `${fixture.label} equal-ts: guest item not counted as imported`);
+      assert.equal(result.conflicts, 1, `${fixture.label} equal-ts: reports 1 conflict`);
+      assert.equal(result.rejected, 1, `${fixture.label} equal-ts: reports 1 rejected guest item`);
+      assert.ok(result.errors.includes(GUEST_CONFLICT_ERROR), `${fixture.label} equal-ts: includes guest conflict error`);
+      assert.deepEqual(result.transientErrors, [], `${fixture.label} equal-ts: no transient errors`);
+      assert.deepEqual(removedCounts, [], `${fixture.label} equal-ts: onGuestItemRemoved not called`);
+
+      const remainingGuest = db.rows.get(entryKey("guest", course, fixture.id));
+      assert.deepEqual(remainingGuest?.item, guestItem, `${fixture.label} equal-ts: guest entry retained in IndexedDB`);
+      const savedAccount = db.rows.get(entryKey(account, course, fixture.id));
+      assert.deepEqual(savedAccount?.item, localPendingItem, `${fixture.label} equal-ts: local pending entry retained`);
+      assert.equal(savedAccount?.pending, true, `${fixture.label} equal-ts: local pending entry remains pending`);
+    });
+  }
+
   // Regression check: remote wins (no localPending) with differing content still conflicts and retains guest
   {
     const remoteItem = fixture.makeItem("remote", 300);
