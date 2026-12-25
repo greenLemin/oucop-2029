@@ -18,11 +18,13 @@ export function planSteps(
   objectiveId?: string,
   attemptId?: string,
   questionId?: string,
-  options?: { hasDrills?: boolean },
+  options?: { hasDrills?: boolean; customOnly?: boolean },
 ) {
   const hasDrills = options?.hasDrills ?? true;
+  const practiceTool = hasDrills ? 'drills' : 'ai';
+  const tutorView = options?.customOnly ? 'ask' : 'tutor';
   const objective = encodeURIComponent(objectiveId || '');
-  const practiceHref = `?tool=${hasDrills ? 'drills' : 'ai'}&objective=${objective}`;
+  const practiceHref = `?tool=${practiceTool}&objective=${objective}`;
   const hasSpecificMiss = Boolean(attemptId && questionId);
   const review = hasSpecificMiss
     ? `?attempt=${encodeURIComponent(attemptId!)}&question=${encodeURIComponent(questionId!)}`
@@ -36,7 +38,7 @@ export function planSteps(
       label: hasDrills ? 'Practice focused questions' : 'Build a focused AI exam',
       href: practiceHref,
     },
-    { label: 'Learn the concepts you missed', href: `?view=tutor&objective=${objective}&mode=teach` },
+    { label: 'Learn the concepts you missed', href: `?view=${tutorView}&objective=${objective}&mode=teach` },
     { label: 'Build a focused quiz', href: `?tool=ai&objective=${objective}` },
   ];
   const count = minutes <= 10 ? 2 : minutes <= 20 ? 3 : 4;
