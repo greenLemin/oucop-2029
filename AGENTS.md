@@ -17,7 +17,7 @@ npm run verify:ai-exam
 
 `npm run verify:ai-exam` invokes `node scripts/run-verify.mjs`, which runs all 31 checks across three phases using local binaries from `node_modules/.bin`:
 
-1. **Phase 1 (Static and offline)** — Starts `tsc --noEmit` immediately alongside `eslint . --ignore-pattern dist --ignore-pattern .next` and all 23 `dist/`-independent verification suites in a bounded-concurrency worker pool.
+1. **Phase 1 (Static and offline)** — Starts `tsc --noEmit` immediately alongside `eslint . --ignore-pattern dist --ignore-pattern .next --max-warnings=0` and all 23 `dist/`-independent verification suites in a bounded-concurrency worker pool.
 2. **Phase 2 (Build)** — Runs `vite build` once to produce `dist/server/` and `dist/client/`.
 3. **Phase 3 (Build-artifact checks)** — Runs the 5 `dist/`-dependent checks (`verify:worker-size`, `verify:body-caps`, `verify:waituntil-cleanup`, `verify:guest-chat-quotas`, and `wrangler deploy --dry-run`) in parallel with bounded concurrency. Phase 3 is skipped automatically if Phase 2 fails.
 
@@ -29,7 +29,7 @@ Re-run only the domain you are editing:
 
 | Command | Runner flag | What it runs |
 | --- | --- | --- |
-| `npm run verify:static` | `--stage=static` | `tsc --noEmit` and `eslint . --ignore-pattern dist --ignore-pattern .next` |
+| `npm run verify:static` | `--stage=static` | `tsc --noEmit` and `eslint . --ignore-pattern dist --ignore-pattern .next --max-warnings=0` |
 | `npm run verify:offline` | `--stage=offline` | All 23 `dist/`-independent verification scripts |
 | `npm run verify:dist` | `--stage=dist` | All 5 `dist/`-dependent checks (requires an existing `dist/` build from `npm run build`) |
 

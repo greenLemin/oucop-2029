@@ -28,7 +28,7 @@ const STATIC_CHECKS = [
     name: "lint",
     phase: "Phase 1 (static)",
     bin: "eslint",
-    args: [".", "--ignore-pattern", "dist", "--ignore-pattern", ".next"],
+    args: [".", "--ignore-pattern", "dist", "--ignore-pattern", ".next", "--max-warnings=0"],
   },
 ];
 
