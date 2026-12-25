@@ -363,12 +363,26 @@ export function reviewQuestion(question: Question, state: AttemptState): Questio
   };
 }
 export function objectiveScores(objectives: Objective[], reviews: QuestionReview[]) {
+  const counts = new Map<string, { total: number; correct: number }>();
+  for (const item of reviews) {
+    const objectiveIds = item.objectiveIds.length > 1 ? new Set(item.objectiveIds) : item.objectiveIds;
+    const isCorrect = item.correct ? 1 : 0;
+    for (const objectiveId of objectiveIds) {
+      const entry = counts.get(objectiveId);
+      if (entry) {
+        entry.total += 1;
+        entry.correct += isCorrect;
+      } else {
+        counts.set(objectiveId, { total: 1, correct: isCorrect });
+      }
+    }
+  }
   return objectives.flatMap((objective) => {
-    const matching = reviews.filter((item) => item.objectiveIds.includes(objective.id));
-    return matching.length ? [{
+    const entry = counts.get(objective.id);
+    return entry ? [{
       ...objective,
-      total: matching.length,
-      correct: matching.filter((item) => item.correct).length,
+      total: entry.total,
+      correct: entry.correct,
     }] : [];
   });
 }
