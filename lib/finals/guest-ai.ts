@@ -9,6 +9,8 @@ const cookieName = "p2_finals_guest";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const keyCache = new Map<string, Promise<CryptoKey>>();
+const SIGNATURE_BYTES = 32;
+const SIGNATURE_B64URL_LENGTH = 43;
 
 export type GuestSession = { id: string; expiresAt: number; setCookie?: string };
 export type GuestBuild = {
@@ -49,6 +51,15 @@ function fromBase64url(value: string) {
   return bytes;
 }
 
+function signatureBytes(signature: string) {
+  if (signature.length !== SIGNATURE_B64URL_LENGTH)
+    throw new FinalsError("This guest data is invalid.", 400);
+  const bytes = fromBase64url(signature);
+  if (bytes.byteLength !== SIGNATURE_BYTES)
+    throw new FinalsError("This guest data is invalid.", 400);
+  return bytes;
+}
+
 function canonical(value: unknown): string {
   if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
   if (typeof value === "number" && Number.isFinite(value)) return JSON.stringify(value);
@@ -76,9 +87,19 @@ async function mac(domain: string, value: string) {
   return new Uint8Array(await crypto.subtle.sign("HMAC", await key(domain), encoder.encode(value)));
 }
 
+// Single-key verification seam; previous-key rotation can accept multiple keys here without touching callers.
+async function verifyMac(domain: string, value: Uint8Array<ArrayBuffer>, signature: Uint8Array<ArrayBuffer>) {
+  const hmacKey = await key(domain);
+  try {
+    return await crypto.subtle.verify("HMAC", hmacKey, signature, value);
+  } catch {
+    return false;
+  }
+}
+
 async function verified(domain: string, value: string, signature: string) {
   try {
-    return await crypto.subtle.verify("HMAC", await key(domain), fromBase64url(signature), encoder.encode(value));
+    return await verifyMac(domain, encoder.encode(value), signatureBytes(signature));
   } catch {
     return false;
   }
@@ -151,18 +172,12 @@ async function verifyPayload<T extends object>(domain: string, token: string, ma
   if (parts.length !== 2)
     throw new FinalsError("This guest data is invalid.", 400);
   const [body, signature] = parts;
+  const parsedSignature = signatureBytes(signature);
   const bodyBytes = fromBase64url(body);
   if (bodyBytes.byteLength > maxBytes)
     throw new FinalsError("This guest data is too large.", 413);
-  const signatureBytes = fromBase64url(signature);
-  const hmacKey = await key(domain);
-  let valid = false;
-  try {
-    valid = await crypto.subtle.verify("HMAC", hmacKey, signatureBytes, bodyBytes);
-  } catch {
-    valid = false;
-  }
-  if (!valid) throw new FinalsError("This guest data could not be verified.", 403);
+  if (!await verifyMac(domain, bodyBytes, parsedSignature))
+    throw new FinalsError("This guest data could not be verified.", 403);
   let parsed: Record<string, unknown>;
   try { parsed = safeParseJson(bodyBytes); }
   catch (error) {
@@ -171,7 +186,7 @@ async function verifyPayload<T extends object>(domain: string, token: string, ma
   }
   return {
     payload: parsed as T,
-    canonicalToken: `${base64url(bodyBytes)}.${base64url(signatureBytes)}`,
+    canonicalToken: `${base64url(bodyBytes)}.${base64url(parsedSignature)}`,
   };
 }
 
