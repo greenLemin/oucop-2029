@@ -2,16 +2,13 @@ import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
   GUEST_CHAT_TTL_MS,
   GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS,
-  GUEST_MAX_MESSAGE_CHARS,
-  GUEST_MAX_SKILLS,
-  GUEST_MAX_STUDY_CONTEXT_CHARS,
-  GUEST_MAX_THREADS,
   GUEST_OWNER_LIKE,
-  guestBeginRunQuotaSql,
-  guestMaxGlobalSkills,
-  guestMaxGlobalThreads,
+  beginRunQuotaSql,
   guestQuotaLock,
-  guestSaveRunQuotaSql,
+  ownerMatcherForTier,
+  quotaPolicyForTier,
+  saveRunQuotaSql,
+  type ChatQuotaTier,
 } from "./guest-limits";
 import {
   abortMultipartUploadIfExists,
@@ -141,19 +138,21 @@ export async function getThread(owner: string, id: string) {
 export async function createThread(
   owner: string,
   title = "New chat",
-  guest = false,
+  tier: ChatQuotaTier = "private-chat",
 ) {
   const id = crypto.randomUUID();
   const now = Date.now();
-  if (guest) {
-    await purgeExpiredGuestChats().catch(() => {});
+  const policy = quotaPolicyForTier(tier);
+  if (policy) {
+    if (tier === "guest") await purgeExpiredGuestChats().catch(() => {});
+    const ownerMatch = ownerMatcherForTier(policy.tier, owner, "owner_id");
     const results = await db().batch([
       guestQuotaLock(),
       db()
         .prepare(
           `INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at)
            SELECT ?,?,?,?,?
-           WHERE (SELECT COUNT(*) FROM chat_threads WHERE owner_id=?)<?
+           WHERE (SELECT COUNT(*) FROM chat_threads WHERE ${ownerMatch.sql})<?
              AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ?)<?`,
         )
         .bind(
@@ -162,15 +161,17 @@ export async function createThread(
           title,
           now,
           now,
-          owner,
-          GUEST_MAX_THREADS,
-          GUEST_OWNER_LIKE,
-          guestMaxGlobalThreads(),
+          ownerMatch.value,
+          policy.maxThreads,
+          policy.globalOwnerLike,
+          policy.maxGlobalThreads,
         ),
     ]);
     if (!results[1]?.meta.changes)
       throw new FinalsError(
-        "Guest chat limit reached. Delete an existing chat or sign in for unlimited chats.",
+        tier === "guest"
+          ? "Guest chat limit reached. Delete an existing chat or sign in for unlimited chats."
+          : "Tutor Chat limit reached. Delete old threads to free space.",
         429,
       );
   } else {
@@ -710,7 +711,7 @@ export async function beginRun(
   threadId: string,
   input: RunInput,
   existingThread?: ThreadView,
-  guest = false,
+  tier: ChatQuotaTier = "private-chat",
   beforeWrite?: () => Promise<void>,
   validateQuizRefs = false,
 ) {
@@ -956,14 +957,17 @@ export async function beginRun(
     throw new FinalsError("Enter a message or attach a file.");
   if (parentId && !parentVerified && !(await getTurn(threadId, parentId)))
     throw new FinalsError("Branch not found.", 404);
+  const policy = quotaPolicyForTier(tier);
   if (
-    guest &&
-    (text.length > GUEST_MAX_MESSAGE_CHARS ||
+    policy &&
+    (text.length > policy.maxMessageChars ||
       (input.studyContext?.context.length ?? 0) >
-        GUEST_MAX_STUDY_CONTEXT_CHARS)
+        policy.maxStudyContextChars)
   )
     throw new FinalsError(
-      "Guest messages must be 12,000 characters or fewer, with study context under 8,000 characters. Sign in for larger inputs.",
+      tier === "guest"
+        ? "Guest messages must be 12,000 characters or fewer, with study context under 8,000 characters. Sign in for larger inputs."
+        : `Tutor Chat messages must be ${policy.maxMessageChars.toLocaleString("en-US")} characters or fewer, with study context under ${policy.maxStudyContextChars.toLocaleString("en-US")} characters.`,
       413,
     );
 
@@ -987,11 +991,12 @@ export async function beginRun(
   const threadSkillIds = input.threadSkillIds ?? thread.threadSkillIds;
   const settings = JSON.stringify(threadSkillIds);
   const basePayload = JSON.stringify({ ...input, text: undefined });
-  const runPayload = guest
+  const runPayload = policy
     ? basePayload
     : JSON.stringify({ ...input, text: undefined, skills: skillSnapshot });
-  const guestQuota = guest
-    ? guestBeginRunQuotaSql(
+  const runQuota = policy
+    ? beginRunQuotaSql(
+        policy.tier,
         owner,
         input.regenerateId ? 1 : 2,
         (input.regenerateId ? 0 : text.length) +
@@ -1007,7 +1012,7 @@ export async function beginRun(
       ? text.slice(0, 75) || "Attachment chat"
       : thread.title;
   const writeStatements = [];
-  if (guest) writeStatements.push(guestQuotaLock());
+  if (policy) writeStatements.push(guestQuotaLock());
   if (requiresReconcile)
     writeStatements.push(...reconcileRunStatements(owner, threadId, writeNow));
   const updateIdx = writeStatements.push(
@@ -1016,7 +1021,7 @@ export async function beginRun(
         `UPDATE chat_threads SET title=?,head_id=?,active_run_id=?,updated_at=?,revision=revision+1,thread_skill_ids=?
       WHERE id=? AND owner_id=? AND revision=? AND active_run_id IS NULL
         AND NOT EXISTS (SELECT id FROM chat_runs WHERE id=?)${
-        guestQuota ? ` AND ${guestQuota.sql}` : ""
+        runQuota ? ` AND ${runQuota.sql}` : ""
       }`,
       )
       .bind(
@@ -1029,7 +1034,7 @@ export async function beginRun(
         owner,
         thread.revision,
         runId,
-        ...(guestQuota?.args ?? []),
+        ...(runQuota?.args ?? []),
       ),
   ) - 1;
   if (!input.regenerateId)
@@ -1110,14 +1115,16 @@ export async function beginRun(
     } catch (replayError) {
       if (replayError instanceof FinalsError) throw replayError;
     }
-    if (guestQuota) {
+    if (runQuota) {
       const allowed = await db()
-        .prepare(`SELECT 1 AS ok WHERE ${guestQuota.sql}`)
-        .bind(...guestQuota.args)
+        .prepare(`SELECT 1 AS ok WHERE ${runQuota.sql}`)
+        .bind(...runQuota.args)
         .first();
       if (!allowed)
         throw new FinalsError(
-          "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
+          tier === "guest"
+            ? "Guest chat storage limit reached. Delete an old chat or sign in for more space."
+            : "Tutor Chat storage limit reached. Delete old threads to free space.",
           429,
         );
     }
@@ -1203,7 +1210,7 @@ export async function saveRun(
     quizEligible?: boolean;
     usage?: Usage;
   },
-  guest = false,
+  tier: ChatQuotaTier = "private-chat",
 ) {
   const pending = state.status === "pending";
   const now = Date.now();
@@ -1211,8 +1218,10 @@ export async function saveRun(
   const usageJson = state.usage ? JSON.stringify(state.usage) : "";
   const reasoning = state.reasoning ?? "";
   const reasoningSummary = state.reasoningSummary ?? "";
-  const guestQuota = guest
-    ? guestSaveRunQuotaSql(
+  const policy = quotaPolicyForTier(tier);
+  const runQuota = policy
+    ? saveRunQuotaSql(
+        policy.tier,
         owner,
         state.text.length +
           reasoning.length +
@@ -1223,11 +1232,11 @@ export async function saveRun(
         assistantId,
       )
     : undefined;
-  const quotaClause = guestQuota ? ` AND ${guestQuota.sql}` : "";
+  const quotaClause = runQuota ? ` AND ${runQuota.sql}` : "";
   const condition =
     "EXISTS (SELECT id FROM chat_runs WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling'))";
   const statements = [];
-  if (guest) statements.push(guestQuotaLock());
+  if (policy) statements.push(guestQuotaLock());
   const messageIdx = statements.push(
     db()
       .prepare(
@@ -1249,7 +1258,7 @@ export async function saveRun(
         runId,
         owner,
         threadId,
-        ...(guestQuota?.args ?? []),
+        ...(runQuota?.args ?? []),
       ),
   ) - 1;
   statements.push(
@@ -1268,7 +1277,7 @@ export async function saveRun(
         threadId,
         reasoning,
         reasoningSummary,
-        ...(guestQuota?.args ?? []),
+        ...(runQuota?.args ?? []),
       ),
   );
   const runIdx = statements.push(
@@ -1286,7 +1295,7 @@ export async function saveRun(
         runId,
         owner,
         threadId,
-        ...(guestQuota?.args ?? []),
+        ...(runQuota?.args ?? []),
       ),
   ) - 1;
   const statusIdx = statements.push(
@@ -1312,7 +1321,7 @@ export async function saveRun(
           runId,
           assistantId,
           threadId,
-          ...(guestQuota?.args ?? []),
+          ...(runQuota?.args ?? []),
         ),
     ) - 1;
     quizIdx = statements.push(
@@ -1327,10 +1336,10 @@ export async function saveRun(
   const result = await db().batch(statements);
   const updated = result[messageIdx]?.meta.changes === 1;
   let rejected = false;
-  if (!updated && guestQuota) {
+  if (!updated && runQuota) {
     const allowed = await db()
-      .prepare(`SELECT 1 AS ok WHERE ${guestQuota.sql}`)
-      .bind(...guestQuota.args)
+      .prepare(`SELECT 1 AS ok WHERE ${runQuota.sql}`)
+      .bind(...runQuota.args)
       .first();
     if (!allowed) {
       rejected = true;
@@ -1403,7 +1412,7 @@ export async function putSkill(
   owner: string,
   input: SkillInput,
   id?: string,
-  guest = false,
+  tier: ChatQuotaTier = "private-chat",
 ) {
   const conflict = await db()
     .prepare("SELECT id FROM chat_skills WHERE owner_id=? AND slug=? AND id<>?")
@@ -1430,14 +1439,16 @@ export async function putSkill(
     if (meta.changes !== 1) throw new FinalsError("Skill not found.", 404);
   } else {
     id = crypto.randomUUID();
-    if (guest) {
+    const policy = quotaPolicyForTier(tier);
+    if (policy) {
+      const ownerMatch = ownerMatcherForTier(policy.tier, owner, "owner_id");
       const results = await db().batch([
         guestQuotaLock(),
         db()
           .prepare(
             `INSERT INTO chat_skills(id,owner_id,name,slug,description,instructions,updated_at)
              SELECT ?,?,?,?,?,?,?
-             WHERE (SELECT COUNT(*) FROM chat_skills WHERE owner_id=?)<?
+             WHERE (SELECT COUNT(*) FROM chat_skills WHERE ${ownerMatch.sql})<?
                AND (SELECT COUNT(*) FROM chat_skills WHERE owner_id LIKE ?)<?`,
           )
           .bind(
@@ -1448,15 +1459,17 @@ export async function putSkill(
             input.description,
             input.instructions,
             now,
-            owner,
-            GUEST_MAX_SKILLS,
-            GUEST_OWNER_LIKE,
-            guestMaxGlobalSkills(),
+            ownerMatch.value,
+            policy.maxSkills,
+            policy.globalOwnerLike,
+            policy.maxGlobalSkills,
           ),
       ]);
       if (!results[1]?.meta.changes)
         throw new FinalsError(
-          "Guest skill limit reached. Delete an existing skill or sign in for more.",
+          tier === "guest"
+            ? "Guest skill limit reached. Delete an existing skill or sign in for more."
+            : "Tutor Chat skill limit reached. Delete an existing skill to free space.",
           429,
         );
     } else {
@@ -1492,9 +1505,10 @@ export async function snapshotRunSkills(
   id: string,
   skills: SkillInput[],
   assistantId?: string,
-  guest = false,
+  tier: ChatQuotaTier = "private-chat",
 ) {
-  if (!guest) {
+  const policy = quotaPolicyForTier(tier);
+  if (!policy) {
     await db()
       .prepare(
         "UPDATE chat_runs SET payload=jsonb_set(payload::jsonb,'{skills}',?::jsonb)::text WHERE id=? AND owner_id=? AND thread_id=?",
@@ -1520,7 +1534,8 @@ export async function snapshotRunSkills(
   }
   const delta =
     Array.from(nextPayload).length - Array.from(raw).length;
-  const quota = guestSaveRunQuotaSql(
+  const quota = saveRunQuotaSql(
+    policy.tier,
     owner,
     GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS + delta,
     assistantId,
@@ -1554,7 +1569,7 @@ export async function saveQuiz(
   thread: string,
   message: string,
   input: QuizInput,
-  guest = false,
+  tier: ChatQuotaTier = "private-chat",
 ) {
   const id = crypto.randomUUID();
   const quiz = {
@@ -1567,8 +1582,10 @@ export async function saveQuiz(
   };
   const payload = JSON.stringify(quiz);
   const createdAt = Date.now();
-  if (guest) {
-    const quota = guestSaveRunQuotaSql(
+  const policy = quotaPolicyForTier(tier);
+  if (policy) {
+    const quota = saveRunQuotaSql(
+      policy.tier,
       owner,
       Array.from(payload).length + GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS,
       message,
@@ -1584,7 +1601,9 @@ export async function saveQuiz(
     ]);
     if (!result[1]?.meta.changes)
       throw new FinalsError(
-        "Guest quiz storage limit reached. Delete an old chat or sign in for more space.",
+        tier === "guest"
+          ? "Guest quiz storage limit reached. Delete an old chat or sign in for more space."
+          : "Tutor Chat quiz storage limit reached. Delete old threads to free space.",
         429,
       );
   } else {
