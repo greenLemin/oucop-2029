@@ -745,13 +745,23 @@ export async function getGuestAttempt(course: string, id: string, objectives: Ob
   const saved = await transact("readonly", (store) => store.get(id)) as GuestRecord | undefined;
   if (!saved || saved.course !== course) return;
   const current = await currentRecord(saved, banks);
-  if (!current && saved.submittedAt !== null)
-    throw new Error("Could not verify the current answer key. Your results are saved. Refresh to try again.");
   const item = current ?? saved;
   if (current && item.submittedAt === null && item.deadline !== null && item.deadline <= Date.now())
     return updateGuestAttempt(course, id, { submit: true }, objectives);
   const overrides = item.submittedAt !== null ? await readReviewFlags(course) : undefined;
   return toAttempt(overrides ? overlayAttemptFlags(item, overrides) : item, objectives, !current);
+}
+
+export async function verifyGuestAttempt(course: string, id: string, objectives: Objective[], banks: GuestBanks): Promise<Attempt | undefined> {
+  const saved = await transact("readonly", (store) => store.get(id)) as GuestRecord | undefined;
+  if (!saved || saved.course !== course) return;
+  const overrides = saved.submittedAt !== null ? await readReviewFlags(course) : undefined;
+  const overlay = (item: GuestRecord) => (overrides ? overlayAttemptFlags(item, overrides) : item);
+  if (!preset(saved) || !saved.version) return toAttempt(overlay(saved), objectives, false);
+  const bank = await banks.load(saved.version);
+  if (saved.bankRevision === bank.revision) return toAttempt(overlay(saved), objectives, false);
+  const updated = await persistBank(saved, bank.revision, bank.questions);
+  return toAttempt(overlay(updated ?? saved), objectives, !updated);
 }
 
 export async function guestQuestionReportSource(course: string, attemptId: string, questionId: string) {
