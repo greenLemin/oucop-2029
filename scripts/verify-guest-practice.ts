@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { courses, drillPool, findCourse, reviewQuestion } from "../lib/finals/catalog";
 import { calculationDrill, calculationDrillCapabilities } from "../lib/finals/calculation-templates";
 import { calculationObjectives } from "../lib/finals/custom-capabilities";
@@ -22,13 +23,14 @@ import {
   guestReadinessProjection,
   putGuestAI,
   reconcileGuestPreset,
+  reviewItems,
   startGuestAIExam,
   startGuestAttempt,
   startGuestDrill,
   updateGuestAttempt,
 } from "../lib/finals/guest-store";
 import type { GuestReadinessProjection, GuestRecord, GuestReviewFlagRecord, GuestReviewItem } from "../lib/finals/guest-store";
-import type { Question } from "../lib/finals/types";
+import type { Answer, Question } from "../lib/finals/types";
 import { dueDrillTitle } from "../lib/finals/review-constants";
 
 const course = findCourse("pharmacokinetics");
@@ -280,6 +282,109 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   assert.deepEqual(computeGuestCourseReadiness([projection(writtenWrong)], t0 + 1000), { due: 1, latestPercent: 0 });
   assertDueParity([writtenCorrect], new Set(), t0 + 1000);
   assertDueParity([writtenWrong], new Set(), t0 + 1000);
+
+  // reviewItems export parity, unsubmitted draft exclusion, duplicate question IDs in one attempt, and sort order
+  const draftRecord: GuestRecord = {
+    ...makeRecord("g-draft", t0 + 5000, false),
+    submittedAt: null,
+  };
+  assert.deepEqual(
+    reviewItems([missed, draftRecord], new Set(), t0 + 1000),
+    computeGuestReviewItems([missed], new Set(), t0 + 1000),
+    "reviewItems matches computeGuestReviewItems and ignores unsubmitted drafts",
+  );
+
+  // Duplicate question IDs within one attempt are deduplicated per attempt
+  const duplicateInAttempt: GuestRecord = {
+    ...makeRecord("g-dup-in-attempt", t0 + 3600_000, true),
+    questions: [q, q],
+  };
+  const afterDupRetry = reviewItems([missed, duplicateInAttempt], new Set(), duplicateInAttempt.submittedAt! + 3 * day);
+  assert.equal(afterDupRetry.length, 1, "duplicate question IDs in one attempt produce a single review item");
+  assert.equal(afterDupRetry[0].dueAt, duplicateInAttempt.submittedAt! + 3 * day,
+    "duplicate question IDs in one attempt do not double-advance the streak");
+  assertDueParity([missed, duplicateInAttempt], new Set(), duplicateInAttempt.submittedAt! + 3 * day);
+
+  // Flag-first, then descending updatedAt sort order
+  const mcQuestions = all.filter((item) => Boolean(item.answer)).slice(0, 4);
+  assert.equal(mcQuestions.length, 4, "at least four multiple-choice questions exist for sort-order check");
+  const [qOldFlag, qNewFlag, qOldMiss, qNewMiss] = mcQuestions;
+  const wrongOf = (item: Question) => (item.answer === "A" ? "B" : "A");
+  const makeMulti = (id: string, submittedAt: number, question: Question, correct: boolean, flags: string[] = []): GuestRecord => ({
+    id, course: course.id, version: null, kind: "drill", title: "Quick drill", mode: "study",
+    createdAt: submittedAt - 1000, updatedAt: submittedAt, deadline: null, submittedAt,
+    answers: { [question.id]: correct ? question.answer! : wrongOf(question) },
+    flags, checked: [question.id], cursor: 0, questions: [question],
+  });
+  const sortedItems = reviewItems(
+    [
+      makeMulti("s-old-flag", t0 + 1000, qOldFlag, true, [qOldFlag.id]),
+      makeMulti("s-new-miss", t0 + 4000, qNewMiss, false),
+      makeMulti("s-new-flag", t0 + 3000, qNewFlag, true, [qNewFlag.id]),
+      makeMulti("s-old-miss", t0 + 2000, qOldMiss, false),
+    ],
+    new Set([qOldFlag.id, qNewFlag.id]),
+    t0 + 5000,
+  );
+  assert.deepEqual(
+    sortedItems.map(({ question }) => question.id),
+    [qNewFlag.id, qOldFlag.id, qNewMiss.id, qOldMiss.id],
+    "reviewItems sorts flagged items first, then by descending updatedAt",
+  );
+
+  // Scaling regression benchmark: 40 submitted attempts from pharmaceutical-care-i-health-module.json
+  const careModule = JSON.parse(
+    readFileSync(new URL("../data/pharmaceutical-care-i-health-module.json", import.meta.url), "utf8"),
+  ) as { exams: Record<string, Question[]> };
+  const careVersions = Object.keys(careModule.exams);
+  assert.ok(careVersions.length > 0, "pharmaceutical-care-i-health-module exams exist");
+  const buildCareAttempts = (count: number): GuestRecord[] =>
+    Array.from({ length: count }, (_, index) => {
+      const version = careVersions[index % careVersions.length]!;
+      const questions = careModule.exams[version]!;
+      const answers: Record<string, Answer> = {};
+      for (let qIndex = 0; qIndex < questions.length; qIndex++) {
+        const item = questions[qIndex]!;
+        if (!item.answer) continue;
+        answers[item.id] = (index + qIndex) % 3 === 0 ? wrongOf(item) : item.answer;
+      }
+      const submittedAt = t0 + index * day;
+      return {
+        id: `care-attempt-${index}`,
+        course: "pharmaceutical-care-i-health-module",
+        version,
+        kind: "premade",
+        mode: "exam",
+        createdAt: submittedAt - 1000,
+        updatedAt: submittedAt,
+        deadline: null,
+        submittedAt,
+        answers,
+        flags: index % 4 === 0 ? [questions[0]!.id] : [],
+        checked: [],
+        cursor: 0,
+        questions,
+      };
+    });
+  const care40 = buildCareAttempts(40);
+  const care40Flags = new Set(care40.flatMap(({ flags }) => flags));
+  const careNow = t0 + 40 * day + 1000;
+  // Warm up JIT before timing
+  for (let i = 0; i < 3; i++) reviewItems(care40, care40Flags, careNow);
+  const benchStart = performance.now();
+  const careResult = reviewItems(care40, care40Flags, careNow);
+  const careElapsedMs = performance.now() - benchStart;
+  assert.ok(careResult.length > 0, "40-attempt benchmark produces review items");
+  for (let i = 1; i < careResult.length; i++) {
+    const prev = careResult[i - 1]!;
+    const curr = careResult[i]!;
+    assert.ok(
+      Number(prev.flagged) > Number(curr.flagged)
+        || (prev.flagged === curr.flagged && prev.updatedAt >= curr.updatedAt),
+      "40-attempt benchmark output maintains flag-first descending updatedAt order",
+    );
+  }
+  assert.ok(careElapsedMs < 50, `40-attempt reviewItems completed in ${careElapsedMs.toFixed(2)}ms (< 50ms budget)`);
 }
 
 // Schema-versioned IndexedDB test double with cursor/error injection for readiness tests.

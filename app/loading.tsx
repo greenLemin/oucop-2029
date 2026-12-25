@@ -9,11 +9,10 @@ export default function Loading() {
       <main
         className="frame launcher"
         id="main-content"
-        role="status"
         aria-busy="true"
         aria-label="Loading courses"
       >
-        <span className="sr-only">Loading courses…</span>
+        <span className="sr-only" role="status">Loading courses…</span>
         <div className="shelf-heading" aria-hidden="true">
           <span className="skeleton-block skeleton-shelf-title" />
           <span className="skeleton-block skeleton-shelf-action" />
