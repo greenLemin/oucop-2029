@@ -262,6 +262,7 @@ async function main() {
   // 6. NextFocusRibbon and StudyDesk with hasDrills: false
   const stubStudy = {
     items: [],
+    itemsById: new Map(),
     ready: true,
     status: "",
     save: () => true,
@@ -275,6 +276,7 @@ async function main() {
       coverage,
       misses: [],
       study: stubStudy,
+      clock: 0,
       hasDrills: false,
     }),
   );
@@ -287,6 +289,7 @@ async function main() {
       coverage,
       misses: [],
       study: stubStudy,
+      clock: 0,
       hasDrills: true,
     }),
   );
