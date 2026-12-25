@@ -1,32 +1,43 @@
 "use client";
 
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
-import { RouteErrorCard, RouteErrorFrame } from "@/components/finals/RouteStatus";
+import {
+  resolveCourseErrorTab,
+  RouteErrorCard,
+  RouteErrorFrame,
+  useSessionSignedIn,
+} from "@/components/finals/RouteStatus";
 import { activeCourses, findCourseSummary } from "@/lib/finals/course-meta";
 import { courseLink } from "@/lib/finals/links";
 
 const courseList = activeCourses.map(({ id, title, code }) => ({ id, title, code }));
 
-export default function CourseError({
-  reset,
-}: {
-  error: Error & { digest?: string };
-  reset: () => void;
-}) {
+export default function CourseError() {
   const params = useParams<{ course?: string | string[] }>();
+  const searchParams = useSearchParams();
+  const signedIn = useSessionSignedIn();
   const slug = typeof params?.course === "string" ? params.course : undefined;
   const course = findCourseSummary(slug);
   const path = course ? courseLink(course.id) : undefined;
   const tabs = course?.customOnly
     ? (["practice", "review", "ask", "materials"] as const)
     : (["practice", "review", "tutor", "materials"] as const);
+  const activeTab = resolveCourseErrorTab(searchParams?.get("view"), course?.customOnly);
+  const returnTo = path
+    ? path + (activeTab === "practice" ? "" : "?view=" + activeTab)
+    : "/";
+  const secondaryAction = path
+    ? activeTab === "materials"
+      ? { label: "Open Practice", href: path }
+      : { label: "Open course materials", href: path + "?view=materials" }
+    : undefined;
 
   return (
     <>
       <SiteHeader
-        signedIn={false}
-        returnTo={path ?? "/"}
+        signedIn={signedIn}
+        returnTo={returnTo}
         currentCourse={course ? { id: course.id, title: course.title, code: course.code } : undefined}
         courses={course ? courseList : undefined}
       />
@@ -45,7 +56,7 @@ export default function CourseError({
                 <a
                   key={tab}
                   href={path + (tab === "practice" ? "" : "?view=" + tab)}
-                  aria-current={tab === "practice" ? "page" : undefined}
+                  aria-current={tab === activeTab ? "page" : undefined}
                 >
                   {tab === "ask" ? "Tutor" : tab}
                 </a>
@@ -62,10 +73,7 @@ export default function CourseError({
               ? `We could not reach the study server for ${course.title} right now. Your saved answers on this device are safe.`
               : "We could not reach the study server for this course right now. Your saved answers on this device are safe."
           }
-          reset={reset}
-          secondaryAction={
-            path ? { label: "Open course materials", href: path + "?view=materials" } : undefined
-          }
+          secondaryAction={secondaryAction}
         />
       </RouteErrorFrame>
     </>
