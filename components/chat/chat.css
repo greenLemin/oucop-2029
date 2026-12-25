@@ -110,7 +110,7 @@
   padding-inline: 0.25rem;
   font-family: inherit;
   font-size: 0.92rem;
-  font-weight: 650;
+  font-weight: 600;
   color: var(--ink);
 }
 
@@ -930,7 +930,7 @@
 .chat-cite-popover-head {
   display: block;
   font-size: 0.8rem;
-  font-weight: 650;
+  font-weight: 600;
   color: var(--ink);
   line-height: 1.35;
 }
@@ -967,7 +967,7 @@
   color: var(--accent-ink);
   font: inherit;
   font-size: 0.78rem;
-  font-weight: 650;
+  font-weight: 600;
   text-decoration: none;
   cursor: pointer;
   transition: background-color 120ms ease, color 120ms ease;
@@ -1009,7 +1009,10 @@
   -webkit-appearance: none;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 0.25rem;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
   padding: 0.28rem 0.65rem;
   border: 1px solid var(--line);
   border-radius: 999px;
@@ -1146,7 +1149,7 @@
   border: 1px solid transparent;
   border-radius: 999px;
   font-size: 0.76rem;
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.25;
   white-space: nowrap;
 }
@@ -1379,7 +1382,7 @@
   align-items: center;
   justify-content: center;
   padding: 0.35rem 0.85rem;
-  border-radius: var(--radius-sm, 8px);
+  border-radius: var(--radius-sm, 10px);
   font-size: 0.84rem;
   font-weight: 600;
   transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
