@@ -42,7 +42,10 @@ GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 GRANT USAGE ON SCHEMA extensions TO anon, authenticated, service_role;
 SQL
 
-mapfile -t MIGRATION_FILES < <(LC_ALL=C find "${MIGRATIONS_DIR}" -maxdepth 1 -type f -name '*.sql' | LC_ALL=C sort)
+MIGRATION_FILES=()
+while IFS= read -r migration; do
+  MIGRATION_FILES+=("${migration}")
+done < <(LC_ALL=C find "${MIGRATIONS_DIR}" -maxdepth 1 -type f -name '*.sql' | LC_ALL=C sort)
 
 if [[ "${#MIGRATION_FILES[@]}" -eq 0 ]]; then
   echo "Error: No SQL migrations found in ${MIGRATIONS_DIR}" >&2
@@ -58,15 +61,8 @@ echo "Verifying replayed schema objects and RPC privilege boundaries..."
 psql "${DATABASE_URL}" -v ON_ERROR_STOP=1 -X <<'SQL'
 DO $$
 DECLARE
-  fn regprocedure;
-  expected_rpcs constant regprocedure[] := ARRAY[
-    'public.hybrid_search(text,text,extensions.halfvec,text[],integer,text[])'::regprocedure,
-    'public.save_embeddings(jsonb)'::regprocedure,
-    'public.replace_corpus(text,text,text,jsonb)'::regprocedure,
-    'public.study_batch(jsonb)'::regprocedure,
-    'public.admit_ai_call(text,text,integer,integer,text,integer,integer,integer,integer,bigint,bigint,bigint,bigint,text,integer,integer,integer,integer)'::regprocedure,
-    'public.course_question_bank(text,text)'::regprocedure
-  ];
+  routine record;
+  routine_count integer := 0;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN
     RAISE EXCEPTION 'Expected vector extension to be installed';
@@ -76,17 +72,41 @@ BEGIN
     RAISE EXCEPTION 'Expected study schema to exist';
   END IF;
 
-  FOREACH fn IN ARRAY expected_rpcs LOOP
-    IF NOT has_function_privilege('service_role', fn, 'EXECUTE') THEN
-      RAISE EXCEPTION 'Expected service_role to have EXECUTE on %', fn;
+  FOR routine IN
+    SELECT
+      p.oid,
+      p.oid::regprocedure AS signature,
+      p.proacl,
+      p.proowner
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public'
+      AND p.prokind IN ('f', 'p')
+    ORDER BY p.oid::regprocedure::text
+  LOOP
+    routine_count := routine_count + 1;
+    IF NOT has_function_privilege('service_role', routine.oid, 'EXECUTE') THEN
+      RAISE EXCEPTION 'Expected service_role to have EXECUTE on %', routine.signature;
     END IF;
-    IF has_function_privilege('anon', fn, 'EXECUTE') THEN
-      RAISE EXCEPTION 'anon must not have EXECUTE on %', fn;
+    IF has_function_privilege('anon', routine.oid, 'EXECUTE') THEN
+      RAISE EXCEPTION 'anon must not have EXECUTE on %', routine.signature;
     END IF;
-    IF has_function_privilege('authenticated', fn, 'EXECUTE') THEN
-      RAISE EXCEPTION 'authenticated must not have EXECUTE on %', fn;
+    IF has_function_privilege('authenticated', routine.oid, 'EXECUTE') THEN
+      RAISE EXCEPTION 'authenticated must not have EXECUTE on %', routine.signature;
+    END IF;
+    IF EXISTS (
+      SELECT 1
+      FROM aclexplode(COALESCE(routine.proacl, acldefault('f', routine.proowner))) AS acl
+      WHERE acl.grantee = 0
+        AND acl.privilege_type = 'EXECUTE'
+    ) THEN
+      RAISE EXCEPTION 'PUBLIC must not have EXECUTE on %', routine.signature;
     END IF;
   END LOOP;
+
+  IF routine_count = 0 THEN
+    RAISE EXCEPTION 'Expected at least one public routine after replaying migrations';
+  END IF;
 END
 $$;
 SQL

@@ -21,6 +21,7 @@
     "verify:guest-chat-quotas": "node scripts/verify-guest-chat-quotas.mjs",
     "verify:ai-admission-sql": "node scripts/verify-ai-admission-sql.mjs",
     "verify:migrations": "node scripts/verify-migrations.mjs",
+    "verify:migrations:test": "node --test scripts/verify-migrations.test.mjs",
     "verify:migrations:replay": "bash scripts/replay-supabase-migrations.sh",
     "verify:storage-gc": "npx tsx scripts/verify-storage-gc.ts",
     "verify:waituntil-cleanup": "npx tsx scripts/verify-waituntil-cleanup.ts",

@@ -12,7 +12,13 @@ Use Node.js `>=22.13.0` and run `npm ci` before running verification scripts.
   - Filename format `^\d{12}_[a-z0-9_]+\.sql$`
   - Unique, strictly increasing 12-digit numeric prefixes
   - Non-empty executable SQL
-  - `service_role`-only RPC boundaries (`REVOKE ALL ON FUNCTION ... FROM public, anon, authenticated` and `GRANT EXECUTE ON FUNCTION ... TO service_role`)
+  - `service_role`-only RPC boundaries per function overload (`REVOKE ALL ON FUNCTION ... FROM public, anon, authenticated` and `GRANT EXECUTE ON FUNCTION ... TO service_role`)
+  - No broad `GRANT ... ON ALL FUNCTIONS`, `ALTER DEFAULT PRIVILEGES`, or DDL/DCL hidden inside DO or dollar-quoted blocks
+
+- **Offline migration linter self-tests:**
+  ```sh
+  npm run verify:migrations:test
+  ```
 
 - **Full local release guardrail suite (no Docker required):**
   ```sh
@@ -36,17 +42,7 @@ Use Node.js `>=22.13.0` and run `npm ci` before running verification scripts.
 2. **Preserve `service_role` boundaries:** Every new or replaced SQL function/RPC must revoke privileges from `public, anon, authenticated` and grant `EXECUTE` only to `service_role`. Never grant `study` schema tables or `study_batch` to `public`, `anon`, or `authenticated`.
 3. **Keep `supabase/config.toml` valid** and keep `verify:ai-exam` guardrails intact.
 
-## CI/CD Workflows & Required Secrets
+## CI Workflow
 
-- **CI (`.github/workflows/supabase-migrations-ci.yml`)**: Runs on every `pull_request` and `push` to `main`. Executes `npm run verify:migrations` and replays all migrations against `pgvector/pgvector:pg17`.
-- **CD (`.github/workflows/supabase-migrations-cd.yml`)**: Runs on `push` to `main` touching `supabase/migrations/**` or `supabase/config.toml`, and via manual `workflow_dispatch`.
-  1. `preview-migrations`: Runs `npm run verify:migrations`, `supabase link`, and `supabase db push --dry-run`.
-  2. `push-migrations`: Requires GitHub `production` environment approval before running `supabase db push`.
-  3. `deploy-worker`: Runs `npm ci`, `npm run build`, and `npx wrangler deploy` only after `push-migrations` succeeds so schema changes always lead Worker code.
-- **Required GitHub Actions secrets:**
-  - `SUPABASE_ACCESS_TOKEN`
-  - `SUPABASE_DB_PASSWORD`
-  - `SUPABASE_PROJECT_REF` (production ref: `yeixenfglbqgzbyxfsoe`)
-  - `CLOUDFLARE_API_TOKEN`
-  - `CLOUDFLARE_ACCOUNT_ID`
-  - Never commit credentials or expose `SUPABASE_SECRET_KEY` in workflows or client code.
+- **CI (`.github/workflows/supabase-migrations-ci.yml`)**: Runs on every `pull_request` and `push` to `main`. Executes `npm run verify:migrations`, `npm run verify:migrations:test`, and replays all migrations against `pgvector/pgvector:pg17`.
+- CI is an offline verification gate only. It does not apply migrations to production or deploy the Cloudflare Worker, and it requires no Supabase or Cloudflare deployment secrets. Applying production migrations and deploying the Worker remain manual operator steps.
