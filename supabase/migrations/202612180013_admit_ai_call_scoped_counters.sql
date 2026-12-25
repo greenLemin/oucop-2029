@@ -1,6 +1,6 @@
 -- Scoped-lock AI admission RPC with atomic fixed-window rate counters,
 -- atomic global concurrency counters, dedicated release_ai_call RPC,
--- and lock-free public.study_batch.
+-- and public.study_batch preserving the 0004 guest quota/report marker lock.
 
 create index if not exists finals_ai_admissions_expires_at
   on study.finals_ai_admissions (expires_at);
@@ -25,6 +25,13 @@ create table if not exists study.finals_ai_active_counters (
   updated_at bigint not null default 0
 );
 
+-- Study schema tables keep 0002's no-RLS convention: revoke direct API roles and
+-- grant only service_role so security-invoker RPCs can access the new tables.
+revoke all on table study.finals_ai_rate_counters, study.finals_ai_active_counters
+  from public, anon, authenticated;
+grant select, insert, update, delete on table study.finals_ai_rate_counters, study.finals_ai_active_counters
+  to service_role;
+
 -- Seed active counters from any currently live global/anon-global rows on upgrade (idempotent).
 insert into study.finals_ai_active_counters(scope_key, active_count, updated_at)
 select
@@ -39,6 +46,13 @@ where (scope_key = 'global' or scope_key like 'global:%'
        or scope_key = 'anon-global' or scope_key like 'anon-global:%')
   and expires_at > (extract(epoch from clock_timestamp()) * 1000)::bigint
 group by 1
+on conflict (scope_key) do nothing;
+
+-- Ensure both counter rows always exist so every lock path is deterministic.
+insert into study.finals_ai_active_counters(scope_key, active_count, updated_at)
+values
+  ('anon-global', 0, (extract(epoch from clock_timestamp()) * 1000)::bigint),
+  ('global', 0, (extract(epoch from clock_timestamp()) * 1000)::bigint)
 on conflict (scope_key) do nothing;
 
 -- Dedicated atomic AI admission RPC:
@@ -112,13 +126,33 @@ begin
   );
 
   -- Scoped expired-lease pruning for this caller's locked scopes (uses finals_ai_active_scope index).
+  -- Caller scopes are user/ip scopes, not global counter scopes; keep global leases out of this path.
   delete from finals_ai_active
   where scope_key = any(v_prune_scopes)
-    and expires_at <= p_now;
+    and expires_at <= p_now
+    and scope_key <> 'global' and scope_key not like 'global:%'
+    and scope_key <> 'anon-global' and scope_key not like 'anon-global:%';
 
   -- Bounded incremental cleanup of stale expired rows across all scopes (~1 in 16 calls).
+  -- Lock order matches admission/release: non-counter active rows, rate rows, then
+  -- active counter rows sorted (anon-global before global), then counter-scoped active
+  -- rows. Counter-scoped active rows are never deleted before their counter row lock,
+  -- and both counters are reconciled from live rows under those locks to avoid
+  -- deadlocks, double-decrements, or undercounts.
   v_bucket := (hashtextextended(p_call_id, 0) & 15)::integer;
   if v_bucket = 0 then
+    delete from finals_ai_active
+    where ctid in (
+      select ctid
+      from finals_ai_active
+      where expires_at <= p_now
+        and scope_key <> 'global' and scope_key not like 'global:%'
+        and scope_key <> 'anon-global' and scope_key not like 'anon-global:%'
+      order by expires_at
+      limit 200
+      for update skip locked
+    );
+
     delete from finals_ai_rate_counters
     where ctid in (
       select ctid
@@ -129,33 +163,42 @@ begin
       for update skip locked
     );
 
-    with pruned as (
-      delete from finals_ai_active
-      where ctid in (
-        select ctid
-        from finals_ai_active
-        where expires_at <= p_now
-        order by expires_at
-        limit 200
-        for update skip locked
-      )
-      returning case
-        when scope_key = 'global' or scope_key like 'global:%' then 'global'
-        when scope_key = 'anon-global' or scope_key like 'anon-global:%' then 'anon-global'
-        else null
-      end as counter_scope
-    ),
-    pruned_counts as (
-      select counter_scope, count(*)::integer as n
-      from pruned
-      where counter_scope is not null
-      group by counter_scope
-    )
+    perform active_count
+    from finals_ai_active_counters
+    where scope_key in ('anon-global', 'global')
+    order by scope_key
+    for update;
+
+    delete from finals_ai_active
+    where ctid in (
+      select ctid
+      from finals_ai_active
+      where expires_at <= p_now
+        and (scope_key = 'global' or scope_key like 'global:%'
+             or scope_key = 'anon-global' or scope_key like 'anon-global:%')
+      order by expires_at
+      limit 200
+      for update skip locked
+    );
+
     update finals_ai_active_counters c
-    set active_count = greatest(0, c.active_count - pruned_counts.n),
+    set active_count = case c.scope_key
+          when 'global' then (
+            select count(*)::integer
+            from finals_ai_active a
+            where (a.scope_key = 'global' or a.scope_key like 'global:%')
+              and a.expires_at > p_now
+          )
+          when 'anon-global' then (
+            select count(*)::integer
+            from finals_ai_active a
+            where (a.scope_key = 'anon-global' or a.scope_key like 'anon-global:%')
+              and a.expires_at > p_now
+          )
+          else c.active_count
+        end,
         updated_at = p_now
-    from pruned_counts
-    where c.scope_key = pruned_counts.counter_scope;
+    where c.scope_key in ('anon-global', 'global');
   end if;
 
   -- Subtransaction ensures any limit denial atomically rolls back all counter increments
@@ -436,13 +479,35 @@ begin
     return;
   end if;
 
+  -- Release non-counter scopes first; they never touch active counter rows.
+  delete from finals_ai_active
+  where call_id = p_call_id
+    and scope_key <> 'global' and scope_key not like 'global:%'
+    and scope_key <> 'anon-global' and scope_key not like 'anon-global:%';
+
+  -- Lock only affected active counter rows in deterministic sorted order before
+  -- deleting global/anon-global leases, matching admit cleanup/self-heal lock order.
+  perform 1
+  from finals_ai_active_counters c
+  where c.scope_key in (
+    select distinct case
+      when a.scope_key = 'global' or a.scope_key like 'global:%' then 'global'
+      when a.scope_key = 'anon-global' or a.scope_key like 'anon-global:%' then 'anon-global'
+    end
+    from finals_ai_active a
+    where a.call_id = p_call_id
+  )
+  order by c.scope_key
+  for update;
+
   with deleted as (
     delete from finals_ai_active
     where call_id = p_call_id
+      and (scope_key = 'global' or scope_key like 'global:%'
+           or scope_key = 'anon-global' or scope_key like 'anon-global:%')
     returning case
       when scope_key = 'global' or scope_key like 'global:%' then 'global'
       when scope_key = 'anon-global' or scope_key like 'anon-global:%' then 'anon-global'
-      else null
     end as counter_scope
   ),
   counts as (
@@ -462,9 +527,10 @@ $$;
 revoke all on function public.release_ai_call(text) from public, anon, authenticated;
 grant execute on function public.release_ai_call(text) to service_role;
 
--- Lock-free public.study_batch: removes the global advisory lock branch while
--- preserving the SQL allowlist guard, linear jsonb[] accumulation, and lexical
--- CTE / RETURNING classifier for all non-admission study queries.
+-- public.study_batch: removes the global admission advisory lock while
+-- preserving the 0004 guest quota / question report admission marker lock,
+-- SQL allowlist guard, linear jsonb[] accumulation, and lexical CTE /
+-- RETURNING classifier for all non-admission study queries.
 create or replace function public.study_batch(statements jsonb) returns jsonb
 language plpgsql
 security invoker
@@ -498,6 +564,13 @@ declare
 begin
   if jsonb_array_length(statements) > 500 then
     raise exception 'Batch too large';
+  end if;
+
+  -- Preserve the transaction-scoped guest quota / report admission lock marker
+  -- from migration 202612180004_transactions.sql. This must also trigger for
+  -- no-op INSERT ... WHERE FALSE statements used by guestQuotaLock().
+  if statements::text like '%INSERT INTO finals_ai_admissions%' then
+    perform pg_advisory_xact_lock(290010);
   end if;
 
   for item in select * from jsonb_array_elements(statements) loop
