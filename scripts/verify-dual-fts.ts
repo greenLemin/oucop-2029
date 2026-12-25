@@ -176,15 +176,29 @@ assert.deepEqual(parsePurposes(chunkedPurposes ?? ""), [...CHUNKABLE_PURPOSES], 
 
 // 8. NFKC migration static checks: public.pharmacy_search_text, fts_websearch_query, and pages.search rebuild.
 const nfkcMigration = readFileSync(
-  new URL("../supabase/migrations/202612180010_nfkc_fts_normalization.sql", import.meta.url),
+  new URL("../supabase/migrations/202612180012_nfkc_fts_normalization.sql", import.meta.url),
   "utf8",
 );
 assert.ok(nfkcMigration.includes("create or replace function public.pharmacy_search_text(input text)"));
 assert.ok(nfkcMigration.includes("replace(normalize(input, NFKC), '⁄', '/')"));
 assert.ok(nfkcMigration.includes("public.pharmacy_search_text(coalesce(keywords, ''))"));
+assert.ok(nfkcMigration.includes("create extension if not exists btree_gin with schema extensions;"));
 assert.ok(nfkcMigration.includes("drop index if exists public.pages_search;"));
+assert.ok(nfkcMigration.includes("drop index if exists public.pages_course_purpose_search_gin;"));
 assert.ok(nfkcMigration.includes("alter table public.pages drop column if exists search;"));
+assert.ok(nfkcMigration.includes("alter table public.pages alter column search set storage main;"));
 assert.ok(nfkcMigration.includes("create index if not exists pages_search on public.pages using gin(search);"));
+assert.ok(
+  nfkcMigration.includes(
+    "create index if not exists pages_course_purpose_search_gin\n  on public.pages using gin (course, purpose, search);",
+  ),
+);
+assert.ok(
+  !/^\s*(?:create|drop)\s+index\s+concurrently\b/im.test(nfkcMigration),
+  "NFKC migration must stay transaction-safe (no concurrent index builds)",
+);
+assert.ok(nfkcMigration.includes("revoke all on function public.pharmacy_search_text(text) from public,anon,authenticated;"));
+assert.ok(nfkcMigration.includes("revoke all on function public.fts_websearch_query(regconfig,text) from public,anon,authenticated;"));
 assert.ok(nfkcMigration.includes("grant execute on function public.pharmacy_search_text(text) to service_role;"));
 assert.ok(nfkcMigration.includes("grant execute on function public.fts_websearch_query(regconfig,text) to service_role;"));
 
@@ -227,6 +241,7 @@ for (const relative of ["../lib/chat/store.ts", "../lib/chat/retrieval.ts"]) {
 // 11. PGlite end-to-end verification of NFKC normalization across pages.search,
 // public.fts_websearch_query, and chat_search queries executed via public.study_batch.
 const { PGlite } = await import("@electric-sql/pglite");
+const { btree_gin: btreeGin } = await import("@electric-sql/pglite/contrib/btree_gin");
 const studySchemaMigration = readFileSync(
   new URL("../supabase/migrations/202612180002_study.sql", import.meta.url),
   "utf8",
@@ -235,7 +250,7 @@ const studyBatchMigration = readFileSync(
   new URL("../supabase/migrations/202612180007_ai_admission_and_study_batch.sql", import.meta.url),
   "utf8",
 );
-const pg = new PGlite();
+const pg = new PGlite({ extensions: { btree_gin: btreeGin } });
 try {
   await pg.exec(`
     do $$ begin
@@ -243,6 +258,8 @@ try {
       if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if;
       if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role nologin; end if;
     end $$;
+    create schema if not exists extensions;
+    create extension if not exists btree_gin with schema extensions;
     create table public.pages(
       course text not null,
       document_id text not null,
@@ -253,6 +270,8 @@ try {
       primary key(course, document_id, page)
     );
     create index pages_search on public.pages using gin(search);
+    -- Simulate PR 219's composite GIN existing before the NFKC rebuild.
+    create index pages_course_purpose_search_gin on public.pages using gin (course, purpose, search);
   `);
   await pg.exec(studySchemaMigration);
 
@@ -291,6 +310,32 @@ try {
   await pg.exec(nfkcMigration);
   await pg.exec(nfkcMigration);
   await pg.exec(studyBatchMigration);
+
+  // Both plain and PR 219 composite GIN indexes must survive/recreate, and
+  // pages.search must retain PR 219's MAIN storage.
+  const pageIndexes = await pg.query<{ indexname: string; indexdef: string }>(
+    `select indexname, indexdef
+     from pg_indexes
+     where schemaname = 'public' and tablename = 'pages'
+     order by indexname`,
+  );
+  const pageIndexNames = pageIndexes.rows.map((row) => row.indexname);
+  assert.ok(pageIndexNames.includes("pages_search"), "plain pages_search GIN must be recreated");
+  assert.ok(
+    pageIndexNames.includes("pages_course_purpose_search_gin"),
+    "PR 219 pages_course_purpose_search_gin composite GIN must be recreated",
+  );
+  const compositeIndex = pageIndexes.rows.find((row) => row.indexname === "pages_course_purpose_search_gin");
+  assert.equal(
+    compositeIndex?.indexdef,
+    "CREATE INDEX pages_course_purpose_search_gin ON public.pages USING gin (course, purpose, search)",
+    "composite GIN must keep PR 219's exact name, column order, and no predicate",
+  );
+  const storage = await pg.query<{ attstorage: string }>(
+    `select attstorage from pg_attribute
+     where attrelid = 'public.pages'::regclass and attname = 'search'`,
+  );
+  assert.equal(storage.rows[0].attstorage, "m", "pages.search storage must remain MAIN ('m')");
 
   // Direct pharmacy_search_text normalization checks.
   const normCases: [string, string][] = [
