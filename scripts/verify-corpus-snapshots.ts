@@ -36,7 +36,7 @@ globalFixture.__corpusFixture = {
 
 const bundled = await build({
   stdin: {
-    contents: `export { manifestDigest, retrieveWorkspaceCourseEvidence, importCorpus, currentCorpusRevisions } from './lib/finals/corpus';`,
+    contents: `export { lecturePages, manifestDigest, retrieveWorkspaceCourseEvidence, importCorpus, currentCorpusRevisions } from './lib/finals/corpus';`,
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -80,11 +80,13 @@ const bundled = await build({
           contents: `
             const fixture = () => globalThis.__corpusFixture;
             function query(table, columns) {
-              const spec = { table, columns, equals: [], in: null, range: null };
+              const spec = { table, columns, equals: [], in: null, gte: [], lte: [], range: null };
               const builder = {
                 select(value) { spec.columns = value; return builder; },
                 eq(column, value) { spec.equals.push([column, value]); return builder; },
                 in(column, values) { spec.in = [column, values]; return builder; },
+                gte(column, value) { spec.gte.push([column, value]); return builder; },
+                lte(column, value) { spec.lte.push([column, value]); return builder; },
                 order() { return builder; },
                 range(from, to) { spec.range = [from, to]; return builder; },
                 async maybeSingle() {
@@ -110,6 +112,17 @@ const bundled = await build({
                 if (spec.table === "pages") {
                   const course = spec.equals.find(([column]) => column === "course")?.[1];
                   let rows = current.pages.get(String(course)) ?? [];
+                  for (const [column, value] of spec.equals) {
+                    if (column === "document_id") rows = rows.filter((row) => row.documentId === value);
+                    if (column === "purpose") rows = rows.filter((row) => row.purpose === value);
+                    if (column === "page") rows = rows.filter((row) => row.page === value);
+                  }
+                  if (spec.in) {
+                    if (spec.in[0] === "document_id") rows = rows.filter((row) => spec.in[1].includes(row.documentId));
+                    if (spec.in[0] === "purpose") rows = rows.filter((row) => spec.in[1].includes(row.purpose));
+                  }
+                  for (const [column, value] of spec.gte) if (column === "page") rows = rows.filter((row) => row.page >= value);
+                  for (const [column, value] of spec.lte) if (column === "page") rows = rows.filter((row) => row.page <= value);
                   if (spec.range) rows = rows.slice(spec.range[0], spec.range[1] + 1);
                   return { data: rows, error: null };
                 }
@@ -243,6 +256,23 @@ try {
       data.pages.map(({ documentId, page, text }) => ({ documentId, page, purpose: "teaching", text })),
     );
     return manifest;
+  }
+
+  // A cold exam build must retain page 501 without reading any unselected documents.
+  {
+    const course = "lecture-pages";
+    const data = makeData(Array.from({ length: 501 }, (_, n) => "Lecture " + (n + 1)));
+    await setupCourse(course, "fixture-revision", data);
+    const rows = globalFixture.__corpusFixture.pages.get(course)!;
+    rows.unshift({ documentId: "other", page: 1, purpose: "teaching", text: "Not selected" });
+    rows[10].purpose = "key";
+    const read = () => corpusModule.lecturePages({ course, data }, [], ["doc-1"], new AbortController().signal);
+    const result = await read();
+    assert.equal(result.pages.length, 500);
+    assert.equal(result.pages.at(-1).text, "Lecture 501");
+    assert.equal(result.revision, "fixture-revision");
+    rows.pop();
+    await assert.rejects(read(), /Full lecture text/);
   }
 
   // 1. Workspace course retrieval uses Postgres search_course_pages RPC directly

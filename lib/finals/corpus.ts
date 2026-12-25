@@ -14,7 +14,7 @@ import {
   HINT_SELECTED_SEARCH_PURPOSES,
   selectedSearchPurposes,
 } from "./search-purposes";
-import { fileAvailable } from "./files";
+import { availableFiles } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
 import { canonicalQuote, normalizedQuote, quoteMatchesSource } from "./source-quote";
@@ -384,8 +384,8 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
     pageKeys.size !== corpus.pages.length || corpus.pages.some(({ documentId, page }) => page > (catalog.get(documentId)?.pages ?? 0)))
     throw new FinalsError("The index must match every original and physical page in the course catalog.");
   if (scope.customOnly) {
-    const files = await Promise.all(scope.data.documents.map((document) => fileAvailable(scope.course, document)));
-    if (files.some((available) => !available))
+    const files = await availableFiles(scope.course, scope.data.documents);
+    if (files.some(({ available }) => !available))
       throw new FinalsError("Upload all matching course PDFs before activating the course index.", 409);
     if (!corpus.pages.some(({ text, purpose }) => purpose !== "noncontent" && text.trim()))
       throw new FinalsError("The course index must contain searchable teaching material.");
@@ -1231,13 +1231,67 @@ export async function lecturePages(scope: CorpusScope, objectives: CourseData["o
     (ids?.length ? ids.includes(d.id) : topics.has(d.group) || linked.has(d.id))
   ).map((d) => [d.id, d]));
   const manifest = await manifestDigest(data);
+  const unavailable = () => new FinalsError("Full lecture text is temporarily unavailable. Resume when the index is ready.", 503);
   const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal).catch(() => undefined);
   signal?.throwIfAborted();
-  if (!revision) throw new FinalsError("Full lecture text is temporarily unavailable. Resume when the index is ready.", 503);
+  if (!revision) throw unavailable();
   if (!docs.size) return { pages: [], revision };
-  const rows = await fetchDocumentPages(scope.course, [...docs.keys()], DEFAULT_SEARCH_PURPOSES, signal).catch(() => null);
+
+  // Exam generation needs every selected page in order, without OFFSET pagination
+  // or full-course tokenization. Batch by document/page keyset ranges of <=500 pages so
+  // PostgREST row caps never truncate large lecture sets.
+  const orderedDocs = [...docs.values()].sort((a, b) => a.id.localeCompare(b.id));
+  const count = orderedDocs.reduce((n, doc) => n + doc.pages, 0);
+  const pageBatchSize = 500;
+  type LectureBatch = { documentIds: string[]; pageStart?: number; pageEnd?: number };
+  const batchSpecs: LectureBatch[] = [];
+  let pendingIds: string[] = [];
+  let pendingCount = 0;
+  const flushPending = () => {
+    if (!pendingIds.length) return;
+    batchSpecs.push({ documentIds: pendingIds });
+    pendingIds = [];
+    pendingCount = 0;
+  };
+  for (const doc of orderedDocs) {
+    if (doc.pages > pageBatchSize) {
+      flushPending();
+      for (let start = 1; start <= doc.pages; start += pageBatchSize) {
+        batchSpecs.push({
+          documentIds: [doc.id],
+          pageStart: start,
+          pageEnd: Math.min(doc.pages, start + pageBatchSize - 1),
+        });
+      }
+      continue;
+    }
+    if (pendingIds.length && pendingCount + doc.pages > pageBatchSize) flushPending();
+    pendingIds.push(doc.id);
+    pendingCount += doc.pages;
+  }
+  flushPending();
+
+  const client = database();
+  const batches = await waitForRead(Promise.all(batchSpecs.map(async (batch) => {
+    let query = client.from("pages")
+      .select("document_id,page,purpose,body")
+      .eq("course", scope.course);
+    query = batch.documentIds.length === 1
+      ? query.eq("document_id", batch.documentIds[0])
+      : query.in("document_id", batch.documentIds);
+    if (batch.pageStart !== undefined) query = query.gte("page", batch.pageStart);
+    if (batch.pageEnd !== undefined) query = query.lte("page", batch.pageEnd);
+    query = batch.documentIds.length === 1
+      ? query.order("page")
+      : query.order("document_id").order("page");
+    const { data: batchRows, error } = await query;
+    if (error || !batchRows) throw unavailable();
+    return normalizePageRows(batchRows);
+  })), signal);
   signal?.throwIfAborted();
-  if (!rows) throw new FinalsError("Full lecture text is temporarily unavailable. Resume when the index is ready.", 503);
+  const rows = batches.flat();
+  if (rows.length !== count || (batchSpecs.length > 1 && await waitForRead(currentCorpusRevision(scope.course, manifest), signal) !== revision))
+    throw unavailable();
   const pages: Evidence[] = [];
   for (const p of rows) {
     const doc = docs.get(p.documentId);
