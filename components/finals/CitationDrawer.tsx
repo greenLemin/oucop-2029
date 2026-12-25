@@ -3,11 +3,8 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
-  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type RefObject,
@@ -35,11 +32,7 @@ import {
   resolveNextTrapFocusIndex,
 } from "@/hooks/use-modal-focus-trap";
 import { courseApi, sourceLink } from "@/lib/finals/links";
-import {
-  CitationDrawerContext,
-  type CitationDrawerContextValue,
-  type CitationRequest,
-} from "./citation-drawer-context";
+import { type CitationRequest } from "./citation-drawer-context";
 import { PdfPageCanvas } from "./PdfPageCanvas";
 import styles from "./CitationDrawer.module.css";
 
@@ -57,28 +50,6 @@ type PageTextErrorResponse = {
   error?: string;
   totalPages?: number;
 };
-
-const DESKTOP_QUERY = "(min-width: 1024px)";
-
-function subscribeDesktop(callback: () => void) {
-  if (typeof window === "undefined") return () => {};
-  const mql = window.matchMedia(DESKTOP_QUERY);
-  mql.addEventListener("change", callback);
-  window.addEventListener("resize", callback);
-  return () => {
-    mql.removeEventListener("change", callback);
-    window.removeEventListener("resize", callback);
-  };
-}
-
-function getDesktopSnapshot() {
-  if (typeof window === "undefined") return true;
-  return window.matchMedia(DESKTOP_QUERY).matches;
-}
-
-function getDesktopServerSnapshot() {
-  return true;
-}
 
 function hasOpenTopLayer() {
   if (typeof document === "undefined") return false;
@@ -212,20 +183,37 @@ const MIN_ZOOM = 70;
 const MAX_ZOOM = 175;
 const ZOOM_STEP = 15;
 
-export function CitationDrawerProvider({ children }: { children: ReactNode }) {
-  const isDesktop = useSyncExternalStore(
-    subscribeDesktop,
-    getDesktopSnapshot,
-    getDesktopServerSnapshot,
-  );
-  const [activeCitation, setActiveCitation] = useState<CitationRequest | null>(null);
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageInput, setPageInput] = useState("1");
+export type CitationDrawerProps = {
+  activeCitation: CitationRequest;
+  currentPage: number;
+  openNonce: number;
+  isDesktop: boolean;
+  onPageChange: (page: number) => void;
+  onDrawerWidthChange: (widthPct: number) => void;
+  onClose: () => void;
+};
+
+export default function CitationDrawer({
+  activeCitation,
+  currentPage,
+  openNonce,
+  isDesktop,
+  onPageChange,
+  onDrawerWidthChange,
+  onClose,
+}: CitationDrawerProps) {
+  const [pageInputState, setPageInputState] = useState<{ page: number; value: string }>(() => ({
+    page: currentPage,
+    value: String(currentPage),
+  }));
   const [totalPagesState, setTotalPagesState] = useState<DocumentTotalState>(null);
-  const [tab, setTab] = useState<CitationTab>("pdf");
+  const [tabState, setTabState] = useState<{ nonce: number; tab: CitationTab }>({
+    nonce: openNonce,
+    tab: "pdf",
+  });
   const [zoom, setZoom] = useState(100);
-  const [drawerWidthPct, setDrawerWidthPct] = useState(48);
   const [pdfUnavailable, setPdfUnavailable] = useState<{
+    nonce: number;
     key: string;
     message: string;
   } | null>(null);
@@ -235,8 +223,6 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     error?: string;
   } | null>(null);
 
-  const triggerRef = useRef<HTMLElement | null>(null);
-  const pendingFocusRef = useRef<HTMLElement | null>(null);
   const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const desktopCloseButtonRef = useRef<HTMLButtonElement | null>(null);
   const desktopAsideRef = useRef<HTMLElement | null>(null);
@@ -244,69 +230,41 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
   const pdfTabRef = useRef<HTMLButtonElement | null>(null);
   const textTabRef = useRef<HTMLButtonElement | null>(null);
 
-  const docKey = activeCitation
-    ? `${activeCitation.course}::${activeCitation.documentId}`
-    : "";
-  const pageKey = activeCitation ? `${docKey}::${currentPage}` : "";
+  const docKey = `${activeCitation.course}::${activeCitation.documentId}`;
+  const pageKey = `${docKey}::${currentPage}`;
+  const tab: CitationTab = tabState.nonce === openNonce ? tabState.tab : "pdf";
+  const pageInput =
+    pageInputState.page === currentPage ? pageInputState.value : String(currentPage);
   const activePageText = pageTextState?.key === pageKey ? pageTextState : null;
   const totalPages = totalPagesState?.key === docKey ? totalPagesState.total : null;
   const resolvedTotalPages = totalPages ?? activePageText?.data?.totalPages ?? null;
 
-  const closeCitation = useCallback(() => {
-    const trigger = triggerRef.current;
-    triggerRef.current = null;
-    if (trigger) pendingFocusRef.current = trigger;
-    setActiveCitation(null);
-  }, []);
-
-  const openCitation = useCallback(
-    (request: CitationRequest, trigger?: HTMLElement | null) => {
-      const targetTrigger =
-        trigger ??
-        (typeof document !== "undefined" && document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null);
-      if (targetTrigger && !targetTrigger.closest("[data-citation-drawer]")) {
-        triggerRef.current = targetTrigger;
-      }
-      const requestDocKey = `${request.course}::${request.documentId}`;
-      const knownTotal =
-        totalPagesState?.key === requestDocKey ? totalPagesState.total : null;
-      const requestedPage =
-        request.page && Number.isInteger(request.page) && request.page > 0 ? request.page : 1;
-      const nextPage = clampPageNumber(requestedPage, knownTotal);
-      pendingFocusRef.current = null;
-      setActiveCitation(request);
-      setCurrentPage(nextPage);
-      setPageInput(String(nextPage));
-      setTab("pdf");
-      setPdfUnavailable(null);
+  const setTab = useCallback(
+    (nextTab: CitationTab) => {
+      setTabState({ nonce: openNonce, tab: nextTab });
     },
-    [totalPagesState],
+    [openNonce],
   );
 
-  // Restore focus to the triggering pill after the drawer (and modal top layer) unmounts.
-  useEffect(() => {
-    if (activeCitation) return;
-    const trigger = pendingFocusRef.current;
-    if (!trigger) return;
-    pendingFocusRef.current = null;
-    if (trigger.isConnected) trigger.focus();
-  }, [activeCitation]);
+  const setPageInput = useCallback(
+    (value: string) => {
+      setPageInputState({ page: currentPage, value });
+    },
+    [currentPage],
+  );
 
   // Move focus into the drawer when opened or when the desktop split view mounts after a breakpoint toggle.
   useEffect(() => {
-    if (!activeCitation) return;
     const target = isDesktop ? desktopCloseButtonRef : closeButtonRef;
     const frame = window.requestAnimationFrame(() => {
       target.current?.focus();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [activeCitation, isDesktop]);
+  }, [activeCitation, openNonce, isDesktop]);
 
   // Desktop split view is non-modal; Escape only closes it when focus is in the drawer or resize handle.
   useEffect(() => {
-    if (!activeCitation || !isDesktop) return;
+    if (!isDesktop) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || hasOpenTopLayer()) return;
       if (
@@ -320,15 +278,14 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
         return;
       }
       event.preventDefault();
-      closeCitation();
+      onClose();
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [activeCitation, isDesktop, closeCitation]);
+  }, [isDesktop, onClose]);
 
   // Fetch indexed CoursePage text for Page text tab and 404 fallback
   useEffect(() => {
-    if (!activeCitation) return;
     const controller = new AbortController();
     const requestDocKey = `${activeCitation.course}::${activeCitation.documentId}`;
     const requestKey = `${requestDocKey}::${currentPage}`;
@@ -346,8 +303,8 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
       setTotalPagesState((prev) => mergeDocumentTotal(prev, requestDocKey, total));
       const clamped = clampPageNumber(currentPage, total);
       if (clamped !== currentPage) {
-        setCurrentPage(clamped);
-        setPageInput(String(clamped));
+        onPageChange(clamped);
+        setPageInputState({ page: clamped, value: String(clamped) });
       }
     };
 
@@ -379,21 +336,21 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
       });
 
     return () => controller.abort();
-  }, [activeCitation, currentPage]);
+  }, [activeCitation, currentPage, onPageChange]);
 
   const goToPage = useCallback(
     (next: number) => {
       const clamped = clampPageNumber(next, resolvedTotalPages);
-      setCurrentPage(clamped);
-      setPageInput(String(clamped));
+      onPageChange(clamped);
+      setPageInputState({ page: clamped, value: String(clamped) });
     },
-    [resolvedTotalPages],
+    [resolvedTotalPages, onPageChange],
   );
 
   const handlePdfError = useCallback(
     (error: { status?: number; message: string }) => {
-      if (!docKey) return;
       setPdfUnavailable({
+        nonce: openNonce,
         key: docKey,
         message:
           error.status === 404
@@ -402,20 +359,20 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
       });
       setTab("text");
     },
-    [docKey],
+    [docKey, openNonce, setTab],
   );
 
   const handleTotalPages = useCallback(
     (total: number) => {
-      if (!docKey || !Number.isInteger(total) || total < 1) return;
+      if (!Number.isInteger(total) || total < 1) return;
       setTotalPagesState((prev) => mergeDocumentTotal(prev, docKey, total));
       const clamped = clampPageNumber(currentPage, total);
       if (clamped !== currentPage) {
-        setCurrentPage(clamped);
-        setPageInput(String(clamped));
+        onPageChange(clamped);
+        setPageInputState({ page: clamped, value: String(clamped) });
       }
     },
-    [docKey, currentPage],
+    [docKey, currentPage, onPageChange],
   );
 
   const handleTabKeyDown = (
@@ -430,46 +387,31 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     (next === "pdf" ? pdfTabRef : textTabRef).current?.focus();
   };
 
-  const contextValue = useMemo<CitationDrawerContextValue>(
-    () => ({
-      activeCitation,
-      currentPage,
-      openCitation,
-      closeCitation,
-    }),
-    [activeCitation, currentPage, openCitation, closeCitation],
+  const activePdfUnavailable =
+    pdfUnavailable?.nonce === openNonce && pdfUnavailable.key === docKey ? pdfUnavailable : null;
+  const resolvedTitle =
+    activePageText?.data?.title || activeCitation.label || "Course document";
+  const pdfBaseUrl = sourceLink(activeCitation.course, {
+    documentId: activeCitation.documentId,
+    page: null,
+    label: resolvedTitle,
+  });
+  const pdfPageUrl = sourceLink(activeCitation.course, {
+    documentId: activeCitation.documentId,
+    page: currentPage,
+    label: resolvedTitle,
+  });
+  const downloadUrl = sourceLink(
+    activeCitation.course,
+    {
+      documentId: activeCitation.documentId,
+      page: null,
+      label: resolvedTitle,
+    },
+    true,
   );
 
-  const activePdfUnavailable = pdfUnavailable?.key === docKey ? pdfUnavailable : null;
-  const resolvedTitle =
-    activePageText?.data?.title || activeCitation?.label || "Course document";
-  const pdfBaseUrl = activeCitation
-    ? sourceLink(activeCitation.course, {
-        documentId: activeCitation.documentId,
-        page: null,
-        label: resolvedTitle,
-      })
-    : "";
-  const pdfPageUrl = activeCitation
-    ? sourceLink(activeCitation.course, {
-        documentId: activeCitation.documentId,
-        page: currentPage,
-        label: resolvedTitle,
-      })
-    : "";
-  const downloadUrl = activeCitation
-    ? sourceLink(
-        activeCitation.course,
-        {
-          documentId: activeCitation.documentId,
-          page: null,
-          label: resolvedTitle,
-        },
-        true,
-      )
-    : "";
-
-  const drawerContent = activeCitation ? (
+  const drawerContent = (
     <div className={styles.drawerSurface} data-citation-drawer="true">
       {/* Header */}
       <header className={styles.header}>
@@ -544,7 +486,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
               className={styles.iconAction}
               aria-label="Close PDF drawer"
               title="Close (Esc)"
-              onClick={closeCitation}
+              onClick={onClose}
             >
               <X size={16} aria-hidden="true" />
             </button>
@@ -696,83 +638,66 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
         </div>
       </div>
     </div>
-  ) : null;
+  );
 
-  const isOpen = Boolean(activeCitation);
-  const shellStyle =
-    isOpen && isDesktop
-      ? ({ "--citation-drawer-width": `${drawerWidthPct}%` } as CSSProperties)
-      : undefined;
+  if (isDesktop) {
+    return (
+      <div className={styles.desktopOverlay}>
+        <ResizablePanelGroup
+          orientation="horizontal"
+          className={styles.desktopGroup}
+          onLayoutChange={(layout) => {
+            const pct = layout["citation-drawer-panel"];
+            if (typeof pct === "number" && pct >= 25 && pct <= 75) {
+              onDrawerWidthChange(pct);
+            }
+          }}
+        >
+          <ResizablePanel
+            id="citation-workspace-spacer"
+            defaultSize="52%"
+            minSize="32%"
+            maxSize="72%"
+            className={styles.spacerPanel}
+          >
+            <div aria-hidden="true" />
+          </ResizablePanel>
+
+          <ResizableSeparator
+            elementRef={desktopResizeHandleRef}
+            className={styles.resizeHandle}
+            aria-label="Resize PDF drawer"
+          >
+            <div className={styles.resizePill} />
+          </ResizableSeparator>
+
+          <ResizablePanel
+            id="citation-drawer-panel"
+            defaultSize="48%"
+            minSize="28%"
+            maxSize="68%"
+            className={styles.drawerPanel}
+          >
+            <aside
+              ref={desktopAsideRef}
+              tabIndex={-1}
+              aria-label="PDF verification drawer"
+              style={{ height: "100%", width: "100%" }}
+            >
+              {drawerContent}
+            </aside>
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      </div>
+    );
+  }
 
   return (
-    <CitationDrawerContext.Provider value={contextValue}>
-      <div
-        className={
-          styles.workspaceShell + (isOpen && isDesktop ? ` ${styles.workspaceShellOpen}` : "")
-        }
-        style={shellStyle}
-      >
-        {children}
-      </div>
-
-      {isOpen && isDesktop && (
-        <div className={styles.desktopOverlay}>
-          <ResizablePanelGroup
-            orientation="horizontal"
-            className={styles.desktopGroup}
-            onLayoutChange={(layout) => {
-              const pct = layout["citation-drawer-panel"];
-              if (typeof pct === "number" && pct >= 25 && pct <= 75) {
-                setDrawerWidthPct(pct);
-              }
-            }}
-          >
-            <ResizablePanel
-              id="citation-workspace-spacer"
-              defaultSize="52%"
-              minSize="32%"
-              maxSize="72%"
-              className={styles.spacerPanel}
-            >
-              <div aria-hidden="true" />
-            </ResizablePanel>
-
-            <ResizableSeparator
-              elementRef={desktopResizeHandleRef}
-              className={styles.resizeHandle}
-              aria-label="Resize PDF drawer"
-            >
-              <div className={styles.resizePill} />
-            </ResizableSeparator>
-
-            <ResizablePanel
-              id="citation-drawer-panel"
-              defaultSize="48%"
-              minSize="28%"
-              maxSize="68%"
-              className={styles.drawerPanel}
-            >
-              <aside
-                ref={desktopAsideRef}
-                tabIndex={-1}
-                aria-label="PDF verification drawer"
-                style={{ height: "100%", width: "100%" }}
-              >
-                {drawerContent}
-              </aside>
-            </ResizablePanel>
-          </ResizablePanelGroup>
-        </div>
-      )}
-
-      {isOpen && !isDesktop && drawerContent && (
-        <MobileCitationDialog
-          onClose={closeCitation}
-          initialFocusRef={closeButtonRef}
-        >
-          {drawerContent}
-        </MobileCitationDialog>
-      )}
-    </CitationDrawerContext.Provider>
+    <MobileCitationDialog
+      onClose={onClose}
+      initialFocusRef={closeButtonRef}
+    >
+      {drawerContent}
+    </MobileCitationDialog>
   );
 }

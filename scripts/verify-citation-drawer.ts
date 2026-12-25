@@ -7,6 +7,7 @@ import {
 } from "../hooks/use-modal-focus-trap";
 import {
   clampPageNumber,
+  extractPdfLoadError,
   isDrawerEscapeFocus,
   mergeDocumentTotal,
   nextCitationTab,
@@ -96,6 +97,79 @@ assert.equal(nextCitationTab("text", "Home"), "pdf");
 assert.equal(nextCitationTab("pdf", "End"), "text");
 assert.equal(nextCitationTab("pdf", "Tab"), null);
 assert.equal(nextCitationTab("pdf", "Escape"), null);
+
+// 2b. PDF.js error status extraction for range-streamed documents
+assert.deepEqual(
+  extractPdfLoadError(
+    Object.assign(new Error('Missing PDF "https://app.example/file.pdf".'), {
+      name: "MissingPDFException",
+    }),
+  ),
+  {
+    status: 404,
+    message: 'Missing PDF "https://app.example/file.pdf".',
+  },
+  "MissingPDFException maps to HTTP 404",
+);
+assert.deepEqual(
+  extractPdfLoadError({ name: "MissingPDFException" }),
+  {
+    status: 404,
+    message: "This PDF isn’t available yet.",
+  },
+  "MissingPDFException without message falls back to friendly 404 message",
+);
+assert.deepEqual(
+  extractPdfLoadError(
+    Object.assign(new Error("Unexpected server response (503)."), {
+      name: "UnexpectedResponseException",
+      status: 503,
+    }),
+  ),
+  {
+    status: 503,
+    message: "Unexpected server response (503).",
+  },
+  "UnexpectedResponseException preserves numeric HTTP status",
+);
+assert.deepEqual(
+  extractPdfLoadError(
+    Object.assign(new Error("Unexpected server response (404)."), {
+      name: "ResponseException",
+      status: 404,
+      missing: true,
+    }),
+  ),
+  {
+    status: 404,
+    message: "Unexpected server response (404).",
+  },
+  "pdfjs-dist v6 ResponseException preserves status 404",
+);
+assert.deepEqual(
+  extractPdfLoadError(
+    Object.assign(new Error("Missing local PDF"), {
+      name: "ResponseException",
+      status: 0,
+      missing: true,
+    }),
+  ),
+  {
+    status: 404,
+    message: "Missing local PDF",
+  },
+  "ResponseException with missing=true and status=0 maps to 404",
+);
+assert.deepEqual(
+  extractPdfLoadError(new Error("Network error")),
+  { message: "Network error" },
+  "generic Error omits status while preserving message",
+);
+assert.deepEqual(
+  extractPdfLoadError("unexpected"),
+  { message: "Could not render this PDF right now." },
+  "non-object errors fall back safely",
+);
 
 // 3. Focus trap eligibility and boundary wrap when Page text is the active tab.
 // This mirrors the PDF tab (tabIndex=-1, still matching button:not([disabled])) being excluded.

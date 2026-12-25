@@ -3,13 +3,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
-import { clampPageNumber } from "@/lib/finals/citation-navigation";
+import {
+  clampPageNumber,
+  extractPdfLoadError,
+  type PdfLoadError,
+} from "@/lib/finals/citation-navigation";
 import styles from "./CitationDrawer.module.css";
-
-type PdfLoadError = {
-  status?: number;
-  message: string;
-};
 
 type LoadedDocument = {
   url: string;
@@ -58,30 +57,11 @@ export function PdfPageCanvas({
 
   useEffect(() => {
     let active = true;
-    const controller = new AbortController();
     let loadingTask: PDFDocumentLoadingTask | null = null;
     let openedPdf: PDFDocumentProxy | null = null;
 
     async function loadDocument() {
       try {
-        const response = await fetch(pdfUrl, { signal: controller.signal });
-        if (!response.ok) {
-          let message = "This PDF isn’t available yet.";
-          try {
-            const payload = (await response.json()) as { error?: string };
-            if (payload?.error) message = payload.error;
-          } catch {
-            // Non-JSON error body
-          }
-          if (active) {
-            setLoaded(null);
-            onLoadErrorRef.current({ status: response.status, message });
-          }
-          return;
-        }
-        const bytes = await response.arrayBuffer();
-        if (!active) return;
-
         const [pdfjs, worker] = await Promise.all([
           import("pdfjs-dist"),
           import("pdfjs-dist/build/pdf.worker.min.mjs?url"),
@@ -89,7 +69,12 @@ export function PdfPageCanvas({
         if (!active) return;
 
         pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
-        loadingTask = pdfjs.getDocument({ data: new Uint8Array(bytes) });
+        loadingTask = pdfjs.getDocument({
+          url: pdfUrl,
+          disableAutoFetch: true,
+          disableStream: true,
+          rangeChunkSize: 65536,
+        });
         const pdf = await loadingTask.promise;
         openedPdf = pdf;
         if (!active) {
@@ -100,11 +85,12 @@ export function PdfPageCanvas({
         setRenderError(null);
         setLoaded({ url: pdfUrl, pdf });
       } catch (cause) {
-        if (!active || controller.signal.aborted) return;
-        const message =
-          cause instanceof Error ? cause.message : "Could not render this PDF right now.";
+        if (!active) return;
+        if (cause && typeof cause === "object" && "name" in cause && cause.name === "AbortException") {
+          return;
+        }
         setLoaded(null);
-        onLoadErrorRef.current({ message });
+        onLoadErrorRef.current(extractPdfLoadError(cause));
       }
     }
 
@@ -112,7 +98,6 @@ export function PdfPageCanvas({
 
     return () => {
       active = false;
-      controller.abort();
       if (openedPdf) {
         void openedPdf.cleanup();
       }

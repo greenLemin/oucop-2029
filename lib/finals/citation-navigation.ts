@@ -54,6 +54,42 @@ export function isDrawerEscapeFocus(
   );
 }
 
+export type PdfLoadError = {
+  status?: number;
+  message: string;
+};
+
+export function extractPdfLoadError(cause: unknown): PdfLoadError {
+  let status: number | undefined;
+  let message = "Could not render this PDF right now.";
+
+  if (cause && typeof cause === "object") {
+    const record = cause as {
+      name?: unknown;
+      status?: unknown;
+      missing?: unknown;
+      message?: unknown;
+    };
+    if (
+      typeof record.status === "number" &&
+      Number.isFinite(record.status) &&
+      record.status > 0
+    ) {
+      status = record.status;
+    } else if (record.name === "MissingPDFException" || record.missing === true) {
+      status = 404;
+    }
+
+    if (typeof record.message === "string" && record.message.trim()) {
+      message = record.message;
+    } else if (status === 404) {
+      message = "This PDF isn’t available yet.";
+    }
+  }
+
+  return status !== undefined ? { status, message } : { message };
+}
+
 export function clampPageNumber(
   page: number,
   totalPages?: number | null,

@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono, Lora } from "next/font/google";
 import { AppearanceSync } from "@/components/finals/Appearance";
-import { CitationDrawerProvider } from "@/components/finals/CitationDrawer";
+import { CitationDrawerProvider } from "@/components/finals/CitationDrawerProvider";
 import { themeBootstrap } from "@/components/finals/theme-preference";
 import "./globals.css";
 

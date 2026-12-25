@@ -25,6 +25,10 @@ const FORBIDDEN_SSR_RENDERERS = [
     name: "react-markdown",
     pattern: /remarkRehypeOptions|react-markdown/,
   },
+  {
+    name: "react-resizable-panels",
+    pattern: /react-resizable-panels|data-separator|data-panel/,
+  },
 ];
 const modules = [];
 
