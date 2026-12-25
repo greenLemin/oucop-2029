@@ -364,6 +364,34 @@ assert.match(
   verifyRunner,
   /verify:guest-practice[\s\S]*scripts\/verify-guest-practice\.ts/,
 );
+assert.match(
+  verifyRunner,
+  /verify:provider-transport[\s\S]*scripts\/verify-provider-transport\.ts/,
+);
+for (const studyScript of [
+  "verify-pk-finals.ts",
+  "verify-public-health.ts",
+  "verify-guest-merge.ts",
+  "verify-guest-review-remap.ts",
+  "verify-question-report-polling.ts",
+  "verify-guest-step-store.ts",
+  "verify-chat-upload-deletion.ts",
+]) {
+  assert.ok(
+    verifyRunner.includes(`scripts/${studyScript}`),
+    `verify:ai-exam runs ${studyScript} from verify:study`,
+  );
+}
+assert.match(
+  verifyRunner,
+  /--max-warnings=0/,
+  "verify:ai-exam enforces zero ESLint warnings",
+);
+assert.match(
+  verifyRunner,
+  /VERIFY_CHECK_TIMEOUT_MS/,
+  "verify:ai-exam exposes a per-check timeout override",
+);
 
 assert.match(desk, /deltaBufferRef\.current \+= d\.text;\s*scheduleStreamFlush\(\);/);
 assert.match(desk, /summaryBufferRef\.current \+= d\.text;\s*else reasoningBufferRef\.current \+= d\.text;\s*scheduleStreamFlush\(\);/);

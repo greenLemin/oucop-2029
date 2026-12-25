@@ -6,15 +6,30 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
-const binDir = path.join(repoRoot, "node_modules", ".bin");
-const isWindows = process.platform === "win32";
+const DEFAULT_CHECK_TIMEOUT_MS = 15 * 60 * 1000;
 
-function resolveBin(name) {
-  if (name === "node") {
-    return process.execPath;
+// Invoke local package CLIs through Node so spawning works on Windows without a
+// shell (and without Node's .cmd-without-shell deprecation/EINVAL behavior).
+const LOCAL_JS_BINS = new Map([
+  ["tsc", ["node_modules", "typescript", "bin", "tsc"]],
+  ["eslint", ["node_modules", "eslint", "bin", "eslint.js"]],
+  ["tsx", ["node_modules", "tsx", "dist", "cli.mjs"]],
+  ["vite", ["node_modules", "vite", "bin", "vite.js"]],
+  ["wrangler", ["node_modules", "wrangler", "bin", "wrangler.js"]],
+]);
+
+function resolveCommand(check) {
+  if (check.bin === "node") {
+    return { command: process.execPath, args: check.args, probePath: null };
   }
-  const executable = isWindows ? `${name}.cmd` : name;
-  return path.join(binDir, executable);
+  const entryParts = LOCAL_JS_BINS.get(check.bin);
+  if (!entryParts) {
+    throw new Error(
+      `Unsupported verification binary "${check.bin}". Add its Node entry point to LOCAL_JS_BINS.`,
+    );
+  }
+  const entryPath = path.join(repoRoot, ...entryParts);
+  return { command: process.execPath, args: [entryPath, ...check.args], probePath: entryPath };
 }
 
 const STATIC_CHECKS = [
@@ -227,7 +242,8 @@ Options:
   -h, --help            Show this help message
 
 Environment:
-  VERIFY_CONCURRENCY    Default concurrency override (set to 1 for serial debugging)`);
+  VERIFY_CONCURRENCY        Default concurrency override (set to 1 for serial debugging)
+  VERIFY_CHECK_TIMEOUT_MS   Per-check timeout in ms (default: ${DEFAULT_CHECK_TIMEOUT_MS})`);
 }
 
 function parsePositiveInt(raw, label) {
@@ -240,12 +256,13 @@ function parsePositiveInt(raw, label) {
 function parseArgs(argv) {
   let stage = "all";
   let concurrencyOverride = null;
+  let timeoutOverride = null;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "-h" || arg === "--help") {
       printUsage();
-      process.exit(0);
+      return null;
     } else if (arg.startsWith("--stage=")) {
       stage = arg.slice("--stage=".length);
     } else if (arg === "--stage") {
@@ -286,22 +303,53 @@ function parseArgs(argv) {
     concurrency = parsePositiveInt(process.env.VERIFY_CONCURRENCY, "VERIFY_CONCURRENCY");
   }
 
-  return { stage, concurrency };
+  let timeoutMs = DEFAULT_CHECK_TIMEOUT_MS;
+  if (timeoutOverride !== null) {
+    timeoutMs = timeoutOverride;
+  } else if (
+    process.env.VERIFY_CHECK_TIMEOUT_MS !== undefined &&
+    process.env.VERIFY_CHECK_TIMEOUT_MS !== ""
+  ) {
+    timeoutMs = parsePositiveInt(process.env.VERIFY_CHECK_TIMEOUT_MS, "VERIFY_CHECK_TIMEOUT_MS");
+  }
+
+  return { stage, concurrency, timeoutMs };
 }
 
 function formatSeconds(ms) {
   return `${(ms / 1000).toFixed(2)}s`;
 }
 
-function runCheck(check, runStartMs) {
+function runCheck(check, runStartMs, timeoutMs) {
   return new Promise((resolve) => {
     const startOffsetMs = performance.now() - runStartMs;
     const startedAt = performance.now();
-    const commandPath = resolveBin(check.bin);
-
-    if (check.bin !== "node" && !existsSync(commandPath)) {
+    let commandInfo;
+    try {
+      commandInfo = resolveCommand(check);
+    } catch (error) {
       const durationMs = performance.now() - startedAt;
-      const stderr = `Missing local binary: ${commandPath}. Run "npm ci" first.`;
+      console.log(
+        `[FAIL] ${check.name} (${check.phase}) in ${formatSeconds(durationMs)} — ${error.message}`,
+      );
+      resolve({
+        ...check,
+        status: "FAIL",
+        exitCode: 127,
+        signal: null,
+        timedOut: false,
+        timeoutMs,
+        startOffsetMs,
+        durationMs,
+        stdout: "",
+        stderr: error.message,
+      });
+      return;
+    }
+
+    if (commandInfo.probePath && !existsSync(commandInfo.probePath)) {
+      const durationMs = performance.now() - startedAt;
+      const stderr = `Missing local binary: ${commandInfo.probePath}. Run "npm ci" first.`;
       console.log(
         `[FAIL] ${check.name} (${check.phase}) in ${formatSeconds(durationMs)} — binary not found`,
       );
@@ -310,6 +358,8 @@ function runCheck(check, runStartMs) {
         status: "FAIL",
         exitCode: 127,
         signal: null,
+        timedOut: false,
+        timeoutMs,
         startOffsetMs,
         durationMs,
         stdout: "",
@@ -321,11 +371,12 @@ function runCheck(check, runStartMs) {
     const stdoutChunks = [];
     const stderrChunks = [];
     let settled = false;
+    let timedOut = false;
+    let timeoutTimer = null;
 
-    const child = spawn(commandPath, check.args, {
+    const child = spawn(commandInfo.command, commandInfo.args, {
       cwd: repoRoot,
       env: process.env,
-      shell: isWindows && check.bin !== "node",
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -341,33 +392,51 @@ function runCheck(check, runStartMs) {
         return;
       }
       settled = true;
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+      }
       const durationMs = performance.now() - startedAt;
       const stdout = Buffer.concat(stdoutChunks).toString("utf8");
       let stderr = Buffer.concat(stderrChunks).toString("utf8");
       if (spawnError) {
         stderr = stderr ? `${stderr}\n${spawnError.message}` : spawnError.message;
       }
-      const passed = exitCode === 0 && signal === null && !spawnError;
+      if (timedOut) {
+        const timeoutMessage = `Timed out after ${formatSeconds(timeoutMs)}.`;
+        stderr = stderr ? `${stderr}\n${timeoutMessage}` : timeoutMessage;
+      }
+      const passed = !timedOut && exitCode === 0 && signal === null && !spawnError;
       const status = passed ? "PASS" : "FAIL";
       const suffix = passed
         ? ""
-        : signal
-          ? ` (signal ${signal})`
-          : ` (exit ${exitCode ?? 1})`;
+        : timedOut
+          ? ` (timed out after ${formatSeconds(timeoutMs)})`
+          : signal
+            ? ` (signal ${signal})`
+            : ` (exit ${exitCode ?? 1})`;
       console.log(
         `[${status}] ${check.name} (${check.phase}) in ${formatSeconds(durationMs)}${suffix}`,
       );
       resolve({
         ...check,
         status,
-        exitCode: passed ? 0 : (exitCode ?? 1),
+        exitCode: passed ? 0 : timedOut ? 124 : (exitCode ?? 1),
         signal,
+        timedOut,
+        timeoutMs,
         startOffsetMs,
         durationMs,
         stdout,
         stderr,
       });
     };
+
+    if (timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, timeoutMs);
+    }
 
     child.on("error", (error) => {
       finalize(1, null, error);
@@ -378,7 +447,7 @@ function runCheck(check, runStartMs) {
   });
 }
 
-async function runPool(checks, concurrency, runStartMs) {
+async function runPool(checks, concurrency, runStartMs, timeoutMs) {
   const results = new Array(checks.length);
   let nextIndex = 0;
   const workerCount = Math.min(concurrency, checks.length);
@@ -390,7 +459,7 @@ async function runPool(checks, concurrency, runStartMs) {
         return;
       }
       nextIndex += 1;
-      results[current] = await runCheck(checks[current], runStartMs);
+      results[current] = await runCheck(checks[current], runStartMs, timeoutMs);
     }
   }
 
@@ -406,6 +475,8 @@ function makeSkippedResults(checks, reason) {
       status: "SKIP",
       exitCode: null,
       signal: null,
+      timedOut: false,
+      timeoutMs: 0,
       startOffsetMs: null,
       durationMs: 0,
       stdout: "",
@@ -455,9 +526,11 @@ function printSummary(results, totalDurationMs) {
   if (failed.length > 0) {
     console.error(`\n=== Failures (${failed.length}) ===`);
     for (const failure of failed) {
-      const reason = failure.signal
-        ? `signal ${failure.signal}`
-        : `exit code ${failure.exitCode}`;
+      const reason = failure.timedOut
+        ? `timed out after ${formatSeconds(failure.timeoutMs)}`
+        : failure.signal
+          ? `signal ${failure.signal}`
+          : `exit code ${failure.exitCode}`;
       console.error(`\n--- ${failure.name} (${failure.phase}, ${reason}) ---`);
       const stdout = failure.stdout.trim();
       const stderr = failure.stderr.trim();
@@ -483,48 +556,56 @@ async function main() {
   } catch (error) {
     console.error(`Error: ${error.message}`);
     printUsage();
-    process.exit(2);
+    process.exitCode = 2;
+    return;
+  }
+  if (options === null) {
+    return;
   }
 
-  const { stage, concurrency } = options;
+  const { stage, concurrency, timeoutMs } = options;
   const phase3Concurrency = Math.min(concurrency, PHASE3_MAX_CONCURRENCY);
   const runStartMs = performance.now();
   const allResults = [];
 
   console.log(
-    `Running verification stage "${stage}" (concurrency=${concurrency}, dist concurrency=${phase3Concurrency})`,
+    `Running verification stage "${stage}" (concurrency=${concurrency}, dist concurrency=${phase3Concurrency}, check timeout=${formatSeconds(timeoutMs)})`,
   );
 
   if (stage === "static") {
     const [typecheck, ...restStatic] = STATIC_CHECKS;
-    allResults.push(await runCheck(typecheck, runStartMs));
+    allResults.push(await runCheck(typecheck, runStartMs, timeoutMs));
     if (restStatic.length > 0) {
-      allResults.push(...(await runPool(restStatic, concurrency, runStartMs)));
+      allResults.push(...(await runPool(restStatic, concurrency, runStartMs, timeoutMs)));
     }
   } else if (stage === "offline") {
-    allResults.push(...(await runPool(OFFLINE_CHECKS, concurrency, runStartMs)));
+    allResults.push(...(await runPool(OFFLINE_CHECKS, concurrency, runStartMs, timeoutMs)));
   } else if (stage === "build") {
-    allResults.push(...(await runPool(BUILD_CHECKS, 1, runStartMs)));
+    allResults.push(...(await runPool(BUILD_CHECKS, 1, runStartMs, timeoutMs)));
   } else if (stage === "dist") {
-    allResults.push(...(await runPool(DIST_CHECKS, phase3Concurrency, runStartMs)));
+    allResults.push(
+      ...(await runPool(DIST_CHECKS, phase3Concurrency, runStartMs, timeoutMs)),
+    );
   } else {
     // Phase 1: Run tsc --noEmit first at t=0 for ~7s feedback, then lint + all offline suites in parallel
     console.log("\n-- Phase 1: Static & offline checks --");
     const [typecheck, ...restStatic] = STATIC_CHECKS;
-    allResults.push(await runCheck(typecheck, runStartMs));
+    allResults.push(await runCheck(typecheck, runStartMs, timeoutMs));
     const phase1PoolChecks = [...restStatic, ...OFFLINE_CHECKS];
-    allResults.push(...(await runPool(phase1PoolChecks, concurrency, runStartMs)));
+    allResults.push(...(await runPool(phase1PoolChecks, concurrency, runStartMs, timeoutMs)));
 
     // Phase 2: Build dist/server and dist/client
     console.log("\n-- Phase 2: Build --");
-    const phase2Results = await runPool(BUILD_CHECKS, 1, runStartMs);
+    const phase2Results = await runPool(BUILD_CHECKS, 1, runStartMs, timeoutMs);
     allResults.push(...phase2Results);
 
     // Phase 3: Build-artifact checks (only when Phase 2 succeeded)
     console.log("\n-- Phase 3: Build-artifact (dist/) checks --");
     const buildPassed = phase2Results.every((r) => r.status === "PASS");
     if (buildPassed) {
-      allResults.push(...(await runPool(DIST_CHECKS, phase3Concurrency, runStartMs)));
+      allResults.push(
+        ...(await runPool(DIST_CHECKS, phase3Concurrency, runStartMs, timeoutMs)),
+      );
     } else {
       allResults.push(
         ...makeSkippedResults(DIST_CHECKS, "Skipped because Phase 2 (build) failed"),
@@ -536,7 +617,7 @@ async function main() {
   printSummary(allResults, totalDurationMs);
 
   const hasFailure = allResults.some((r) => r.status === "FAIL");
-  process.exit(hasFailure ? 1 : 0);
+  process.exitCode = hasFailure ? 1 : 0;
 }
 
 await main();

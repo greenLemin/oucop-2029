@@ -15,9 +15,9 @@ Run the full 31-check verification gate before opening a pull request:
 npm run verify:ai-exam
 ```
 
-`npm run verify:ai-exam` invokes `node scripts/run-verify.mjs`, which runs all 31 checks across three phases using local binaries from `node_modules/.bin`:
+`npm run verify:ai-exam` invokes `node scripts/run-verify.mjs`, which runs all 31 checks across three phases using local package CLIs invoked through Node from `node_modules` (no shell):
 
-1. **Phase 1 (Static and offline)** — Starts `tsc --noEmit` immediately alongside `eslint . --ignore-pattern dist --ignore-pattern .next --max-warnings=0` and all 23 `dist/`-independent verification suites in a bounded-concurrency worker pool.
+1. **Phase 1 (Static and offline)** — Runs `tsc --noEmit` first for fast feedback, then `eslint . --ignore-pattern dist --ignore-pattern .next --max-warnings=0` and all 23 `dist/`-independent verification suites in a bounded-concurrency worker pool.
 2. **Phase 2 (Build)** — Runs `vite build` once to produce `dist/server/` and `dist/client/`.
 3. **Phase 3 (Build-artifact checks)** — Runs the 5 `dist/`-dependent checks (`verify:worker-size`, `verify:body-caps`, `verify:waituntil-cleanup`, `verify:guest-chat-quotas`, and `wrangler deploy --dry-run`) in parallel with bounded concurrency. Phase 3 is skipped automatically if Phase 2 fails.
 
@@ -37,7 +37,7 @@ You can also run the build stage directly via `npm run build` or `node scripts/r
 
 ## Concurrency and Serial Debugging
 
-By default, `scripts/run-verify.mjs` caps concurrency at `Math.min(os.availableParallelism(), 4)` (and caps Phase 3 at 3 to bound parallel Miniflare memory usage).
+By default, `scripts/run-verify.mjs` caps concurrency at `Math.min(os.availableParallelism(), 4)` (and caps Phase 3 at 3 to bound parallel Miniflare memory usage). Each check has a 15-minute timeout; override it with `VERIFY_CHECK_TIMEOUT_MS` (milliseconds).
 
 Override concurrency with `VERIFY_CONCURRENCY` or `--concurrency=<n>`:
 
