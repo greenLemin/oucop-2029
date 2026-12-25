@@ -25,7 +25,10 @@ import {
   X,
 } from "lucide-react";
 import { parseCoursePdfHref } from "@/lib/finals/links";
-import { filterReferencedCitations } from "@/lib/chat/citations";
+import {
+  extractHighlightQuery,
+  filterReferencedCitations,
+} from "@/lib/chat/citations";
 import { SaveResponse, cardLines, type Library } from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import {
@@ -362,6 +365,9 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                             documentId: parsedPdf.documentId,
                             page: parsedPdf.page,
                             label: cleanSourceLabel(c.label) || label,
+                            highlightQuery: extractHighlightQuery(c.excerpt),
+                            // PR #220 adds CitationRequest.excerpt; include
+                            // excerpt: c.excerpt?.trim() || undefined once merged.
                           },
                           event.currentTarget,
                         )
@@ -410,6 +416,9 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                                   documentId: parsedPdf.documentId,
                                   page: parsedPdf.page,
                                   label: cleanSourceLabel(c.label) || label,
+                                  highlightQuery: extractHighlightQuery(c.excerpt),
+                                  // PR #220 adds CitationRequest.excerpt; include
+                                  // excerpt: c.excerpt?.trim() || undefined once merged.
                                 },
                                 event.currentTarget,
                               )
@@ -545,6 +554,11 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                                       label:
                                         cleanSourceLabel(result.source!.label) ||
                                         label,
+                                      highlightQuery: extractHighlightQuery(
+                                        result.source!.excerpt,
+                                      ),
+                                      // PR #220 adds CitationRequest.excerpt; include
+                                      // excerpt: result.source!.excerpt?.trim() || undefined once merged.
                                     },
                                     event.currentTarget,
                                   )

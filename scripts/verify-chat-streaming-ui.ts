@@ -32,6 +32,7 @@ import {
   resolveFollowUpAction,
 } from "../components/chat/tutor-status";
 import {
+  extractHighlightQuery,
   filterReferencedCitations,
   normalizeCitationMarkers,
 } from "../lib/chat/citations";
@@ -528,17 +529,19 @@ assert.deepEqual(
   classifyStudySyncStatus("Could not save. Check device storage."),
   {
     visible: true,
-    retryable: true,
+    retryable: false,
     tone: "error",
   },
+  "local IndexedDB save failures do not offer Retry sync",
 );
 assert.deepEqual(
   classifyStudySyncStatus("Study storage unavailable. Reload to retry."),
   {
     visible: true,
-    retryable: true,
+    retryable: false,
     tone: "error",
   },
+  "unavailable device storage tells the student to reload rather than Retry sync",
 );
 
 assert.equal(
@@ -598,6 +601,43 @@ assert.match(
   messageList,
   /chat-citation-passages[\s\S]*?Inspect cited passages[\s\S]*?parsedPdf \?[\s\S]*?onOpenCitation\(/,
   "ChatMessageList unifies cited passages inside div.chat-citations and routes course PDFs through CitationDrawer",
+);
+assert.match(
+  messageList,
+  /const displayedCitations = useMemo\([\s\S]*?filterReferencedCitations\(m\.text, m\.citations\)/,
+  "streaming citations preserve 239's referenced-citation filtering",
+);
+const citationGroupStart = messageList.indexOf('<div className="chat-citations"');
+const citationGroupEnd = messageList.indexOf("{m.quiz &&", citationGroupStart);
+assert.ok(citationGroupStart > 0 && citationGroupEnd > citationGroupStart);
+const citationGroupSource = messageList.slice(
+  citationGroupStart,
+  citationGroupEnd,
+);
+assert.doesNotMatch(
+  citationGroupSource,
+  /m\.citations/,
+  "citation pills and passages render displayedCitations, not raw m.citations",
+);
+assert.match(
+  citationGroupSource,
+  /displayedCitations\.some\(\(c\) => c\.excerpt\)[\s\S]*?displayedCitations[\s\S]*?filter\(\(c\) => c\.excerpt\)/,
+  "passages are filtered from displayedCitations with excerpts",
+);
+assert.match(
+  citationGroupSource,
+  /chat-citation-passages[\s\S]*?onOpenCitation\([\s\S]*?highlightQuery: extractHighlightQuery\(c\.excerpt\)/,
+  "passage links pass an excerpt-derived highlightQuery to CitationDrawer",
+);
+assert.equal(
+  extractHighlightQuery("“Verbatim excerpt 1”"),
+  "Verbatim excerpt 1",
+  "excerpt quote punctuation is stripped for page-text highlighting",
+);
+assert.equal(
+  extractHighlightQuery("   "),
+  undefined,
+  "blank excerpts do not produce highlight queries",
 );
 
 // 8. Citation normalization, filtering, and early inline linkification.

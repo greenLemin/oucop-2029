@@ -21,6 +21,13 @@ const CAUTION_STATUSES = new Set([
   "Sync delayed",
 ]);
 
+// desk.retry() refreshes study sync; it cannot re-run a failed local IndexedDB
+// write or reopen unavailable device storage, so these errors must not offer it.
+const LOCAL_DEVICE_STORAGE_STATUSES = new Set([
+  "Could not save. Check device storage.",
+  "Study storage unavailable. Reload to retry.",
+]);
+
 export function classifyStudySyncStatus(status: string): StudySyncStatusState {
   const normalized = status.trim();
   if (IDLE_STATUSES.has(normalized)) {
@@ -31,6 +38,9 @@ export function classifyStudySyncStatus(status: string): StudySyncStatusState {
   }
   if (CAUTION_STATUSES.has(normalized)) {
     return { visible: true, retryable: true, tone: "caution" };
+  }
+  if (LOCAL_DEVICE_STORAGE_STATUSES.has(normalized)) {
+    return { visible: true, retryable: false, tone: "error" };
   }
   return { visible: true, retryable: true, tone: "error" };
 }
