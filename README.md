@@ -39,7 +39,20 @@ Guests keep progress in browser storage. Sign-in uses verified Supabase email ac
 
 ## Data operations
 
-The initial database is populated. Apply the SQL files in `supabase/migrations` in order only on a fresh project. The historical SQLite migrations are reference material. Keep the study schema private. The privileged study_batch RPC executes server-defined PostgreSQL statements with separate bound parameters. Never accept a SQL statement from client input or grant this function to public, anon or authenticated roles.
+### Single-source migration rule and CI deploy gate
+
+All PostgreSQL schema changes — tables, indexes, functions/RPCs, generated columns, triggers, and grants — must be authored as timestamped SQL files under `supabase/migrations/` (`YYYYMMDDHHMMSS_description.sql`) and applied through CI. Never run manual DDL or RPC SQL directly against production in the Supabase SQL Editor or via out-of-band API calls, because untracked live changes cause migration drift and fail the deployment gate.
+
+Merges to `main` run `.github/workflows/deploy.yml` in strict order:
+
+1. `npm run verify:ai-exam` (build, unit/contract checks, `npm run verify:schema-parity -- --self-test`, TypeScript, ESLint, and `wrangler deploy --dry-run`).
+2. `supabase db push --yes` to apply any pending migrations from `supabase/migrations/`.
+3. `npm run verify:schema-parity` to verify live `supabase_migrations.schema_migrations`, `pg_proc` signatures, `pg_indexes`, and dual-dictionary `public.pages.search` against `supabase/migrations/`. Any pending migration, untracked live migration, missing RPC, or missing index blocks deployment.
+4. `npx wrangler deploy` to ship the Cloudflare Worker only after live schema parity passes.
+
+Configure these repository secrets in GitHub Actions (never store them in repository files or `wrangler.jsonc`): `SUPABASE_ACCESS_TOKEN`, `SUPABASE_PROJECT_REF`, `SUPABASE_DB_PASSWORD`, `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_ACCOUNT_ID`.
+
+The historical SQLite migrations are reference material. Keep the `study` schema private. The privileged `study_batch` RPC executes server-defined PostgreSQL statements with separate bound parameters. Never accept a SQL statement from client input or grant this function to `public`, `anon`, or `authenticated` roles.
 
 For a fresh import, set `P2_EXPORT` to the original outputs directory containing the upchecks and final-mock-release exports. Retain the sibling public/finals/editions directory. Run these from the checkout root with Wrangler authenticated. The OCR step requires PyMuPDF and Tesseract with English data.
 
