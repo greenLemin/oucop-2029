@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   integer,
   sqliteTable,
@@ -199,6 +200,9 @@ export const finalsGuestSteps = sqliteTable("finals_guest_steps", {
   primaryKey({ columns: [table.sessionHash, table.buildId, table.stepId] }),
   uniqueIndex("finals_guest_step_continuation").on(table.sessionHash, table.buildId, table.continuationHash),
   index("finals_guest_step_build").on(table.sessionHash, table.buildId, table.expiresAt),
+  index("finals_guest_step_result_key_expires")
+    .on(table.resultKey, table.expiresAt)
+    .where(sql`${table.resultKey} is not null`),
 ]);
 
 export const finalsAiAdmissions = sqliteTable("finals_ai_admissions", {

@@ -5,13 +5,17 @@ import {
   activeFinalsSnapshotKey,
   buildActiveFinalsPdfAllowlist,
   CHAT_UPLOAD_LEASE_MS,
+  CORPUS_SNAPSHOT_GRACE_MS,
   isCorpusSnapshotKey,
   DAILY_CRON,
   DEFAULT_STORAGE_GC_LIMITS,
+  GUEST_CHAT_TTL_MS,
   HOURLY_CRON,
   isDryRunEnabled,
   SAFE_SUBREQUEST_BUDGET,
+  STEP_SUBREQUEST_CAPS,
   reconcileFinalsR2,
+  reconcileGuestChatR2,
   REPORT_RETENTION_GRACE_MS,
   resolveGcMode,
   runStorageGc,
@@ -53,6 +57,21 @@ type ChatUploadSessionRow = {
 };
 type ChatUploadPartRow = { attachment_id: string; part_number: number; etag: string };
 type ChatVectorShardRow = { attachment_id: string; model: string; ordinal: number; object_key: string };
+type ChatThreadRow = {
+  id: string;
+  owner_id: string;
+  updated_at: number;
+  active_run_id: string | null;
+  thread_skill_ids: string;
+};
+type ChatSkillRow = { id: string; owner_id: string; updated_at: number };
+type ChatMessageRow = { id: string; thread_id: string };
+type ChatMessageReasoningRow = { message_id: string };
+type ChatRunRow = { id: string; thread_id: string };
+type ChatQuizRow = { id: string; thread_id: string };
+type ChatQuizAttemptRow = { id: string; quiz_id: string };
+type ChatCheckpointRow = { id: string; thread_id: string };
+type ChatHistoryVectorRow = { message_id: string; thread_id: string };
 type QuestionReportRow = { id: string; status: string; updated_at: number };
 type ReportSnapshotRow = { report_id: string; item: string };
 type ReportProposalRow = { report_id: string; proposal: string; created_at: number };
@@ -65,7 +84,6 @@ const PROTECTED_TABLES = [
   "finals_review_state",
   "finals_ai_calls",
   "finals_question_corrections",
-  "chat_history_vectors",
   "public.courses",
   "public.pages",
   "public.chunks",
@@ -105,6 +123,15 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
   chatUploadParts: ChatUploadPartRow[] = [];
   chatAttachmentChunks: ChatAttachmentChunkRow[] = [];
   chatVectorShards: ChatVectorShardRow[] = [];
+  chatThreads: ChatThreadRow[] = [];
+  chatSkills: ChatSkillRow[] = [];
+  chatMessages: ChatMessageRow[] = [];
+  chatMessageReasoning: ChatMessageReasoningRow[] = [];
+  chatRuns: ChatRunRow[] = [];
+  chatQuizzes: ChatQuizRow[] = [];
+  chatQuizAttempts: ChatQuizAttemptRow[] = [];
+  chatCheckpoints: ChatCheckpointRow[] = [];
+  chatHistoryVectors: ChatHistoryVectorRow[] = [];
   finalsQuestionReports: QuestionReportRow[] = [];
   finalsReportSnapshots: ReportSnapshotRow[] = [];
   finalsReportProposals: ReportProposalRow[] = [];
@@ -113,6 +140,7 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
   mutations = 0;
   requests = 0;
   onGuestActiveCheck?: () => void;
+  onGuestChatR2ActiveCheck?: () => void;
 
   prepare(sql: string): FakeStatement {
     return new FakeStatement(this, sql);
@@ -428,6 +456,261 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       return { results: [], meta: { changes }, success: true };
     }
 
+    // 6. Expired guest chat threads & skills
+    const isGuestOwner = (ownerId: string, likePattern: string) => {
+      if (likePattern === "tutor:%:guest:%") return /^tutor:.*:guest:.*$/.test(ownerId);
+      return ownerId === likePattern;
+    };
+    const hasActiveUpload = (threadId: string, uploadCutoffA: number, uploadCutoffB: number) =>
+      this.chatAttachments.some((a) => {
+        if (a.thread_id !== threadId || a.status !== "uploading") return false;
+        const s = this.chatUploadSessions.find((sess) => sess.attachment_id === a.id) ?? null;
+        return (
+          (s === null && a.created_at >= uploadCutoffA) ||
+          (s !== null && !["open", "complete"].includes(s.state) && (s.lease_at ?? 0) >= uploadCutoffB)
+        );
+      });
+
+    if (sql.startsWith("SELECT id, owner_id FROM chat_threads WHERE owner_id LIKE ? AND updated_at < ?")) {
+      const [ownerLike, threadCutoff, uploadCutoffA, uploadCutoffB, limit] = args as [string, number, number, number, number];
+      const rows = this.chatThreads
+        .filter(
+          (t) =>
+            isGuestOwner(t.owner_id, ownerLike) &&
+            t.updated_at < threadCutoff &&
+            (t.active_run_id === null || t.active_run_id === "deleting") &&
+            !hasActiveUpload(t.id, uploadCutoffA, uploadCutoffB),
+        )
+        .sort((a, b) => a.updated_at - b.updated_at || a.id.localeCompare(b.id))
+        .slice(0, limit)
+        .map((t) => ({ id: t.id, owner_id: t.owner_id }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
+    if (sql.startsWith("UPDATE chat_threads SET active_run_id = 'deleting' WHERE id IN (")) {
+      const idCount = args.length - 4;
+      const ids = new Set(args.slice(0, idCount) as string[]);
+      const [ownerLike, threadCutoff, uploadCutoffA, uploadCutoffB] = args.slice(idCount) as [string, number, number, number];
+      const locked: Array<{ id: string; owner_id: string }> = [];
+      for (const t of this.chatThreads) {
+        if (!ids.has(t.id)) continue;
+        if (
+          !isGuestOwner(t.owner_id, ownerLike) ||
+          !(t.updated_at < threadCutoff) ||
+          !(t.active_run_id === null || t.active_run_id === "deleting") ||
+          hasActiveUpload(t.id, uploadCutoffA, uploadCutoffB)
+        ) {
+          continue;
+        }
+        t.active_run_id = "deleting";
+        this.mutations += 1;
+        locked.push({ id: t.id, owner_id: t.owner_id });
+      }
+      return { results: locked, meta: { changes: locked.length }, success: true };
+    }
+    if (sql.startsWith("UPDATE chat_threads SET active_run_id = NULL WHERE id IN (")) {
+      const ids = new Set(args as string[]);
+      let changes = 0;
+      for (const t of this.chatThreads) {
+        if (ids.has(t.id) && t.active_run_id === "deleting") {
+          t.active_run_id = null;
+          changes += 1;
+        }
+      }
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("SELECT thread_id, object_key FROM chat_attachments WHERE thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const rows = this.chatAttachments
+        .filter((a) => ids.has(a.thread_id))
+        .map((a) => ({ thread_id: a.thread_id, object_key: a.object_key }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
+    if (sql.startsWith("SELECT a.thread_id, v.object_key FROM chat_vector_shards v JOIN chat_attachments a ON a.id = v.attachment_id WHERE a.thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const attMap = new Map(this.chatAttachments.map((a) => [a.id, a]));
+      const rows = this.chatVectorShards
+        .map((v) => ({ v, a: attMap.get(v.attachment_id) }))
+        .filter((entry): entry is { v: ChatVectorShardRow; a: ChatAttachmentRow } => Boolean(entry.a && ids.has(entry.a.thread_id)))
+        .map(({ v, a }) => ({ thread_id: a.thread_id, object_key: v.object_key }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
+    if (sql.startsWith("SELECT a.thread_id, a.object_key, s.upload_id FROM chat_upload_sessions s JOIN chat_attachments a ON a.id = s.attachment_id WHERE a.thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const attMap = new Map(this.chatAttachments.map((a) => [a.id, a]));
+      const rows = this.chatUploadSessions
+        .filter((s) => s.state !== "complete")
+        .map((s) => ({ s, a: attMap.get(s.attachment_id) }))
+        .filter((entry): entry is { s: ChatUploadSessionRow; a: ChatAttachmentRow } => Boolean(entry.a && ids.has(entry.a.thread_id)))
+        .map(({ s, a }) => ({ thread_id: a.thread_id, object_key: a.object_key, upload_id: s.upload_id }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_message_reasoning WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const msgIds = new Set(this.chatMessages.filter((m) => ids.has(m.thread_id)).map((m) => m.id));
+      const before = this.chatMessageReasoning.length;
+      this.chatMessageReasoning = this.chatMessageReasoning.filter((r) => !msgIds.has(r.message_id));
+      const changes = before - this.chatMessageReasoning.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_upload_parts WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const attIds = new Set(this.chatAttachments.filter((a) => ids.has(a.thread_id)).map((a) => a.id));
+      const before = this.chatUploadParts.length;
+      this.chatUploadParts = this.chatUploadParts.filter((p) => !attIds.has(p.attachment_id));
+      const changes = before - this.chatUploadParts.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_upload_sessions WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const attIds = new Set(this.chatAttachments.filter((a) => ids.has(a.thread_id)).map((a) => a.id));
+      const before = this.chatUploadSessions.length;
+      this.chatUploadSessions = this.chatUploadSessions.filter((s) => !attIds.has(s.attachment_id));
+      const changes = before - this.chatUploadSessions.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_vector_shards WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const attIds = new Set(this.chatAttachments.filter((a) => ids.has(a.thread_id)).map((a) => a.id));
+      const before = this.chatVectorShards.length;
+      this.chatVectorShards = this.chatVectorShards.filter((v) => !attIds.has(v.attachment_id));
+      const changes = before - this.chatVectorShards.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_attachment_chunks WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const attIds = new Set(this.chatAttachments.filter((a) => ids.has(a.thread_id)).map((a) => a.id));
+      const before = this.chatAttachmentChunks.length;
+      this.chatAttachmentChunks = this.chatAttachmentChunks.filter((c) => !attIds.has(c.attachment_id));
+      const changes = before - this.chatAttachmentChunks.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_quiz_attempts WHERE quiz_id IN (SELECT id FROM chat_quizzes WHERE thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const quizIds = new Set(this.chatQuizzes.filter((q) => ids.has(q.thread_id)).map((q) => q.id));
+      const before = this.chatQuizAttempts.length;
+      this.chatQuizAttempts = this.chatQuizAttempts.filter((qa) => !quizIds.has(qa.quiz_id));
+      const changes = before - this.chatQuizAttempts.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_history_vectors WHERE thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const before = this.chatHistoryVectors.length;
+      this.chatHistoryVectors = this.chatHistoryVectors.filter((v) => !ids.has(v.thread_id));
+      const changes = before - this.chatHistoryVectors.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_messages WHERE thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const before = this.chatMessages.length;
+      this.chatMessages = this.chatMessages.filter((m) => !ids.has(m.thread_id));
+      const changes = before - this.chatMessages.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_runs WHERE thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const before = this.chatRuns.length;
+      this.chatRuns = this.chatRuns.filter((r) => !ids.has(r.thread_id));
+      const changes = before - this.chatRuns.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_attachments WHERE thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const before = this.chatAttachments.length;
+      this.chatAttachments = this.chatAttachments.filter((a) => !ids.has(a.thread_id));
+      const changes = before - this.chatAttachments.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_quizzes WHERE thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const before = this.chatQuizzes.length;
+      this.chatQuizzes = this.chatQuizzes.filter((q) => !ids.has(q.thread_id));
+      const changes = before - this.chatQuizzes.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_checkpoints WHERE thread_id IN (")) {
+      const ids = new Set(args as string[]);
+      const before = this.chatCheckpoints.length;
+      this.chatCheckpoints = this.chatCheckpoints.filter((c) => !ids.has(c.thread_id));
+      const changes = before - this.chatCheckpoints.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_threads WHERE id IN (")) {
+      const ownerLike = args[args.length - 1] as string;
+      const ids = new Set(args.slice(0, -1) as string[]);
+      const before = this.chatThreads.length;
+      this.chatThreads = this.chatThreads.filter(
+        (t) => !(ids.has(t.id) && isGuestOwner(t.owner_id, ownerLike) && t.active_run_id === "deleting"),
+      );
+      const changes = before - this.chatThreads.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+    if (sql.startsWith("SELECT COUNT(*) AS count FROM ( SELECT s.id FROM chat_skills s WHERE s.owner_id LIKE ?")) {
+      const [ownerLike, skillCutoff, threadCutoff, limit] = args as [string, number, number, number];
+      const count = Math.min(
+        limit,
+        this.chatSkills.filter(
+          (s) =>
+            isGuestOwner(s.owner_id, ownerLike) &&
+            s.updated_at < skillCutoff &&
+            !this.chatThreads.some(
+              (t) => t.owner_id === s.owner_id && t.updated_at >= threadCutoff && t.thread_skill_ids.includes(s.id),
+            ),
+        ).length,
+      );
+      return { results: [{ count }], meta: { changes: 1 }, success: true };
+    }
+    if (sql.startsWith("DELETE FROM chat_skills WHERE id IN ( SELECT s.id FROM chat_skills s WHERE s.owner_id LIKE ?")) {
+      const [ownerLike, cutoff, limit] = args as [string, number, number];
+      const ids = new Set(
+        this.chatSkills
+          .filter(
+            (s) =>
+              isGuestOwner(s.owner_id, ownerLike) &&
+              s.updated_at < cutoff &&
+              !this.chatThreads.some((t) => t.owner_id === s.owner_id && t.thread_skill_ids.includes(s.id)),
+          )
+          .sort((a, b) => a.updated_at - b.updated_at || a.id.localeCompare(b.id))
+          .slice(0, limit)
+          .map((s) => s.id),
+      );
+      const before = this.chatSkills.length;
+      this.chatSkills = this.chatSkills.filter((s) => !ids.has(s.id));
+      const changes = before - this.chatSkills.length;
+      if (changes > 0) this.mutations += changes;
+      return { results: [], meta: { changes }, success: true };
+    }
+
+    // 7. guest-chat/ R2 active-reference checks
+    if (sql.startsWith("SELECT object_key FROM chat_attachments WHERE object_key IN (")) {
+      this.onGuestChatR2ActiveCheck?.();
+      const keys = new Set(args as string[]);
+      const rows = this.chatAttachments
+        .filter((a) => a.object_key !== null && keys.has(a.object_key))
+        .map((a) => ({ object_key: a.object_key }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
+    if (sql.startsWith("SELECT object_key FROM chat_vector_shards WHERE object_key IN (")) {
+      const keys = new Set(args as string[]);
+      const rows = this.chatVectorShards
+        .filter((v) => keys.has(v.object_key))
+        .map((v) => ({ object_key: v.object_key }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
+
     throw new Error(`Unhandled SQL in FakeStudyDb: ${sql}`);
   }
 }
@@ -435,6 +718,7 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
 type FakeR2Entry = {
   key: string;
   customMetadata?: Record<string, string>;
+  uploaded?: Date;
 };
 
 class FakeR2Bucket implements StorageGcBucket {
@@ -452,8 +736,8 @@ class FakeR2Bucket implements StorageGcBucket {
     this.events = events;
   }
 
-  put(key: string, customMetadata?: Record<string, string>) {
-    this.objects.set(key, { key, customMetadata });
+  put(key: string, customMetadata?: Record<string, string>, uploaded?: Date) {
+    this.objects.set(key, { key, customMetadata, uploaded });
   }
 
   async list(options?: StorageGcR2ListOptions): Promise<R2Objects> {
@@ -477,6 +761,7 @@ class FakeR2Bucket implements StorageGcBucket {
       (entry) =>
         ({
           key: entry.key,
+          ...(entry.uploaded ? { uploaded: entry.uploaded } : {}),
           ...(includeCustom && entry.customMetadata ? { customMetadata: entry.customMetadata } : {}),
         }) as R2Object,
     );
@@ -1623,6 +1908,333 @@ async function main() {
     assert.ok(bucket.objects.has(activeKey), "active catalog PDF preserved across daily runs");
     assert.ok(bucket.objects.has(activeSnapshot), "active corpus snapshot preserved across daily runs");
     assert.equal(bucket.objects.size, 2, "only active catalog PDF and corpus snapshot remain");
+  }
+
+  // 14. Corpus snapshot grace window: retain active, recent, missing-uploaded, protected, and unverified; delete retired > 24h
+  {
+    const now = 1_800_500_000_000;
+    const oldDate = new Date(now - CORPUS_SNAPSHOT_GRACE_MS - 60_000);
+    const recentDate = new Date(now - CORPUS_SNAPSHOT_GRACE_MS + 60_000);
+    const docA = { id: "doc-a", sha256: "a".repeat(64), pages: 10 };
+    const docB = { id: "doc-b", sha256: "b".repeat(64), pages: 20 };
+    const revA = "c".repeat(64);
+    const revRetiredOld = "1".repeat(64);
+    const revRetiredRecent = "2".repeat(64);
+    const revRetiredNoTs = "3".repeat(64);
+    const revUnverified = "4".repeat(64);
+    const revProtected = "5".repeat(64);
+
+    const catalog = {
+      courses: [{ id: "verified" }, { id: "no-rev" }, { id: "bad-rev" }],
+      findCourse: (id: string) => {
+        if (id === "verified") return { data: { documents: [docA], revision: revA } };
+        if (id === "no-rev") return { data: { documents: [docB] } };
+        return { data: { documents: [docB], revision: "invalid-rev" } };
+      },
+    };
+
+    const activeSnapshot = activeFinalsSnapshotKey("verified", revA);
+    const retiredOldSnapshot = activeFinalsSnapshotKey("verified", revRetiredOld);
+    const retiredRecentSnapshot = activeFinalsSnapshotKey("verified", revRetiredRecent);
+    const retiredMissingTsSnapshot = activeFinalsSnapshotKey("verified", revRetiredNoTs);
+    const unverifiedCourseSnapshot = activeFinalsSnapshotKey("no-rev", revUnverified);
+    const protectedCourseSnapshot = activeFinalsSnapshotKey("bad-rev", revProtected);
+
+    const events: string[] = [];
+    const bucket = new FakeR2Bucket(events);
+    bucket.put(`finals/verified/${docA.id}/${docA.sha256}.pdf`, undefined, oldDate);
+    bucket.put(activeSnapshot, undefined, oldDate);
+    bucket.put(retiredOldSnapshot, undefined, oldDate);
+    bucket.put(retiredRecentSnapshot, undefined, recentDate);
+    bucket.put(retiredMissingTsSnapshot); // missing uploaded timestamp
+    bucket.put(unverifiedCourseSnapshot, undefined, oldDate);
+    bucket.put(protectedCourseSnapshot, undefined, oldDate);
+
+    // Dry run reports retired snapshot without mutating R2
+    {
+      const { logger } = makeSilentLogger();
+      const dryRes = await reconcileFinalsR2(
+        bucket,
+        true,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        { catalog, now },
+      );
+      assert.equal(dryRes.deleted, 1, "dry-run counts only retired snapshot older than 24h");
+      assert.equal(dryRes.snapshotsDeleted, 1, "dry-run reports snapshotsDeleted count");
+      assert.ok(bucket.objects.has(retiredOldSnapshot), "dry-run does not delete retired snapshot");
+    }
+
+    // Live run deletes only retiredOldSnapshot and preserves all others
+    {
+      const { logger } = makeSilentLogger();
+      const liveRes = await reconcileFinalsR2(
+        bucket,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        logger,
+        { catalog, now },
+      );
+      assert.equal(liveRes.deleted, 1, "live run deletes only retired >24h snapshot for verified course");
+      assert.equal(liveRes.snapshotsDeleted, 1, "live run reports 1 retired snapshot deleted");
+      assert.ok(!bucket.objects.has(retiredOldSnapshot), "retired snapshot older than 24h deleted");
+      assert.ok(bucket.objects.has(activeSnapshot), "active snapshot preserved even if older than 24h");
+      assert.ok(bucket.objects.has(retiredRecentSnapshot), "retired snapshot within 24h grace preserved");
+      assert.ok(bucket.objects.has(retiredMissingTsSnapshot), "snapshot missing uploaded timestamp fails closed");
+      assert.ok(bucket.objects.has(unverifiedCourseSnapshot), "snapshot for course without verified revision fails closed");
+      assert.ok(bucket.objects.has(protectedCourseSnapshot), "snapshot for protected course fails closed");
+    }
+  }
+
+  // 15. Hourly guest chat sweep: deletes expired guest threads/skills/objects, preserves active & signed-in, respects dry-run & R2 failure rollback
+  {
+    const now = 1_800_600_000_000;
+    const expiredTs = now - GUEST_CHAT_TTL_MS - 60_000;
+    const freshTs = now - 60_000;
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+
+    // Expired guest thread with attachment, vector shard, message, reasoning, run, quiz, attempt, checkpoint, history vector
+    db.chatThreads.push({
+      id: "guest-exp-1",
+      owner_id: "tutor:pk:guest:g1",
+      updated_at: expiredTs,
+      active_run_id: null,
+      thread_skill_ids: JSON.stringify(["skill-exp-orphan"]),
+    });
+    const expAttKey = "guest-chat/u1/att-exp-1";
+    const expShardKey = `${expAttKey}/vectors/embed/0`;
+    db.chatAttachments.push({
+      id: "att-exp-1",
+      thread_id: "guest-exp-1",
+      user_id: "tutor:pk:guest:g1",
+      object_key: expAttKey,
+      status: "ready",
+      created_at: expiredTs,
+    });
+    db.chatVectorShards.push({ attachment_id: "att-exp-1", model: "embed", ordinal: 0, object_key: expShardKey });
+    db.chatAttachmentChunks.push({ id: "chk-exp-1", attachment_id: "att-exp-1", ordinal: 0, content: "chunk" });
+    db.chatMessages.push({ id: "msg-exp-1", thread_id: "guest-exp-1" });
+    db.chatMessageReasoning.push({ message_id: "msg-exp-1" });
+    db.chatRuns.push({ id: "run-exp-1", thread_id: "guest-exp-1" });
+    db.chatQuizzes.push({ id: "quiz-exp-1", thread_id: "guest-exp-1" });
+    db.chatQuizAttempts.push({ id: "qa-exp-1", quiz_id: "quiz-exp-1" });
+    db.chatCheckpoints.push({ id: "cp-exp-1", thread_id: "guest-exp-1" });
+    db.chatHistoryVectors.push({ message_id: "msg-exp-1", thread_id: "guest-exp-1" });
+    bucket.put(expAttKey);
+    bucket.put(expShardKey);
+
+    // Expired guest thread whose R2 delete fails -> must unlock active_run_id and keep DB rows
+    db.chatThreads.push({
+      id: "guest-exp-fail",
+      owner_id: "tutor:pk:guest:g2",
+      updated_at: expiredTs + 1000,
+      active_run_id: null,
+      thread_skill_ids: "[]",
+    });
+    const failAttKey = "guest-chat/u2/att-exp-fail";
+    db.chatAttachments.push({
+      id: "att-exp-fail",
+      thread_id: "guest-exp-fail",
+      user_id: "tutor:pk:guest:g2",
+      object_key: failAttKey,
+      status: "ready",
+      created_at: expiredTs,
+    });
+    bucket.put(failAttKey);
+    bucket.failDeleteKeys.add(failAttKey);
+
+    // Active guest thread (fresh) referencing an old skill -> both thread and referenced skill must be preserved
+    db.chatThreads.push({
+      id: "guest-fresh-1",
+      owner_id: "tutor:pk:guest:g3",
+      updated_at: freshTs,
+      active_run_id: null,
+      thread_skill_ids: JSON.stringify(["skill-exp-referenced"]),
+    });
+    db.chatHistoryVectors.push({ message_id: "msg-fresh-1", thread_id: "guest-fresh-1" });
+    db.chatSkills.push(
+      { id: "skill-exp-orphan", owner_id: "tutor:pk:guest:g1", updated_at: expiredTs },
+      { id: "skill-exp-referenced", owner_id: "tutor:pk:guest:g3", updated_at: expiredTs },
+      { id: "skill-signed-in-old", owner_id: "tutor:pk:student-1", updated_at: expiredTs },
+    );
+
+    // Old signed-in user thread -> must NEVER be touched
+    db.chatThreads.push({
+      id: "student-old-1",
+      owner_id: "tutor:pk:student-1",
+      updated_at: expiredTs,
+      active_run_id: null,
+      thread_skill_ids: "[]",
+    });
+
+    // Dry run: counts reported, 0 mutations
+    {
+      const mutationsBefore = db.mutations;
+      const objectsBefore = bucket.objects.size;
+      const { logger } = makeSilentLogger();
+      const drySummary = await runStorageGc(
+        { db, bucket },
+        { cron: HOURLY_CRON, dryRun: true, now, logger },
+      );
+      assert.equal(drySummary.counts.guestChatThreadsDeleted, 2, "dry-run counts both expired guest threads");
+      assert.equal(drySummary.counts.guestChatObjectsDeleted, 3, "dry-run counts attachments + vector shards");
+      assert.equal(drySummary.counts.guestChatSkillsDeleted, 1, "dry-run counts only orphaned expired guest skill");
+      assert.equal(db.mutations, mutationsBefore, "dry-run performs zero DB mutations");
+      assert.equal(bucket.objects.size, objectsBefore, "dry-run performs zero R2 deletions");
+    }
+
+    // Live run: use r2DeleteChunkSize=1 so failAttKey fails independently of expAttKey/expShardKey
+    {
+      const { logger } = makeSilentLogger();
+      const liveSummary = await runStorageGc(
+        { db, bucket },
+        { cron: HOURLY_CRON, dryRun: false, now, limits: { r2DeleteChunkSize: 1 }, logger },
+      );
+      assert.equal(liveSummary.counts.guestChatThreadsDeleted, 1, "only thread with deleted R2 objects is removed");
+      assert.equal(liveSummary.counts.guestChatObjectsDeleted, 2, "attachment + vector shard deleted");
+      assert.equal(liveSummary.counts.guestChatSkillsDeleted, 1, "orphaned expired guest skill deleted");
+      assert.equal(liveSummary.errors, 1, "failed R2 delete recorded as error");
+      assert.ok(liveSummary.subrequests <= SAFE_SUBREQUEST_BUDGET, "hourly run stays within 45-subrequest ceiling");
+
+      assert.ok(!db.chatThreads.some((t) => t.id === "guest-exp-1"), "expired guest thread deleted");
+      assert.equal(db.chatMessages.length, 0);
+      assert.equal(db.chatMessageReasoning.length, 0);
+      assert.equal(db.chatRuns.length, 0);
+      assert.equal(db.chatQuizzes.length, 0);
+      assert.equal(db.chatQuizAttempts.length, 0);
+      assert.equal(db.chatCheckpoints.length, 0);
+      assert.deepEqual(db.chatHistoryVectors.map((v) => v.thread_id), ["guest-fresh-1"], "active history vector preserved");
+      assert.ok(!bucket.objects.has(expAttKey), "expired guest attachment R2 object deleted");
+      assert.ok(!bucket.objects.has(expShardKey), "expired guest vector shard R2 object deleted");
+
+      const failedThread = db.chatThreads.find((t) => t.id === "guest-exp-fail");
+      assert.ok(failedThread, "thread with failed R2 delete preserved for retry");
+      assert.equal(failedThread.active_run_id, null, "failed thread deleting lock restored to NULL");
+      assert.ok(db.chatThreads.some((t) => t.id === "guest-fresh-1"), "active guest thread preserved");
+      assert.ok(db.chatThreads.some((t) => t.id === "student-old-1"), "signed-in user thread preserved");
+      assert.deepEqual(
+        db.chatSkills.map((s) => s.id).sort(),
+        ["skill-exp-referenced", "skill-signed-in-old"],
+        "active-referenced guest skill and signed-in skill preserved",
+      );
+    }
+  }
+
+  // 16. Daily guest-chat/ R2 orphan reconciliation: verifies against chat_attachments & chat_vector_shards, fails closed on DB error
+  {
+    const now = 1_800_700_000_000;
+    const oldUploaded = new Date(now - CHAT_UPLOAD_LEASE_MS - 60_000);
+    const recentUploaded = new Date(now - 60_000);
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+
+    const activeAttKey = "guest-chat/a1/att-active";
+    const transferredAttKey = "guest-chat/a2/att-transferred";
+    const activeShardKey = "guest-chat/a1/att-active/vectors/embed/0";
+    const recentOrphanKey = "guest-chat/a3/att-recent-in-flight";
+    const orphanAttKey = "guest-chat/a4/att-orphan";
+    const orphanShardKey = "guest-chat/a4/att-orphan/vectors/embed/0";
+
+    db.chatAttachments.push(
+      { id: "att-active", thread_id: "t1", user_id: "tutor:pk:guest:g1", object_key: activeAttKey, status: "ready", created_at: now - 10_000 },
+      { id: "att-transferred", thread_id: "t2", user_id: "tutor:pk:student-1", object_key: transferredAttKey, status: "ready", created_at: now - 10_000 },
+    );
+    db.chatVectorShards.push({ attachment_id: "att-active", model: "embed", ordinal: 0, object_key: activeShardKey });
+
+    for (const key of [activeAttKey, transferredAttKey, activeShardKey, orphanAttKey, orphanShardKey]) {
+      bucket.put(key, undefined, oldUploaded);
+    }
+    bucket.put(recentOrphanKey, undefined, recentUploaded);
+
+    // Fail closed when DB lookup throws
+    {
+      db.onGuestChatR2ActiveCheck = () => {
+        throw new Error("Simulated Postgres outage");
+      };
+      const { logger } = makeSilentLogger();
+      const errRes = await reconcileGuestChatR2(
+        db,
+        bucket,
+        now,
+        false,
+        { ...DEFAULT_STORAGE_GC_LIMITS },
+        undefined,
+        logger,
+      );
+      db.onGuestChatR2ActiveCheck = undefined;
+      assert.equal(errRes.deleted, 0, "DB failure must fail closed and delete zero guest-chat/ objects");
+      assert.equal(errRes.errors, 1, "DB failure recorded as error");
+      assert.ok(bucket.objects.has(orphanAttKey), "orphan preserved on DB check failure");
+    }
+
+    // Dry run via runStorageGc daily cron
+    {
+      const { logger } = makeSilentLogger();
+      const drySummary = await runStorageGc(
+        { db, bucket },
+        { cron: DAILY_CRON, dryRun: true, now, finalsAllowlist: new Set(["finals/x/doc/" + "a".repeat(64) + ".pdf"]), logger },
+      );
+      assert.equal(drySummary.counts.guestChatR2OrphansDeleted, 2, "dry-run counts both unreferenced guest-chat/ orphans");
+      assert.ok(bucket.objects.has(orphanAttKey), "dry-run does not delete orphan attachment");
+      assert.ok(bucket.objects.has(orphanShardKey), "dry-run does not delete orphan vector shard");
+    }
+
+    // Live daily run deletes only confirmed orphans
+    {
+      const { logger } = makeSilentLogger();
+      const liveSummary = await runStorageGc(
+        { db, bucket },
+        { cron: DAILY_CRON, dryRun: false, now, finalsAllowlist: new Set(["finals/x/doc/" + "a".repeat(64) + ".pdf"]), logger },
+      );
+      assert.equal(liveSummary.errors, 0);
+      assert.equal(liveSummary.counts.guestChatR2OrphansDeleted, 2, "deleted orphan attachment + orphan vector shard");
+      assert.ok(liveSummary.subrequests <= SAFE_SUBREQUEST_BUDGET, "daily run stays within 45-subrequest ceiling");
+      assert.ok(!bucket.objects.has(orphanAttKey), "orphan attachment deleted");
+      assert.ok(!bucket.objects.has(orphanShardKey), "orphan vector shard deleted");
+      assert.ok(bucket.objects.has(activeAttKey), "active guest attachment preserved");
+      assert.ok(bucket.objects.has(transferredAttKey), "transferred signed-in attachment preserved");
+      assert.ok(bucket.objects.has(activeShardKey), "active vector shard preserved");
+      assert.ok(bucket.objects.has(recentOrphanKey), "recent in-flight guest-chat/ object preserved");
+    }
+  }
+
+  // 17. Subrequest cap invariants and finals_guest_steps partial index migration alignment
+  {
+    const hourlyCapSum =
+      STEP_SUBREQUEST_CAPS.ai +
+      STEP_SUBREQUEST_CAPS.guestSteps +
+      STEP_SUBREQUEST_CAPS.chatUploads +
+      STEP_SUBREQUEST_CAPS.reports +
+      STEP_SUBREQUEST_CAPS.guestChats;
+    const dailyCapSum =
+      STEP_SUBREQUEST_CAPS.finalsR2 +
+      STEP_SUBREQUEST_CAPS.guestR2 +
+      STEP_SUBREQUEST_CAPS.guestChatR2;
+    assert.ok(
+      hourlyCapSum <= SAFE_SUBREQUEST_BUDGET,
+      `hourly STEP_SUBREQUEST_CAPS sum (${hourlyCapSum}) must not exceed ${SAFE_SUBREQUEST_BUDGET}`,
+    );
+    assert.ok(
+      dailyCapSum <= SAFE_SUBREQUEST_BUDGET,
+      `daily STEP_SUBREQUEST_CAPS sum (${dailyCapSum}) must not exceed ${SAFE_SUBREQUEST_BUDGET}`,
+    );
+
+    const indexMigration = readFileSync(
+      "supabase/migrations/202612180010_guest_steps_result_key_index.sql",
+      "utf8",
+    );
+    assert.match(
+      indexMigration,
+      /create index if not exists finals_guest_step_result_key_expires\s+on study\.finals_guest_steps\s*\(result_key,\s*expires_at\)\s+where result_key is not null;/i,
+      "migration must define partial index on study.finals_guest_steps (result_key, expires_at) where result_key is not null",
+    );
+    const schemaTs = readFileSync("db/schema.ts", "utf8");
+    assert.match(
+      schemaTs,
+      /finals_guest_step_result_key_expires/,
+      "db/schema.ts must align with finals_guest_step_result_key_expires index",
+    );
   }
 
   console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");

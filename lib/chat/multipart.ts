@@ -1,6 +1,7 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
-import { indexTextAttachment, purgeExpiredGuestUploads } from "@/lib/chat/files";
+import { indexTextAttachment } from "@/lib/chat/files";
 import {
+  GUEST_CHAT_TTL_MS,
   GUEST_MAX_CHUNKS,
   GUEST_MAX_FILE_BYTES,
   GUEST_MAX_FILES,
@@ -184,11 +185,11 @@ export async function startMultipart(
   )
     throw new FinalsError("Video duration must be between 0 and 600 seconds.");
   await beforeWrite?.();
-  if (guest) await purgeExpiredGuestUploads().catch(() => {});
   const id = crypto.randomUUID(),
     key = `${guest ? "guest-chat" : "private-chat"}/${crypto.randomUUID()}/${id}`,
     now = Date.now();
   const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
+  const threadCutoff = now - GUEST_CHAT_TTL_MS;
   const active = activeGuestAttachmentSql("a");
   const result = guest
     ? (
@@ -199,9 +200,9 @@ export async function startMultipart(
               `INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at)
                SELECT ?,?,?,?,?,?,?,'uploading',?
                WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting')
-                 AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id=? AND ${active})<?
-                 AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id=? AND ${active})+?<=?
-                 AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active})+?<=?`,
+                 AND (SELECT COUNT(*) FROM chat_attachments a JOIN chat_threads t ON t.id=a.thread_id WHERE a.user_id=? AND t.updated_at>=? AND ${active})<?
+                 AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a JOIN chat_threads t ON t.id=a.thread_id WHERE a.user_id=? AND t.updated_at>=? AND ${active})+?<=?
+                 AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a JOIN chat_threads t ON t.id=a.thread_id WHERE a.user_id LIKE ? AND t.updated_at>=? AND ${active})+?<=?`,
             )
             .bind(
               id,
@@ -215,17 +216,20 @@ export async function startMultipart(
               thread,
               user,
               user,
+              threadCutoff,
               cutoff,
               cutoff,
               cutoff,
               GUEST_MAX_FILES,
               user,
+              threadCutoff,
               cutoff,
               cutoff,
               cutoff,
               size,
               GUEST_MAX_OWNER_BYTES,
               GUEST_OWNER_LIKE,
+              threadCutoff,
               cutoff,
               cutoff,
               cutoff,

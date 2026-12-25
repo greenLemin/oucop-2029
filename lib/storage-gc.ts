@@ -4,6 +4,9 @@ export const HOURLY_CRON = "0 * * * *";
 export const DAILY_CRON = "15 3 * * *";
 export const CHAT_UPLOAD_LEASE_MS = 60 * 60 * 1000;
 export const REPORT_RETENTION_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+export const GUEST_CHAT_OWNER_LIKE = "tutor:%:guest:%";
+export const GUEST_CHAT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const CORPUS_SNAPSHOT_GRACE_MS = 24 * 60 * 60 * 1000;
 // Keep each cron invocation safely below Cloudflare's 50 subrequest free-tier cap.
 export const SAFE_SUBREQUEST_BUDGET = 45;
 // The catalog fallback loader performs two Supabase queries in parallel.
@@ -14,8 +17,10 @@ export const STEP_SUBREQUEST_CAPS = {
   guestSteps: 9,
   chatUploads: 15,
   reports: 3,
+  guestChats: 12,
   finalsR2: 6,
   guestR2: 6,
+  guestChatR2: 9,
 } as const;
 
 export type StorageGcMode = "hourly" | "daily" | "full";
@@ -55,6 +60,7 @@ export interface StorageGcLimits {
   guestStepBatchSize: number;
   maxGuestStepBatches: number;
   chatUploadLimit: number;
+  guestChatThreadLimit?: number;
   r2ListPageSize: number;
   maxR2ListPages: number;
   maxR2Deletes: number;
@@ -68,6 +74,7 @@ export const DEFAULT_STORAGE_GC_LIMITS: Readonly<StorageGcLimits> = {
   guestStepBatchSize: 50,
   maxGuestStepBatches: 2,
   chatUploadLimit: 8,
+  guestChatThreadLimit: 10,
   r2ListPageSize: 250,
   maxR2ListPages: 20,
   maxR2Deletes: 500,
@@ -137,10 +144,15 @@ export interface StorageGcCounts {
   chatUploadPartsDeleted: number;
   chatUploadSessionsDeleted: number;
   chatAttachmentsDeleted: number;
+  guestChatThreadsDeleted: number;
+  guestChatSkillsDeleted: number;
+  guestChatObjectsDeleted: number;
   finalsReportSnapshotsDeleted: number;
   finalsReportProposalsDeleted: number;
   finalsR2ObjectsDeleted: number;
+  finalsR2SnapshotsDeleted: number;
   guestStepR2OrphansDeleted: number;
+  guestChatR2OrphansDeleted: number;
 }
 
 export interface StorageGcSummary {
@@ -228,7 +240,7 @@ export interface FinalsPdfAllowlistResult {
 }
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/i;
-const SNAPSHOT_KEY_PATTERN = /^finals\/[^/]+\/corpus-[^/]+\.json$/;
+const SNAPSHOT_KEY_PATTERN = /^finals\/([^/]+)\/corpus-[^/]+\.json$/;
 
 export function activeFinalsSnapshotKey(course: string, revision: string): string {
   return `finals/${course}/corpus-${revision.toLowerCase()}.json`;
@@ -236,6 +248,11 @@ export function activeFinalsSnapshotKey(course: string, revision: string): strin
 
 export function isCorpusSnapshotKey(key: string): boolean {
   return SNAPSHOT_KEY_PATTERN.test(key);
+}
+
+export function corpusSnapshotCourse(key: string): string | null {
+  const match = SNAPSHOT_KEY_PATTERN.exec(key);
+  return match ? match[1] : null;
 }
 
 export function buildActiveFinalsPdfAllowlist(
@@ -1139,11 +1156,400 @@ export async function sweepResolvedReportArtifacts<S extends StudyPreparedStatem
   return { snapshotsDeleted, proposalsDeleted };
 }
 
+type ExpiredGuestThreadRow = {
+  id: string;
+  owner_id: string;
+};
+
+type ThreadObjectKeyRow = {
+  thread_id: string;
+  object_key: string | null;
+};
+
+type ThreadMultipartUploadRow = {
+  thread_id: string;
+  object_key: string | null;
+  upload_id: string | null;
+};
+
+export async function sweepExpiredGuestChats<S extends StudyPreparedStatement>(
+  db: StorageGcDb<S>,
+  bucket: StorageGcBucket,
+  now: number,
+  dryRun: boolean,
+  limits: StorageGcLimits,
+  logger: StorageGcLogger,
+  budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
+): Promise<{
+  threadsDeleted: number;
+  skillsDeleted: number;
+  objectsDeleted: number;
+  errors: number;
+}> {
+  const threadCutoff = now - GUEST_CHAT_TTL_MS;
+  const uploadCutoff = now - CHAT_UPLOAD_LEASE_MS;
+  const threadLimit = Math.max(1, Math.floor(limits.guestChatThreadLimit ?? DEFAULT_STORAGE_GC_LIMITS.guestChatThreadLimit ?? 10));
+  const skillLimit = Math.max(1, Math.floor(limits.dbBatchSize || 1));
+  const activeUploadClause = `NOT EXISTS (
+    SELECT 1
+    FROM chat_attachments a
+    LEFT JOIN chat_upload_sessions s ON s.attachment_id = a.id
+    WHERE a.thread_id = chat_threads.id
+      AND a.status = 'uploading'
+      AND (
+        (s.state IS NULL AND a.created_at >= ?)
+        OR (s.state NOT IN ('open', 'complete') AND s.lease_at >= ?)
+      )
+  )`;
+
+  if (dryRun) {
+    if (!budget.tryConsume(1)) {
+      return { threadsDeleted: 0, skillsDeleted: 0, objectsDeleted: 0, errors: 0 };
+    }
+    const [threadsResult, skillsResult] = await db.batch([
+      db
+        .prepare(
+          `SELECT id, owner_id
+           FROM chat_threads
+           WHERE owner_id LIKE ?
+             AND updated_at < ?
+             AND (active_run_id IS NULL OR active_run_id = 'deleting')
+             AND ${activeUploadClause}
+           ORDER BY updated_at ASC, id ASC
+           LIMIT ?`,
+        )
+        .bind(GUEST_CHAT_OWNER_LIKE, threadCutoff, uploadCutoff, uploadCutoff, threadLimit),
+      db
+        .prepare(
+          `SELECT COUNT(*) AS count FROM (
+             SELECT s.id
+             FROM chat_skills s
+             WHERE s.owner_id LIKE ?
+               AND s.updated_at < ?
+               AND NOT EXISTS (
+                 SELECT 1
+                 FROM chat_threads t
+                 WHERE t.owner_id = s.owner_id
+                   AND t.updated_at >= ?
+                   AND t.thread_skill_ids LIKE '%' || s.id || '%'
+               )
+             LIMIT ?
+           ) AS limited`,
+        )
+        .bind(GUEST_CHAT_OWNER_LIKE, threadCutoff, threadCutoff, skillLimit),
+    ]);
+    const threadIds = ((threadsResult?.results ?? []) as ExpiredGuestThreadRow[]).map((row) => row.id);
+    const skillsDeleted = Number(
+      (skillsResult?.results[0] as { count?: number | string } | undefined)?.count ?? 0,
+    );
+    let objectsDeleted = 0;
+    if (threadIds.length && budget.tryConsume(1)) {
+      const placeholders = threadIds.map(() => "?").join(", ");
+      const [attResult, shardResult] = await db.batch<ThreadObjectKeyRow>([
+        db
+          .prepare(`SELECT thread_id, object_key FROM chat_attachments WHERE thread_id IN (${placeholders})`)
+          .bind(...threadIds),
+        db
+          .prepare(
+            `SELECT a.thread_id, v.object_key
+             FROM chat_vector_shards v
+             JOIN chat_attachments a ON a.id = v.attachment_id
+             WHERE a.thread_id IN (${placeholders})`,
+          )
+          .bind(...threadIds),
+      ]);
+      const uniqueKeys = new Set<string>();
+      for (const row of [...(attResult?.results ?? []), ...(shardResult?.results ?? [])]) {
+        if (row.object_key) uniqueKeys.add(row.object_key);
+      }
+      objectsDeleted = uniqueKeys.size;
+    }
+    return {
+      threadsDeleted: threadIds.length,
+      skillsDeleted,
+      objectsDeleted,
+      errors: 0,
+    };
+  }
+
+  let threadsDeleted = 0;
+  let skillsDeleted = 0;
+  let objectsDeleted = 0;
+  let errors = 0;
+
+  // Need at least 4 subrequests to select, lock, fetch objects/uploads, and commit DB batch.
+  if (budget.remaining >= 4 && budget.tryConsume(1)) {
+    const { results: candidates } = await db
+      .prepare(
+        `SELECT id, owner_id
+         FROM chat_threads
+         WHERE owner_id LIKE ?
+           AND updated_at < ?
+           AND (active_run_id IS NULL OR active_run_id = 'deleting')
+           AND ${activeUploadClause}
+         ORDER BY updated_at ASC, id ASC
+         LIMIT ?`,
+      )
+      .bind(GUEST_CHAT_OWNER_LIKE, threadCutoff, uploadCutoff, uploadCutoff, threadLimit)
+      .all<ExpiredGuestThreadRow>();
+
+    if (candidates.length && budget.remaining >= 3 && budget.tryConsume(1)) {
+      const candidateIds = candidates.map((row) => row.id);
+      const placeholders = candidateIds.map(() => "?").join(", ");
+      const locked = await db
+        .prepare(
+          `UPDATE chat_threads
+           SET active_run_id = 'deleting'
+           WHERE id IN (${placeholders})
+             AND owner_id LIKE ?
+             AND updated_at < ?
+             AND (active_run_id IS NULL OR active_run_id = 'deleting')
+             AND ${activeUploadClause}
+           RETURNING id, owner_id`,
+        )
+        .bind(
+          ...candidateIds,
+          GUEST_CHAT_OWNER_LIKE,
+          threadCutoff,
+          uploadCutoff,
+          uploadCutoff,
+        )
+        .all<ExpiredGuestThreadRow>();
+
+      const lockedIds = locked.results.map((row) => row.id);
+      if (lockedIds.length) {
+        const lockedPlaceholders = lockedIds.map(() => "?").join(", ");
+        const failedThreadIds = new Set<string>();
+        const threadKeys = new Map<string, Set<string>>();
+        let fetchedLinks = false;
+
+        if (budget.remaining >= 2 && budget.tryConsume(1)) {
+          const [attResult, shardResult, uploadsResult] = await db.batch([
+            db
+              .prepare(
+                `SELECT thread_id, object_key FROM chat_attachments WHERE thread_id IN (${lockedPlaceholders})`,
+              )
+              .bind(...lockedIds),
+            db
+              .prepare(
+                `SELECT a.thread_id, v.object_key
+                 FROM chat_vector_shards v
+                 JOIN chat_attachments a ON a.id = v.attachment_id
+                 WHERE a.thread_id IN (${lockedPlaceholders})`,
+              )
+              .bind(...lockedIds),
+            db
+              .prepare(
+                `SELECT a.thread_id, a.object_key, s.upload_id
+                 FROM chat_upload_sessions s
+                 JOIN chat_attachments a ON a.id = s.attachment_id
+                 WHERE a.thread_id IN (${lockedPlaceholders})
+                   AND s.state != 'complete'`,
+              )
+              .bind(...lockedIds),
+          ]);
+          fetchedLinks = true;
+
+          for (const row of [
+            ...((attResult?.results ?? []) as ThreadObjectKeyRow[]),
+            ...((shardResult?.results ?? []) as ThreadObjectKeyRow[]),
+          ]) {
+            if (!row.object_key) continue;
+            const set = threadKeys.get(row.thread_id) ?? new Set<string>();
+            set.add(row.object_key);
+            threadKeys.set(row.thread_id, set);
+          }
+
+          for (const upload of (uploadsResult?.results ?? []) as ThreadMultipartUploadRow[]) {
+            if (!upload.object_key || !upload.upload_id) continue;
+            if (failedThreadIds.has(upload.thread_id)) continue;
+            // Always reserve at least 1 subrequest for the final DB batch.
+            if (budget.remaining <= 1 || !budget.tryConsume(1)) {
+              failedThreadIds.add(upload.thread_id);
+              continue;
+            }
+            try {
+              await abortMultipartUploadIdempotent(bucket, upload.object_key, upload.upload_id);
+            } catch (error) {
+              errors += 1;
+              failedThreadIds.add(upload.thread_id);
+              logger.warn("storage_gc_guest_chat_upload_abort_failed", {
+                threadId: upload.thread_id,
+                name: error instanceof Error ? error.name : "Unknown",
+              });
+            }
+          }
+        } else {
+          for (const id of lockedIds) failedThreadIds.add(id);
+        }
+
+        if (fetchedLinks) {
+          const keysToDelete: string[] = [];
+          const seenKeys = new Set<string>();
+          for (const threadId of lockedIds) {
+            if (failedThreadIds.has(threadId)) continue;
+            for (const key of threadKeys.get(threadId) ?? []) {
+              if (seenKeys.has(key)) continue;
+              seenKeys.add(key);
+              keysToDelete.push(key);
+            }
+          }
+
+          const deletedKeys = new Set<string>();
+          if (keysToDelete.length) {
+            const reserveForDb = budget.remaining > 1 ? budget.fork(budget.remaining - 1) : null;
+            if (reserveForDb) {
+              const outcome = await deleteR2KeysInChunks(
+                bucket,
+                keysToDelete,
+                limits.r2DeleteChunkSize,
+                reserveForDb,
+                (chunk, error) => {
+                  logger.warn("storage_gc_guest_chat_r2_delete_failed", {
+                    keys: chunk,
+                    name: error instanceof Error ? error.name : "Unknown",
+                  });
+                },
+              );
+              for (const key of outcome.deletedKeys) deletedKeys.add(key);
+              objectsDeleted += outcome.deletedCount;
+              errors += outcome.errors;
+            }
+          }
+
+          for (const threadId of lockedIds) {
+            if (failedThreadIds.has(threadId)) continue;
+            for (const key of threadKeys.get(threadId) ?? []) {
+              if (!deletedKeys.has(key)) {
+                failedThreadIds.add(threadId);
+                break;
+              }
+            }
+          }
+        }
+
+        const successfulIds = lockedIds.filter((id) => !failedThreadIds.has(id));
+        const failedIds = lockedIds.filter((id) => failedThreadIds.has(id));
+
+        if ((successfulIds.length || failedIds.length) && budget.tryConsume(1)) {
+          const statements: S[] = [];
+          let threadsDeleteIndex = -1;
+
+          if (successfulIds.length) {
+            const okPlaceholders = successfulIds.map(() => "?").join(", ");
+            statements.push(
+              db
+                .prepare(
+                  `DELETE FROM chat_message_reasoning WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id IN (${okPlaceholders}))`,
+                )
+                .bind(...successfulIds),
+              db
+                .prepare(
+                  `DELETE FROM chat_upload_parts WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id IN (${okPlaceholders}))`,
+                )
+                .bind(...successfulIds),
+              db
+                .prepare(
+                  `DELETE FROM chat_upload_sessions WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id IN (${okPlaceholders}))`,
+                )
+                .bind(...successfulIds),
+              db
+                .prepare(
+                  `DELETE FROM chat_vector_shards WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id IN (${okPlaceholders}))`,
+                )
+                .bind(...successfulIds),
+              db
+                .prepare(
+                  `DELETE FROM chat_attachment_chunks WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id IN (${okPlaceholders}))`,
+                )
+                .bind(...successfulIds),
+              db
+                .prepare(
+                  `DELETE FROM chat_quiz_attempts WHERE quiz_id IN (SELECT id FROM chat_quizzes WHERE thread_id IN (${okPlaceholders}))`,
+                )
+                .bind(...successfulIds),
+              db
+                .prepare(`DELETE FROM chat_history_vectors WHERE thread_id IN (${okPlaceholders})`)
+                .bind(...successfulIds),
+              db
+                .prepare(`DELETE FROM chat_messages WHERE thread_id IN (${okPlaceholders})`)
+                .bind(...successfulIds),
+              db
+                .prepare(`DELETE FROM chat_runs WHERE thread_id IN (${okPlaceholders})`)
+                .bind(...successfulIds),
+              db
+                .prepare(`DELETE FROM chat_attachments WHERE thread_id IN (${okPlaceholders})`)
+                .bind(...successfulIds),
+              db
+                .prepare(`DELETE FROM chat_quizzes WHERE thread_id IN (${okPlaceholders})`)
+                .bind(...successfulIds),
+              db
+                .prepare(`DELETE FROM chat_checkpoints WHERE thread_id IN (${okPlaceholders})`)
+                .bind(...successfulIds),
+            );
+            threadsDeleteIndex = statements.length;
+            statements.push(
+              db
+                .prepare(
+                  `DELETE FROM chat_threads WHERE id IN (${okPlaceholders}) AND owner_id LIKE ? AND active_run_id = 'deleting'`,
+                )
+                .bind(...successfulIds, GUEST_CHAT_OWNER_LIKE),
+            );
+          }
+
+          if (failedIds.length) {
+            const failPlaceholders = failedIds.map(() => "?").join(", ");
+            statements.push(
+              db
+                .prepare(
+                  `UPDATE chat_threads SET active_run_id = NULL WHERE id IN (${failPlaceholders}) AND active_run_id = 'deleting'`,
+                )
+                .bind(...failedIds),
+            );
+          }
+
+          const results = await db.batch(statements);
+          if (threadsDeleteIndex >= 0) {
+            threadsDeleted += Number(results[threadsDeleteIndex]?.meta.changes ?? 0);
+          }
+        }
+      }
+    }
+  }
+
+  if (budget.remaining > 0 && budget.tryConsume(1)) {
+    const skillResult = await db
+      .prepare(
+        `DELETE FROM chat_skills
+         WHERE id IN (
+           SELECT s.id
+           FROM chat_skills s
+           WHERE s.owner_id LIKE ?
+             AND s.updated_at < ?
+             AND NOT EXISTS (
+               SELECT 1
+               FROM chat_threads t
+               WHERE t.owner_id = s.owner_id
+                 AND t.thread_skill_ids LIKE '%' || s.id || '%'
+             )
+           ORDER BY s.updated_at ASC, s.id ASC
+           LIMIT ?
+         )`,
+      )
+      .bind(GUEST_CHAT_OWNER_LIKE, threadCutoff, skillLimit)
+      .run();
+    skillsDeleted += Number(skillResult.meta.changes ?? 0);
+  }
+
+  return { threadsDeleted, skillsDeleted, objectsDeleted, errors };
+}
+
 export interface ReconcileFinalsOptions {
   finalsAllowlist?: ReadonlySet<string>;
   finalsSnapshots?: ReadonlySet<string>;
   loadCatalogDocumentKeys?: CatalogDocumentLoader;
   catalog?: ActiveFinalsCatalogSource;
+  now?: number;
 }
 
 export async function reconcileFinalsR2(
@@ -1153,18 +1559,30 @@ export async function reconcileFinalsR2(
   logger: StorageGcLogger,
   options?: ReconcileFinalsOptions,
   budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
-): Promise<{ deleted: number; skippedReason?: string; errors?: number }> {
+): Promise<{ deleted: number; snapshotsDeleted: number; skippedReason?: string; errors?: number }> {
+  const now = options?.now ?? Date.now();
   let allowlist: Set<string>;
   const snapshots = new Set<string>(options?.finalsSnapshots ?? []);
+  const verifiedSnapshotCourses = new Set<string>();
   const protectedPrefixes = new Set<string>();
+
+  const registerSnapshot = (snapshotKey: string) => {
+    snapshots.add(snapshotKey);
+    allowlist.add(snapshotKey);
+    const course = corpusSnapshotCourse(snapshotKey);
+    if (course) verifiedSnapshotCourses.add(course);
+  };
 
   if (options?.finalsAllowlist) {
     allowlist = new Set(options.finalsAllowlist);
-    for (const key of snapshots) allowlist.add(key);
+    for (const key of snapshots) registerSnapshot(key);
+    for (const key of allowlist) {
+      if (isCorpusSnapshotKey(key)) registerSnapshot(key);
+    }
   } else {
     const built = buildActiveFinalsPdfAllowlist(options?.catalog);
     allowlist = built.allowlist;
-    for (const snapshot of built.snapshots) snapshots.add(snapshot);
+    for (const snapshot of [...snapshots, ...built.snapshots]) registerSnapshot(snapshot);
     for (const prefix of built.protectedPrefixes) protectedPrefixes.add(prefix);
     const unresolved = new Set(built.emptyCourses);
 
@@ -1176,10 +1594,7 @@ export async function reconcileFinalsR2(
           for (const [course, keys] of resolved.keys) {
             for (const key of keys) allowlist.add(key);
             const snapshotKey = resolved.snapshots.get(course);
-            if (snapshotKey) {
-              snapshots.add(snapshotKey);
-              allowlist.add(snapshotKey);
-            }
+            if (snapshotKey) registerSnapshot(snapshotKey);
             unresolved.delete(course);
             protectedPrefixes.delete(`finals/${course}/`);
           }
@@ -1201,10 +1616,11 @@ export async function reconcileFinalsR2(
 
   if (allowlist.size === 0) {
     logger.warn("storage_gc_finals_r2_skipped", { reason: "empty_allowlist" });
-    return { deleted: 0, skippedReason: "empty_allowlist" };
+    return { deleted: 0, snapshotsDeleted: 0, skippedReason: "empty_allowlist" };
   }
 
   let deleted = 0;
+  let snapshotsDeleted = 0;
   let errors = 0;
   let cursor: string | undefined;
 
@@ -1217,13 +1633,10 @@ export async function reconcileFinalsR2(
     });
 
     const staleKeys: string[] = [];
+    const staleSnapshotKeys = new Set<string>();
     for (const object of listed.objects) {
       if (deleted + staleKeys.length >= limits.maxR2Deletes) break;
       if (!object.key.startsWith("finals/")) continue;
-      // Corpus snapshots are content-addressed and may be written just before
-      // replace_corpus commits the new courses.revision. Never delete any
-      // corpus-*.json without a provably stale/retired artifact rule.
-      if (isCorpusSnapshotKey(object.key)) continue;
       if (snapshots.has(object.key) || allowlist.has(object.key)) continue;
       let protectedCourse = false;
       for (const prefix of protectedPrefixes) {
@@ -1233,12 +1646,25 @@ export async function reconcileFinalsR2(
         }
       }
       if (protectedCourse) continue;
+      if (isCorpusSnapshotKey(object.key)) {
+        const course = corpusSnapshotCourse(object.key);
+        if (!course || !verifiedSnapshotCourses.has(course)) continue;
+        const uploadedAt =
+          object.uploaded instanceof Date
+            ? object.uploaded.getTime()
+            : Number.NaN;
+        if (!Number.isFinite(uploadedAt) || now - uploadedAt < CORPUS_SNAPSHOT_GRACE_MS) {
+          continue;
+        }
+        staleSnapshotKeys.add(object.key);
+      }
       staleKeys.push(object.key);
     }
 
     if (staleKeys.length) {
       if (dryRun) {
         deleted += staleKeys.length;
+        snapshotsDeleted += staleSnapshotKeys.size;
       } else {
         const outcome = await deleteR2KeysInChunks(
           bucket,
@@ -1253,6 +1679,9 @@ export async function reconcileFinalsR2(
           },
         );
         deleted += outcome.deletedCount;
+        for (const key of outcome.deletedKeys) {
+          if (staleSnapshotKeys.has(key)) snapshotsDeleted += 1;
+        }
         errors += outcome.errors;
       }
     }
@@ -1261,7 +1690,7 @@ export async function reconcileFinalsR2(
     cursor = listed.cursor;
   }
 
-  return { deleted, ...(errors ? { errors } : {}) };
+  return { deleted, snapshotsDeleted, ...(errors ? { errors } : {}) };
 }
 
 export async function reconcileGuestStepsR2<S extends StudyPreparedStatement>(
@@ -1359,6 +1788,105 @@ export async function reconcileGuestStepsR2<S extends StudyPreparedStatement>(
   return { deleted, ...(errors ? { errors } : {}) };
 }
 
+export async function reconcileGuestChatR2<S extends StudyPreparedStatement>(
+  db: StorageGcDb<S>,
+  bucket: StorageGcBucket,
+  now: number,
+  dryRun: boolean,
+  limits: StorageGcLimits,
+  budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
+  logger?: StorageGcLogger,
+): Promise<{ deleted: number; errors?: number }> {
+  let deleted = 0;
+  let errors = 0;
+  let cursor: string | undefined;
+  const queryChunkSize = Math.max(
+    1,
+    Math.min(250, Math.floor(limits.r2ListPageSize) || 1),
+  );
+
+  for (let pageIndex = 0; pageIndex < limits.maxR2ListPages && deleted < limits.maxR2Deletes; pageIndex++) {
+    if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
+    const listed = await bucket.list({
+      prefix: "guest-chat/",
+      limit: limits.r2ListPageSize,
+      ...(cursor ? { cursor } : {}),
+    });
+
+    const candidates: string[] = [];
+    for (const object of listed.objects) {
+      if (!object.key.startsWith("guest-chat/")) continue;
+      if (
+        object.uploaded instanceof Date &&
+        Number.isFinite(object.uploaded.getTime()) &&
+        now - object.uploaded.getTime() < CHAT_UPLOAD_LEASE_MS
+      ) {
+        continue;
+      }
+      candidates.push(object.key);
+    }
+
+    const activeReferenced = new Set<string>();
+    const checkedKeys = new Set<string>();
+    for (let i = 0; i < candidates.length; i += queryChunkSize) {
+      const slice = candidates.slice(i, i + queryChunkSize);
+      if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
+      try {
+        const placeholders = slice.map(() => "?").join(", ");
+        const [attachments, shards] = await db.batch<{ object_key: string | null }>([
+          db
+            .prepare(`SELECT object_key FROM chat_attachments WHERE object_key IN (${placeholders})`)
+            .bind(...slice),
+          db
+            .prepare(`SELECT object_key FROM chat_vector_shards WHERE object_key IN (${placeholders})`)
+            .bind(...slice),
+        ]);
+        for (const row of [...(attachments?.results ?? []), ...(shards?.results ?? [])]) {
+          if (row.object_key) activeReferenced.add(row.object_key);
+        }
+        for (const key of slice) checkedKeys.add(key);
+      } catch (error) {
+        errors += 1;
+        logger?.warn("storage_gc_guest_chat_r2_active_check_failed", {
+          name: error instanceof Error ? error.name : "Unknown",
+        });
+        break;
+      }
+    }
+
+    const remainingBudget = limits.maxR2Deletes - deleted;
+    const orphanKeys = candidates
+      .filter((key) => checkedKeys.has(key) && !activeReferenced.has(key))
+      .slice(0, remainingBudget);
+
+    if (orphanKeys.length) {
+      if (dryRun) {
+        deleted += orphanKeys.length;
+      } else {
+        const outcome = await deleteR2KeysInChunks(
+          bucket,
+          orphanKeys,
+          limits.r2DeleteChunkSize,
+          budget,
+          (chunk, error) => {
+            logger?.warn("storage_gc_guest_chat_r2_delete_failed", {
+              keys: chunk,
+              name: error instanceof Error ? error.name : "Unknown",
+            });
+          },
+        );
+        deleted += outcome.deletedCount;
+        errors += outcome.errors;
+      }
+    }
+
+    if (!listed.truncated || !listed.cursor) break;
+    cursor = listed.cursor;
+  }
+
+  return { deleted, ...(errors ? { errors } : {}) };
+}
+
 export async function runStorageGc<S extends StudyPreparedStatement>(
   deps: StorageGcDeps<S>,
   options: StorageGcOptions = {},
@@ -1380,10 +1908,15 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
     chatUploadPartsDeleted: 0,
     chatUploadSessionsDeleted: 0,
     chatAttachmentsDeleted: 0,
+    guestChatThreadsDeleted: 0,
+    guestChatSkillsDeleted: 0,
+    guestChatObjectsDeleted: 0,
     finalsReportSnapshotsDeleted: 0,
     finalsReportProposalsDeleted: 0,
     finalsR2ObjectsDeleted: 0,
+    finalsR2SnapshotsDeleted: 0,
     guestStepR2OrphansDeleted: 0,
+    guestChatR2OrphansDeleted: 0,
   };
   const skipped: StorageGcSummary["skipped"] = {};
   let errors = 0;
@@ -1471,6 +2004,28 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
         name: error instanceof Error ? error.name : "Unknown",
       });
     }
+
+    try {
+      const guestChatResult = await sweepExpiredGuestChats(
+        deps.db,
+        deps.bucket,
+        startedAt,
+        dryRun,
+        limits,
+        logger,
+        rootBudget.fork(STEP_SUBREQUEST_CAPS.guestChats),
+      );
+      counts.guestChatThreadsDeleted = guestChatResult.threadsDeleted;
+      counts.guestChatSkillsDeleted = guestChatResult.skillsDeleted;
+      counts.guestChatObjectsDeleted = guestChatResult.objectsDeleted;
+      errors += guestChatResult.errors;
+    } catch (error) {
+      errors += 1;
+      logger.error("storage_gc_step_error", {
+        step: "guest_chats",
+        name: error instanceof Error ? error.name : "Unknown",
+      });
+    }
   }
 
   if (runDaily) {
@@ -1484,10 +2039,12 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
           finalsAllowlist: options.finalsAllowlist,
           finalsSnapshots: options.finalsSnapshots,
           loadCatalogDocumentKeys: deps.loadCatalogDocumentKeys,
+          now: startedAt,
         },
         rootBudget.fork(STEP_SUBREQUEST_CAPS.finalsR2),
       );
       counts.finalsR2ObjectsDeleted = finalsResult.deleted;
+      counts.finalsR2SnapshotsDeleted = finalsResult.snapshotsDeleted;
       if (finalsResult.skippedReason) {
         skipped.finalsR2 = finalsResult.skippedReason;
       }
@@ -1516,6 +2073,26 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
       errors += 1;
       logger.error("storage_gc_step_error", {
         step: "guest_steps_r2",
+        name: error instanceof Error ? error.name : "Unknown",
+      });
+    }
+
+    try {
+      const guestChatR2Result = await reconcileGuestChatR2(
+        deps.db,
+        deps.bucket,
+        startedAt,
+        dryRun,
+        limits,
+        rootBudget.fork(STEP_SUBREQUEST_CAPS.guestChatR2),
+        logger,
+      );
+      counts.guestChatR2OrphansDeleted = guestChatR2Result.deleted;
+      errors += guestChatR2Result.errors ?? 0;
+    } catch (error) {
+      errors += 1;
+      logger.error("storage_gc_step_error", {
+        step: "guest_chat_r2",
         name: error instanceof Error ? error.name : "Unknown",
       });
     }

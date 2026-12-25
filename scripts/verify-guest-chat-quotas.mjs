@@ -713,20 +713,40 @@ try {
   assert.equal(q2AfterDel.status, 200, "deleting a guest attachment must reclaim global byte quota");
   console.log("PASS 5: atomic per-guest (15 MiB) and global guest byte quotas enforced and reclaimed on delete");
 
-  // 6. Expired guest thread cleanup (> 7 days old)
+  // 6. Expired guest threads (> 7 days old) do not block new guest writes and are not purged inline
   const expiredTs = Date.now() - 8 * 24 * 60 * 60 * 1000;
   sqlite.prepare("UPDATE chat_threads SET updated_at = ? WHERE id = ?").run(expiredTs, fileThreadId);
-  const triggerCleanup = await mf.dispatchFetch(`${base}/threads`, {
+  const logBeforeExpiredWrite = studyBatchLog.length;
+  const expiredOwnerThread = await mf.dispatchFetch(`${base}/threads`, {
     method: "POST",
-    headers: jsonHeaders("198.51.100.18"),
-    body: JSON.stringify({ title: "trigger-cleanup" }),
+    headers: jsonHeaders("198.51.100.18", fileCookie),
+    body: JSON.stringify({ title: "after-expired-thread" }),
   });
-  assert.equal(triggerCleanup.status, 201);
+  assert.equal(expiredOwnerThread.status, 201);
   const expiredRow = sqlite.prepare("SELECT id FROM chat_threads WHERE id = ?").get(fileThreadId);
-  assert.equal(expiredRow, undefined, "expired guest thread (>7d) must be purged");
+  assert.ok(expiredRow, "expired guest thread (>7d) must NOT be purged inline on POST /threads");
   const expiredAtt = sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE thread_id = ?").get(fileThreadId).c;
-  assert.equal(expiredAtt, 0, "expired guest thread attachments must be purged");
-  console.log("PASS 6: expired guest threads and attachments purged cleanly");
+  assert.equal(expiredAtt, 5, "expired guest thread attachments must remain for scheduled GC, not inline purge");
+  const inlinePurgeQueries = studyBatchLog
+    .slice(logBeforeExpiredWrite)
+    .flat()
+    .filter((query) => /\bDELETE FROM chat_(threads|skills|attachments)\b/i.test(query));
+  assert.equal(inlinePurgeQueries.length, 0, "interactive thread creation must make zero inline cleanup DELETE queries");
+  // Same guest with expired 5 attachments on expired thread can still upload a new file on the fresh thread
+  const freshThreadId = (await expiredOwnerThread.json()).thread.id;
+  const uploadAfterExpired = await mf.dispatchFetch(`${base}/threads/${freshThreadId}/attachments?name=fresh-after-expired.txt`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "text/plain",
+      "Content-Length": "5",
+      Origin: "http://localhost",
+      Cookie: fileCookie,
+      "CF-Connecting-IP": "198.51.100.18",
+    },
+    body: "fresh",
+  });
+  assert.equal(uploadAfterExpired.status, 201, "attachments on expired guest threads must not block new guest uploads");
+  console.log("PASS 6: expired guest threads/attachments do not block quotas and are not purged inline");
 
   // 7. Signed-in student tutor chat and admin private chat keep existing limits & private-chat/ prefix
   let studentThreadId = "";
@@ -908,6 +928,7 @@ try {
   assert.equal(staleThreadRes.status, 201);
   const staleCookie = staleThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
   const staleThreadId = (await staleThreadRes.json()).thread.id;
+  const staleUploadLogStart = studyBatchLog.length;
   const staleUpload = await mf.dispatchFetch(`${base}/threads/${staleThreadId}/attachments/multipart`, {
     method: "POST",
     headers: jsonHeaders(staleIp, staleCookie),
@@ -916,14 +937,19 @@ try {
   assert.equal(staleUpload.status, 200, "stale reservations must not lock out global guest byte quota");
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE name='stale-old.txt'").get().c,
-    0,
-    "expired direct/old upload reservation should be purged",
+    1,
+    "stale upload reservation must not be purged inline during interactive multipart creation",
   );
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE name='stale-huge.txt'").get().c,
     1,
-    "cleanup is bounded to 5 rows; quota must still ignore the remaining expired reservation",
+    "stale upload reservation remains for scheduled GC while quota ignores it",
   );
+  const inlineUploadPurges = studyBatchLog
+    .slice(staleUploadLogStart)
+    .flat()
+    .filter((query) => /\bDELETE FROM chat_(attachments|upload_sessions|threads)\b/i.test(query));
+  assert.equal(inlineUploadPurges.length, 0, "interactive multipart upload creation must not run inline cleanup DELETEs");
   const concurrentUploads = await Promise.all(
     Array.from({ length: 4 }, (_, i) =>
       mf.dispatchFetch(`${base}/threads/${staleThreadId}/attachments/multipart`, {
@@ -936,13 +962,13 @@ try {
   const uploadStatuses = concurrentUploads.map((r) => r.status).sort();
   assert.deepEqual(uploadStatuses, [200, 200, 429, 429], "concurrent guest file byte quota must hold at 15 MiB");
   const activeGuestFiles = sqlite
-    .prepare("SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS bytes FROM chat_attachments WHERE user_id LIKE 'tutor:%:guest:%' AND status='uploading'")
-    .get();
+    .prepare("SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS bytes FROM chat_attachments WHERE thread_id=? AND status='uploading'")
+    .get(staleThreadId);
   assert.equal(Number(activeGuestFiles.c), 3);
   assert.equal(Number(activeGuestFiles.bytes), 3 * 5 * 1024 * 1024);
-  console.log("PASS 11: stale upload reservations are reclaimed/ignored and concurrent byte quota stays atomic");
+  console.log("PASS 11: stale upload reservations are ignored by quota without inline purge and concurrent byte quota stays atomic");
 
-  // 12. Expired guest skill purge skips skills referenced by active threads
+  // 12. Expired unreferenced guest skills do not block new guest skills and are not purged inline
   const skillIp = "198.51.100.24";
   const skillThreadRes = await mf.dispatchFetch(`${base}/threads`, {
     method: "POST",
@@ -963,27 +989,24 @@ try {
   };
   const referencedSkill = await createSkill("referenced-skill");
   const unreferencedSkill = await createSkill("unreferenced-skill");
+  await createSkill("third-skill");
   sqlite.prepare("UPDATE chat_threads SET thread_skill_ids=? WHERE id=?").run(JSON.stringify([referencedSkill]), skillThreadId);
   const skillExpired = Date.now() - 8 * 24 * 60 * 60 * 1000;
   sqlite.prepare("UPDATE chat_skills SET updated_at=? WHERE owner_id=(SELECT owner_id FROM chat_threads WHERE id=?)").run(skillExpired, skillThreadId);
   sqlite.prepare("UPDATE chat_threads SET updated_at=? WHERE id=?").run(Date.now(), skillThreadId);
-  const purgeTrigger = await mf.dispatchFetch(`${base}/threads`, {
-    method: "POST",
-    headers: jsonHeaders("198.51.100.25"),
-    body: JSON.stringify({ title: "skill-purge-trigger" }),
-  });
-  assert.equal(purgeTrigger.status, 201);
+  const replacementSkill = await createSkill("replacement-skill");
+  assert.ok(replacementSkill, "expired unreferenced guest skills must not block new guest skill creation");
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_skills WHERE id=?").get(referencedSkill).c,
     1,
-    "expired skill referenced by an active thread must not be purged",
+    "expired skill referenced by an active thread remains intact",
   );
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_skills WHERE id=?").get(unreferencedSkill).c,
-    0,
-    "unreferenced expired guest skill should be purged",
+    1,
+    "unreferenced expired guest skill remains for scheduled GC instead of inline purge",
   );
-  console.log("PASS 12: expired guest skill purge preserves active thread references");
+  console.log("PASS 12: expired unreferenced guest skills do not block quotas and are deferred to scheduled GC");
 
   // 13. Per-owner and global extracted chunk text caps
   const chunkLogStart = studyBatchLog.length;

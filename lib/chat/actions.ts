@@ -17,7 +17,6 @@ import {
   gradeQuiz,
   listSkills,
   listThreads,
-  purgeExpiredGuestChats,
   putSkill,
   threadDetail,
   updateThread,
@@ -174,7 +173,6 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
   const guest = Boolean(tutor?.guest);
   const limitGuestAttachmentWrite = async () => {
     await limitGuestWrite();
-    if (guest) await purgeExpiredGuestChats().catch(() => {});
   };
   if (resource === "skills" && !action) {
     if (!item && method === "GET")

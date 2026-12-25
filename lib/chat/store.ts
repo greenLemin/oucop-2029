@@ -146,15 +146,15 @@ export async function createThread(
   const id = crypto.randomUUID();
   const now = Date.now();
   if (guest) {
-    await purgeExpiredGuestChats().catch(() => {});
+    const threadCutoff = now - GUEST_CHAT_TTL_MS;
     const results = await db().batch([
       guestQuotaLock(),
       db()
         .prepare(
           `INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at)
            SELECT ?,?,?,?,?
-           WHERE (SELECT COUNT(*) FROM chat_threads WHERE owner_id=?)<?
-             AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ?)<?`,
+           WHERE (SELECT COUNT(*) FROM chat_threads WHERE owner_id=? AND updated_at>=?)<?
+             AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ? AND updated_at>=?)<?`,
         )
         .bind(
           id,
@@ -163,8 +163,10 @@ export async function createThread(
           now,
           now,
           owner,
+          threadCutoff,
           GUEST_MAX_THREADS,
           GUEST_OWNER_LIKE,
+          threadCutoff,
           guestMaxGlobalThreads(),
         ),
     ]);
@@ -1431,14 +1433,15 @@ export async function putSkill(
   } else {
     id = crypto.randomUUID();
     if (guest) {
+      const cutoff = now - GUEST_CHAT_TTL_MS;
       const results = await db().batch([
         guestQuotaLock(),
         db()
           .prepare(
             `INSERT INTO chat_skills(id,owner_id,name,slug,description,instructions,updated_at)
              SELECT ?,?,?,?,?,?,?
-             WHERE (SELECT COUNT(*) FROM chat_skills WHERE owner_id=?)<?
-               AND (SELECT COUNT(*) FROM chat_skills WHERE owner_id LIKE ?)<?`,
+             WHERE (SELECT COUNT(*) FROM chat_skills s WHERE s.owner_id=? AND (s.updated_at>=? OR EXISTS (SELECT 1 FROM chat_threads t WHERE t.owner_id=s.owner_id AND t.updated_at>=? AND t.thread_skill_ids LIKE '%' || s.id || '%')))<?
+               AND (SELECT COUNT(*) FROM chat_skills s WHERE s.owner_id LIKE ? AND (s.updated_at>=? OR EXISTS (SELECT 1 FROM chat_threads t WHERE t.owner_id=s.owner_id AND t.updated_at>=? AND t.thread_skill_ids LIKE '%' || s.id || '%')))<?`,
           )
           .bind(
             id,
@@ -1449,8 +1452,12 @@ export async function putSkill(
             input.instructions,
             now,
             owner,
+            cutoff,
+            cutoff,
             GUEST_MAX_SKILLS,
             GUEST_OWNER_LIKE,
+            cutoff,
+            cutoff,
             guestMaxGlobalSkills(),
           ),
       ]);
