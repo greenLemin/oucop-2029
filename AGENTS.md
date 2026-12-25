@@ -38,7 +38,7 @@ Use Node.js `>=22.13.0` and run `npm ci` before running verification scripts.
 
 ## Supabase Migration Rules
 
-1. **Never rewrite historical migrations** (`202612180001_catalog.sql` through `202612180009_catalog_read_rpc.sql`). Always add a new forward migration with a strictly higher 12-digit prefix (`YYYYMMDDNNNN_<slug>.sql`).
+1. **Never rewrite historical migrations** already committed under `supabase/migrations/`. Always add a new forward migration with a strictly higher 12-digit prefix (`YYYYMMDDNNNN_<slug>.sql`).
 2. **Preserve `service_role` boundaries:** Every new or replaced SQL function/RPC must revoke privileges from `public, anon, authenticated` and grant `EXECUTE` only to `service_role`. Never grant `study` schema tables or `study_batch` to `public`, `anon`, or `authenticated`.
 3. **Keep `supabase/config.toml` valid** and keep `verify:ai-exam` guardrails intact.
 

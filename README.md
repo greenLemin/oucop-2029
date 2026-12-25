@@ -54,7 +54,7 @@ Supabase schema changes are tracked as forward-only SQL files in `supabase/migra
    ```sh
    npm run verify:migrations
    ```
-   Also runs inside `npm run verify:ai-exam`. Enforces `^\d{12}_[a-z0-9_]+\.sql$`, unique strictly increasing 12-digit prefixes, non-empty SQL, and `service_role`-only RPC boundaries per function overload, and rejects broad `GRANT ... ON ALL FUNCTIONS`, `ALTER DEFAULT PRIVILEGES`, and hidden DDL/DCL inside DO or dollar-quoted blocks.
+   Also runs inside `npm run verify:ai-exam`. Enforces `^\d{12}_[a-z0-9_]+\.sql$`, unique strictly increasing 12-digit prefixes, non-empty SQL, and `service_role`-only RPC boundaries per function overload; rejects broad `GRANT ... ON ALL FUNCTIONS`, `ALTER DEFAULT PRIVILEGES`, and hidden DDL/DCL inside DO or dollar-quoted blocks.
    Run the offline linter self-tests with:
    ```sh
    npm run verify:migrations:test
