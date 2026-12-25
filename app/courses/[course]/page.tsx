@@ -16,6 +16,7 @@ import { calculationDrillCapabilities } from "@/lib/finals/calculation-templates
 import { config, isOwner } from "@/lib/finals/db";
 import { guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
 import { courseLink, sourceLink } from "@/lib/finals/links";
+import { loadQuestionCorrections } from "@/lib/finals/question-grading";
 
 
 export const dynamic = "force-dynamic";
@@ -144,16 +145,29 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
     );
   }
 
-  const activity =
-    user && current === "practice" && !attemptId
-      ? await latestCoursePractice({ user: user.userId, course, data: catalog.data }).catch(() => undefined)
-      : null;
   const objectives = finalObjectives(catalog.data);
   const calculationTopics = calculationDrillCapabilities(course, objectives).topics;
   const examMeta = courseExamMeta(catalog.data);
   const examVersions = courseExamVersions(catalog.data);
-  const offlineHealthExams = current === "practice" && !attemptId
-    && await healthExamsUnavailable(course, catalog.data).catch(() => true);
+  const inactiveCourse = isInactiveCourseStub(catalog.data);
+  const guestPractice = !user && !inactiveCourse && (current === "practice" || current === "review");
+  const [activity, offlineHealthExams, guestData, guestCorrections] = await Promise.all([
+    user && current === "practice" && !attemptId
+      ? latestCoursePractice({ user: user.userId, course, data: catalog.data }).catch(() => undefined)
+      : Promise.resolve(null),
+    current === "practice" && !attemptId
+      ? healthExamsUnavailable(course, catalog.data).catch(() => true)
+      : Promise.resolve(false),
+    guestPractice
+      ? hydrateCourseData(course, catalog.data).catch(() => null)
+      : Promise.resolve(null),
+    guestPractice && examVersions.length > 0
+      ? loadQuestionCorrections({ course, user: "" }).then(
+          (value) => ({ ok: true as const, value }),
+          () => ({ ok: false as const, value: null }),
+        )
+      : Promise.resolve(null),
+  ]);
   const versions = offlineHealthExams ? [] : examVersions;
   const hasMocks = versions.some(isMockVersion);
   const format = {
@@ -191,11 +205,14 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const tool = get("tool");
   const practiceTool =
     tool === "ai" || tool === "drills" || tool === "premade" ? tool : undefined;
-  const inactiveCourse = isInactiveCourseStub(catalog.data);
-  const guestPractice = !user && !inactiveCourse && (current === "practice" || current === "review");
-  const guestData = guestPractice ? await hydrateCourseData(course, catalog.data).catch(() => null) : null;
   const guestBankReady = Boolean(guestData && versions.every((version) => Boolean(guestData.exams[version]?.length)));
-  const revisions = guestData && guestBankReady ? await guestRevisions(course, guestData, versions).catch(() => null) : null;
+  const revisions = guestData && guestBankReady
+    ? !versions.length
+      ? {}
+      : guestCorrections?.ok
+        ? await guestRevisions(course, guestData, versions, guestCorrections.value).catch(() => null)
+        : null
+    : null;
   const drillableIds = guestData && guestBankReady && !attemptId && revisions
     ? [...new Set(guestDrillPool(guestData, versions).flatMap(q => q.objectiveIds))] : [];
   // Evidence page lists are used server-side. The picker and local grader

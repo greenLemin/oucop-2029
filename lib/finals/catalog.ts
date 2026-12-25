@@ -54,8 +54,8 @@ type PendingCatalog = {
   banks: Map<string, Promise<CourseBank>>;
   exams: Map<string, Promise<Question[] | undefined>>;
 };
-const BANK_TTL_MS = 60_000;
-const MAX_CACHED_BANKS = 2;
+const BANK_TTL_MS = 300_000;
+const MAX_CACHED_BANKS = 6;
 const MAX_CACHED_EXAMS = 6;
 const bankCache = new Map<string, { bank: CourseBank; until: number }>();
 const examCache = new Map<string, { questions: Question[]; until: number }>();

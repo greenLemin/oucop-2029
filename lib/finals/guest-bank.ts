@@ -1,5 +1,5 @@
 import { courseExamVersions, hydrateCourseData, isInactiveCourseStub } from "./catalog";
-import { fileAvailable } from "./files";
+import { allFilesAvailable } from "./files";
 import { applyQuestionCorrections, loadQuestionCorrections } from "./question-grading";
 import type { CourseData, Question } from "./types";
 import { guestBankDigest } from "./guest-practice";
@@ -10,8 +10,7 @@ type Corrections = Awaited<ReturnType<typeof loadQuestionCorrections>>;
 export async function healthExamsUnavailable(course: string, data: CourseData) {
   if (course !== "pharmaceutical-care-i-health-module") return false;
   const files = data.documents.filter(doc => doc.kind === "exam" || doc.kind === "exam-key");
-  return files.length !== courseExamVersions(data).length * 2 || !await Promise.all(files.map(doc => fileAvailable(course, doc)))
-    .then(found => found.every(Boolean)).catch(() => false);
+  return files.length !== courseExamVersions(data).length * 2 || !await allFilesAvailable(course, files).catch(() => false);
 }
 
 export async function guestQuestions(course: string, questions: Question[], corrections: Corrections) {
@@ -27,14 +26,14 @@ export async function guestQuestions(course: string, questions: Question[], corr
 const revisions = new WeakMap<Question[], { corrections: string; digest: string }>();
 const noQuestions: Question[] = [];
 
-export async function guestRevisions(course: string, data: CourseData, versions: string[]) {
+export async function guestRevisions(course: string, data: CourseData, versions: string[], corrections?: Corrections) {
   if (!versions.length) return {};
   if (isInactiveCourseStub(data)) {
     const digest = await guestBankDigest([]);
     return Object.fromEntries(versions.map((version) => [version, digest]));
   }
   const [active, hydrated] = await Promise.all([
-    loadQuestionCorrections({ course, user: "" }),
+    corrections !== undefined ? Promise.resolve(corrections) : loadQuestionCorrections({ course, user: "" }),
     versions.length ? hydrateCourseData(course, data) : Promise.resolve(data),
   ]);
   return Object.fromEntries(await Promise.all(versions.map(async version => {

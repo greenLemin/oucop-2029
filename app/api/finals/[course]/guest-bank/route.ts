@@ -21,17 +21,27 @@ export async function GET(request: Request, context: { params: Promise<{ course:
       throw new FinalsError("Choose an available exam or quick drill.", 404);
     }
 
-    const unavailable = await healthExamsUnavailable(course, data);
-    if (version && unavailable) throw new FinalsError("Practice PDFs are temporarily unavailable. Try again soon.", 503);
-    const corrections = await loadQuestionCorrections({ course, user: "" });
     if (version) {
-      const exam = await loadCourseExam(course, version, data);
+      const [unavailableResult, correctionsResult, examResult] = await Promise.allSettled([
+        healthExamsUnavailable(course, data),
+        loadQuestionCorrections({ course, user: "" }),
+        loadCourseExam(course, version, data),
+      ]);
+      if (unavailableResult.status === "rejected") throw unavailableResult.reason;
+      if (unavailableResult.value) throw new FinalsError("Practice PDFs are temporarily unavailable. Try again soon.", 503);
+      if (correctionsResult.status === "rejected") throw correctionsResult.reason;
+      if (examResult.status === "rejected") throw examResult.reason;
+      const exam = examResult.value;
       if (!exam?.length) throw new FinalsError("Course questions are temporarily unavailable. Try again soon.", 503);
-      const questions = await guestQuestions(course, exam, corrections);
+      const questions = await guestQuestions(course, exam, correctionsResult.value);
       return json({ version, revision: await guestBankDigest(questions), questions });
     }
-    const hydrated = await hydrateCourseData(course, data);
-    if (!unavailable && versions.some((version) => !hydrated.exams[version]?.length)) {
+    const [unavailable, corrections, hydrated] = await Promise.all([
+      healthExamsUnavailable(course, data),
+      loadQuestionCorrections({ course, user: "" }),
+      hydrateCourseData(course, data),
+    ]);
+    if (!unavailable && versions.some((item) => !hydrated.exams[item]?.length)) {
       throw new FinalsError("Course questions are temporarily unavailable. Try again soon.", 503);
     }
     const questions = guestDrillPool(hydrated, unavailable ? [] : versions);

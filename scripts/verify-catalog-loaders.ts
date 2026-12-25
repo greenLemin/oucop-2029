@@ -20,6 +20,7 @@ type SelectSpec = {
 type RpcResult = { data: unknown; error: { code?: string; message?: string } | null };
 type StudyStatement = { sql: string; values: unknown[] };
 type StudyResult = { results: Record<string, unknown>[]; meta: { changes: number }; success: boolean };
+type BucketListOptions = { prefix?: string; cursor?: string };
 type Fixture = {
   databaseCalls: number;
   studyDbCalls: number;
@@ -28,8 +29,14 @@ type Fixture = {
   rpc: (name: string, args: Record<string, unknown>) => Promise<RpcResult>;
   select: (spec: SelectSpec) => Promise<RpcResult>;
   studyRows: Map<string, Record<string, unknown>>;
-  studyAll: (sql: string, values: unknown[]) => StudyResult;
+  studyAll: (sql: string, values: unknown[]) => StudyResult | Promise<StudyResult>;
   studyBatch: (statements: StudyStatement[]) => StudyResult[];
+  bucketKeys: Set<string>;
+  bucketHeadCalls: string[];
+  bucketListCalls: BucketListOptions[];
+  bucketPutCalls: string[];
+  bucketListPageSize: number;
+  onBucketList?: (options: BucketListOptions) => Promise<void> | void;
 };
 
 function defaultStudyAll(): StudyResult {
@@ -50,10 +57,16 @@ const fixture: Fixture = {
   studyRows: new Map(),
   studyAll: defaultStudyAll,
   studyBatch: defaultStudyBatch,
+  bucketKeys: new Set(),
+  bucketHeadCalls: [],
+  bucketListCalls: [],
+  bucketPutCalls: [],
+  bucketListPageSize: 1000,
+  onBucketList: undefined,
 };
 (globalThis as typeof globalThis & { __catalogFixture: Fixture }).__catalogFixture = fixture;
 
-function reset(next: Partial<Pick<Fixture, "rpc" | "select" | "studyAll" | "studyBatch">> = {}) {
+function reset(next: Partial<Pick<Fixture, "rpc" | "select" | "studyAll" | "studyBatch" | "onBucketList">> = {}) {
   fixture.databaseCalls = 0;
   fixture.studyDbCalls = 0;
   fixture.rpcCalls = [];
@@ -63,6 +76,11 @@ function reset(next: Partial<Pick<Fixture, "rpc" | "select" | "studyAll" | "stud
   fixture.select = next.select ?? (async () => { throw new Error("Unexpected catalog PostgREST call"); });
   fixture.studyAll = next.studyAll ?? defaultStudyAll;
   fixture.studyBatch = next.studyBatch ?? defaultStudyBatch;
+  fixture.bucketHeadCalls = [];
+  fixture.bucketListCalls = [];
+  fixture.bucketPutCalls = [];
+  fixture.bucketListPageSize = 1000;
+  fixture.onBucketList = next.onBucketList;
 }
 
 const dataFiles: Record<string, string> = {
@@ -102,7 +120,10 @@ const bundled = await build({
     contents: `
       export * from "./lib/finals/catalog";
       export { GET as guestBankGET } from "./app/api/finals/[course]/guest-bank/route";
-      export { guestDrillPool, guestRevisions } from "./lib/finals/guest-bank";
+      export { GET as fileGET } from "./app/api/finals/[course]/file/[document]/route";
+      export { guestDrillPool, guestRevisions, healthExamsUnavailable } from "./lib/finals/guest-bank";
+      export { allFilesAvailable, fileAvailable, importPdf } from "./lib/finals/files";
+      export { pdfObjectKey } from "./lib/finals/pdf-serving";
       export { isSharedQuestion } from "./lib/finals/question-subject";
       export { importGuestRecords } from "./lib/finals/guest-import";
     `,
@@ -122,10 +143,6 @@ const bundled = await build({
         builder.onResolve({ filter: /^@\/lib\/finals\/db$/ }, () => ({ path: "finals-db", namespace: "catalog-fixture" }));
         builder.onResolve({ filter: /^\.\/db$/ }, (args) => {
           if (args.importer.includes("/lib/finals/")) return { path: "finals-db", namespace: "catalog-fixture" };
-          return undefined;
-        });
-        builder.onResolve({ filter: /^\.\/files$/ }, (args) => {
-          if (args.importer.endsWith("/lib/finals/guest-bank.ts")) return { path: "files-stub", namespace: "catalog-fixture" };
           return undefined;
         });
         builder.onResolve({ filter: /^\.\.\/\.\.\/data\/.*\.json$/ }, (args) => ({
@@ -179,7 +196,32 @@ const bundled = await build({
           contents: `
             const fixture = () => globalThis.__catalogFixture;
             export const config = {};
-            export const bucket = () => null;
+            export function bucket() {
+              const current = fixture();
+              return {
+                async head(key) {
+                  current.bucketHeadCalls.push(key);
+                  return current.bucketKeys.has(key) ? { key } : null;
+                },
+                async list(options = {}) {
+                  current.bucketListCalls.push(options);
+                  if (current.onBucketList) await current.onBucketList(options);
+                  const prefix = options.prefix ?? "";
+                  const matching = [...current.bucketKeys].filter((key) => key.startsWith(prefix)).sort();
+                  const start = options.cursor ? Number(options.cursor) : 0;
+                  const end = start + current.bucketListPageSize;
+                  const slice = matching.slice(start, end);
+                  const truncated = end < matching.length;
+                  return truncated
+                    ? { objects: slice.map((key) => ({ key })), truncated: true, cursor: String(end) }
+                    : { objects: slice.map((key) => ({ key })), truncated: false };
+                },
+                async put(key) {
+                  current.bucketPutCalls.push(key);
+                  current.bucketKeys.add(key);
+                },
+              };
+            }
             export class FinalsError extends Error {
               constructor(message, status = 400, headers) {
                 super(message);
@@ -219,15 +261,6 @@ const bundled = await build({
           `,
           loader: "js",
         }));
-        builder.onLoad({ filter: /^files-stub$/, namespace: "catalog-fixture" }, () => ({
-          contents: `
-            export async function fileAvailable() { return true; }
-            export async function verifyStoredPdf() { return true; }
-            export async function servePdf() {}
-            export async function importPdf() {}
-          `,
-          loader: "js",
-        }));
       },
     },
   ],
@@ -250,8 +283,14 @@ type CatalogModule = {
   drillPool(data: CourseData): Question[];
   allQuestions(data: CourseData): Question[];
   guestBankGET(request: Request, context: { params: Promise<{ course: string }> }): Promise<Response>;
+  fileGET(request: Request, context: { params: Promise<{ course: string; document: string }> }): Promise<Response>;
   guestDrillPool(data: CourseData, versions: string[]): Question[];
   guestRevisions(course: string, data: CourseData, versions: string[]): Promise<Record<string, string>>;
+  healthExamsUnavailable(course: string, data: CourseData): Promise<boolean>;
+  allFilesAvailable(course: string, documents: CourseData["documents"]): Promise<boolean>;
+  fileAvailable(course: string, document: CourseData["documents"][number]): Promise<boolean>;
+  importPdf(course: string, document: CourseData["documents"][number], request: Request): Promise<void>;
+  pdfObjectKey(course: string, document: Pick<CourseData["documents"][number], "id" | "sha256">): string;
   isSharedQuestion(drills: Question[], exams: Question[], questionId: string): boolean;
   importGuestRecords(userId: string, value: unknown): Promise<{ acknowledgedIds: string[] }>;
 };
@@ -278,8 +317,14 @@ const {
   drillPool,
   allQuestions,
   guestBankGET,
+  fileGET,
   guestDrillPool,
   guestRevisions,
+  healthExamsUnavailable,
+  allFilesAvailable,
+  fileAvailable,
+  importPdf,
+  pdfObjectKey,
   isSharedQuestion,
   importGuestRecords,
 } = catalog;
@@ -680,10 +725,13 @@ try {
     try {
       Date.now = () => realNow() + 61_000;
       await runWithCatalogRequestScope(() => loadCourseBank(retryCourse, makeData({ V1: 1 })));
+      assert.equal(calls, 2, "bank cache stays warm past 60s under 5-minute TTL");
+      Date.now = () => realNow() + 301_000;
+      await runWithCatalogRequestScope(() => loadCourseBank(retryCourse, makeData({ V1: 1 })));
     } finally {
       Date.now = realNow;
     }
-    assert.equal(calls, 3, "expired bank cache refetches after TTL");
+    assert.equal(calls, 3, "expired bank cache refetches after 5-minute TTL");
   }
 
   // 5b. Guest import preloads one course bank per unique course for a 20-record batch.
@@ -952,7 +1000,296 @@ try {
     assert.doesNotMatch(migration, /grant execute[^;]*(?:to|,)\s*(?:public|anon|authenticated)\b/i);
   }
 
-  console.log("Catalog loader checks passed: RPC, PostgREST fallback, per-request dedupe, guest-import preload, hydrated shortcuts, inactive stub guard, partial banks, slim Worker flows, report classification, migration shape.");
+  // 12. Health Module R2 prefix listing cache, pagination, positive fileAvailable cache, and importPdf invalidation.
+  {
+    const healthCourse = "pharmaceutical-care-i-health-module";
+    const healthSlim = findCourse(healthCourse)?.data;
+    assert.ok(healthSlim, "health module exists in slim catalog");
+    const examDocs = healthSlim.documents.filter((doc) => doc.kind === "exam" || doc.kind === "exam-key");
+    assert.equal(examDocs.length, 20, "health module has 20 exam and exam-key PDFs");
+
+    const missingDoc = examDocs[0];
+    const missingBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+    const missingHash = Array.from(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", missingBytes)),
+      (byte) => byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const syntheticMissingDoc = { ...missingDoc, bytes: missingBytes.byteLength, sha256: missingHash };
+    const healthDataWithSynthetic: CourseData = {
+      ...healthSlim,
+      documents: healthSlim.documents.map((doc) => (doc.id === missingDoc.id ? syntheticMissingDoc : doc)),
+    };
+
+    fixture.bucketKeys = new Set(examDocs.slice(1).map((doc) => pdfObjectKey(healthCourse, doc)));
+    reset();
+    assert.equal(await healthExamsUnavailable(healthCourse, healthDataWithSynthetic), true, "missing one PDF marks health exams unavailable");
+    assert.equal(fixture.bucketListCalls.length, 1, "cold healthExamsUnavailable uses 1 bucket().list() call");
+    assert.equal(fixture.bucketHeadCalls.length, 0, "healthExamsUnavailable issues 0 bucket().head() calls");
+    assert.equal(fixture.bucketListCalls[0].prefix, `finals/${healthCourse}/`);
+
+    // Repeated call within negative TTL (30s) uses 0 R2 calls.
+    assert.equal(await healthExamsUnavailable(healthCourse, healthDataWithSynthetic), true);
+    assert.equal(fixture.bucketListCalls.length, 1, "warm negative cache issues 0 R2 calls");
+    assert.equal(fixture.bucketHeadCalls.length, 0);
+
+    // Negative cache expires after 30s and rechecks R2.
+    const realNowForNeg = Date.now;
+    try {
+      Date.now = () => realNowForNeg() + 31_000;
+      assert.equal(await healthExamsUnavailable(healthCourse, healthDataWithSynthetic), true);
+      assert.equal(fixture.bucketListCalls.length, 2, "expired negative cache rechecks R2 after 30s");
+    } finally {
+      Date.now = realNowForNeg;
+    }
+
+    // Positive fileAvailable for a discovered key hits cache with 0 head() calls.
+    assert.equal(await fileAvailable(healthCourse, examDocs[1]), true);
+    assert.equal(fixture.bucketHeadCalls.length, 0, "fileAvailable hits positive cache populated by list()");
+
+    // Standalone fileAvailable caches positive head() results by content-addressed key.
+    const extraDoc = { ...examDocs[1], id: "standalone-doc", sha256: "b".repeat(64) };
+    fixture.bucketKeys.add(pdfObjectKey("pharmacokinetics", extraDoc));
+    assert.equal(await fileAvailable("pharmacokinetics", extraDoc), true);
+    assert.equal(fixture.bucketHeadCalls.length, 1, "cold fileAvailable calls bucket().head() once");
+    assert.equal(await fileAvailable("pharmacokinetics", extraDoc), true);
+    assert.equal(fixture.bucketHeadCalls.length, 1, "warm positive fileAvailable skips bucket().head()");
+
+    // importPdf invalidates the negative course availability cache immediately.
+    await importPdf(
+      healthCourse,
+      syntheticMissingDoc,
+      new Request("http://localhost/upload", {
+        method: "POST",
+        headers: { "Content-Type": "application/pdf" },
+        body: missingBytes,
+      }),
+    );
+    assert.equal(fixture.bucketPutCalls.length, 1, "importPdf writes verified PDF to R2");
+    assert.equal(await healthExamsUnavailable(healthCourse, healthDataWithSynthetic), false, "importPdf invalidates negative availability cache");
+    assert.equal(fixture.bucketListCalls.length, 3, "post-import check performs 1 fresh list() call");
+    assert.equal(await healthExamsUnavailable(healthCourse, healthDataWithSynthetic), false);
+    assert.equal(fixture.bucketListCalls.length, 3, "warm positive cache issues 0 R2 calls");
+
+    // Paginated list() collects all pages when truncated.
+    const pagedCourse = "fixture-paged-course";
+    const pagedDocs = [
+      { ...missingDoc, id: "p1", sha256: "1".repeat(64) },
+      { ...missingDoc, id: "p2", sha256: "2".repeat(64) },
+      { ...missingDoc, id: "p3", sha256: "3".repeat(64) },
+    ];
+    fixture.bucketKeys = new Set(pagedDocs.map((doc) => pdfObjectKey(pagedCourse, doc)));
+    reset();
+    fixture.bucketListPageSize = 2;
+    assert.equal(await allFilesAvailable(pagedCourse, pagedDocs), true, "paginated bucket().list() finds keys across pages");
+    assert.equal(fixture.bucketListCalls.length, 2, "paginated list() follows cursor until truncated is false");
+  }
+
+  // 13. All 5 active courses stay resident in bankCache and guestRevisions reuses WeakMap digests.
+  {
+    const activeIds = [
+      "pharmacy-practice-iii",
+      "pharmacokinetics",
+      "pharmaceutical-biotechnology",
+      "pharmaceutical-care-i-health-module",
+      "principles-of-drug-action-ii",
+    ];
+    const fullByCourse = Object.fromEntries(activeIds.map((id) => [id, localCourse(id)]));
+    const realNow = Date.now;
+    const clockOffset = 600_000;
+    const rpcByCourse = new Map<string, number>();
+    reset({
+      rpc: async (name, args) => {
+        assert.equal(name, "course_question_bank");
+        const id = String(args.course_id);
+        rpcByCourse.set(id, (rpcByCourse.get(id) ?? 0) + 1);
+        const raw = fullByCourse[id];
+        return { data: { exams: raw.exams, drills: raw.drills ?? [] }, error: null };
+      },
+    });
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+    let digestCalls = 0;
+    try {
+      // Advance clock past earlier tests so all 5 active courses start cold.
+      Date.now = () => realNow() + clockOffset;
+      for (const id of activeIds) {
+        const slim = findCourse(id)?.data;
+        assert.ok(slim);
+        const bank = await loadCourseBank(id, slim);
+        assert.ok(Object.keys(bank.exams).length > 0, `${id} bank loaded`);
+      }
+      assert.equal(fixture.rpcCalls.length, 5, "cold pass loads each of the 5 active courses once");
+
+      // Second pass across all 5 courses must hit bankCache with 0 evictions.
+      for (const id of activeIds) {
+        const slim = findCourse(id)?.data;
+        assert.ok(slim);
+        await loadCourseBank(id, slim);
+      }
+      assert.equal(fixture.rpcCalls.length, 5, "all 5 active courses stay resident in bankCache with 0 evictions");
+
+      // Prime WeakMap revision digests for all 5 courses.
+      for (const id of activeIds) {
+        const slim = findCourse(id)?.data;
+        assert.ok(slim);
+        const versions = courseExamVersions(slim);
+        const revs = await guestRevisions(id, slim, versions);
+        assert.equal(Object.keys(revs).length, versions.length);
+      }
+
+      // Repeat guestRevisions across all 5 courses must reuse WeakMap digests with 0 SHA-256 recomputations.
+      crypto.subtle.digest = (async (...args: Parameters<typeof crypto.subtle.digest>) => {
+        digestCalls++;
+        return originalDigest(...args);
+      }) as typeof crypto.subtle.digest;
+      for (const id of activeIds) {
+        const slim = findCourse(id)?.data;
+        assert.ok(slim);
+        await guestRevisions(id, slim, courseExamVersions(slim));
+      }
+      assert.equal(digestCalls, 0, "guestRevisions reuses WeakMap digests across all 5 active courses with 0 rehashing");
+      assert.equal(fixture.rpcCalls.length, 5, "repeat guestRevisions triggers 0 bank refetches");
+    } finally {
+      crypto.subtle.digest = originalDigest;
+      Date.now = realNow;
+    }
+  }
+
+  // 14. GET /api/finals/[course]/guest-bank starts healthExamsUnavailable, loadQuestionCorrections, and bank load concurrently.
+  {
+    const healthCourse = "pharmaceutical-care-i-health-module";
+    const healthFull = localCourse(healthCourse);
+    const healthSlim = findCourse(healthCourse)?.data;
+    assert.ok(healthSlim);
+    const examDocs = healthSlim.documents.filter((doc) => doc.kind === "exam" || doc.kind === "exam-key");
+    fixture.bucketKeys = new Set(examDocs.map((doc) => pdfObjectKey(healthCourse, doc)));
+    const realNow = Date.now;
+    try {
+      // Advance clock so both availability cache and bankCache are cold.
+      Date.now = () => realNow() + 2_000_000;
+      const started: string[] = [];
+      let releaseAll!: () => void;
+      const gate = new Promise<void>((resolve) => { releaseAll = resolve; });
+      const checkReady = () => {
+        if (started.length === 3) releaseAll();
+      };
+      reset({
+        onBucketList: async () => {
+          started.push("r2");
+          checkReady();
+          await gate;
+        },
+        studyAll: async () => {
+          started.push("corrections");
+          checkReady();
+          await gate;
+          return { results: [], meta: { changes: 0 }, success: true };
+        },
+        rpc: async (_name, args) => {
+          started.push("bank");
+          checkReady();
+          await gate;
+          const ver = args.exam_version as string | null;
+          return {
+            data: ver
+              ? { exams: { [ver]: healthFull.exams[ver] }, drills: [] }
+              : { exams: healthFull.exams, drills: healthFull.drills ?? [] },
+            error: null,
+          };
+        },
+      });
+      const response = await guestBankGET(
+        new Request(`http://localhost/api/finals/${healthCourse}/guest-bank?version=V1`),
+        { params: Promise.resolve({ course: healthCourse }) },
+      );
+      assert.equal(response.status, 200, "concurrent guest-bank version request succeeds");
+      assert.equal(started.length, 3, "all three async sources started concurrently before barrier released");
+      assert.deepEqual(new Set(started), new Set(["r2", "corrections", "bank"]));
+
+      // Also verify ?pool=drills starts all three concurrently on a cold cache.
+      Date.now = () => realNow() + 2_700_000;
+      started.length = 0;
+      let releaseDrills!: () => void;
+      const drillsGate = new Promise<void>((resolve) => { releaseDrills = resolve; });
+      const checkDrillsReady = () => {
+        if (started.length === 3) releaseDrills();
+      };
+      reset({
+        onBucketList: async () => {
+          started.push("r2");
+          checkDrillsReady();
+          await drillsGate;
+        },
+        studyAll: async () => {
+          started.push("corrections");
+          checkDrillsReady();
+          await drillsGate;
+          return { results: [], meta: { changes: 0 }, success: true };
+        },
+        rpc: async () => {
+          started.push("bank");
+          checkDrillsReady();
+          await drillsGate;
+          return { data: { exams: healthFull.exams, drills: healthFull.drills ?? [] }, error: null };
+        },
+      });
+      const drillsResponse = await guestBankGET(
+        new Request(`http://localhost/api/finals/${healthCourse}/guest-bank?pool=drills`),
+        { params: Promise.resolve({ course: healthCourse }) },
+      );
+      assert.equal(drillsResponse.status, 200, "concurrent guest-bank drills request succeeds");
+      assert.equal(started.length, 3, "drills pool starts all three async sources concurrently");
+      assert.deepEqual(new Set(started), new Set(["r2", "corrections", "bank"]));
+    } finally {
+      Date.now = realNow;
+    }
+  }
+
+  // 15. Cold figure redirect for exam document calls loadCourseExam instead of loadAllQuestions.
+  {
+    const healthCourse = "pharmaceutical-care-i-health-module";
+    const healthFull = localCourse(healthCourse);
+    const v1Figure = healthFull.exams.V1.flatMap((q) => q.figures ?? []).find((f) => f.documentId === "practice-v1");
+    assert.ok(v1Figure, "health module V1 has a practice-v1 figure");
+    const slideFigure = Object.values(healthFull.exams).flat().flatMap((q) => q.figures ?? []).find((f) => f.documentId === "l7-slides");
+    assert.ok(slideFigure, "health module has a non-exam l7-slides figure");
+
+    const realNow = Date.now;
+    try {
+      Date.now = () => realNow() + 3_000_000;
+      reset({
+        rpc: async (name, args) => {
+          assert.equal(name, "course_question_bank");
+          const ver = args.exam_version as string | null;
+          if (ver) {
+            return { data: { exams: { [ver]: healthFull.exams[ver] }, drills: [] }, error: null };
+          }
+          return { data: { exams: healthFull.exams, drills: healthFull.drills ?? [] }, error: null };
+        },
+      });
+      const examFigRes = await fileGET(
+        new Request(`http://localhost/api/finals/${healthCourse}/file/practice-v1?figure=${encodeURIComponent(v1Figure.id)}`),
+        { params: Promise.resolve({ course: healthCourse, document: "practice-v1" }) },
+      );
+      assert.equal(examFigRes.status, 307, "exam figure returns 307 redirect");
+      assert.equal(examFigRes.headers.get("Location"), v1Figure.image);
+      assert.equal(fixture.rpcCalls.length, 1, "cold exam figure issues 1 scoped RPC");
+      assert.deepEqual(fixture.rpcCalls[0].args, { course_id: healthCourse, exam_version: "V1" },
+        "cold exam figure calls loadCourseExam for V1 instead of loadAllQuestions");
+
+      const slideFigRes = await fileGET(
+        new Request(`http://localhost/api/finals/${healthCourse}/file/l7-slides?figure=${encodeURIComponent(slideFigure.id)}`),
+        { params: Promise.resolve({ course: healthCourse, document: "l7-slides" }) },
+      );
+      assert.equal(slideFigRes.status, 307, "non-exam figure returns 307 redirect");
+      assert.equal(slideFigRes.headers.get("Location"), slideFigure.image);
+      assert.equal(fixture.rpcCalls.length, 2, "non-exam figure falls back to loadAllQuestions");
+      assert.deepEqual(fixture.rpcCalls[1].args, { course_id: healthCourse, exam_version: null });
+    } finally {
+      Date.now = realNow;
+    }
+  }
+
+  console.log("Catalog loader checks passed: RPC, PostgREST fallback, per-request dedupe, guest-import preload, hydrated shortcuts, inactive stub guard, partial banks, slim Worker flows, report classification, migration shape, R2 prefix cache, 5-course retention, guest-bank concurrency, scoped figure redirects.");
 } finally {
   await rm(directory, { recursive: true, force: true });
 }
