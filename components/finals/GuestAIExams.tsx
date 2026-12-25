@@ -122,7 +122,17 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const recentBuild = recent?.build as Build | undefined;
   const recentRetryAt = providerRetryDeadline(recentBuild?.pause);
   const stalledRow = useMemo(() => (stalled ? rows.find((row) => row.id === stalled.id) : undefined), [rows, stalled]);
-  const stalledRetryAt = providerRetryDeadline((stalledRow?.build as Build | undefined)?.pause);
+  const stalledBuild = stalledRow?.build as Build | undefined;
+  const stalledReadyCount = stalledBuild?.readyCount ?? 0;
+  const stalledCanShorten = Boolean(
+    stalledRow &&
+    !stalledRow.artifact &&
+    stalledRow.continuation &&
+    stalledBuild &&
+    stalledBuild.status !== "ready" &&
+    stalledReadyCount > 0,
+  );
+  const stalledRetryAt = providerRetryDeadline(stalledBuild?.pause);
   const stalledWaiting = stalledRetryAt !== undefined && stalledRetryAt > clock;
   const focus = useMemo<CustomFocus>(() => scope === "all" ? { kind: "all" } : { kind: scope, ids: focusIds }, [scope, focusIds]);
   const selected = useMemo(() => selectedObjectives(objectives, focus), [objectives, focus]);
@@ -443,6 +453,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       const now = currentTimestamp();
       const copy: GuestAIRecord = { id: result.id, course, title: result.build.title, createdAt: now, updatedAt: now, status: result.build.status, settings: result.build.settings, build: result.build, continuation: result.continuation, artifact: result.artifact };
       await putGuestAI(copy); setRows((previous) => [copy, ...previous]); setRecentId(copy.id);
+      if (operation === "shorten") setStalled((before) => (before?.id === row.id ? null : before));
       if (copy.status === "building") { autoStarted.current.add(copy.id); setActiveId(copy.id); }
       return true;
     } catch (cause) {
@@ -627,7 +638,12 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       </div>
       {stalled && (
         <Notice error>
-          <p>{stalled.message}</p>
+          <p>
+            {stalled.message}
+            {stalledCanShorten && stalledBuild
+              ? ` (${stalledReadyCount} of ${stalledBuild.settings.total} ${stalledReadyCount === 1 ? "question" : "questions"} saved.)`
+              : ""}
+          </p>
           <div className="notice-actions">
             {stalledRow && (
               <button
@@ -641,6 +657,18 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               >
                 <Play size={15} aria-hidden="true" />
                 {stalledWaiting ? "Waiting…" : "Retry"}
+              </button>
+            )}
+            {stalledRow && stalledCanShorten && (
+              <button
+                type="button"
+                className="button secondary"
+                disabled={Boolean(busy || activeId)}
+                onClick={() => {
+                  void copyAction(stalledRow, "shorten");
+                }}
+              >
+                Keep {stalledReadyCount} generated {stalledReadyCount === 1 ? "question" : "questions"}
               </button>
             )}
             {onPremade && (
@@ -672,7 +700,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
             disabled: Boolean(busy || activeId),
           });
         } else {
-          if (build?.status === "paused" && pause?.kind === "evidence" && count > 0 && row.continuation) {
+          if (build && build.status !== "ready" && count > 0 && row.continuation) {
             menuItems.push({
               key: "shorten",
               label: `Keep ${count} generated ${count === 1 ? "question" : "questions"}`,
@@ -694,7 +722,9 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
           disabled: Boolean(busy) || Boolean(launchingId),
         });
 
-        return <li className="saved-exam" key={row.id}>
+        const highlighted = row.id === recentId && build?.status === "ready";
+
+        return <li className={"saved-exam" + (highlighted ? " is-highlighted" : "")} key={row.id}>
           <div className="saved-exam-row">
             <div className="saved-exam-main">
               <div className="saved-exam-title">

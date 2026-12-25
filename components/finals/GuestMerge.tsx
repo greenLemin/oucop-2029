@@ -12,9 +12,8 @@ import type { GuestDrillExportRecord } from "@/lib/finals/guest-drill-contract";
 import {
   clearBlockedFingerprint,
   computeMergeFingerprint,
-  computeRetryCooldownMs,
-  MAX_AUTO_RETRIES,
-  nowMs,
+  createGuestMergeRetryScheduler,
+  type GuestMergeRetryScheduler,
   PermanentMergeError,
   postMergeJson,
   readBlockedFingerprint,
@@ -58,23 +57,14 @@ export function GuestMerge() {
   const [syncing, setSyncing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const running = useRef(false);
-  const needsTransientRetry = useRef(false);
-  const transientRetries = useRef(0);
-  const nextRetryAt = useRef(0);
-  const retryTimer = useRef<number | null>(null);
+  const retryScheduler = useRef<GuestMergeRetryScheduler | null>(null);
 
   const run = useCallback(async (force = false) => {
     if (running.current) return;
     running.current = true;
     setSyncing(true);
     if (force) {
-      if (retryTimer.current !== null) {
-        window.clearTimeout(retryTimer.current);
-        retryTimer.current = null;
-      }
-      needsTransientRetry.current = false;
-      transientRetries.current = 0;
-      nextRetryAt.current = 0;
+      retryScheduler.current?.reset();
     }
     setError(""); setStatus("");
     let currentFingerprint = "";
@@ -90,13 +80,19 @@ export function GuestMerge() {
     let tutorAnyImported = false;
     let rejected = false;
     let failureMessage = "";
+    let transientRetryAfterMs: number | undefined;
     const errors: string[] = [];
     const transientErrors: string[] = [];
     const addError = (message: string) => {
       if (message && !errors.includes(message)) errors.push(message);
     };
-    const addTransientError = (message: string) => {
+    const addTransientError = (message: string, retryAfterMs?: number) => {
       if (message && !transientErrors.includes(message)) transientErrors.push(message);
+      if (retryAfterMs !== undefined) {
+        transientRetryAfterMs = transientRetryAfterMs === undefined
+          ? retryAfterMs
+          : Math.max(transientRetryAfterMs, retryAfterMs);
+      }
     };
     try {
       const {
@@ -145,6 +141,7 @@ export function GuestMerge() {
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : "Guest Tutor chats could not be synced.";
         if (cause instanceof PermanentMergeError) addError(message);
+        else if (cause instanceof TransientMergeError) addTransientError(message, cause.retryAfterMs);
         else addTransientError(message);
       }
 
@@ -195,7 +192,7 @@ export function GuestMerge() {
           fallbackError: "Sync interrupted. Your local copy is safe and will retry automatically when you reconnect.",
         });
         if (res.kind === "permanent") return split(res.message);
-        if (res.kind === "transient") throw new TransientMergeError(res.message, res.status);
+        if (res.kind === "transient") throw new TransientMergeError(res.message, res.status, res.retryAfterMs);
         if (!Array.isArray(res.data?.acknowledgedIds)) {
           throw new TransientMergeError("Sync could not be confirmed. Your local copy was kept.");
         }
@@ -231,7 +228,7 @@ export function GuestMerge() {
               suffix: "Unimported attempts remain in this browser.",
             },
           );
-          if (res.kind === "transient") throw new TransientMergeError(res.message, res.status);
+          if (res.kind === "transient") throw new TransientMergeError(res.message, res.status, res.retryAfterMs);
           if (res.kind === "permanent") {
             if (batch.length > 1) {
               const mid = Math.floor(batch.length / 2);
@@ -295,7 +292,7 @@ export function GuestMerge() {
             suffix: "The local draft remains in this browser.",
           },
         );
-        if (res.kind === "transient") throw new TransientMergeError(res.message, res.status);
+        if (res.kind === "transient") throw new TransientMergeError(res.message, res.status, res.retryAfterMs);
         if (res.kind === "permanent") {
           if (res.status === 403) {
             expiredDraftsSkipped++;
@@ -332,7 +329,7 @@ export function GuestMerge() {
             suffix: "Unimported conversations remain in this browser.",
           },
         );
-        if (res.kind === "transient") throw new TransientMergeError(res.message, res.status);
+        if (res.kind === "transient") throw new TransientMergeError(res.message, res.status, res.retryAfterMs);
         if (res.kind === "permanent") {
           if (items.length > 1) {
             const mid = Math.floor(items.length / 2);
@@ -409,31 +406,27 @@ export function GuestMerge() {
       else if (!anyImported && unsupportedCount) setStatus(`${unsupportedCount} local-only guest ${unsupportedCount === 1 ? "attempt remains" : "attempts remain"} in this browser and is not imported.`);
 
       if (transientErrors.length > 0) {
-        throw new TransientMergeError(transientErrors.join(" "));
+        throw new TransientMergeError(transientErrors.join(" "), undefined, transientRetryAfterMs);
       } else if (rejected || failureMessage || errors.length > 0) {
-        needsTransientRetry.current = false;
-        transientRetries.current = 0;
-        nextRetryAt.current = 0;
+        retryScheduler.current?.reset();
         const permanentMessage = [failureMessage, ...errors].filter(Boolean).join(" ") ||
           "Some records could not be verified. Their local copies are safe. Retry import or export a backup.";
         setError(permanentMessage);
         writeBlockedFingerprint(currentFingerprint);
       } else {
         clearBlockedFingerprint();
-        needsTransientRetry.current = false;
-        transientRetries.current = 0;
-        nextRetryAt.current = 0;
+        retryScheduler.current?.reset();
       }
       if (anyImported) router.refresh();
     } catch (cause) {
-      needsTransientRetry.current = true;
-      nextRetryAt.current = nowMs() + computeRetryCooldownMs(transientRetries.current);
       const message = cause instanceof Error ? cause.message : "Guest attempts could not be imported. They remain safe in this browser.";
       const unfinished = await countUnimportableGuestAIRecords().catch(() => 0);
       const permanentParts = [failureMessage, ...errors].filter(Boolean);
       const combined = [message, ...transientErrors.filter((item) => !message.includes(item)), ...permanentParts.filter((item) => !message.includes(item))].join(" ");
       setError(combined + (unfinished ? ` ${unfinished} unfinished AI ${unfinished === 1 ? "build remains" : "builds remain"} locally. Retry the import while its session is still active.` : ""));
       clearBlockedFingerprint();
+      const retryAfterMs = cause instanceof TransientMergeError ? cause.retryAfterMs : transientRetryAfterMs;
+      retryScheduler.current?.scheduleAfterFailure(retryAfterMs);
       if (imported + drillsImported + aiImported || chatsImported || aiArtifactsImported || aiDraftsImported || studyImported || tutorAnyImported) {
         router.refresh();
       }
@@ -444,28 +437,21 @@ export function GuestMerge() {
   }, [router]);
 
   useEffect(() => {
+    const scheduler = createGuestMergeRetryScheduler(
+      () => { void run(false); },
+      { isRunning: () => running.current },
+    );
+    retryScheduler.current = scheduler;
     const timer = window.setTimeout(() => void run(), 0);
     const handleOnline = () => {
-      if (!needsTransientRetry.current || running.current) return;
-      if (transientRetries.current >= MAX_AUTO_RETRIES) return;
-      const remaining = Math.max(0, nextRetryAt.current - nowMs());
-      if (retryTimer.current !== null) window.clearTimeout(retryTimer.current);
-      retryTimer.current = window.setTimeout(() => {
-        retryTimer.current = null;
-        if (!needsTransientRetry.current || running.current) return;
-        if (transientRetries.current >= MAX_AUTO_RETRIES) return;
-        transientRetries.current += 1;
-        void run(false);
-      }, remaining);
+      scheduler.scheduleOnOnline();
     };
     window.addEventListener("online", handleOnline);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("online", handleOnline);
-      if (retryTimer.current !== null) {
-        window.clearTimeout(retryTimer.current);
-        retryTimer.current = null;
-      }
+      scheduler.dispose();
+      if (retryScheduler.current === scheduler) retryScheduler.current = null;
     };
   }, [run]);
 
@@ -484,13 +470,7 @@ export function GuestMerge() {
     await clearGuestBrowserData();
     clearGuestTutorMarker();
     clearBlockedFingerprint();
-    if (retryTimer.current !== null) {
-      window.clearTimeout(retryTimer.current);
-      retryTimer.current = null;
-    }
-    needsTransientRetry.current = false;
-    transientRetries.current = 0;
-    nextRetryAt.current = 0;
+    retryScheduler.current?.reset();
     setPending(0);
     setError("");
     setStatus("Guest study data was removed from this browser.");

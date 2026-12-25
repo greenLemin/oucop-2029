@@ -7,9 +7,13 @@ import {
 } from "../hooks/use-modal-focus-trap";
 import {
   clampPageNumber,
+  DEFAULT_DRAWER_WIDTH_PCT,
+  describeDrawerWidth,
+  DRAWER_WIDTH_PRESETS,
   isDrawerEscapeFocus,
   mergeDocumentTotal,
   nextCitationTab,
+  nextDrawerWidthPreset,
 } from "../lib/finals/citation-navigation";
 import { parseCoursePdfHref } from "../lib/finals/links";
 import {
@@ -99,6 +103,78 @@ assert.equal(nextCitationTab("text", "Home"), "pdf");
 assert.equal(nextCitationTab("pdf", "End"), "text");
 assert.equal(nextCitationTab("pdf", "Tab"), null);
 assert.equal(nextCitationTab("pdf", "Escape"), null);
+
+// 2b. Desktop drawer width preset cycling and description
+assert.deepEqual(
+  DRAWER_WIDTH_PRESETS.map((preset) => preset.widthPct),
+  [36, 48, 64],
+  "drawer width presets match Compact (36%), Standard (48%), and Wide (64%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(DEFAULT_DRAWER_WIDTH_PCT).widthPct,
+  64,
+  "default Standard (48%) advances to Wide (64%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(36).widthPct,
+  48,
+  "Compact (36%) advances to Standard (48%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(48).widthPct,
+  64,
+  "Standard (48%) advances to Wide (64%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(64).widthPct,
+  36,
+  "Wide (64%) wraps back to Compact (36%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(35.8).widthPct,
+  48,
+  "floating-point values near Compact advance to Standard",
+);
+assert.equal(
+  nextDrawerWidthPreset(48.3).widthPct,
+  64,
+  "floating-point values near Standard advance to Wide",
+);
+assert.equal(
+  nextDrawerWidthPreset(63.7).widthPct,
+  36,
+  "floating-point values near Wide wrap to Compact",
+);
+assert.equal(
+  nextDrawerWidthPreset(28).widthPct,
+  36,
+  "custom width below Compact advances to Compact (36%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(42).widthPct,
+  48,
+  "custom width between Compact and Standard advances to Standard (48%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(55).widthPct,
+  64,
+  "custom width between Standard and Wide advances to Wide (64%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(68).widthPct,
+  36,
+  "custom width above Wide wraps to Compact (36%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(Number.NaN).widthPct,
+  64,
+  "non-finite width falls back to default Standard and advances to Wide",
+);
+assert.equal(describeDrawerWidth(36), "Compact (36%)");
+assert.equal(describeDrawerWidth(48.2), "Standard (48%)");
+assert.equal(describeDrawerWidth(63.9), "Wide (64%)");
+assert.equal(describeDrawerWidth(55.4), "Custom (55%)");
+assert.equal(describeDrawerWidth(Number.NaN), "Standard (48%)");
 
 // 3. Focus trap eligibility and boundary wrap when Page text is the active tab.
 // This mirrors the PDF tab (tabIndex=-1, still matching button:not([disabled])) being excluded.
