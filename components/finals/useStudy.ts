@@ -147,17 +147,24 @@ async function sync(
   for(const entry of imports){
     const remoteItem=remote.get(entry.item.id);
     const remoteUpdatedAt=remoteItem?.updatedAt??-1;
-    const localPendingUpdatedAt=pending.get(entry.item.id)?.item.updatedAt??-1;
+    const localPendingItem=pending.get(entry.item.id)?.item;
+    const localPendingUpdatedAt=localPendingItem?.updatedAt??-1;
     if(entry.item.updatedAt>Math.max(remoteUpdatedAt,localPendingUpdatedAt)){
       pending.set(entry.item.id,{item:entry.item,fromGuest:true});
-    }else if(remoteItem&&remoteUpdatedAt>=entry.item.updatedAt){
-      if(canonicalStudyItem(remoteItem)===canonicalStudyItem(entry.item)){
-        if(await deleteGuestEntryIfUnchanged(entry))onGuestItemRemoved?.(1);
-      }else{
-        hasFailure=true;
-        rejected++;
-        conflicts++;
-        errors.push(conflictMessage(true,entry));
+    }else{
+      const winner=localPendingItem&&localPendingUpdatedAt>=remoteUpdatedAt?localPendingItem:remoteItem;
+      if(winner){
+        if(canonicalStudyItem(winner)===canonicalStudyItem(entry.item)){
+          if(await deleteGuestEntryIfUnchanged(entry)){
+            guestById.delete(entry.item.id);
+            onGuestItemRemoved?.(1);
+          }
+        }else{
+          hasFailure=true;
+          rejected++;
+          conflicts++;
+          errors.push(conflictMessage(true,entry));
+        }
       }
     }
   }
@@ -188,7 +195,7 @@ async function sync(
       }
       if(saved===1){
         await put(owner,course,item,false);
-        if(guestEntry){
+        if(guestEntry&&(fromGuest||canonicalStudyItem(item)===canonicalStudyItem(guestEntry.item))){
           if(await deleteGuestEntryIfUnchanged(guestEntry))onGuestItemRemoved?.(1);
         }
         if(fromGuest)imported++;
