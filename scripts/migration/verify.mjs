@@ -236,12 +236,20 @@ try {
   assert.equal(getSignOut.status, 405);
   assert.equal(getSignOut.headers.get("allow"), "POST");
   assert.equal(getSignOut.headers.getSetCookie().length, 0);
-  const crossOriginSignOut = await fetch(base + "/signout", {
+  const missingOriginSignOut = await fetch(base + "/signout", {
     method: "POST",
     headers: { cookie },
     redirect: "manual",
   });
+  assert.equal(missingOriginSignOut.status, 403);
+  assert.equal(missingOriginSignOut.headers.getSetCookie().length, 0);
+  const crossOriginSignOut = await fetch(base + "/signout", {
+    method: "POST",
+    headers: { cookie, origin: "https://evil.example" },
+    redirect: "manual",
+  });
   assert.equal(crossOriginSignOut.status, 403);
+  assert.equal(crossOriginSignOut.headers.getSetCookie().length, 0);
   const signedOut = await fetch(base + "/signout", {
     method: "POST",
     headers: { cookie, origin: new URL(base).origin },

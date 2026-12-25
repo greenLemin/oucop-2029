@@ -94,4 +94,119 @@ assert.match(
   "Shell.tsx must render Sign out as a native POST form with button.header-quiet-link",
 );
 
-console.log("All markdown image blocking and sign-out form assertions passed.");
+// 4. Verify app-wide CSP allows WASM for Tesseract OCR and pdf.js workers everywhere,
+// without weakening other directives, and that stricter sign-in CSP stays intact.
+const workerSource = readFileSync(resolve(root, "worker/index.ts"), "utf8");
+const cspArrayMatch = workerSource.match(
+  /const APP_CONTENT_SECURITY_POLICY = \[([\s\S]*?)\]\.join\("; "\);/,
+);
+assert.ok(cspArrayMatch, "worker/index.ts must define APP_CONTENT_SECURITY_POLICY");
+const workerCspDirectives = [...cspArrayMatch[1].matchAll(/"([^"]+)"/g)].map(
+  (match) => match[1],
+);
+const workerCsp = workerCspDirectives.join("; ");
+const scriptSrc = workerCspDirectives.find((directive) =>
+  directive.startsWith("script-src "),
+);
+assert.equal(
+  scriptSrc,
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+  "APP_CONTENT_SECURITY_POLICY script-src must permit WASM while preserving 'self' and 'unsafe-inline'",
+);
+for (const directive of [
+  "default-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "media-src 'self' blob:",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+]) {
+  assert.ok(
+    workerCspDirectives.includes(directive),
+    `APP_CONTENT_SECURITY_POLICY must retain directive: ${directive}`,
+  );
+}
+assert.match(
+  workerSource,
+  /headers\.set\("Content-Security-Policy", APP_CONTENT_SECURITY_POLICY\)/,
+  "withSecurityHeaders must apply APP_CONTENT_SECURITY_POLICY",
+);
+assert.match(
+  workerSource,
+  /"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"/,
+  "Stricter sign-in page CSP must remain intact",
+);
+
+const staticHeadersSource = readFileSync(
+  resolve(root, "public/_headers"),
+  "utf8",
+);
+assert.match(
+  staticHeadersSource,
+  /^\/\*$/m,
+  "public/_headers must apply security headers to all static assets",
+);
+const staticCspMatch = staticHeadersSource.match(
+  /^\s*Content-Security-Policy:\s*(.+)$/m,
+);
+assert.ok(staticCspMatch, "public/_headers must set Content-Security-Policy");
+assert.equal(
+  staticCspMatch[1].trim(),
+  workerCsp,
+  "Static asset CSP (including worker script responses) must match the app CSP",
+);
+assert.match(
+  staticHeadersSource,
+  /^\s*X-Content-Type-Options:\s*nosniff$/m,
+  "public/_headers must set X-Content-Type-Options",
+);
+assert.match(
+  staticHeadersSource,
+  /^\s*X-Frame-Options:\s*DENY$/m,
+  "public/_headers must set X-Frame-Options",
+);
+assert.match(
+  staticHeadersSource,
+  /^\s*Referrer-Policy:\s*strict-origin-when-cross-origin$/m,
+  "public/_headers must set Referrer-Policy",
+);
+
+// 5. Verify /signout is POST-only with strict same-origin validation before clearing cookies.
+const signoutMethodGate = workerSource.indexOf(
+  'if (request.method.toUpperCase() !== "POST")',
+);
+assert.ok(signoutMethodGate > 0, "worker must reject non-POST /signout requests");
+const signoutOriginGate = workerSource.indexOf(
+  'if (request.headers.get("origin") !== url.origin)',
+  signoutMethodGate,
+);
+const signoutCookieClear = workerSource.indexOf(
+  "sessionCookies(headers);",
+  signoutOriginGate,
+);
+assert.ok(
+  signoutOriginGate > signoutMethodGate,
+  "/signout must validate Origin after rejecting non-POST methods",
+);
+assert.ok(
+  signoutCookieClear > signoutOriginGate,
+  "/signout must only clear cookies after POST + same-origin validation",
+);
+const signoutGateSource = workerSource.slice(signoutMethodGate, signoutCookieClear);
+assert.match(signoutGateSource, /status: 405/, "/signout non-POST must return 405");
+assert.match(signoutGateSource, /Allow: "POST"/, "/signout 405 must advertise Allow: POST");
+assert.match(signoutGateSource, /status: 403/, "/signout origin mismatch must return 403");
+assert.match(
+  signoutGateSource,
+  /"Cache-Control": "no-store"/,
+  "/signout rejections must be uncacheable",
+);
+
+console.log(
+  "All markdown image blocking, CSP/WASM, POST sign-out, and security header assertions passed.",
+);
