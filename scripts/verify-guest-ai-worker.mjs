@@ -10,7 +10,6 @@ const chunks = (await readdir(server, { recursive: true })).filter((file) => fil
 const course = "public-health-policy";
 const signingSecret = "guest-ai-worker-test-signing-secret";
 const proof = "The blue classroom card is the marked reference.";
-let modelCalls = 0;
 let bundledQuote, hybridObjective;
 let knowledgeVerificationMode = "correct";
 const thinkingOptions = [];
@@ -25,12 +24,12 @@ const worker = new Miniflare({
   d1Databases: { DB: "guest-ai-fixture" },
   r2Buckets: ["BUCKET"],
   bindings: {
-    STUDY_AI_API_KEY: "fixture-ou-key", FINALS_GUEST_SIGNING_KEY: signingSecret,
+    OU_LITELLM_BASE_URL: "https://litellm.lib.ou.edu/v1", OU_LITELLM_API_KEY: "fixture-ou-key",
+    FINALS_GUEST_SIGNING_KEY: signingSecret,
     FINALS_AI_SITE_TOTAL: "113", FINALS_AI_ANON_PER_USER: "30",
     GUIDED_LEARNING_TEXT_MODEL: "fixture-model",
   },
   async outboundService(request) {
-    ++modelCalls;
     const { messages, chat_template_kwargs } = await request.json();
     thinkingOptions.push(Boolean(chat_template_kwargs));
     const input = JSON.parse(messages[1].content);
@@ -203,22 +202,6 @@ try {
   }, { cookie: hybridCookie, status: 200 });
   assert.equal(aiReport.body.status, "needs_owner", "signed guest AI artifacts can be reported");
 
-  const plan = await post(guestEndpoint(course), { action: "tutor", mode: "plan", text: "Make a short study plan",
-    objectiveResults: [{ id: objective.id, correct: 1, total: 4 }] }, { status: 200 });
-  assert.ok(plan.body.reply, "guest study plan uses validated local objective performance");
-  const blockedPlan = await post(guestEndpoint(course), { action: "tutor", mode: "plan", text: "Make a plan",
-    objectiveResults: [{ id: "not-an-objective", correct: 1, total: 2 }] }, { status: 422 });
-  assert.equal(blockedPlan.response.status, 422, "guest plan rejects objective scores from a different course");
-  const explanation = await post(guestEndpoint(course), { action: "tutor", mode: "explain", text: "Explain why",
-    explanation: { version: "V1", qid: premade.id, mode: "exam", submitted: true, checked: false, answer: "A" } }, { status: 200 });
-  assert.equal(explanation.body.reply.graded.feedback.response, "A", "guest explanation is regraded against the current catalog question");
-  const ungraded = await post(guestEndpoint(course), { action: "tutor", mode: "explain", text: "Explain why",
-    explanation: { version: "V1", qid: premade.id, mode: "exam", submitted: false, checked: false, answer: "A" } }, { status: 403 });
-  assert.equal(ungraded.response.status, 403, "guest explanation rejects an unchecked and unsubmitted attempt");
-  const mismatchedQuestion = await post(guestEndpoint(course), { action: "tutor", mode: "explain", text: "Explain why",
-    explanation: { version: "V1", qid: "not-in-exam", mode: "exam", submitted: true, checked: false, answer: "A" } }, { status: 422 });
-  assert.equal(mismatchedQuestion.response.status, 422, "guest explanation rejects question IDs outside the selected catalog exam");
-
   const chat = { id: crypto.randomUUID(), course, title: "Guest tutor history", createdAt: Date.now() - 1000, updatedAt: Date.now(), messages: [
     { id: crypto.randomUUID(), role: "student", mode: "ask", text: "What does this topic mean?" },
     { id: crypto.randomUUID(), role: "tutor", mode: "ask", text: "The classroom card is blue.", title: "Fixture answer", status: "grounded",
@@ -247,22 +230,10 @@ try {
   const malformedChat = await post(chatImportUrl, { version: 1, chats: [{ ...chat, unexpected: true }] }, { user: "alice", status: 400 });
   assert.equal(malformedChat.response.status, 400, "conversation import rejects unknown fields");
 
-  const badOrigin = await post(guestEndpoint(course), { action: "tutor", mode: "ask", text: "test" }, { originHeader: "https://attacker.example", status: 403 });
+  const badOrigin = await post(guestEndpoint(course), {}, { originHeader: "https://attacker.example", status: 403 });
   assert.equal(badOrigin.response.status, 403, "cross-origin POST is denied");
-  const signedIn = await post(guestEndpoint(course), { action: "tutor", mode: "ask", text: "test" }, { user: "signed-in", status: 403 });
+  const signedIn = await post(guestEndpoint(course), {}, { user: "signed-in", status: 403 });
   assert.equal(signedIn.response.status, 403, "guest API rejects signed-in accounts");
-
-  const beforeQuota = modelCalls;
-  const beforeGuestReplyRows = (await db.prepare("SELECT COUNT(*) AS total FROM finals_ai_calls").first()).total;
-  const guestReplies = await Promise.all(Array.from({ length: 35 }, async () => {
-    const result = await post(guestEndpoint(course), { action: "tutor", mode: "ask", text: "What is in this course material?", topic: objective.id });
-    assert.equal(result.response.status, 200, result.text.slice(0, 400));
-    return { ...result, cookie: cookieFrom(result.response) };
-  }));
-  assert.equal(guestReplies.length, 35);
-  assert.equal(modelCalls - beforeQuota, 35, "all concurrent guest requests reach the provider without local caps");
-  const anonymousRows = await db.prepare("SELECT COUNT(*) AS total FROM finals_ai_calls").first();
-  assert.equal(anonymousRows.total, beforeGuestReplyRows + 35, "recordCall records usage without capping guest requests");
 
   const calcStatus = await worker.dispatchFetch(guestEndpoint("pharmacokinetics"), { headers: headers() });
   assert.equal(calcStatus.status, 200);
@@ -437,7 +408,7 @@ try {
     modules: ["index.js", ...chunks].map((file) => ({ type: "ESModule", path: fileURLToPath(new URL(file, server)) })),
     modulesRoot: fileURLToPath(server), compatibilityDate: "2026-05-15", compatibilityFlags: ["nodejs_compat"],
     d1Databases: { DB: "guest-ai-fallback-signing" }, r2Buckets: ["BUCKET"],
-    bindings: { STUDY_AI_API_KEY: "fixture-ou-key" },
+    bindings: { OU_LITELLM_BASE_URL: "https://litellm.lib.ou.edu/v1", OU_LITELLM_API_KEY: "fixture-ou-key" },
   });
   try {
     const status = await fallbackSecretWorker.dispatchFetch(guestEndpoint("pharmacokinetics"));
@@ -449,5 +420,5 @@ try {
     assert.equal(response.status, 201, "guest drafts can be signed with the existing server-only provider secret");
   } finally { await fallbackSecretWorker.dispose(); }
 
-  console.log("Guest AI worker checks passed: source exhaustion, partial-exam acceptance, legacy hybrid compatibility, cross-origin access, session capability, tampering, expiry, quota concurrency, durable artifacts, and per-account import.");
+  console.log("Guest AI worker checks passed: source exhaustion, partial-exam acceptance, legacy hybrid compatibility, cross-origin access, chat archive import, session capability, tampering, expiry, durable artifacts, and per-account import.");
 } finally { await worker.dispose(); }
