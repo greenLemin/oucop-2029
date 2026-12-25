@@ -1,11 +1,12 @@
--- Online migration: course-scoped partial HNSW indexes, denormalized chunks.purpose,
--- composite btree_gin index on pages(course, purpose, search), MAIN storage for
--- pages.search, and dynamic plpgsql hybrid_search with validated %L course dispatch.
+-- Transaction-safe migration (safe inside Supabase migration tooling and SQL
+-- editor transaction blocks): course-scoped partial HNSW indexes, denormalized
+-- chunks.purpose, composite btree_gin index on pages(course, purpose, search),
+-- MAIN storage for pages.search, and dynamic plpgsql hybrid_search with
+-- validated %L course dispatch.
 --
--- Note: CREATE INDEX CONCURRENTLY and DROP INDEX CONCURRENTLY cannot run inside
--- a transaction block; apply this file in autocommit mode without BEGIN/COMMIT.
 -- Builds on 202612180006_dual_fts_purpose_filter.sql (fts_websearch_query and
--- dual english || simple pages.search).
+-- dual english || simple pages.search) and runs BEFORE
+-- 202612180012_nfkc_fts_normalization.sql (PR #234).
 
 set search_path = public, extensions;
 
@@ -105,38 +106,45 @@ grant execute on function public.replace_corpus(text, text, text, jsonb) to serv
 alter table public.pages
   alter column search set storage main;
 
--- 4. Build the composite GIN index online before dropping legacy pages_search
--- so lexical retrieval never runs unindexed.
-create index concurrently if not exists pages_course_purpose_search_gin
+-- 4. Build the composite GIN index before dropping legacy pages_search so
+-- lexical retrieval never runs unindexed.
+--
+-- Recreatable definition: 202612180012_nfkc_fts_normalization.sql (PR #234)
+-- rebuilds pages.search via DROP COLUMN search, which also drops this index
+-- (and resets search to default storage). That migration must recreate both:
+--   alter table public.pages alter column search set storage main;
+--   create index if not exists pages_course_purpose_search_gin
+--     on public.pages using gin (course, purpose, search);
+create index if not exists pages_course_purpose_search_gin
   on public.pages using gin (course, purpose, search);
 
-drop index concurrently if exists public.pages_search;
+drop index if exists public.pages_search;
 
--- 5. Create one course-scoped partial HNSW index per course online.
+-- 5. Create one course-scoped partial HNSW index per course.
 -- The existing global public.chunks_embedding HNSW index is intentionally
 -- retained as a fallback so newly added courses remain searchable before a
 -- dedicated partial HNSW index is created for them.
-create index concurrently if not exists chunks_embedding_pharmaceutical_biotechnology
+create index if not exists chunks_embedding_pharmaceutical_biotechnology
   on public.chunks using hnsw (embedding halfvec_cosine_ops)
   where course = 'pharmaceutical-biotechnology' and embedding is not null;
 
-create index concurrently if not exists chunks_embedding_pharmaceutical_care_i_health_module
+create index if not exists chunks_embedding_pharmaceutical_care_i_health_module
   on public.chunks using hnsw (embedding halfvec_cosine_ops)
   where course = 'pharmaceutical-care-i-health-module' and embedding is not null;
 
-create index concurrently if not exists chunks_embedding_pharmacokinetics
+create index if not exists chunks_embedding_pharmacokinetics
   on public.chunks using hnsw (embedding halfvec_cosine_ops)
   where course = 'pharmacokinetics' and embedding is not null;
 
-create index concurrently if not exists chunks_embedding_pharmacy_practice_iii
+create index if not exists chunks_embedding_pharmacy_practice_iii
   on public.chunks using hnsw (embedding halfvec_cosine_ops)
   where course = 'pharmacy-practice-iii' and embedding is not null;
 
-create index concurrently if not exists chunks_embedding_principles_of_drug_action_ii
+create index if not exists chunks_embedding_principles_of_drug_action_ii
   on public.chunks using hnsw (embedding halfvec_cosine_ops)
   where course = 'principles-of-drug-action-ii' and embedding is not null;
 
-create index concurrently if not exists chunks_embedding_public_health_policy
+create index if not exists chunks_embedding_public_health_policy
   on public.chunks using hnsw (embedding halfvec_cosine_ops)
   where course = 'public-health-policy' and embedding is not null;
 

@@ -9,8 +9,8 @@ const migration0006 = await readFile(
   new URL("../supabase/migrations/202612180006_dual_fts_purpose_filter.sql", import.meta.url),
   "utf8",
 );
-const migration0010 = await readFile(
-  new URL("../supabase/migrations/202612180010_course_scoped_indexes.sql", import.meta.url),
+const migration0011 = await readFile(
+  new URL("../supabase/migrations/202612180011_course_scoped_indexes.sql", import.meta.url),
   "utf8",
 );
 
@@ -23,83 +23,100 @@ const EXPECTED_COURSES = [
   ["public-health-policy", "chunks_embedding_public_health_policy"],
 ];
 
-// 1. Static contract checks on 202612180010_course_scoped_indexes.sql
+// 1. Static contract checks on 202612180011_course_scoped_indexes.sql
 assert.ok(
-  !/^\s*(begin|commit)\s*;/im.test(migration0010),
-  "migration 0010 must not wrap CREATE/DROP INDEX CONCURRENTLY in BEGIN/COMMIT",
-);
-assert.ok(
-  migration0010.includes("create extension if not exists btree_gin with schema extensions;"),
-  "migration 0010 must enable btree_gin in extensions schema",
+  !/^\s*(begin|commit)\s*;/im.test(migration0011),
+  "migration 0011 must not open/commit its own transaction",
 );
 assert.ok(
-  migration0010.includes("alter table public.chunks\n  add column if not exists purpose text;"),
-  "migration 0010 must denormalize purpose onto public.chunks",
+  !/\b(?:create|drop)\s+index\s+concurrently\b/i.test(migration0011),
+  "migration 0011 must avoid CREATE/DROP INDEX CONCURRENTLY so it runs in transaction blocks",
 );
 assert.ok(
-  migration0010.includes("alter table public.pages\n  alter column search set storage main;"),
-  "migration 0010 must set pages.search storage to MAIN",
+  migration0011.includes("create extension if not exists btree_gin with schema extensions;"),
+  "migration 0011 must enable btree_gin in extensions schema",
 );
-const createGinPos = migration0010.indexOf(
-  "create index concurrently if not exists pages_course_purpose_search_gin",
-);
-const dropOldGinPos = migration0010.indexOf(
-  "drop index concurrently if exists public.pages_search;",
-);
-assert.ok(createGinPos > 0, "migration 0010 must create pages_course_purpose_search_gin concurrently");
-assert.ok(dropOldGinPos > createGinPos, "migration 0010 must drop legacy pages_search after creating composite GIN index");
 assert.ok(
-  !/drop\s+index\s+(?:concurrently\s+)?(?:if\s+exists\s+)?(?:public\.)?chunks_embedding\s*;/i.test(migration0010),
-  "migration 0010 must retain the global fallback chunks_embedding HNSW index",
+  migration0011.includes("alter table public.chunks\n  add column if not exists purpose text;"),
+  "migration 0011 must denormalize purpose onto public.chunks",
+);
+assert.ok(
+  migration0011.includes("alter table public.pages\n  alter column search set storage main;"),
+  "migration 0011 must set pages.search storage to MAIN",
+);
+const compositeGinDefinition =
+  "create index if not exists pages_course_purpose_search_gin\n" +
+  "  on public.pages using gin (course, purpose, search);";
+assert.ok(
+  migration0011.includes(compositeGinDefinition),
+  "migration 0011 must define transaction-safe composite GIN index",
+);
+assert.ok(
+  migration0011.includes("202612180012_nfkc_fts_normalization.sql") &&
+    /drop column search/i.test(migration0011) &&
+    migration0011.includes("on public.pages using gin (course, purpose, search);"),
+  "migration 0011 must document recreating composite GIN after PR 234 rebuilds pages.search",
+);
+const createGinPos = migration0011.indexOf(
+  "create index if not exists pages_course_purpose_search_gin",
+);
+const dropOldGinPos = migration0011.indexOf(
+  "drop index if exists public.pages_search;",
+);
+assert.ok(createGinPos > 0, "migration 0011 must create pages_course_purpose_search_gin");
+assert.ok(dropOldGinPos > createGinPos, "migration 0011 must drop legacy pages_search after creating composite GIN index");
+assert.ok(
+  !/drop\s+index\s+(?:if\s+exists\s+)?(?:public\.)?chunks_embedding\s*;/i.test(migration0011),
+  "migration 0011 must retain the global fallback chunks_embedding HNSW index",
 );
 for (const [courseId, indexName] of EXPECTED_COURSES) {
   assert.ok(
-    migration0010.includes(`create index concurrently if not exists ${indexName}`),
-    `migration 0010 must create partial HNSW index ${indexName} concurrently`,
+    migration0011.includes(`create index if not exists ${indexName}`),
+    `migration 0011 must create partial HNSW index ${indexName}`,
   );
   assert.ok(
-    migration0010.includes(`where course = '${courseId}' and embedding is not null;`),
+    migration0011.includes(`where course = '${courseId}' and embedding is not null;`),
     `partial HNSW index ${indexName} must filter by course = '${courseId}' and embedding is not null`,
   );
 }
 assert.ok(
-  migration0010.includes("insert into chunks(id, course, document_id, page, ordinal, purpose, body)"),
+  migration0011.includes("insert into chunks(id, course, document_id, page, ordinal, purpose, body)"),
   "replace_corpus must populate chunks.purpose",
 );
 assert.ok(
-  migration0010.includes("and p.purpose in ('teaching', 'reference', 'formula', 'practice', 'key')"),
+  migration0011.includes("and p.purpose in ('teaching', 'reference', 'formula', 'practice', 'key')"),
   "replace_corpus must preserve chunkable purposes",
 );
 assert.ok(
-  migration0010.includes("drop function if exists public.hybrid_search(text, text, halfvec, text[], int);"),
-  "migration 0010 must drop 5-argument hybrid_search signature",
+  migration0011.includes("drop function if exists public.hybrid_search(text, text, halfvec, text[], int);"),
+  "migration 0011 must drop 5-argument hybrid_search signature",
 );
 assert.ok(
-  migration0010.includes("drop function if exists public.hybrid_search(text, text, halfvec, text[], int, text[]);"),
-  "migration 0010 must drop 6-argument hybrid_search signature",
+  migration0011.includes("drop function if exists public.hybrid_search(text, text, halfvec, text[], int, text[]);"),
+  "migration 0011 must drop 6-argument hybrid_search signature",
 );
 assert.ok(
-  migration0010.includes("language plpgsql"),
+  migration0011.includes("language plpgsql"),
   "hybrid_search must be rewritten in plpgsql",
 );
 assert.ok(
-  migration0010.includes("set hnsw.iterative_scan = 'relaxed_order'"),
+  migration0011.includes("set hnsw.iterative_scan = 'relaxed_order'"),
   "hybrid_search must preserve hnsw.iterative_scan = 'relaxed_order'",
 );
 assert.ok(
-  migration0010.includes("select 1 from public.courses c where c.id = course_id"),
+  migration0011.includes("select 1 from public.courses c where c.id = course_id"),
   "hybrid_search must validate course_id against public.courses",
 );
 assert.ok(
-  migration0010.includes("where c.course = %L") && migration0010.includes("where p.course = %L"),
+  migration0011.includes("where c.course = %L") && migration0011.includes("where p.course = %L"),
   "hybrid_search must quote course_id with %L inside format()",
 );
 assert.ok(
-  migration0010.includes("revoke all on function public.hybrid_search(text, text, halfvec, text[], int, text[]) from public, anon, authenticated;"),
+  migration0011.includes("revoke all on function public.hybrid_search(text, text, halfvec, text[], int, text[]) from public, anon, authenticated;"),
   "hybrid_search must revoke access from public, anon, and authenticated",
 );
 assert.ok(
-  migration0010.includes("grant execute on function public.hybrid_search(text, text, halfvec, text[], int, text[]) to service_role;"),
+  migration0011.includes("grant execute on function public.hybrid_search(text, text, halfvec, text[], int, text[]) to service_role;"),
   "hybrid_search must grant execute to service_role",
 );
 
@@ -114,7 +131,7 @@ try {
 }
 
 if (!PGlite) {
-  console.log("Verified migration 0010 static contracts (PGlite unavailable; executable SQL tests skipped).");
+  console.log("Verified migration 0011 static contracts (PGlite unavailable; executable SQL tests skipped).");
   process.exit(0);
 }
 
@@ -124,9 +141,7 @@ if (!PGlite) {
 function adaptForPglite(sql) {
   return sql
     .replace(/halfvec\(512\)/g, "halfvec")
-    .replace(/create index concurrently if not exists chunks_embedding_[\s\S]*?;/g, "")
-    .replace(/\bcreate index concurrently\b/gi, "create index")
-    .replace(/\bdrop index concurrently\b/gi, "drop index");
+    .replace(/create index if not exists chunks_embedding_[\s\S]*?;/g, "");
 }
 
 const pg = new PGlite({ extensions: { btree_gin: btreeGin } });
@@ -211,7 +226,7 @@ try {
   await pg.exec(adaptForPglite(migration0003));
   await pg.exec(adaptForPglite(migration0006));
 
-  // Seed courses, documents, pages, and chunks BEFORE applying 0010 to verify
+  // Seed courses, documents, pages, and chunks BEFORE applying 0011 to verify
   // online backfill of chunks.purpose and preservation of existing embeddings.
   await pg.exec(`
     insert into public.courses(id, manifest, revision) values
@@ -259,7 +274,7 @@ try {
     ]),
   ]);
 
-  // Populate embeddings via save_embeddings (0003) before applying 0010.
+  // Populate embeddings via save_embeddings (0003) before applying 0011.
   const preChunks = await pg.query("select id, course, document_id, page from public.chunks order by id");
   const vectorByKey = {
     "pharmacokinetics:pk-lec-1:1": "{1,0,0,0}",
@@ -280,7 +295,7 @@ try {
   ]);
   assert.equal(savedBefore.rows[0].n, preChunks.rows.length, "save_embeddings should save all pre-migration chunks");
 
-  // Capture baseline 0006 hybrid_search outputs before applying 0010.
+  // Capture baseline 0006 hybrid_search outputs before applying 0011.
   const benchmarkQueries = [
     {
       label: "hybrid default purposes",
@@ -319,9 +334,17 @@ try {
     assert.ok(res.rows.length > 0, `baseline query "${item.label}" should return rows`);
   }
 
-  // Apply 0010 twice to verify both execution and idempotency.
-  await pg.exec(adaptForPglite(migration0010));
-  await pg.exec(adaptForPglite(migration0010));
+  // Apply 0011 once inside an explicit transaction block (matching Supabase
+  // migration tooling) and again to verify idempotency.
+  await pg.exec("begin");
+  try {
+    await pg.exec(adaptForPglite(migration0011));
+    await pg.exec("commit");
+  } catch (error) {
+    await pg.exec("rollback");
+    throw error;
+  }
+  await pg.exec(adaptForPglite(migration0011));
 
   // Verify chunks.purpose backfilled, NOT NULL, and existing embeddings intact.
   const purposeCheck = await pg.query(`
@@ -439,7 +462,7 @@ try {
     );
   }
 
-  // Verify replace_corpus populates chunks.purpose and save_embeddings still works post-0010.
+  // Verify replace_corpus populates chunks.purpose and save_embeddings still works post-0011.
   await pg.query("select public.replace_corpus($1, $2, $3, $4::jsonb)", [
     "new-elective-course",
     "m-new",
@@ -457,10 +480,10 @@ try {
   const savedAfter = await pg.query("select public.save_embeddings($1::jsonb) as n", [
     JSON.stringify([{ id: Number(newChunk.rows[0].id), embedding: "{0,1,0,0}" }]),
   ]);
-  assert.equal(savedAfter.rows[0].n, 1, "save_embeddings must continue working after migration 0010");
+  assert.equal(savedAfter.rows[0].n, 1, "save_embeddings must continue working after migration 0011");
 
   console.log(
-    `Verified migration 0010 static contracts, ${benchmarkQueries.length} hybrid_search equivalence cases, ` +
+    `Verified migration 0011 static contracts, ${benchmarkQueries.length} hybrid_search equivalence cases, ` +
     "invalid course_id rejection, composite GIN plan, MAIN storage, and replace_corpus/save_embeddings against PGlite.",
   );
 } finally {
