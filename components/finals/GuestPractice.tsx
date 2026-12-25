@@ -595,6 +595,7 @@ export function GuestPractice({
             canPracticeDrill={hasPremade}
             busy={busy}
             customOnly={customOnly}
+            showStudyPlan
             headingId="guest-objectives-title"
             onPractice={startQuickDrill}
           />
