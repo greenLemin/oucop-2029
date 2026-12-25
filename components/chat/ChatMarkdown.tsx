@@ -19,6 +19,7 @@ import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import { ExternalLink, FileText } from "lucide-react";
 import { parseCoursePdfHref, type ParsedCoursePdfHref } from "@/lib/finals/links";
+import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import { useCitationDrawer } from "../finals/citation-drawer-context";
 import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
@@ -36,44 +37,63 @@ const PDF_HREF_RE = /\.pdf(?:[?#]|$)/i;
 
 function CopyableCodeBlock({ children }: { children?: ReactNode }) {
   const block = useRef<HTMLPreElement>(null);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
   const timerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       if (timerRef.current !== null) {
         window.clearTimeout(timerRef.current);
+        timerRef.current = null;
       }
     };
   }, []);
 
-  const flashState = (next: "copied" | "failed") => {
-    if (!mountedRef.current) return;
-    setCopyState(next);
+  const scheduleReset = () => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
     }
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
-      if (mountedRef.current) setCopyState("idle");
+      if (mountedRef.current) {
+        setCopyStatus("idle");
+      }
     }, 1600);
   };
 
   const handleCopy = async () => {
     if (!block.current) return;
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
     if (!navigator.clipboard?.writeText) {
-      flashState("failed");
+      setCopyStatus("failed");
+      scheduleReset();
       return;
     }
     try {
       await navigator.clipboard.writeText(block.current.innerText);
-      flashState("copied");
     } catch {
-      flashState("failed");
+      if (!mountedRef.current) return;
+      setCopyStatus("failed");
+      scheduleReset();
+      return;
     }
+    if (!mountedRef.current) return;
+    setCopyStatus("copied");
+    scheduleReset();
   };
+
+  const statusMessage =
+    copyStatus === "copied"
+      ? "Code copied"
+      : copyStatus === "failed"
+        ? "Couldn't copy code"
+        : "";
 
   return (
     <div className="chat-code">
@@ -83,12 +103,13 @@ function CopyableCodeBlock({ children }: { children?: ReactNode }) {
           void handleCopy();
         }}
       >
-        {copyState === "copied"
+        {copyStatus === "copied"
           ? "Copied"
-          : copyState === "failed"
+          : copyStatus === "failed"
             ? "Copy failed"
             : "Copy"}
       </button>
+      <StatusAnnouncer srOnly message={statusMessage} />
       <pre ref={block}>{children}</pre>
     </div>
   );

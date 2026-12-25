@@ -431,6 +431,45 @@ assert.match(markdown, /remarkGfm,\s*remarkMath,\s*\[remarkCitationLinks/);
 assert.match(markdown, /rehypeKatex/);
 assert.match(markdown, /rehypeHighlight/);
 assert.match(markdown, /formatCitationLabel\(/);
+assert.match(
+  markdown,
+  /import\s*\{\s*StatusAnnouncer\s*\}\s*from\s*["']@\/components\/ui\/status-announcer["']/,
+  "ChatMarkdown imports StatusAnnouncer",
+);
+const copyableBlockStart = markdown.indexOf("function CopyableCodeBlock");
+const copyableBlockEnd = markdown.indexOf("function extractText", copyableBlockStart);
+assert.ok(copyableBlockStart > 0 && copyableBlockEnd > copyableBlockStart);
+const copyableBlock = markdown.slice(copyableBlockStart, copyableBlockEnd);
+assert.match(
+  copyableBlock,
+  /<StatusAnnouncer\s+srOnly\b/,
+  "CopyableCodeBlock renders StatusAnnouncer srOnly",
+);
+assert.match(
+  copyableBlock,
+  /navigator\.clipboard\?\.writeText/,
+  "CopyableCodeBlock guards navigator.clipboard.writeText availability",
+);
+assert.match(
+  copyableBlock,
+  /try\s*\{[\s\S]*?await\s+navigator\.clipboard\.writeText\([\s\S]*?\}\s*catch\s*\{/,
+  "CopyableCodeBlock awaits clipboard write and catches failures",
+);
+assert.match(
+  copyableBlock,
+  /Code copied/,
+  "CopyableCodeBlock announces copy success",
+);
+assert.match(
+  copyableBlock,
+  /Couldn't copy code/,
+  "CopyableCodeBlock announces copy failure",
+);
+assert.match(
+  copyableBlock,
+  /window\.clearTimeout\(timerRef\.current\)/,
+  "CopyableCodeBlock clears reset timer on repeat clicks and unmount",
+);
 assert.match(messageList, /memo\(function ChatMessageTurn/);
 assert.match(messageList, /const handleOpenCitation = useCallback/);
 assert.match(messageList, /const checkpointsByMessage = useMemo/);
