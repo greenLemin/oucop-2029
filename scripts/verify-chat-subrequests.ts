@@ -102,7 +102,7 @@ type FixtureState = {
   fetchCalls: string[];
   r2Gets: string[];
   batchLog: string[][];
-  providerMode: "fast" | "slow" | "deferredComplete";
+  providerMode: "fast" | "slow" | "deferredComplete" | "slowCited" | "interruptCited";
   pendingSaves: number;
   lookupChunkQueries: number;
   cancelPolls: number;
@@ -800,6 +800,35 @@ try {
         });
         return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
       }
+      if (state.providerMode === "slowCited") {
+        const signal = init?.signal ?? null;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `data: ${JSON.stringify({ choices: [{ delta: { content: "Partial dosing rule [S1, S2] " }, finish_reason: null }] })}\n\n`,
+            ));
+            signal?.addEventListener("abort", () => {
+              try {
+                controller.error(new DOMException("Aborted", "AbortError"));
+              } catch {
+                /* already closed */
+              }
+            }, { once: true });
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }
+      if (state.providerMode === "interruptCited") {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `data: ${JSON.stringify({ choices: [{ delta: { content: "Interrupted dosing note [S1, S2]" }, finish_reason: null }] })}\n\n`,
+            ));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }
       if (state.providerMode === "deferredComplete") {
         const signal = init?.signal ?? null;
         const stream = new ReadableStream<Uint8Array>({
@@ -1487,6 +1516,94 @@ try {
         Date.now = realDateNow;
       }
     }
+
+    // End-to-end replayRun timeout: when the 120s timer fires while budget
+    // remains, it must emit the timeout error event instead of closing silently.
+    {
+      const runId = crypto.randomUUID();
+      const userId = crypto.randomUUID();
+      const assistantId = crypto.randomUUID();
+      state.messages.set(userId, {
+        id: userId,
+        threadId,
+        parentId: null,
+        role: "user",
+        text: "Timeout replay prompt",
+        status: "complete",
+        citations: "[]",
+        usage: null,
+        quizEligible: 0,
+        payload: "{}",
+      });
+      state.messages.set(assistantId, {
+        id: assistantId,
+        threadId,
+        parentId: userId,
+        role: "assistant",
+        text: "",
+        status: "pending",
+        citations: "[]",
+        usage: null,
+        quizEligible: 0,
+        payload: "{}",
+      });
+      state.runs.set(runId, {
+        id: runId,
+        threadId,
+        owner,
+        assistantId,
+        status: "running",
+        updatedAt: Date.now(),
+        payload: "{}",
+      });
+      state.threads.get(threadId)!.activeRunId = runId;
+      resetCounters();
+      let timeoutHandler: (() => void) | undefined;
+      let timeoutFired = false;
+      globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+        if (timeout === TURN_TIMEOUT_MS && typeof handler === "function") {
+          timeoutHandler = handler as () => void;
+          return realSetTimeout(() => {}, 60_000);
+        }
+        if (
+          typeof timeout === "number" &&
+          timeout >= REPLAY_MIN_MS &&
+          timeout < TURN_TIMEOUT_MS
+        ) {
+          if (!timeoutFired && timeoutHandler) {
+            timeoutFired = true;
+            realSetTimeout(timeoutHandler, 2);
+          }
+          return realSetTimeout(handler as (...values: unknown[]) => void, 2, ...args);
+        }
+        return realSetTimeout(handler as (...values: unknown[]) => void, timeout, ...args);
+      }) as unknown as typeof setTimeout;
+      try {
+        await runWithSubrequestBudget(async () => {
+          trackSubrequest(3); // simulate setup subrequests (auth + config + admission)
+          const response = await startRun(
+            new Request("https://example.test/api/chat/runs", { method: "POST" }),
+            owner,
+            threadId,
+            { id: runId, text: "Timeout replay prompt", model: "deepseek", effort: "low" },
+          );
+          const body = await response.text();
+          assert.ok(timeoutFired, "120s replay timeout timer should be armed and fired");
+          assert.ok(body.includes("event: error"), `timed out replay must emit error: ${body}`);
+          assert.ok(
+            body.includes("The response timed out. Regenerate to continue."),
+            `timed out replay must surface retryable timeout message, got: ${body}`,
+          );
+          assert.ok(!body.includes("event: done"), "timed out replay must not emit done");
+          assert.ok(
+            subrequestCount() <= SUBREQUEST_TARGET,
+            `timed out replay must stay within budget (${subrequestCount()} <= ${SUBREQUEST_TARGET})`,
+          );
+        });
+      } finally {
+        globalThis.setTimeout = realSetTimeout;
+      }
+    }
   }
 
   // 6. Cross-tab cancellation after 4+ heartbeats and partial pending-save.
@@ -1776,6 +1893,116 @@ try {
   assert.match(retrievalSource, /ROW_NUMBER\(\) OVER \(PARTITION BY attachment_id/);
   assert.match(retrievalSource, /chunkLookupStatements/);
   assert.match(storageGcSource, /isCorpusSnapshotKey/);
+
+  // 12. Citations emit before streaming deltas and persist filtered citations on cancel and interrupt.
+  {
+    state.courses.length = 0;
+    const added = await addCourses("cite", 3);
+    const owner = "owner-cite";
+    const threadId = "thread-cite";
+    state.attachments = [];
+    state.chunks = [];
+    state.lookupChunks = [];
+    state.shards = [];
+    seedThread(owner, threadId);
+
+    // 12a. Normal turn emits event: citations before event: delta.
+    state.providerMode = "fast";
+    resetCounters();
+    await runWithSubrequestBudget(async () => {
+      const runId = crypto.randomUUID();
+      const request = new Request("https://example.test/api/chat/runs", { method: "POST" });
+      const response = await startRun(request, owner, threadId, {
+        id: runId,
+        text: "Explain the unique evidence marker for cite-0 cite-1 cite-2",
+        model: "deepseek",
+        effort: "low",
+      });
+      const body = await response.text();
+      const citationsAt = body.indexOf("event: citations");
+      const deltaAt = body.indexOf("event: delta");
+      assert.ok(citationsAt > 0, "citations event must be emitted");
+      assert.ok(deltaAt > citationsAt, "citations event must be emitted before first delta");
+      const savedMsg = state.messages.get(state.runs.get(runId)!.assistantId);
+      const savedCitations = JSON.parse(savedMsg?.citations ?? "[]") as { id: string; href: string; excerpt?: string }[];
+      assert.deepEqual(savedCitations.map((c) => c.id), ["S1"], "completed turn saves only referenced citations");
+      assert.ok(savedCitations[0]?.href.startsWith("/api/finals/"), "saved citation preserves full href");
+      assert.ok((savedCitations[0]?.excerpt?.length ?? 0) > 0, "saved citation preserves verbatim excerpt");
+    });
+
+    // 12b. Cancelled turn before first heartbeat persists normalized partial text and referenced citations.
+    state.providerMode = "slowCited";
+    resetCounters();
+    await runWithSubrequestBudget(async () => {
+      const runId = crypto.randomUUID();
+      const abortController = new AbortController();
+      const request = new Request("https://example.test/api/chat/runs", {
+        method: "POST",
+        signal: abortController.signal,
+      });
+      const response = await startRun(request, owner, threadId, {
+        id: runId,
+        text: "Explain the unique evidence marker for cite-0 cite-1 cite-2",
+        model: "deepseek",
+        effort: "low",
+      });
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let seen = "";
+      while (!seen.includes("event: delta")) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        seen += decoder.decode(value, { stream: true });
+      }
+      assert.ok(seen.includes("event: citations"), "citations arrived before abort");
+      assert.ok(seen.indexOf("event: citations") < seen.indexOf("event: delta"), "citations arrived before delta");
+      abortController.abort();
+      await reader.cancel().catch(() => {});
+      const deadline = Date.now() + 2_000;
+      const assistantId = state.runs.get(runId)!.assistantId;
+      while (Date.now() < deadline && state.messages.get(assistantId)?.status !== "cancelled") {
+        await new Promise((resolve) => realSetTimeout(resolve, 10));
+      }
+      const cancelledMsg = state.messages.get(assistantId);
+      assert.equal(cancelledMsg?.status, "cancelled", "aborted turn persists cancelled status");
+      assert.ok(cancelledMsg?.text.includes("[S1][S2]"), "grouped markers normalized before cancelled save");
+      const cancelledCitations = JSON.parse(cancelledMsg?.citations ?? "[]") as { id: string; href: string; excerpt?: string }[];
+      assert.deepEqual(
+        cancelledCitations.map((c) => c.id),
+        ["S1", "S2"],
+        "cancelled turn persists only referenced citations (excluding unreferenced S3)",
+      );
+      assert.ok(cancelledCitations.every((c) => c.href.startsWith("/api/finals/") && (c.excerpt?.length ?? 0) > 0));
+    });
+
+    // 12c. Interrupted turn persists normalized partial text and referenced citations.
+    state.providerMode = "interruptCited";
+    resetCounters();
+    await runWithSubrequestBudget(async () => {
+      const runId = crypto.randomUUID();
+      const request = new Request("https://example.test/api/chat/runs", { method: "POST" });
+      const response = await startRun(request, owner, threadId, {
+        id: runId,
+        text: "Explain the unique evidence marker for cite-0 cite-1 cite-2",
+        model: "deepseek",
+        effort: "low",
+      });
+      const body = await response.text();
+      assert.ok(body.includes("event: error"), "interrupted stream emits error event");
+      const assistantId = state.runs.get(runId)!.assistantId;
+      const interruptedMsg = state.messages.get(assistantId);
+      assert.equal(interruptedMsg?.status, "interrupted", "failed stream persists interrupted status");
+      assert.ok(interruptedMsg?.text.includes("[S1][S2]"), "grouped markers normalized before interrupted save");
+      const interruptedCitations = JSON.parse(interruptedMsg?.citations ?? "[]") as { id: string }[];
+      assert.deepEqual(
+        interruptedCitations.map((c) => c.id),
+        ["S1", "S2"],
+        "interrupted turn persists only referenced citations",
+      );
+    });
+    assert.equal(added.length, 3);
+    state.providerMode = "fast";
+  }
 
   console.log(
     `Chat subrequest, recall determinism, heartbeat/cancellation race, beginRun rejection, and dual-FTS/purpose checks passed (warm chat=${warmChatTotal}, attachment=${attachmentTotal}, target<=${SUBREQUEST_TARGET}).`,
