@@ -37,13 +37,23 @@ export function studyPriorities(
     return { ...objective, score, reason: reasons.length ? reasons.join(' · ') : objective.answered ? `${objective.correct} of ${objective.answered} correct` : 'Not practiced yet' };
   }).sort((a, b) => b.score - a.score);
 }
-export function planSteps(minutes: number, topic: string, objectiveId?: string, attemptId?: string, questionId?: string) {
+export function planSteps(
+  minutes: number,
+  topic: string,
+  objectiveId?: string,
+  attemptId?: string,
+  questionId?: string,
+  options?: { hasDrills?: boolean; customOnly?: boolean },
+) {
+  const hasDrills = options?.hasDrills ?? true;
+  const practiceTool = hasDrills ? 'drills' : 'ai';
+  const tutorView = options?.customOnly ? 'ask' : 'tutor';
   const objective = encodeURIComponent(objectiveId || '');
-  const review = attemptId && questionId ? `?attempt=${encodeURIComponent(attemptId)}&question=${encodeURIComponent(questionId)}` : `?tool=drills&objective=${objective}`;
+  const review = attemptId && questionId ? `?attempt=${encodeURIComponent(attemptId)}&question=${encodeURIComponent(questionId)}` : `?tool=${practiceTool}&objective=${objective}`;
   const tasks = [
     { label: `Review a question in ${topic}`, href: review },
-    { label: 'Practice focused questions', href: `?tool=drills&objective=${objective}` },
-    { label: 'Learn the concepts you missed', href: `?view=tutor&objective=${objective}&mode=teach` },
+    { label: 'Practice focused questions', href: `?tool=${practiceTool}&objective=${objective}` },
+    { label: 'Learn the concepts you missed', href: `?view=${tutorView}&objective=${objective}&mode=teach` },
     { label: 'Build a focused quiz', href: `?tool=ai&objective=${objective}` },
   ];
   const count = minutes <= 10 ? 2 : minutes <= 20 ? 3 : 4;

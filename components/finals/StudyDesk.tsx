@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ChevronRight } from 'lucide-react';
+import { ChevronRight, ExternalLink } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
 import { parseCoursePdfHref } from '@/lib/finals/links';
 import { nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
@@ -37,11 +37,15 @@ export function NextFocusRibbon({
   misses,
   study,
   clock,
+  hasDrills = true,
+  customOnly = false,
 }: {
   coverage: Coverage[];
   misses: StudySignal[];
   study: StudyState;
   clock: number;
+  hasDrills?: boolean;
+  customOnly?: boolean;
 }) {
   const confidence = useMemo(() => confidenceFrom(study.items), [study.items]);
   const priorities = useMemo(
@@ -49,9 +53,11 @@ export function NextFocusRibbon({
     [coverage, misses, confidence, clock],
   );
   const focus = priorities[0];
+  const practiceTool = hasDrills ? 'drills' : 'ai';
+  const tutorView = customOnly ? 'ask' : 'tutor';
 
   return (
-    <section className={styles.ribbon} aria-label="Next study focus">
+    <section className={styles.ribbon} aria-label="What to study next">
       <div className={styles.ribbonMain}>
         <span className={styles.ribbonLabel}>Next focus:</span>
         {focus ? (
@@ -61,8 +67,8 @@ export function NextFocusRibbon({
             </span>
             <span className={styles.ribbonSep} aria-hidden="true">|</span>
             <span className={styles.ribbonLinks}>
-              <a href={`?tool=drills&objective=${encodeURIComponent(focus.id)}`}>Practice</a>
-              <a href={`?view=tutor&objective=${encodeURIComponent(focus.id)}&mode=teach`}>Learn</a>
+              <a href={`?tool=${practiceTool}&objective=${encodeURIComponent(focus.id)}`}>Practice</a>
+              <a href={`?view=${tutorView}&objective=${encodeURIComponent(focus.id)}&mode=teach`}>Learn</a>
             </span>
           </>
         ) : (
@@ -103,11 +109,15 @@ export function MistakeNoteDrawer({
   questionId,
   stem,
   study,
+  sourceHref,
+  sourceLabel,
 }: {
   attemptId: string;
   questionId: string;
   stem: string;
   study: StudyState;
+  sourceHref?: string;
+  sourceLabel?: string;
 }) {
   const itemId = `mistake:${attemptId}:${questionId}`;
   const note = study.itemsById.get(itemId);
@@ -205,10 +215,14 @@ export function MistakeNoteDrawer({
   const categoryId = `mistake-category-${attemptId}-${questionId}`;
   const noteInputId = `mistake-note-${attemptId}-${questionId}`;
   const currentBody = localBody ?? note?.body ?? '';
+  const parsedSource = parseCoursePdfHref(sourceHref);
+  const formattedSourceLabel = sourceHref
+    ? formatCitationLabel(sourceLabel || 'Source', parsedSource?.page)
+    : null;
 
   return (
     <div className={styles.noteDrawer} data-mistake-drawer={itemId}>
-      <div className={styles.noteGrid}>
+      <div className={`${styles.noteGrid} ${sourceHref ? styles.noteGridWithSource : ''}`}>
         <label className={styles.noteField} htmlFor={categoryId}>
           Error category
           <select
@@ -235,6 +249,19 @@ export function MistakeNoteDrawer({
             placeholder={study.ready ? 'What will you remember?' : 'Loading notes…'}
           />
         </label>
+        {sourceHref && formattedSourceLabel && (
+          <div className={styles.noteSource}>
+            <a
+              className={styles.noteSourceLink}
+              href={sourceHref}
+              target="_blank"
+              rel="noreferrer"
+            >
+              <span>{formattedSourceLabel}</span>
+              <ExternalLink size={14} aria-hidden="true" />
+            </a>
+          </div>
+        )}
       </div>
       {!study.ready && (
         <div className={styles.noteLoading}>
@@ -255,9 +282,11 @@ type Props = {
   coverage: Coverage[];
   misses: Miss[];
   study: StudyState;
+  hasDrills?: boolean;
+  customOnly?: boolean;
 };
 
-export default function StudyDesk({ course, coverage, misses, study }: Props) {
+export default function StudyDesk({ course, coverage, misses, study, hasDrills = true, customOnly = false }: Props) {
   const { openCitation } = useCitationDrawer();
   const planStepIdPrefix = useId();
   const { items, save, remove } = study;
@@ -285,7 +314,10 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
   const relevantMiss = misses.find(m => m.objectiveIds.includes(focus?.id || '') && (m.missed || m.flagged));
   const plan = items.find(i => i.kind === 'plan');
   const minutes = plan?.minutes || 20;
-  const steps = planSteps(minutes, focus?.title || 'your course', focus?.id, relevantMiss?.attemptId, relevantMiss?.id);
+  const steps = planSteps(minutes, focus?.title || 'your course', focus?.id, relevantMiss?.attemptId, relevantMiss?.id, {
+    hasDrills,
+    customOnly,
+  });
   const stepId = (index: number) => (focus?.id ?? course) + ':' + minutes + ':' + index;
   const remaining = steps.reduce(
     (sum, step, index) => sum + ((plan?.completed || []).includes(stepId(index)) ? 0 : step.minutes),

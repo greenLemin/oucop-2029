@@ -1,6 +1,6 @@
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
-import { activeCourses, findCourse, hasCourseExams, loadCourseBank, loadCourseExam, loadDrillPool, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, reviewQuestion, versionTitle } from "./catalog";
+import { activeCourses, findCourse, hasCourseExams, isInactiveCourseStub, loadCourseBank, loadCourseExam, loadDrillPool, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, reviewQuestion, versionTitle } from "./catalog";
 import { calculationDrill, calculationDrillCapabilities } from "./calculation-templates";
 import { db, FinalsError } from "./db";
 import { readySet, readySets } from "./custom-store";
@@ -68,12 +68,13 @@ async function questionsFor(scope: Scope, row: AttemptRow, state: AttemptState) 
   return applyQuestionCorrections(scope, await originalQuestions(scope, row, state));
 }
 
-async function reconcileScore(
+export async function reconcileScore(
   scope: Scope, row: AttemptRow, grading?: Awaited<ReturnType<typeof questionsFor>>,
 ): Promise<AttemptRow> {
   if (row.submitted_at === null) return row;
   const state = parse(row);
   const { questions, revisions } = grading ?? await questionsFor(scope, row, state);
+  if (state.questionIds.length > 0 && questions.length === 0) return row;
   if (row.score !== null && Object.entries(revisions).every(([id, revision]) => state.gradingRevisions?.[id] === revision)) return row;
   const score = questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
   if (Object.keys(revisions).length) state.gradingRevisions = revisions;
@@ -344,13 +345,17 @@ async function refreshCorrectedReviewEntries(scope: Scope) {
       WHERE c.course=r.course AND c.question_id=r.question_id AND c.subject IN ('',r.user_id))`)
     .bind(scope.user, scope.course).all<ReviewStateRow>();
   const changed = (await reviewDetails(scope, results)).filter(({ entry, missed }) => Number(missed) !== entry.missed);
+  const now = Date.now();
   for (let offset = 0; offset < changed.length; offset += 25) {
     await db().batch(changed.slice(offset, offset + 25).map(({ entry, missed }) => db().prepare(`
-      UPDATE finals_review_state SET missed=?,due_at=CASE WHEN ?=1 THEN COALESCE(due_at,?)
-        WHEN flagged=0 AND streak=0 THEN NULL ELSE due_at END,
-        due_from_flag=CASE WHEN ?=1 THEN 0 ELSE due_from_flag END
+      UPDATE finals_review_state SET missed=?,
+        due_at=CASE WHEN ?=1 THEN CASE WHEN due_at IS NULL OR due_at>? THEN ? ELSE due_at END
+          WHEN flagged=0 AND streak=0 THEN NULL ELSE due_at END,
+        streak=CASE WHEN ?=1 THEN 0 ELSE streak END,
+        due_from_flag=CASE WHEN ?=1 THEN 0 WHEN flagged=1 AND streak=0 THEN 1 ELSE due_from_flag END
       WHERE user_id=? AND course=? AND question_id=? AND attempt_id=? AND missed=?`)
-      .bind(Number(missed), Number(missed), Date.now(), Number(missed), scope.user, scope.course, entry.question_id, entry.attempt_id, entry.missed)));
+      .bind(Number(missed), Number(missed), now, now, Number(missed), Number(missed),
+        scope.user, scope.course, entry.question_id, entry.attempt_id, entry.missed)));
   }
 }
 
@@ -583,6 +588,9 @@ export async function gradedQuestion(scope: Scope, attemptId: string, qid: strin
 export async function backfillPublicHealthScores(cursor?: string) {
   const course = findCourse(publicHealthRepair.course);
   if (!course) throw new FinalsError("This course is unavailable.", 404);
+  if (isInactiveCourseStub(course.data)) {
+    throw new FinalsError("Public Health & Policy course data is not bundled in this build.", 503);
+  }
   const rows = await db().prepare(`SELECT * FROM finals_attempts WHERE course=? AND submitted_at IS NOT NULL
     AND id>? AND EXISTS (SELECT 1 FROM jsonb_array_elements_text(state::jsonb->'questionIds') WHERE value=?)
     ORDER BY id LIMIT 26`).bind(course.id, cursor ?? "", publicHealthRepair.questionId)
