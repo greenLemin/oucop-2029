@@ -23,8 +23,17 @@ export function requestError(
   return error;
 }
 
+export const DEFAULT_POST_TIMEOUT_MS = 20_000;
+
+export function isTimeoutError(error: unknown): boolean {
+  return Boolean(
+    error && typeof error === "object" && "name" in error &&
+    ((error as { name?: unknown }).name === "TimeoutError" || (error as { name?: unknown }).name === "AbortError"),
+  );
+}
+
 export function isTransientRequestError(error: unknown) {
-  return error instanceof TypeError || Boolean(error && typeof error === "object" &&
+  return error instanceof TypeError || isTimeoutError(error) || Boolean(error && typeof error === "object" &&
     "retryable" in error && (error as { retryable?: boolean }).retryable);
 }
 
@@ -35,7 +44,10 @@ export async function getData<T>(course: string, values: Record<string, string>,
 
 export async function postData<T>(course: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   const response = await fetch(courseApi(course), {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: signal ?? AbortSignal.timeout(DEFAULT_POST_TIMEOUT_MS),
   });
   return readData(response);
 }
@@ -58,6 +70,9 @@ export async function readData<T>(response: Response): Promise<T> {
 }
 
 export function messageFrom(error: unknown) {
+  if (isTimeoutError(error)) {
+    return "The request timed out. Check your connection and try again.";
+  }
   return error instanceof Error ? error.message : "This request couldn’t be completed. Try again.";
 }
 

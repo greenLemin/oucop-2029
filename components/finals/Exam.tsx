@@ -24,7 +24,7 @@ import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers"
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import type { Answer, Attempt, Choice, QuestionReview } from "@/lib/finals/types";
-import { attemptLink, getData, messageFrom, postData } from "./client";
+import { attemptLink, getData, isTimeoutError, messageFrom, postData } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ExamSaveQueue, ensureExamQueueDrained, type ExamQueueSnapshot } from "./exam-save-queue";
 import { useCitationDrawer } from "./citation-drawer-context";
@@ -49,6 +49,7 @@ const emptyQueueSnapshot: ExamQueueSnapshot = {
   saving: false,
   hasPending: false,
   paused: false,
+  pauseReason: null,
   checkingQid: null,
   saveStatus: "",
   error: "",
@@ -367,6 +368,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       }
       const drained = queueRef.current ? await queueRef.current.drain() : true;
       if (!drained) {
+        const reason = queueRef.current?.getSnapshot().error;
+        setLoadError(
+          reason
+            ? `Could not submit because pending answers were not saved: ${reason}`
+            : "Could not submit because pending answers could not be saved. Retry saving your answers and submit again.",
+        );
         return;
       }
       const latest = queueRef.current?.getAttempt() ?? attempt;
@@ -380,7 +387,11 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       setDraft(undefined);
       requestAnimationFrame(() => summaryHeading.current?.focus());
     } catch (cause) {
-      setLoadError(messageFrom(cause));
+      if (isTimeoutError(cause)) {
+        setLoadError("Submitting timed out. Your saved answers are safe — try submitting again or reload to check if it was already graded.");
+      } else {
+        setLoadError(messageFrom(cause));
+      }
     } finally {
       setSubmitting(false);
     }
@@ -437,6 +448,22 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     }
     await queueRef.current?.retry();
   }, [attempt, expired, draft, dirty, deadline]);
+
+  const canAutoRetryOnline = Boolean(attempt && submittedAt === null && !expired);
+  useEffect(() => {
+    if (!canAutoRetryOnline) return;
+    const handleOnline = () => {
+      const queue = queueRef.current;
+      if (!queue) return;
+      const snapshot = queue.getSnapshot();
+      if (snapshot.paused && snapshot.pauseReason === "transient" && snapshot.hasPending) {
+        setLoadError("");
+        void queue.retry();
+      }
+    };
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, [canAutoRetryOnline]);
 
   async function retryCorrections() {
     if (submitting) return;
@@ -842,6 +869,16 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             saveLabel === "Saved" ? <CheckCircle2 size={15} aria-hidden="true" /> :
             <span className="save-dot is-saving" aria-hidden="true" />}
           <span>{saveLabel}</span>
+          {failedSave && canRetrySave && (
+            <button
+              type="button"
+              className="save-pill-retry"
+              disabled={queueState.saving}
+              onClick={() => void retryPendingSaves()}
+            >
+              Retry
+            </button>
+          )}
         </span>
         {seconds !== undefined && (
           <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
@@ -899,9 +936,19 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           </div>
           <div className="exam-status-right">
             <span className={"save-pill" + (failedSave ? " is-error" : "")} role="status">
-              {failedSave ? <AlertCircle size={15} aria-hidden /> :
+              {failedSave ? <AlertCircle size={15} aria-hidden="true" /> :
                 <span className={"save-dot" + (isSaving ? " is-saving" : "")} aria-hidden="true" />}
-              {saveLabel}
+              <span>{saveLabel}</span>
+              {failedSave && canRetrySave && (
+                <button
+                  type="button"
+                  className="save-pill-retry"
+                  disabled={queueState.saving}
+                  onClick={() => void retryPendingSaves()}
+                >
+                  Retry
+                </button>
+              )}
             </span>
             {seconds !== undefined && (
               <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">

@@ -3144,6 +3144,30 @@
     color: var(--danger);
   }
 
+  .save-pill-retry {
+    display: inline-flex;
+    align-items: center;
+    min-height: 1.75rem;
+    padding: .1rem .45rem;
+    border: 1px solid currentColor;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: inherit;
+    font-size: inherit;
+    font-weight: 600;
+    line-height: 1.2;
+    cursor: pointer;
+  }
+
+  .save-pill-retry:hover:not(:disabled) {
+    background: var(--danger-bg);
+  }
+
+  .save-pill-retry:disabled {
+    opacity: .6;
+    cursor: default;
+  }
+
   .save-dot {
     width: 7px;
     height: 7px;
