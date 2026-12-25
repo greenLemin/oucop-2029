@@ -10,7 +10,6 @@ export default function Loading() {
       <main
         className="frame launcher"
         id="main-content"
-        role="status"
         aria-busy="true"
         aria-label="Loading courses"
       >

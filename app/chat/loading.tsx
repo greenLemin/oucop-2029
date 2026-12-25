@@ -7,7 +7,6 @@ export default function ChatLoading() {
     <main
       className="chat-loading-shell"
       id="main-content"
-      role="status"
       aria-busy="true"
       aria-label="Loading Study Chat"
     >

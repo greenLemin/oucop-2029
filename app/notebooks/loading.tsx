@@ -7,7 +7,6 @@ export default function NotebooksLoading() {
     <main
       id="main-content"
       className="frame notebook-directory"
-      role="status"
       aria-busy="true"
       aria-label="Loading Gemini Notebooks"
     >

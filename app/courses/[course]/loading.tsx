@@ -10,7 +10,6 @@ export default function CourseLoading() {
       <main
         className="frame course-page"
         id="main-content"
-        role="status"
         aria-busy="true"
         aria-label="Loading course workspace"
       >

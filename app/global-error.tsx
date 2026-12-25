@@ -14,6 +14,7 @@ export default function GlobalError({
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
+        <title>Error · P2 Finals Launcher</title>
         <meta name="color-scheme" content="light dark" suppressHydrationWarning />
         <script dangerouslySetInnerHTML={{ __html: themeBootstrap }} />
       </head>

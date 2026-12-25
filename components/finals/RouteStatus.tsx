@@ -94,6 +94,7 @@ export function RouteLoadingStatus({
   return (
     <p
       className={"route-loading-status" + (className ? " " + className : "")}
+      role="status"
       aria-live="polite"
     >
       {label}
