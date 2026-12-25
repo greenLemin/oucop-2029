@@ -15,7 +15,7 @@ import { config, db, errorResponse, FinalsError, isFinalsError, json } from "@/l
 import { readBoundedJson } from "@/lib/finals/request-body";
 import {
   guestExamArtifact, guestQuotaId, guestSession, requireGuestSameOrigin, signGuestBuild,
-  signGuestExamArtifact, verifyGuestBuild, verifyGuestExamArtifact,
+  signGuestExamArtifact, verifyGuestBuild, verifyGuestBuildWithToken, verifyGuestExamArtifact,
 } from "@/lib/finals/guest-ai";
 import { claimGuestStep, completeGuestStep, deleteGuestStepResults, releaseGuestStep } from "@/lib/finals/guest-step-store";
 import type { GuestStepClaim } from "@/lib/finals/guest-step-store";
@@ -219,8 +219,8 @@ export async function POST(request: Request, context: Context) {
       const id=crypto.randomUUID();
       if(action.action==="shorten"){
         const original=await verifyGuestBuild(action.continuation,course,session);
-        if(original.state.pause?.kind!=="evidence"||!original.state.questions.length)
-          throw new FinalsError("Only a source-limited draft with generated questions can be kept as a partial exam.",409);
+        if(original.state.questions.length>=original.state.settings.total||!original.state.questions.length)
+          throw new FinalsError("Only an unfinished draft with generated questions can be kept as a partial exam.",409);
         const state=copyExam(original.state.settings,original.state.questions);
         const title=original.title.slice(0,65)+" · verified partial";
         return withCookie(json({id,build:summary(title,state),artifact:await signGuestExamArtifact(guestExamArtifact(id,course,title,state))},201),session.setCookie);
@@ -242,13 +242,13 @@ export async function POST(request: Request, context: Context) {
       return withCookie(json({ continuation: await signGuestBuild(build), build: summary(action.title, state) }, 201), session.setCookie);
     }
 
-    const build = await verifyGuestBuild(action.continuation, course, session);
+    const { build, canonicalToken } = await verifyGuestBuildWithToken(action.continuation, course, session);
     // Renew only after the signed draft and same-browser session have both been verified.
     build.expiresAt = session.expiresAt;
     if ((action.action === "advance" || action.action === "resume") && action.stepId) {
       const claim = await claimGuestStep({
         sessionId: session.id, buildId: build.id, stepId: action.stepId,
-        operation: action.action, continuation: action.continuation,
+        operation: action.action, continuation: canonicalToken,
         clientTabId: action.clientTabId,
       });
       if (claim.kind === "cached") return payloadResponse(claim.body, session.setCookie);

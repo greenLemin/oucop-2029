@@ -141,13 +141,32 @@ function normalizeBank(payload: unknown): CourseBank | undefined {
   };
 }
 
-async function fetchCourseBankFromSupabase(course: string, version?: string): Promise<CourseBank> {
+export const BANK_FETCH_TIMEOUT_MS = 8_000;
+
+async function fetchCourseBankFromSupabase(
+  course: string,
+  version?: string,
+  timeoutMs = BANK_FETCH_TIMEOUT_MS,
+): Promise<CourseBank> {
   const [{ database }, { FinalsError }] = await Promise.all([import("@/db"), import("./db")]);
   const client = database();
-  const rpc = await client.rpc("course_question_bank", {
-    course_id: course,
-    exam_version: version ?? null,
-  });
+  const signal = AbortSignal.timeout(timeoutMs);
+  const unavailable = (message = "Course questions are temporarily unavailable.") =>
+    new FinalsError(message, 503);
+
+  let rpc: { data: unknown; error: unknown };
+  try {
+    rpc = await client
+      .rpc("course_question_bank", {
+        course_id: course,
+        exam_version: version ?? null,
+      })
+      .abortSignal(signal);
+  } catch (error) {
+    if (signal.aborted) throw unavailable();
+    throw error;
+  }
+  if (signal.aborted) throw unavailable();
   if (!rpc.error) {
     const bank = normalizeBank(rpc.data);
     if (bank) return bank;
@@ -156,13 +175,21 @@ async function fetchCourseBankFromSupabase(course: string, version?: string): Pr
   // Fallback to direct PostgREST queries on primary-key-indexed tables if the
   // read RPC has not been applied yet.
   if (version) {
-    const { data: rows, error } = await client
-      .from("practice_questions")
-      .select("payload")
-      .eq("course", course)
-      .eq("version", version)
-      .order("ordinal");
-    if (error || !rows) throw new FinalsError("Course questions are temporarily unavailable.", 503);
+    let result: { data: { payload: unknown }[] | null; error: unknown };
+    try {
+      result = await client
+        .from("practice_questions")
+        .select("payload")
+        .eq("course", course)
+        .eq("version", version)
+        .order("ordinal")
+        .abortSignal(signal);
+    } catch (error) {
+      if (signal.aborted) throw unavailable();
+      throw error;
+    }
+    const { data: rows, error } = result;
+    if (error || !rows || signal.aborted) throw unavailable();
     const questions = rows.map((row) => row.payload as Question);
     return { exams: questions.length ? { [version]: questions } : {}, drills: [] };
   }
@@ -170,14 +197,23 @@ async function fetchCourseBankFromSupabase(course: string, version?: string): Pr
   const fetchAllPractice = async () => {
     const all: { version: string; payload: Question }[] = [];
     for (let offset = 0; ; offset += 1000) {
-      const { data: rows, error } = await client
-        .from("practice_questions")
-        .select("version,payload")
-        .eq("course", course)
-        .order("version")
-        .order("ordinal")
-        .range(offset, offset + 999);
-      if (error || !rows) throw new FinalsError("Course questions are temporarily unavailable.", 503);
+      if (signal.aborted) throw unavailable();
+      let result: { data: { version: unknown; payload: unknown }[] | null; error: unknown };
+      try {
+        result = await client
+          .from("practice_questions")
+          .select("version,payload")
+          .eq("course", course)
+          .order("version")
+          .order("ordinal")
+          .range(offset, offset + 999)
+          .abortSignal(signal);
+      } catch (error) {
+        if (signal.aborted) throw unavailable();
+        throw error;
+      }
+      const { data: rows, error } = result;
+      if (error || !rows || signal.aborted) throw unavailable();
       for (const row of rows) all.push({ version: String(row.version), payload: row.payload as Question });
       if (rows.length < 1000) break;
     }
@@ -186,13 +222,22 @@ async function fetchCourseBankFromSupabase(course: string, version?: string): Pr
   const fetchAllDrills = async () => {
     const all: Question[] = [];
     for (let offset = 0; ; offset += 1000) {
-      const { data: rows, error } = await client
-        .from("drills")
-        .select("payload")
-        .eq("course", course)
-        .order("ordinal")
-        .range(offset, offset + 999);
-      if (error || !rows) throw new FinalsError("Course drills are temporarily unavailable.", 503);
+      if (signal.aborted) throw unavailable("Course drills are temporarily unavailable.");
+      let result: { data: { payload: unknown }[] | null; error: unknown };
+      try {
+        result = await client
+          .from("drills")
+          .select("payload")
+          .eq("course", course)
+          .order("ordinal")
+          .range(offset, offset + 999)
+          .abortSignal(signal);
+      } catch (error) {
+        if (signal.aborted) throw unavailable("Course drills are temporarily unavailable.");
+        throw error;
+      }
+      const { data: rows, error } = result;
+      if (error || !rows || signal.aborted) throw unavailable("Course drills are temporarily unavailable.");
       for (const row of rows) all.push(row.payload as Question);
       if (rows.length < 1000) break;
     }
@@ -206,7 +251,11 @@ async function fetchCourseBankFromSupabase(course: string, version?: string): Pr
   return { exams, drills };
 }
 
-export async function loadCourseBank(course: string, data?: CourseData): Promise<CourseBank> {
+export async function loadCourseBank(
+  course: string,
+  data?: CourseData,
+  options?: { timeoutMs?: number },
+): Promise<CourseBank> {
   const courseData = data ?? findCourse(course)?.data;
   if (isInactiveCourseStub(courseData)) return { exams: {}, drills: [] };
   if (courseData && isHydratedCourseData(courseData)) return { exams: courseData.exams, drills: courseData.drills ?? [] };
@@ -217,14 +266,19 @@ export async function loadCourseBank(course: string, data?: CourseData): Promise
   const pending = pendingState.banks.get(course);
   if (pending) return pending;
   return trackPending(pendingState.banks, course, (async () => {
-    const fetched = await fetchCourseBankFromSupabase(course);
+    const fetched = await fetchCourseBankFromSupabase(course, undefined, options?.timeoutMs);
     const bank: CourseBank = { exams: orderExams(fetched.exams, courseData), drills: fetched.drills };
     pruneAndSet(bankCache, course, { bank, until: Date.now() + BANK_TTL_MS }, MAX_CACHED_BANKS);
     return bank;
   })());
 }
 
-export async function loadCourseExam(course: string, version: string, data?: CourseData): Promise<Question[] | undefined> {
+export async function loadCourseExam(
+  course: string,
+  version: string,
+  data?: CourseData,
+  options?: { timeoutMs?: number },
+): Promise<Question[] | undefined> {
   const courseData = data ?? findCourse(course)?.data;
   if (isInactiveCourseStub(courseData)) return undefined;
   if (courseData && isHydratedCourseData(courseData)) {
@@ -243,7 +297,7 @@ export async function loadCourseExam(course: string, version: string, data?: Cou
   const pending = pendingState.exams.get(cacheKey);
   if (pending) return pending;
   return trackPending(pendingState.exams, cacheKey, (async () => {
-    const fetched = await fetchCourseBankFromSupabase(course, version);
+    const fetched = await fetchCourseBankFromSupabase(course, version, options?.timeoutMs);
     const questions = Object.hasOwn(fetched.exams, version) ? fetched.exams[version] : undefined;
     if (!questions?.length) return undefined;
     pruneAndSet(examCache, cacheKey, { questions, until: Date.now() + BANK_TTL_MS }, MAX_CACHED_EXAMS);
@@ -251,9 +305,13 @@ export async function loadCourseExam(course: string, version: string, data?: Cou
   })());
 }
 
-export async function hydrateCourseData(course: string, data: CourseData): Promise<CourseData> {
+export async function hydrateCourseData(
+  course: string,
+  data: CourseData,
+  options?: { timeoutMs?: number },
+): Promise<CourseData> {
   if (isInactiveCourseStub(data) || isHydratedCourseData(data)) return data;
-  const bank = await loadCourseBank(course, data);
+  const bank = await loadCourseBank(course, data, options);
   return { ...data, exams: bank.exams, drills: bank.drills };
 }
 
@@ -363,12 +421,26 @@ export function reviewQuestion(question: Question, state: AttemptState): Questio
   };
 }
 export function objectiveScores(objectives: Objective[], reviews: QuestionReview[]) {
+  const counts = new Map<string, { total: number; correct: number }>();
+  for (const item of reviews) {
+    const objectiveIds = item.objectiveIds.length > 1 ? new Set(item.objectiveIds) : item.objectiveIds;
+    const isCorrect = item.correct ? 1 : 0;
+    for (const objectiveId of objectiveIds) {
+      const entry = counts.get(objectiveId);
+      if (entry) {
+        entry.total += 1;
+        entry.correct += isCorrect;
+      } else {
+        counts.set(objectiveId, { total: 1, correct: isCorrect });
+      }
+    }
+  }
   return objectives.flatMap((objective) => {
-    const matching = reviews.filter((item) => item.objectiveIds.includes(objective.id));
-    return matching.length ? [{
+    const entry = counts.get(objective.id);
+    return entry ? [{
       ...objective,
-      total: matching.length,
-      correct: matching.filter((item) => item.correct).length,
+      total: entry.total,
+      correct: entry.correct,
     }] : [];
   });
 }

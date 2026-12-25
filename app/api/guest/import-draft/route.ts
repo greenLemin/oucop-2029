@@ -4,7 +4,8 @@ import { validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
 import { db, errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
-import { requireGuestSameOrigin, verifyGuestBuildForImport } from "@/lib/finals/guest-ai";
+import { requireGuestSameOrigin, verifyGuestBuildForImportWithToken } from "@/lib/finals/guest-ai";
+import { stableUuidV5 } from "@/lib/finals/guest-import-utils";
 
 export const dynamic = "force-dynamic";
 const bodySchema = z.object({
@@ -13,12 +14,7 @@ const bodySchema = z.object({
 }).strict();
 
 async function draftId(userId: string, continuation: string) {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256",
-    new TextEncoder().encode(userId + "\0guest-ai-draft-v1\0" + continuation)));
-  digest[6] = (digest[6] & 0x0f) | 0x50;
-  digest[8] = (digest[8] & 0x3f) | 0x80;
-  const hex = [...digest.subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  return stableUuidV5(userId + "\0guest-ai-draft-v1\0" + continuation);
 }
 
 export async function POST(request: Request) {
@@ -33,7 +29,7 @@ export async function POST(request: Request) {
     });
     const catalog = findCourse(course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
-    const build = await verifyGuestBuildForImport(continuation, catalog.id);
+    const { build, canonicalToken } = await verifyGuestBuildForImportWithToken(continuation, catalog.id);
     const state = build.state as BuildState;
     const scope = { user: user.userId, course: catalog.id, courseTitle: catalog.title, data: catalog.data, customOnly: catalog.customOnly };
     validateSettings(scope, state.settings);
@@ -41,7 +37,7 @@ export async function POST(request: Request) {
       state.questions.length > state.settings.total || JSON.stringify(state).length > 900_000)
       throw new FinalsError("This guest draft does not match the course.", 422);
 
-    const id = await draftId(user.userId, continuation);
+    const id = await draftId(user.userId, canonicalToken);
     const status = state.questions.length === state.settings.total ? "ready" : state.pause || state.issue ? "paused" : "building";
     const serialized = JSON.stringify(state);
     await db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,updated_at)

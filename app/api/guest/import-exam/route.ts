@@ -5,7 +5,8 @@ import type { BuildState } from "@/lib/finals/custom-store";
 import { gradeAnswer, sanitizeAnswer } from "@/lib/finals/answers";
 import { db, errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
-import { verifyGuestExamArtifact } from "@/lib/finals/guest-ai";
+import { verifyGuestExamArtifactWithToken } from "@/lib/finals/guest-ai";
+import { canonicalJson, stableUuidV5 } from "@/lib/finals/guest-import-utils";
 import { reviewSubmissionStatements } from "@/lib/finals/review-state";
 import type { AttemptState } from "@/lib/finals/types";
 
@@ -21,27 +22,12 @@ const attemptSchema = z.object({
 }).strict();
 const importBodySchema = z.object({ artifact: z.string().min(1).max(1_400_000), attempts: z.array(attemptSchema).max(20).optional() }).strict();
 
-function stable(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return "[" + value.map(stable).join(",") + "]";
-  const record = value as Record<string, unknown>;
-  return "{" + Object.keys(record).sort().map((key) => JSON.stringify(key) + ":" + stable(record[key])).join(",") + "}";
-}
-
 async function importId(userId: string, token: string) {
-  return stableUuid(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(userId + "\0exam\0" + token)));
-}
-
-function stableUuid(value: ArrayBuffer) {
-  const digest = new Uint8Array(value);
-  digest[6] = (digest[6] & 0x0f) | 0x50;
-  digest[8] = (digest[8] & 0x3f) | 0x80;
-  const hex = [...digest.subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  return stableUuidV5(userId + "\0exam\0" + token);
 }
 
 async function importAttemptId(userId: string, artifact: string, guestAttemptId: string) {
-  return stableUuid(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(userId + "\0attempt\0" + artifact + "\0" + guestAttemptId)));
+  return stableUuidV5(userId + "\0attempt\0" + artifact + "\0" + guestAttemptId);
 }
 
 export async function POST(request: Request) {
@@ -53,7 +39,7 @@ export async function POST(request: Request) {
       invalidMessage: "This guest exam import is invalid.",
       schema: importBodySchema,
     });
-    const artifact = await verifyGuestExamArtifact(token);
+    const { artifact, canonicalToken } = await verifyGuestExamArtifactWithToken(token);
     const catalog = findCourse(artifact.course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
     const scope = { user: user.userId, course: catalog.id, courseTitle: catalog.title, data: catalog.data, customOnly: catalog.customOnly };
@@ -68,7 +54,7 @@ export async function POST(request: Request) {
         !question.objectiveIds.length || question.objectiveIds.some((id) => !objectives.has(id))))
       throw new FinalsError("This guest exam does not match the selected course.", 422);
 
-    const id = await importId(user.userId, token);
+    const id = await importId(user.userId, canonicalToken);
     const state: BuildState = { settings: artifact.settings, questions: artifact.questions, stalls: 0, issue: null };
     const serialized = JSON.stringify(state);
     const existing = await db().prepare("SELECT user_id,course,title,status,state FROM finals_custom_exams WHERE id=?")
@@ -116,7 +102,7 @@ export async function POST(request: Request) {
       };
       const score = attempt.submittedAt === null ? null : artifact.questions.filter((question) =>
         gradeAnswer(question, attemptState.answers[question.id])).length;
-      return { ...attempt, sourceId: attempt.id, id: await importAttemptId(user.userId, token, attempt.id), state: attemptState, score };
+      return { ...attempt, sourceId: attempt.id, id: await importAttemptId(user.userId, canonicalToken, attempt.id), state: attemptState, score };
     }));
     for (const imported of validAttempts) {
       await db().prepare(`INSERT INTO finals_attempts
@@ -139,7 +125,7 @@ export async function POST(request: Request) {
         stored.custom_exam_id !== id || stored.title !== artifact.title || stored.mode !== imported.mode ||
         stored.created_at !== imported.createdAt || stored.updated_at !== imported.updatedAt || stored.deadline !== imported.deadline ||
         stored.submitted_at !== imported.submittedAt || stored.score !== imported.score ||
-        stable(JSON.parse(stored.state)) !== stable(imported.state)) continue;
+        canonicalJson(JSON.parse(stored.state)) !== canonicalJson(imported.state)) continue;
       acknowledgedIds.push(imported.sourceId);
       attemptIdMap[imported.sourceId] = imported.id;
       if (imported.submittedAt !== null && stored.review_synced !== 1)

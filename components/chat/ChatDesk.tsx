@@ -1,6 +1,10 @@
 "use client";
 import {useStudy} from "../finals/useStudy";
 import {initialPreferences, type Preferences} from "@/lib/chat/study";
+import {
+  filterReferencedCitations,
+  normalizeCitationMarkers,
+} from "@/lib/chat/citations";
 import {StudyOptions} from "./StudyOptions";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
@@ -9,6 +13,10 @@ import { courseApi, courseLink } from "@/lib/finals/links";
 import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
 import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
+import {
+  classifyStudySyncStatus,
+  resolveFollowUpAction,
+} from "./tutor-status";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { AppearanceControl } from "@/components/finals/Appearance";
 import { uploadExtraction, videoDuration } from "./extract";
@@ -48,8 +56,6 @@ import {
   upsertBranches,
 } from "./reconciliation";
 import "./chat.css";
-import "katex/dist/katex.min.css";
-import "highlight.js/styles/github.css";
 
 type ThreadDraft = {
   text: string;
@@ -257,6 +263,9 @@ export function ChatDesk({
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   const [text, setText] = useState("");
+  const [pendingFollowPrompt, setPendingFollowPrompt] = useState<string | null>(
+    null,
+  );
   const [search, setSearch] = useState("");
   const [errorState, setErrorState] = useState<ErrorState | null>(null);
   const error = errorState?.message ?? "";
@@ -331,18 +340,31 @@ export function ChatDesk({
     deltaBufferRef.current = "";
     reasoningBufferRef.current = "";
     summaryBufferRef.current = "";
-    if (delta) {
+    if (delta || reasoning || summary) {
       const targetId = activeAssistantIdRef.current;
-      setMessages((m) => {
-        const idx = targetId
-          ? m.findIndex((x) => x.id === targetId)
-          : m.length - 1;
-        const target = idx >= 0 ? idx : m.length - 1;
-        if (target < 0) return m;
-        return m.map((x, j) =>
-          j === target ? { ...x, text: x.text + delta } : x,
-        );
-      });
+      if (targetId) {
+        setMessages((m) => {
+          const target = m.findIndex((x) => x.id === targetId);
+          if (target < 0) return m;
+          return m.map((x, j) =>
+            j === target
+              ? {
+                  ...x,
+                  ...(delta ? { text: x.text + delta } : {}),
+                  ...(reasoning
+                    ? { reasoning: (x.reasoning ?? "") + reasoning }
+                    : {}),
+                  ...(summary
+                    ? {
+                        reasoningSummary:
+                          (x.reasoningSummary ?? "") + summary,
+                      }
+                    : {}),
+                }
+              : x,
+          );
+        });
+      }
     }
     if (summary) setLiveSummary((x) => x + summary);
     if (reasoning) setLiveReasoning((x) => x + reasoning);
@@ -489,6 +511,7 @@ export function ChatDesk({
   ) => {
     draftBaselineRef.current = forKey;
     draftDirtyRef.current = false;
+    setPendingFollowPrompt(null);
     if (draft) {
       setText(draft.text);
       setFiles(draft.files);
@@ -1440,7 +1463,9 @@ export function ChatDesk({
         }
       }
     } finally {
-      if (streamFrameRef.current !== null) {
+      if (mountedRef.current) {
+        flushStreamBuffers();
+      } else if (streamFrameRef.current !== null) {
         cancelAnimationFrame(streamFrameRef.current);
         streamFrameRef.current = null;
       }
@@ -1509,12 +1534,35 @@ export function ChatDesk({
 
   const stop = () => {
     pendingSendRef.current = null;
+    flushStreamBuffers();
+    const assistantId = activeAssistantIdRef.current;
+    const threadId = currentRef.current?.id ?? current?.id;
+    const runId = runRef.current;
+    if (assistantId) {
+      setMessages((m) =>
+        m.map((x) => {
+          if (x.id !== assistantId) return x;
+          const normalizedText = normalizeCitationMarkers(x.text);
+          const filteredCitations = x.citations?.length
+            ? filterReferencedCitations(normalizedText, x.citations)
+            : x.citations;
+          return {
+            ...x,
+            text: normalizedText,
+            citations: filteredCitations,
+            status: "cancelled",
+          };
+        }),
+      );
+    }
+    setLiveReasoning("");
+    setLiveSummary("");
+    setLiveUsage(null);
     abortRef.current?.abort();
-    if (current && runRef.current)
-      void fetch(apiBase + "/threads/" + current.id + "/runs/" + runRef.current, {
+    if (threadId && runId)
+      void fetch(apiBase + "/threads/" + threadId + "/runs/" + runId, {
         method: "DELETE",
-      });
-    if (current) void open(current.id, false, true);
+      }).catch(() => {});
   };
 
   const togglePin = async (thread: Thread) => {
@@ -1563,13 +1611,17 @@ export function ChatDesk({
   const hasVerifiedModel = models.some((m) => m.status === "verified");
   const mobileOpen = isMobile && mobileHistoryOpen;
   const deskItems = desk.items;
+  const deskItemsById = desk.itemsById;
   const deskStatus = desk.status;
   const deskReady = desk.ready;
+  const studySyncStatus = classifyStudySyncStatus(deskStatus);
+  const showStudySyncBanner = Boolean(tutor) && studySyncStatus.visible;
   const library = useMemo(
     () =>
       tutor && current && courseHref
         ? {
             items: deskItems,
+            itemsById: deskItemsById,
             status: deskStatus,
             ready: deskReady,
             save: (item: Parameters<typeof deskRef.current.save>[0]) =>
@@ -1581,7 +1633,7 @@ export function ChatDesk({
             review: courseHref + "?view=review",
           }
         : undefined,
-    [tutor, current, courseHref, deskItems, deskStatus, deskReady],
+    [tutor, current, courseHref, deskItems, deskItemsById, deskStatus, deskReady],
   );
   const showTopbar = !embedded || isMobile || desktopHistoryCollapsed || Boolean(current);
   const ShellTag = embedded ? "div" : "main";
@@ -1732,9 +1784,14 @@ export function ChatDesk({
         <ChatMessageList
           library={library}
           onFollow={(prompt) => {
+            if (resolveFollowUpAction(text, prompt) === "confirm") {
+              setPendingFollowPrompt(prompt);
+              return;
+            }
+            setPendingFollowPrompt(null);
             markDraftEdited();
-            setPreferences(initialPreferences());
             setText(prompt);
+            setFocusSignal((n) => n + 1);
           }}
           tutor={tutor}
           contextLabel={studyContext?.label}
@@ -1793,11 +1850,13 @@ export function ChatDesk({
             }
           }}
           onStarterClick={(prompt) => {
+            setPendingFollowPrompt(null);
             markDraftEdited();
             setText(prompt);
             setFocusSignal((n) => n + 1);
           }}
           onEdit={(m) => {
+            setPendingFollowPrompt(null);
             markDraftEdited();
             setStudyContext(m.studyContext);
             setText(m.text);
@@ -1837,6 +1896,62 @@ export function ChatDesk({
               }}><X size={16} /></button>
           </div>
         )}
+        {showStudySyncBanner && (
+          <div
+            className={
+              "chat-study-sync-banner" +
+              (studySyncStatus.tone === "caution"
+                ? " is-caution"
+                : studySyncStatus.tone === "error"
+                  ? " is-error"
+                  : "")
+            }
+            role="status"
+          >
+            <span className="chat-study-sync-text">{deskStatus}</span>
+            {studySyncStatus.retryable && (
+              <button
+                type="button"
+                className="chat-btn-secondary chat-study-sync-retry"
+                onClick={desk.retry}
+              >
+                Retry sync
+              </button>
+            )}
+          </div>
+        )}
+        {pendingFollowPrompt && text.trim() && (
+          <div className="chat-follow-confirm" role="status">
+            <span className="chat-follow-confirm-text">
+              Replace your unsent draft with &ldquo;{pendingFollowPrompt}&rdquo;?
+            </span>
+            <div className="chat-follow-confirm-actions">
+              <button
+                type="button"
+                className="chat-btn-primary"
+                onClick={() => {
+                  const nextPrompt = pendingFollowPrompt;
+                  setPendingFollowPrompt(null);
+                  markDraftEdited();
+                  setText(nextPrompt);
+                  setFocusSignal((n) => n + 1);
+                }}
+              >
+                Replace draft
+              </button>
+              <button
+                type="button"
+                className="chat-btn-secondary"
+                onClick={() => {
+                  setPendingFollowPrompt(null);
+                  setFocusSignal((n) => n + 1);
+                }}
+              >
+                Keep editing
+              </button>
+            </div>
+          </div>
+        )}
         <StudyOptions
           value={preferences}
           set={(value) => {
@@ -1851,10 +1966,14 @@ export function ChatDesk({
           courseTitle={tutor?.title}
           text={text}
           onTextChange={(value) => {
+            if (!value.trim()) setPendingFollowPrompt(null);
             setText(value);
             markDraftEdited();
           }}
-          onSend={() => void send(editing ? { editId: editing } : {})}
+          onSend={() => {
+            setPendingFollowPrompt(null);
+            void send(editing ? { editId: editing } : {});
+          }}
           onStop={stop}
           busy={busy}
           status={status}
@@ -1871,6 +1990,7 @@ export function ChatDesk({
           canSend={canSend}
           editing={Boolean(editing)}
           onCancelEdit={() => {
+            setPendingFollowPrompt(null);
             draftDirtyRef.current = false;
             clearDraftFor(draftKey(current?.id));
             setEditing(null);

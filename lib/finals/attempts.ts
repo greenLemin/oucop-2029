@@ -139,7 +139,7 @@ async function finalize(scope: Scope, row: AttemptRow) {
       WHERE id=? AND user_id=? AND course=? AND submitted_at IS NULL AND revision=?`)
       .bind(now, score, now, JSON.stringify(state), row.id, scope.user, scope.course, row.revision),
     ...reviewSubmissionStatements(scope, { id: row.id, submittedAt: now, state, questions,
-      isDueDrill: row.title === dueDrillTitle && row.version === null && row.custom_exam_id === null }),
+      isDueDrill: row.title === dueDrillTitle && row.version === null && row.custom_exam_id === null, allowReflag: true }),
   ]);
   return required(scope, row.id);
 }
@@ -345,13 +345,17 @@ async function refreshCorrectedReviewEntries(scope: Scope) {
       WHERE c.course=r.course AND c.question_id=r.question_id AND c.subject IN ('',r.user_id))`)
     .bind(scope.user, scope.course).all<ReviewStateRow>();
   const changed = (await reviewDetails(scope, results)).filter(({ entry, missed }) => Number(missed) !== entry.missed);
+  const now = Date.now();
   for (let offset = 0; offset < changed.length; offset += 25) {
     await db().batch(changed.slice(offset, offset + 25).map(({ entry, missed }) => db().prepare(`
-      UPDATE finals_review_state SET missed=?,due_at=CASE WHEN ?=1 THEN COALESCE(due_at,?)
-        WHEN flagged=0 AND streak=0 THEN NULL ELSE due_at END,
-        due_from_flag=CASE WHEN ?=1 THEN 0 ELSE due_from_flag END
+      UPDATE finals_review_state SET missed=?,
+        due_at=CASE WHEN ?=1 THEN CASE WHEN due_at IS NULL OR due_at>? THEN ? ELSE due_at END
+          WHEN flagged=0 AND streak=0 THEN NULL ELSE due_at END,
+        streak=CASE WHEN ?=1 THEN 0 ELSE streak END,
+        due_from_flag=CASE WHEN ?=1 THEN 0 WHEN flagged=1 AND streak=0 THEN 1 ELSE due_from_flag END
       WHERE user_id=? AND course=? AND question_id=? AND attempt_id=? AND missed=?`)
-      .bind(Number(missed), Number(missed), Date.now(), Number(missed), scope.user, scope.course, entry.question_id, entry.attempt_id, entry.missed)));
+      .bind(Number(missed), Number(missed), now, now, Number(missed), Number(missed),
+        scope.user, scope.course, entry.question_id, entry.attempt_id, entry.missed)));
   }
 }
 
@@ -383,9 +387,18 @@ export async function reviewQueue(scope: Scope) {
       response:typeof response==="string"?response:response?Object.values(response).join(", "):"Unanswered",
       rationale:question.rationale,sourceLabel:question.sources[0]?.label,sourceHref:question.sources[0]?reviewSourceLink(scope.course,question.sources[0]):undefined }] : [];
   });
-  const objectivePerformance = objectiveScores(scope.data.objectives, records.map(({ question, state }) => reviewQuestion(question, state)));
-  const scores = new Map(objectiveScores(scope.data.objectives, answered.map(({ question, state }) =>
-    reviewQuestion(question, state))).map((score) => [score.id, score]));
+  const reviewCache = new Map<string, ReturnType<typeof reviewQuestion>>();
+  const cachedReview = (record: (typeof records)[number]) => {
+    const key = `${record.attemptId}:${record.question.id}`;
+    let reviewed = reviewCache.get(key);
+    if (!reviewed) {
+      reviewed = reviewQuestion(record.question, record.state);
+      reviewCache.set(key, reviewed);
+    }
+    return reviewed;
+  };
+  const objectivePerformance = objectiveScores(scope.data.objectives, records.map(cachedReview));
+  const scores = new Map(objectiveScores(scope.data.objectives, answered.map(cachedReview)).map((score) => [score.id, score]));
   const available = new Set((await loadDrillPool(scope.course, scope.data)).flatMap(({ objectiveIds }) => objectiveIds));
   const coverage = scope.data.objectives.map((objective) => {
     const score = scores.get(objective.id);
