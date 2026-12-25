@@ -5,7 +5,7 @@ import {
   RouteErrorCard,
   RouteErrorFrame,
   useSessionSignedIn,
-} from "@/components/finals/RouteError";
+} from "@/components/finals/RouteStatus";
 
 export default function NotebooksError() {
   const signedIn = useSessionSignedIn();
