@@ -1255,54 +1255,86 @@ try {
   }
 
   // 5. Budget-aware 15s heartbeat polling over a 120s turn: <= 8 checks, never permanently stops,
-  // switches to cancellation-only polls near budget, and stays under the cap.
+  // switches to cancellation-only polls at production reserve thresholds (chat reserve 4,
+  // guest reserve 6), and stays under the cap.
   {
     const base = Math.max(warmChatTotal, attachmentTotal);
-    let count = base;
-    let elapsed = 0;
-    let ticks = 0;
-    let beats = 0;
-    let pollOnlyBeats = 0;
-    let maxDelay = 0;
-    const delayValues: number[] = [];
-    while (true) {
-      const available = SUBREQUEST_TARGET - count;
-      const delay = heartbeatDelayMs({ elapsedMs: elapsed, available, ticks });
-      if (delay === undefined) break;
-      elapsed += delay;
-      if (elapsed > 120_000) break;
-      maxDelay = Math.max(maxDelay, delay);
-      delayValues.push(delay);
-      if (available <= CANCELLATION_RESERVE) pollOnlyBeats++;
-      count += 1;
-      ticks += 1;
-      beats += 1;
-    }
-    assert.ok(beats > 0 && beats <= 8, `simulated 120s turn should schedule 1..8 beats, got ${beats}`);
-    assert.ok(pollOnlyBeats > 0, "near-budget turn should switch to reserved cancellation polls");
-    assert.ok(count <= SUBREQUEST_TARGET && count < SUBREQUEST_LIMIT, `simulated 120s turn budget=${count}`);
-    assert.ok(
-      maxDelay <= CANCELLATION_MAX_LATENCY_MS,
-      `scheduled ${beats} polls with max delay ${maxDelay}ms <= ${CANCELLATION_MAX_LATENCY_MS}ms`,
-    );
-    assert.equal(delayValues[0], 15_000, "first beat uses 15s checkpoint cadence");
-    for (let available = 25; available <= 30; available++) {
-      let elapsedMs = 0;
+    for (const [label, postStreamReserve] of [["chat", 4], ["guest", 6]] as const) {
+      let count = base;
+      let elapsed = 0;
       let ticks = 0;
-      let normalBeats = 0;
+      let beats = 0;
+      let pollOnlyBeats = 0;
+      let maxDelay = 0;
+      const delayValues: number[] = [];
       while (true) {
-        const delay = heartbeatDelayMs({ elapsedMs, available: available - ticks, ticks });
+        const available = Math.max(0, SUBREQUEST_TARGET - count - postStreamReserve);
+        const delay = heartbeatDelayMs({ elapsedMs: elapsed, available, ticks });
         if (delay === undefined) break;
-        elapsedMs += delay;
-        if (elapsedMs > 120_000) break;
-        assert.equal(delay, 15_000, `available=${available} keeps 15s cadence`);
-        ticks++;
-        normalBeats++;
+        elapsed += delay;
+        if (elapsed > 120_000) break;
+        maxDelay = Math.max(maxDelay, delay);
+        delayValues.push(delay);
+        const pollOnly =
+          Math.max(0, SUBREQUEST_TARGET - count - postStreamReserve - CANCELLATION_RESERVE) <= 0;
+        if (pollOnly) pollOnlyBeats++;
+        count += 1;
+        ticks += 1;
+        beats += 1;
       }
-      assert.ok(normalBeats <= 8, `available=${available} produces <=8 beats in 120s, got ${normalBeats}`);
+      assert.ok(beats > 0 && beats <= 8, `${label}: simulated 120s turn should schedule 1..8 beats, got ${beats}`);
+      if (base >= SUBREQUEST_TARGET - postStreamReserve - CANCELLATION_RESERVE) {
+        assert.equal(
+          pollOnlyBeats,
+          beats,
+          `${label}: count>=${SUBREQUEST_TARGET - postStreamReserve - CANCELLATION_RESERVE} should use cancellation-only polls`,
+        );
+      } else {
+        assert.ok(pollOnlyBeats > 0, `${label}: near-budget turn should switch to reserved cancellation polls`);
+      }
+      assert.ok(count <= SUBREQUEST_TARGET && count < SUBREQUEST_LIMIT, `${label}: simulated 120s turn budget=${count}`);
+      assert.ok(
+        maxDelay <= CANCELLATION_MAX_LATENCY_MS,
+        `${label}: scheduled ${beats} polls with max delay ${maxDelay}ms <= ${CANCELLATION_MAX_LATENCY_MS}ms`,
+      );
+      assert.equal(delayValues[0], HEARTBEAT_MIN_MS, `${label}: first beat uses 15s checkpoint cadence`);
+      for (let available = 25; available <= 30; available++) {
+        let elapsedMs = 0;
+        let ticks = 0;
+        let normalBeats = 0;
+        while (true) {
+          const delay = heartbeatDelayMs({ elapsedMs, available: available - ticks, ticks });
+          if (delay === undefined) break;
+          elapsedMs += delay;
+          if (elapsedMs > 120_000) break;
+          assert.equal(delay, HEARTBEAT_MIN_MS, `available=${available} keeps 15s cadence`);
+          assert.ok(delay <= CANCELLATION_MAX_LATENCY_MS);
+          ticks++;
+          normalBeats++;
+        }
+        assert.ok(normalBeats <= 8, `available=${available} produces <=8 beats in 120s, got ${normalBeats}`);
+      }
+      console.log(
+        `simulated 120s turn (${label}) base=${base}: heartbeats=${beats}, pollOnly=${pollOnlyBeats}, maxDelay=${maxDelay}ms, total=${count}`,
+      );
     }
-    console.log(
-      `simulated 120s turn base=${base}: heartbeats=${beats}, pollOnly=${pollOnlyBeats}, maxDelay=${maxDelay}ms, total=${count}`,
+    for (const available of [1, 2, 4, 8, 9, 12, 13, 24, 25, 30, 32, 40, SUBREQUEST_TARGET]) {
+      for (const elapsedMs of [0, 30_000, 60_000, 119_000, 120_000, 150_000]) {
+        for (let ticks = 0; ticks < 8; ticks++) {
+          const delay = heartbeatDelayMs({ elapsedMs, available, ticks });
+          assert.ok(
+            delay !== undefined &&
+              delay >= HEARTBEAT_MIN_MS &&
+              delay <= CANCELLATION_MAX_LATENCY_MS,
+            `available=${available} elapsed=${elapsedMs} ticks=${ticks} delay=${delay}ms must stay in [${HEARTBEAT_MIN_MS}, ${CANCELLATION_MAX_LATENCY_MS}]ms`,
+          );
+        }
+      }
+    }
+    assert.equal(
+      heartbeatDelayMs({ elapsedMs: 0, available: 0, ticks: 0 }),
+      undefined,
+      "exhausted heartbeat budget stops scheduling polls",
     );
     assert.equal(HEARTBEAT_MIN_MS, 15_000);
     assert.equal(CANCELLATION_MAX_LATENCY_MS, 15_000);
@@ -1672,8 +1704,8 @@ try {
     }
   }
 
-  // 13. Simulated 120-second active stream issues <= 8 checkpoint/cancellation study_batch calls
-  // and zero DB calls inline inside callbacks.delta.
+  // 13. Simulated 120-second active stream issues <= 8 dirty checkpoint/cancellation
+  // study_batch calls and zero DB calls inline inside callbacks.delta.
   {
     state.courses.length = 0;
     const [course] = await addCourses("sim-120s", 1);
@@ -1691,6 +1723,7 @@ try {
     let virtualElapsed = 0;
     Date.now = () => realDateNow() + virtualElapsed;
     let scheduledBeats = 0;
+    let completedBeats = 0;
     const scaledSetTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
       if (typeof timeout === "number" && timeout >= 4_000) {
         if (virtualElapsed + timeout > 120_000) {
@@ -1698,13 +1731,21 @@ try {
           return realSetTimeout(() => {}, 60_000);
         }
         virtualElapsed += timeout;
-        scheduledBeats++;
+        const beat = ++scheduledBeats;
         return realSetTimeout(
           () => {
-            state.pushProviderChunk?.(` token-${scheduledBeats}`);
-            (handler as (...values: unknown[]) => void)(...args);
+            state.pushProviderChunk?.(` token-${beat}`);
+            // Let the stream parser turn the pushed chunk into dirty text before
+            // the heartbeat handler snapshots it.
+            realSetTimeout(
+              () => {
+                completedBeats++;
+                (handler as (...values: unknown[]) => void)(...args);
+              },
+              15,
+            );
           },
-          5,
+          20,
         );
       }
       return realSetTimeout(handler as (...values: unknown[]) => void, timeout, ...args);
@@ -1725,10 +1766,13 @@ try {
         );
         const bodyPromise = response.text();
         const deadline = realDateNow() + 3_000;
-        while (realDateNow() < deadline && virtualElapsed < 120_000) {
+        while (
+          realDateNow() < deadline &&
+          (virtualElapsed < 120_000 || completedBeats < scheduledBeats)
+        ) {
           await new Promise((resolve) => realSetTimeout(resolve, 10));
         }
-        await new Promise((resolve) => realSetTimeout(resolve, 30));
+        await new Promise((resolve) => realSetTimeout(resolve, 100));
         const batchesBeforeBurst = state.batchLog.length;
         for (let i = 0; i < 20; i++) state.pushProviderChunk?.(` burst-${i}`);
         assert.equal(
@@ -1739,6 +1783,10 @@ try {
         state.finishProvider?.();
         const body = await bodyPromise;
         assert.ok(body.includes("event: done"), "120s simulated stream completes cleanly");
+        assert.ok(
+          state.pendingSaves >= 1 && state.pendingSaves <= 8,
+          `120s stream should persist dirty checkpoints (1..8 pending saves), got ${state.pendingSaves}`,
+        );
         const combinedChecks = state.pendingSaves + state.cancelPolls;
         assert.ok(
           combinedChecks <= 8,

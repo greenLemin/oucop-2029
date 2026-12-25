@@ -394,7 +394,6 @@ async function startRunWithinBudget(
   let lastSavedText = "";
   let lastSavedReasoning = "";
   let lastSavedReasoningSummary = "";
-  let streaming = false;
   let usage: Usage | undefined;
   let candidateCitations: Citation[] = [];
   let citations: Citation[] = [];
@@ -448,10 +447,9 @@ async function startRunWithinBudget(
     const pollOnly =
       remainingSubrequests(postStreamReserve + CANCELLATION_RESERVE) <= 0;
     const dirty =
-      streaming &&
-      (text !== lastSavedText ||
-        reasoning !== lastSavedReasoning ||
-        reasoningSummary !== lastSavedReasoningSummary);
+      text !== lastSavedText ||
+      reasoning !== lastSavedReasoning ||
+      reasoningSummary !== lastSavedReasoningSummary;
     heartbeatTicks++;
     let task: Promise<void> | undefined;
     const guarded = (work: () => Promise<void>) =>
@@ -727,39 +725,33 @@ async function startRunWithinBudget(
       } else {
         if (candidateCitations.length)
           await emit("citations", { citations: candidateCitations });
-        streaming = true;
-        let result;
-        try {
-          result = await streamCompletion({
-            key: registry.key,
-            alias: model.alias,
-            effort: options.effort,
-            signal,
-            messages,
-            includeUsage: model.includeUsage,
-            callbacks: {
-              async delta(delta) {
-                if (text.length + delta.length > answerLimit)
-                  throw new ProviderError("output_limit");
-                text += delta;
-                await emit("delta", { text: delta });
-              },
-              async reasoning(delta, summary) {
-                const buffer = summary ? reasoningSummary : reasoning;
-                const allowed = delta.slice(0, reasoningLimit - buffer.length);
-                if (!allowed) return;
-                if (summary) reasoningSummary += allowed;
-                else reasoning += allowed;
-                await emit("reasoning", { text: allowed, summary });
-              },
-              usage(value) {
-                usage = { ...value, context: model.context, estimated: false };
-              },
+        const result = await streamCompletion({
+          key: registry.key,
+          alias: model.alias,
+          effort: options.effort,
+          signal,
+          messages,
+          includeUsage: model.includeUsage,
+          callbacks: {
+            async delta(delta) {
+              if (text.length + delta.length > answerLimit)
+                throw new ProviderError("output_limit");
+              text += delta;
+              await emit("delta", { text: delta });
             },
-          });
-        } finally {
-          streaming = false;
-        }
+            async reasoning(delta, summary) {
+              const buffer = summary ? reasoningSummary : reasoning;
+              const allowed = delta.slice(0, reasoningLimit - buffer.length);
+              if (!allowed) return;
+              if (summary) reasoningSummary += allowed;
+              else reasoning += allowed;
+              await emit("reasoning", { text: allowed, summary });
+            },
+            usage(value) {
+              usage = { ...value, context: model.context, estimated: false };
+            },
+          },
+        });
         if (!text.trim()) throw new ProviderError("empty_answer");
         text = normalizeCitationMarkers(text);
         {

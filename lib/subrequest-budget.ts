@@ -10,9 +10,9 @@ export const TURN_TIMEOUT_MS = 120_000;
 /**
  * Schedules a combined pending-save/cancellation poll using every subrequest
  * still available above the post-stream cleanup reserve. Available polls are
- * spaced at least 15s apart (at most 8 checks across the 120s turn timeout)
- * and spread further if budget is scarce, so the loop keeps polling near budget
- * instead of permanently stopping while staying under the 50-subrequest limit.
+ * spaced at least 15s apart (at most 8 checks across the 120s turn timeout) and
+ * never further apart than CANCELLATION_MAX_LATENCY_MS so cancellation stays
+ * responsive even when budget is scarce, while stopping before the reserve.
  */
 export function heartbeatDelayMs(input: {
   elapsedMs: number;
@@ -29,7 +29,7 @@ export function heartbeatDelayMs(input: {
     if (Math.ceil(afterTime / remainingPolls) <= CANCELLATION_MAX_LATENCY_MS)
       return HEARTBEAT_MIN_MS;
   }
-  return spread;
+  return Math.min(spread, CANCELLATION_MAX_LATENCY_MS);
 }
 
 type Budget = { count: number };
