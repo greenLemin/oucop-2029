@@ -218,7 +218,3 @@ export async function importGuestRecords(userId: string, value: unknown) {
 
   return { acknowledgedIds: prepared.filter(({ targetId }) => compatible.has(targetId)).map(({ record }) => record.id) };
 }
-
-export function validateGuestImportBodySize(bytes: number) {
-  if (bytes > 512_000) throw new FinalsError("This guest import is too large.", 413);
-}
