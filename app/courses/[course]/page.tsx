@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { chatAllowed } from "@/lib/chat/access";
-import { getAccount } from "@/app/account";
+import { getAccountStatus } from "@/app/account";
 import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
+import { AuthOutageNotice } from "@/components/finals/RouteStatus";
 import { CourseWorkspace } from "@/components/finals/CourseWorkspace";
 import { GuestPractice } from "@/components/finals/GuestPractice";
 import { GuestMerge } from "@/components/finals/GuestMerge";
@@ -46,7 +47,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const search = await searchParams;
   const get = (name: string) => (typeof search[name] === "string" ? search[name] : undefined);
   const view = get("view");
-  const user = await getAccount();
+  const { user, authUnavailable } = await getAccountStatus();
   const tabs = catalog.customOnly
     ? (["practice", "review", "ask", "materials"] as const)
     : (["practice", "review", "tutor", "materials"] as const);
@@ -117,6 +118,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                   ))}
                 </nav>
               </div>
+              {authUnavailable && <AuthOutageNotice />}
             </div>
           </div>
           <ChatDesk
@@ -270,6 +272,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
           </>
         ) : (
           <>
+            {authUnavailable && <AuthOutageNotice />}
             {offlineHealthExams && (
               <p className="notice" role="status" style={{ marginTop: "1rem" }}>
                 Health Module practice finals will appear here when their source PDFs finish importing.

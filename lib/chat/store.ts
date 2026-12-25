@@ -244,7 +244,7 @@ export async function listThreads(owner: string, q = "") {
   const match = fullTextQuery(q);
   const like = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
   const where = match
-    ? " AND (title ILIKE ? ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_search WHERE (to_tsvector('english',translate(replace(content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',translate(replace(content,'½','1/2'),'⁄₁₂','/12')) @@ websearch_to_tsquery('simple',?)) AND kind='message'))"
+    ? " AND (title ILIKE ? ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_search WHERE (to_tsvector('english',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('simple',?)) AND kind='message'))"
     : q
       ? " AND title ILIKE ? ESCAPE '\\'"
       : "";
@@ -1702,9 +1702,12 @@ export async function missedQuestions(
 }
 
 export async function getMessage(thread: string, id: string) {
-  const row = await getTurn(thread, id);
-  if (!row) throw new FinalsError("Message not found.", 404);
   const details = await db().batch([
+    db()
+      .prepare(
+        `SELECT ${messageColumns} FROM chat_messages WHERE thread_id=? AND id=?`,
+      )
+      .bind(thread, id),
     db()
       .prepare(
         "SELECT content,summary FROM chat_message_reasoning WHERE message_id=?",
@@ -1717,10 +1720,12 @@ export async function getMessage(thread: string, id: string) {
       )
       .bind(id, thread),
   ]);
+  const row = details[0].results[0] as MessageRow | undefined;
+  if (!row) throw new FinalsError("Message not found.", 404);
   return messageView(
     row,
-    details[0].results[0] as { content: string; summary: string } | undefined,
-    details[1].results[0] as
+    details[1].results[0] as { content: string; summary: string } | undefined,
+    details[2].results[0] as
       { payload: string; attempt: string | null } | undefined,
   );
 }
