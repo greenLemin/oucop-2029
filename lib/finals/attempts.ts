@@ -344,13 +344,17 @@ async function refreshCorrectedReviewEntries(scope: Scope) {
       WHERE c.course=r.course AND c.question_id=r.question_id AND c.subject IN ('',r.user_id))`)
     .bind(scope.user, scope.course).all<ReviewStateRow>();
   const changed = (await reviewDetails(scope, results)).filter(({ entry, missed }) => Number(missed) !== entry.missed);
+  const now = Date.now();
   for (let offset = 0; offset < changed.length; offset += 25) {
     await db().batch(changed.slice(offset, offset + 25).map(({ entry, missed }) => db().prepare(`
-      UPDATE finals_review_state SET missed=?,due_at=CASE WHEN ?=1 THEN COALESCE(due_at,?)
-        WHEN flagged=0 AND streak=0 THEN NULL ELSE due_at END,
-        due_from_flag=CASE WHEN ?=1 THEN 0 ELSE due_from_flag END
+      UPDATE finals_review_state SET missed=?,
+        due_at=CASE WHEN ?=1 THEN CASE WHEN due_at IS NULL OR due_at>? THEN ? ELSE due_at END
+          WHEN flagged=0 AND streak=0 THEN NULL ELSE due_at END,
+        streak=CASE WHEN ?=1 THEN 0 ELSE streak END,
+        due_from_flag=CASE WHEN ?=1 THEN 0 WHEN flagged=1 AND streak=0 THEN 1 ELSE due_from_flag END
       WHERE user_id=? AND course=? AND question_id=? AND attempt_id=? AND missed=?`)
-      .bind(Number(missed), Number(missed), Date.now(), Number(missed), scope.user, scope.course, entry.question_id, entry.attempt_id, entry.missed)));
+      .bind(Number(missed), Number(missed), now, now, Number(missed), Number(missed),
+        scope.user, scope.course, entry.question_id, entry.attempt_id, entry.missed)));
   }
 }
 
