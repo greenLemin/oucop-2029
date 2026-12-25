@@ -568,6 +568,11 @@
     color: var(--accent-ink);
   }
 
+  .header-signout-form {
+    display: inline-flex;
+    margin: 0;
+  }
+
   .header-quiet-link {
     min-height: var(--target-min);
     min-width: var(--target-min);
@@ -575,10 +580,13 @@
     align-items: center;
     justify-content: center;
     padding: .28rem .55rem;
+    border: 0;
     border-radius: var(--radius-sm);
+    background: transparent;
     color: var(--muted);
     font-size: .84rem;
     font-weight: 500;
+    line-height: inherit;
     text-decoration: none;
     white-space: nowrap;
   }
@@ -4550,14 +4558,37 @@
 }
 
 @layer components {
-  /* --- Route Error Boundaries --- */
+  /* --- Route Error Boundaries & Status --- */
   .route-error-panel {
     margin-top: 1.5rem;
-    padding: clamp(1.5rem, 3.2vw, 2.5rem);
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .route-error-alert {
+    display: flex;
+    align-items: flex-start;
+    gap: .65rem;
+    padding: .8rem clamp(1.25rem, 3vw, 2rem);
+    background: var(--danger-bg);
+    border-bottom: 1px solid var(--line);
+    color: var(--danger);
+    font-size: .875rem;
+    line-height: 1.45;
+  }
+
+  .route-error-alert p {
+    margin: 0;
+  }
+
+  .route-error-alert-icon {
+    flex: none;
+    margin-top: .1rem;
   }
 
   .route-error-inner {
-    max-width: 36rem;
+    max-width: 40rem;
+    padding: clamp(1.5rem, 3.2vw, 2.5rem);
     text-align: left;
   }
 
@@ -4606,6 +4637,33 @@
   .route-error-link:hover {
     text-decoration: underline;
     text-underline-offset: .25em;
+  }
+
+  .route-loading-status {
+    margin: 0 0 1rem;
+    color: var(--muted);
+    font-size: .92rem;
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .auth-outage-notice {
+    margin-block: 1rem;
+  }
+
+  .auth-outage-copy {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: .55rem;
+    padding-block: .4rem;
+    color: var(--danger);
+    font-size: .9rem;
+    line-height: 1.45;
+  }
+
+  .auth-outage-icon {
+    flex: none;
+    margin-top: .15rem;
   }
 
   /* --- Route Loading Skeletons --- */

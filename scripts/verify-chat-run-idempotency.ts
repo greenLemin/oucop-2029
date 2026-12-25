@@ -247,6 +247,9 @@ registerHooks({
         shortCircuit: true,
         source: `export async function admitGuestChatWrite() {
           globalThis.__VERIFY_GUEST_ADMISSIONS__.count++;
+        }
+        export async function admitTutorAccountWrite() {
+          globalThis.__VERIFY_GUEST_ADMISSIONS__.count++;
         }`,
       };
     }
