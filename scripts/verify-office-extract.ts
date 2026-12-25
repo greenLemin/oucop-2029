@@ -45,7 +45,7 @@ function decodeXmlEntities(value: string): string {
 }
 
 class NodeDOMParser {
-  parseFromString(xml: string, _type: string) {
+  parseFromString(xml: string) {
     const root = new NodeXmlElement("#document");
     const stack: { tag: string; node: NodeXmlElement }[] = [
       { tag: "#document", node: root },
@@ -370,6 +370,71 @@ async function runSuite(mode: "fallback" | "worker") {
         (err: unknown) => err instanceof Error && err.name === "AbortError",
       );
       assert.ok(abortTerminated, "Expected worker.terminate() on abort");
+
+      // 9. Worker creation failures (CSP/dynamic import) fall back to main-thread extraction.
+      let creationAttempts = 0;
+      __setOfficeWorkerFactoryForTest(() => {
+        creationAttempts++;
+        throw new Error("Simulated CSP worker block");
+      });
+      const cspFallbackPages = await extractDocument(
+        makeFile(docxBytes, "csp-fallback.docx"),
+      );
+      assert.equal(creationAttempts, 1);
+      assert.deepEqual(cspFallbackPages, docxPages);
+
+      // 10. Async worker chunk-load rejection falls back too.
+      __setOfficeWorkerFactoryForTest(async () => {
+        creationAttempts++;
+        throw new Error("Simulated worker chunk load failure");
+      });
+      const chunkFallbackPages = await extractDocument(
+        makeFile(pptxBytes, "chunk-fallback.pptx"),
+      );
+      assert.equal(creationAttempts, 2);
+      assert.deepEqual(chunkFallbackPages, pptxPages);
+
+      // 11. Synchronous postMessage failure before transfer falls back.
+      let postFailureTerminated = false;
+      __setOfficeWorkerFactoryForTest(
+        () =>
+          ({
+            onmessage: null,
+            onerror: null,
+            onmessageerror: null,
+            postMessage() {
+              throw new Error("Simulated postMessage failure");
+            },
+            terminate() {
+              postFailureTerminated = true;
+            },
+          }) as unknown as Worker,
+      );
+      const postFailurePages = await extractDocument(
+        makeFile(docxBytes, "post-failure.docx"),
+      );
+      assert.deepEqual(postFailurePages, docxPages);
+      assert.ok(
+        postFailureTerminated,
+        "Expected worker.terminate() after postMessage failure",
+      );
+
+      // 12. Abort during worker load still rejects and never falls back.
+      const loadAbortController = new AbortController();
+      let abortedLoadAttempts = 0;
+      __setOfficeWorkerFactoryForTest(async () => {
+        abortedLoadAttempts++;
+        loadAbortController.abort();
+        throw new Error("Simulated worker load failure after abort");
+      });
+      await assert.rejects(
+        () =>
+          extractDocument(makeFile(docxBytes, "aborted-load.docx"), {
+            signal: loadAbortController.signal,
+          }),
+        (err: unknown) => err instanceof Error && err.name === "AbortError",
+      );
+      assert.equal(abortedLoadAttempts, 1);
     }
   } finally {
     __setOfficeWorkerFactoryForTest(null);
@@ -456,7 +521,7 @@ async function runResponsivenessBenchmark() {
     const entries = extractOfficeXmlEntries(baselineBuffer, "pptx");
     const parser = new NodeDOMParser();
     const pages = entries.map((entry) => {
-      const doc = parser.parseFromString(entry.xml, "application/xml");
+      const doc = parser.parseFromString(entry.xml);
       if (doc.querySelector("parsererror")) throw new Error("Invalid document XML");
       const content = Array.from(doc.getElementsByTagNameNS("*", "p"))
         .map((p) =>
@@ -471,7 +536,9 @@ async function runResponsivenessBenchmark() {
     assert.equal(pages.length, 50);
   });
 
-  // After: Web Worker archive extraction + yielding per-slide DOMParser loop.
+  // After: Web Worker archive extraction + time-sliced per-slide DOMParser loop.
+  // Take the median of several runs so one GC/scheduler outlier cannot make the
+  // timing comparison flaky.
   const stats: TrackedWorkerStats = {
     created: 0,
     terminated: 0,
@@ -480,22 +547,33 @@ async function runResponsivenessBenchmark() {
   const prevWorker = globalThis.Worker;
   (globalThis as unknown as { Worker: unknown }).Worker = function MockWorker() {};
   __setOfficeWorkerFactoryForTest(() => createThreadWorkerAdapter(stats));
-  let after: { durationMs: number; maxLagMs: number; ticks: number };
+  const afterRuns: { durationMs: number; maxLagMs: number; ticks: number }[] = [];
   try {
-    const workerFile = makeFile(pptxBytes, "large-deck.pptx");
-    after = await measureEventLoopLag(async () => {
-      const pages = await extractDocument(workerFile);
-      assert.equal(pages?.length, 50);
-    });
+    for (let run = 0; run < 3; run++) {
+      const workerFile = makeFile(pptxBytes, "large-deck.pptx");
+      afterRuns.push(
+        await measureEventLoopLag(async () => {
+          const pages = await extractDocument(workerFile);
+          assert.equal(pages?.length, 50);
+        }),
+      );
+    }
   } finally {
     __setOfficeWorkerFactoryForTest(null);
     (globalThis as unknown as { Worker: unknown }).Worker = prevWorker;
   }
+  const median = (values: number[]) =>
+    [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+  const after = {
+    durationMs: median(afterRuns.map((run) => run.durationMs)),
+    maxLagMs: median(afterRuns.map((run) => run.maxLagMs)),
+    ticks: median(afterRuns.map((run) => run.ticks)),
+  };
 
   console.log(
     `Responsiveness benchmark (5ms timer):
   Before (sync main thread): maxLag=${baseline.maxLagMs.toFixed(1)} ms, duration=${baseline.durationMs.toFixed(1)} ms, timerTicks=${baseline.ticks}
-  After  (worker + yields) : maxLag=${after.maxLagMs.toFixed(1)} ms, duration=${after.durationMs.toFixed(1)} ms, timerTicks=${after.ticks}`,
+  After  (worker + yields) : maxLag=${after.maxLagMs.toFixed(1)} ms, duration=${after.durationMs.toFixed(1)} ms, timerTicks=${after.ticks} (median of 3)`,
   );
   assert.ok(
     after.maxLagMs < baseline.maxLagMs,
