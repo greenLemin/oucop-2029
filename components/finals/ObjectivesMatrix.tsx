@@ -23,6 +23,7 @@ export type ObjectivesMatrixProps = {
   busy?: boolean;
   customOnly?: boolean;
   showStudyPlan?: boolean;
+  onOpenStudyDesk?: () => void;
   headingId?: string;
   onPractice: (objectiveId: string) => void;
 };
@@ -55,6 +56,7 @@ export function ObjectivesMatrix({
   busy = false,
   customOnly = false,
   showStudyPlan = false,
+  onOpenStudyDesk,
   headingId,
   onPractice,
 }: ObjectivesMatrixProps) {
@@ -132,7 +134,12 @@ export function ObjectivesMatrix({
         {showStudyPlan && (
           <a
             className={styles.studyPlanLink}
-            href={`${coursePath}?view=${tutorView}&focus=plan`}
+            href={`${coursePath}?view=review&section=desk`}
+            onClick={(event) => {
+              if (!onOpenStudyDesk || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+              event.preventDefault();
+              onOpenStudyDesk();
+            }}
           >
             Study plan
           </a>
