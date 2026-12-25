@@ -3,9 +3,9 @@
 }
 
 .materials :global(.search-bar-wrap) {
-  border-radius: 14px;
+  border-radius: var(--radius-sm);
   border-color: var(--control-line);
-  box-shadow: 0 2px 10px rgb(26 54 45 / 5%);
+  box-shadow: var(--shadow-card);
 }
 
 .materials :global(.search-bar-wrap input) {
@@ -90,7 +90,7 @@
 }
 .studyTrigger:hover,
 .studyTrigger[aria-expanded="true"] {
-  background: color-mix(in srgb, var(--accent-tint) 70%, var(--surface-raised));
+  background: color-mix(in srgb, var(--accent-tint) 70%, var(--paper-raised));
   border-color: var(--accent-line);
 }
 .studyTrigger:focus-visible {
