@@ -1,5 +1,5 @@
 "use client";
-import {useCallback,useEffect,useRef,useState} from "react";
+import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import type {StudyItem} from "@/lib/finals/study-items";
 import {courseApi} from "@/lib/finals/links";
 import {isPermanentHttpStatus, PermanentMergeError, TransientMergeError} from "@/lib/finals/guest-merge";
@@ -272,6 +272,7 @@ export async function importStudy(onGuestItemRemoved?:(count:number)=>void):Prom
 }
 export function useStudy(course:string){
   const [items,setItems]=useState<StudyItem[]>([]),[status,setStatus]=useState("Loading…"),[ready,setReady]=useState(false);
+  const itemsById=useMemo(()=>new Map(items.map(i=>[i.id,i])),[items]);
   const owner=useRef(""),dirty=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const queued=useRef(new Map<string,StudyItem>());
   const saveRef=useRef<(item:StudyItem)=>boolean>(()=>false);
@@ -300,7 +301,7 @@ export function useStudy(course:string){
     }
     queued.current.delete(item.id);
     const revision=++dirty.current,account=owner.current;
-    const next={...item,updatedAt:Math.max(Date.now(),(items.find(i=>i.id===item.id)?.updatedAt??0)+1)};
+    const next={...item,updatedAt:Math.max(Date.now(),(itemsById.get(item.id)?.updatedAt??0)+1)};
     setItems(prev=>[next,...prev.filter(i=>i.id!==item.id)].filter(i=>!i.deleted));
     setStatus("Saving…");
     void serialize(course,()=>put(account,course,next,true)).then(()=>{
@@ -318,6 +319,6 @@ export function useStudy(course:string){
     queued.current.clear();
     for(const item of pending)saveRef.current(item);
   },[ready]);
-  function remove(id:string){const item=items.find(i=>i.id===id);if(item)save({...item,deleted:true,title:"",body:"",sources:[],href:undefined})}
-  return {items,save,remove,status,ready,retry};
+  function remove(id:string){const item=itemsById.get(id);if(item)save({...item,deleted:true,title:"",body:"",sources:[],href:undefined})}
+  return {items,itemsById,save,remove,status,ready,retry};
 }
