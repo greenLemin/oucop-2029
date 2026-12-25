@@ -30,7 +30,7 @@ export default function CourseError() {
   const secondaryAction = path
     ? activeTab === "materials"
       ? { label: "Open Practice", href: path }
-      : { label: "Open Materials", href: path + "?view=materials" }
+      : { label: "Open course materials", href: path + "?view=materials" }
     : undefined;
 
   return (
