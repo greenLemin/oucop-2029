@@ -90,5 +90,10 @@ declare namespace Cloudflare {
     // Optional guest question report daily rate-limit overrides
     FINALS_GUEST_REPORT_IP_PER_DAY?: string;
     FINALS_GUEST_REPORT_GLOBAL_PER_DAY?: string;
+
+    // Optional guest AI step storage cap overrides
+    FINALS_GUEST_STEPS_MAX_PER_SESSION?: string;
+    FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS?: string;
+    FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES?: string;
   }
 }
