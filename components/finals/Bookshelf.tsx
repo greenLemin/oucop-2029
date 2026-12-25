@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { BookOpen, List, RotateCcwClock, Ellipsis, ClipboardList, MessageCircle, Sparkles, Zap, Files, Monitor } from "lucide-react";
+import { BookOpen, ClipboardList, Ellipsis, Files, List, MessageCircle, Monitor, RotateCcwClock, Sparkles, Zap } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
 import { guestCourseReadiness, latestGuestPractice, latestGuestResult } from "@/lib/finals/guest-store";
 import type { AttemptSummary, CourseReadiness } from "@/lib/finals/types";
