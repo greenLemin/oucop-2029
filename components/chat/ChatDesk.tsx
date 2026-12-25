@@ -1497,6 +1497,7 @@ export function ChatDesk({
   const hasVerifiedModel = models.some((m) => m.status === "verified");
   const mobileOpen = isMobile && mobileHistoryOpen;
   const deskItems = desk.items;
+  const deskItemsById = desk.itemsById;
   const deskStatus = desk.status;
   const deskReady = desk.ready;
   const library = useMemo(
@@ -1504,6 +1505,7 @@ export function ChatDesk({
       tutor && current && courseHref
         ? {
             items: deskItems,
+            itemsById: deskItemsById,
             status: deskStatus,
             ready: deskReady,
             save: (item: Parameters<typeof deskRef.current.save>[0]) =>
@@ -1515,7 +1517,7 @@ export function ChatDesk({
             review: courseHref + "?view=review",
           }
         : undefined,
-    [tutor, current, courseHref, deskItems, deskStatus, deskReady],
+    [tutor, current, courseHref, deskItems, deskItemsById, deskStatus, deskReady],
   );
   const showTopbar = !embedded || isMobile || desktopHistoryCollapsed || Boolean(current);
   const ShellTag = embedded ? "div" : "main";

@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
 import { parseCoursePdfHref } from '@/lib/finals/links';
@@ -41,7 +41,11 @@ export function NextFocusRibbon({
   misses: StudySignal[];
   study: StudyState;
 }) {
-  const priorities = studyPriorities(coverage, misses, confidenceFrom(study.items));
+  const confidence = useMemo(() => confidenceFrom(study.items), [study.items]);
+  const priorities = useMemo(
+    () => studyPriorities(coverage, misses, confidence),
+    [coverage, misses, confidence],
+  );
   const focus = priorities[0];
 
   return (
@@ -104,7 +108,7 @@ export function MistakeNoteDrawer({
   study: StudyState;
 }) {
   const itemId = `mistake:${attemptId}:${questionId}`;
-  const note = study.items.find(i => i.id === itemId);
+  const note = study.itemsById.get(itemId);
   const [localBody, setLocalBody] = useState<string | null>(null);
   const [localCategory, setLocalCategory] = useState<string | null>(null);
   const pendingRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; item: StudyItem } | null>(null);
@@ -270,7 +274,11 @@ export default function StudyDesk({ course, coverage, misses, study }: Props) {
   const [draft, setDraft] = useState('');
   const [printId, setPrintId] = useState<string | null>(null);
 
-  const priorities = studyPriorities(coverage, misses, confidenceFrom(items));
+  const confidence = useMemo(() => confidenceFrom(items), [items]);
+  const priorities = useMemo(
+    () => studyPriorities(coverage, misses, confidence, clock || undefined),
+    [coverage, misses, confidence, clock],
+  );
   const focus = priorities[0];
   const relevantMiss = misses.find(m => m.objectiveIds.includes(focus?.id || '') && (m.missed || m.flagged));
   const plan = items.find(i => i.kind === 'plan');

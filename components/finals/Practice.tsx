@@ -2,7 +2,7 @@
 import StudyDesk, { MistakeNoteButton, MistakeNoteDrawer, NextFocusRibbon } from "./StudyDesk";
 import { useStudy } from "./useStudy";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, Bookmark, Clock, MessageCircle, RotateCcw } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
@@ -262,7 +262,10 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
 
   const items = review?.items.filter((item) => filter === "all" || (filter === "missed" && item.missed) || (filter === "flagged" && item.flagged)) ?? [];
   const visibleItems = items.slice(0, visibleCount);
-  const coverage = (review?.coverage ?? []).filter((item) => objectives.some((objective) => objective.id === item.id));
+  const coverage = useMemo(() => {
+    const objectiveIds = new Set(objectives.map((objective) => objective.id));
+    return (review?.coverage ?? []).filter((item) => objectiveIds.has(item.id));
+  }, [objectives, review?.coverage]);
 
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
@@ -326,7 +329,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
             {visibleItems.map((item, index) => {
               const canNote = item.missed || item.flagged;
               const noteId = `mistake:${item.attemptId}:${item.id}`;
-              const noteItem = study.items.find((entry) => entry.id === noteId);
+              const noteItem = study.itemsById.get(noteId);
               const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
               const noteOpen = canNote && Boolean(openNotes[noteId]);
               return <li className="review-row" key={item.id} data-review-index={index} tabIndex={-1}>

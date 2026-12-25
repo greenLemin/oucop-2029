@@ -538,7 +538,7 @@ export function GuestPractice({
           <ul className="content-list">{visibleReview.map((item, index) => {
             const canNote = item.missed || item.flagged;
             const noteId = `mistake:${item.attemptId}:${item.question.id}`;
-            const noteItem = study.items.find((entry) => entry.id === noteId);
+            const noteItem = study.itemsById.get(noteId);
             const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
             const noteOpen = canNote && Boolean(openNotes[noteId]);
             return <li className="review-row" key={item.question.id} data-review-index={index} tabIndex={-1}>
