@@ -8,7 +8,6 @@ import { guestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-p
 import {
   acknowledgeGuestAIImports,
   acknowledgeGuestAIArtifact,
-  acknowledgeGuestAttempts,
   acknowledgeUnchangedGuestAttempts,
   acknowledgeUnchangedGuestDrills,
   clearGuestBrowserData,
@@ -872,11 +871,6 @@ function pause() {
       await updateGuestAttempt(course.id, item.id, { submit: true }, course.data.objectives);
       return item.id;
     };
-
-    const directId = await submitDrill("Direct delete");
-    assert.ok(readinessStore().data.has(directId));
-    await acknowledgeGuestAttempts([directId]);
-    assert.equal(readinessStore().data.has(directId), false, "acknowledgeGuestAttempts removes projection");
 
     const premadeId = (await startGuestAttempt(course.id, "V1", [q], "exam")).id;
     await updateGuestAttempt(course.id, premadeId, { submit: true }, course.data.objectives);

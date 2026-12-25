@@ -78,7 +78,7 @@ export function GuestPractice({
   );
   const [version, setVersion] = useState(versions[0] ?? "");
   const [mode, setMode] = useState<"exam" | "study">("exam");
-  const [minutes, setMinutes] = useState(() => (suggestedMinutes ? String(suggestedMinutes) : ""));
+  const [minutes, setMinutes] = useState("");
   const [focus, setFocus] = useState("mixed");
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
@@ -562,7 +562,7 @@ export function GuestPractice({
           <ul className="content-list">{visibleReview.map((item, index) => {
             const canNote = item.missed || item.flagged;
             const noteId = `mistake:${item.attemptId}:${item.question.id}`;
-            const noteItem = study.items.find((entry) => entry.id === noteId);
+            const noteItem = study.itemsById.get(noteId);
             const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
             const noteOpen = canNote && Boolean(openNotes[noteId]);
             const topicLabel = item.question.objectiveIds
@@ -612,7 +612,7 @@ export function GuestPractice({
       </section>
       </>}
       {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : <>
-        <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} />
+        <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} clock={reviewClock} hasDrills={hasDrills} customOnly={customOnly} />
         <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} />
       </>)}
       <div>
