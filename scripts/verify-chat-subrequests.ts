@@ -322,6 +322,20 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
   if (sql.startsWith("DELETE FROM finals_ai_admissions WHERE call_id=")) return ok([], 1);
   if (sql.startsWith("DELETE FROM finals_ai_admissions WHERE expires_at<=")) return ok([], 0);
   if (sql.startsWith("DELETE FROM finals_ai_active WHERE expires_at<=")) return ok([], 0);
+  if (sql.startsWith("INSERT INTO finals_ai_admissions"))
+    return ok([], sql.includes("WHERE FALSE") ? 0 : 1);
+  if (sql.startsWith("SELECT payload FROM chat_runs WHERE id=? AND owner_id=? AND thread_id=?")) {
+    const run = state.runs.get(String(args[0]));
+    if (!run || run.owner !== String(args[1]) || run.threadId !== String(args[2])) return ok([]);
+    return ok([{ payload: run.payload }]);
+  }
+  if (sql.startsWith("UPDATE chat_runs SET payload=? WHERE id=? AND owner_id=? AND thread_id=?")) {
+    const [payload, runId, ownerId, threadId] = args;
+    const run = state.runs.get(String(runId));
+    if (!run || run.owner !== String(ownerId) || run.threadId !== String(threadId)) return ok([], 0);
+    run.payload = String(payload);
+    return ok([], 1);
+  }
   if (sql.startsWith("SELECT id,title,pinned,head_id AS")) {
     const thread = state.threads.get(String(args[0]));
     if (!thread || thread.owner !== String(args[1])) return ok([]);
