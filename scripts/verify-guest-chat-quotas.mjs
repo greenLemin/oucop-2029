@@ -1090,7 +1090,7 @@ try {
   });
   assert.equal(completeRetry.status, 200, "retrying completion on an already-complete guest upload must stay idempotent");
 
-  // Completion-time quota re-check rejects with 429 and leaves no completed R2 object if quota is full
+  // Completion-time quota rejection cleans up the reservation, parts, session, and R2 object so retry is safe
   const mpStartQuota = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/multipart`, {
     method: "POST",
     headers: jsonHeaders(ttlIp2, ttlCookie),
@@ -1098,6 +1098,9 @@ try {
   });
   assert.equal(mpStartQuota.status, 200);
   const quotaRaceId = (await mpStartQuota.json()).attachment.id;
+  const quotaRaceKey = sqlite
+    .prepare("SELECT object_key FROM chat_attachments WHERE id=?")
+    .get(quotaRaceId).object_key;
   const partPutQuota = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/${quotaRaceId}/parts/1`, {
     method: "PUT",
     headers: {
@@ -1111,13 +1114,16 @@ try {
   });
   assert.equal(partPutQuota.status, 200);
   const ttlOwnerId = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(ttlThreadId).owner_id;
+  const quotaFillIds = [];
   for (let i = 0; i < 4; i++) {
+    const fillId = crypto.randomUUID();
+    quotaFillIds.push(fillId);
     sqlite
       .prepare(
         "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,extracted_text,created_at) VALUES (?,?,?,?,?,?,?,'uploaded',NULL,?)",
       )
       .run(
-        crypto.randomUUID(),
+        fillId,
         ttlThreadId,
         ttlOwnerId,
         `quota-fill-${i}.pdf`,
@@ -1133,22 +1139,165 @@ try {
     body: "{}",
   });
   assert.equal(quotaBlockedComplete.status, 429, "completing a guest multipart upload when quota is full must return 429");
-  const quotaRaceRow = sqlite
-    .prepare("SELECT a.status, a.object_key, s.state FROM chat_attachments a JOIN chat_upload_sessions s ON s.attachment_id=a.id WHERE a.id=?")
-    .get(quotaRaceId);
-  assert.equal(quotaRaceRow.status, "uploading", "quota-blocked completion must keep attachment in uploading state");
-  assert.equal(quotaRaceRow.state, "open", "quota-blocked completion must release upload lease");
   assert.equal(
-    await r2Bucket.head(quotaRaceRow.object_key),
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE id=?").get(quotaRaceId).c,
+    0,
+    "quota-blocked completion must delete the uploading attachment reservation",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_upload_sessions WHERE attachment_id=?").get(quotaRaceId).c,
+    0,
+    "quota-blocked completion must delete the upload session",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_upload_parts WHERE attachment_id=?").get(quotaRaceId).c,
+    0,
+    "quota-blocked completion must delete uploaded parts",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachment_chunks WHERE attachment_id=?").get(quotaRaceId).c,
+    0,
+    "quota-blocked completion must delete extracted chunks",
+  );
+  assert.equal(
+    await r2Bucket.head(quotaRaceKey),
     null,
     "quota-blocked completion must not leave a completed R2 object",
   );
+  const lingeringActiveReservations = sqlite
+    .prepare(
+      "SELECT COUNT(*) AS c FROM chat_attachments a JOIN chat_upload_sessions s ON s.attachment_id=a.id WHERE a.user_id=? AND a.status='uploading' AND s.state IN ('completing','deleting')",
+    )
+    .get(ttlOwnerId).c;
+  assert.equal(
+    Number(lingeringActiveReservations),
+    0,
+    "quota-blocked completion must not leave a lingering active lease reservation",
+  );
+  const quotaRejectedResume = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders(ttlIp2, ttlCookie),
+    body: JSON.stringify({ attachmentId: quotaRaceId }),
+  });
+  assert.equal(
+    quotaRejectedResume.status,
+    404,
+    "retrying a quota-rejected upload session must report missing so stale client state restarts",
+  );
+  const ttlIp3 = "198.51.100.72";
+  const releaseFill = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/${quotaFillIds[0]}`, {
+    method: "DELETE",
+    headers: { Origin: "http://localhost", Cookie: ttlCookie, "CF-Connecting-IP": ttlIp3 },
+  });
+  assert.equal(releaseFill.status, 204);
+  const retryUpload = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments?name=quota-retry.pdf`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Length": "9",
+      Origin: "http://localhost",
+      Cookie: ttlCookie,
+      "CF-Connecting-IP": ttlIp3,
+    },
+    body: "%PDF-1.4\n",
+  });
+  assert.equal(retryUpload.status, 201, "fresh upload must succeed after quota rejection cleanup");
+
+  // Race the quota between the pre-completion check and the locked status transition
+  const releaseFill2 = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/${quotaFillIds[1]}`, {
+    method: "DELETE",
+    headers: { Origin: "http://localhost", Cookie: ttlCookie, "CF-Connecting-IP": ttlIp3 },
+  });
+  assert.equal(releaseFill2.status, 204);
+  const mpStartTransition = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders(ttlIp3, ttlCookie),
+    body: JSON.stringify({ name: "quota-transition-race.txt", mimeType: "text/plain", size: 5 }),
+  });
+  assert.equal(mpStartTransition.status, 200);
+  const transitionRaceId = (await mpStartTransition.json()).attachment.id;
+  const transitionRaceKey = sqlite
+    .prepare("SELECT object_key FROM chat_attachments WHERE id=?")
+    .get(transitionRaceId).object_key;
+  const transitionPart = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/${transitionRaceId}/parts/1`, {
+    method: "PUT",
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": "5",
+      Origin: "http://localhost",
+      Cookie: ttlCookie,
+      "CF-Connecting-IP": ttlIp3,
+    },
+    body: "hello",
+  });
+  assert.equal(transitionPart.status, 200);
+  const triggerFillId = crypto.randomUUID();
+  sqlite.exec(`
+    CREATE TRIGGER quota_race_after_chunk
+    AFTER INSERT ON chat_attachment_chunks
+    WHEN NEW.attachment_id = '${transitionRaceId}'
+    BEGIN
+      INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,extracted_text,created_at)
+      VALUES ('${triggerFillId}','${ttlThreadId}','${ttlOwnerId}','quota-trigger-fill.pdf','application/pdf',9,'guest-chat/fill/${triggerFillId}','uploaded',NULL,${Date.now()});
+    END;
+  `);
+  const transitionBlockedComplete = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/${transitionRaceId}/complete`, {
+    method: "POST",
+    headers: jsonHeaders(ttlIp3, ttlCookie),
+    body: "{}",
+  });
+  sqlite.exec("DROP TRIGGER IF EXISTS quota_race_after_chunk");
+  assert.equal(
+    transitionBlockedComplete.status,
+    429,
+    "quota fill during completion must make the locked status transition reject with 429",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE id=?").get(triggerFillId).c,
+    1,
+    "quota race trigger must have inserted the competing attachment",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE id=?").get(transitionRaceId).c,
+    0,
+    "transition-rejected completion must delete the attachment reservation",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_upload_sessions WHERE attachment_id=?").get(transitionRaceId).c,
+    0,
+    "transition-rejected completion must delete the upload session",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_upload_parts WHERE attachment_id=?").get(transitionRaceId).c,
+    0,
+    "transition-rejected completion must delete uploaded parts",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachment_chunks WHERE attachment_id=?").get(transitionRaceId).c,
+    0,
+    "transition-rejected completion must delete extracted chunks",
+  );
+  assert.equal(
+    await r2Bucket.head(transitionRaceKey),
+    null,
+    "transition-rejected completion must not leave a completed R2 object",
+  );
+  const transitionRejectedResume = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders(ttlIp3, ttlCookie),
+    body: JSON.stringify({ attachmentId: transitionRaceId }),
+  });
+  assert.equal(
+    transitionRejectedResume.status,
+    404,
+    "retrying a transition-rejected upload must report missing so stale client state restarts",
+  );
   const cleanupTtlThread = await mf.dispatchFetch(`${base}/threads/${ttlThreadId}`, {
     method: "DELETE",
-    headers: { Origin: "http://localhost", Cookie: ttlCookie, "CF-Connecting-IP": ttlIp2 },
+    headers: { Origin: "http://localhost", Cookie: ttlCookie, "CF-Connecting-IP": ttlIp3 },
   });
   assert.equal(cleanupTtlThread.status, 204);
-  console.log("PASS 11b: expired guest multipart sessions return 410 and completion enforces guest quotas atomically");
+  console.log("PASS 11b: expired guest multipart sessions return 410 and quota-rejected completion cleans up atomically");
 
   // 12. Expired guest skill purge skips skills referenced by active threads
   const skillIp = "198.51.100.24";
