@@ -23,14 +23,16 @@ import {
 
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 50;
-type Row = {
+export type AttachmentSummaryRow = {
   id: string;
   name: string;
   mime_type: string;
   size: number;
-  object_key: string;
   status: string;
   created_at: number;
+};
+type Row = AttachmentSummaryRow & {
+  object_key: string;
 };
 
 async function owned(thread: string, user: string) {
@@ -40,7 +42,7 @@ async function owned(thread: string, user: string) {
     .first();
   if (!row) throw new FinalsError("Chat not found.", 404);
 }
-function present(row: Row) {
+export function presentAttachment(row: AttachmentSummaryRow) {
   return {
     id: row.id,
     name: row.name,
@@ -176,15 +178,20 @@ export async function purgeExpiredGuestUploads(
   }
   return removed;
 }
+export function listAttachmentsStatement(thread: string, user: string) {
+  return db()
+    .prepare(
+      `SELECT id, name, mime_type, size, status, created_at FROM chat_attachments
+       WHERE thread_id = ? AND user_id = ?
+         AND EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ?)
+       ORDER BY created_at, id LIMIT 50`,
+    )
+    .bind(thread, user, thread, user);
+}
 export async function listAttachments(thread: string, user: string) {
   await owned(thread, user);
-  const rows = await db()
-    .prepare(
-      "SELECT * FROM chat_attachments WHERE thread_id = ? AND user_id = ? ORDER BY created_at, id LIMIT 50",
-    )
-    .bind(thread, user)
-    .all<Row>();
-  return rows.results.map(present);
+  const rows = await listAttachmentsStatement(thread, user).all<AttachmentSummaryRow>();
+  return rows.results.map(presentAttachment);
 }
 export async function uploadAttachment(
   request: Request,
@@ -370,12 +377,11 @@ export async function uploadAttachment(
       name,
       guest ? { owner: user, maxChunks: GUEST_MAX_CHUNKS } : undefined,
     );
-    return present({
+    return presentAttachment({
       id,
       name,
       mime_type: mime,
       size: length,
-      object_key: key,
       status,
       created_at: created,
     });

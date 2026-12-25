@@ -11,6 +11,11 @@ import {
   guestMaxGlobalBytes,
   guestQuotaLock,
 } from "./guest-limits";
+import {
+  UPLOAD_LEASE_MS,
+  abortMultipartUploadIdempotent,
+} from "../r2-multipart-abort";
+export { UPLOAD_LEASE_MS };
 const PART = 8 * 1024 * 1024;
 type Upload = {
   id: string;
@@ -152,59 +157,12 @@ async function transitionGuestAttachmentStatus(
   ]);
   return Boolean(result?.meta.changes);
 }
-export const UPLOAD_LEASE_MS = 60 * 60 * 1000;
-
-function isMissingMultipartUploadError(error: unknown): boolean {
-  if (typeof error === "string") {
-    return /\b(NoSuchUpload|10024|404)\b|not\s*found|does not exist|no such upload/i.test(
-      error,
-    );
-  }
-  if (!error || typeof error !== "object") return false;
-  const err = error as {
-    name?: unknown;
-    code?: unknown;
-    status?: unknown;
-    statusCode?: unknown;
-    message?: unknown;
-    cause?: unknown;
-    $metadata?: { httpStatusCode?: unknown };
-  };
-  if (
-    err.name === "NoSuchUpload" ||
-    err.code === "NoSuchUpload" ||
-    err.code === 10024 ||
-    err.code === "10024" ||
-    err.status === 404 ||
-    err.statusCode === 404 ||
-    err.$metadata?.httpStatusCode === 404
-  ) {
-    return true;
-  }
-  if (
-    typeof err.message === "string" &&
-    /\b(NoSuchUpload|10024|404)\b|not\s*found|does not exist|no such upload/i.test(
-      err.message,
-    )
-  ) {
-    return true;
-  }
-  if (err.cause && err.cause !== error) {
-    return isMissingMultipartUploadError(err.cause);
-  }
-  return false;
-}
 
 export async function abortMultipartUploadIfExists(
   objectKey: string,
   uploadId: string,
 ) {
-  try {
-    await bucket().resumeMultipartUpload(objectKey, uploadId).abort();
-  } catch (error) {
-    if (isMissingMultipartUploadError(error)) return;
-    throw error;
-  }
+  await abortMultipartUploadIdempotent(bucket(), objectKey, uploadId);
 }
 
 export async function acquireUpload(
