@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, Clock, Info, Pause, Play, Sparkles } from "lucide-react";
 import { courseApi } from "@/lib/finals/links";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
@@ -106,7 +106,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
     return () => window.removeEventListener("online", online);
   }, []);
 
-  function record(row: CustomSummary) {
+  const record = useCallback((row: CustomSummary) => {
     refreshClock();
     setLibrary((before) => {
       if (!before || before.exams.some(({ id, revision }) => id === row.id && revision > row.revision)) return before;
@@ -115,7 +115,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
         exams: [row, ...before.exams.filter(({ id }) => id !== row.id)].sort((a, b) => b.updatedAt - a.updatedAt),
       };
     });
-  }
+  }, [refreshClock]);
 
   useEffect(() => {
     if (active || busy || library?.generationReady !== true) return;
@@ -210,7 +210,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
     }
     void advance(active);
     return () => owner.abort();
-  }, [active, course, library?.generationReady]);
+  }, [active, course, library?.generationReady, record]);
 
   function markCustomPreset() {
     setExtras((current) => (current.preset === "custom" ? current : { ...current, preset: "custom" }));
