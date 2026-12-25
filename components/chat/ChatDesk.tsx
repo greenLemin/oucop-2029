@@ -6,7 +6,7 @@ import {
   normalizeCitationMarkers,
 } from "@/lib/chat/citations";
 import {StudyOptions} from "./StudyOptions";
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
 import { accountSignInPath } from "@/lib/account-links";
 import { courseApi, courseLink } from "@/lib/finals/links";
@@ -54,6 +54,9 @@ import {
 import "./chat.css";
 import "katex/dist/katex.min.css";
 import "highlight.js/styles/github.css";
+
+const useIsomorphicLayoutEffect =
+  typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 type ThreadDraft = {
   text: string;
@@ -1652,7 +1655,7 @@ export function ChatDesk({
     onSwitchBranch: async () => {},
     onOpenCheckpoint: () => {},
   });
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     messageListActionsRef.current = {
       onFollow: (prompt) => {
         markDraftEdited();

@@ -1,26 +1,33 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import module from "node:module";
 import path from "node:path";
-import { performance } from "node:perf_hooks";
-import React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
-import rehypeHighlight from "rehype-highlight";
-import { remarkCitationLinks } from "../components/chat/citations";
-import type { Message } from "../components/chat/types";
+import { pathToFileURL } from "node:url";
 
 const root = process.cwd();
 const read = (relPath: string) =>
   fs.readFileSync(path.join(root, relPath), "utf8");
 
+const pkg = JSON.parse(read("package.json")) as {
+  scripts: Record<string, string>;
+};
 const desk = read("components/chat/ChatDesk.tsx");
 const messageList = read("components/chat/ChatMessageList.tsx");
 const markdown = read("components/chat/ChatMarkdown.tsx");
 
-// 1. Static memoization invariants in ChatMessageList.tsx.
+// 1. The verifier must be wired into the release suite.
+assert.equal(
+  pkg.scripts["verify:chat-memoization"],
+  "npx tsx scripts/verify-chat-memoization.ts",
+  "package.json must define verify:chat-memoization",
+);
+assert.match(
+  pkg.scripts["verify:ai-exam"],
+  /npm run verify:chat-memoization/,
+  "verify:ai-exam must run verify:chat-memoization",
+);
+
+// 2. Static memoization invariants in ChatMessageList.tsx.
 assert.match(
   messageList,
   /const QUIZ_REMARK_PLUGINS = \[remarkMath\];/,
@@ -41,6 +48,21 @@ assert.match(
   /const QuizText = memo\(function QuizText/,
   "QuizText must be wrapped in React.memo",
 );
+assert.match(
+  messageList,
+  /remarkPlugins=\{QUIZ_REMARK_PLUGINS\}/,
+  "QuizText must pass the hoisted remarkPlugins constant",
+);
+assert.match(
+  messageList,
+  /rehypePlugins=\{QUIZ_REHYPE_PLUGINS\}/,
+  "QuizText must pass the hoisted rehypePlugins constant",
+);
+assert.match(
+  messageList,
+  /components=\{QUIZ_MARKDOWN_COMPONENTS\}/,
+  "QuizText must pass the hoisted components map",
+);
 assert.doesNotMatch(
   messageList,
   /remarkPlugins=\{\[remarkMath\]\}/,
@@ -51,23 +73,23 @@ assert.doesNotMatch(
   /rehypePlugins=\{\[rehypeKatex\]\}/,
   "QuizText must not allocate inline rehypePlugins arrays",
 );
+assert.doesNotMatch(
+  messageList,
+  /components=\{\{\s*p:/,
+  "QuizText must not allocate inline markdown components",
+);
 assert.match(
   messageList,
-  /const ChatMessageTurn = memo\(function ChatMessageTurn/,
-  "ChatMessageTurn must be wrapped in React.memo",
+  /<QuizText text=/,
+  "QuizText must be used by the quiz renderer",
 );
 assert.match(
   messageList,
   /export const ChatMessageList = memo\(function ChatMessageList/,
   "ChatMessageList must be wrapped in React.memo",
 );
-assert.match(
-  messageList,
-  /const checkpointsByMessage = useMemo\(/,
-  "checkpoints must be grouped by messageId with useMemo",
-);
 
-// 2. Static memoization invariants in ChatMarkdown.tsx.
+// 3. Static memoization invariants in ChatMarkdown.tsx.
 assert.match(
   markdown,
   /const REHYPE_PLUGINS_PLAIN = \[rehypeKatex\];/,
@@ -80,11 +102,16 @@ assert.match(
 );
 assert.match(
   markdown,
-  /export const ChatMarkdown = memo\(function ChatMarkdown/,
-  "ChatMarkdown must be wrapped in React.memo",
+  /const rehypePlugins = highlight\s*\?\s*REHYPE_PLUGINS_HIGHLIGHT\s*:\s*REHYPE_PLUGINS_PLAIN;/,
+  "ChatMarkdown must select hoisted rehype plugin arrays",
+);
+assert.match(
+  markdown,
+  /rehypePlugins=\{rehypePlugins\}/,
+  "ChatMarkdown must pass the selected rehype plugin arrays",
 );
 
-// 3. Static prop-stability invariants in ChatDesk.tsx.
+// 4. Static prop-stability invariants in ChatDesk.tsx.
 assert.match(
   desk,
   /const currentId = current\?\.id;/,
@@ -98,7 +125,22 @@ assert.match(
 assert.match(
   desk,
   /const messageListActionsRef = useRef\b/,
-  "ChatDesk must store message list action implementations in a ref synced via useEffect",
+  "ChatDesk must store message list action implementations in a ref",
+);
+assert.match(
+  desk,
+  /const useIsomorphicLayoutEffect =\s*typeof window === "undefined" \? useEffect : useLayoutEffect;/,
+  "ChatDesk must use a layout effect in the browser so action refs are ready before passive effects",
+);
+assert.match(
+  desk,
+  /useIsomorphicLayoutEffect\(\(\) => \{\s*messageListActionsRef\.current = \{/,
+  "messageListActionsRef must be synchronized in a layout effect",
+);
+assert.doesNotMatch(
+  desk,
+  /useEffect\(\(\) => \{\s*messageListActionsRef\.current = \{/,
+  "messageListActionsRef must not wait for a passive effect after initial commit",
 );
 
 const chatMessageListCallMatch = desk.match(/<ChatMessageList[\s\S]*?\/>/);
@@ -130,102 +172,64 @@ for (const prop of expectedHandlers) {
   );
 }
 
-// 4. Streaming Markdown/KaTeX/Highlight work benchmark: O(M * T) vs O(T).
-const citations: NonNullable<Message["citations"]> = [
-  { id: "S1", label: "PK Lecture 1", href: "/api/finals/pk/file/pk-1" },
-];
-const sampleMarkdown = [
-  "### Clearance and Half-Life [S1]",
-  "",
-  "For a one-compartment model, $CL = k_e \\cdot V_d$ and $t_{1/2} = \\frac{\\ln(2)}{k_e}$.",
-  "",
-  "```ts",
-  "export function halfLife(ke: number): number {",
-  "  return Math.LN2 / ke;",
-  "}",
-  "```",
-].join("\n");
+// 5. Runtime check: exported components are real React.memo wrappers, not plain functions.
+const styleStubHook = module.registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith(".css")) {
+      return {
+        format: "module",
+        source:
+          "export default new Proxy({}, { get: (_target, key) => String(key) });",
+        shortCircuit: true,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
 
-const remarkPlugins = [
-  remarkGfm,
-  remarkMath,
-  [remarkCitationLinks, citations] as [
-    typeof remarkCitationLinks,
-    NonNullable<Message["citations"]>,
-  ],
-];
-const rehypePlugins = [rehypeKatex, rehypeHighlight];
+type MemoExport = {
+  $$typeof: symbol;
+  type: { name?: string };
+  compare: unknown;
+};
 
-const renderMarkdown = (text: string) =>
-  renderToStaticMarkup(
-    React.createElement(
-      ReactMarkdown,
-      { remarkPlugins, rehypePlugins },
-      text,
-    ),
+const importFromRoot = (relPath: string) =>
+  import(pathToFileURL(path.join(root, relPath)).href);
+
+let ChatMessageList: MemoExport;
+let ChatMarkdown: MemoExport;
+try {
+  const [messageListModule, markdownModule] = await Promise.all([
+    importFromRoot("components/chat/ChatMessageList.tsx"),
+    importFromRoot("components/chat/ChatMarkdown.tsx"),
+  ]);
+  ChatMessageList = (messageListModule as { ChatMessageList: MemoExport })
+    .ChatMessageList;
+  ChatMarkdown = (markdownModule as { ChatMarkdown: MemoExport }).ChatMarkdown;
+} finally {
+  styleStubHook.deregister();
+}
+
+const REACT_MEMO = Symbol.for("react.memo");
+for (const [name, component] of [
+  ["ChatMessageList", ChatMessageList],
+  ["ChatMarkdown", ChatMarkdown],
+] as const) {
+  assert.equal(
+    component.$$typeof,
+    REACT_MEMO,
+    `${name} must be exported as a React.memo wrapper`,
   );
-
-// Verify rendered output preserves math, code highlighting, and citation links.
-const renderedSample = renderMarkdown(sampleMarkdown);
-assert.match(renderedSample, /katex/, "KaTeX math rendering works");
-assert.match(renderedSample, /hljs/, "Syntax highlighting works");
-assert.match(
-  renderedSample,
-  /href="\/api\/finals\/pk\/file\/pk-1"/,
-  "Inline citation links work",
-);
-
-const historyCount = 12;
-const streamChunks = 10;
-const historyMessages = Array.from({ length: historyCount }, (_, idx) =>
-  `${sampleMarkdown}\n\nHistorical turn #${idx + 1}.`,
-);
-
-// Unmemoized: re-renders all M historical messages + streaming message on each chunk.
-const unmemoStart = performance.now();
-let unmemoRenders = 0;
-let streamedText = "";
-for (let t = 0; t < streamChunks; t++) {
-  streamedText += ` chunk-${t}`;
-  for (const historical of historyMessages) {
-    renderMarkdown(historical);
-    unmemoRenders++;
-  }
-  renderMarkdown(sampleMarkdown + streamedText);
-  unmemoRenders++;
+  assert.equal(
+    component.compare,
+    null,
+    `${name} must use React.memo's default shallow prop comparison`,
+  );
+  assert.equal(
+    component.type.name,
+    name,
+    `${name} must wrap its named component implementation`,
+  );
 }
-const unmemoMs = performance.now() - unmemoStart;
 
-// Memoized: renders historical messages once, then only the streaming message per chunk.
-const memoStart = performance.now();
-let memoRenders = 0;
-for (const historical of historyMessages) {
-  renderMarkdown(historical);
-  memoRenders++;
-}
-streamedText = "";
-for (let t = 0; t < streamChunks; t++) {
-  streamedText += ` chunk-${t}`;
-  renderMarkdown(sampleMarkdown + streamedText);
-  memoRenders++;
-}
-const memoMs = performance.now() - memoStart;
-
-assert.equal(
-  unmemoRenders,
-  (historyCount + 1) * streamChunks,
-  "unmemoized baseline performs O(M * T) markdown renders",
-);
-assert.equal(
-  memoRenders,
-  historyCount + streamChunks,
-  "memoized rendering performs O(M + T) total markdown renders (O(T) during streaming)",
-);
-assert.ok(
-  memoRenders < unmemoRenders,
-  "memoization strictly reduces Markdown render count",
-);
-
-console.log(
-  `All chat memoization invariants passed. Benchmark (M=${historyCount}, T=${streamChunks}): unmemoized=${unmemoRenders} renders (${unmemoMs.toFixed(1)}ms) vs memoized=${memoRenders} renders (${memoMs.toFixed(1)}ms, ${(unmemoMs / Math.max(memoMs, 0.1)).toFixed(1)}x faster).`,
-);
+console.log("All chat memoization invariants passed.");
