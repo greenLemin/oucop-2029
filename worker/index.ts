@@ -24,6 +24,43 @@ function isTransientAuthError(error: unknown): boolean {
   );
 }
 
+const APP_CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "media-src 'self' blob:",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+function withSecurityHeaders(response: Response): Response {
+  if (response.status === 101) return response;
+  const headers = new Headers(response.headers);
+  if (!headers.has("Content-Security-Policy")) {
+    headers.set("Content-Security-Policy", APP_CONTENT_SECURITY_POLICY);
+  }
+  if (!headers.has("X-Content-Type-Options")) {
+    headers.set("X-Content-Type-Options", "nosniff");
+  }
+  if (!headers.has("X-Frame-Options")) {
+    headers.set("X-Frame-Options", "DENY");
+  }
+  if (!headers.has("Referrer-Policy")) {
+    headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function sessionCookies(headers: Headers, session?: Session) {
   for (const [key, value, ttl] of [
     ["access", session?.access_token, session?.expires_in],
@@ -54,7 +91,7 @@ function loginForm(message = "", status = 200) {
 
 const worker = {
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
-    return runWithCatalogRequestScope(() => runWithExecutionContext(ctx, () => runWithSubrequestBudget(async () => {
+    return runWithCatalogRequestScope(() => runWithExecutionContext(ctx, () => runWithSubrequestBudget(async () => withSecurityHeaders(await (async () => {
     const url = new URL(request.url);
     const cookie = request.headers.get("cookie") || "";
     const refresh = cookie.match(/(?:^|;\s*)oucop_refresh=([^;]+)/)?.[1];
@@ -245,7 +282,7 @@ const worker = {
     const updated = new Response(response.body, response);
     sessionCookies(updated.headers, session);
     return updated;
-    })));
+    })()))));
   },
   async scheduled(
     controller: ScheduledController,
