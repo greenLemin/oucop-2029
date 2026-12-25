@@ -27,6 +27,11 @@ import {
   type BranchRef,
   type Message,
 } from "../components/chat/types";
+import {
+  filterReferencedCitations,
+  normalizeCitationMarkers,
+} from "../lib/chat/citations";
+import { remarkCitationLinks } from "../components/chat/citations";
 
 const root = process.cwd();
 const read = (relPath: string) =>
@@ -436,6 +441,71 @@ assert.match(messageList, /const handleOpenCitation = useCallback/);
 assert.match(messageList, /const checkpointsByMessage = useMemo/);
 assert.match(studyOptions, /<ChatMarkdown text=\{title\} citations=\{citations\} inline \/>/);
 assert.match(studyOptions, /cardCitationSources\(c,\s*m\.citations\)/);
+
+// 7. Citation normalization, filtering, and early inline linkification.
+assert.equal(
+  normalizeCitationMarkers("Dose per [S1, S2] and [s3,  S4]."),
+  "Dose per [S1][S2] and [s3][S4].",
+  "grouped citation markers expand into individual clickable tokens",
+);
+const candidateSources = [
+  { id: "S1", label: "Lecture 1", href: "/api/finals/pk/file/l1#page=2", excerpt: "Verbatim excerpt 1" },
+  { id: "S2", label: "Lecture 2", href: "/api/finals/pk/file/l2#page=4", excerpt: "Verbatim excerpt 2" },
+  { id: "S3", label: "Lecture 3", href: "/api/finals/pk/file/l3#page=6", excerpt: "Verbatim excerpt 3" },
+];
+assert.deepEqual(
+  filterReferencedCitations("Dosing rule [S1, S3] applies.", candidateSources),
+  [candidateSources[0], candidateSources[2]],
+  "filterReferencedCitations keeps only referenced sources with verbatim excerpts",
+);
+assert.deepEqual(
+  filterReferencedCitations("No markers yet", candidateSources),
+  [],
+  "unreferenced candidate sources are excluded",
+);
+const mdTree = {
+  type: "root" as const,
+  children: [
+    {
+      type: "paragraph" as const,
+      children: [{ type: "text" as const, value: "See [S1] for trough dosing." }],
+    },
+  ],
+};
+remarkCitationLinks(candidateSources)(mdTree);
+assert.equal(
+  (mdTree.children[0].children[1] as { type: string; url?: string }).type,
+  "link",
+  "remarkCitationLinks converts [S1] to a link as soon as citations are available",
+);
+assert.equal(
+  (mdTree.children[0].children[1] as { type: string; url?: string }).url,
+  "/api/finals/pk/file/l1#page=2",
+);
+
+// 8. Stop flushes stream buffers locally without calling open(), and status badges render.
+const stopStart = desk.indexOf("const stop = () => {");
+const stopEnd = desk.indexOf("const togglePin", stopStart);
+assert.ok(stopStart > 0 && stopEnd > stopStart);
+const stopBody = desk.slice(stopStart, stopEnd);
+assert.match(stopBody, /flushStreamBuffers\(\);/, "stop() flushes buffered frame tokens");
+assert.match(stopBody, /status:\s*"cancelled"/, "stop() marks active assistant message cancelled locally");
+assert.match(stopBody, /filterReferencedCitations\(/, "stop() filters unreferenced citations locally");
+assert.match(stopBody, /method:\s*"DELETE"/, "stop() cancels server run in background");
+assert.doesNotMatch(stopBody, /\bopen\(/, "stop() must not immediately reload the thread via open()");
+
+const finallyEnd = desk.indexOf("useEffect(() => {\n    executeSendRef.current = executeSend;");
+const finallyStart = desk.lastIndexOf("} finally {", finallyEnd);
+assert.ok(finallyStart > 0 && finallyEnd > finallyStart);
+const finallyBody = desk.slice(finallyStart, finallyEnd);
+assert.ok(
+  finallyBody.indexOf("flushStreamBuffers();") > 0 &&
+    finallyBody.indexOf("flushStreamBuffers();") < finallyBody.indexOf('deltaBufferRef.current = ""'),
+  "executeSend finally flushes buffered tokens before clearing buffers",
+);
+
+assert.match(messageList, /m\.status === "cancelled" \? "Stopped" : "Interrupted"/);
+assert.match(messageList, /m\.quizEligible && !m\.quiz && m\.status === "complete"/);
 
 console.log(
   "All chat streaming, reconciliation, citation popover, and flashcard assertions passed.",
