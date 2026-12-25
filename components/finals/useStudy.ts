@@ -201,17 +201,21 @@ async function sync(
   for(const entry of imports){
     const remoteItem=remote.get(entry.item.id);
     const remoteUpdatedAt=remoteItem?.updatedAt??-1;
-    const localPendingUpdatedAt=pending.get(entry.item.id)?.item.updatedAt??-1;
+    const localPendingItem=pending.get(entry.item.id)?.item;
+    const localPendingUpdatedAt=localPendingItem?.updatedAt??-1;
     if(entry.item.updatedAt>Math.max(remoteUpdatedAt,localPendingUpdatedAt)){
       pending.set(entry.item.id,{item:entry.item,fromGuest:true});
-    }else if(remoteItem&&remoteUpdatedAt>=entry.item.updatedAt){
-      if(canonicalStudyItem(remoteItem)===canonicalStudyItem(entry.item)){
-        duplicateGuestEntries.push(entry);
-      }else{
-        hasFailure=true;
-        rejected++;
-        conflicts++;
-        errors.push(conflictMessage(true,entry));
+    }else{
+      const winner=localPendingItem&&localPendingUpdatedAt>remoteUpdatedAt?localPendingItem:remoteItem;
+      if(winner){
+        if(canonicalStudyItem(winner)===canonicalStudyItem(entry.item)){
+          duplicateGuestEntries.push(entry);
+        }else{
+          hasFailure=true;
+          rejected++;
+          conflicts++;
+          errors.push(conflictMessage(true,entry));
+        }
       }
     }
   }
@@ -285,7 +289,8 @@ async function sync(
         const saved=savedList[i];
         if(saved===1){
           upserts.push({key:key(owner,course,entry.item.id),owner,course,item:entry.item,pending:false});
-          if(entry.guestEntry)guestDeletes.push(entry.guestEntry);
+          if(entry.guestEntry&&(entry.fromGuest||canonicalStudyItem(entry.item)===canonicalStudyItem(entry.guestEntry.item)))
+            guestDeletes.push(entry.guestEntry);
           if(entry.fromGuest)batchImported++;
         }else if(saved===0){
           hasFailure=true;

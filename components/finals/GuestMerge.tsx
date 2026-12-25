@@ -32,6 +32,9 @@ export function planRetryDrillWaves<T extends { id: string; reviewSources?: stri
   records: T[],
   maxBatchSize = maxRecords,
 ): { waves: T[][]; hasCycle: boolean } {
+  if (!Number.isFinite(maxBatchSize) || maxBatchSize < 1) {
+    throw new RangeError("maxBatchSize must be a positive number");
+  }
   const remaining = new Map(records.map((row) => [row.id, row] as const));
   const waves: T[][] = [];
   let hasCycle = false;

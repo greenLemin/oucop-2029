@@ -1307,6 +1307,8 @@ export type GuestMergeSnapshot = {
   unimportableAIRecords: number;
 };
 
+// PR 224 can add a dedicated guest review-flag store to this same transaction and
+// GuestMergeSnapshot without adding another IndexedDB open.
 async function readGuestMergeStores(): Promise<{
   attempts: GuestRecord[];
   ai: GuestAIRecord[];

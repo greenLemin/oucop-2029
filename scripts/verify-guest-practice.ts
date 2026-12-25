@@ -1344,6 +1344,11 @@ function pause() {
   assert.equal(plannedCycle.hasCycle, true, "cyclic retry-drill dependencies break loop and signal hasCycle");
   assert.deepEqual(plannedCycle.waves.map((wave) => wave.map((row) => row.id)), [["ok"]],
     "non-cyclic waves before a cycle are still emitted");
+
+  for (const invalidBatchSize of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(() => planRetryDrillWaves(independent20, invalidBatchSize), RangeError,
+      `non-positive/invalid maxBatchSize ${invalidBatchSize} is rejected instead of looping`);
+  }
 }
 
 console.log("Guest quick-drill and calculation checks passed.");
