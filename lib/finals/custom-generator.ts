@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { findCourse, loadQuestionBank } from "./catalog";
+import { findCourse, isInactiveCourseStub, loadQuestionBank } from "./catalog";
 import { calculationQuestion, calculationSignature, eligibleTemplates } from "./calculation-templates";
 import { lecturePages, retrieveEvidence } from "./corpus";
 import { finalObjectives, finalQuestionTargets, finalTeachingPage } from "./final-scope";
@@ -883,10 +883,11 @@ export async function probeBuilderProfile(
   const profiles = builderModelProfiles(true);
   const sourceProfile = profiles[profileName === "primary" ? 0 : 1];
   if (!sourceProfile) throw new FinalsError("That builder model profile is not configured.", 503);
-  const courses = ["pharmaceutical-care-i-health-module", "public-health-policy", "pharmacokinetics"];
+  const courses = ["pharmaceutical-care-i-health-module", "pharmacy-practice-iii", "pharmacokinetics"];
   const course = findCourse(courses[(Math.max(1, Math.min(3, cycle)) - 1) % courses.length]);
-  const objective = course?.data.objectives[0];
-  if (!course || !objective) throw new FinalsError("The builder canary course is unavailable.", 503);
+  if (!course || isInactiveCourseStub(course.data)) throw new FinalsError("The builder canary course is unavailable.", 503);
+  const objective = course.data.objectives[0];
+  if (!objective) throw new FinalsError("The builder canary course is unavailable.", 503);
   const sampleHash = canarySampleHash(cycle, course.id, objective.id);
   const scope: Scope = {
     user, course: course.id, courseTitle: course.title, data: course.data, customOnly: course.customOnly, clientIp,
