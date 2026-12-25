@@ -259,6 +259,10 @@ const bundled = await build({
         builder.onLoad({ filter: /^files-stub$/, namespace: "catalog-fixture" }, () => ({
           contents: `
             export async function fileAvailable() { return true; }
+            export async function listCourseFiles() { return new Set(); }
+            export async function availableFiles(course, documents = []) {
+              return documents.map((doc) => ({ id: doc.id, available: true }));
+            }
             export async function verifyStoredPdf() { return true; }
             export async function servePdf() {}
             export async function importPdf() {}
