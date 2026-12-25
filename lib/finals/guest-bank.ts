@@ -49,14 +49,21 @@ export async function guestQuestions(course: string, questions: Question[], corr
 const revisions = new WeakMap<Question[], { corrections: string; digest: string }>();
 const noQuestions: Question[] = [];
 
-export async function guestRevisions(course: string, data: CourseData, versions: string[]) {
+export async function guestRevisions(
+  course: string,
+  data: CourseData,
+  versions: string[],
+  preloadedCorrections?: Corrections,
+) {
   if (!versions.length) return {};
   if (isInactiveCourseStub(data)) {
     const digest = await guestBankDigest([]);
     return Object.fromEntries(versions.map((version) => [version, digest]));
   }
   const [active, hydrated] = await Promise.all([
-    loadQuestionCorrections({ course, user: "" }),
+    preloadedCorrections !== undefined
+      ? Promise.resolve(preloadedCorrections)
+      : loadQuestionCorrections({ course, user: "" }),
     versions.length ? hydrateCourseData(course, data) : Promise.resolve(data),
   ]);
   return Object.fromEntries(await Promise.all(versions.map(async version => {

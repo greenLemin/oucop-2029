@@ -1,6 +1,8 @@
-import { findCourse, findDocument, loadAllQuestions } from "@/lib/finals/catalog";
+import { courseExamVersions, findCourse, findDocument, loadAllQuestions, loadCourseExam } from "@/lib/finals/catalog";
 import { errorResponse, FinalsError } from "@/lib/finals/db";
 import { servePdf } from "@/lib/finals/files";
+import { examDocumentId } from "@/lib/finals/premade";
+import type { Question } from "@/lib/finals/types";
 
 export const dynamic = "force-dynamic";
 
@@ -93,8 +95,19 @@ export async function GET(request: Request, context: { params: Promise<{ course:
     const search = new URL(request.url).searchParams;
     const figureId = search.get("figure");
     if (figureId) {
-      const figure = (await loadAllQuestions(course, catalog.data)).flatMap((question) => question.figures ?? [])
-        .find((item) => item.id === figureId && item.documentId === document);
+      const findFigure = (questions: Question[]) =>
+        questions
+          .flatMap((question) => question.figures ?? [])
+          .find((item) => item.id === figureId && item.documentId === document);
+      const examVersion = courseExamVersions(catalog.data).find(
+        (version) => examDocumentId(version) === document || examDocumentId(version, true) === document,
+      );
+      let figure = examVersion
+        ? findFigure((await loadCourseExam(course, examVersion, catalog.data)) ?? [])
+        : undefined;
+      if (!figure) {
+        figure = findFigure(await loadAllQuestions(course, catalog.data));
+      }
       if (figure?.image && /^\/finals\/figures\/[a-z0-9-]+\.webp$/.test(figure.image)) {
         return new Response(null, {
           status: 307,
