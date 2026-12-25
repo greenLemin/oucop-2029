@@ -191,6 +191,7 @@ function ReplaceQuestionForm({
         <span>Question number</span>
         <select
           autoFocus
+          data-autofocus=""
           value={questionNumber}
           disabled={busy}
           aria-invalid={error ? "true" : undefined}

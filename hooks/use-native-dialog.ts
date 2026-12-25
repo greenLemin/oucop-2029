@@ -47,8 +47,12 @@ export function useNativeDialog({
   useEffect(() => {
     const el = dialogRef.current;
     if (!el) return;
-    if (open && !el.open) el.showModal();
-    else if (!open && el.open) el.close();
+    if (open && !el.open) {
+      el.showModal();
+      el.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+    } else if (!open && el.open) {
+      el.close();
+    }
   }, [open]);
 
   const handleCancel = (event: SyntheticEvent<HTMLDialogElement>) => {

@@ -111,6 +111,7 @@ function RenameForm({
           required
           maxLength={maxLength}
           autoFocus
+          data-autofocus=""
           value={value}
           aria-invalid={error ? "true" : undefined}
           aria-describedby={error ? errorId : undefined}

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { FormFieldError } from "@/components/ui/form-field-error";
+import { wrapModalTabFocus } from "@/hooks/use-modal-focus-trap";
 import { useNativeDialog } from "@/hooks/use-native-dialog";
 
 export type NativeDialogVariant = "app" | "chat";
@@ -147,7 +148,11 @@ export function NativeModalDialog({
       className={classes.dialog + (wide ? " is-wide" : "")}
       aria-labelledby={titleId}
       aria-describedby={ariaDescribedBy}
+      aria-modal="true"
       closedby="any"
+      onKeyDown={(event) => {
+        wrapModalTabFocus(event, event.currentTarget);
+      }}
       {...dialogHandlers}
     >
       <div className={classes.head}>
@@ -230,11 +235,12 @@ export function NativeConfirmDialog({
   cancelLabel = "Cancel",
   tone = "danger",
   variant = "app",
-  autoFocusCancel = variant === "app",
+  autoFocusCancel = true,
   onClose,
   onConfirm,
 }: NativeConfirmDialogProps) {
   const errorId = useId();
+  const messageId = useId();
   const { busy, error, clearError, run } = useAsyncDialogAction();
   const classes = DIALOG_VARIANT_CLASSES[variant];
 
@@ -250,16 +256,17 @@ export function NativeConfirmDialog({
       title={title}
       variant={variant}
       locked={busy}
-      ariaDescribedBy={error ? errorId : undefined}
+      ariaDescribedBy={error ? `${messageId} ${errorId}` : messageId}
       onClose={dismiss}
     >
-      <p className={classes.copy}>{message}</p>
+      <p id={messageId} className={classes.copy}>{message}</p>
       <FormFieldError id={errorId} message={error} className={classes.error} />
       <div className={classes.actions}>
         <button
           type="button"
           className={classes.cancelButton}
           autoFocus={autoFocusCancel}
+          data-autofocus={autoFocusCancel ? "" : undefined}
           disabled={busy}
           onClick={dismiss}
         >

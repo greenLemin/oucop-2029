@@ -55,6 +55,7 @@ function RenameThreadForm({
           value={title}
           maxLength={120}
           autoFocus
+          data-autofocus=""
           aria-invalid={error ? "true" : undefined}
           aria-describedby={error ? errorId : undefined}
           onChange={(e) => setTitle(e.target.value)}
