@@ -14,10 +14,13 @@ import {
 } from "../lib/finals/citation-navigation";
 import { parseCoursePdfHref } from "../lib/finals/links";
 import {
+  importPdfWithBucket,
+  listCourseObjectKeysWithBucket,
   pdfObjectKey,
   servePdfFromBucket,
   verifyStoredPdfWithBucket,
   type PdfStorageBucket,
+  type PdfStoragePutOptions,
 } from "../lib/finals/pdf-serving";
 import type { Document } from "../lib/finals/types";
 import { formatCitationLabel } from "../components/finals/Shared";
@@ -436,6 +439,281 @@ assert.equal(
   "SHA mismatch is rejected by verifyStoredPdfWithBucket",
 );
 
+// 5. Streaming PDF verification, fallback, stream cancellation, prefix listing, and streaming importPdf.
+function chunkedStream(chunks: Uint8Array[], onCancel?: () => void): ReadableStream<Uint8Array> {
+  let index = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (index < chunks.length) {
+        controller.enqueue(chunks[index++]);
+      } else {
+        controller.close();
+      }
+    },
+    cancel() {
+      onCancel?.();
+    },
+  });
+}
+
+const multiChunks = [
+  new TextEncoder().encode("%PDF-1.7\nchunk-one\n"),
+  new TextEncoder().encode("chunk-two\n"),
+  new TextEncoder().encode("%%EOF\n"),
+];
+const multiBytes = Buffer.concat(multiChunks);
+const multiSha = createHash("sha256").update(multiBytes).digest("hex");
+const multiDoc: Document = {
+  ...document,
+  id: "multi-doc",
+  bytes: multiBytes.byteLength,
+  sha256: multiSha,
+};
+const multiKey = pdfObjectKey("pharmacokinetics", multiDoc);
+
+// 5a. Multi-chunk streaming verification does not call arrayBuffer().
+let arrayBufferCalled = false;
+const streamingBucket: Pick<PdfStorageBucket, "get"> = {
+  async get(key) {
+    if (key !== multiKey) return null;
+    return {
+      size: multiBytes.byteLength,
+      body: chunkedStream(multiChunks),
+      arrayBuffer: async () => {
+        arrayBufferCalled = true;
+        return multiBytes.buffer.slice(multiBytes.byteOffset, multiBytes.byteOffset + multiBytes.byteLength);
+      },
+    };
+  },
+};
+assert.equal(
+  await verifyStoredPdfWithBucket(streamingBucket, multiKey, multiDoc),
+  true,
+  "multi-chunk streaming verification succeeds",
+);
+assert.equal(arrayBufferCalled, false, "streaming verification avoids buffering via arrayBuffer()");
+
+// 5b. Multi-chunk SHA mismatch is rejected via streaming.
+const wrongMultiDoc: Document = { ...multiDoc, sha256: otherSha };
+assert.equal(
+  await verifyStoredPdfWithBucket(streamingBucket, multiKey, wrongMultiDoc),
+  false,
+  "multi-chunk SHA mismatch is rejected",
+);
+assert.equal(arrayBufferCalled, false, "multi-chunk mismatch still avoids arrayBuffer()");
+
+// 5c. Size mismatch cancels the body stream without reading it.
+let sizeMismatchCancelled = false;
+assert.equal(
+  await verifyStoredPdfWithBucket(
+    {
+      async get() {
+        return {
+          size: multiBytes.byteLength + 1,
+          body: chunkedStream(multiChunks, () => {
+            sizeMismatchCancelled = true;
+          }),
+        };
+      },
+    },
+    multiKey,
+    multiDoc,
+  ),
+  false,
+  "size mismatch fails verification",
+);
+assert.equal(sizeMismatchCancelled, true, "size mismatch cancels unread stream");
+
+// 5d. Stream exceeding declared bytes cancels early and returns false.
+let overflowCancelled = false;
+assert.equal(
+  await verifyStoredPdfWithBucket(
+    {
+      async get() {
+        return {
+          size: multiBytes.byteLength,
+          body: chunkedStream(
+            [...multiChunks, new Uint8Array([0x21]), new Uint8Array([0x22])],
+            () => {
+              overflowCancelled = true;
+            },
+          ),
+        };
+      },
+    },
+    multiKey,
+    multiDoc,
+  ),
+  false,
+  "overflowing stream fails verification",
+);
+assert.equal(overflowCancelled, true, "overflowing stream is cancelled");
+
+// 5e. Fallback to arrayBuffer() only when body has no getReader method.
+let fallbackArrayBufferCalled = false;
+assert.equal(
+  await verifyStoredPdfWithBucket(
+    {
+      async get() {
+        return {
+          size: multiBytes.byteLength,
+          body: null,
+          arrayBuffer: async () => {
+            fallbackArrayBufferCalled = true;
+            return multiBytes.buffer.slice(multiBytes.byteOffset, multiBytes.byteOffset + multiBytes.byteLength);
+          },
+        };
+      },
+    },
+    multiKey,
+    multiDoc,
+  ),
+  true,
+  "fallback to arrayBuffer succeeds when body has no getReader",
+);
+assert.equal(fallbackArrayBufferCalled, true, "fallback invokes arrayBuffer()");
+
+// 5f. Paginated prefix listing collects keys across pages in minimal subrequests.
+const listCalls: Array<{ prefix?: string; limit?: number; cursor?: string }> = [];
+const paginatedKeys = await listCourseObjectKeysWithBucket(
+  {
+    async list(options) {
+      listCalls.push(options ?? {});
+      if (!options?.cursor) {
+        return {
+          objects: [{ key: objectKey }, { key: "finals/pharmacokinetics/stale/old.pdf" }],
+          truncated: true,
+          cursor: "page-2",
+        };
+      }
+      return {
+        objects: [{ key: multiKey }],
+        truncated: false,
+      };
+    },
+  },
+  "pharmacokinetics",
+);
+assert.equal(listCalls.length, 2, "paginated list follows truncated cursor");
+assert.deepEqual(listCalls[0], { prefix: "finals/pharmacokinetics/", limit: 1000 });
+assert.deepEqual(listCalls[1], { prefix: "finals/pharmacokinetics/", limit: 1000, cursor: "page-2" });
+assert.equal(paginatedKeys.has(objectKey), true);
+assert.equal(paginatedKeys.has(multiKey), true);
+assert.equal(paginatedKeys.has("finals/pharmacokinetics/missing/none.pdf"), false);
+
+// 5g. Streaming importPdfWithBucket enforces content type, size, digest, and preserves R2 errors.
+const makeHttpError = (message: string, status: number) => Object.assign(new Error(message), { status });
+const hasStatus = (status: number) => (error: unknown) =>
+  error instanceof Error && "status" in error && (error as { status: number }).status === status;
+
+const uploaded = new Map<string, { bytes: Uint8Array; options?: PdfStoragePutOptions }>();
+const streamingPutBucket: Pick<Required<PdfStorageBucket>, "put"> = {
+  async put(key, value, options) {
+    const chunks: Uint8Array[] = [];
+    if (value instanceof Uint8Array) {
+      chunks.push(value);
+    } else {
+      const reader = value.getReader();
+      try {
+        for (;;) {
+          const { done, value: chunk } = await reader.read();
+          if (done) break;
+          chunks.push(chunk);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    }
+    const merged = new Uint8Array(Buffer.concat(chunks));
+    if (options?.sha256) {
+      const actual = createHash("sha256").update(merged).digest("hex");
+      if (actual !== options.sha256) {
+        throw new Error("R2 checksum mismatch");
+      }
+    }
+    uploaded.set(key, { bytes: merged, options });
+  },
+};
+
+function pdfRequest(body: ReadableStream<Uint8Array> | null, contentType = "application/pdf") {
+  const init: RequestInit & { duplex?: "half" } = {
+    method: "POST",
+    headers: { "Content-Type": contentType },
+    body,
+  };
+  if (body) init.duplex = "half";
+  return new Request("https://app.example/api/finals-admin?course=pharmacokinetics&file=multi-doc", init);
+}
+
+await assert.rejects(
+  () => importPdfWithBucket(streamingPutBucket, multiKey, multiDoc, pdfRequest(chunkedStream(multiChunks), "text/plain"), makeHttpError),
+  hasStatus(415),
+  "non-PDF content type is rejected with 415",
+);
+
+await importPdfWithBucket(streamingPutBucket, multiKey, multiDoc, pdfRequest(chunkedStream(multiChunks)), makeHttpError);
+assert.deepEqual(uploaded.get(multiKey)?.bytes, new Uint8Array(multiBytes), "valid streaming upload stores exact bytes");
+assert.equal(uploaded.get(multiKey)?.options?.sha256, multiSha, "streaming upload passes sha256 to R2 put");
+assert.equal(uploaded.get(multiKey)?.options?.httpMetadata?.contentType, "application/pdf");
+
+uploaded.clear();
+await assert.rejects(
+  () => importPdfWithBucket(
+    streamingPutBucket,
+    multiKey,
+    multiDoc,
+    pdfRequest(chunkedStream([...multiChunks, new Uint8Array([0x00])])),
+    makeHttpError,
+  ),
+  hasStatus(400),
+  "oversized upload is rejected with 400",
+);
+assert.equal(uploaded.size, 0, "oversized upload leaves no stored object");
+
+await assert.rejects(
+  () => importPdfWithBucket(
+    streamingPutBucket,
+    multiKey,
+    multiDoc,
+    pdfRequest(chunkedStream(multiChunks.slice(0, 2))),
+    makeHttpError,
+  ),
+  hasStatus(400),
+  "truncated upload is rejected with 400",
+);
+assert.equal(uploaded.size, 0, "truncated upload leaves no stored object");
+
+const corruptedBytes = new Uint8Array(multiBytes);
+corruptedBytes[0] ^= 0xff;
+await assert.rejects(
+  () => importPdfWithBucket(
+    streamingPutBucket,
+    multiKey,
+    multiDoc,
+    pdfRequest(chunkedStream([corruptedBytes.slice(0, 10), corruptedBytes.slice(10)])),
+    makeHttpError,
+  ),
+  hasStatus(400),
+  "same-size wrong-digest upload is rejected with 400",
+);
+assert.equal(uploaded.size, 0, "wrong-digest upload leaves no stored object");
+
+await assert.rejects(
+  () => importPdfWithBucket(
+    {
+      async put() {
+        throw new Error("R2 storage outage");
+      },
+    },
+    multiKey,
+    multiDoc,
+    pdfRequest(chunkedStream(multiChunks)),
+    makeHttpError,
+  ),
+  (error: unknown) => error instanceof Error && error.message === "R2 storage outage" && !("status" in error),
+  "genuine R2 storage failure is not masked as a 400 mismatch",
+);
+
 console.log(
-  "Citation drawer checks passed: links, labels, page clamp/totals, tabs, focus trap, and PDF conditional/range responses.",
+  "Citation drawer checks passed: links, labels, page clamp/totals, tabs, focus trap, PDF conditional/range responses, streaming verification, prefix listing, and streaming PDF import.",
 );
