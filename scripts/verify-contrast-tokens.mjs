@@ -146,6 +146,73 @@ function checkComponentCssLiterals(errors) {
   return componentCssFiles.length;
 }
 
+function parseLoadedFontWeights(layoutSource) {
+  const cleaned = layoutSource
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/[^\n]*/g, "");
+  const weights = new Set();
+  const weightPropRx = /\bweight\s*:\s*(?:\[([^\]]+)\]|["'](\d+)["'])/g;
+  for (const match of cleaned.matchAll(weightPropRx)) {
+    if (match[1]) {
+      for (const item of match[1].matchAll(/["'](\d+)["']/g)) {
+        weights.add(Number(item[1]));
+      }
+    } else if (match[2]) {
+      weights.add(Number(match[2]));
+    }
+  }
+  return weights;
+}
+
+function checkCssFontWeights(loadedWeights, errors) {
+  const allowedKeywords = new Set([
+    "normal",
+    "bold",
+    "bolder",
+    "lighter",
+    "inherit",
+    "initial",
+    "unset",
+    "revert",
+    "revert-layer",
+  ]);
+  const sortedLoaded = [...loadedWeights].sort((a, b) => a - b);
+  const cssFiles = [path.join(root, "app/globals.css"), ...collectCssFiles("components")];
+
+  for (const filePath of cssFiles) {
+    const rel = path.relative(root, filePath);
+    const cleaned = stripCssComments(fs.readFileSync(filePath, "utf8"));
+    const lines = cleaned.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const decls = lines[i].split(/[;}]/);
+      for (const rawDecl of decls) {
+        const decl = rawDecl.trim();
+        if (!decl) continue;
+        const braceIdx = decl.lastIndexOf("{");
+        const propPart = braceIdx >= 0 ? decl.slice(braceIdx + 1).trim() : decl;
+        const colonIdx = propPart.indexOf(":");
+        if (colonIdx < 0) continue;
+        const prop = propPart.slice(0, colonIdx).trim().toLowerCase();
+        if (prop !== "font-weight") continue;
+        const rawValue = propPart.slice(colonIdx + 1).trim();
+        const value = rawValue.replace(/\s*!important\s*$/i, "").trim();
+        if (!value || allowedKeywords.has(value.toLowerCase()) || /^var\(/i.test(value)) {
+          continue;
+        }
+        if (/^\d+(?:\.\d+)?$/.test(value)) {
+          const num = Number(value);
+          if (!loadedWeights.has(num)) {
+            errors.push(
+              `${rel}:${i + 1} uses unloaded font-weight "${value}" (loaded in app/layout.tsx: ${sortedLoaded.join(", ")})`,
+            );
+          }
+        }
+      }
+    }
+  }
+  return cssFiles.length;
+}
+
 const errors = [];
 
 // 1. Validate DESIGN.md & app/globals.css token sync and @supports not parity
@@ -294,11 +361,22 @@ if (!contextRingBlock) {
   errors.push(".chat-context-ring in components/chat/chat.css must not reduce default opacity");
 }
 
+// 5. Verify CSS numeric font-weight values are loaded in app/layout.tsx
+const layoutSource = readRepoFile("app/layout.tsx");
+const loadedFontWeights = parseLoadedFontWeights(layoutSource);
+let fontWeightFilesChecked = 0;
+if (loadedFontWeights.size === 0) {
+  errors.push("Could not parse any loaded font weights from app/layout.tsx");
+} else {
+  fontWeightFilesChecked = checkCssFontWeights(loadedFontWeights, errors);
+}
+
 if (errors.length > 0) {
   console.error("Contrast & token verification failed:\n" + errors.map((e) => `  - ${e}`).join("\n"));
   process.exit(1);
 }
 
+const sortedWeights = [...loadedFontWeights].sort((a, b) => a - b).join(", ");
 console.log(
-  `Contrast & token verification passed (${pairsVerified} WCAG pairs verified across light/dark, ${componentFilesChecked} component stylesheets clean).`,
+  `Contrast & token verification passed (${pairsVerified} WCAG pairs verified across light/dark, ${componentFilesChecked} component stylesheets clean, ${fontWeightFilesChecked} stylesheets checked against loaded weights [${sortedWeights}]).`,
 );

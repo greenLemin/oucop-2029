@@ -59,7 +59,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 2.5rem;
+  min-height: var(--target-min, 2.75rem);
   padding: .45rem .85rem;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
@@ -100,7 +100,8 @@
   align-items: center;
   justify-content: center;
   gap: .3rem;
-  min-height: 2.5rem;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
   padding: .35rem .8rem;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
@@ -145,8 +146,8 @@
 
 .searchInput {
   width: 100%;
-  min-height: 2.5rem;
-  padding: .4rem 2.25rem .4rem 2.15rem;
+  min-height: var(--target-min, 2.75rem);
+  padding: .4rem 2.75rem .4rem 2.15rem;
   border: 1px solid var(--control-line);
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -160,17 +161,22 @@
   opacity: 1;
 }
 
+.searchInput::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
 .searchInput:focus {
   border-color: var(--accent-line);
 }
 
 .searchClear {
   position: absolute;
-  right: .25rem;
+  right: 0;
   display: inline-grid;
   place-items: center;
-  width: 2rem;
-  height: 2rem;
+  width: var(--target-min, 2.75rem);
+  height: var(--target-min, 2.75rem);
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
@@ -447,7 +453,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 2.5rem;
+  min-height: var(--target-min, 2.75rem);
   padding: .4rem .85rem;
   border: 1px solid var(--accent-fill);
   border-radius: var(--radius-sm);
@@ -473,7 +479,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 2.5rem;
+  min-height: var(--target-min, 2.75rem);
   padding: .4rem .75rem;
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-sm);
@@ -523,19 +529,6 @@
 }
 
 @media (pointer: coarse), (max-width: 48rem) {
-  .studyPlanLink,
-  .filterChip,
-  .searchInput,
-  .practiceButton,
-  .secondaryAction {
-    min-height: 2.75rem;
-  }
-
-  .searchClear {
-    width: 2.5rem;
-    height: 2.5rem;
-  }
-
   .searchWrap {
     max-width: none;
     flex-basis: 100%;
