@@ -122,7 +122,7 @@ const bundled = await build({
     contents: `
       export * from "./lib/finals/catalog";
       export { GET as guestBankGET } from "./app/api/finals/[course]/guest-bank/route";
-      export { guestDrillPool, guestRevisions } from "./lib/finals/guest-bank";
+      export { guestAttemptSkipsBank, guestDrillPool, guestRevisions } from "./lib/finals/guest-bank";
       export { isSharedQuestion } from "./lib/finals/question-subject";
       export { importGuestRecords } from "./lib/finals/guest-import";
       export { backfillPublicHealthScores, reconcileScore } from "./lib/finals/attempts";
@@ -336,6 +336,7 @@ type CatalogModule = {
   drillPool(data: CourseData): Question[];
   allQuestions(data: CourseData): Question[];
   guestBankGET(request: Request, context: { params: Promise<{ course: string }> }): Promise<Response>;
+  guestAttemptSkipsBank(params: { attemptId?: string | null; section?: string | null; result?: string | null }): boolean;
   guestDrillPool(data: CourseData, versions: string[]): Question[];
   guestRevisions(course: string, data: CourseData, versions: string[]): Promise<Record<string, string>>;
   isSharedQuestion(drills: Question[], exams: Question[], questionId: string): boolean;
@@ -380,6 +381,7 @@ const {
   drillPool,
   allQuestions,
   guestBankGET,
+  guestAttemptSkipsBank,
   guestDrillPool,
   guestRevisions,
   isSharedQuestion,
@@ -1345,7 +1347,21 @@ try {
     assert.ok(fixture.selectCalls[0]?.signal instanceof AbortSignal, "PostgREST fallback receives an AbortSignal");
   }
 
-  console.log("Catalog loader checks passed: RPC, PostgREST fallback, per-request dedupe, guest-import preload, hydrated shortcuts, inactive stub guard, partial banks, slim Worker flows, report classification, migration shape, timeout aborts.");
+  // 13. Guest bank hydration skips only explicit submitted/result views.
+  {
+    assert.equal(guestAttemptSkipsBank({ attemptId: "attempt-1", section: "history" }), false,
+      "unsubmitted attempt resumed from section=history still hydrates the guest bank");
+    assert.equal(guestAttemptSkipsBank({ attemptId: "attempt-1" }), false,
+      "in-progress attempt without review markers still hydrates the guest bank");
+    assert.equal(guestAttemptSkipsBank({ attemptId: "attempt-1", section: "history", result: "all" }), true,
+      "submitted result marker skips guest bank hydration");
+    assert.equal(guestAttemptSkipsBank({ attemptId: "attempt-1", section: "queue" }), true,
+      "submitted review queue marker skips guest bank hydration");
+    assert.equal(guestAttemptSkipsBank({ section: "history", result: "all" }), false,
+      "view without an attempt still hydrates the guest bank");
+  }
+
+  console.log("Catalog loader checks passed: RPC, PostgREST fallback, per-request dedupe, guest-import preload, hydrated shortcuts, inactive stub guard, partial banks, slim Worker flows, report classification, migration shape, timeout aborts, guest result view markers.");
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

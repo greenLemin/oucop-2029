@@ -14,7 +14,7 @@ import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestCoursePractice } from "@/lib/finals/attempts";
 import { calculationDrillCapabilities } from "@/lib/finals/calculation-templates";
 import { config, isOwner } from "@/lib/finals/db";
-import { guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
+import { guestAttemptSkipsBank, guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
 import { courseLink, sourceLink } from "@/lib/finals/links";
 
 
@@ -192,15 +192,13 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const practiceTool =
     tool === "ai" || tool === "drills" || tool === "premade" ? tool : undefined;
   const inactiveCourse = isInactiveCourseStub(catalog.data);
-  const guestReviewAttempt = Boolean(
-    attemptId &&
-      (current === "review" ||
-        get("section") === "queue" ||
-        get("section") === "history" ||
-        Boolean(get("result"))),
-  );
+  const guestResultView = guestAttemptSkipsBank({
+    attemptId,
+    section: get("section"),
+    result: get("result"),
+  });
   const guestPractice = !user && !inactiveCourse && (current === "practice" || current === "review");
-  const needsGuestBank = guestPractice && !guestReviewAttempt;
+  const needsGuestBank = guestPractice && !guestResultView;
   const guestData = needsGuestBank ? await hydrateCourseData(course, catalog.data).catch(() => null) : null;
   const guestBankReady = Boolean(guestData && versions.every((version) => Boolean(guestData.exams[version]?.length)));
   const guestBankUnavailable = needsGuestBank && !guestBankReady;

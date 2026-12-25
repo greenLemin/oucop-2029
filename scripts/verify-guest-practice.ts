@@ -1043,4 +1043,43 @@ function pause() {
   }
 }
 
+// 8. In-progress attempts resumed from history stay resumable when the bank is loaded.
+{
+  installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const bankQuestion = all.find((item) => Boolean(item.answer))!;
+    const attempt = await startGuestAttempt(course.id, "V1", [bankQuestion], "exam", undefined, "rev-current");
+    const liveBanks = {
+      revisions: { V1: "rev-current" },
+      load: async () => {
+        throw new Error("matching revision should not need a network bank load");
+      },
+    };
+    const resumed = await getGuestAttempt(course.id, attempt.id, course.data.objectives, liveBanks);
+    assert.ok(resumed, "getGuestAttempt returns the saved in-progress attempt from section=history");
+    assert.equal(resumed.submittedAt, null, "in-progress attempt remains unsubmitted");
+    assert.equal(resumed.gradingDeferred, undefined,
+      "in-progress history attempt with a current bank revision is not deferred");
+    const saved = await updateGuestAttempt(
+      course.id,
+      attempt.id,
+      { qid: bankQuestion.id, answer: bankQuestion.answer! },
+      course.data.objectives,
+      Boolean(resumed.gradingDeferred),
+    );
+    assert.equal(saved?.answers[bankQuestion.id], bankQuestion.answer, "resumed attempt saves answers");
+    const submitted = await updateGuestAttempt(
+      course.id,
+      attempt.id,
+      { submit: true },
+      course.data.objectives,
+      Boolean(resumed.gradingDeferred),
+    );
+    assert.ok(submitted?.submittedAt, "resumed attempt can still submit");
+    assert.equal(submitted?.gradingDeferred, undefined, "submitted resumed attempt grades with the verified bank");
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
 console.log("Guest quick-drill and calculation checks passed.");

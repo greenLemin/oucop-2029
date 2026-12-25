@@ -128,7 +128,7 @@ export function ExamSettings({ course, version, previous, mode, minutes, suggest
               {busy ? "Starting…" : "Start " + examLabel}
             </button>
             {completed && previous && (
-              <a className="button secondary" href={attemptLink(course, previous.id) + "&section=history"}>
+              <a className="button secondary" href={attemptLink(course, previous.id) + "&section=history&result=all"}>
                 View results
               </a>
             )}

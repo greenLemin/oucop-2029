@@ -1012,9 +1012,15 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         {expired
           ? "Grading will resume when exam corrections are available."
           : "Keep working. Grading is paused while exam corrections are unavailable."}{" "}
-        <button className="inline-action" type="button" disabled={submitting} onClick={() => void retryCorrections()}>
-          Try again
-        </button>
+        {guestTransport?.verify ? (
+          <button className="inline-action" type="button" disabled={verifying || submitting} onClick={() => void retryVerification()}>
+            {verifying ? "Retrying…" : "Retry"}
+          </button>
+        ) : (
+          <button className="inline-action" type="button" disabled={submitting} onClick={() => void retryCorrections()}>
+            Try again
+          </button>
+        )}
       </Notice>
     ))}
     {error && <Notice error>{error}{" "}

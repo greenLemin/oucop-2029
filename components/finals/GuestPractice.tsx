@@ -374,8 +374,15 @@ export function GuestPractice({
         return attempt;
       },
       load: async () => {
-        const attempt = await getGuestAttempt(course, selectedId, historicalObjectives, currentBanks);
+        let attempt = await getGuestAttempt(course, selectedId, historicalObjectives, currentBanks);
         if (!attempt) throw new Error("This saved guest attempt is unavailable in this browser.");
+        if (attempt.gradingDeferred && attempt.submittedAt === null) {
+          try {
+            attempt = await verifyGuestAttempt(course, selectedId, historicalObjectives, currentBanks) ?? attempt;
+          } catch {
+            // Keep the saved snapshot available; the exam retry action can verify again later.
+          }
+        }
         gradingState.deferred = Boolean(attempt.gradingDeferred);
         return attempt;
       },
@@ -640,7 +647,7 @@ export function GuestPractice({
           </>
         )}
 
-        {reviewSection === "history" && (loadingHistory ? <Notice>Loading attempt history…</Notice> : <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}>{entry.submittedAt ? "Results" : "Resume"}</button>} />)}
+        {reviewSection === "history" && (loadingHistory ? <Notice>Loading attempt history…</Notice> : <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{entry.submittedAt ? "Results" : "Resume"}</button>} />)}
       </div>
     </>}
   </div>;
