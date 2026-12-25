@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { findCourse } from "./catalog";
 import { db, FinalsError } from "./db";
+import { canonicalJson, stableUuidV5 } from "./guest-import-utils";
 import { tutorModes } from "./types";
 
 const uuid = z.string().uuid();
@@ -32,18 +33,8 @@ const batchSchema = z.array(chatSchema).max(20);
 type Chat = z.infer<typeof chatSchema>;
 type ChatRow = { id: string; user_id: string; course: string; title: string; updated_at: number; messages: string };
 
-function canonical(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
-  return "{" + Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, child]) => JSON.stringify(key) + ":" + canonical(child)).join(",") + "}";
-}
-
 async function stableChatId(userId: string, sourceId: string) {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(userId + "\0guest-tutor-chat-v1\0" + sourceId)));
-  digest[6] = (digest[6] & 15) | 80; digest[8] = (digest[8] & 63) | 128;
-  const hex = [...digest.subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  return stableUuidV5(userId + "\0guest-tutor-chat-v1\0" + sourceId);
 }
 
 export async function importGuestTutorChats(userId: string, value: unknown) {
@@ -75,7 +66,7 @@ export async function importGuestTutorChats(userId: string, value: unknown) {
     const stored = await db().prepare("SELECT id,user_id,course,title,updated_at,messages FROM finals_chats WHERE id=?")
       .bind(id).first<ChatRow>();
     if (stored && stored.user_id === userId && stored.course === chat.course && stored.title === chat.title &&
-        stored.updated_at === chat.updatedAt && canonical(JSON.parse(stored.messages)) === canonical(chat.messages))
+        stored.updated_at === chat.updatedAt && canonicalJson(JSON.parse(stored.messages)) === canonicalJson(chat.messages))
       acknowledgedIds.push(chat.id);
   }
   return { acknowledgedIds };

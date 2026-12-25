@@ -286,6 +286,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
     try {
       const copy = await action(course, { action: operation, id: row.id, revision: row.revision, ...(number ? { number } : {}) });
       record(copy); setCreated(copy.id);
+      if (operation === "shorten") setStalled((current) => (current?.id === row.id ? null : current));
       if (copy.status === "building") { autoStarted.current.add(copy.id); setActive({ id: copy.id, revision: copy.revision }); }
       return true;
     } catch (cause) {
@@ -475,7 +476,12 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
       </div>
       {stalled && (
         <Notice error>
-          <p>{stalled.message}</p>
+          <p>
+            {stalled.message}
+            {stalledRow && stalledRow.status !== "ready" && stalledRow.readyCount > 0
+              ? ` (${stalledRow.readyCount} of ${stalledRow.settings.total} ${stalledRow.readyCount === 1 ? "question" : "questions"} saved.)`
+              : ""}
+          </p>
           <div className="notice-actions">
             {stalledRow && (
               <button
@@ -489,6 +495,18 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
               >
                 <Play size={15} aria-hidden="true" />
                 {stalledWaiting ? "Waiting…" : "Resume build"}
+              </button>
+            )}
+            {stalledRow && stalledRow.status !== "ready" && stalledRow.readyCount > 0 && (
+              <button
+                type="button"
+                className="button secondary"
+                disabled={Boolean(busy || active)}
+                onClick={() => {
+                  void copyAction(stalledRow, "shorten");
+                }}
+              >
+                Keep {stalledRow.readyCount} generated {stalledRow.readyCount === 1 ? "question" : "questions"}
               </button>
             )}
             {onPremade && (
@@ -521,7 +539,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             href: attemptLink(course, row.latestSubmittedAttemptId),
           });
         }
-        if (row.status === "paused" && row.pause?.kind === "evidence" && row.readyCount > 0) {
+        if (row.status !== "ready" && row.readyCount > 0) {
           menuItems.push({
             key: "shorten",
             label: `Keep ${row.readyCount} generated ${row.readyCount === 1 ? "question" : "questions"}`,
@@ -553,7 +571,9 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           disabled: Boolean(busy) || active?.id === row.id,
         });
 
-        return <li className="saved-exam" key={row.id}>
+        const highlighted = row.id === created && row.status === "ready";
+
+        return <li className={"saved-exam" + (highlighted ? " is-highlighted" : "")} key={row.id}>
           <div className="saved-exam-row">
             <div className="saved-exam-main">
               <div className="saved-exam-title">
