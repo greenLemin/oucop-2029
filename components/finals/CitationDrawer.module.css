@@ -31,7 +31,7 @@
 
 .resizeHandle {
   pointer-events: auto;
-  width: 14px;
+  width: var(--target-wcag, 1.5rem);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -49,7 +49,7 @@
   width: 4px;
   height: 44px;
   border-radius: var(--radius-pill);
-  background: var(--line-strong);
+  background: var(--control-line);
 }
 
 .resizeHandle:hover .resizePill,
