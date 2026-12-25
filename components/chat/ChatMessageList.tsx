@@ -24,6 +24,7 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
+import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
 import { parseCoursePdfHref } from "@/lib/finals/links";
 import { SaveResponse, cardLines, type Library } from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
@@ -355,6 +356,8 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                           documentId: parsedPdf.documentId,
                           page: parsedPdf.page,
                           label: cleanSourceLabel(c.label) || label,
+                          excerpt: c.excerpt?.trim() || undefined,
+                          highlightQuery: extractHighlightQuery(c.excerpt),
                         },
                         event.currentTarget,
                       )
@@ -484,6 +487,10 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                                       label:
                                         cleanSourceLabel(result.source!.label) ||
                                         label,
+                                      excerpt: result.source!.excerpt?.trim() || undefined,
+                                      highlightQuery: extractHighlightQuery(
+                                        result.source!.excerpt,
+                                      ),
                                     },
                                     event.currentTarget,
                                   )

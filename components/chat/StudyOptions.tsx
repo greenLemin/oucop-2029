@@ -3,7 +3,11 @@
 import { useId, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { modes, type Preferences } from "@/lib/chat/study";
+import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
+import { parseCoursePdfHref } from "@/lib/finals/links";
 import type { Message } from "./types";
+import { useCitationDrawer } from "../finals/citation-drawer-context";
+import { cleanSourceLabel } from "../finals/Shared";
 import type { useStudy } from "../finals/useStudy";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { cardCitationSources, cardLines } from "./flashcards";
@@ -65,6 +69,7 @@ function FlashcardItem({
 }
 
 export function SaveResponse({m,library,follow}:{m:Message;library?:Library;follow:(prompt:string)=>void}){
+  const { openCitation } = useCitationDrawer();
   const cards=cardLines(m);
   const id="answer-"+m.id;
   const saved=library?.items.some(i=>i.id===id)||(cards.length>0&&cards.every(c=>library?.items.some(i=>i.kind==="card"&&i.title.trim().toLowerCase()===c.title.trim().toLowerCase())));
@@ -96,6 +101,16 @@ export function SaveResponse({m,library,follow}:{m:Message;library?:Library;foll
     {!m.quiz&&<><button type="button" onClick={()=>follow("Show me a worked example using the same concept.")}>Show example</button><button type="button" onClick={()=>follow("Check my understanding with one question. Wait for my answer.")}>Check understanding</button></>}
     </div>
     {library&&<small>{library.status}</small>}
-    {m.citations?.some(c=>c.excerpt)?<details className={styles.passages}><summary>Inspect cited passages</summary>{m.citations.map(c=><blockquote key={c.id}><a target="_blank" rel="noreferrer" href={c.href}>{c.id} · {c.label}</a><p>{c.excerpt}</p></blockquote>)}</details>:!m.quiz&&library?<small>No linked course passage. Verify factual claims in Materials.</small>:null}
+    {m.citations?.some(c=>c.excerpt)?<details className={styles.passages}><summary>Inspect cited passages</summary>{m.citations.map(c=>{
+      const parsedPdf=parseCoursePdfHref(c.href);
+      return <blockquote key={c.id}>{parsedPdf?<button type="button" className={styles.passageLink} onClick={(event)=>openCitation({
+        course:parsedPdf.course,
+        documentId:parsedPdf.documentId,
+        page:parsedPdf.page,
+        label:cleanSourceLabel(c.label)||c.label,
+        excerpt:c.excerpt?.trim()||undefined,
+        highlightQuery:extractHighlightQuery(c.excerpt),
+      },event.currentTarget)}>{c.id} · {c.label}</button>:<a target="_blank" rel="noreferrer" href={c.href}>{c.id} · {c.label}</a>}<p>{c.excerpt}</p></blockquote>;
+    })}</details>:!m.quiz&&library?<small>No linked course passage. Verify factual claims in Materials.</small>:null}
   </section>
 }

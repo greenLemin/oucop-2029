@@ -18,6 +18,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import { ExternalLink, FileText } from "lucide-react";
+import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
 import { parseCoursePdfHref, type ParsedCoursePdfHref } from "@/lib/finals/links";
 import { useCitationDrawer } from "../finals/citation-drawer-context";
 import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
@@ -351,6 +352,8 @@ function InlineCitationPopover({
                       documentId: parsedPdf.documentId,
                       page: parsedPdf.page,
                       label: cleanSourceLabel(citation.label) || label,
+                      excerpt: excerpt || undefined,
+                      highlightQuery: extractHighlightQuery(excerpt),
                     },
                     triggerRef.current ?? event.currentTarget,
                   );

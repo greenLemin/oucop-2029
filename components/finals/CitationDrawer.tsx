@@ -19,6 +19,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Quote,
   X,
 } from "lucide-react";
 import { Group as ResizablePanelGroup, Panel as ResizablePanel, Separator as ResizableSeparator } from "react-resizable-panels";
@@ -225,6 +226,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
   const [tab, setTab] = useState<CitationTab>("pdf");
   const [zoom, setZoom] = useState(100);
   const [drawerWidthPct, setDrawerWidthPct] = useState(48);
+  const [excerptDismissed, setExcerptDismissed] = useState(false);
   const [pdfUnavailable, setPdfUnavailable] = useState<{
     key: string;
     message: string;
@@ -256,6 +258,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     const trigger = triggerRef.current;
     triggerRef.current = null;
     if (trigger) pendingFocusRef.current = trigger;
+    setExcerptDismissed(false);
     setActiveCitation(null);
   }, []);
 
@@ -280,6 +283,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
       setCurrentPage(nextPage);
       setPageInput(String(nextPage));
       setTab("pdf");
+      setExcerptDismissed(false);
       setPdfUnavailable(null);
     },
     [totalPagesState],
@@ -441,6 +445,8 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
   );
 
   const activePdfUnavailable = pdfUnavailable?.key === docKey ? pdfUnavailable : null;
+  const activeExcerpt = activeCitation?.excerpt?.trim() || "";
+  const showExcerptBanner = Boolean(activeExcerpt) && !excerptDismissed;
   const resolvedTitle =
     activePageText?.data?.title || activeCitation?.label || "Course document";
   const pdfBaseUrl = activeCitation
@@ -632,6 +638,33 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
           </div>
         )}
       </div>
+
+      {/* Cited Passage Banner */}
+      {showExcerptBanner && (
+        <div
+          className={styles.excerptBanner}
+          role="region"
+          aria-label="Cited passage"
+        >
+          <Quote size={15} className={styles.excerptIcon} aria-hidden="true" />
+          <div className={styles.excerptContent}>
+            <span className={styles.excerptLabel}>Cited passage</span>
+            <p className={styles.excerptText}>{activeExcerpt}</p>
+          </div>
+          <button
+            type="button"
+            className={styles.excerptDismiss}
+            aria-label="Dismiss cited passage"
+            title="Dismiss cited passage"
+            onClick={() => {
+              setExcerptDismissed(true);
+              (tab === "pdf" ? pdfTabRef : textTabRef).current?.focus();
+            }}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Document Stage */}
       <div className={styles.stage}>

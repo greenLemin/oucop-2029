@@ -42,4 +42,28 @@
 .documents label { min-height: var(--target-min, 2.75rem); overflow-wrap: anywhere; cursor: pointer; }
 .documents input[type="checkbox"] { width: var(--target-wcag, 1.5rem); height: var(--target-wcag, 1.5rem); flex: none; }
 .documents small { display: block; }
-.documents a { display: inline-flex; align-items: center; min-height: var(--target-min, 2.75rem); color: var(--accent-ink); }
+.documents a,
+.docOpenBtn {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-min, 2.75rem);
+  color: var(--accent-ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.docOpenBtn {
+  flex: none;
+  padding: 0 .45rem;
+  border: 0;
+  border-radius: var(--radius-xs, 6px);
+  background: transparent;
+  cursor: pointer;
+}
+.docOpenBtn:hover {
+  background: var(--accent-tint);
+}
+.docOpenBtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}

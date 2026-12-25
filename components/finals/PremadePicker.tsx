@@ -1,8 +1,8 @@
 "use client";
 
 import { Check, FileText } from "lucide-react";
-import { sourceLink } from "@/lib/finals/links";
 import { bookletVersion, examDocumentId, isMockVersion, versionTitle } from "@/lib/finals/premade";
+import { useCitationDrawer } from "./citation-drawer-context";
 import { attemptLink } from "./client";
 import type { PracticeFormat, VersionActivity } from "@/lib/finals/types";
 
@@ -18,6 +18,7 @@ export function PremadePicker({ activity, course, versions, details, minutes, po
   documents: { id: string }[];
   name: string;
 }) {
+  const { openCitation } = useCitationDrawer();
   const groups = [
     { label: "Practice exams", versions: versions.filter((version) => !isMockVersion(version)) },
     { label: "Mock exams", versions: versions.filter(isMockVersion) },
@@ -63,10 +64,26 @@ export function PremadePicker({ activity, course, versions, details, minutes, po
       {links.length > 0 && (
         <div className="button-row" role="group" aria-label={versionTitle(value) + " resources"}>
           {links.map(({ id, label }) => (
-            <a key={id} className="text-link" target="_blank" rel="noreferrer" aria-label={`Open ${label}`}
-              href={sourceLink(course, { documentId: id, page: null, label })}>
-              <FileText size={15} aria-hidden="true" />{label}
-            </a>
+            <button
+              key={id}
+              type="button"
+              className="text-link"
+              aria-label={`Open ${label}`}
+              onClick={(event) =>
+                openCitation(
+                  {
+                    course,
+                    documentId: id,
+                    page: null,
+                    label,
+                  },
+                  event.currentTarget,
+                )
+              }
+            >
+              <FileText size={15} aria-hidden="true" />
+              {label}
+            </button>
           ))}
         </div>
       )}

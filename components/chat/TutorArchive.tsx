@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Archive, Trash2 } from "lucide-react";
+import { useCitationDrawer } from "@/components/finals/citation-drawer-context";
 import { getData, postData, messageFrom } from "@/components/finals/client";
 import { ModalDialog } from "@/components/finals/ConfirmDialog";
+import { cleanSourceLabel } from "@/components/finals/Shared";
+import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
 import { deleteGuestTutorChat, getGuestTutorChat, listGuestTutorChats } from "@/lib/finals/guest-store";
-import { sourceLink } from "@/lib/finals/links";
 import type { TutorMessage, TutorState, TutorSummary } from "@/lib/finals/types";
 
 function plainText(message: TutorMessage) {
@@ -24,6 +26,8 @@ function transcript(chat: TutorState) {
 }
 
 export function TutorArchive({ course, signedIn, onContinue }: { course: string; signedIn: boolean; onContinue: (context: string) => void }) {
+  const { openCitation } = useCitationDrawer();
+  const archiveTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [entries, setEntries] = useState<TutorSummary[]>([]);
   const [selected, setSelected] = useState<TutorState>();
   const [open, setOpen] = useState(false);
@@ -65,7 +69,7 @@ export function TutorArchive({ course, signedIn, onContinue }: { course: string;
 
   if (!entries.length && !error) return null;
   return <>
-    <button type="button" className="chat-status-btn" onClick={() => { setOpen(true); setSelected(undefined); }}><Archive size={16} /> Earlier tutor chats</button>
+    <button ref={archiveTriggerRef} type="button" className="chat-status-btn" onClick={() => { setOpen(true); setSelected(undefined); }}><Archive size={16} /> Earlier tutor chats</button>
     <ModalDialog open={open} title={selected?.title || "Earlier tutor chats"} onClose={() => setOpen(false)} wide>
       {error && <p role="alert">{error}</p>}
       {selected ? <>
@@ -76,7 +80,27 @@ export function TutorArchive({ course, signedIn, onContinue }: { course: string;
           {message.citations?.map(({ source, id, text }) => <details key={id}>
             <summary>{source.label}</summary>
             <p>{text}</p>
-            <a className="text-link" href={sourceLink(course, source)} target="_blank" rel="noreferrer">Open source</a>
+            <button
+              type="button"
+              className="text-link"
+              onClick={(event) => {
+                event.currentTarget.closest("dialog")?.close();
+                setOpen(false);
+                openCitation(
+                  {
+                    course,
+                    documentId: source.documentId,
+                    page: source.page ?? null,
+                    label: cleanSourceLabel(source.label) || source.label,
+                    excerpt: text?.trim() || undefined,
+                    highlightQuery: extractHighlightQuery(text),
+                  },
+                  archiveTriggerRef.current,
+                );
+              }}
+            >
+              Open source
+            </button>
           </details>)}
         </article>)}
         <button type="button" className="chat-btn-primary" onClick={() => { onContinue(transcript(selected)); setOpen(false); }}>Continue in a new chat</button>

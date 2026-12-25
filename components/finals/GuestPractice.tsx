@@ -10,7 +10,8 @@ import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemp
 import { calculationDrill, eligibleTemplates } from "@/lib/finals/calculation-templates";
 import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
-import { courseApi, courseLink } from "@/lib/finals/links";
+import { useCitationDrawer } from "./citation-drawer-context";
+import { courseApi, courseLink, parseCoursePdfHref } from "@/lib/finals/links";
 import {
   guestDashboard, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
   guestQuestionReportSource,
@@ -68,6 +69,8 @@ export function GuestPractice({
   hasPremade: boolean; practicePdf?: string;
   initialAttempt?: string; initialQuestion?: string; initialSection: Section;
 }) {
+  const { openCitation } = useCitationDrawer();
+  const parsedPracticePdf = parseCoursePdfHref(practicePdf);
   const versions = Object.keys(examDetails);
   const correctionsUnavailable = !revisions;
   const currentBanks = useMemo(() => courseBanks(course, revisions), [course, revisions]);
@@ -428,7 +431,27 @@ export function GuestPractice({
         <h2 id="guest-practice-title">Choose an exam</h2>
         {correctionsUnavailable ? <Notice error>Exam corrections are temporarily unavailable. Your saved work is still here.{" "}
           <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
-          {practicePdf && <> · <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a></>}
+          {practicePdf && <> · {parsedPracticePdf ? (
+            <button
+              type="button"
+              className="text-link"
+              onClick={(event) =>
+                openCitation(
+                  {
+                    course: parsedPracticePdf.course,
+                    documentId: parsedPracticePdf.documentId,
+                    page: parsedPracticePdf.page,
+                    label: "Practice PDF",
+                  },
+                  event.currentTarget,
+                )
+              }
+            >
+              Open practice PDF
+            </button>
+          ) : (
+            <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a>
+          )}</>}
         </Notice> : !versions.length ? <Notice>No premade exams are available for this course yet.</Notice> : <div className="form-stack">
           <PremadePicker activity={versionActivity} course={course} versions={versions} details={examDetails}
             minutes={suggestedMinutes} points={pointsPerQuestion}
