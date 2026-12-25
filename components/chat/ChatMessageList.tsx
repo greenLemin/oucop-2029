@@ -8,9 +8,6 @@ import {
   useRef,
   useState,
 } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
 import {
   ArrowUpRight,
   Check,
@@ -33,7 +30,11 @@ import {
   type CitationRequest,
 } from "../finals/citation-drawer-context";
 import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
-import { ChatMarkdown } from "./ChatMarkdown";
+import {
+  ChatMarkdown,
+  QuizText,
+  preloadChatMarkdown,
+} from "./LazyChatMarkdown";
 import {
   buildSiblingMap,
   findBranchLeaf,
@@ -66,18 +67,6 @@ type Props = {
   onSwitchBranch: (headId: string) => void;
   onOpenCheckpoint: (checkpoint: Checkpoint) => void;
 };
-
-function QuizText({ text }: { text: string }) {
-  return (
-    <ReactMarkdown
-      remarkPlugins={[remarkMath]}
-      rehypePlugins={[rehypeKatex]}
-      components={{ p: ({ children }) => <span>{children}</span> }}
-    >
-      {text}
-    </ReactMarkdown>
-  );
-}
 
 function CopyButton({ text }: { text: string }) {
   const [copied, setCopied] = useState(false);
@@ -605,6 +594,11 @@ export function ChatMessageList(props: Props) {
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const lastId = props.messages.at(-1)?.id;
+  useEffect(() => {
+    if (props.messages.length > 0 || props.busy) {
+      void preloadChatMarkdown();
+    }
+  }, [props.messages.length, props.busy]);
   useEffect(() => {
     following.current = true;
   }, [lastId]);
