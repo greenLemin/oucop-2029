@@ -9,6 +9,8 @@ const cookieName = "p2_finals_guest";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const keyCache = new Map<string, Promise<CryptoKey>>();
+const SIGNATURE_BYTES = 32;
+const SIGNATURE_B64URL_LENGTH = 43;
 
 export type GuestSession = { id: string; expiresAt: number; setCookie?: string };
 export type GuestBuild = {
@@ -39,10 +41,23 @@ function base64url(bytes: Uint8Array) {
 }
 
 function fromBase64url(value: string) {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) throw new FinalsError("This guest continuation is invalid: base64url", 400);
+  if (!/^[A-Za-z0-9_-]+$/.test(value) || value.length % 4 === 1)
+    throw new FinalsError("This guest continuation is invalid: base64url", 400);
   const padded = value.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - value.length % 4) % 4);
   const binary = atob(padded);
-  return Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  if (base64url(bytes) !== value)
+    throw new FinalsError("This guest continuation is invalid: base64url", 400);
+  return bytes;
+}
+
+function signatureBytes(signature: string) {
+  if (signature.length !== SIGNATURE_B64URL_LENGTH)
+    throw new FinalsError("This guest data is invalid.", 400);
+  const bytes = fromBase64url(signature);
+  if (bytes.byteLength !== SIGNATURE_BYTES)
+    throw new FinalsError("This guest data is invalid.", 400);
+  return bytes;
 }
 
 function canonical(value: unknown): string {
@@ -84,22 +99,26 @@ async function mac(domain: string, value: string) {
   return new Uint8Array(await crypto.subtle.sign("HMAC", await key(domain), encoder.encode(value)));
 }
 
-async function verified(domain: string, value: string, signature: string) {
+// Verification seam supporting primary key and optional previous key for zero-downtime rotation.
+async function verifyMac(domain: string, value: Uint8Array<ArrayBuffer>, signature: Uint8Array<ArrayBuffer>) {
   const primaryKey = await key(domain);
-  let signatureBytes: ReturnType<typeof fromBase64url>;
   try {
-    signatureBytes = fromBase64url(signature);
-  } catch {
-    return false;
-  }
-  const encoded = encoder.encode(value);
-  try {
-    if (await crypto.subtle.verify("HMAC", primaryKey, signatureBytes, encoded)) return true;
+    if (await crypto.subtle.verify("HMAC", primaryKey, signature, value)) return true;
     const rotatedKey = await previousKey(domain);
-    return rotatedKey ? await crypto.subtle.verify("HMAC", rotatedKey, signatureBytes, encoded) : false;
+    return rotatedKey ? await crypto.subtle.verify("HMAC", rotatedKey, signature, value) : false;
   } catch {
     return false;
   }
+}
+
+async function verified(domain: string, value: string, signature: string) {
+  let parsedSignature: ReturnType<typeof signatureBytes>;
+  try {
+    parsedSignature = signatureBytes(signature);
+  } catch {
+    return false;
+  }
+  return verifyMac(domain, encoder.encode(value), parsedSignature);
 }
 
 function cookie(request: Request) {
@@ -157,20 +176,34 @@ async function signPayload<T extends object>(domain: string, payload: T, maxByte
   return base64url(encoder.encode(text)) + "." + signature;
 }
 
-async function verifyPayload<T extends object>(domain: string, token: string, maxBytes: number): Promise<T> {
-  if (token.length > maxBytes * 2 || token.split(".").length !== 2)
-    throw new FinalsError("This guest data is too large or invalid.", 413);
-  const [body, signature] = token.split(".");
+type VerifiedPayload<T extends object> = {
+  payload: T;
+  canonicalToken: string;
+};
+
+async function verifyPayload<T extends object>(domain: string, token: string, maxBytes: number): Promise<VerifiedPayload<T>> {
+  if (token.length > maxBytes * 2)
+    throw new FinalsError("This guest data is too large.", 413);
+  const parts = token.split(".");
+  if (parts.length !== 2)
+    throw new FinalsError("This guest data is invalid.", 400);
+  const [body, signature] = parts;
+  const parsedSignature = signatureBytes(signature);
+  const bodyBytes = fromBase64url(body);
+  if (bodyBytes.byteLength > maxBytes)
+    throw new FinalsError("This guest data is too large.", 413);
+  if (!await verifyMac(domain, bodyBytes, parsedSignature))
+    throw new FinalsError("This guest data could not be verified.", 403);
   let parsed: Record<string, unknown>;
-  try { parsed = safeParseJson(fromBase64url(body)); }
+  try { parsed = safeParseJson(bodyBytes); }
   catch (error) {
     if (isFinalsError(error)) throw error;
     throw new FinalsError("This guest data is invalid.", 400);
   }
-  const text = canonical(parsed);
-  if (!await verified(domain, text, signature)) throw new FinalsError("This guest data could not be verified.", 403);
-  if (encoder.encode(text).byteLength > maxBytes) throw new FinalsError("This guest data is too large.", 413);
-  return parsed as T;
+  return {
+    payload: parsed as T,
+    canonicalToken: `${base64url(bodyBytes)}.${base64url(parsedSignature)}`,
+  };
 }
 
 export function guestQuotaId(session: GuestSession) {
@@ -181,27 +214,35 @@ export async function signGuestBuild(build: GuestBuild) {
   return signPayload("guest-continuation-v1", build, 900_000);
 }
 
-export async function verifyGuestBuildForImport(token: string, course: string) {
-  const build = await verifyPayload<GuestBuild>("guest-continuation-v1", token, 900_000);
+export async function verifyGuestBuildForImportWithToken(token: string, course: string) {
+  const { payload: build, canonicalToken } = await verifyPayload<GuestBuild>("guest-continuation-v1", token, 900_000);
   if (build.version !== 1 || build.course !== course || Date.now() >= build.expiresAt ||
     !build.state || typeof build.title !== "string")
     throw new FinalsError("This guest draft expired or is invalid.", 403);
-  return build;
+  return { build, canonicalToken };
+}
+
+export async function verifyGuestBuildForImport(token: string, course: string) {
+  return (await verifyGuestBuildForImportWithToken(token, course)).build;
+}
+
+export async function verifyGuestBuildWithToken(token: string, course: string, session: GuestSession) {
+  const verifiedBuild = await verifyGuestBuildForImportWithToken(token, course);
+  if (verifiedBuild.build.session !== session.id)
+    throw new FinalsError("This guest draft belongs to another session.", 403);
+  return verifiedBuild;
 }
 
 export async function verifyGuestBuild(token: string, course: string, session: GuestSession) {
-  const build = await verifyGuestBuildForImport(token, course);
-  if (build.session !== session.id)
-    throw new FinalsError("This guest draft belongs to another session.", 403);
-  return build;
+  return (await verifyGuestBuildWithToken(token, course, session)).build;
 }
 
 export async function signGuestExamArtifact(artifact: GuestExamArtifact) {
   return signPayload("guest-durable-exam-artifact-v1", artifact, 1_000_000);
 }
 
-export async function verifyGuestExamArtifact(token: string, course?: string) {
-  const artifact = await verifyPayload<GuestExamArtifact>("guest-durable-exam-artifact-v1", token, 1_000_000);
+export async function verifyGuestExamArtifactWithToken(token: string, course?: string) {
+  const { payload: artifact, canonicalToken } = await verifyPayload<GuestExamArtifact>("guest-durable-exam-artifact-v1", token, 1_000_000);
   const calculations = artifact.questions?.filter((question) => question.fields?.length).length ?? -1;
   const multipleChoice = artifact.questions ? artifact.questions.length - calculations : -1;
   if (artifact.version !== 1 || artifact.kind !== "p2-finals-guest-exam" ||
@@ -218,7 +259,11 @@ export async function verifyGuestExamArtifact(token: string, course?: string) {
       (question.provenance !== undefined && question.provenance !== "general-knowledge" && question.provenance !== "course-evidence")) ||
     !artifact.title || artifact.title.length > 80)
     throw new FinalsError("This guest exam artifact is invalid.", 400);
-  return artifact;
+  return { artifact, canonicalToken };
+}
+
+export async function verifyGuestExamArtifact(token: string, course?: string) {
+  return (await verifyGuestExamArtifactWithToken(token, course)).artifact;
 }
 
 export function guestExamArtifact(id: string, course: string, title: string, state: BuildState): GuestExamArtifact {
