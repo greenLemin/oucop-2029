@@ -112,6 +112,14 @@ type FixtureState = {
   releaseDeferredPending?: () => void;
   finishProvider?: () => void;
   completeSavesSent: number;
+  completionCalls: number;
+  classifierCalls: number;
+  historyIndexWrites: number;
+  deferIndexEmbedding: boolean;
+  indexEmbeddingStarted: number;
+  releaseIndexEmbedding?: () => void;
+  failIndexEmbedding: boolean;
+  lastIndexEmbeddingSignal?: AbortSignal | null;
 };
 
 const state: FixtureState = {
@@ -138,6 +146,13 @@ const state: FixtureState = {
   deferPending: false,
   deferredPendingStarted: 0,
   completeSavesSent: 0,
+  completionCalls: 0,
+  classifierCalls: 0,
+  historyIndexWrites: 0,
+  deferIndexEmbedding: false,
+  indexEmbeddingStarted: 0,
+  failIndexEmbedding: false,
+  lastIndexEmbeddingSignal: null,
 };
 
 function makeR2Bucket() {
@@ -483,7 +498,10 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     });
     return ok([], 1);
   }
-  if (sql.startsWith("INSERT INTO chat_history_vectors")) return ok([], 1);
+  if (sql.startsWith("INSERT INTO chat_history_vectors")) {
+    state.historyIndexWrites++;
+    return ok([], 1);
+  }
   if (sql.startsWith("INSERT INTO chat_message_reasoning")) return ok([], 1);
   if (sql.startsWith("UPDATE chat_messages SET text=")) {
     const [text, status, , , citations, usage, quizEligible, assistantId, threadId, runId] = args;
@@ -608,6 +626,7 @@ const bundled = await build({
     contents: `
       export { startRun } from './lib/chat/runs';
       export { beginRun, cancelRun } from './lib/chat/store';
+      export { runWithWaitUntil } from './lib/worker-context';
       export { manifestDigest } from './lib/finals/corpus';
       export { selectDeterministicVectorShards } from './lib/chat/retrieval';
       export { admitProviderCall, releaseProviderCall } from './lib/finals/ai-admission';
@@ -682,6 +701,7 @@ try {
     startRun,
     beginRun,
     cancelRun,
+    runWithWaitUntil,
     manifestDigest,
     selectDeterministicVectorShards,
     admitProviderCall,
@@ -700,6 +720,7 @@ try {
     startRun(request: Request, owner: string, threadId: string, options: Record<string, unknown>, tutor?: Record<string, unknown>): Promise<Response>;
     beginRun(owner: string, threadId: string, input: Record<string, unknown>, existingThread?: unknown, guest?: boolean, beforeWrite?: () => Promise<void>): Promise<unknown>;
     cancelRun(owner: string, threadId: string, runId: string): Promise<void>;
+    runWithWaitUntil<T>(waitUntilFn: (promise: Promise<unknown>) => void, fn: () => T): T;
     manifestDigest(data: unknown): Promise<string>;
     selectDeterministicVectorShards<T>(shards: readonly T[], limit?: number): T[];
     admitProviderCall(input: { user: string; pool: string; clientIp?: string }): Promise<string>;
@@ -759,12 +780,37 @@ try {
       }
     }
     if (urlString.includes("/embeddings")) {
-      return Response.json({ data: [{ index: 0, embedding: Array.from({ length: 256 }, () => 0.05) }] });
+      const parsed = JSON.parse(bodyText || "{}") as { input?: string[] };
+      const count = Array.isArray(parsed.input) ? parsed.input.length : 1;
+      const isHistoryIndex = count >= 2;
+      if (isHistoryIndex) {
+        state.lastIndexEmbeddingSignal = init?.signal ?? null;
+        if (state.failIndexEmbedding) {
+          return new Response(JSON.stringify({ error: { message: "embedding failed" } }), {
+            status: 500,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (state.deferIndexEmbedding) {
+          state.indexEmbeddingStarted++;
+          await new Promise<void>((resolve) => {
+            state.releaseIndexEmbedding = resolve;
+          });
+        }
+      }
+      return Response.json({
+        data: Array.from({ length: count }, (_, index) => ({
+          index,
+          embedding: Array.from({ length: 256 }, () => 0.05),
+        })),
+      });
     }
     if (urlString.includes("/chat/completions")) {
+      state.completionCalls++;
       const body = JSON.parse(bodyText || "{}") as { messages?: { content?: unknown }[] };
       const firstText = JSON.stringify(body.messages?.[0]?.content ?? "");
       if (firstText.includes("Classify the supplied answer")) {
+        state.classifierCalls++;
         return new Response(sse([{ content: '{"eligible":false}', finish: "stop" }]), {
           status: 200,
           headers: { "Content-Type": "text/event-stream" },
@@ -911,6 +957,23 @@ try {
     state.releaseDeferredPending = undefined;
     state.finishProvider = undefined;
     state.completeSavesSent = 0;
+    state.completionCalls = 0;
+    state.classifierCalls = 0;
+    state.historyIndexWrites = 0;
+    state.deferIndexEmbedding = false;
+    state.indexEmbeddingStarted = 0;
+    state.releaseIndexEmbedding = undefined;
+    state.failIndexEmbedding = false;
+    state.lastIndexEmbeddingSignal = null;
+  }
+
+  async function drainBackground(tasks: Promise<unknown>[]) {
+    let cursor = 0;
+    while (cursor < tasks.length) {
+      const batch = tasks.slice(cursor);
+      cursor = tasks.length;
+      await Promise.all(batch);
+    }
   }
 
   async function runTurn(input: {
@@ -940,34 +1003,42 @@ try {
     });
     let budgetFinal = 0;
     let actualOutbound = 0;
-    await runWithSubrequestBudget(async () => {
-      const callId = await admitProviderCall({
-        user: owner,
-        pool: input.course ? "tutor" : "private-chat",
-      });
-      const response = await startRun(
-        request,
-        owner,
-        threadId,
-        {
-          id: runId,
-          text: "Explain the unique evidence marker",
-          model: "deepseek",
-          effort: "low",
-          attachmentIds: (input.attachments ?? []).map((attachment) => attachment.id),
-        },
-        input.course
-          ? { course: input.course, title: `Course ${input.course}`, user: owner, guest: false }
-          : undefined,
-      );
-      await releaseProviderCall(callId);
-      const body = await response.text();
-      assert.ok(!body.includes("event: error"), `${input.label}: stream errored: ${body.slice(-500)}`);
-      assert.ok(body.includes("event: done"), `${input.label}: stream did not complete`);
-      state.lastBody = body;
-      budgetFinal = subrequestCount();
-      actualOutbound = state.outbound;
-    });
+    const backgroundTasks: Promise<unknown>[] = [];
+    await runWithWaitUntil(
+      (promise) => backgroundTasks.push(promise),
+      () =>
+        runWithSubrequestBudget(async () => {
+          const callId = await admitProviderCall({
+            user: owner,
+            pool: input.course ? "tutor" : "private-chat",
+          });
+          const response = await startRun(
+            request,
+            owner,
+            threadId,
+            {
+              id: runId,
+              text: "Explain the unique evidence marker",
+              model: "deepseek",
+              effort: "low",
+              attachmentIds: (input.attachments ?? []).map((attachment) => attachment.id),
+            },
+            input.course
+              ? { course: input.course, title: `Course ${input.course}`, user: owner, guest: false }
+              : undefined,
+          );
+          await releaseProviderCall(callId);
+          const body = await response.text();
+          assert.ok(!body.includes("event: error"), `${input.label}: stream errored: ${body.slice(-500)}`);
+          assert.ok(body.includes("event: done"), `${input.label}: stream did not complete`);
+          await drainBackground(backgroundTasks);
+          state.lastBody = body;
+          budgetFinal = subrequestCount();
+          actualOutbound = state.outbound;
+        }),
+    );
+    assert.equal(state.completionCalls, 1, `${input.label}: substantive turn must make exactly 1 completion call`);
+    assert.equal(state.classifierCalls, 0, `${input.label}: post-stream quiz classifier LLM call must not run`);
     assert.ok(actualOutbound > 0);
     assert.equal(budgetFinal, actualOutbound, `${input.label}: real instrumentation count must match actual outbound requests`);
     assert.ok(actualOutbound < SUBREQUEST_LIMIT, `${input.label}: ${actualOutbound} subrequests must stay below 50`);
@@ -1401,39 +1472,45 @@ try {
     }) as unknown as typeof setTimeout;
     globalThis.setTimeout = scaledSetTimeout;
     try {
-      await runWithSubrequestBudget(async () => {
-        const callId = await admitProviderCall({ user: owner, pool: "tutor" });
-        const request = new Request("https://example.test/api/chat/runs", { method: "POST", body: JSON.stringify({ id: runId }) });
-        const response = await startRun(
-          request,
-          owner,
-          threadId,
-          {
-            id: runId,
-            text: "Explain the unique evidence marker",
-            model: "deepseek",
-            effort: "low",
-          },
-          { course: course.id, title: `Course ${course.id}`, user: "owner-race", guest: false },
-        );
-        const bodyPromise = response.text();
-        await releaseProviderCall(callId);
-        const deadline = Date.now() + 2_000;
-        while (Date.now() < deadline && state.deferredPendingStarted < 1) {
-          await new Promise((resolve) => realSetTimeout(resolve, 5));
-        }
-        assert.ok(state.deferredPendingStarted >= 1, "in-flight pending heartbeat should start");
-        assert.equal(state.completeSavesSent, 0, "complete save must wait for in-flight heartbeat");
-        state.finishProvider?.();
-        await new Promise((resolve) => realSetTimeout(resolve, 60));
-        assert.equal(state.completeSavesSent, 0, "finalization awaits deferred heartbeat");
-        state.releaseDeferredPending?.();
-        const body = await bodyPromise;
-        assert.ok(!body.includes("event: error"), "deferred heartbeat must not emit a bogus error");
-        assert.ok(body.includes("event: done"), "done event must still be emitted");
-        assert.equal(state.runs.get(runId)?.status, "complete");
-        assert.equal(state.messages.get(state.runs.get(runId)!.assistantId)?.status, "complete");
-      });
+      const backgroundTasks: Promise<unknown>[] = [];
+      await runWithWaitUntil(
+        (promise) => backgroundTasks.push(promise),
+        () =>
+          runWithSubrequestBudget(async () => {
+            const callId = await admitProviderCall({ user: owner, pool: "tutor" });
+            const request = new Request("https://example.test/api/chat/runs", { method: "POST", body: JSON.stringify({ id: runId }) });
+            const response = await startRun(
+              request,
+              owner,
+              threadId,
+              {
+                id: runId,
+                text: "Explain the unique evidence marker",
+                model: "deepseek",
+                effort: "low",
+              },
+              { course: course.id, title: `Course ${course.id}`, user: "owner-race", guest: false },
+            );
+            const bodyPromise = response.text();
+            await releaseProviderCall(callId);
+            const deadline = Date.now() + 2_000;
+            while (Date.now() < deadline && state.deferredPendingStarted < 1) {
+              await new Promise((resolve) => realSetTimeout(resolve, 5));
+            }
+            assert.ok(state.deferredPendingStarted >= 1, "in-flight pending heartbeat should start");
+            assert.equal(state.completeSavesSent, 0, "complete save must wait for in-flight heartbeat");
+            state.finishProvider?.();
+            await new Promise((resolve) => realSetTimeout(resolve, 60));
+            assert.equal(state.completeSavesSent, 0, "finalization awaits deferred heartbeat");
+            state.releaseDeferredPending?.();
+            const body = await bodyPromise;
+            await drainBackground(backgroundTasks);
+            assert.ok(!body.includes("event: error"), "deferred heartbeat must not emit a bogus error");
+            assert.ok(body.includes("event: done"), "done event must still be emitted");
+            assert.equal(state.runs.get(runId)?.status, "complete");
+            assert.equal(state.messages.get(state.runs.get(runId)!.assistantId)?.status, "complete");
+          }),
+      );
     } finally {
       globalThis.setTimeout = realSetTimeout;
       state.providerMode = "fast";
@@ -1526,8 +1603,242 @@ try {
   assert.match(retrievalSource, /chunkLookupStatements/);
   assert.match(storageGcSource, /isCorpusSnapshotKey/);
 
+  // 12. SSE stream closes immediately after done (before indexHistory completes),
+  // quizEligible is populated locally with 0 classifier calls, and indexHistory
+  // runs in waitUntil with a detached signal.
+  {
+    state.courses.length = 0;
+    const [course] = await addCourses("bg-index", 1);
+    const owner = `tutor:${course.id}:account:owner-bg`;
+    const threadId = "thread-bg-index";
+    const runId = crypto.randomUUID();
+    state.attachments = [];
+    state.chunks = [];
+    state.lookupChunks = [];
+    state.shards = [];
+    seedThread(owner, threadId);
+    state.providerMode = "fast";
+    resetCounters();
+    state.deferIndexEmbedding = true;
+    const backgroundTasks: Promise<unknown>[] = [];
+    const controller = new AbortController();
+    await runWithWaitUntil(
+      (promise) => backgroundTasks.push(promise),
+      () =>
+        runWithSubrequestBudget(async () => {
+          const request = new Request("https://example.test/api/chat/runs", {
+            method: "POST",
+            body: JSON.stringify({ id: runId }),
+            signal: controller.signal,
+          });
+          const response = await startRun(
+            request,
+            owner,
+            threadId,
+            {
+              id: runId,
+              text: "Explain the unique evidence marker",
+              model: "deepseek",
+              effort: "low",
+            },
+            { course: course.id, title: `Course ${course.id}`, user: "owner-bg", guest: false },
+          );
+          const body = await response.text();
+          assert.ok(body.includes("event: done"), "stream must emit done before indexHistory resolves");
+          const doneMatch = /event: done\ndata: (.+)\n/.exec(body);
+          assert.ok(doneMatch, "done event payload must be present");
+          const doneData = JSON.parse(doneMatch[1]) as { message?: { quizEligible?: boolean; status?: string } };
+          assert.equal(doneData.message?.status, "complete");
+          assert.equal(doneData.message?.quizEligible, true, "substantive cited answer must be quizEligible locally");
+          assert.equal(state.completionCalls, 1, "substantive turn must invoke exactly 1 completion");
+          assert.equal(state.classifierCalls, 0, "no post-stream classifier completion call");
+          assert.equal(state.historyIndexWrites, 0, "stream closed before background indexHistory finished");
+          // Abort the request signal after stream close; detached indexHistory signal must remain active.
+          controller.abort();
+          const deadline = Date.now() + 2_000;
+          while (Date.now() < deadline && state.indexEmbeddingStarted < 1) {
+            await new Promise((resolve) => realSetTimeout(resolve, 5));
+          }
+          assert.equal(state.indexEmbeddingStarted, 1, "indexHistory must start in waitUntil");
+          assert.ok(state.lastIndexEmbeddingSignal, "indexHistory must pass an AbortSignal");
+          assert.equal(
+            state.lastIndexEmbeddingSignal?.aborted,
+            false,
+            "indexHistory signal must be detached from request.signal",
+          );
+          state.releaseIndexEmbedding?.();
+          await drainBackground(backgroundTasks);
+          assert.equal(state.historyIndexWrites, 2, "background indexHistory upserted user and assistant vectors via waitUntil");
+          assert.ok(subrequestCount() <= SUBREQUEST_TARGET, `total subrequests ${subrequestCount()} <= ${SUBREQUEST_TARGET}`);
+        }),
+    );
+  }
+
+  // 13. Background indexHistory failure is silent and never fails the completed turn.
+  {
+    state.courses.length = 0;
+    const [course] = await addCourses("bg-fail", 1);
+    const owner = `tutor:${course.id}:account:owner-bg-fail`;
+    const threadId = "thread-bg-fail";
+    const runId = crypto.randomUUID();
+    seedThread(owner, threadId);
+    state.providerMode = "fast";
+    resetCounters();
+    state.failIndexEmbedding = true;
+    const backgroundTasks: Promise<unknown>[] = [];
+    await runWithWaitUntil(
+      (promise) => backgroundTasks.push(promise),
+      () =>
+        runWithSubrequestBudget(async () => {
+          const request = new Request("https://example.test/api/chat/runs", {
+            method: "POST",
+            body: JSON.stringify({ id: runId }),
+          });
+          const response = await startRun(
+            request,
+            owner,
+            threadId,
+            {
+              id: runId,
+              text: "Explain the unique evidence marker",
+              model: "deepseek",
+              effort: "low",
+            },
+            { course: course.id, title: `Course ${course.id}`, user: "owner-bg-fail", guest: false },
+          );
+          const body = await response.text();
+          assert.ok(body.includes("event: done"));
+          assert.ok(!body.includes("event: error"));
+          await drainBackground(backgroundTasks);
+          assert.equal(state.historyIndexWrites, 0, "failed embedding skips vector write silently");
+          assert.equal(state.runs.get(runId)?.status, "complete");
+        }),
+    );
+  }
+
+  // 14. Background indexHistory is skipped cleanly when remainingSubrequests() < 4.
+  {
+    state.courses.length = 0;
+    const [course] = await addCourses("bg-budget", 1);
+    const owner = `tutor:${course.id}:account:owner-bg-budget`;
+    const threadId = "thread-bg-budget";
+    const runId = crypto.randomUUID();
+    seedThread(owner, threadId);
+    state.providerMode = "fast";
+    resetCounters();
+    const backgroundTasks: Promise<unknown>[] = [];
+    await runWithWaitUntil(
+      (promise) => backgroundTasks.push(promise),
+      () =>
+        runWithSubrequestBudget(async () => {
+          // Pre-consume budget so fewer than 4 subrequests remain after save("complete").
+          // A single-course tutor turn uses ~8 subrequests before indexHistory in this fixture;
+          // adding 37 puts post-save count at ~45 (remaining = 3 < 4).
+          trackSubrequest(37);
+          const request = new Request("https://example.test/api/chat/runs", {
+            method: "POST",
+            body: JSON.stringify({ id: runId }),
+          });
+          const response = await startRun(
+            request,
+            owner,
+            threadId,
+            {
+              id: runId,
+              text: "Explain the unique evidence marker",
+              model: "deepseek",
+              effort: "low",
+            },
+            { course: course.id, title: `Course ${course.id}`, user: "owner-bg-budget", guest: false },
+          );
+          const body = await response.text();
+          assert.ok(body.includes("event: done"));
+          await drainBackground(backgroundTasks);
+          assert.equal(state.historyIndexWrites, 0, "indexHistory must be skipped when remainingSubrequests < 4");
+          assert.ok(subrequestCount() <= SUBREQUEST_TARGET, `budget stayed within target (${subrequestCount()})`);
+        }),
+    );
+  }
+
+  // 15. Client disconnect after streamCompletion returns finish === "stop" does not
+  // persist the completed answer as "cancelled".
+  {
+    state.courses.length = 0;
+    const [course] = await addCourses("disconnect-complete", 1);
+    const owner = `tutor:${course.id}:account:owner-disc`;
+    const threadId = "thread-disconnect-complete";
+    const runId = crypto.randomUUID();
+    seedThread(owner, threadId);
+    state.providerMode = "deferredComplete";
+    resetCounters();
+    state.deferPending = true;
+    const backgroundTasks: Promise<unknown>[] = [];
+    const controller = new AbortController();
+    const scaledSetTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+      if (typeof timeout === "number" && timeout >= 4_000) {
+        return realSetTimeout(handler as (...values: unknown[]) => void, 20, ...args);
+      }
+      return realSetTimeout(handler as (...values: unknown[]) => void, timeout, ...args);
+    }) as unknown as typeof setTimeout;
+    globalThis.setTimeout = scaledSetTimeout;
+    try {
+      await runWithWaitUntil(
+        (promise) => backgroundTasks.push(promise),
+        () =>
+          runWithSubrequestBudget(async () => {
+            const request = new Request("https://example.test/api/chat/runs", {
+              method: "POST",
+              body: JSON.stringify({ id: runId }),
+              signal: controller.signal,
+            });
+            const response = await startRun(
+              request,
+              owner,
+              threadId,
+              {
+                id: runId,
+                text: "Explain the unique evidence marker",
+                model: "deepseek",
+                effort: "low",
+              },
+              { course: course.id, title: `Course ${course.id}`, user: "owner-disc", guest: false },
+            );
+            const bodyPromise = response.text().catch(() => "");
+            const deadline = Date.now() + 2_000;
+            while (Date.now() < deadline && state.deferredPendingStarted < 1) {
+              await new Promise((resolve) => realSetTimeout(resolve, 5));
+            }
+            assert.ok(state.deferredPendingStarted >= 1);
+            // Finish streamCompletion with finish === "stop", then immediately disconnect
+            // while drainHeartbeat() is still waiting on the deferred pending save.
+            state.finishProvider?.();
+            await new Promise((resolve) => realSetTimeout(resolve, 40));
+            controller.abort();
+            await new Promise((resolve) => realSetTimeout(resolve, 20));
+            state.releaseDeferredPending?.();
+            await bodyPromise;
+            await drainBackground(backgroundTasks);
+            assert.equal(
+              state.runs.get(runId)?.status,
+              "complete",
+              "disconnect after finish=stop must persist run as complete, not cancelled",
+            );
+            assert.equal(
+              state.messages.get(state.runs.get(runId)!.assistantId)?.status,
+              "complete",
+              "disconnect after finish=stop must persist message as complete, not cancelled",
+            );
+          }),
+      );
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+      state.providerMode = "fast";
+      state.deferPending = false;
+    }
+  }
+
   console.log(
-    `Chat subrequest, recall determinism, heartbeat/cancellation race, beginRun rejection, and dual-FTS/purpose checks passed (warm chat=${warmChatTotal}, attachment=${attachmentTotal}, target<=${SUBREQUEST_TARGET}).`,
+    `Chat subrequest, recall determinism, heartbeat/cancellation race, beginRun rejection, post-stream waitUntil/disconnect, and dual-FTS/purpose checks passed (warm chat=${warmChatTotal}, attachment=${attachmentTotal}, target<=${SUBREQUEST_TARGET}).`,
   );
 } finally {
   globalThis.setTimeout = realSetTimeout;
