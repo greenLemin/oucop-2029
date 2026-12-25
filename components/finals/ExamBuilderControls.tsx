@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { Search } from "lucide-react";
+import { commitNumericDraft, parseNumericDraft } from "@/lib/finals/exam-builder-state";
 import type { CustomFocus } from "@/lib/finals/custom-types";
 import type { Objective } from "@/lib/finals/types";
 
@@ -51,6 +52,8 @@ export function ExamBuilderControls({
   onCalculationsChange: (nextCalculations: number) => void;
 }) {
   const [focusSearch, setFocusSearch] = useState("");
+  const [totalDraft, setTotalDraft] = useState<{ synced: number; value: string } | null>(null);
+  const [calcDraft, setCalcDraft] = useState<{ synced: number; value: string } | null>(null);
   const topics = useMemo(
     () => [...new Set(objectives.map(({ topic }) => topic))],
     [objectives],
@@ -59,6 +62,12 @@ export function ExamBuilderControls({
   const safeLimit = Math.max(1, limit);
   const boundedTotal = Math.max(1, Math.min(total || 1, safeLimit));
   const boundedCalculations = Math.max(0, Math.min(calculations || 0, boundedTotal));
+  const totalValue =
+    totalDraft && totalDraft.synced === boundedTotal ? totalDraft.value : String(boundedTotal);
+  const calcValue =
+    calcDraft && calcDraft.synced === boundedCalculations
+      ? calcDraft.value
+      : String(boundedCalculations);
 
   const query = focusSearch.trim().toLowerCase();
   const matchingTopics = useMemo(
@@ -104,13 +113,21 @@ export function ExamBuilderControls({
             min={1}
             max={safeLimit}
             step={1}
-            value={boundedTotal}
+            value={totalValue}
             onChange={(event) => {
-              const parsed = Number.parseInt(event.target.value, 10);
-              const clamped = Number.isFinite(parsed)
-                ? Math.max(1, Math.min(safeLimit, parsed))
-                : 1;
-              onTotalChange(clamped);
+              const next = parseNumericDraft(event.target.value, 1, safeLimit);
+              if (next.value !== null) {
+                setTotalDraft({ synced: next.value, value: next.draft });
+                if (next.value !== boundedTotal) onTotalChange(next.value);
+              } else {
+                setTotalDraft({ synced: boundedTotal, value: next.draft });
+              }
+            }}
+            onBlur={() => {
+              if (!totalDraft) return;
+              const committed = commitNumericDraft(totalDraft.value, 1, safeLimit);
+              setTotalDraft(null);
+              if (committed !== boundedTotal) onTotalChange(committed);
             }}
           />
         </label>
@@ -120,15 +137,25 @@ export function ExamBuilderControls({
             Calculation questions
             <input
               type="number"
+              inputMode="numeric"
               min={0}
               max={boundedTotal}
-              value={boundedCalculations}
+              step={1}
+              value={calcValue}
               onChange={(event) => {
-                const parsed = Number.parseInt(event.target.value, 10);
-                const clamped = Number.isFinite(parsed)
-                  ? Math.max(0, Math.min(boundedTotal, parsed))
-                  : 0;
-                onCalculationsChange(clamped);
+                const next = parseNumericDraft(event.target.value, 0, boundedTotal);
+                if (next.value !== null) {
+                  setCalcDraft({ synced: next.value, value: next.draft });
+                  if (next.value !== boundedCalculations) onCalculationsChange(next.value);
+                } else {
+                  setCalcDraft({ synced: boundedCalculations, value: next.draft });
+                }
+              }}
+              onBlur={() => {
+                if (!calcDraft) return;
+                const committed = commitNumericDraft(calcDraft.value, 0, boundedTotal);
+                setCalcDraft(null);
+                if (committed !== boundedCalculations) onCalculationsChange(committed);
               }}
             />
           </label>

@@ -2,12 +2,12 @@
 
 import { useState } from "react";
 import { Check } from "lucide-react";
+import { applyBlueprintPreset, type BlueprintSettings } from "@/lib/finals/exam-builder-state";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { DocumentSummary, Objective } from "@/lib/finals/types";
 import { sourceLink } from "@/lib/finals/links";
 import styles from "./ExamBlueprint.module.css";
 
-type BlueprintSettings = CustomSettings & { preset?: string; difficulty?: "foundational" | "applied" | "challenging" | "mixed"; documentIds?: string[] };
 type Props = {
   course: string; documents: DocumentSummary[]; coverage: { id: string; answered: number; correct: number }[];
   total: number; calculations: number; objectives: Objective[]; settings: CustomSettings;
@@ -36,29 +36,7 @@ export function ExamBlueprint({ course, documents, coverage, total, calculations
   const safeCalc = Math.max(0, Math.min(safeTotal, Number.isFinite(calculations) ? calculations : 0));
 
   function preset(name: string) {
-    const next: BlueprintSettings = { ...settings, preset: name };
-    if (name === "quick" || name === "weak" || name === "challenge") {
-      next.total = name === "quick" ? 5 : 10;
-      next.multipleChoice = next.total;
-      next.calculations = 0;
-      next.mode = "study";
-      next.minutes = undefined;
-      next.difficulty = name === "challenge" ? "challenging" : "mixed";
-      next.focus = name === "weak" && weak.length ? { kind: "objectives", ids: weak.map(({ id }) => id) } : { kind: "all" };
-    } else if (name === "simulation") {
-      next.mode = "exam";
-      next.difficulty = "mixed";
-      const formats: Record<string, [number, number, number?]> = {
-        "pharmacokinetics": [34, 11, 120], "pharmacy-practice-iii": [50, 7],
-        "pharmaceutical-biotechnology": [50, 0], "principles-of-drug-action-ii": [50, 0, 100],
-        "pharmaceutical-care-i-health-module": [65, 0], "public-health-policy": [50, 0],
-      };
-      const format = formats[course];
-      if (format) { next.total = format[0]; next.calculations = format[1]; next.multipleChoice = format[0] - format[1]; next.minutes = format[2]; }
-      next.focus = { kind: "all" };
-      if (course === "pharmaceutical-care-i-health-module") { next.calculations = 0; next.multipleChoice = next.total; }
-    }
-    onChange(next);
+    onChange(applyBlueprintPreset(course, settings, name, weak.map(({ id }) => id)));
   }
 
   return <section className={styles.panel} aria-label="Exam blueprint">
@@ -92,6 +70,18 @@ export function ExamBlueprint({ course, documents, coverage, total, calculations
         {settings.mode === "study" ? "Immediate feedback" : "Feedback after submission"}
         {settings.minutes ? ` · ${settings.minutes} min` : ""}
         {` · ${estimateBuildTime(safeTotal)}`}
+        {selected.length > 0 && (
+          <>
+            {` · ${selected.length} ${selected.length === 1 ? "document" : "documents"} filtered `}
+            <button
+              type="button"
+              className="inline-action"
+              onClick={() => onChange({ ...settings, documentIds: undefined } as BlueprintSettings)}
+            >
+              Clear filters
+            </button>
+          </>
+        )}
       </span>
     </div>
     {teaching.length > 0 && <details className="builder-options">
@@ -100,7 +90,12 @@ export function ExamBlueprint({ course, documents, coverage, total, calculations
       <input type="search" aria-label="Search teaching materials" placeholder="Search materials" value={search} onChange={(event) => setSearch(event.target.value)} />
       <div className={styles.documents}>
         {filtered.map((document) => <div key={document.id}>
-          <label><input type="checkbox" checked={selected.includes(document.id)} onChange={() => onChange({ ...settings, preset: "custom", documentIds: selected.includes(document.id) ? selected.filter((id) => id !== document.id) : [...selected, document.id] } as BlueprintSettings)} /> <span>{document.title}<small>{document.group}</small></span></label>
+          <label><input type="checkbox" checked={selected.includes(document.id)} onChange={() => {
+            const nextDocumentIds = selected.includes(document.id)
+              ? selected.filter((id) => id !== document.id)
+              : [...selected, document.id];
+            onChange({ ...settings, preset: "custom", documentIds: nextDocumentIds.length ? nextDocumentIds : undefined } as BlueprintSettings);
+          }} /> <span>{document.title}<small>{document.group}</small></span></label>
           <a href={sourceLink(course, { documentId: document.id, page: null, label: document.title })} target="_blank" rel="noreferrer" aria-label={`Open ${document.title}`}>Open</a>
         </div>)}
         {!filtered.length && <p>No matching teaching materials.</p>}

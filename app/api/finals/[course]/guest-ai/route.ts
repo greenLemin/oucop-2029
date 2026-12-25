@@ -5,7 +5,7 @@ import { getAccount } from "@/app/account";
 import { admitGuestQuestionReport, refundGuestQuestionReport, saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
 import { findCourse, isInactiveCourseStub, loadCourseExam, loadDrillPool, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
-import { calculationObjectives } from "@/lib/finals/custom-capabilities";
+import { calculationObjectives, calculationTemplates } from "@/lib/finals/custom-capabilities";
 import { advanceGuestBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
 import { providerAttemptLimit } from "@/lib/finals/custom-types";
@@ -142,7 +142,8 @@ export async function GET(request: Request, context: Context) {
     const available = providerAvailable() && signingAvailable;
     return json({ available, generationReady: available,
       corpusReady, generationMode: corpusReady ? "grounded" : "hybrid",
-      calculationObjectives: calculationObjectives(course) });
+      calculationObjectives: calculationObjectives(course),
+      calculationTemplates: calculationTemplates(course) });
   } catch (error) { return errorResponse(error); }
 }
 
