@@ -1,13 +1,13 @@
 import { z } from "zod";
 import { rateLimitDigest } from "./ai-admission";
 import { gradedQuestion } from "./attempts";
-import { findCourse, loadAllQuestions, loadDrillPool, runWithCatalogRequestScope } from "./catalog";
+import { activeCourses, findCourse, isInactiveCourseStub, loadAllQuestions, loadDrillPool, runWithCatalogRequestScope } from "./catalog";
 import { isSharedQuestion } from "./question-subject";
 import { questionTeachingPages, retrieveEvidence, verifyTeachingQuote } from "./corpus";
 import { config, db, FinalsError, isFinalsError } from "./db";
 import { completeWithOu, OuError, parseOuJson } from "./ou-provider";
 import type { OuRequest } from "./ou-provider";
-import { loadQuestionCorrections, originalRevision, publicHealthRepair } from "./question-grading";
+import { loadQuestionCorrections, originalRevision } from "./question-grading";
 import type { CorrectionValue } from "./question-grading";
 import { quoteMatchesSource } from "./source-quote";
 import { modelProfiles, providerAvailable, recordCall } from "./tutor-ai";
@@ -220,6 +220,12 @@ async function processReport(report: Report, admission?: { user?: string; client
     .bind(lease, now + 45_000, now, report.id, now).first();
   if (!claim) return publicReport(await findReport(report.id));
 
+  async function clearProposal() {
+    await db().prepare(`DELETE FROM finals_report_proposals
+      WHERE report_id=? AND EXISTS (SELECT 1 FROM finals_question_reports WHERE id=? AND lease=?)`)
+      .bind(report.id, report.id, lease).run();
+  }
+
   async function finish(status: Status, detail: string) {
     await db().prepare(`UPDATE finals_question_reports SET status=?,detail=?,lease=NULL,lease_until=0,updated_at=?
       WHERE id=? AND lease=?`).bind(status, detail, Date.now(), report.id, lease).run();
@@ -227,6 +233,7 @@ async function processReport(report: Report, admission?: { user?: string; client
   }
 
   try {
+    await clearProposal();
     let basedOn = report.based_on;
     const latest = await latestQuestionRevision(report);
     if (latest.id !== basedOn) {
@@ -260,10 +267,9 @@ async function processReport(report: Report, admission?: { user?: string; client
         return publicReport(await findReport(report.id));
       }
       basedOn = rebased.based_on;
-      await db().prepare("DELETE FROM finals_report_proposals WHERE report_id=?").bind(report.id).run();
     }
     const catalog = findCourse(report.course);
-    if (!catalog) return finish("needs_owner", "Course material is unavailable.");
+    if (!catalog || isInactiveCourseStub(catalog.data)) return finish("needs_owner", "Course material is unavailable.");
     const scope: Scope = {
       course: catalog.id,
       user: admission?.user ?? report.reporter_id,
@@ -305,9 +311,10 @@ async function processReport(report: Report, admission?: { user?: string; client
     if (!decision.correction) return finish("no_change", "The AI review found course evidence supporting the current answer.");
     const prior: CorrectionValue = { answer: item.feedback.answer, rationale: item.feedback.rationale, sources: item.feedback.sources };
     const proposal: Proposal = { prior, revision: decision.correction, proofs: decision.proofs, basedOn };
-    await db().prepare(`INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)
+    await db().prepare(`INSERT INTO finals_report_proposals (report_id,proposal,created_at)
+      SELECT id,?,? FROM finals_question_reports WHERE id=? AND lease=?
       ON CONFLICT(report_id) DO UPDATE SET proposal=excluded.proposal,created_at=excluded.created_at`)
-      .bind(report.id, JSON.stringify(proposal), Date.now()).run();
+      .bind(JSON.stringify(proposal), Date.now(), report.id, lease).run();
     if (!report.subject || report.subject.startsWith("ai:") || config.FINALS_QUESTION_REPORT_AUTO !== "true")
       return finish("needs_owner", report.subject.startsWith("ai:") ? "Private guest question: suggestion available for inspection only." : "A proposed correction awaits owner approval.");
 
@@ -327,9 +334,11 @@ async function processReport(report: Report, admission?: { user?: string; client
         .bind("The answer or rationale was corrected from verified course pages.", timestamp, report.id, lease, correctionId),
     ]);
     const result = await findReport(report.id);
-    return result.lease === lease
-      ? finish("needs_owner", "The question changed while this report was being reviewed.")
-      : publicReport(result);
+    if (result.lease === lease) {
+      await clearProposal();
+      return finish("needs_owner", "The question changed while this report was being reviewed.");
+    }
+    return publicReport(result);
   } catch (cause) {
     console.warn("finals_question_report_failed", { course: report.course, type: cause instanceof Error ? cause.name : "unknown" });
     return finish("needs_owner", "Automatic review could not finish. The owner can retry.");
@@ -447,15 +456,48 @@ export async function rollbackQuestionReport(id: string) {
   return publicReport(next);
 }
 
+const probeCoursePriority = ["pharmacy-practice-iii"] as const;
+const excludedProbeDocKinds = new Set(["exam", "exam-key", "assignment-key", "scope-guide"]);
+
+function pickProbeQuestion(data: CourseData, pool: Question[]): Question | undefined {
+  const eligible = pool.filter((question) =>
+    !question.fields?.length &&
+    question.options.length >= 2 &&
+    question.answer !== undefined &&
+    choices.slice(0, question.options.length).includes(question.answer),
+  );
+  if (!eligible.length) return undefined;
+  const teachingDocs = new Set(
+    data.documents.filter((doc) => !excludedProbeDocKinds.has(doc.kind)).map(({ id }) => id),
+  );
+  return eligible.find((question) =>
+    question.sources.some((source) => Boolean(source.page) && teachingDocs.has(source.documentId)),
+  ) ?? eligible[0];
+}
+
 export async function probeQuestionReport(user: string) {
-  const course = findCourse(publicHealthRepair.course);
-  const question: Question | undefined = course && (await loadDrillPool(course.id, course.data)).find(({ id }) => id === publicHealthRepair.questionId);
-  if (!course || !question || !providerAvailable()) throw new FinalsError("Question review is unavailable.", 503);
+  if (!providerAvailable()) throw new FinalsError("Question review is unavailable.", 503);
+  const candidateIds = [...new Set([...probeCoursePriority, ...activeCourses.map(({ id }) => id)])];
+  let course: ReturnType<typeof findCourse>;
+  let question: Question | undefined;
+  for (const id of candidateIds) {
+    const candidate = findCourse(id);
+    if (!candidate || isInactiveCourseStub(candidate.data)) continue;
+    const picked = pickProbeQuestion(candidate.data, await loadDrillPool(candidate.id, candidate.data));
+    if (picked) {
+      course = candidate;
+      question = picked;
+      break;
+    }
+  }
+  if (!course || !question || !question.answer) throw new FinalsError("Question review is unavailable.", 503);
+  const wrongAnswer = choices.slice(0, question.options.length).find((choice) => choice !== question.answer);
+  if (!wrongAnswer) throw new FinalsError("Question review is unavailable.", 503);
   const scope = { course: course.id, data: course.data, customOnly: course.customOnly, user };
   try {
-    const decision = await reviewEvidence(scope, { question, feedback: { id: question.id, answer: "B", response: null, correct: false,
+    const decision = await reviewEvidence(scope, { question, feedback: { id: question.id, answer: wrongAnswer, response: null, correct: false,
       rationale: question.rationale, objectiveIds: question.objectiveIds, sources: question.sources } }, "answer_key");
-    if (decision?.correction?.answer !== publicHealthRepair.answer) throw new FinalsError("The provider check did not reach the expected verified correction.", 503);
+    if (decision?.correction?.answer !== question.answer) throw new FinalsError("The provider check did not reach the expected verified correction.", 503);
   } catch (cause) {
     if (isFinalsError(cause)) throw cause;
     if (cause instanceof OuError) throw new FinalsError("AI service check failed (" + cause.kind + ").", 503);
@@ -479,7 +521,7 @@ export async function questionReportStatus(scope: Scope, id: string, attemptId: 
 export async function inspectQuestionReport(id: string) {
   const row = await findReport(id);
   const catalog = findCourse(row.course);
-  if (!catalog) throw new FinalsError("This course is unavailable.", 404);
+  if (!catalog || isInactiveCourseStub(catalog.data)) throw new FinalsError("This course is unavailable.", 404);
   const scope = { course: catalog.id, user: row.reporter_id, data: catalog.data, customOnly: catalog.customOnly };
   const { question, feedback } = await reportItem(scope, row);
   const proposalRow = await db().prepare("SELECT proposal FROM finals_report_proposals WHERE report_id=?").bind(id).first<{proposal:string}>();

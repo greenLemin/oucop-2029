@@ -5,7 +5,7 @@ import { corpusStatus, embeddingProbe, importCorpus, indexEmbeddingBatch, retrie
 import { probeBuilderProfile } from "@/lib/finals/custom-generator";
 import { decideQuestionReport, inspectQuestionReport, listQuestionReports, probeQuestionReport, retryQuestionReport, rollbackQuestionReport } from "@/lib/finals/question-reports";
 import { generateTutorReply, recordCall } from "@/lib/finals/tutor-ai";
-import { fileAvailable, importPdf, verifyStoredPdf } from "@/lib/finals/files";
+import { availableFiles, importPdf, verifyStoredPdf } from "@/lib/finals/files";
 
 export const dynamic = "force-dynamic";
 
@@ -35,15 +35,14 @@ export async function GET(request: Request) {
       await requireOwner(request);
       const course = findCourse(search.get("course") ?? "");
       if (!course) throw new FinalsError("This course is unavailable.", 404);
-      const id = search.get("file");
-      const documents = id === null ? course.data.documents : course.data.documents.filter((doc) => doc.id === id);
-      if (!documents.length) throw new FinalsError("This course file is unavailable.", 404);
-      const files = [];
-      for (const doc of documents) files.push({ id: doc.id, verified: await verifyStoredPdf(course.id, doc) });
-      return json({ files });
+      const id = search.get("file")?.trim();
+      if (!id) throw new FinalsError("Specify a course file to verify.", 400);
+      const document = findDocument(course.data, id);
+      if (!document) throw new FinalsError("This course file is unavailable.", 404);
+      return json({ files: [{ id: document.id, verified: await verifyStoredPdf(course.id, document) }] });
     }
     const { course } = await access(request);
-    const files = await Promise.all(course.data.documents.map(async (doc) => ({ id: doc.id, available: await fileAvailable(course.id, doc) })));
+    const files = await availableFiles(course.id, course.data.documents);
     return json({ files, corpus: await corpusStatus(course.id) });
   } catch (error) {
     return errorResponse(error);
