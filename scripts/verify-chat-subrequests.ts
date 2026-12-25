@@ -1487,6 +1487,94 @@ try {
         Date.now = realDateNow;
       }
     }
+
+    // End-to-end replayRun timeout: when the 120s timer fires while budget
+    // remains, it must emit the timeout error event instead of closing silently.
+    {
+      const runId = crypto.randomUUID();
+      const userId = crypto.randomUUID();
+      const assistantId = crypto.randomUUID();
+      state.messages.set(userId, {
+        id: userId,
+        threadId,
+        parentId: null,
+        role: "user",
+        text: "Timeout replay prompt",
+        status: "complete",
+        citations: "[]",
+        usage: null,
+        quizEligible: 0,
+        payload: "{}",
+      });
+      state.messages.set(assistantId, {
+        id: assistantId,
+        threadId,
+        parentId: userId,
+        role: "assistant",
+        text: "",
+        status: "pending",
+        citations: "[]",
+        usage: null,
+        quizEligible: 0,
+        payload: "{}",
+      });
+      state.runs.set(runId, {
+        id: runId,
+        threadId,
+        owner,
+        assistantId,
+        status: "running",
+        updatedAt: Date.now(),
+        payload: "{}",
+      });
+      state.threads.get(threadId)!.activeRunId = runId;
+      resetCounters();
+      let timeoutHandler: (() => void) | undefined;
+      let timeoutFired = false;
+      globalThis.setTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
+        if (timeout === TURN_TIMEOUT_MS && typeof handler === "function") {
+          timeoutHandler = handler as () => void;
+          return realSetTimeout(() => {}, 60_000);
+        }
+        if (
+          typeof timeout === "number" &&
+          timeout >= REPLAY_MIN_MS &&
+          timeout < TURN_TIMEOUT_MS
+        ) {
+          if (!timeoutFired && timeoutHandler) {
+            timeoutFired = true;
+            realSetTimeout(timeoutHandler, 2);
+          }
+          return realSetTimeout(handler as (...values: unknown[]) => void, 2, ...args);
+        }
+        return realSetTimeout(handler as (...values: unknown[]) => void, timeout, ...args);
+      }) as unknown as typeof setTimeout;
+      try {
+        await runWithSubrequestBudget(async () => {
+          trackSubrequest(3); // simulate setup subrequests (auth + config + admission)
+          const response = await startRun(
+            new Request("https://example.test/api/chat/runs", { method: "POST" }),
+            owner,
+            threadId,
+            { id: runId, text: "Timeout replay prompt", model: "deepseek", effort: "low" },
+          );
+          const body = await response.text();
+          assert.ok(timeoutFired, "120s replay timeout timer should be armed and fired");
+          assert.ok(body.includes("event: error"), `timed out replay must emit error: ${body}`);
+          assert.ok(
+            body.includes("The response timed out. Regenerate to continue."),
+            `timed out replay must surface retryable timeout message, got: ${body}`,
+          );
+          assert.ok(!body.includes("event: done"), "timed out replay must not emit done");
+          assert.ok(
+            subrequestCount() <= SUBREQUEST_TARGET,
+            `timed out replay must stay within budget (${subrequestCount()} <= ${SUBREQUEST_TARGET})`,
+          );
+        });
+      } finally {
+        globalThis.setTimeout = realSetTimeout;
+      }
+    }
   }
 
   // 6. Cross-tab cancellation after 4+ heartbeats and partial pending-save.
