@@ -160,7 +160,9 @@ export function getDocument() {
 
 export default defineConfig({
   plugins: [
-    courseData(),
+    // Public Health is hidden only in the chooser. Existing links, attempts,
+    // PDFs and course-scoped AI still need its metadata in the Worker.
+    courseData({ includeInactiveCourses: true }),
     ssrExtractionStubs(),
     ssrChatRendererStubs(),
     vinext(),
