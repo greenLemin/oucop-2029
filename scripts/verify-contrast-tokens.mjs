@@ -203,7 +203,7 @@ function checkCssFontWeights(loadedWeights, errors) {
           const num = Number(value);
           if (!loadedWeights.has(num)) {
             errors.push(
-              `${rel}:${i + 1} uses unloaded font-weight "${value}" (loaded in app/layout.tsx: ${sortedLoaded.join(", ")})`,
+              `${rel}:${i + 1} uses unloaded font-weight "${value}" (loaded fonts: ${sortedLoaded.join(", ")})`,
             );
           }
         }
@@ -361,12 +361,15 @@ if (!contextRingBlock) {
   errors.push(".chat-context-ring in components/chat/chat.css must not reduce default opacity");
 }
 
-// 5. Verify CSS numeric font-weight values are loaded in app/layout.tsx
-const layoutSource = readRepoFile("app/layout.tsx");
-const loadedFontWeights = parseLoadedFontWeights(layoutSource);
+// 5. Verify CSS numeric font-weight values are loaded in app/fonts.ts (legacy: app/layout.tsx)
+const fontSourcePath = fs.existsSync(path.join(root, "app/fonts.ts"))
+  ? "app/fonts.ts"
+  : "app/layout.tsx";
+const fontSource = readRepoFile(fontSourcePath);
+const loadedFontWeights = parseLoadedFontWeights(fontSource);
 let fontWeightFilesChecked = 0;
 if (loadedFontWeights.size === 0) {
-  errors.push("Could not parse any loaded font weights from app/layout.tsx");
+  errors.push(`Could not parse any loaded font weights from ${fontSourcePath}`);
 } else {
   fontWeightFilesChecked = checkCssFontWeights(loadedFontWeights, errors);
 }
