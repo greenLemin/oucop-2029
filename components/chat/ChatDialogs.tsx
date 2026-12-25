@@ -364,6 +364,7 @@ export function SkillsDialog({
             <input
               type="text"
               value={name}
+              disabled={saving}
               aria-invalid={invalidFields.name ? "true" : undefined}
               aria-describedby={invalidFields.name ? errorId : undefined}
               onChange={(e) => {
@@ -386,6 +387,7 @@ export function SkillsDialog({
             <input
               type="text"
               value={slug}
+              disabled={saving}
               aria-invalid={invalidFields.slug ? "true" : undefined}
               aria-describedby={invalidFields.slug ? errorId : undefined}
               onChange={(e) => {
@@ -402,6 +404,7 @@ export function SkillsDialog({
             <input
               type="text"
               value={description}
+              disabled={saving}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Step-by-step receptor and pathway summary"
             />
@@ -411,6 +414,7 @@ export function SkillsDialog({
             <textarea
               rows={4}
               value={instructions}
+              disabled={saving}
               aria-invalid={invalidFields.instructions ? "true" : undefined}
               aria-describedby={invalidFields.instructions ? errorId : undefined}
               onChange={(e) => {
@@ -689,15 +693,18 @@ export function FilesDialog({
   onDeleteAttachment: (attachment: AttachmentItem) => void;
 }) {
   const [retryingIds, setRetryingIds] = useState<string[]>([]);
+  const retryingIdsRef = useRef<Set<string>>(new Set());
 
   const handleRetry = async (attachment: AttachmentItem) => {
-    if (retryingIds.includes(attachment.id)) return;
+    if (retryingIdsRef.current.has(attachment.id)) return;
+    retryingIdsRef.current.add(attachment.id);
     setRetryingIds((prev) =>
       prev.includes(attachment.id) ? prev : [...prev, attachment.id],
     );
     try {
       await onRetryExtraction(attachment);
     } finally {
+      retryingIdsRef.current.delete(attachment.id);
       setRetryingIds((prev) => prev.filter((id) => id !== attachment.id));
     }
   };
