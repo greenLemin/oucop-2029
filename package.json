@@ -9,7 +9,7 @@
     "dev": "vite dev",
     "build": "vite build",
     "start": "wrangler dev --config dist/server/wrangler.json --local --env-file .dev.vars",
-    "lint": "eslint . --ignore-pattern dist --ignore-pattern .next",
+    "lint": "eslint . --ignore-pattern dist --ignore-pattern .next --max-warnings=0",
     "verify:classmate": "node scripts/verify-classmate-ready.mjs",
     "verify:final-sync": "npx tsx scripts/verify-final-exam-sync.ts",
     "verify:exam-queue": "npx tsx scripts/verify-exam-queue.ts",
