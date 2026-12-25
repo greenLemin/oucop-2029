@@ -11,6 +11,7 @@ import {
 } from "react";
 import {
   AlertCircle,
+  ArrowLeftRight,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -18,12 +19,25 @@ import {
   FileText,
   X,
 } from "lucide-react";
-import { Group as ResizablePanelGroup, Panel as ResizablePanel, Separator as ResizableSeparator } from "react-resizable-panels";
+import {
+  Group as ResizablePanelGroup,
+  Panel as ResizablePanel,
+  Separator as ResizableSeparator,
+  useGroupRef,
+} from "react-resizable-panels";
+import {
+  DEFAULT_PAGE_TEXT_CACHE_LIMIT,
+  LruCache,
+  shouldFetchPageText,
+} from "@/lib/finals/citation-cache";
 import {
   clampPageNumber,
+  describeDrawerWidth,
   isDrawerEscapeFocus,
   mergeDocumentTotal,
   nextCitationTab,
+  nextDrawerWidthPreset,
+  resolvePageInputValue,
   type CitationTab,
   type DocumentTotalState,
 } from "@/lib/finals/citation-navigation";
@@ -183,11 +197,14 @@ const MIN_ZOOM = 70;
 const MAX_ZOOM = 175;
 const ZOOM_STEP = 15;
 
+const pageTextCache = new LruCache<string, PageTextResponse>(DEFAULT_PAGE_TEXT_CACHE_LIMIT);
+
 export type CitationDrawerProps = {
   activeCitation: CitationRequest;
   currentPage: number;
   openNonce: number;
   isDesktop: boolean;
+  drawerWidthPct: number;
   onPageChange: (page: number) => void;
   onDrawerWidthChange: (widthPct: number) => void;
   onClose: () => void;
@@ -198,11 +215,17 @@ export default function CitationDrawer({
   currentPage,
   openNonce,
   isDesktop,
+  drawerWidthPct,
   onPageChange,
   onDrawerWidthChange,
   onClose,
 }: CitationDrawerProps) {
-  const [pageInputState, setPageInputState] = useState<{ page: number; value: string }>(() => ({
+  const [pageInputState, setPageInputState] = useState<{
+    nonce: number;
+    page: number;
+    value: string;
+  }>(() => ({
+    nonce: openNonce,
     page: currentPage,
     value: String(currentPage),
   }));
@@ -212,6 +235,10 @@ export default function CitationDrawer({
     tab: "pdf",
   });
   const [zoom, setZoom] = useState(100);
+  const [widthAnnouncementState, setWidthAnnouncementState] = useState<{
+    nonce: number;
+    message: string;
+  } | null>(null);
   const [pdfUnavailable, setPdfUnavailable] = useState<{
     nonce: number;
     key: string;
@@ -227,17 +254,25 @@ export default function CitationDrawer({
   const desktopCloseButtonRef = useRef<HTMLButtonElement | null>(null);
   const desktopAsideRef = useRef<HTMLElement | null>(null);
   const desktopResizeHandleRef = useRef<HTMLDivElement | null>(null);
+  const desktopGroupRef = useGroupRef();
   const pdfTabRef = useRef<HTMLButtonElement | null>(null);
   const textTabRef = useRef<HTMLButtonElement | null>(null);
 
   const docKey = `${activeCitation.course}::${activeCitation.documentId}`;
   const pageKey = `${docKey}::${currentPage}`;
   const tab: CitationTab = tabState.nonce === openNonce ? tabState.tab : "pdf";
-  const pageInput =
-    pageInputState.page === currentPage ? pageInputState.value : String(currentPage);
-  const activePageText = pageTextState?.key === pageKey ? pageTextState : null;
+  const pageInput = resolvePageInputValue(pageInputState, openNonce, currentPage);
+  const cachedPageText = pageTextCache.peek(pageKey);
+  const activePageText =
+    pageTextState?.key === pageKey
+      ? pageTextState
+      : cachedPageText
+        ? { key: pageKey, data: cachedPageText }
+        : null;
   const totalPages = totalPagesState?.key === docKey ? totalPagesState.total : null;
   const resolvedTotalPages = totalPages ?? activePageText?.data?.totalPages ?? null;
+  const widthAnnouncement =
+    widthAnnouncementState?.nonce === openNonce ? widthAnnouncementState.message : "";
 
   const setTab = useCallback(
     (nextTab: CitationTab) => {
@@ -248,9 +283,9 @@ export default function CitationDrawer({
 
   const setPageInput = useCallback(
     (value: string) => {
-      setPageInputState({ page: currentPage, value });
+      setPageInputState({ nonce: openNonce, page: currentPage, value });
     },
-    [currentPage],
+    [currentPage, openNonce],
   );
 
   // Move focus into the drawer when opened or when the desktop split view mounts after a breakpoint toggle.
@@ -284,11 +319,14 @@ export default function CitationDrawer({
     return () => document.removeEventListener("keydown", onKeyDown);
   }, [isDesktop, onClose]);
 
-  // Fetch indexed CoursePage text for Page text tab and 404 fallback
+  // Fetch indexed CoursePage text lazily when Page text tab is active (including 404 fallback)
   useEffect(() => {
-    const controller = new AbortController();
     const requestDocKey = `${activeCitation.course}::${activeCitation.documentId}`;
     const requestKey = `${requestDocKey}::${currentPage}`;
+    const cached = tab === "text" ? pageTextCache.get(requestKey) : undefined;
+    if (!shouldFetchPageText(true, tab, Boolean(cached))) return;
+
+    const controller = new AbortController();
     const url =
       courseApi(activeCitation.course) +
       "?" +
@@ -304,7 +342,7 @@ export default function CitationDrawer({
       const clamped = clampPageNumber(currentPage, total);
       if (clamped !== currentPage) {
         onPageChange(clamped);
-        setPageInputState({ page: clamped, value: String(clamped) });
+        setPageInputState({ nonce: openNonce, page: clamped, value: String(clamped) });
       }
     };
 
@@ -324,6 +362,7 @@ export default function CitationDrawer({
           return;
         }
         const data = body as PageTextResponse;
+        pageTextCache.set(requestKey, data);
         setPageTextState({ key: requestKey, data });
         applyReportedTotal(data.totalPages);
       })
@@ -336,15 +375,15 @@ export default function CitationDrawer({
       });
 
     return () => controller.abort();
-  }, [activeCitation, currentPage, onPageChange]);
+  }, [activeCitation, currentPage, openNonce, onPageChange, tab]);
 
   const goToPage = useCallback(
     (next: number) => {
       const clamped = clampPageNumber(next, resolvedTotalPages);
       onPageChange(clamped);
-      setPageInputState({ page: clamped, value: String(clamped) });
+      setPageInputState({ nonce: openNonce, page: clamped, value: String(clamped) });
     },
-    [resolvedTotalPages, onPageChange],
+    [resolvedTotalPages, onPageChange, openNonce],
   );
 
   const handlePdfError = useCallback(
@@ -369,10 +408,10 @@ export default function CitationDrawer({
       const clamped = clampPageNumber(currentPage, total);
       if (clamped !== currentPage) {
         onPageChange(clamped);
-        setPageInputState({ page: clamped, value: String(clamped) });
+        setPageInputState({ nonce: openNonce, page: clamped, value: String(clamped) });
       }
     },
-    [docKey, currentPage, onPageChange],
+    [docKey, currentPage, onPageChange, openNonce],
   );
 
   const handleTabKeyDown = (
@@ -386,6 +425,28 @@ export default function CitationDrawer({
     setTab(next);
     (next === "pdf" ? pdfTabRef : textTabRef).current?.focus();
   };
+
+  const currentWidthLabel = describeDrawerWidth(drawerWidthPct);
+  const nextWidthPreset = nextDrawerWidthPreset(drawerWidthPct);
+
+  const handleCycleDrawerWidth = useCallback(() => {
+    const targetPreset = nextDrawerWidthPreset(drawerWidthPct);
+    const nextLayout = {
+      "citation-workspace-spacer": 100 - targetPreset.widthPct,
+      "citation-drawer-panel": targetPreset.widthPct,
+    };
+    const applied = desktopGroupRef.current?.setLayout(nextLayout);
+    const appliedWidth = applied?.["citation-drawer-panel"];
+    const finalWidth =
+      typeof appliedWidth === "number" && appliedWidth >= 25 && appliedWidth <= 75
+        ? appliedWidth
+        : targetPreset.widthPct;
+    onDrawerWidthChange(finalWidth);
+    setWidthAnnouncementState({
+      nonce: openNonce,
+      message: `PDF drawer width set to ${targetPreset.label} (${targetPreset.widthPct}%).`,
+    });
+  }, [desktopGroupRef, drawerWidthPct, onDrawerWidthChange, openNonce]);
 
   const activePdfUnavailable =
     pdfUnavailable?.nonce === openNonce && pdfUnavailable.key === docKey ? pdfUnavailable : null;
@@ -461,6 +522,17 @@ export default function CitationDrawer({
 
           <div className={styles.headerButtons}>
             <div className={styles.divider} aria-hidden="true" />
+            {isDesktop && (
+              <button
+                type="button"
+                className={styles.iconAction}
+                aria-label={`Resize PDF drawer: current ${currentWidthLabel}, switch to ${nextWidthPreset.label} (${nextWidthPreset.widthPct}%)`}
+                title={`Drawer width: ${currentWidthLabel} — switch to ${nextWidthPreset.label} (${nextWidthPreset.widthPct}%)`}
+                onClick={handleCycleDrawerWidth}
+              >
+                <ArrowLeftRight size={16} aria-hidden="true" />
+              </button>
+            )}
             <a
               href={downloadUrl}
               download
@@ -600,6 +672,8 @@ export default function CitationDrawer({
               pdfUrl={pdfBaseUrl}
               page={currentPage}
               zoom={zoom}
+              documentTitle={resolvedTitle}
+              totalPages={resolvedTotalPages}
               onTotalPages={handleTotalPages}
               onLoadError={handlePdfError}
             />
@@ -637,6 +711,11 @@ export default function CitationDrawer({
           )}
         </div>
       </div>
+      {isDesktop && (
+        <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {widthAnnouncement}
+        </span>
+      )}
     </div>
   );
 
@@ -644,6 +723,7 @@ export default function CitationDrawer({
     return (
       <div className={styles.desktopOverlay}>
         <ResizablePanelGroup
+          groupRef={desktopGroupRef}
           orientation="horizontal"
           className={styles.desktopGroup}
           onLayoutChange={(layout) => {
@@ -655,7 +735,7 @@ export default function CitationDrawer({
         >
           <ResizablePanel
             id="citation-workspace-spacer"
-            defaultSize="52%"
+            defaultSize={`${100 - drawerWidthPct}%`}
             minSize="32%"
             maxSize="72%"
             className={styles.spacerPanel}
@@ -673,7 +753,7 @@ export default function CitationDrawer({
 
           <ResizablePanel
             id="citation-drawer-panel"
-            defaultSize="48%"
+            defaultSize={`${drawerWidthPct}%`}
             minSize="28%"
             maxSize="68%"
             className={styles.drawerPanel}

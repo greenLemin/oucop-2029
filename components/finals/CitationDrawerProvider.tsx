@@ -12,7 +12,10 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { clampPageNumber } from "@/lib/finals/citation-navigation";
+import {
+  clampPageNumber,
+  DEFAULT_DRAWER_WIDTH_PCT,
+} from "@/lib/finals/citation-navigation";
 import {
   CitationDrawerContext,
   type CitationDrawerContextValue,
@@ -58,7 +61,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
   const [activeCitation, setActiveCitation] = useState<CitationRequest | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [openNonce, setOpenNonce] = useState(0);
-  const [drawerWidthPct, setDrawerWidthPct] = useState(48);
+  const [drawerWidthPct, setDrawerWidthPct] = useState(DEFAULT_DRAWER_WIDTH_PCT);
 
   const triggerRef = useRef<HTMLElement | null>(null);
   const pendingFocusRef = useRef<HTMLElement | null>(null);
@@ -133,6 +136,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
           currentPage={currentPage}
           openNonce={openNonce}
           isDesktop={isDesktop}
+          drawerWidthPct={drawerWidthPct}
           onPageChange={setCurrentPage}
           onDrawerWidthChange={setDrawerWidthPct}
           onClose={closeCitation}

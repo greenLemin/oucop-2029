@@ -7,17 +7,34 @@ import {
 } from "../hooks/use-modal-focus-trap";
 import {
   clampPageNumber,
+  DEFAULT_DRAWER_WIDTH_PCT,
+  describeDrawerWidth,
+  DRAWER_WIDTH_PRESETS,
   extractPdfLoadError,
   isDrawerEscapeFocus,
   mergeDocumentTotal,
   nextCitationTab,
+  nextDrawerWidthPreset,
+  resolvePageInputValue,
 } from "../lib/finals/citation-navigation";
+import {
+  DEFAULT_PAGE_TEXT_CACHE_LIMIT,
+  DEFAULT_PDF_DOCUMENT_CACHE_LIMIT,
+  LruCache,
+  PdfDocumentCache,
+  shouldFetchPageText,
+  type DisposablePdfDocument,
+} from "../lib/finals/citation-cache";
+import { mapPdfLoadError } from "../lib/finals/pdf-client-loader";
 import { parseCoursePdfHref } from "../lib/finals/links";
 import {
+  importPdfWithBucket,
+  listCourseObjectKeysWithBucket,
   pdfObjectKey,
   servePdfFromBucket,
   verifyStoredPdfWithBucket,
   type PdfStorageBucket,
+  type PdfStoragePutOptions,
 } from "../lib/finals/pdf-serving";
 import type { Document } from "../lib/finals/types";
 import { formatCitationLabel } from "../components/finals/Shared";
@@ -98,6 +115,28 @@ assert.equal(nextCitationTab("pdf", "End"), "text");
 assert.equal(nextCitationTab("pdf", "Tab"), null);
 assert.equal(nextCitationTab("pdf", "Escape"), null);
 
+// 2c. Page input state is keyed by openNonce so typed input never leaks across opens.
+assert.equal(
+  resolvePageInputValue({ nonce: 2, page: 4, value: "99" }, 2, 4),
+  "99",
+  "typed page input is preserved within the same open and page",
+);
+assert.equal(
+  resolvePageInputValue({ nonce: 1, page: 4, value: "99" }, 2, 4),
+  "4",
+  "stale typed page input from a previous open is reset even on the same page",
+);
+assert.equal(
+  resolvePageInputValue({ nonce: 2, page: 3, value: "99" }, 2, 4),
+  "4",
+  "typed page input is reset when navigation changes the page",
+);
+assert.equal(
+  resolvePageInputValue(null, 2, 4),
+  "4",
+  "missing page input state falls back to the current page",
+);
+
 // 2b. PDF.js error status extraction for range-streamed documents
 assert.deepEqual(
   extractPdfLoadError(
@@ -170,6 +209,78 @@ assert.deepEqual(
   { message: "Could not render this PDF right now." },
   "non-object errors fall back safely",
 );
+
+// 2b. Desktop drawer width preset cycling and description
+assert.deepEqual(
+  DRAWER_WIDTH_PRESETS.map((preset) => preset.widthPct),
+  [36, 48, 64],
+  "drawer width presets match Compact (36%), Standard (48%), and Wide (64%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(DEFAULT_DRAWER_WIDTH_PCT).widthPct,
+  64,
+  "default Standard (48%) advances to Wide (64%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(36).widthPct,
+  48,
+  "Compact (36%) advances to Standard (48%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(48).widthPct,
+  64,
+  "Standard (48%) advances to Wide (64%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(64).widthPct,
+  36,
+  "Wide (64%) wraps back to Compact (36%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(35.8).widthPct,
+  48,
+  "floating-point values near Compact advance to Standard",
+);
+assert.equal(
+  nextDrawerWidthPreset(48.3).widthPct,
+  64,
+  "floating-point values near Standard advance to Wide",
+);
+assert.equal(
+  nextDrawerWidthPreset(63.7).widthPct,
+  36,
+  "floating-point values near Wide wrap to Compact",
+);
+assert.equal(
+  nextDrawerWidthPreset(28).widthPct,
+  36,
+  "custom width below Compact advances to Compact (36%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(42).widthPct,
+  48,
+  "custom width between Compact and Standard advances to Standard (48%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(55).widthPct,
+  64,
+  "custom width between Standard and Wide advances to Wide (64%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(68).widthPct,
+  36,
+  "custom width above Wide wraps to Compact (36%)",
+);
+assert.equal(
+  nextDrawerWidthPreset(Number.NaN).widthPct,
+  64,
+  "non-finite width falls back to default Standard and advances to Wide",
+);
+assert.equal(describeDrawerWidth(36), "Compact (36%)");
+assert.equal(describeDrawerWidth(48.2), "Standard (48%)");
+assert.equal(describeDrawerWidth(63.9), "Wide (64%)");
+assert.equal(describeDrawerWidth(55.4), "Custom (55%)");
+assert.equal(describeDrawerWidth(Number.NaN), "Standard (48%)");
 
 // 3. Focus trap eligibility and boundary wrap when Page text is the active tab.
 // This mirrors the PDF tab (tabIndex=-1, still matching button:not([disabled])) being excluded.
@@ -479,6 +590,422 @@ assert.equal(
   "SHA mismatch is rejected by verifyStoredPdfWithBucket",
 );
 
+// 5. Streaming PDF verification, fallback, stream cancellation, prefix listing, and streaming importPdf.
+function chunkedStream(chunks: Uint8Array[], onCancel?: () => void): ReadableStream<Uint8Array> {
+  let index = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (index < chunks.length) {
+        controller.enqueue(chunks[index++]);
+      } else {
+        controller.close();
+      }
+    },
+    cancel() {
+      onCancel?.();
+    },
+  });
+}
+
+const multiChunks = [
+  new TextEncoder().encode("%PDF-1.7\nchunk-one\n"),
+  new TextEncoder().encode("chunk-two\n"),
+  new TextEncoder().encode("%%EOF\n"),
+];
+const multiBytes = Buffer.concat(multiChunks);
+const multiSha = createHash("sha256").update(multiBytes).digest("hex");
+const multiDoc: Document = {
+  ...document,
+  id: "multi-doc",
+  bytes: multiBytes.byteLength,
+  sha256: multiSha,
+};
+const multiKey = pdfObjectKey("pharmacokinetics", multiDoc);
+
+// 5a. Multi-chunk streaming verification does not call arrayBuffer().
+let arrayBufferCalled = false;
+const streamingBucket: Pick<PdfStorageBucket, "get"> = {
+  async get(key) {
+    if (key !== multiKey) return null;
+    return {
+      size: multiBytes.byteLength,
+      body: chunkedStream(multiChunks),
+      arrayBuffer: async () => {
+        arrayBufferCalled = true;
+        return multiBytes.buffer.slice(multiBytes.byteOffset, multiBytes.byteOffset + multiBytes.byteLength);
+      },
+    };
+  },
+};
+assert.equal(
+  await verifyStoredPdfWithBucket(streamingBucket, multiKey, multiDoc),
+  true,
+  "multi-chunk streaming verification succeeds",
+);
+assert.equal(arrayBufferCalled, false, "streaming verification avoids buffering via arrayBuffer()");
+
+// 5b. Multi-chunk SHA mismatch is rejected via streaming.
+const wrongMultiDoc: Document = { ...multiDoc, sha256: otherSha };
+assert.equal(
+  await verifyStoredPdfWithBucket(streamingBucket, multiKey, wrongMultiDoc),
+  false,
+  "multi-chunk SHA mismatch is rejected",
+);
+assert.equal(arrayBufferCalled, false, "multi-chunk mismatch still avoids arrayBuffer()");
+
+// 5c. Size mismatch cancels the body stream without reading it.
+let sizeMismatchCancelled = false;
+assert.equal(
+  await verifyStoredPdfWithBucket(
+    {
+      async get() {
+        return {
+          size: multiBytes.byteLength + 1,
+          body: chunkedStream(multiChunks, () => {
+            sizeMismatchCancelled = true;
+          }),
+        };
+      },
+    },
+    multiKey,
+    multiDoc,
+  ),
+  false,
+  "size mismatch fails verification",
+);
+assert.equal(sizeMismatchCancelled, true, "size mismatch cancels unread stream");
+
+// 5d. Stream exceeding declared bytes cancels early and returns false.
+let overflowCancelled = false;
+assert.equal(
+  await verifyStoredPdfWithBucket(
+    {
+      async get() {
+        return {
+          size: multiBytes.byteLength,
+          body: chunkedStream(
+            [...multiChunks, new Uint8Array([0x21]), new Uint8Array([0x22])],
+            () => {
+              overflowCancelled = true;
+            },
+          ),
+        };
+      },
+    },
+    multiKey,
+    multiDoc,
+  ),
+  false,
+  "overflowing stream fails verification",
+);
+assert.equal(overflowCancelled, true, "overflowing stream is cancelled");
+
+// 5e. Fallback to arrayBuffer() only when body has no getReader method.
+let fallbackArrayBufferCalled = false;
+assert.equal(
+  await verifyStoredPdfWithBucket(
+    {
+      async get() {
+        return {
+          size: multiBytes.byteLength,
+          body: null,
+          arrayBuffer: async () => {
+            fallbackArrayBufferCalled = true;
+            return multiBytes.buffer.slice(multiBytes.byteOffset, multiBytes.byteOffset + multiBytes.byteLength);
+          },
+        };
+      },
+    },
+    multiKey,
+    multiDoc,
+  ),
+  true,
+  "fallback to arrayBuffer succeeds when body has no getReader",
+);
+assert.equal(fallbackArrayBufferCalled, true, "fallback invokes arrayBuffer()");
+
+// 5f. Paginated prefix listing collects keys across pages in minimal subrequests.
+const listCalls: Array<{ prefix?: string; limit?: number; cursor?: string }> = [];
+const paginatedKeys = await listCourseObjectKeysWithBucket(
+  {
+    async list(options) {
+      listCalls.push(options ?? {});
+      if (!options?.cursor) {
+        return {
+          objects: [{ key: objectKey }, { key: "finals/pharmacokinetics/stale/old.pdf" }],
+          truncated: true,
+          cursor: "page-2",
+        };
+      }
+      return {
+        objects: [{ key: multiKey }],
+        truncated: false,
+      };
+    },
+  },
+  "pharmacokinetics",
+);
+assert.equal(listCalls.length, 2, "paginated list follows truncated cursor");
+assert.deepEqual(listCalls[0], { prefix: "finals/pharmacokinetics/", limit: 1000 });
+assert.deepEqual(listCalls[1], { prefix: "finals/pharmacokinetics/", limit: 1000, cursor: "page-2" });
+assert.equal(paginatedKeys.has(objectKey), true);
+assert.equal(paginatedKeys.has(multiKey), true);
+assert.equal(paginatedKeys.has("finals/pharmacokinetics/missing/none.pdf"), false);
+
+// 5g. Streaming importPdfWithBucket enforces content type, size, digest, and preserves R2 errors.
+const makeHttpError = (message: string, status: number) => Object.assign(new Error(message), { status });
+const hasStatus = (status: number) => (error: unknown) =>
+  error instanceof Error && "status" in error && (error as { status: number }).status === status;
+
+const uploaded = new Map<string, { bytes: Uint8Array; options?: PdfStoragePutOptions }>();
+const streamingPutBucket: Pick<Required<PdfStorageBucket>, "put"> = {
+  async put(key, value, options) {
+    const chunks: Uint8Array[] = [];
+    if (value instanceof Uint8Array) {
+      chunks.push(value);
+    } else {
+      const reader = value.getReader();
+      try {
+        for (;;) {
+          const { done, value: chunk } = await reader.read();
+          if (done) break;
+          chunks.push(chunk);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    }
+    const merged = new Uint8Array(Buffer.concat(chunks));
+    if (options?.sha256) {
+      const actual = createHash("sha256").update(merged).digest("hex");
+      if (actual !== options.sha256) {
+        throw new Error("R2 checksum mismatch");
+      }
+    }
+    uploaded.set(key, { bytes: merged, options });
+  },
+};
+
+function pdfRequest(body: ReadableStream<Uint8Array> | null, contentType = "application/pdf") {
+  const init: RequestInit & { duplex?: "half" } = {
+    method: "POST",
+    headers: { "Content-Type": contentType },
+    body,
+  };
+  if (body) init.duplex = "half";
+  return new Request("https://app.example/api/finals-admin?course=pharmacokinetics&file=multi-doc", init);
+}
+
+await assert.rejects(
+  () => importPdfWithBucket(streamingPutBucket, multiKey, multiDoc, pdfRequest(chunkedStream(multiChunks), "text/plain"), makeHttpError),
+  hasStatus(415),
+  "non-PDF content type is rejected with 415",
+);
+
+await importPdfWithBucket(streamingPutBucket, multiKey, multiDoc, pdfRequest(chunkedStream(multiChunks)), makeHttpError);
+assert.deepEqual(uploaded.get(multiKey)?.bytes, new Uint8Array(multiBytes), "valid streaming upload stores exact bytes");
+assert.equal(uploaded.get(multiKey)?.options?.sha256, multiSha, "streaming upload passes sha256 to R2 put");
+assert.equal(uploaded.get(multiKey)?.options?.httpMetadata?.contentType, "application/pdf");
+
+uploaded.clear();
+await assert.rejects(
+  () => importPdfWithBucket(
+    streamingPutBucket,
+    multiKey,
+    multiDoc,
+    pdfRequest(chunkedStream([...multiChunks, new Uint8Array([0x00])])),
+    makeHttpError,
+  ),
+  hasStatus(400),
+  "oversized upload is rejected with 400",
+);
+assert.equal(uploaded.size, 0, "oversized upload leaves no stored object");
+
+await assert.rejects(
+  () => importPdfWithBucket(
+    streamingPutBucket,
+    multiKey,
+    multiDoc,
+    pdfRequest(chunkedStream(multiChunks.slice(0, 2))),
+    makeHttpError,
+  ),
+  hasStatus(400),
+  "truncated upload is rejected with 400",
+);
+assert.equal(uploaded.size, 0, "truncated upload leaves no stored object");
+
+const corruptedBytes = new Uint8Array(multiBytes);
+corruptedBytes[0] ^= 0xff;
+await assert.rejects(
+  () => importPdfWithBucket(
+    streamingPutBucket,
+    multiKey,
+    multiDoc,
+    pdfRequest(chunkedStream([corruptedBytes.slice(0, 10), corruptedBytes.slice(10)])),
+    makeHttpError,
+  ),
+  hasStatus(400),
+  "same-size wrong-digest upload is rejected with 400",
+);
+assert.equal(uploaded.size, 0, "wrong-digest upload leaves no stored object");
+
+await assert.rejects(
+  () => importPdfWithBucket(
+    {
+      async put() {
+        throw new Error("R2 storage outage");
+      },
+    },
+    multiKey,
+    multiDoc,
+    pdfRequest(chunkedStream(multiChunks)),
+    makeHttpError,
+  ),
+  (error: unknown) => error instanceof Error && error.message === "R2 storage outage" && !("status" in error),
+  "genuine R2 storage failure is not masked as a 400 mismatch",
+);
+
+// 6. Client-side PDF document LRU cache: eviction cleanup, active-document pinning, and reopen reuse.
+type MockPdfDoc = DisposablePdfDocument & {
+  id: string;
+  cleaned: number;
+  destroyed: number;
+};
+
+const makeMockPdf = (id: string): MockPdfDoc => ({
+  id,
+  cleaned: 0,
+  destroyed: 0,
+  cleanup() {
+    this.cleaned += 1;
+  },
+  destroy() {
+    this.destroyed += 1;
+  },
+});
+
+assert.equal(DEFAULT_PDF_DOCUMENT_CACHE_LIMIT, 4);
+const pdfCache = new PdfDocumentCache<MockPdfDoc>(4);
+const doc1 = makeMockPdf("doc-1");
+const doc2 = makeMockPdf("doc-2");
+const doc3 = makeMockPdf("doc-3");
+const doc4 = makeMockPdf("doc-4");
+const doc5 = makeMockPdf("doc-5");
+
+pdfCache.set("/api/finals/c/file/1", doc1);
+pdfCache.set("/api/finals/c/file/2", doc2);
+pdfCache.set("/api/finals/c/file/3", doc3);
+pdfCache.set("/api/finals/c/file/4", doc4);
+assert.equal(pdfCache.size, 4);
+
+// Reopening doc-1 promotes it to most-recently-used without evicting anything.
+assert.equal(pdfCache.get("/api/finals/c/file/1"), doc1);
+
+// Adding a 5th distinct PDF evicts doc-2 (now LRU) and invokes both cleanup() and destroy().
+pdfCache.set("/api/finals/c/file/5", doc5);
+assert.equal(pdfCache.size, 4);
+assert.equal(pdfCache.has("/api/finals/c/file/2"), false, "LRU inactive document is evicted");
+assert.equal(doc2.cleaned, 1, "evicted document calls cleanup()");
+assert.equal(doc2.destroyed, 1, "evicted document calls destroy()");
+assert.equal(doc1.cleaned, 0, "reopened MRU document stays cached");
+assert.equal(doc1.destroyed, 0);
+
+// Active-document pinning prevents eviction of the currently active document even when it is LRU.
+const pinnedCache = new PdfDocumentCache<MockPdfDoc>(2);
+const pinnedA = makeMockPdf("a");
+const pinnedB = makeMockPdf("b");
+const pinnedC = makeMockPdf("c");
+pinnedCache.pin("/a");
+pinnedCache.set("/a", pinnedA);
+pinnedCache.set("/b", pinnedB);
+// /a is oldest (LRU) but pinned; inserting /c must evict /b instead of /a.
+pinnedCache.set("/c", pinnedC);
+assert.equal(pinnedCache.has("/a"), true, "pinned active document is never evicted");
+assert.equal(pinnedA.cleaned, 0);
+assert.equal(pinnedA.destroyed, 0);
+assert.equal(pinnedCache.has("/b"), false, "oldest unpinned document is evicted instead");
+assert.equal(pinnedB.cleaned, 1);
+assert.equal(pinnedB.destroyed, 1);
+assert.equal(pinnedCache.has("/c"), true);
+
+// If all entries are temporarily pinned above capacity, unpinning triggers deferred eviction.
+pinnedCache.pin("/c");
+const pinnedD = makeMockPdf("d");
+pinnedCache.set("/d", pinnedD);
+assert.equal(pinnedCache.has("/a"), true);
+assert.equal(pinnedCache.has("/c"), true);
+assert.equal(pinnedCache.has("/d"), false, "unpinned new entry is evicted if older entries are all pinned");
+assert.equal(pinnedD.cleaned, 1);
+assert.equal(pinnedD.destroyed, 1);
+
+const pinnedE = makeMockPdf("e");
+pinnedCache.pin("/e");
+pinnedCache.set("/e", pinnedE);
+assert.equal(pinnedCache.size, 3, "temporarily allows >max when every entry is pinned");
+pinnedCache.unpin("/a");
+assert.equal(pinnedCache.size, 2, "unpinning triggers deferred eviction of oldest inactive doc");
+assert.equal(pinnedCache.has("/a"), false);
+assert.equal(pinnedA.cleaned, 1);
+assert.equal(pinnedA.destroyed, 1);
+
+// Also verify pdfjs-dist v6 shape where destroy() lives on pdf.loadingTask.
+let loadingTaskDestroyed = 0;
+let loadingTaskCleaned = 0;
+const v6Cache = new PdfDocumentCache<DisposablePdfDocument>(1);
+v6Cache.set("/v6-a", {
+  cleanup() {
+    loadingTaskCleaned += 1;
+  },
+  loadingTask: {
+    destroy() {
+      loadingTaskDestroyed += 1;
+    },
+  },
+});
+v6Cache.set("/v6-b", makeMockPdf("v6-b"));
+assert.equal(loadingTaskCleaned, 1, "pdfjs v6 eviction calls pdf.cleanup()");
+assert.equal(loadingTaskDestroyed, 1, "pdfjs v6 eviction calls pdf.loadingTask.destroy()");
+
+// 7. Lazy ?view=page gating and bounded page-text LRU cache reuse.
+assert.equal(shouldFetchPageText(false, "text", false), false, "no fetch when drawer is closed");
+assert.equal(shouldFetchPageText(true, "pdf", false), false, "no ?view=page fetch on PDF tab");
+assert.equal(shouldFetchPageText(true, "text", true), false, "no ?view=page fetch on cache hit");
+assert.equal(shouldFetchPageText(true, "text", false), true, "fetches ?view=page on text tab cache miss");
+
+assert.equal(DEFAULT_PAGE_TEXT_CACHE_LIMIT, 50);
+const textCache = new LruCache<string, { page: number; text: string }>(3);
+textCache.set("course::doc::1", { page: 1, text: "slide 1" });
+textCache.set("course::doc::2", { page: 2, text: "slide 2" });
+textCache.set("course::doc::3", { page: 3, text: "slide 3" });
+// Revisiting page 1 serves cached text and promotes it to MRU.
+assert.deepEqual(textCache.get("course::doc::1"), { page: 1, text: "slide 1" });
+textCache.set("course::doc::4", { page: 4, text: "slide 4" });
+assert.equal(textCache.size, 3, "page-text cache stays bounded");
+assert.equal(textCache.has("course::doc::2"), false, "LRU page-text entry is evicted");
+assert.equal(textCache.has("course::doc::1"), true, "revisited page-text entry remains cached");
+
+// 8. HTTP error status mapping from pdfjs.getDocument rejections (404 fallback preservation).
+assert.deepEqual(
+  mapPdfLoadError({ name: "ResponseException", status: 404, missing: true, message: "Unexpected server response (404)" }),
+  { status: 404, message: "Unexpected server response (404)" },
+  "ResponseException 404 maps to status 404 for CitationDrawer fallback",
+);
+assert.deepEqual(
+  mapPdfLoadError({ name: "MissingPDFException", message: "Missing PDF" }),
+  { status: 404, message: "Missing PDF" },
+  "MissingPDFException maps to status 404",
+);
+assert.deepEqual(
+  mapPdfLoadError({ name: "ResponseException", status: 503, missing: false, message: "Service Unavailable" }),
+  { status: 503, message: "Service Unavailable" },
+  "non-404 ResponseException preserves HTTP status and message",
+);
+assert.deepEqual(
+  mapPdfLoadError(new Error("Corrupt stream")),
+  { message: "Corrupt stream" },
+  "generic Error maps without an HTTP status",
+);
+
 console.log(
-  "Citation drawer checks passed: links, labels, page clamp/totals, tabs, focus trap, and PDF conditional/range responses.",
+  "Citation drawer checks passed: links, labels, page clamp/totals, tabs, focus trap, PDF conditional/range responses, streaming verification, prefix listing, streaming PDF import, LRU caching, lazy page-text gating, width presets, and page-input reset.",
 );

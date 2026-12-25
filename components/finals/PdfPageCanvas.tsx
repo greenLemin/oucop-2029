@@ -4,10 +4,16 @@
 import { useEffect, useRef, useState } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import {
-  clampPageNumber,
-  extractPdfLoadError,
+  DEFAULT_PDF_DOCUMENT_CACHE_LIMIT,
+  PdfDocumentCache,
+} from "@/lib/finals/citation-cache";
+import { clampPageNumber } from "@/lib/finals/citation-navigation";
+import {
+  PDF_RANGE_CHUNK_SIZE,
+  loadPdfjs,
+  mapPdfLoadError,
   type PdfLoadError,
-} from "@/lib/finals/citation-navigation";
+} from "@/lib/finals/pdf-client-loader";
 import styles from "./CitationDrawer.module.css";
 
 type LoadedDocument = {
@@ -15,16 +21,24 @@ type LoadedDocument = {
   pdf: PDFDocumentProxy;
 };
 
+const pdfDocumentCache = new PdfDocumentCache<PDFDocumentProxy>(
+  DEFAULT_PDF_DOCUMENT_CACHE_LIMIT,
+);
+
 export function PdfPageCanvas({
   pdfUrl,
   page,
   zoom,
+  documentTitle,
+  totalPages,
   onTotalPages,
   onLoadError,
 }: {
   pdfUrl: string;
   page: number;
   zoom: number;
+  documentTitle?: string;
+  totalPages?: number | null;
   onTotalPages: (total: number) => void;
   onLoadError: (error: PdfLoadError) => void;
 }) {
@@ -58,39 +72,52 @@ export function PdfPageCanvas({
   useEffect(() => {
     let active = true;
     let loadingTask: PDFDocumentLoadingTask | null = null;
-    let openedPdf: PDFDocumentProxy | null = null;
+    let cachedOnLoad = false;
+
+    pdfDocumentCache.pin(pdfUrl);
+
+    const existing = pdfDocumentCache.get(pdfUrl);
+    if (existing) {
+      onTotalPagesRef.current(existing.numPages);
+      return () => {
+        pdfDocumentCache.unpin(pdfUrl);
+      };
+    }
 
     async function loadDocument() {
       try {
-        const [pdfjs, worker] = await Promise.all([
-          import("pdfjs-dist"),
-          import("pdfjs-dist/build/pdf.worker.min.mjs?url"),
-        ]);
+        const pdfjs = await loadPdfjs();
         if (!active) return;
 
-        pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
         loadingTask = pdfjs.getDocument({
           url: pdfUrl,
           disableAutoFetch: true,
           disableStream: true,
-          rangeChunkSize: 65536,
+          rangeChunkSize: PDF_RANGE_CHUNK_SIZE,
         });
         const pdf = await loadingTask.promise;
-        openedPdf = pdf;
         if (!active) {
-          void pdf.cleanup();
+          void Promise.resolve(pdf.cleanup()).catch(() => {});
+          void Promise.resolve(loadingTask.destroy()).catch(() => {});
           return;
         }
+        pdfDocumentCache.set(pdfUrl, pdf);
+        cachedOnLoad = true;
         onTotalPagesRef.current(pdf.numPages);
         setRenderError(null);
         setLoaded({ url: pdfUrl, pdf });
       } catch (cause) {
         if (!active) return;
-        if (cause && typeof cause === "object" && "name" in cause && cause.name === "AbortException") {
+        if (
+          cause &&
+          typeof cause === "object" &&
+          "name" in cause &&
+          cause.name === "AbortException"
+        ) {
           return;
         }
         setLoaded(null);
-        onLoadErrorRef.current(extractPdfLoadError(cause));
+        onLoadErrorRef.current(mapPdfLoadError(cause));
       }
     }
 
@@ -98,16 +125,15 @@ export function PdfPageCanvas({
 
     return () => {
       active = false;
-      if (openedPdf) {
-        void openedPdf.cleanup();
+      if (loadingTask && !cachedOnLoad) {
+        void Promise.resolve(loadingTask.destroy()).catch(() => {});
       }
-      if (loadingTask) {
-        void loadingTask.destroy();
-      }
+      pdfDocumentCache.unpin(pdfUrl);
     };
   }, [pdfUrl]);
 
-  const activeDoc = loaded?.url === pdfUrl ? loaded.pdf : null;
+  const cachedDoc = pdfDocumentCache.peek(pdfUrl) ?? null;
+  const activeDoc = cachedDoc ?? (loaded?.url === pdfUrl ? loaded.pdf : null);
 
   useEffect(() => {
     if (!activeDoc) return;
@@ -166,6 +192,15 @@ export function PdfPageCanvas({
   }, [activeDoc, page, zoom, containerWidth]);
 
   const isLoading = !activeDoc;
+  const trimmedTitle = documentTitle?.trim();
+  const knownTotal =
+    typeof totalPages === "number" && Number.isInteger(totalPages) && totalPages > 0
+      ? totalPages
+      : activeDoc?.numPages ?? null;
+  const pageContext = knownTotal ? `page ${page} of ${knownTotal}` : `page ${page}`;
+  const canvasLabel = trimmedTitle
+    ? `${trimmedTitle}, ${pageContext}`
+    : `Rendered PDF ${pageContext}`;
 
   return (
     <div ref={stageRef} className={styles.canvasWrap}>
@@ -181,9 +216,12 @@ export function PdfPageCanvas({
       )}
       <canvas
         ref={canvasRef}
+        role="img"
         className={isLoading ? styles.canvasHidden : styles.canvas}
-        aria-label={`Rendered PDF page ${page}`}
-      />
+        aria-label={canvasLabel}
+      >
+        {canvasLabel}. Switch to the Page text tab to read the full selectable text for this page.
+      </canvas>
     </div>
   );
 }

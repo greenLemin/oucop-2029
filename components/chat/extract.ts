@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { unzipSync, strFromU8 } from "fflate";
+import { loadPdfjs } from "@/lib/finals/pdf-client-loader";
 
 type Page = {
   content: string;
@@ -25,11 +26,7 @@ export async function extractDocument(file: File, options: ExtractionOptions = {
   if (file.size > LIMIT) throw new Error("File exceeds the 25 MB limit");
   const name = file.name.toLowerCase();
   if (name.endsWith(".pdf") || file.type === "application/pdf") {
-    const [pdfjs, worker] = await Promise.all([
-      import("pdfjs-dist"),
-      import("pdfjs-dist/build/pdf.worker.min.mjs?url"),
-    ]);
-    pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
+    const pdfjs = await loadPdfjs();
     const pdf = await pdfjs.getDocument({ data: await file.arrayBuffer() })
       .promise;
     if (pdf.numPages > 1000)
