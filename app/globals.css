@@ -2589,6 +2589,19 @@
     padding-top: .25rem;
   }
 
+  .saved-exam.is-highlighted,
+  .saved-exam.is-highlighted:first-child {
+    background: var(--good-bg);
+    border: 1px solid var(--good);
+    border-radius: var(--radius-md);
+    padding: .95rem 1rem;
+    margin-bottom: .35rem;
+  }
+
+  .saved-exam.is-highlighted + .saved-exam {
+    border-top: 0;
+  }
+
   .saved-exam .muted {
     font-size: .85rem;
   }
