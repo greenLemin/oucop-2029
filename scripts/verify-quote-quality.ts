@@ -14,7 +14,12 @@ const mockKeyPages = [
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === "cloudflare:workers") return { url: "data:text/javascript,export const env = {};", shortCircuit: true };
+    if (specifier === "cloudflare:workers") {
+      return {
+        url: "data:text/javascript,export const env = (globalThis.__mockEnv ??= { OU_LITELLM_BASE_URL: 'https://mock.litellm.invalid' });",
+        shortCircuit: true,
+      };
+    }
     return nextResolve(specifier, context);
   },
   load(url, context, nextLoad) {
@@ -23,18 +28,47 @@ registerHooks({
         format: "module",
         shortCircuit: true,
         source: `
-          export const study = () => { throw new Error("stub"); };
+          export const study = {
+            prepare(sql) {
+              return {
+                bind(...args) {
+                  return {
+                    all: async () => {
+                      if (sql.includes("finals_question_corrections")) {
+                        const course = args[0];
+                        const rows = (globalThis.__mockCorrections ?? []).filter((row) => row.course === course);
+                        return { results: rows };
+                      }
+                      return { results: [] };
+                    },
+                    first: async () => null,
+                    run: async () => ({ success: true }),
+                  };
+                },
+              };
+            },
+          };
           export const database = () => ({
+            rpc(name) {
+              if (name === "admit_ai_call") {
+                const outcome = globalThis.__mockAdmission ?? { admitted: true };
+                return Promise.resolve({ data: outcome, error: null });
+              }
+              return Promise.resolve({ data: null, error: null });
+            },
             from(table) {
               return {
                 select() {
                   return {
                     eq() {
                       if (table === "courses") {
-                        return { maybeSingle: async () => ({ data: { manifest: "m1", revision: "r1" }, error: null }) };
+                        return { maybeSingle: async () => ({ data: { manifest: globalThis.__mockManifest ?? "m1", revision: globalThis.__mockRevision ?? "r1" }, error: null }) };
                       }
                       if (table === "documents") {
-                        return Promise.resolve({ data: [{ id: "practice-v1-key", sha256: "abc", pages: 1 }], error: null });
+                        return Promise.resolve({
+                          data: globalThis.__mockDocuments ?? [{ id: "practice-v1-key", sha256: "abc", pages: 1 }],
+                          error: null,
+                        });
                       }
                       return {
                         order() {
@@ -60,12 +94,23 @@ registerHooks({
   },
 });
 
-(globalThis as Record<string, unknown>).__mockKeyPages = mockKeyPages;
+const mockGlobal = globalThis as Record<string, unknown> & {
+  __mockEnv?: Record<string, string | undefined>;
+  __mockCorrections?: { course: string; id: string; question_id: string; revision: string }[];
+  __mockAdmission?: { admitted: boolean; scope?: string; kind?: string };
+  __mockKeyPages?: typeof mockKeyPages;
+  __mockDocuments?: { id: string; sha256: string; pages: number }[];
+  __mockManifest?: string;
+  __mockRevision?: string;
+};
+mockGlobal.__mockKeyPages = mockKeyPages;
+mockGlobal.__mockCorrections = [];
 
 const { validateTutorCitations } = await import("../lib/finals/tutor-output");
 const { verifyQuiz } = await import("../lib/chat/quiz-check");
-const { verifiedPracticeKeySource } = await import("../lib/finals/corpus");
-const { extractSavedQuote } = await import("../lib/finals/tutor");
+const { manifestDigest, verifiedPracticeKeySource } = await import("../lib/finals/corpus");
+const { extractSavedQuote, guestTutorTurn } = await import("../lib/finals/tutor");
+const { isFinalsError } = await import("../lib/finals/db");
 
 assert.equal(quoteQualityIssue(normalizedQuote("reversed acute kidney1986-transplant rejection")), "glued-metadata");
 assert.equal(quoteQualityIssue(normalizedQuote("causing cytokine storm | followed by T-cell depletion")), undefined);
@@ -264,5 +309,192 @@ assert.equal(
 assert.equal(extractSavedQuote(`“${embeddedQuote}”`), embeddedQuote);
 assert.equal(extractSavedQuote(`Course evidence: “${embeddedQuote}”`), embeddedQuote);
 assert.equal(extractSavedQuote("Plain rationale without outer quotes."), "Plain rationale without outer quotes.");
+
+// Guest explain pipeline regression checks
+const mockEnv = (mockGlobal.__mockEnv ??= { OU_LITELLM_BASE_URL: "https://mock.litellm.invalid" });
+const guestBaseCourseData = {
+  documents: [
+    {
+      id: "lecture-1", title: "Lecture 1", file: "lecture-1.pdf", bytes: 100, sha256: "lec1",
+      pages: 1, group: "Lectures", kind: "lecture", relativePath: "lecture-1.pdf",
+    },
+    {
+      id: "practice-v1-key", title: "Practice Exam V1 Key", file: "practice-v1-key.pdf", bytes: 100, sha256: "abc",
+      pages: 2, group: "Practice Exams", kind: "exam-key", relativePath: "practice-v1-key.pdf",
+    },
+  ],
+  pages: [
+    { documentId: "lecture-1", page: 1, text: "Vancomycin should be given as a 1-hour infusion to reduce infusion reactions." },
+  ],
+  objectives: [{ id: "obj-1", title: "Antimicrobial dosing", topic: "Dosing" }],
+  exams: {
+    V1: [{
+      id: "v1-q1",
+      number: 1,
+      stem: "How should vancomycin be infused?",
+      options: ["Over 1 hour", "As a rapid bolus", "Intramuscularly", "Subcutaneously"],
+      answer: "A" as const,
+      rationale: "Give vancomycin as a 1-hour infusion - don't administer as a rapid bolus of 1/2-strength solution.",
+      objectiveIds: ["obj-1"],
+      sources: [{ documentId: "lecture-1", page: 1, label: "Lecture 1 · p. 1" }],
+    }],
+  },
+  drills: [{
+    id: "drill-q1",
+    number: 1,
+    stem: "Which infusion rate is preferred for vancomycin?",
+    options: ["Rapid bolus", "1-hour infusion", "5-minute push", "Intramuscular"],
+    answer: "A" as const,
+    rationale: "Stale uncorrected rationale.",
+    objectiveIds: ["obj-1"],
+    sources: [{ documentId: "lecture-1", page: 1, label: "Lecture 1 · p. 1" }],
+  }],
+};
+
+// 1. Guest drill question applies shared course-level question corrections before grading
+delete mockEnv.OU_LITELLM_API_KEY;
+mockGlobal.__mockCorrections = [{
+  course: "test-course",
+  id: "corr-drill-1",
+  question_id: "drill-q1",
+  revision: JSON.stringify({
+    answer: "B",
+    rationale: "Corrected rationale: administer as a 1-hour infusion.",
+    sources: [{ documentId: "lecture-1", page: 1, label: "Lecture 1 · p. 1" }],
+  }),
+}];
+const correctedDrillReply = await guestTutorTurn(
+  { user: "guest:test", course: "test-course", courseTitle: "Test Course", data: guestBaseCourseData, anonymous: true },
+  {
+    mode: "explain",
+    text: "Explain this drill question",
+    explanation: { qid: "drill-q1", mode: "study", submitted: false, checked: true, answer: "B", drill: true },
+  },
+  new AbortController().signal,
+);
+assert.equal(correctedDrillReply.status, "unavailable");
+assert.equal(correctedDrillReply.graded?.feedback.answer, "B");
+assert.equal(correctedDrillReply.graded?.feedback.correct, true);
+assert.equal(correctedDrillReply.graded?.feedback.rationale, "Corrected rationale: administer as a 1-hour infusion.");
+mockGlobal.__mockCorrections = [];
+
+// 2. Guest explain resolves page-less practice-key citation via verifiedPracticeKeySource
+const keyResolvedReply = await guestTutorTurn(
+  { user: "guest:test", course: "test-course", courseTitle: "Test Course", data: guestBaseCourseData, anonymous: true },
+  {
+    mode: "explain",
+    text: "Explain V1 Q1",
+    explanation: { qid: "v1-q1", mode: "exam", submitted: true, checked: false, answer: "B", version: "V1" },
+  },
+  new AbortController().signal,
+);
+assert.equal(keyResolvedReply.status, "unavailable");
+assert.deepEqual(keyResolvedReply.graded?.feedback.rationaleSource, {
+  documentId: "practice-v1-key",
+  page: 2,
+  label: "Practice Exam V1 Key · p. 2",
+});
+
+// 3. Guest explain on customOnly course returns status: "unsupported" when quote verification fails
+mockEnv.OU_LITELLM_API_KEY = "test-api-key";
+mockEnv.FINALS_LIVE_AI = "true";
+const customOnlyCourseData = {
+  ...guestBaseCourseData,
+  exams: {
+    V1: [{
+      id: "custom-v1-q1",
+      number: 1,
+      stem: "Which infusion rate is preferred for vancomycin?",
+      options: ["Over 1 hour", "Over 2 hours", "Over 5 minutes", "Bolus"],
+      answer: "A" as const,
+      rationale: "Course evidence: “This quote does not exist anywhere in the teaching corpus.”",
+      objectiveIds: ["obj-1"],
+      sources: [{ documentId: "lecture-1", page: 1, label: "Lecture 1 · p. 1" }],
+    }],
+  },
+  drills: [],
+};
+mockGlobal.__mockManifest = await manifestDigest(guestBaseCourseData);
+mockGlobal.__mockRevision = "r2";
+mockGlobal.__mockDocuments = [
+  { id: "lecture-1", sha256: "lec1", pages: 1 },
+  { id: "practice-v1-key", sha256: "abc", pages: 1 },
+];
+mockGlobal.__mockKeyPages = [
+  {
+    documentId: "lecture-1",
+    page: 1,
+    purpose: "teaching",
+    text: "Vancomycin should be given as a 1-hour infusion to reduce infusion reactions.",
+  },
+  ...mockKeyPages,
+];
+const originalFetch = globalThis.fetch;
+let providerFetchCalls = 0;
+globalThis.fetch = (async () => {
+  providerFetchCalls++;
+  throw new Error("provider should not be called when customOnly quote verification fails");
+}) as typeof fetch;
+try {
+  const unsupportedReply = await guestTutorTurn(
+    { user: "guest:test", course: "guest-explain-course", courseTitle: "Test Course", data: customOnlyCourseData, customOnly: true, anonymous: true },
+    {
+      mode: "explain",
+      text: "Explain this customOnly question",
+      explanation: { qid: "custom-v1-q1", mode: "exam", submitted: true, checked: false, answer: "B", version: "V1" },
+    },
+    new AbortController().signal,
+  );
+  assert.equal(unsupportedReply.status, "unsupported");
+  assert.equal(unsupportedReply.graded?.question.id, "custom-v1-q1");
+  assert.equal(providerFetchCalls, 0);
+
+  // 4. Provider error returns status: "unavailable" with graded attached
+  globalThis.fetch = (async () => {
+    providerFetchCalls++;
+    return new Response(JSON.stringify({ error: { message: "upstream unavailable" } }), {
+      status: 503,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  mockGlobal.__mockAdmission = { admitted: true };
+  const providerErrorReply = await guestTutorTurn(
+    { user: "guest:test", course: "guest-explain-course", courseTitle: "Test Course", data: guestBaseCourseData, anonymous: true },
+    {
+      mode: "explain",
+      text: "Explain V1 Q1",
+      explanation: { qid: "v1-q1", mode: "exam", submitted: true, checked: false, answer: "B", version: "V1" },
+    },
+    new AbortController().signal,
+  );
+  assert.equal(providerFetchCalls > 0, true);
+  assert.equal(providerErrorReply.status, "unavailable");
+  assert.equal(providerErrorReply.graded?.question.id, "v1-q1");
+  assert.equal(providerErrorReply.graded?.feedback.answer, "A");
+
+  // 5. 429 rate-limit FinalsError is rethrown instead of masked as unavailable
+  mockGlobal.__mockAdmission = { admitted: false, scope: "user", kind: "rate" };
+  await assert.rejects(
+    guestTutorTurn(
+      { user: "guest:test", course: "guest-explain-course", courseTitle: "Test Course", data: guestBaseCourseData, anonymous: true },
+      {
+        mode: "explain",
+        text: "Explain V1 Q1",
+        explanation: { qid: "v1-q1", mode: "exam", submitted: true, checked: false, answer: "B", version: "V1" },
+      },
+      new AbortController().signal,
+    ),
+    (error: unknown) => isFinalsError(error) && error.status === 429,
+  );
+} finally {
+  globalThis.fetch = originalFetch;
+  delete mockEnv.OU_LITELLM_API_KEY;
+  delete mockEnv.FINALS_LIVE_AI;
+  delete mockGlobal.__mockAdmission;
+  delete mockGlobal.__mockDocuments;
+  delete mockGlobal.__mockManifest;
+  delete mockGlobal.__mockRevision;
+  mockGlobal.__mockKeyPages = mockKeyPages;
+}
 
 console.log("Quote quality checks passed.");
