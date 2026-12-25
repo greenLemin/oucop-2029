@@ -99,6 +99,7 @@
     --target-min: 2.75rem;
     --target-wcag: 1.5rem;
     --sticky-header-offset: 4.5rem;
+    --sticky-footer-offset: 0px;
 
     /* Motion */
     --motion-state-change: 120ms cubic-bezier(0.2, 0, 0, 1);
@@ -263,6 +264,7 @@
   html {
     background: var(--paper);
     scroll-padding-top: var(--sticky-header-offset);
+    scroll-padding-bottom: var(--sticky-footer-offset);
     scrollbar-gutter: stable;
   }
 
@@ -4288,7 +4290,12 @@
     }
 
     .focus-formula-link span {
-      display: none;
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
+      overflow: hidden;
+      white-space: nowrap;
     }
 
     .question-panel {
@@ -4442,7 +4449,7 @@
   .ai-workspace .panel p { margin: .4rem 0 1rem; }
   .course-page :is(button, a, input, summary, select, textarea, [tabindex]) {
     scroll-margin-block-start: calc(var(--sticky-header-offset) + 0.75rem);
-    scroll-margin-block-end: 6rem;
+    scroll-margin-block-end: calc(var(--sticky-footer-offset) + 0.75rem);
   }
   @media(max-width: 52rem) {
     .course-header-band { flex-direction: column; align-items: stretch; gap: .15rem; }
