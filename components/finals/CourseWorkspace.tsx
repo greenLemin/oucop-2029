@@ -29,7 +29,7 @@ export function CourseWorkspace({ customOnly, course, format, view, documents, o
   if (attempt) {
     return <Exam customOnly={customOnly} course={course} id={attempt} initialQuestion={question} formulaPages={format.formulaPages} pointsPerQuestion={format.pointsPerQuestion} />;
   }
-  if (view === "review") return <Review customOnly={customOnly} hasPreset={versions.length > 0} course={course} objectives={objectives} />;
+  if (view === "review") return <Review customOnly={customOnly} hasPreset={versions.length > 0} hasDrills={versions.length > 0 || calculationTopics.length > 0} course={course} objectives={objectives} />;
   return <Practice customOnly={customOnly} documents={documents} course={course} objectives={objectives} versions={versions} versionActivity={versionActivity} open={open} expired={expired}
       activityUnavailable={activityUnavailable} calculationTopics={calculationTopics} format={format} initialTool={practiceTool} />;
 }
