@@ -20,18 +20,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  dependency-review:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Dependency Review
-        uses: actions/dependency-review-action@v4
-        with:
-          fail-on-severity: high
-
+  # Note: actions/dependency-review-action requires GitHub Advanced Security on
+  # private repositories, so npm-audit serves as the PR, push, and scheduled gate.
   npm-audit:
     runs-on: ubuntu-latest
     steps:
