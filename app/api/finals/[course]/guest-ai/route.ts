@@ -4,7 +4,8 @@ import { z } from "zod";
 import { getAccount } from "@/app/account";
 import { admitGuestQuestionReport, refundGuestQuestionReport, saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
-import { findCourse, isInactiveCourseStub, loadCourseExam, loadDrillPool, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
+import { findCourse, isInactiveCourseStub, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
+import { GuestReportSourceError, guestReportSourceSchema, resolveGuestReportSource } from "@/lib/finals/guest-report-source";
 import { calculationObjectives } from "@/lib/finals/custom-capabilities";
 import { advanceGuestBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
@@ -27,12 +28,7 @@ type Context = { params: Promise<{ course: string }> };
 const titleSchema = z.string().trim().min(1).max(80);
 const ids = z.array(z.string().trim().min(1).max(115)).min(1).max(90);
 const reportCategories = ["answer_key", "rationale", "wording", "citation"] as const;
-const reportSource = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("premade"), version: z.string().regex(/^V[1-9][0-9]?$/), qid: z.string().min(1).max(100) }).strict(),
-  z.object({ kind: z.literal("drill"), qid: z.string().min(1).max(100) }).strict(),
-  z.object({ kind: z.literal("ai"), artifact: z.string().min(1).max(1_400_000), artifactId: z.string().uuid(),
-    qid: z.string().min(1).max(100) }).strict(),
-]);
+const reportSource = guestReportSourceSchema;
 const settings = z.object({
   difficulty:z.enum(["foundational","applied","challenging","mixed"]).default("mixed"),
   documentIds:z.array(z.string().min(1).max(150)).max(60).optional(),
@@ -176,19 +172,18 @@ export async function POST(request: Request, context: Context) {
 
     if (action.action === "report-question") {
       let question;
-      let identity = "";
-      if (action.source.kind === "premade") {
-        question = (await loadCourseExam(course, action.source.version, catalog.data))?.find(({ id }) => id === action.source.qid);
-      } else if (action.source.kind === "drill") {
-        question = (await loadDrillPool(course, catalog.data)).find(({ id }) => id === action.source.qid);
-      } else {
-        const verifiedArtifact = await verifyGuestExamArtifact(action.source.artifact, course);
-        if (verifiedArtifact.id !== action.source.artifactId)
-          throw new FinalsError("This generated exam does not match the selected attempt.", 422);
-        identity = "ai:" + verifiedArtifact.id;
-        question = verifiedArtifact.questions.find(({ id }) => id === action.source.qid);
+      let identity;
+      try {
+        ({ question, identity } = await resolveGuestReportSource({
+          course,
+          data: catalog.data,
+          source: action.source,
+          verifyArtifact: verifyGuestExamArtifact,
+        }));
+      } catch (error) {
+        if (error instanceof GuestReportSourceError) throw new FinalsError(error.message, error.status);
+        throw error;
       }
-      if (!question) throw new FinalsError("This question is not available in the current course.", 404);
       const effective=await applyQuestionCorrections(scope,[question]);
       const item=effective.questions[0];
       const revision=effective.revisions[item.id]??originalRevision(course,item.id);
