@@ -205,6 +205,7 @@ function makeR2Bucket() {
 state.env = {
   OU_LITELLM_BASE_URL: "https://provider.test/v1",
   OU_LITELLM_API_KEY: "fixture-key",
+  FINALS_RATE_LIMIT_KEY: "fixture-rate-limit-key",
   FINALS_EMBEDDING_ENDPOINT: "https://provider.test/v1/embeddings",
   FINALS_EMBEDDING_MODEL: "Qwen3 VL Embedding 8B",
   FINALS_EMBEDDING_DIMENSIONS: "512",

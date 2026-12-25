@@ -19,8 +19,9 @@ Cloudflare binds `COURSE_PDFS` to the private bucket `course-pdfs`. Preserve das
 | SUPABASE_URL | https://yeixenfglbqgzbyxfsoe.supabase.co |
 | SUPABASE_PUBLISHABLE_KEY | Project publishable key |
 | SUPABASE_SECRET_KEY | Project secret key, server only |
-| FINALS_GUEST_SIGNING_KEY | Independent random secret, 32 bytes |
-| FINALS_RATE_LIMIT_KEY | Separate random secret, 32 bytes |
+| FINALS_GUEST_SIGNING_KEY | Required independent random secret, 32 bytes (no fallback; guest signing fails closed with HTTP 503 when unset) |
+| FINALS_GUEST_SIGNING_KEY_PREVIOUS | Optional previous 32-byte guest signing secret accepted during zero-downtime key rotation (verification only; new signatures always use `FINALS_GUEST_SIGNING_KEY`) |
+| FINALS_RATE_LIMIT_KEY | Required separate random secret, 32 bytes (no fallback to `OU_LITELLM_API_KEY`; rate limiting fails closed with HTTP 503 when unset) |
 | OU_LITELLM_API_KEY | OU secret |
 | OU_LITELLM_BASE_URL | https://litellm.lib.ou.edu/v1 |
 | FINALS_EMBEDDING_ENDPOINT | https://litellm.lib.ou.edu/v1/embeddings |

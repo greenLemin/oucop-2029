@@ -57,15 +57,27 @@ function canonical(value: unknown): string {
   throw new FinalsError("This guest continuation is invalid: canonical", 400);
 }
 
-function key(domain: string) {
-  const existing = keyCache.get(domain);
+function deriveKey(slot: "primary" | "previous", domain: string, secret: string) {
+  const cacheKey = `${slot}\0${domain}\0${secret}`;
+  const existing = keyCache.get(cacheKey);
   if (existing) return existing;
-  const secret = config.FINALS_GUEST_SIGNING_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim();
-  if (!secret) throw new FinalsError("Anonymous AI is temporarily unavailable.", 503);
   const pending = crypto.subtle.digest("SHA-256", encoder.encode("P2 Finals HMAC v1\0" + domain + "\0" + secret))
     .then((digest) => crypto.subtle.importKey("raw", digest, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]));
-  keyCache.set(domain, pending);
+  keyCache.set(cacheKey, pending);
   return pending;
+}
+
+function key(domain: string) {
+  const secret = config.FINALS_GUEST_SIGNING_KEY?.trim();
+  if (!secret) throw new FinalsError("Anonymous AI is temporarily unavailable.", 503);
+  return deriveKey("primary", domain, secret);
+}
+
+function previousKey(domain: string) {
+  const primary = config.FINALS_GUEST_SIGNING_KEY?.trim();
+  const previous = config.FINALS_GUEST_SIGNING_KEY_PREVIOUS?.trim();
+  if (!previous || previous === primary) return null;
+  return deriveKey("previous", domain, previous);
 }
 
 async function mac(domain: string, value: string) {
@@ -73,8 +85,18 @@ async function mac(domain: string, value: string) {
 }
 
 async function verified(domain: string, value: string, signature: string) {
+  const primaryKey = await key(domain);
+  let signatureBytes: ReturnType<typeof fromBase64url>;
   try {
-    return await crypto.subtle.verify("HMAC", await key(domain), fromBase64url(signature), encoder.encode(value));
+    signatureBytes = fromBase64url(signature);
+  } catch {
+    return false;
+  }
+  const encoded = encoder.encode(value);
+  try {
+    if (await crypto.subtle.verify("HMAC", primaryKey, signatureBytes, encoded)) return true;
+    const rotatedKey = await previousKey(domain);
+    return rotatedKey ? await crypto.subtle.verify("HMAC", rotatedKey, signatureBytes, encoded) : false;
   } catch {
     return false;
   }

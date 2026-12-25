@@ -409,6 +409,7 @@ const worker = new Miniflare({
     GUIDED_LEARNING_TEXT_MODEL: "fixture-model",
     FINALS_AI_ALTERNATE_ENABLED: "false",
     FINALS_LIVE_AI: "true",
+    FINALS_GUEST_SIGNING_KEY: "fixture-guest-signing-key",
     FINALS_RATE_LIMIT_KEY: "fixture-rate-limit-key",
     FINALS_AI_ANON_PER_MINUTE: "5",
     FINALS_AI_ANON_CONCURRENT: "4",

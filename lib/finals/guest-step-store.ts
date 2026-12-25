@@ -9,8 +9,8 @@ const maxR2DeleteBatch = 1_000;
 const encoder = new TextEncoder();
 
 async function digest(namespace: string, value: string) {
-  const secret = config.FINALS_GUEST_SIGNING_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim();
-  if (!secret) throw new FinalsError("Guest signing unavailable.",503);
+  const secret = config.FINALS_GUEST_SIGNING_KEY?.trim();
+  if (!secret) throw new FinalsError("Guest signing unavailable.", 503);
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
   const bytes = new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(namespace + "\0" + value)));
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");

@@ -6,6 +6,7 @@ import { meteredBucket } from "@/lib/subrequest-budget";
 export const config = env as typeof env & {
   OU_LITELLM_API_KEY?: string;
   FINALS_GUEST_SIGNING_KEY?: string;
+  FINALS_GUEST_SIGNING_KEY_PREVIOUS?: string;
   FINALS_RATE_LIMIT_KEY?: string;
   FINALS_AI_ANON_PER_MINUTE?: string;
   FINALS_AI_ANON_IP_PER_MINUTE?: string;

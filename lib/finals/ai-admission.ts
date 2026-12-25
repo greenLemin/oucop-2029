@@ -21,7 +21,7 @@ function limitFor(pool: string) {
 }
 
 export async function rateLimitDigest(namespace: string, value: string, allowGuestSigningKey = false) {
-  const secret = config.FINALS_RATE_LIMIT_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim() ||
+  const secret = config.FINALS_RATE_LIMIT_KEY?.trim() ||
     (allowGuestSigningKey ? config.FINALS_GUEST_SIGNING_KEY?.trim() : undefined);
   if (!secret) throw new FinalsError("Rate limiting unavailable.", 503);
   const body = namespace + "\0" + value;
