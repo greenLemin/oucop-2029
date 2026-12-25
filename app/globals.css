@@ -586,6 +586,23 @@
     color: var(--ink);
   }
 
+  .owner-tools-trigger {
+    gap: .3rem;
+    border: 1px solid transparent;
+    background: transparent;
+  }
+
+  .owner-tools-trigger:hover,
+  .owner-tools-trigger[aria-expanded="true"] {
+    background: var(--paper-raised);
+    border-color: var(--control-line);
+    color: var(--ink);
+  }
+
+  .owner-tools-trigger svg {
+    flex: none;
+  }
+
   /* Compact Theme Popover Control */
   .theme-trigger {
     min-width: var(--target-min);
@@ -3922,6 +3939,10 @@
     color: var(--muted);
   }
 
+  .owner-settings-nav {
+    margin-bottom: 1.25rem;
+  }
+
   .admin-status {
     display: grid;
     gap: .3rem;
@@ -4279,7 +4300,7 @@
 .shelf-heading { flex-wrap: wrap; gap: .5rem; }
 .shelf-heading .notebook-link { margin-left: auto; display: inline-flex; align-items: center; gap: .4rem; font-size: .94rem; min-height: 44px; }
 .notebook-directory { max-width: 44rem; padding-block: clamp(2rem, 6vw, 5rem); }
-.notebook-directory h1 { margin: 2rem 0 .5rem; font-family: var(--font-title), serif; font-size: clamp(1.9rem, 5vw, 2.6rem); }
+.notebook-directory h1 { margin: 0 0 .5rem; font-family: var(--font-title), serif; font-size: clamp(1.9rem, 5vw, 2.6rem); }
 .notebook-directory nav { margin-top: 2rem; }
 .notebook-directory .book-link { padding-block: 1rem; }
 @media(max-width: 25rem) {
