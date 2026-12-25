@@ -25,20 +25,20 @@ assert.match(
   /DISALLOWED_MARKDOWN_ELEMENTS\s*=\s*\[\s*"img"\s*\]/,
   "ChatMarkdown must define disallowed img element list",
 );
-assert.match(
-  chatMarkdownSource,
-  /disallowedElements=\{DISALLOWED_MARKDOWN_ELEMENTS\}/,
-  "ChatMarkdown ReactMarkdown must pass disallowedElements",
+const reactMarkdownMatches =
+  chatMarkdownSource.match(/<ReactMarkdown\b/g)?.length ?? 0;
+const disallowedPropMatches =
+  chatMarkdownSource.match(
+    /disallowedElements=\{DISALLOWED_MARKDOWN_ELEMENTS\}/g,
+  )?.length ?? 0;
+assert.ok(
+  reactMarkdownMatches >= 2 && disallowedPropMatches === reactMarkdownMatches,
+  `Every ReactMarkdown in ChatMarkdown.tsx (ChatMarkdown & QuizText) must pass disallowedElements={DISALLOWED_MARKDOWN_ELEMENTS} (found ${disallowedPropMatches}/${reactMarkdownMatches})`,
 );
-assert.match(
+assert.doesNotMatch(
   chatMessageListSource,
-  /DISALLOWED_QUIZ_ELEMENTS\s*=\s*\[\s*"img"\s*\]/,
-  "QuizText must define disallowed img element list",
-);
-assert.match(
-  chatMessageListSource,
-  /disallowedElements=\{DISALLOWED_QUIZ_ELEMENTS\}/,
-  "QuizText ReactMarkdown must pass disallowedElements",
+  /<ReactMarkdown\b/,
+  "ChatMessageList must delegate Markdown rendering to LazyChatMarkdown",
 );
 
 // 2. Verify ReactMarkdown with disallowedElements={["img"]} strips external and same-origin images
