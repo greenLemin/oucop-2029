@@ -29,3 +29,20 @@ export function practiceVersionIn(text: string) {
   const version = /\b(?:v(?:ersion)?\s*[-#]?\s*|practice exam\s*)([1-5])\b/i.exec(text)?.[1];
   return version ? "V" + version : undefined;
 }
+
+export const PREMADE_TIMER_PRESETS = [45, 60, 75, 90, 120] as const;
+
+export function premadeTimerOptions(suggestedMinutes?: number): { value: number; label: string }[] {
+  const suggested =
+    typeof suggestedMinutes === "number" && Number.isFinite(suggestedMinutes) && suggestedMinutes > 0
+      ? suggestedMinutes
+      : undefined;
+  const durations = suggested && !PREMADE_TIMER_PRESETS.includes(suggested as (typeof PREMADE_TIMER_PRESETS)[number])
+    ? [...PREMADE_TIMER_PRESETS, suggested].sort((a, b) => a - b)
+    : [...PREMADE_TIMER_PRESETS];
+  return durations.map((minutes) => ({
+    value: minutes,
+    label: `${minutes} minutes${suggested === minutes ? " (suggested)" : ""}`,
+  }));
+}
+
