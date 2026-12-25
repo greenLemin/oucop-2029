@@ -16,6 +16,7 @@ type SelectSpec = {
   eq: [string, unknown][];
   order: string[];
   range: [number, number] | null;
+  signal: AbortSignal | null;
 };
 type RpcResult = { data: unknown; error: { code?: string; message?: string } | null };
 type StudyStatement = { sql: string; values: unknown[] };
@@ -33,11 +34,11 @@ type FakeBucket = {
 type Fixture = {
   databaseCalls: number;
   studyDbCalls: number;
-  rpcCalls: { name: string; args: Record<string, unknown> }[];
+  rpcCalls: { name: string; args: Record<string, unknown>; signal: AbortSignal | null }[];
   selectCalls: SelectSpec[];
   evidenceCalls: { kind: "teaching" | "retrieve"; course: string; query: string; objectiveId?: string }[];
   ouCalls: { system: string; content: string; model: string }[];
-  rpc: (name: string, args: Record<string, unknown>) => Promise<RpcResult>;
+  rpc: (name: string, args: Record<string, unknown>, signal: AbortSignal | null) => Promise<RpcResult>;
   select: (spec: SelectSpec) => Promise<RpcResult>;
   studyRows: Map<string, Record<string, unknown>>;
   studyAll: (sql: string, values: unknown[]) => StudyResult;
@@ -138,7 +139,7 @@ const bundled = await build({
       export * from "./lib/finals/catalog";
       export { GET as guestBankGET } from "./app/api/finals/[course]/guest-bank/route";
       export { GET as fileGET } from "./app/api/finals/[course]/file/[document]/route";
-      export { guestDrillPool, guestRevisions, healthExamsUnavailable } from "./lib/finals/guest-bank";
+      export { guestAttemptSkipsBank, guestDrillPool, guestRevisions, healthExamsUnavailable } from "./lib/finals/guest-bank";
       export { fileAvailable, listCoursePdfKeys, importPdf } from "./lib/finals/files";
       export { pdfObjectKey, sha256Hex } from "./lib/finals/pdf-serving";
       export { isSharedQuestion } from "./lib/finals/question-subject";
@@ -205,16 +206,24 @@ const bundled = await build({
               current.databaseCalls++;
               return {
                 rpc(name, args) {
-                  current.rpcCalls.push({ name, args });
-                  return current.rpc(name, args);
+                  let signal = null;
+                  const builder = {
+                    abortSignal(nextSignal) { signal = nextSignal; return builder; },
+                    then(resolve, reject) {
+                      current.rpcCalls.push({ name, args, signal });
+                      return Promise.resolve(current.rpc(name, args, signal)).then(resolve, reject);
+                    },
+                  };
+                  return builder;
                 },
                 from(table) {
-                  const spec = { table, columns: "*", eq: [], order: [], range: null };
+                  const spec = { table, columns: "*", eq: [], order: [], range: null, signal: null };
                   const builder = {
                     select(columns) { spec.columns = columns; return builder; },
                     eq(column, value) { spec.eq.push([column, value]); return builder; },
                     order(column) { spec.order.push(column); return builder; },
                     range(from, to) { spec.range = [from, to]; return builder; },
+                    abortSignal(nextSignal) { spec.signal = nextSignal; return builder; },
                     then(resolve, reject) {
                       current.selectCalls.push(spec);
                       return Promise.resolve(current.select(spec)).then(resolve, reject);
@@ -333,9 +342,10 @@ const bundled = await build({
 });
 
 type CatalogModule = {
-  loadCourseBank(course: string, data?: CourseData): Promise<{ exams: Record<string, Question[]>; drills: Question[] }>;
-  loadCourseExam(course: string, version: string, data?: CourseData): Promise<Question[] | undefined>;
-  hydrateCourseData(course: string, data: CourseData): Promise<CourseData>;
+  BANK_FETCH_TIMEOUT_MS: number;
+  loadCourseBank(course: string, data?: CourseData, options?: { timeoutMs?: number }): Promise<{ exams: Record<string, Question[]>; drills: Question[] }>;
+  loadCourseExam(course: string, version: string, data?: CourseData, options?: { timeoutMs?: number }): Promise<Question[] | undefined>;
+  hydrateCourseData(course: string, data: CourseData, options?: { timeoutMs?: number }): Promise<CourseData>;
   loadAllQuestions(course: string, data?: CourseData): Promise<Question[]>;
   loadQuestionBank(course: string, data?: CourseData): Promise<Question[]>;
   loadDrillPool(course: string, data: CourseData): Promise<Question[]>;
@@ -350,6 +360,7 @@ type CatalogModule = {
   allQuestions(data: CourseData): Question[];
   guestBankGET(request: Request, context: { params: Promise<{ course: string }> }): Promise<Response>;
   fileGET(request: Request, context: { params: Promise<{ course: string; document: string }> }): Promise<Response>;
+  guestAttemptSkipsBank(params: { attemptId?: string | null; section?: string | null; result?: string | null }): boolean;
   guestDrillPool(data: CourseData, versions: string[]): Question[];
   guestRevisions(course: string, data: CourseData, versions: string[]): Promise<Record<string, string>>;
   healthExamsUnavailable(course: string, data: CourseData, version?: string): Promise<boolean>;
@@ -401,6 +412,7 @@ const {
   allQuestions,
   guestBankGET,
   fileGET,
+  guestAttemptSkipsBank,
   guestDrillPool,
   guestRevisions,
   healthExamsUnavailable,
@@ -1647,7 +1659,66 @@ try {
     }
   }
 
-  console.log("Catalog loader checks passed: RPC, PostgREST fallback, per-request dedupe, guest-import preload, hydrated shortcuts, inactive stub guard, partial banks, slim Worker flows, report classification, migration shape, R2 prefix cache & health availability, bank TTL/retention, scoped figure redirects.");
+  // 15. Bounded AbortSignal timeout on RPC and PostgREST fallback queries.
+  {
+    assert.ok(catalog.BANK_FETCH_TIMEOUT_MS > 0 && catalog.BANK_FETCH_TIMEOUT_MS <= 15_000,
+      "BANK_FETCH_TIMEOUT_MS is a positive bounded timeout");
+    const waitForAbort = (signal: AbortSignal | null) =>
+      new Promise<RpcResult>((resolve) => {
+        if (!signal) return;
+        const keepAlive = setTimeout(() => {}, 5_000);
+        const onAbort = () => {
+          clearTimeout(keepAlive);
+          resolve({ data: null, error: { message: "AbortError: timed out" } });
+        };
+        if (signal.aborted) onAbort();
+        else signal.addEventListener("abort", onAbort, { once: true });
+      });
+
+    // Hung RPC aborts within timeoutMs and does NOT fall back to PostgREST.
+    reset({
+      rpc: (_name, _args, signal) => waitForAbort(signal),
+    });
+    const rpcStart = Date.now();
+    await assert.rejects(
+      () => loadCourseBank("fixture-timeout-rpc", makeData({ V1: 1 }), { timeoutMs: 40 }),
+      (error: unknown) => error instanceof Error && "status" in error && (error as { status?: number }).status === 503,
+      "hung RPC aborts with 503 FinalsError",
+    );
+    assert.ok(Date.now() - rpcStart < 1_000, "hung RPC aborts promptly within configured timeout");
+    assert.ok(fixture.rpcCalls[0]?.signal instanceof AbortSignal, "RPC receives an AbortSignal");
+    assert.equal(fixture.selectCalls.length, 0, "timed-out RPC does not fall through to PostgREST");
+
+    // Hung PostgREST fallback query aborts within timeoutMs.
+    reset({
+      rpc: async () => ({ data: null, error: { code: "PGRST202", message: "RPC missing" } }),
+      select: (spec) => waitForAbort(spec.signal),
+    });
+    const fallbackStart = Date.now();
+    await assert.rejects(
+      () => loadCourseExam("fixture-timeout-fallback", "V1", makeData({ V1: 1 }), { timeoutMs: 40 }),
+      (error: unknown) => error instanceof Error && "status" in error && (error as { status?: number }).status === 503,
+      "hung PostgREST fallback aborts with 503 FinalsError",
+    );
+    assert.ok(Date.now() - fallbackStart < 1_000, "hung PostgREST fallback aborts promptly within configured timeout");
+    assert.ok(fixture.selectCalls[0]?.signal instanceof AbortSignal, "PostgREST fallback receives an AbortSignal");
+  }
+
+  // 16. Guest bank hydration skips only explicit submitted/result views.
+  {
+    assert.equal(guestAttemptSkipsBank({ attemptId: "attempt-1", section: "history" }), false,
+      "unsubmitted attempt resumed from section=history still hydrates the guest bank");
+    assert.equal(guestAttemptSkipsBank({ attemptId: "attempt-1" }), false,
+      "in-progress attempt without review markers still hydrates the guest bank");
+    assert.equal(guestAttemptSkipsBank({ attemptId: "attempt-1", section: "history", result: "all" }), true,
+      "submitted result marker skips guest bank hydration");
+    assert.equal(guestAttemptSkipsBank({ attemptId: "attempt-1", section: "queue" }), true,
+      "submitted review queue marker skips guest bank hydration");
+    assert.equal(guestAttemptSkipsBank({ section: "history", result: "all" }), false,
+      "view without an attempt still hydrates the guest bank");
+  }
+
+  console.log("Catalog loader checks passed: RPC, PostgREST fallback, per-request dedupe, guest-import preload, hydrated shortcuts, inactive stub guard, partial banks, slim Worker flows, report classification, migration shape, R2 prefix cache & health availability, bank TTL/retention, scoped figure redirects, timeout aborts, guest result view markers.");
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

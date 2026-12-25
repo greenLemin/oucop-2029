@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { chatAllowed } from "@/lib/chat/access";
-import { getAccount } from "@/app/account";
+import { getAccountStatus } from "@/app/account";
 import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
+import { AuthOutageNotice } from "@/components/finals/RouteStatus";
 import { CourseWorkspace } from "@/components/finals/CourseWorkspace";
 import { GuestPractice } from "@/components/finals/GuestPractice";
 import { GuestMerge } from "@/components/finals/GuestMerge";
@@ -14,7 +15,7 @@ import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestCoursePractice } from "@/lib/finals/attempts";
 import { calculationDrillCapabilities } from "@/lib/finals/calculation-templates";
 import { config, isOwner } from "@/lib/finals/db";
-import { guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
+import { guestAttemptSkipsBank, guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
 import { courseLink, sourceLink } from "@/lib/finals/links";
 import { loadQuestionCorrections } from "@/lib/finals/question-grading";
 
@@ -47,7 +48,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const search = await searchParams;
   const get = (name: string) => (typeof search[name] === "string" ? search[name] : undefined);
   const view = get("view");
-  const user = await getAccount();
+  const { user, authUnavailable } = await getAccountStatus();
   const tabs = catalog.customOnly
     ? (["practice", "review", "ask", "materials"] as const)
     : (["practice", "review", "tutor", "materials"] as const);
@@ -118,6 +119,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                   ))}
                 </nav>
               </div>
+              {authUnavailable && <AuthOutageNotice />}
             </div>
           </div>
           <ChatDesk
@@ -150,7 +152,13 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const examMeta = courseExamMeta(catalog.data);
   const examVersions = courseExamVersions(catalog.data);
   const inactiveCourse = isInactiveCourseStub(catalog.data);
+  const guestResultView = guestAttemptSkipsBank({
+    attemptId,
+    section: get("section"),
+    result: get("result"),
+  });
   const guestPractice = !user && !inactiveCourse && (current === "practice" || current === "review");
+  const needsGuestBank = guestPractice && !guestResultView;
   const [activity, offlineHealthExams, guestData, guestCorrections] = await Promise.all([
     user && current === "practice" && !attemptId
       ? latestCoursePractice({ user: user.userId, course, data: catalog.data }).catch(() => undefined)
@@ -158,10 +166,10 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
     current === "practice" && !attemptId
       ? healthExamsUnavailable(course, catalog.data).catch(() => true)
       : Promise.resolve(false),
-    guestPractice
+    needsGuestBank
       ? hydrateCourseData(course, catalog.data).catch(() => null)
       : Promise.resolve(null),
-    guestPractice && examVersions.length > 0
+    needsGuestBank && examVersions.length > 0
       ? loadQuestionCorrections({ course, user: "" }).then(
           (value) => ({ ok: true as const, value }),
           () => ({ ok: false as const, value: null }),
@@ -206,6 +214,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const practiceTool =
     tool === "ai" || tool === "drills" || tool === "premade" ? tool : undefined;
   const guestBankReady = Boolean(guestData && versions.every((version) => Boolean(guestData.exams[version]?.length)));
+  const guestBankUnavailable = needsGuestBank && !guestBankReady;
   const revisions = guestData && guestBankReady
     ? !versions.length
       ? {}
@@ -287,6 +296,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
           </>
         ) : (
           <>
+            {authUnavailable && <AuthOutageNotice />}
             {offlineHealthExams && (
               <p className="notice" role="status" style={{ marginTop: "1rem" }}>
                 Health Module practice finals will appear here when their source PDFs finish importing.
@@ -300,6 +310,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                 customOnly={catalog.customOnly}
                 examDetails={format.versions}
                 revisions={revisions}
+                bankUnavailable={guestBankUnavailable}
                 drillableIds={drillableIds}
                 calculationDocuments={catalog.data.documents.map(({ id, title }) => ({ id, title }))}
                 objectives={guestObjectives.filter(o => activeIds.has(o.id))}
