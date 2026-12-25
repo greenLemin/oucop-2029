@@ -95,6 +95,33 @@ const drillRecord = ({ id = crypto.randomUUID(), submittedAt, questionIds, answe
   cursor: 0,
 });
 
+
+const seedSubmittedAttempt = ({ id = crypto.randomUUID(), userId, submittedAt, questions, answers, flags = [], reviewSynced = 0, title = "Seeded attempt" }) => {
+  const state = {
+    questionIds: questions.map(({ id: qid }) => qid),
+    answers,
+    flags,
+    checked: [],
+    cursor: 0,
+    snapshot: questions,
+    requiredFields: Object.fromEntries(questions.map(({ id: qid, fields }) => [qid, fields?.map(({ id: field }) => field) ?? []])),
+  };
+  fixture.sqlite.prepare(`INSERT INTO finals_attempts
+    (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+    VALUES (?,?,?,NULL,NULL,?,'study',?,?,NULL,?,0,0,?,?)`)
+    .run(id, userId, course, title, submittedAt - 1000, submittedAt, submittedAt, JSON.stringify(state), reviewSynced);
+  return id;
+};
+
+const seedReviewState = (userId, questionId, {
+  attemptId, submittedAt, flagged = 0, explicitFlag = 0, missed = 0, dueAt = null, dueFromFlag = 0, streak = 0,
+}) => {
+  fixture.sqlite.prepare(`INSERT OR REPLACE INTO finals_review_state
+    (user_id,course,question_id,attempt_id,flagged,explicit_flag,missed,due_at,due_from_flag,streak,last_submission_at,last_submission_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(userId, course, questionId, attemptId, flagged, explicitFlag, missed, dueAt, dueFromFlag, streak, submittedAt, attemptId);
+};
+
 try {
   // 1. Cross-category guest merge: Quick Drill miss (t1) + Premade Exam correct (t2),
   // imported in GuestMerge order (Premade Exam first, Quick Drill second).
@@ -312,7 +339,160 @@ try {
     assert.equal(liveRow.attempt_id, attemptId);
   }
 
-  console.log("Review replay worker: cross-category merge, cross-batch merge, legacy backfill, out-of-order targeted rebuild, explicit flag preservation, and live submission passed.");
+
+  // 6. Rebuild is atomic across all chunks and retries cleanly after a failure.
+  {
+    const user = "atomic-rebuild-user";
+    const base = now - day;
+    const baseQuestion = mcQuestions[0];
+    const questions = Array.from({ length: 60 }, (_, index) => ({
+      ...baseQuestion, id: `zz-atomic-q-${String(index).padStart(2, "0")}`, number: index + 1,
+    }));
+    const attempts = Array.from({ length: 12 }, (_, index) => {
+      const submittedAt = base + index * 1000;
+      const wrong = index === 3;
+      return {
+        id: crypto.randomUUID(),
+        submittedAt,
+        answers: Object.fromEntries(questions.map((q) => [q.id, wrong ? wrongChoice(q) : q.answer])),
+      };
+    });
+    for (const attempt of attempts) {
+      seedSubmittedAttempt({
+        ...attempt, userId: user, questions,
+        reviewSynced: attempt.id === attempts[3].id ? 2 : 1,
+      });
+    }
+    const newest = attempts[11];
+    const earliestCorrectAfterMiss = attempts[4];
+    for (const q of questions) {
+      seedReviewState(user, q.id, {
+        attemptId: newest.id, submittedAt: newest.submittedAt,
+      });
+    }
+
+    fixture.sqlite.exec(`
+      CREATE TRIGGER fail_atomic_rebuild BEFORE UPDATE ON finals_review_state
+      WHEN NEW.user_id='${user}' AND NEW.question_id='${questions[59].id}'
+      BEGIN SELECT RAISE(ABORT, 'forced atomic rebuild failure'); END;
+    `);
+    await api(`/api/finals/${course}?view=review`, user, undefined, 503);
+    const afterFailure = await reviewRow(user, questions[0].id);
+    assert.equal(afterFailure.last_submission_at, newest.submittedAt, "failed rebuild rolls back earlier chunks");
+    assert.equal(afterFailure.attempt_id, newest.id, "failed rebuild keeps the prior attempt id");
+    assert.equal(afterFailure.due_at, null, "failed rebuild does not leak reset or partial replay");
+    assert.equal(afterFailure.streak, 0);
+    assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(attempts[3].id).first()).review_synced, 2,
+      "failed rebuild leaves pending attempts unsynced for retry");
+    fixture.sqlite.exec("DROP TRIGGER fail_atomic_rebuild;");
+
+    await syncAllReviewHistory(user);
+    for (const q of questions) {
+      const state = await reviewRow(user, q.id);
+      assert.equal(state.missed, 0, "retry replays the newer correct attempts after the older miss");
+      assert.equal(state.streak, 1, "retry rebuilds full chronological history after >8 matching attempts");
+      assert.equal(state.due_at, earliestCorrectAfterMiss.submittedAt + 3 * day);
+      assert.equal(state.attempt_id, newest.id);
+      assert.equal(state.last_submission_at, newest.submittedAt);
+    }
+    assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(attempts[3].id).first()).review_synced, 1,
+      "retry marks the pending attempt synced after a successful rebuild");
+  }
+
+  // 7. Concurrent live submission during the rebuild scan/write is preserved and replayed.
+  {
+    const user = "concurrent-rebuild-user";
+    const q = mcQuestions[0];
+    const t1 = now - 6 * day;
+    const t2 = now - 3 * day;
+    const t3 = now - day;
+    const newer = premadeRecord({ submittedAt: t2, answers: { [q.id]: q.answer } });
+    await api("/api/guest/import", user, { version: 1, records: [newer] });
+    await syncAllReviewHistory(user);
+    const newerTarget = await guestAttemptId(user, newer.id);
+    assert.equal((await reviewRow(user, q.id)).attempt_id, newerTarget);
+
+    const olderDrill = drillRecord({
+      submittedAt: t1, questionIds: [q.id], answers: { [q.id]: wrongChoice(q) }, flags: [q.id],
+    });
+    await api("/api/guest/import-drill", user, { version: 1, records: [olderDrill] });
+    const olderTarget = await guestAttemptId(user, olderDrill.id);
+    assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(olderTarget).first()).review_synced, 2);
+
+    const liveId = crypto.randomUUID();
+    let injected = false;
+    fixture.setBeforeStudyBatch((statements) => {
+      if (injected || !statements.some(({ query }) => query.includes("expected_explicit_flag"))) return;
+      injected = true;
+      const liveState = {
+        questionIds: [q.id], answers: { [q.id]: wrongChoice(q) }, flags: [], checked: [], cursor: 0,
+        snapshot: [q], requiredFields: { [q.id]: [] },
+      };
+      fixture.sqlite.exec("BEGIN IMMEDIATE");
+      try {
+        fixture.sqlite.prepare(`INSERT INTO finals_attempts
+          (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+          VALUES (?,?,?,NULL,NULL,'Live practice','exam',?,?,NULL,?,0,0,?,1)`)
+          .run(liveId, user, course, t3 - 1000, t3, t3, JSON.stringify(liveState));
+        fixture.sqlite.prepare(`INSERT INTO finals_review_state
+          (user_id,course,question_id,attempt_id,flagged,explicit_flag,missed,due_at,due_from_flag,streak,last_submission_at,last_submission_id)
+          VALUES (?,?,?,?,0,0,1,?,0,0,?,?)
+          ON CONFLICT(user_id,course,question_id) DO UPDATE SET
+            attempt_id=excluded.attempt_id,flagged=0,missed=1,due_at=excluded.due_at,due_from_flag=0,streak=0,
+            last_submission_at=excluded.last_submission_at,last_submission_id=excluded.last_submission_id`)
+          .run(user, course, q.id, liveId, t3 + day, t3, liveId);
+        fixture.sqlite.exec("COMMIT");
+      } catch (error) {
+        fixture.sqlite.exec("ROLLBACK");
+        throw error;
+      }
+    });
+    try {
+      await syncAllReviewHistory(user);
+    } finally {
+      fixture.setBeforeStudyBatch(null);
+    }
+    assert.equal(injected, true, "concurrency hook must intercept the rebuild batch");
+    const state = await reviewRow(user, q.id);
+    assert.equal(state.attempt_id, liveId, "rebuild retry includes the concurrent live submission");
+    assert.equal(state.last_submission_at, t3);
+    assert.equal(state.last_submission_id, liveId);
+    assert.equal(state.missed, 1);
+    assert.equal(state.streak, 0);
+    assert.equal(state.due_at, t3 + day);
+    assert.equal(state.flagged, 1, "rebuild replay keeps the older historical flag alongside the live submission");
+    assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(liveId).first()).review_synced, 1,
+      "concurrent live attempt remains synced");
+    assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(olderTarget).first()).review_synced, 1);
+  }
+
+  // 8. A retry with last_submission_at equal to the earliest pending attempt still rebuilds.
+  {
+    const user = "equal-retry-user";
+    const q = mcQuestions[0];
+    const t1 = now - 5 * day;
+    const t2 = now - 2 * day;
+    const pendingId = seedSubmittedAttempt({
+      userId: user, submittedAt: t1, questions: [q], answers: { [q.id]: wrongChoice(q) }, reviewSynced: 2,
+    });
+    const newerId = seedSubmittedAttempt({
+      userId: user, submittedAt: t2, questions: [q], answers: { [q.id]: q.answer }, reviewSynced: 1,
+    });
+    // Simulate a partial historical replay that stopped exactly at the earliest pending attempt.
+    seedReviewState(user, q.id, {
+      attemptId: pendingId, submittedAt: t1, missed: 1, dueAt: t1 + day,
+    });
+    await syncAllReviewHistory(user);
+    const state = await reviewRow(user, q.id);
+    assert.equal(state.attempt_id, newerId, "equal last_submission_at still triggers chronological rebuild");
+    assert.equal(state.last_submission_at, t2);
+    assert.equal(state.missed, 0);
+    assert.equal(state.streak, 1);
+    assert.equal(state.due_at, t2 + 3 * day);
+    assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(pendingId).first()).review_synced, 1);
+  }
+
+  console.log("Review replay worker: cross-category merge, cross-batch merge, legacy backfill, out-of-order targeted rebuild, explicit flag preservation, live submission, atomic failure/retry, concurrent live submission, and equal retry passed.");
 } finally {
   await worker.dispose();
 }
