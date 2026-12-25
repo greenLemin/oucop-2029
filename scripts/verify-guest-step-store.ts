@@ -650,6 +650,231 @@ try {
   );
   assert.equal(totalRowCount(), 2, "rejected claim inserts zero rows");
 
+  // 9. Active/unexpired leases are never evicted by per-build or per-session pruning.
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  deleteCalls.length = 0;
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "6";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS = "100";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES = "1000000";
+  const activeBuildSession = "guest-session-active-build-lease";
+  const activeBuildId = "active-build";
+  const activeBuildClaim = await claimGuestStep({
+    sessionId: activeBuildSession,
+    buildId: activeBuildId,
+    stepId: "step-active",
+    operation: "advance",
+    continuation: "cont-active-build",
+    clientTabId: "tab-active",
+  });
+  assert.equal(activeBuildClaim.kind, "claimed");
+  sqlite
+    .prepare("UPDATE finals_guest_steps SET updated_at = ? WHERE build_id = ? AND step_id = ?")
+    .run(clock - 50_000, activeBuildId, "step-active");
+  for (const n of [2, 3]) {
+    const c = await claimGuestStep({
+      sessionId: activeBuildSession,
+      buildId: activeBuildId,
+      stepId: `step-${n}`,
+      operation: "advance",
+      continuation: `cont-active-build-${n}`,
+    });
+    assert.equal(c.kind, "claimed");
+    assert.equal(
+      await completeGuestStep({
+        sessionId: activeBuildSession,
+        buildId: activeBuildId,
+        stepId: `step-${n}`,
+        leaseToken: c.leaseToken,
+        resultKey: c.resultKey,
+        body: JSON.stringify({ n }),
+      }),
+      true,
+    );
+  }
+  assert.equal(rowCount(activeBuildId), 3, "per-build prune preserves active lease row beyond cap");
+  const activeBuildRetry = await claimGuestStep({
+    sessionId: activeBuildSession,
+    buildId: activeBuildId,
+    stepId: "step-active",
+    operation: "advance",
+    continuation: "cont-active-build",
+    clientTabId: "tab-active-2",
+  });
+  assert.equal(activeBuildRetry.kind, "running", "long-running per-build lease row still reports running");
+
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  deleteCalls.length = 0;
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "2";
+  const activeSessionSession = "guest-session-active-session-lease";
+  const activeSessionBuild = "active-session-build";
+  const activeSessionClaim = await claimGuestStep({
+    sessionId: activeSessionSession,
+    buildId: activeSessionBuild,
+    stepId: "step-active",
+    operation: "advance",
+    continuation: "cont-active-session",
+    clientTabId: "tab-active",
+  });
+  assert.equal(activeSessionClaim.kind, "claimed");
+  sqlite
+    .prepare("UPDATE finals_guest_steps SET updated_at = ? WHERE build_id = ?")
+    .run(clock - 50_000, activeSessionBuild);
+  for (const n of [2, 3]) {
+    const build = `active-session-other-${n}`;
+    const c = await claimGuestStep({
+      sessionId: activeSessionSession,
+      buildId: build,
+      stepId: `step-${n}`,
+      operation: "advance",
+      continuation: `cont-active-session-${n}`,
+    });
+    assert.equal(c.kind, "claimed");
+    assert.equal(
+      await completeGuestStep({
+        sessionId: activeSessionSession,
+        buildId: build,
+        stepId: `step-${n}`,
+        leaseToken: c.leaseToken,
+        resultKey: c.resultKey,
+        body: JSON.stringify({ n }),
+      }),
+      true,
+    );
+  }
+  const activeSessionRow = sqlite
+    .prepare("SELECT lease_token FROM finals_guest_steps WHERE build_id = ?")
+    .get(activeSessionBuild) as { lease_token: string | null } | undefined;
+  assert.ok(activeSessionRow?.lease_token, "per-session prune preserves active lease row beyond cap");
+  const activeSessionRetry = await claimGuestStep({
+    sessionId: activeSessionSession,
+    buildId: activeSessionBuild,
+    stepId: "step-active",
+    operation: "advance",
+    continuation: "cont-active-session",
+    clientTabId: "tab-active-2",
+  });
+  assert.equal(activeSessionRetry.kind, "running", "long-running per-session lease row still reports running");
+
+  // 10. Requested cached step is not evicted by pruning before cached lookup.
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  deleteCalls.length = 0;
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "6";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS = "100";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES = "1000000";
+  const cachedSession = "guest-session-cached-preserve";
+  const cachedKeys: string[] = [];
+  for (let i = 1; i <= 3; i += 1) {
+    const build = `preserve-build-${i}`;
+    const step = `preserve-step-${i}`;
+    const c = await claimGuestStep({
+      sessionId: cachedSession,
+      buildId: build,
+      stepId: step,
+      operation: "advance",
+      continuation: `preserve-cont-${i}`,
+    });
+    assert.equal(c.kind, "claimed");
+    cachedKeys.push(c.resultKey);
+    assert.equal(
+      await completeGuestStep({
+        sessionId: cachedSession,
+        buildId: build,
+        stepId: step,
+        leaseToken: c.leaseToken,
+        resultKey: c.resultKey,
+        body: JSON.stringify({ preserve: i }),
+      }),
+      true,
+    );
+  }
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "2";
+  const preservedCached = await claimGuestStep({
+    sessionId: cachedSession,
+    buildId: "preserve-build-1",
+    stepId: "preserve-step-1",
+    operation: "advance",
+    continuation: "preserve-cont-1",
+  });
+  assert.equal(preservedCached.kind, "cached", "requested oldest cached step is preserved and served");
+  assert.equal(preservedCached.body, JSON.stringify({ preserve: 1 }));
+  assert.equal(r2Objects.has(cachedKeys[0]), true, "requested cached R2 object is not pruned before lookup");
+  const preservedRow = sqlite
+    .prepare("SELECT result_key FROM finals_guest_steps WHERE build_id = ? AND step_id = ?")
+    .get("preserve-build-1", "preserve-step-1") as { result_key: string | null } | undefined;
+  assert.equal(preservedRow?.result_key, cachedKeys[0], "requested cached DB row is not pruned before lookup");
+
+  // 11. Per-session cap is enforced during the claim window (including the in-flight row).
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  deleteCalls.length = 0;
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "2";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS = "100";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES = "1000000";
+  const capWindowSession = "guest-session-cap-window";
+  const capWindowKeys: string[] = [];
+  for (let i = 1; i <= 2; i += 1) {
+    const build = `cap-window-build-${i}`;
+    const step = `cap-window-step-${i}`;
+    const c = await claimGuestStep({
+      sessionId: capWindowSession,
+      buildId: build,
+      stepId: step,
+      operation: "advance",
+      continuation: `cap-window-cont-${i}`,
+    });
+    assert.equal(c.kind, "claimed");
+    capWindowKeys.push(c.resultKey);
+    assert.equal(
+      await completeGuestStep({
+        sessionId: capWindowSession,
+        buildId: build,
+        stepId: step,
+        leaseToken: c.leaseToken,
+        resultKey: c.resultKey,
+        body: JSON.stringify({ cap: i }),
+      }),
+      true,
+    );
+  }
+  const capWindowHash = (sqlite
+    .prepare("SELECT session_hash FROM finals_guest_steps LIMIT 1")
+    .get() as { session_hash: string }).session_hash;
+  assert.equal(sessionRowCount(capWindowHash), 2);
+  const capWindowThird = await claimGuestStep({
+    sessionId: capWindowSession,
+    buildId: "cap-window-build-3",
+    stepId: "cap-window-step-3",
+    operation: "advance",
+    continuation: "cap-window-cont-3",
+  });
+  assert.equal(capWindowThird.kind, "claimed");
+  assert.equal(
+    sessionRowCount(capWindowHash),
+    2,
+    "per-session cap includes the newly claimed in-flight row",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT 1 FROM finals_guest_steps WHERE build_id = ?").get("cap-window-build-1"),
+    undefined,
+    "oldest cached row is evicted during claim window",
+  );
+  assert.equal(r2Objects.has(capWindowKeys[0]), false, "oldest cached R2 object is evicted during claim window");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: capWindowSession,
+      buildId: "cap-window-build-3",
+      stepId: "cap-window-step-3",
+      leaseToken: capWindowThird.leaseToken,
+      resultKey: capWindowThird.resultKey,
+      body: JSON.stringify({ cap: 3 }),
+    }),
+    true,
+  );
+  assert.equal(sessionRowCount(capWindowHash), 2, "per-session cap remains enforced after completing claimed step");
+
   delete stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION;
   delete stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS;
   delete stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES;

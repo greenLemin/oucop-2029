@@ -49,29 +49,50 @@ async function deleteResults(keys: string[]) {
   }
 }
 
-async function prune(sessionHash: string, buildId: string, now: number) {
-  const maxPerSession = guestStepsMaxPerSession();
-  const [expired, extraBuild, extraSession] = await db().batch<{ result_key: string | null }>([
-    db().prepare(`DELETE FROM finals_guest_steps
-      WHERE expires_at<=? RETURNING result_key`)
-      .bind(now),
-    db().prepare(`DELETE FROM finals_guest_steps
-      WHERE session_hash=? AND build_id=? AND step_id IN (
+function pruneExpiredStatement(now: number) {
+  return db().prepare(`DELETE FROM finals_guest_steps
+    WHERE expires_at<=? RETURNING result_key`)
+    .bind(now);
+}
+
+function pruneBuildStatement(sessionHash: string, buildId: string, stepId: string, now: number) {
+  return db().prepare(`DELETE FROM finals_guest_steps
+    WHERE session_hash=? AND build_id=?
+      AND (lease_token IS NULL OR lease_until<=?)
+      AND step_id<>?
+      AND step_id IN (
         SELECT step_id FROM finals_guest_steps
         WHERE session_hash=? AND build_id=? ORDER BY updated_at DESC,step_id DESC OFFSET 2
       ) RETURNING result_key`)
-      .bind(sessionHash, buildId, sessionHash, buildId),
-    db().prepare(`DELETE FROM finals_guest_steps
-      WHERE session_hash=? AND (build_id,step_id) IN (
+    .bind(sessionHash, buildId, now, stepId, sessionHash, buildId);
+}
+
+function pruneSessionStatement(sessionHash: string, buildId: string, stepId: string, maxPerSession: number, now: number) {
+  return db().prepare(`DELETE FROM finals_guest_steps
+    WHERE session_hash=?
+      AND (lease_token IS NULL OR lease_until<=?)
+      AND (build_id<>? OR step_id<>?)
+      AND (build_id,step_id) IN (
         SELECT build_id,step_id FROM finals_guest_steps
         WHERE session_hash=? ORDER BY updated_at DESC,build_id DESC,step_id DESC OFFSET ?
       ) RETURNING result_key`)
-      .bind(sessionHash, sessionHash, maxPerSession),
+    .bind(sessionHash, now, buildId, stepId, sessionHash, maxPerSession);
+}
+
+function pruneResultKeys(results: { results: Record<string, unknown>[] }[]) {
+  return results
+    .flatMap(({ results }) => results)
+    .flatMap(({ result_key }) => typeof result_key === "string" && result_key ? [result_key] : []);
+}
+
+async function prune(sessionHash: string, buildId: string, stepId: string, now: number) {
+  const maxPerSession = guestStepsMaxPerSession();
+  const [expired, extraBuild, extraSession] = await db().batch<{ result_key: string | null }>([
+    pruneExpiredStatement(now),
+    pruneBuildStatement(sessionHash, buildId, stepId, now),
+    pruneSessionStatement(sessionHash, buildId, stepId, maxPerSession, now),
   ]);
-  await deleteResults(
-    [...expired.results, ...extraBuild.results, ...extraSession.results]
-      .flatMap(({ result_key }) => result_key ? [result_key] : []),
-  );
+  await deleteResults(pruneResultKeys([expired, extraBuild, extraSession]));
 }
 
 export type GuestStepClaim =
@@ -87,12 +108,13 @@ export async function claimGuestStep(input: {
   const now = Date.now();
   const sessionHash = await digest("guest-step-session", input.sessionId);
   const continuationHash = await digest("guest-step-continuation", input.continuation);
-  await prune(sessionHash, input.buildId, now);
+  const maxPerSession = guestStepsMaxPerSession();
   const maxGlobalRows = guestStepsMaxGlobalRows();
   const maxGlobalBytes = guestStepsMaxGlobalBytes();
-  const [, expired, , existing, continuationMatch] = await db().batch([
+  const [, expired, extraBuild, , existing, continuationMatch, extraSession] = await db().batch([
     guestQuotaLock(),
-    db().prepare(`DELETE FROM finals_guest_steps WHERE expires_at<=? RETURNING result_key`).bind(now),
+    pruneExpiredStatement(now),
+    pruneBuildStatement(sessionHash, input.buildId, input.stepId, now),
     db().prepare(`INSERT INTO finals_guest_steps
       (session_hash,build_id,step_id,operation,continuation_hash,lease_until,expires_at,updated_at)
       SELECT ?,?,?,?,?,0,?,?
@@ -110,11 +132,9 @@ export async function claimGuestStep(input: {
     db().prepare(`SELECT 1 AS found FROM finals_guest_steps
       WHERE session_hash=? AND build_id=? AND continuation_hash=? LIMIT 1`)
       .bind(sessionHash, input.buildId, continuationHash),
+    pruneSessionStatement(sessionHash, input.buildId, input.stepId, maxPerSession, now),
   ]);
-  await deleteResults(
-    (expired.results as { result_key: string | null }[])
-      .flatMap(({ result_key }) => result_key ? [result_key] : []),
-  );
+  await deleteResults(pruneResultKeys([expired, extraBuild, extraSession]));
   const row = existing.results[0] as {
     operation: string; continuation_hash: string; lease_token: string | null; lease_until: number; result_key: string | null;
   } | undefined;
@@ -200,7 +220,7 @@ export async function completeGuestStep(input: {
       throw new FinalsError("Guest AI exam storage is temporarily busy. Try again shortly or sign in.", 429);
     return false;
   }
-  await prune(sessionHash, input.buildId, Date.now());
+  await prune(sessionHash, input.buildId, input.stepId, Date.now());
   return true;
 }
 
