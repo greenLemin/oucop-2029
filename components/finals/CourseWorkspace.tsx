@@ -54,6 +54,7 @@ export function CourseWorkspace({
       <Review
         customOnly={customOnly}
         hasPreset={versions.length > 0}
+        hasDrills={versions.length > 0 || calculationTopics.length > 0}
         course={course}
         objectives={objectives}
       />

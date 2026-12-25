@@ -1,7 +1,7 @@
 .nav {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  width: min(100%, 34rem);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  width: min(100%, 42rem);
   gap: 0.25rem;
   padding: 0.25rem;
   border: 1px solid var(--line);
@@ -12,8 +12,8 @@
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 0.55rem;
-  padding: 0.5rem 0.3rem;
+  gap: 0.45rem;
+  padding: 0.5rem 0.45rem;
   min-height: 2.75rem;
   border: 0;
   border-radius: 0.55rem;
@@ -21,6 +21,7 @@
   color: var(--muted);
   font-size: 0.925rem;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
 }
 .item:hover {
@@ -71,18 +72,16 @@
   }
   .item {
     font-size: 0.875rem;
-    gap: 0.25rem;
+    gap: 0.3rem;
+    padding: 0.5rem 0.25rem;
   }
 }
 @media (max-width: 26rem) {
-  .item {
-    flex-direction: column;
-    padding: 0.35rem 0.1rem;
-    gap: 0.1rem;
+  .nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .item span {
-    background: transparent;
-    font-size: 0.8125rem;
-    padding: 0;
+  .item {
+    padding: 0.45rem 0.4rem;
+    gap: 0.35rem;
   }
 }

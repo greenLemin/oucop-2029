@@ -23,6 +23,7 @@ export type ObjectivesMatrixProps = {
   busy?: boolean;
   customOnly?: boolean;
   showStudyPlan?: boolean;
+  onOpenStudyDesk?: () => void;
   headingId?: string;
   onPractice: (objectiveId: string) => void;
 };
@@ -55,6 +56,7 @@ export function ObjectivesMatrix({
   busy = false,
   customOnly = false,
   showStudyPlan = false,
+  onOpenStudyDesk,
   headingId,
   onPractice,
 }: ObjectivesMatrixProps) {
@@ -65,7 +67,7 @@ export function ObjectivesMatrix({
   const [manualExpanded, setManualExpanded] = useState<Record<string, boolean>>(
     {},
   );
-  const [searchCollapsed, setSearchCollapsed] = useState<
+  const [filteredCollapsed, setFilteredCollapsed] = useState<
     Record<string, boolean>
   >({});
 
@@ -95,14 +97,23 @@ export function ObjectivesMatrix({
     { value: "mastered", label: "Mastered", count: summary.mastered },
   ];
 
+  function handleFilterChange(next: ObjectiveFilter) {
+    if (next === activeFilter) return;
+    setActiveFilter(next);
+    setFilteredCollapsed({});
+  }
+
   function handleQueryChange(next: string) {
     setQuery(next);
-    setSearchCollapsed({});
+    setFilteredCollapsed({});
   }
 
   function toggleTopic(topic: string, currentlyOpen: boolean) {
-    if (hasSearch) {
-      setSearchCollapsed((current) => ({ ...current, [topic]: currentlyOpen }));
+    if (hasActiveFilters) {
+      setFilteredCollapsed((current) => ({
+        ...current,
+        [topic]: currentlyOpen,
+      }));
     } else {
       setManualExpanded((current) => ({ ...current, [topic]: !currentlyOpen }));
     }
@@ -111,7 +122,7 @@ export function ObjectivesMatrix({
   function resetFilters() {
     setActiveFilter("all");
     setQuery("");
-    setSearchCollapsed({});
+    setFilteredCollapsed({});
   }
 
   return (
@@ -151,7 +162,20 @@ export function ObjectivesMatrix({
         {showStudyPlan && (
           <a
             className={styles.studyPlanLink}
-            href={`${coursePath}?view=${tutorView}&focus=plan`}
+            href={`${coursePath}?view=review&section=desk`}
+            onClick={(event) => {
+              if (
+                !onOpenStudyDesk ||
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey ||
+                event.button !== 0
+              )
+                return;
+              event.preventDefault();
+              onOpenStudyDesk();
+            }}
           >
             Study plan
           </a>
@@ -170,7 +194,7 @@ export function ObjectivesMatrix({
               type="button"
               className={styles.filterChip}
               aria-pressed={activeFilter === chip.value}
-              onClick={() => setActiveFilter(chip.value)}
+              onClick={() => handleFilterChange(chip.value)}
             >
               {chip.label} · {chip.count}
             </button>
@@ -229,8 +253,8 @@ export function ObjectivesMatrix({
       ) : (
         <div className={styles.groups}>
           {groups.map((group, index) => {
-            const isOpen = hasSearch
-              ? searchCollapsed[group.topic] !== true
+            const isOpen = hasActiveFilters
+              ? filteredCollapsed[group.topic] !== true
               : (manualExpanded[group.topic] ?? index === 0);
             const contentId = `${baseId}-topic-${index}`;
             const accuracyText =
@@ -253,7 +277,15 @@ export function ObjectivesMatrix({
                       className={`${styles.chevron} ${isOpen ? styles.chevronOpen : ""}`}
                       aria-hidden="true"
                     />
-                    <span className={styles.topicTitle}>{group.topic}</span>
+                    <span className={styles.topicTitleContent}>
+                      <span className={styles.topicTitle}>{group.topic}</span>
+                      {hasActiveFilters && (
+                        <span className={styles.matchCount}>
+                          {group.visibleItems.length} of {group.totalCount}{" "}
+                          shown
+                        </span>
+                      )}
+                    </span>
                   </span>
 
                   <span className={styles.bars}>
@@ -333,7 +365,7 @@ export function ObjectivesMatrix({
                           </div>
 
                           <div className={styles.actions}>
-                            {showDrill ? (
+                            {showDrill && (
                               <button
                                 type="button"
                                 className={styles.practiceButton}
@@ -342,22 +374,16 @@ export function ObjectivesMatrix({
                               >
                                 Practice
                               </button>
-                            ) : (
-                              <>
-                                <a
-                                  className={styles.fallbackButton}
-                                  href={aiHref}
-                                >
-                                  Build AI exam
-                                </a>
-                                <a
-                                  className={styles.tutorLink}
-                                  href={tutorHref}
-                                >
-                                  Ask Tutor
-                                </a>
-                              </>
                             )}
+                            <a className={styles.secondaryAction} href={aiHref}>
+                              Build AI exam
+                            </a>
+                            <a
+                              className={styles.secondaryAction}
+                              href={tutorHref}
+                            >
+                              Ask Tutor
+                            </a>
                           </div>
                         </li>
                       );

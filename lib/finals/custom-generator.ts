@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { findCourse, loadQuestionBank } from "./catalog";
+import { findCourse, isInactiveCourseStub, loadQuestionBank } from "./catalog";
 import {
   calculationQuestion,
   calculationSignature,
@@ -827,7 +827,7 @@ async function authorCalculations(
   const result = await ask(
     scope,
     {
-      task: "Author one original fictional classroom calculation vignette per problem in order. Ask explicitly for the target using the stated method. Include necessary assumptions. Do not supply values, solutions, or additional facts affecting the calculation. A table of givens follows each stem automatically. Return {stems:string[]}.",
+      task: "Author one original fictional classroom calculation vignette per problem in order. Vary the setting and phrasing across items, even when the targets match. Ask explicitly for the target using the stated method. Include necessary assumptions. Do not supply values, solutions, or additional facts affecting the calculation. A table of givens follows each stem automatically. Return {stems:string[]}.",
       problems,
       evidence: lectureInput(context.evidence),
       notes: context.notes,
@@ -855,26 +855,24 @@ async function authorCalculations(
     },
     (value) => {
       const parsed = z
-        .object({
-          stems: z
-            .array(z.string().trim().min(25).max(500))
-            .length(problems.length),
-        })
+        .object({ stems: z.array(z.unknown()).length(problems.length) })
         .safeParse(value);
       if (!parsed.success) throw new BuilderOutputError("proposal_shape");
       const prior = seen.map((q) => stemWords(q.stem.split("\n\n")[0]));
-      for (const stem of parsed.data.stems) {
-        if (!newStem(stem, prior))
-          throw new BuilderOutputError("proposal_item_shape");
+      // Keep valid items at their original indices so a rejected vignette
+      // never shifts another problem's givens, answer or source.
+      const accepted = parsed.data.stems.flatMap((candidate, i) => {
+        const stem = typeof candidate === "string" ? candidate.trim() : "";
+        if (stem.length < 25 || stem.length > 500 || !newStem(stem, prior))
+          return [];
         prior.push(stemWords(stem));
-      }
-      return parsed.data.stems;
+        return [{ ...questions[i], stem: stem + "\n\n" + problems[i].givens }];
+      });
+      if (!accepted.length) throw new BuilderOutputError("proposal_item_shape");
+      return accepted;
     },
   );
-  return questions.map((q, i) => ({
-    ...q,
-    stem: result.data[i] + "\n\n" + problems[i].givens,
-  }));
+  return result.data;
 }
 
 function evidenceInput(evidence: Evidence[]) {
@@ -1765,14 +1763,16 @@ export async function probeBuilderProfile(
     throw new FinalsError("That builder model profile is not configured.", 503);
   const courses = [
     "pharmaceutical-care-i-health-module",
-    "public-health-policy",
+    "pharmacy-practice-iii",
     "pharmacokinetics",
   ];
   const course = findCourse(
     courses[(Math.max(1, Math.min(3, cycle)) - 1) % courses.length],
   );
-  const objective = course?.data.objectives[0];
-  if (!course || !objective)
+  if (!course || isInactiveCourseStub(course.data))
+    throw new FinalsError("The builder canary course is unavailable.", 503);
+  const objective = course.data.objectives[0];
+  if (!objective)
     throw new FinalsError("The builder canary course is unavailable.", 503);
   const sampleHash = canarySampleHash(cycle, course.id, objective.id);
   const scope: Scope = {
@@ -2367,7 +2367,7 @@ async function runBuildStep(
           state,
           target?.objectives ?? allowed,
           Math.min(
-            5,
+            state.providerFailure ? 1 : 5,
             settings.calculations - calculated,
             target?.remaining ?? settings.calculations,
           ),

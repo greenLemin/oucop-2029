@@ -256,7 +256,7 @@ function summary(item: GuestRecord, needsRefresh = false): GuestAttemptSummary {
     score:
       item.submittedAt === null
         ? null
-        : item.questions.filter((q) => review(q, item.answers[q.id]).correct)
+        : item.questions.filter((q) => gradeAnswer(q, item.answers[q.id]))
             .length,
     total: item.questions.length,
     answered: item.questions.filter((q) =>
@@ -341,6 +341,13 @@ export type GuestReadinessProjection = {
   flags: string[];
   questions: { id: string; correct: boolean }[];
 };
+function isDueDrillRecord(item: GuestRecord): boolean {
+  return (
+    (item.dueDrill === true || item.title === dueDrillTitle) &&
+    !item.version &&
+    item.kind !== "ai"
+  );
+}
 export function guestReadinessProjection(
   item: GuestRecord,
 ): GuestReadinessProjection {
@@ -349,14 +356,11 @@ export function guestReadinessProjection(
     course: item.course,
     submittedAt: item.submittedAt,
     updatedAt: item.updatedAt,
-    dueDrill:
-      (item.dueDrill === true || item.title === dueDrillTitle) &&
-      !item.version &&
-      item.kind !== "ai",
+    dueDrill: isDueDrillRecord(item),
     flags: [...item.flags],
     questions: item.questions.map((question) => ({
       id: question.id,
-      correct: review(question, item.answers[question.id]).correct,
+      correct: gradeAnswer(question, item.answers[question.id]),
     })),
   };
 }
@@ -1361,6 +1365,63 @@ function queueGlobalFlagSync(
 
 const dayMs = 86_400_000;
 
+type ReviewQuestionState = {
+  missed: boolean;
+  streak: number;
+  dueAt: number | undefined;
+  dueFromFlag: boolean;
+};
+
+function applyReviewOutcome(
+  states: Map<string, ReviewQuestionState>,
+  qid: string,
+  correct: boolean,
+  submittedAt: number,
+  isDueDrill: boolean,
+  rowFlagged: boolean,
+) {
+  const current = states.get(qid) ?? {
+    missed: false,
+    streak: 0,
+    dueAt: undefined,
+    dueFromFlag: false,
+  };
+  if (!correct) {
+    current.missed = true;
+    current.streak = 0;
+    current.dueAt = submittedAt + (isDueDrill ? dayMs : 0);
+    current.dueFromFlag = false;
+  } else {
+    const shouldAdvance =
+      current.missed ||
+      (!current.dueFromFlag &&
+        current.dueAt !== undefined &&
+        current.dueAt <= submittedAt) ||
+      (isDueDrill &&
+        (current.dueAt === undefined || current.dueAt <= submittedAt));
+    current.missed = false;
+    if (shouldAdvance) {
+      current.dueAt = submittedAt + (current.streak === 0 ? 3 : 7) * dayMs;
+      current.streak = Math.min(current.streak + 1, 2);
+      current.dueFromFlag = false;
+    } else if (current.dueAt === undefined && rowFlagged) {
+      current.dueAt = submittedAt;
+      current.dueFromFlag = true;
+    }
+  }
+  states.set(qid, current);
+}
+
+function resolveReviewDueAt(
+  state: ReviewQuestionState,
+  flagged: boolean,
+  updatedAt: number,
+): number | undefined {
+  if (flagged && state.dueAt === undefined) return updatedAt;
+  if (!flagged && state.dueFromFlag) return undefined;
+  return state.dueAt;
+}
+
 function computeGuestReviewSchedule(
   rows: GuestReadinessProjection[],
   globalFlags: Set<string>,
@@ -1372,55 +1433,25 @@ function computeGuestReviewSchedule(
         (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.id.localeCompare(b.id),
     );
   const latest = new Map<string, GuestReadinessProjection>();
-  for (const item of submitted) {
-    for (const question of item.questions) latest.set(question.id, item);
-  }
-  const states = new Map<
-    string,
-    {
-      missed: boolean;
-      streak: number;
-      dueAt: number | undefined;
-      dueFromFlag: boolean;
-    }
-  >();
+  const states = new Map<string, ReviewQuestionState>();
   for (const item of submitted) {
     const submittedAt = item.submittedAt ?? item.updatedAt;
     const isDueDrill = item.dueDrill;
+    const rowFlags = item.flags.length ? new Set(item.flags) : null;
+    const seenInAttempt = new Set<string>();
     for (const entry of item.questions) {
       const qid = entry.id;
-      const correct = entry.correct;
-      const rowFlagged = item.flags.includes(qid);
-      const current = states.get(qid) ?? {
-        missed: false,
-        streak: 0,
-        dueAt: undefined,
-        dueFromFlag: false,
-      };
-      if (!correct) {
-        current.missed = true;
-        current.streak = 0;
-        current.dueAt = submittedAt + (isDueDrill ? dayMs : 0);
-        current.dueFromFlag = false;
-      } else {
-        const shouldAdvance =
-          current.missed ||
-          (!current.dueFromFlag &&
-            current.dueAt !== undefined &&
-            current.dueAt <= submittedAt) ||
-          (isDueDrill &&
-            (current.dueAt === undefined || current.dueAt <= submittedAt));
-        current.missed = false;
-        if (shouldAdvance) {
-          current.dueAt = submittedAt + (current.streak === 0 ? 3 : 7) * dayMs;
-          current.streak = Math.min(current.streak + 1, 2);
-          current.dueFromFlag = false;
-        } else if (current.dueAt === undefined && rowFlagged) {
-          current.dueAt = submittedAt;
-          current.dueFromFlag = true;
-        }
-      }
-      states.set(qid, current);
+      latest.set(qid, item);
+      if (seenInAttempt.has(qid)) continue;
+      seenInAttempt.add(qid);
+      applyReviewOutcome(
+        states,
+        qid,
+        entry.correct,
+        submittedAt,
+        isDueDrill,
+        rowFlags !== null && rowFlags.has(qid),
+      );
     }
   }
   const schedule = new Map<
@@ -1430,10 +1461,11 @@ function computeGuestReviewSchedule(
   for (const [qid, item] of latest) {
     const state = states.get(qid)!;
     const flagged = globalFlags.has(qid);
-    let dueAt = state.dueAt;
-    if (flagged && dueAt === undefined)
-      dueAt = item.submittedAt ?? item.updatedAt;
-    else if (!flagged && state.dueFromFlag) dueAt = undefined;
+    const dueAt = resolveReviewDueAt(
+      state,
+      flagged,
+      item.submittedAt ?? item.updatedAt,
+    );
     schedule.set(qid, { missed: state.missed, flagged, dueAt });
   }
   return { latest, schedule };
@@ -1451,38 +1483,49 @@ export function computeGuestReviewItems(
         (a.submittedAt ?? 0) - (b.submittedAt ?? 0) || a.id.localeCompare(b.id),
     );
   const latest = new Map<string, { question: Question; item: GuestRecord }>();
+  const states = new Map<string, ReviewQuestionState>();
   for (const item of submittedRows) {
-    for (const question of item.questions)
-      latest.set(question.id, { question, item });
+    const submittedAt = item.submittedAt ?? item.updatedAt;
+    const isDueDrill = isDueDrillRecord(item);
+    const rowFlags = item.flags.length ? new Set(item.flags) : null;
+    const seenInAttempt = new Set<string>();
+    for (const question of item.questions) {
+      const qid = question.id;
+      latest.set(qid, { question, item });
+      if (seenInAttempt.has(qid)) continue;
+      seenInAttempt.add(qid);
+      applyReviewOutcome(
+        states,
+        qid,
+        gradeAnswer(question, item.answers[qid]),
+        submittedAt,
+        isDueDrill,
+        rowFlags !== null && rowFlags.has(qid),
+      );
+    }
   }
-  const { schedule } = computeGuestReviewSchedule(
-    rows.map(guestReadinessProjection),
-    globalFlags,
+  const items: GuestReviewItem[] = [];
+  for (const [qid, { question, item }] of latest) {
+    const state = states.get(qid)!;
+    const flagged = globalFlags.has(qid);
+    const updatedAt = item.submittedAt ?? item.updatedAt;
+    const dueAt = resolveReviewDueAt(state, flagged, updatedAt);
+    if (!state.missed && !flagged && (dueAt === undefined || dueAt > now))
+      continue;
+    items.push({
+      question,
+      dueAt,
+      review: review(question, item.answers[qid]),
+      attemptId: item.id,
+      flagged,
+      missed: state.missed,
+      updatedAt,
+    });
+  }
+  return items.sort(
+    (a, b) =>
+      Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt,
   );
-  return [...latest.entries()]
-    .flatMap(([qid, { question, item }]) => {
-      const result = review(question, item.answers[qid]);
-      const entry = schedule.get(qid)!;
-      return entry.missed ||
-        entry.flagged ||
-        (entry.dueAt !== undefined && entry.dueAt <= now)
-        ? [
-            {
-              question,
-              dueAt: entry.dueAt,
-              review: result,
-              attemptId: item.id,
-              flagged: entry.flagged,
-              missed: entry.missed,
-              updatedAt: item.submittedAt ?? item.updatedAt,
-            },
-          ]
-        : [];
-    })
-    .sort(
-      (a, b) =>
-        Number(b.flagged) - Number(a.flagged) || b.updatedAt - a.updatedAt,
-    );
 }
 
 export function computeGuestCourseReadiness(
@@ -1512,11 +1555,12 @@ export function computeGuestCourseReadiness(
   return { due, latestPercent };
 }
 
-function reviewItems(
+export function reviewItems(
   rows: GuestRecord[],
   globalFlags: Set<string>,
+  now = Date.now(),
 ): GuestReviewItem[] {
-  return computeGuestReviewItems(rows, globalFlags);
+  return computeGuestReviewItems(rows, globalFlags, now);
 }
 export async function acknowledgeGuestAttempts(ids: string[]): Promise<void> {
   if (!ids.length) return;

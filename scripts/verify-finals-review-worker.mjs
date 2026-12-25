@@ -936,8 +936,264 @@ try {
   assert.equal(staleQueueFlagRow.due_from_flag, 0);
   assert.equal(staleQueueFlagRow.streak, 1);
 
+  const flipUser = "review-grade-flips";
+  const alternateAnswer = question.answer === "A" ? "B" : "A";
+  const seedCorrection = (qid, newAnswer) =>
+    database
+      .prepare(
+        `
+    INSERT INTO finals_question_corrections
+      (id, course, subject, question_id, previous_revision, report_id, prior, revision, proofs, created_at)
+    VALUES (?, ?, ?, ?, 'original', NULL, ?, ?, '[]', ?)
+  `,
+      )
+      .bind(
+        crypto.randomUUID(),
+        course,
+        flipUser,
+        qid,
+        JSON.stringify({
+          answer: question.answer,
+          rationale: question.rationale,
+          sources: question.sources,
+        }),
+        JSON.stringify({
+          answer: newAnswer,
+          rationale: "Corrected key",
+          sources: question.sources,
+        }),
+        now,
+      );
+  const seedAnsweredAttempt = (
+    qid,
+    chosenAnswer,
+    submittedAt,
+    flagged = [],
+  ) => {
+    const id = crypto.randomUUID();
+    const item = { ...question, id: qid };
+    const state = JSON.stringify({
+      questionIds: [qid],
+      answers: { [qid]: chosenAnswer },
+      flags: flagged,
+      checked: [],
+      cursor: 0,
+      snapshot: [item],
+    });
+    const statement = database
+      .prepare(
+        `
+      INSERT INTO finals_attempts (id, user_id, course, title, mode, created_at, updated_at, submitted_at, score, state, review_synced)
+      VALUES (?, ?, ?, 'Correction flip fixture', 'study', ?, ?, ?, ?, ?, 1)
+    `,
+      )
+      .bind(
+        id,
+        flipUser,
+        course,
+        submittedAt - 1,
+        submittedAt,
+        submittedAt,
+        Number(chosenAnswer === question.answer),
+        state,
+      );
+    return { id, statement };
+  };
+
+  // 1. Correct-to-missed flip with active streak and future due_at clamps due_at to now and resets streak to 0.
+  const activeStreakQid = "flip-correct-to-missed-streak";
+  const activeStreakAttempt = seedAnsweredAttempt(
+    activeStreakQid,
+    question.answer,
+    old,
+  );
+  // 2. Correct-to-missed flip on an already-overdue row preserves earlier due_at while resetting streak to 0.
+  const overdueFlipQid = "flip-correct-to-missed-overdue";
+  const overdueFlipAttempt = seedAnsweredAttempt(
+    overdueFlipQid,
+    question.answer,
+    old - 2 * day,
+  );
+  // 3. Missed-to-correct flip on a flagged question (streak=0) sets due_from_flag=1 so unflagging clears due_at.
+  const flaggedFlipQid = "flip-missed-to-correct-flagged";
+  const flaggedFlipAttempt = seedAnsweredAttempt(
+    flaggedFlipQid,
+    alternateAnswer,
+    old,
+    [flaggedFlipQid],
+  );
+  // 4. Missed-to-correct flip on a pre-existing row with streak>0 keeps due_at, streak, and due_from_flag unchanged.
+  const keepStreakQid = "flip-missed-to-correct-streak";
+  const keepStreakAttempt = seedAnsweredAttempt(
+    keepStreakQid,
+    alternateAnswer,
+    old,
+  );
+
+  const futureDueAt = now + 7 * day;
+  const overdueDueAt = old - day;
+  const keepStreakDueAt = now + 3 * day;
+  await database.batch([
+    activeStreakAttempt.statement,
+    overdueFlipAttempt.statement,
+    flaggedFlipAttempt.statement,
+    keepStreakAttempt.statement,
+    database
+      .prepare(
+        `INSERT INTO finals_review_state
+      (user_id, course, question_id, attempt_id, missed, flagged, due_at, due_from_flag, streak, last_submission_at, last_submission_id)
+      VALUES (?, ?, ?, ?, 0, 0, ?, 0, 2, ?, ?)`,
+      )
+      .bind(
+        flipUser,
+        course,
+        activeStreakQid,
+        activeStreakAttempt.id,
+        futureDueAt,
+        old,
+        activeStreakAttempt.id,
+      ),
+    database
+      .prepare(
+        `INSERT INTO finals_review_state
+      (user_id, course, question_id, attempt_id, missed, flagged, due_at, due_from_flag, streak, last_submission_at, last_submission_id)
+      VALUES (?, ?, ?, ?, 0, 0, ?, 0, 1, ?, ?)`,
+      )
+      .bind(
+        flipUser,
+        course,
+        overdueFlipQid,
+        overdueFlipAttempt.id,
+        overdueDueAt,
+        old - 2 * day,
+        overdueFlipAttempt.id,
+      ),
+    database
+      .prepare(
+        `INSERT INTO finals_review_state
+      (user_id, course, question_id, attempt_id, missed, flagged, due_at, due_from_flag, streak, last_submission_at, last_submission_id)
+      VALUES (?, ?, ?, ?, 1, 1, ?, 0, 0, ?, ?)`,
+      )
+      .bind(
+        flipUser,
+        course,
+        flaggedFlipQid,
+        flaggedFlipAttempt.id,
+        old,
+        old,
+        flaggedFlipAttempt.id,
+      ),
+    database
+      .prepare(
+        `INSERT INTO finals_review_state
+      (user_id, course, question_id, attempt_id, missed, flagged, due_at, due_from_flag, streak, last_submission_at, last_submission_id)
+      VALUES (?, ?, ?, ?, 1, 1, ?, 0, 1, ?, ?)`,
+      )
+      .bind(
+        flipUser,
+        course,
+        keepStreakQid,
+        keepStreakAttempt.id,
+        keepStreakDueAt,
+        old,
+        keepStreakAttempt.id,
+      ),
+    seedCorrection(activeStreakQid, alternateAnswer),
+    seedCorrection(overdueFlipQid, alternateAnswer),
+    seedCorrection(flaggedFlipQid, alternateAnswer),
+    seedCorrection(keepStreakQid, alternateAnswer),
+  ]);
+
+  const flipBefore = Date.now();
+  const flipQueue = await review(flipUser);
+  const flipAfter = Date.now();
+
+  const activeStreakRow = await rowFor(flipUser, activeStreakQid);
+  assert.equal(activeStreakRow.missed, 1);
+  assert.equal(
+    activeStreakRow.streak,
+    0,
+    "correct-to-missed flip resets active streak to 0",
+  );
+  assert.equal(activeStreakRow.due_from_flag, 0);
+  assert.ok(
+    activeStreakRow.due_at >= flipBefore && activeStreakRow.due_at <= flipAfter,
+    "correct-to-missed flip clamps future due_at to now",
+  );
+  assert.ok(
+    flipQueue.items.some((item) => item.id === activeStreakQid && item.missed),
+  );
+
+  const overdueFlipRow = await rowFor(flipUser, overdueFlipQid);
+  assert.equal(overdueFlipRow.missed, 1);
+  assert.equal(
+    overdueFlipRow.streak,
+    0,
+    "already-overdue correct-to-missed flip resets streak to 0",
+  );
+  assert.equal(overdueFlipRow.due_from_flag, 0);
+  assert.equal(
+    overdueFlipRow.due_at,
+    overdueDueAt,
+    "already-overdue correct-to-missed flip preserves earlier due_at",
+  );
+
+  const flaggedFlipRow = await rowFor(flipUser, flaggedFlipQid);
+  assert.equal(flaggedFlipRow.missed, 0);
+  assert.equal(flaggedFlipRow.flagged, 1);
+  assert.equal(flaggedFlipRow.streak, 0);
+  assert.equal(
+    flaggedFlipRow.due_from_flag,
+    1,
+    "missed-to-correct flip on flagged streak=0 row sets due_from_flag=1",
+  );
+  assert.equal(flaggedFlipRow.due_at, old);
+
+  const keepStreakRow = await rowFor(flipUser, keepStreakQid);
+  assert.equal(keepStreakRow.missed, 0);
+  assert.equal(keepStreakRow.flagged, 1);
+  assert.equal(
+    keepStreakRow.streak,
+    1,
+    "missed-to-correct flip preserves streak > 0",
+  );
+  assert.equal(
+    keepStreakRow.due_from_flag,
+    0,
+    "missed-to-correct flip preserves due_from_flag when streak > 0",
+  );
+  assert.equal(
+    keepStreakRow.due_at,
+    keepStreakDueAt,
+    "missed-to-correct flip preserves due_at when streak > 0",
+  );
+
+  // Unflagging the missed-to-correct flagged question clears due_at and does not schedule a phantom +3d review.
+  await setFlag(flipUser, flaggedFlipAttempt.id, flaggedFlipQid, false);
+  const unflaggedAfterSet = await rowFor(flipUser, flaggedFlipQid);
+  assert.equal(unflaggedAfterSet.flagged, 0);
+  assert.equal(
+    unflaggedAfterSet.due_at,
+    null,
+    "unflagging clears due_at after missed-to-correct flip",
+  );
+  assert.equal(unflaggedAfterSet.due_from_flag, 0);
+  const queueAfterUnflag = await review(flipUser);
+  const unflaggedAfterReconcile = await rowFor(flipUser, flaggedFlipQid);
+  assert.equal(
+    unflaggedAfterReconcile.due_at,
+    null,
+    "reconcileStaleReviewState does not schedule a phantom +3d review",
+  );
+  assert.equal(
+    unflaggedAfterReconcile.streak,
+    0,
+    "reconcileStaleReviewState does not increment streak after unflag",
+  );
+  assert.ok(!queueAfterUnflag.items.some((item) => item.id === flaggedFlipQid));
+
   console.log(
-    "Persistent Review passed historical paging, scope isolation, flags, due ordering, schedule transitions, stale reconciliation and write recovery.",
+    "Persistent Review passed historical paging, scope isolation, flags, due ordering, schedule transitions, stale reconciliation, correction grade flips and write recovery.",
   );
 } finally {
   await worker.dispose();

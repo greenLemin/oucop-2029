@@ -37,7 +37,7 @@ import {
   type GuestBank,
 } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
-import { courseApi, courseLink } from "@/lib/finals/links";
+import { courseApi, courseLink, sourceLink } from "@/lib/finals/links";
 import {
   guestDashboard,
   startGuestReview,
@@ -445,6 +445,7 @@ export function GuestPractice({
     );
   };
   const hasCalculationDrills = eligibleTemplates(course, objectives).length > 0;
+  const hasDrills = hasPremade || hasCalculationDrills;
   const filteredReview = reviewItems.filter(
     ({ missed, flagged }) =>
       filter === "all" || (filter === "missed" ? missed : flagged),
@@ -487,6 +488,12 @@ export function GuestPractice({
         a.question.id.localeCompare(b.question.id),
     );
   const dueBatch = dueItems.slice(0, 5);
+  const dueCardsCount = study.items.filter(
+    (item) =>
+      item.kind === "card" &&
+      !item.suspended &&
+      (!item.dueAt || item.dueAt <= reviewClock),
+  ).length;
   const reviewSignals = useMemo(
     () =>
       reviewItems.map(({ question: q, attemptId, flagged, missed, dueAt }) => ({
@@ -965,18 +972,12 @@ export function GuestPractice({
             section={reviewSection}
             navigate={navigate}
             queue={reviewItems.length}
+            desk={dueCardsCount}
             historyCount={history.length}
             objectives={objectiveCoverage.length}
           />
           {reviewSection === "queue" && (
             <>
-              {!loadingHistory && (
-                <NextFocusRibbon
-                  coverage={objectiveCoverage}
-                  misses={reviewSignals}
-                  study={study}
-                />
-              )}
               <section className="panel" aria-labelledby="guest-review-title">
                 <div className="panel-split">
                   <div>
@@ -1102,6 +1103,11 @@ export function GuestPractice({
                           noteItem?.body?.trim() || noteItem?.category,
                         );
                         const noteOpen = canNote && Boolean(openNotes[noteId]);
+                        const primarySource = item.question.sources?.[0];
+                        const sourceHref = primarySource
+                          ? sourceLink(course, primarySource)
+                          : undefined;
+                        const sourceLabel = primarySource?.label;
                         return (
                           <li
                             className="review-row"
@@ -1162,6 +1168,19 @@ export function GuestPractice({
                               >
                                 Review answer
                               </button>
+                              {canNote && (
+                                <MistakeNoteButton
+                                  open={noteOpen}
+                                  hasNote={hasNote}
+                                  stem={item.question.stem}
+                                  onClick={() =>
+                                    setOpenNotes((prev) => ({
+                                      ...prev,
+                                      [noteId]: !prev[noteId],
+                                    }))
+                                  }
+                                />
+                              )}
                               <button
                                 className="icon-button"
                                 type="button"
@@ -1207,19 +1226,6 @@ export function GuestPractice({
                                   <MessageCircle size={16} aria-hidden="true" />
                                 </a>
                               )}
-                              {canNote && (
-                                <MistakeNoteButton
-                                  open={noteOpen}
-                                  hasNote={hasNote}
-                                  stem={item.question.stem}
-                                  onClick={() =>
-                                    setOpenNotes((prev) => ({
-                                      ...prev,
-                                      [noteId]: !prev[noteId],
-                                    }))
-                                  }
-                                />
-                              )}
                             </div>
                             {canNote && noteOpen && (
                               <MistakeNoteDrawer
@@ -1227,6 +1233,8 @@ export function GuestPractice({
                                 questionId={item.question.id}
                                 stem={item.question.stem}
                                 study={study}
+                                sourceHref={sourceHref}
+                                sourceLabel={sourceLabel}
                               />
                             )}
                           </li>
@@ -1292,16 +1300,30 @@ export function GuestPractice({
                   </div>
                 )}
               </section>
-              {!loadingHistory && (
+            </>
+          )}
+          {reviewSection === "desk" &&
+            (loadingHistory ? (
+              <Notice>Loading study desk…</Notice>
+            ) : (
+              <>
+                <NextFocusRibbon
+                  coverage={objectiveCoverage}
+                  misses={reviewSignals}
+                  study={study}
+                  hasDrills={hasDrills}
+                  customOnly={customOnly}
+                />
                 <StudyDesk
                   course={course}
                   coverage={objectiveCoverage}
                   misses={reviewSignals}
                   study={study}
+                  hasDrills={hasDrills}
+                  customOnly={customOnly}
                 />
-              )}
-            </>
-          )}
+              </>
+            ))}
           <div>
             {reviewSection === "objectives" && (
               <ObjectivesMatrix
@@ -1310,6 +1332,7 @@ export function GuestPractice({
                 canPracticeDrill={hasPremade}
                 busy={busy}
                 customOnly={customOnly}
+                showStudyPlan
                 headingId="guest-objectives-title"
                 onPractice={startQuickDrill}
               />

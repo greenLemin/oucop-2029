@@ -20,6 +20,7 @@ import {
   json,
   requireApiUser,
 } from "@/lib/finals/db";
+import { readBoundedJson } from "@/lib/finals/request-body";
 import { generationCorpusReady, retrieveEvidence } from "@/lib/finals/corpus";
 import {
   dropChat,
@@ -262,37 +263,6 @@ export async function GET(request: Request, context: Context) {
   }
 }
 
-async function boundedJson(request: Request) {
-  if (
-    !request.headers.get("Content-Type")?.startsWith("application/json") ||
-    !request.body
-  )
-    throw new FinalsError("This action needs a JSON request.", 415);
-  const stream = request.body.getReader();
-  const decoder = new TextDecoder();
-  let body = "";
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await stream.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 8000) {
-        await stream.cancel();
-        throw new FinalsError("This request is too large.", 413);
-      }
-      body += decoder.decode(value, { stream: true });
-    }
-    try {
-      return JSON.parse(body + decoder.decode()) as unknown;
-    } catch {
-      throw new FinalsError("This request is invalid.", 400);
-    }
-  } finally {
-    stream.releaseLock();
-  }
-}
-
 function tutorStream(
   scope: Awaited<ReturnType<typeof scopeFor>>,
   turn: TutorTurn,
@@ -340,7 +310,9 @@ function tutorStream(
 export async function POST(request: Request, context: Context) {
   try {
     const scope = await scopeFor(request, context);
-    const parsed = actions.safeParse(await boundedJson(request));
+    const parsed = actions.safeParse(
+      await readBoundedJson(request, { maxBytes: 8_000 }),
+    );
     if (!parsed.success) throw new FinalsError("This study action is invalid.");
     const action = parsed.data;
     if (scope.customOnly && action.action === "gradeTutor")

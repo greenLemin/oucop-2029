@@ -283,15 +283,9 @@ async function dispatchChat(
     } else if (id.safeParse(item).success) {
       if (!action) {
         if (method === "GET") {
-          const result = await threadDetail(
-            owner,
-            item,
-            search.get("before") ?? undefined,
+          return json(
+            await threadDetail(owner, item, search.get("before") ?? undefined),
           );
-          return json({
-            ...result,
-            attachments: await listAttachments(item, owner),
-          });
         }
         if (method === "PATCH") {
           const input = await body(

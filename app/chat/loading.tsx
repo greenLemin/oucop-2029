@@ -5,11 +5,12 @@ export default function ChatLoading() {
     <main
       className="chat-loading-shell"
       id="main-content"
-      role="status"
       aria-busy="true"
       aria-label="Loading Study Chat"
     >
-      <span className="sr-only">Loading Study Chat…</span>
+      <span className="sr-only" role="status">
+        Loading Study Chat…
+      </span>
       <aside className="chat-loading-sidebar" aria-hidden="true">
         <span className="skeleton-block skeleton-line is-short" />
         <span

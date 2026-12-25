@@ -537,6 +537,16 @@ try {
     doc.id;
   await getJson(audit, null, 401);
   await getJson(audit, "student-0", 403);
+  await getJson(
+    "/api/finals-admin?view=verify-files&course=" + courses[0],
+    owner,
+    400,
+  );
+  await getJson(
+    "/api/finals-admin?view=verify-files&course=" + courses[0] + "&file=",
+    owner,
+    400,
+  );
   assert.deepEqual(await getJson(audit, owner), {
     files: [{ id: doc.id, verified: false }],
   });

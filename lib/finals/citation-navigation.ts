@@ -1,5 +1,47 @@
 export type CitationTab = "pdf" | "text";
 
+export type DrawerWidthPreset = {
+  id: "compact" | "standard" | "wide";
+  label: "Compact" | "Standard" | "Wide";
+  widthPct: 36 | 48 | 64;
+};
+
+export const DRAWER_WIDTH_PRESETS: readonly DrawerWidthPreset[] = [
+  { id: "compact", label: "Compact", widthPct: 36 },
+  { id: "standard", label: "Standard", widthPct: 48 },
+  { id: "wide", label: "Wide", widthPct: 64 },
+] as const;
+
+export const DEFAULT_DRAWER_WIDTH_PCT = 48;
+const PRESET_MATCH_TOLERANCE = 0.5;
+
+export function nextDrawerWidthPreset(
+  currentWidthPct: number,
+): DrawerWidthPreset {
+  const normalized = Number.isFinite(currentWidthPct)
+    ? currentWidthPct
+    : DEFAULT_DRAWER_WIDTH_PCT;
+  return (
+    DRAWER_WIDTH_PRESETS.find(
+      (preset) => preset.widthPct > normalized + PRESET_MATCH_TOLERANCE,
+    ) ?? DRAWER_WIDTH_PRESETS[0]
+  );
+}
+
+export function describeDrawerWidth(currentWidthPct: number): string {
+  const normalized = Number.isFinite(currentWidthPct)
+    ? currentWidthPct
+    : DEFAULT_DRAWER_WIDTH_PCT;
+  const matched = DRAWER_WIDTH_PRESETS.find(
+    (preset) =>
+      Math.abs(preset.widthPct - normalized) <= PRESET_MATCH_TOLERANCE,
+  );
+  if (matched) {
+    return `${matched.label} (${matched.widthPct}%)`;
+  }
+  return `Custom (${Math.round(normalized)}%)`;
+}
+
 export type DocumentTotalState = {
   key: string;
   total: number;

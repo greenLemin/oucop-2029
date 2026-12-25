@@ -103,7 +103,7 @@
 
     /* Shape & Rhythm */
     --radius-xs: 6px;
-    --radius-sm: 8px;
+    --radius-sm: 10px;
     --radius-md: 10px;
     --radius: 14px;
     --radius-lg: 18px;
@@ -114,6 +114,7 @@
     --target-min: 2.75rem;
     --target-wcag: 1.5rem;
     --sticky-header-offset: 4.5rem;
+    --sticky-footer-offset: 0px;
 
     /* Motion */
     --motion-state-change: 120ms cubic-bezier(0.2, 0, 0, 1);
@@ -283,6 +284,7 @@
   html {
     background: var(--paper);
     scroll-padding-top: var(--sticky-header-offset);
+    scroll-padding-bottom: var(--sticky-footer-offset);
     scrollbar-gutter: stable;
   }
 
@@ -650,6 +652,23 @@
   .header-quiet-link:hover {
     background: var(--paper-raised);
     color: var(--ink);
+  }
+
+  .owner-tools-trigger {
+    gap: 0.3rem;
+    border: 1px solid transparent;
+    background: transparent;
+  }
+
+  .owner-tools-trigger:hover,
+  .owner-tools-trigger[aria-expanded="true"] {
+    background: var(--paper-raised);
+    border-color: var(--control-line);
+    color: var(--ink);
+  }
+
+  .owner-tools-trigger svg {
+    flex: none;
   }
 
   /* Compact Theme Popover Control */
@@ -2037,6 +2056,14 @@
   }
 
   .book-cover-fallback {
+    --cover-ink: #f6f2eb;
+    --cover-title-ink: #f8f4ee;
+    --cover-code-ink: rgb(248 244 238 / 82%);
+    --cover-spine-shadow: rgb(0 0 0 / 32%);
+    --cover-spine-highlight: rgb(255 255 255 / 14%);
+    --cover-stop-1: #3c5452;
+    --cover-stop-2: #233836;
+    --cover-stop-3: #172725;
     position: relative;
     display: flex;
     flex-direction: column;
@@ -2045,8 +2072,13 @@
     aspect-ratio: 255 / 396;
     padding: 1.05rem 0.95rem 1rem 1.25rem;
     border-radius: 2% 4% 4% 2%;
-    color: #f6f2eb;
-    background: linear-gradient(145deg, #3c5452, #233836 62%, #172725);
+    color: var(--cover-ink);
+    background: linear-gradient(
+      145deg,
+      var(--cover-stop-1),
+      var(--cover-stop-2) 62%,
+      var(--cover-stop-3)
+    );
     box-shadow:
       0 2px 3px #0002,
       0 9px 18px -8px #0004,
@@ -2061,30 +2093,40 @@
     width: 2px;
     background: linear-gradient(
       to right,
-      rgb(0 0 0 / 32%),
-      rgb(255 255 255 / 14%)
+      var(--cover-spine-shadow),
+      var(--cover-spine-highlight)
     );
     pointer-events: none;
   }
 
   .book-cover-fallback[data-course="pharmacy-practice-iii"] {
-    background: linear-gradient(145deg, #7a2d24, #5e2018 62%, #44150f);
+    --cover-stop-1: #7a2d24;
+    --cover-stop-2: #5e2018;
+    --cover-stop-3: #44150f;
   }
 
   .book-cover-fallback[data-course="pharmacokinetics"] {
-    background: linear-gradient(145deg, #344a61, #27394d 62%, #1b2836);
+    --cover-stop-1: #344a61;
+    --cover-stop-2: #27394d;
+    --cover-stop-3: #1b2836;
   }
 
   .book-cover-fallback[data-course="pharmaceutical-biotechnology"] {
-    background: linear-gradient(145deg, #5b475f, #463549 62%, #322435);
+    --cover-stop-1: #5b475f;
+    --cover-stop-2: #463549;
+    --cover-stop-3: #322435;
   }
 
   .book-cover-fallback[data-course="pharmaceutical-care-i-health-module"] {
-    background: linear-gradient(145deg, #7a6030, #5e4921 62%, #453416);
+    --cover-stop-1: #7a6030;
+    --cover-stop-2: #5e4921;
+    --cover-stop-3: #453416;
   }
 
   .book-cover-fallback[data-course="principles-of-drug-action-ii"] {
-    background: linear-gradient(145deg, #545759, #404345 62%, #2e3133);
+    --cover-stop-1: #545759;
+    --cover-stop-2: #404345;
+    --cover-stop-3: #2e3133;
   }
 
   .book-cover-fallback-title {
@@ -2093,7 +2135,7 @@
     font-weight: 500;
     line-height: 1.22;
     letter-spacing: -0.015em;
-    color: #f8f4ee;
+    color: var(--cover-title-ink);
     overflow-wrap: anywhere;
   }
 
@@ -2102,7 +2144,7 @@
     font-size: 0.72rem;
     font-weight: 500;
     letter-spacing: 0.04em;
-    color: rgb(248 244 238 / 82%);
+    color: var(--cover-code-ink);
   }
 
   .book-list .book-cover-fallback {
@@ -2802,6 +2844,19 @@
   .saved-exam:first-child {
     border-top: 0;
     padding-top: 0.25rem;
+  }
+
+  .saved-exam.is-highlighted,
+  .saved-exam.is-highlighted:first-child {
+    background: var(--good-bg);
+    border: 1px solid var(--good);
+    border-radius: var(--radius-md);
+    padding: 0.95rem 1rem;
+    margin-bottom: 0.35rem;
+  }
+
+  .saved-exam.is-highlighted + .saved-exam {
+    border-top: 0;
   }
 
   .saved-exam .muted {
@@ -3697,7 +3752,7 @@
 
   .answer-strike-btn:hover {
     color: var(--ink);
-    background: var(--surface-raised);
+    background: var(--paper-raised);
   }
 
   .answer-strike-btn[aria-pressed="true"] {
@@ -4116,11 +4171,12 @@
   }
 
   .source-viewer-video {
+    --video-matte: #000;
     margin-top: 1.25rem;
     width: 100%;
     border-radius: var(--radius);
     border: 1px solid var(--line);
-    background: #000;
+    background: var(--video-matte);
   }
 
   /* --- Owner Admin Tools --- */
@@ -4141,6 +4197,10 @@
     max-width: 44rem;
     margin-top: 0.45rem;
     color: var(--muted);
+  }
+
+  .owner-settings-nav {
+    margin-bottom: 1.25rem;
   }
 
   .admin-status {
@@ -4486,7 +4546,12 @@
     }
 
     .focus-formula-link span {
-      display: none;
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      clip-path: inset(50%);
+      overflow: hidden;
+      white-space: nowrap;
     }
 
     .question-panel {
@@ -4531,7 +4596,7 @@
   padding-block: clamp(2rem, 6vw, 5rem);
 }
 .notebook-directory h1 {
-  margin: 2rem 0 0.5rem;
+  margin: 0 0 0.5rem;
   font-family: var(--font-title), serif;
   font-size: clamp(1.9rem, 5vw, 2.6rem);
 }
@@ -4666,37 +4731,75 @@
   .import-status {
     color: var(--muted);
     font-size: 0.925rem;
-    margin: 0.65rem 0;
+    margin: 0 0 1.25rem;
+  }
+  .course-page .import-status {
+    margin-top: 0.95rem;
   }
   .import-error-banner {
-    display: grid;
-    gap: 0.55rem;
-  }
-  .import-error-header {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 0.65rem;
+    justify-content: space-between;
+    gap: 1rem 1.5rem;
+    padding: 1.25rem 1.5rem;
+    border-radius: var(--radius);
+    background: var(--caution-bg);
+    border: 1px solid color-mix(in srgb, var(--caution) 32%, var(--line));
+    color: var(--ink);
   }
-  .import-error-header .notice {
+  .import-error-copy {
+    display: grid;
+    gap: 0.25rem;
+    flex: 1 1 22rem;
+    max-width: 42rem;
+    min-width: 0;
+  }
+  .import-error-title {
     margin: 0;
-    flex: 1 1 18rem;
+    font-family: var(--font-sans);
+    font-size: 1rem;
+    font-weight: 600;
+    line-height: 1.45;
+    color: var(--ink);
+  }
+  .import-error-body {
+    margin: 0;
+    font-size: 0.875rem;
+    line-height: 1.55;
+    color: var(--muted);
+    overflow-wrap: anywhere;
   }
   .import-partial-status {
-    margin: 0;
+    margin: 0.25rem 0 0;
+    font-size: 0.875rem;
+    color: var(--ink);
   }
-  .import-status summary {
-    padding: 0.65rem 0.85rem;
-    color: var(--caution);
-    background: var(--caution-bg);
-    border-radius: var(--radius-sm);
-    cursor: pointer;
+  .import-error-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+    flex: 0 1 auto;
+    max-width: 100%;
+    min-width: 0;
   }
-  .import-status summary strong {
+  .import-error-actions .button {
+    min-height: 2.75rem;
+    padding-inline: 1.15rem;
+    border-radius: var(--radius-md);
+  }
+  .import-error-actions .import-remove-link {
+    min-height: 2.75rem;
+    color: var(--muted);
+    font-size: 0.875rem;
+    font-weight: 500;
     text-decoration: underline;
+    text-underline-offset: 0.22em;
   }
-  .import-status details[open] .notice {
-    margin-block: 0.6rem;
+  .import-error-actions .import-remove-link:hover:not(:disabled) {
+    color: var(--ink);
+    background: color-mix(in srgb, var(--caution) 10%, transparent);
   }
   .theme-trigger,
   .header-quiet-link,
@@ -4881,7 +4984,7 @@
   }
   .exam-preferences .mode-hint {
     font-size: 0.75rem;
-    font-weight: 450;
+    font-weight: 400;
     color: var(--muted);
   }
   .launch-bar {
@@ -4903,7 +5006,7 @@
   }
   .course-page :is(button, a, input, summary, select, textarea, [tabindex]) {
     scroll-margin-block-start: calc(var(--sticky-header-offset) + 0.75rem);
-    scroll-margin-block-end: 6rem;
+    scroll-margin-block-end: calc(var(--sticky-footer-offset) + 0.75rem);
   }
   @media (max-width: 52rem) {
     .course-header-band {

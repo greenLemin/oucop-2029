@@ -36,11 +36,15 @@ export async function importTutorThreads(guestId: string, account: string) {
     )
     .bind(...owners, Date.now() - 125000)
     .first();
-  if (busy)
+  if (busy) {
     throw new FinalsError(
       "Finish the guest response before syncing Tutor chats.",
       409,
+      {
+        "Retry-After": "3",
+      },
     );
+  }
 
   // One atomic transfer, keeping thread IDs, quiz results and files together.
   // Rename conflicting skills without changing the IDs referenced by threads.

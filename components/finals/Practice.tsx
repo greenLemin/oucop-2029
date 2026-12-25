@@ -336,14 +336,17 @@ type AttemptsData = { attempts: AttemptSummary[]; more: boolean };
 export function Review({
   customOnly,
   hasPreset,
+  hasDrills,
   course,
   objectives,
 }: {
   customOnly?: boolean;
   hasPreset: boolean;
+  hasDrills?: boolean;
   course: string;
   objectives: Objective[];
 }) {
+  const canDrill = hasDrills ?? hasPreset;
   const [review, setReview] = useState<ReviewData>();
   const [history, setHistory] = useState<AttemptsData>();
   const { section, filter, navigate } = useReviewNavigation();
@@ -486,6 +489,12 @@ export function Review({
   const coverage = (review?.coverage ?? []).filter((item) =>
     objectives.some((objective) => objective.id === item.id),
   );
+  const dueCardsCount = study.items.filter(
+    (item) =>
+      item.kind === "card" &&
+      !item.suspended &&
+      (!item.dueAt || item.dueAt <= reviewClock),
+  ).length;
 
   return (
     <div className="workspace">
@@ -494,18 +503,12 @@ export function Review({
         section={section}
         navigate={navigate}
         queue={review?.items.length ?? 0}
+        desk={dueCardsCount}
         historyCount={
           history ? history.attempts.length + (history.more ? "+" : "") : "…"
         }
         objectives={coverage.length}
       />
-      {section === "queue" && review && (
-        <NextFocusRibbon
-          coverage={coverage}
-          misses={review.items}
-          study={study}
-        />
-      )}
       {section === "queue" && (
         <section className="panel" aria-labelledby="review-title">
           <div className="panel-split">
@@ -620,9 +623,12 @@ export function Review({
                       You’re caught up.{" "}
                       <a
                         className="text-link"
-                        href={courseLink(course) + "?tool=drills"}
+                        href={
+                          courseLink(course) +
+                          (canDrill ? "?tool=drills" : "?tool=ai")
+                        }
                       >
-                        Start a quick drill
+                        {canDrill ? "Start a quick drill" : "Build an AI quiz"}
                       </a>
                     </p>
                   )}
@@ -747,6 +753,19 @@ export function Review({
                                 for {item.stem.slice(0, 100)}
                               </span>
                             </a>
+                            {canNote && (
+                              <MistakeNoteButton
+                                open={noteOpen}
+                                hasNote={hasNote}
+                                stem={item.stem}
+                                onClick={() =>
+                                  setOpenNotes((prev) => ({
+                                    ...prev,
+                                    [noteId]: !prev[noteId],
+                                  }))
+                                }
+                              />
+                            )}
                             <button
                               className="icon-button"
                               type="button"
@@ -788,19 +807,6 @@ export function Review({
                                 <MessageCircle size={16} aria-hidden="true" />
                               </a>
                             )}
-                            {canNote && (
-                              <MistakeNoteButton
-                                open={noteOpen}
-                                hasNote={hasNote}
-                                stem={item.stem}
-                                onClick={() =>
-                                  setOpenNotes((prev) => ({
-                                    ...prev,
-                                    [noteId]: !prev[noteId],
-                                  }))
-                                }
-                              />
-                            )}
                           </div>
                           {canNote && noteOpen && (
                             <MistakeNoteDrawer
@@ -808,6 +814,8 @@ export function Review({
                               questionId={item.id}
                               stem={item.stem}
                               study={study}
+                              sourceHref={item.sourceHref}
+                              sourceLabel={item.sourceLabel}
                             />
                           )}
                         </li>
@@ -843,13 +851,40 @@ export function Review({
           )}
         </section>
       )}
-      {section === "queue" && review && (
-        <StudyDesk
-          course={course}
-          coverage={coverage}
-          misses={review.items}
-          study={study}
-        />
+      {section === "desk" &&
+        !review &&
+        (reviewError ? (
+          <section className="panel">
+            <Notice error>{reviewError}</Notice>
+            <button
+              type="button"
+              className="button secondary small"
+              onClick={refreshReview}
+            >
+              Retry study desk
+            </button>
+          </section>
+        ) : (
+          <Notice>Loading study desk…</Notice>
+        ))}
+      {section === "desk" && review && (
+        <>
+          <NextFocusRibbon
+            coverage={coverage}
+            misses={review.items}
+            study={study}
+            hasDrills={canDrill}
+            customOnly={customOnly}
+          />
+          <StudyDesk
+            course={course}
+            coverage={coverage}
+            misses={review.items}
+            study={study}
+            hasDrills={canDrill}
+            customOnly={customOnly}
+          />
+        </>
       )}
       <div>
         {section === "objectives" &&
@@ -876,6 +911,7 @@ export function Review({
             busy={start.busy}
             customOnly={customOnly}
             showStudyPlan
+            onOpenStudyDesk={() => navigate("desk")}
             headingId="objectives-title"
             onPractice={(id) => void start.start({ mode: "study", focus: id })}
           />

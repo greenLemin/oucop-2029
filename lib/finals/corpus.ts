@@ -19,7 +19,7 @@ import {
 } from "./evidence";
 import { ftsQuery } from "../fts-query";
 import { selectedSearchPurposes } from "./search-purposes";
-import { fileAvailable } from "./files";
+import { availableFiles } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
 import {
@@ -540,12 +540,8 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
       "The index must match every original and physical page in the course catalog.",
     );
   if (scope.customOnly) {
-    const files = await Promise.all(
-      scope.data.documents.map((document) =>
-        fileAvailable(scope.course, document),
-      ),
-    );
-    if (files.some((available) => !available))
+    const files = await availableFiles(scope.course, scope.data.documents);
+    if (files.some(({ available }) => !available))
       throw new FinalsError(
         "Upload all matching course PDFs before activating the course index.",
         409,
@@ -2044,18 +2040,50 @@ export async function lecturePages(
       .map((d) => [d.id, d]),
   );
   const manifest = await manifestDigest(data);
-  const index = await waitForRead(
-    getIndex(scope.course, manifest),
+  const revision = await waitForRead(
+    currentCorpusRevision(scope.course, manifest),
     signal,
-  ).catch(() => null);
-  signal.throwIfAborted();
-  const pages: Evidence[] = [];
-  if (!index)
-    throw new FinalsError(
+  );
+  const unavailable = () =>
+    new FinalsError(
       "Full lecture text is temporarily unavailable. Resume when the index is ready.",
       503,
     );
-  for (const p of index.pages) {
+  if (!revision) throw unavailable();
+
+  // Exam generation needs every selected page in order, but no search ranking.
+  // Avoid tokenizing the whole course (including exam keys) on a cold Worker.
+  const client = database();
+  const documentIds = [...docs.keys()];
+  const count = [...docs.values()].reduce((n, doc) => n + doc.pages, 0);
+  const batches = await waitForRead(
+    Promise.all(
+      Array.from({ length: Math.ceil(count / 500) }, async (_, i) => {
+        const { data: rows, error } = await client
+          .from("pages")
+          .select("documentId:document_id,page,purpose,text:body")
+          .eq("course", scope.course)
+          .in("document_id", documentIds)
+          .order("document_id")
+          .order("page")
+          .range(i * 500, i * 500 + 499);
+        if (error || !rows) throw unavailable();
+        return rows as Corpus["pages"];
+      }),
+    ),
+    signal,
+  );
+  const rows = batches.flat();
+  if (
+    rows.length !== count ||
+    (await waitForRead(
+      currentCorpusRevision(scope.course, manifest),
+      signal,
+    )) !== revision
+  )
+    throw unavailable();
+  const pages: Evidence[] = [];
+  for (const p of rows) {
     const doc = docs.get(p.documentId);
     if (
       !doc ||
@@ -2075,5 +2103,5 @@ export async function lecturePages(
       },
     });
   }
-  return { pages, revision: index?.revision ?? manifest };
+  return { pages, revision };
 }

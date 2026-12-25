@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { canonicalJson } from "./guest-import-utils";
 import type { AttemptState } from "./types";
 import type { CalculationImportItem } from "./calculation-templates";
 
@@ -54,21 +55,8 @@ export type StoredGuestDrill = {
   state: string;
 };
 
-function canonical(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
-  const record = value as Record<string, unknown>;
-  return (
-    "{" +
-    Object.keys(record)
-      .sort()
-      .map((key) => JSON.stringify(key) + ":" + canonical(record[key]))
-      .join(",") +
-    "}"
-  );
-}
 function canonicalState(state: AttemptState) {
-  return canonical({
+  return canonicalJson({
     questionIds: state.questionIds,
     answers: state.answers,
     flags: state.flags,
@@ -83,9 +71,10 @@ export function isSameGuestDrill(
   row: StoredGuestDrill,
   record: GuestDrillIdentity,
   state: AttemptState,
+  targetId = record.id,
 ) {
   return (
-    row.id === record.id &&
+    row.id === targetId &&
     row.course === record.course &&
     row.version === null &&
     row.custom_exam_id === null &&

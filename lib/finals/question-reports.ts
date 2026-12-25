@@ -2,7 +2,9 @@ import { z } from "zod";
 import { rateLimitDigest } from "./ai-admission";
 import { gradedQuestion } from "./attempts";
 import {
+  activeCourses,
   findCourse,
+  isInactiveCourseStub,
   loadAllQuestions,
   loadDrillPool,
   runWithCatalogRequestScope,
@@ -16,11 +18,7 @@ import {
 import { config, db, FinalsError, isFinalsError } from "./db";
 import { completeWithOu, OuError, parseOuJson } from "./ou-provider";
 import type { OuRequest } from "./ou-provider";
-import {
-  loadQuestionCorrections,
-  originalRevision,
-  publicHealthRepair,
-} from "./question-grading";
+import { loadQuestionCorrections, originalRevision } from "./question-grading";
 import type { CorrectionValue } from "./question-grading";
 import { quoteMatchesSource } from "./source-quote";
 import { modelProfiles, providerAvailable, recordCall } from "./tutor-ai";
@@ -440,6 +438,16 @@ async function processReport(
     .first();
   if (!claim) return publicReport(await findReport(report.id));
 
+  async function clearProposal() {
+    await db()
+      .prepare(
+        `DELETE FROM finals_report_proposals
+      WHERE report_id=? AND EXISTS (SELECT 1 FROM finals_question_reports WHERE id=? AND lease=?)`,
+      )
+      .bind(report.id, report.id, lease)
+      .run();
+  }
+
   async function finish(status: Status, detail: string) {
     await db()
       .prepare(
@@ -452,6 +460,7 @@ async function processReport(
   }
 
   try {
+    await clearProposal();
     let basedOn = report.based_on;
     const latest = await latestQuestionRevision(report);
     if (latest.id !== basedOn) {
@@ -516,13 +525,9 @@ async function processReport(
         return publicReport(await findReport(report.id));
       }
       basedOn = rebased.based_on;
-      await db()
-        .prepare("DELETE FROM finals_report_proposals WHERE report_id=?")
-        .bind(report.id)
-        .run();
     }
     const catalog = findCourse(report.course);
-    if (!catalog)
+    if (!catalog || isInactiveCourseStub(catalog.data))
       return finish("needs_owner", "Course material is unavailable.");
     const scope: Scope = {
       course: catalog.id,
@@ -637,10 +642,11 @@ async function processReport(
     };
     await db()
       .prepare(
-        `INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)
+        `INSERT INTO finals_report_proposals (report_id,proposal,created_at)
+      SELECT id,?,? FROM finals_question_reports WHERE id=? AND lease=?
       ON CONFLICT(report_id) DO UPDATE SET proposal=excluded.proposal,created_at=excluded.created_at`,
       )
-      .bind(report.id, JSON.stringify(proposal), Date.now())
+      .bind(JSON.stringify(proposal), Date.now(), report.id, lease)
       .run();
     if (
       !report.subject ||
@@ -691,12 +697,14 @@ async function processReport(
         ),
     ]);
     const result = await findReport(report.id);
-    return result.lease === lease
-      ? finish(
-          "needs_owner",
-          "The question changed while this report was being reviewed.",
-        )
-      : publicReport(result);
+    if (result.lease === lease) {
+      await clearProposal();
+      return finish(
+        "needs_owner",
+        "The question changed while this report was being reviewed.",
+      );
+    }
+    return publicReport(result);
   } catch (cause) {
     console.warn("finals_question_report_failed", {
       course: report.course,
@@ -948,14 +956,67 @@ export async function rollbackQuestionReport(id: string) {
   return publicReport(next);
 }
 
+const probeCoursePriority = ["pharmacy-practice-iii"] as const;
+const excludedProbeDocKinds = new Set([
+  "exam",
+  "exam-key",
+  "assignment-key",
+  "scope-guide",
+]);
+
+function pickProbeQuestion(
+  data: CourseData,
+  pool: Question[],
+): Question | undefined {
+  const eligible = pool.filter(
+    (question) =>
+      !question.fields?.length &&
+      question.options.length >= 2 &&
+      question.answer !== undefined &&
+      choices.slice(0, question.options.length).includes(question.answer),
+  );
+  if (!eligible.length) return undefined;
+  const teachingDocs = new Set(
+    data.documents
+      .filter((doc) => !excludedProbeDocKinds.has(doc.kind))
+      .map(({ id }) => id),
+  );
+  return (
+    eligible.find((question) =>
+      question.sources.some(
+        (source) => Boolean(source.page) && teachingDocs.has(source.documentId),
+      ),
+    ) ?? eligible[0]
+  );
+}
+
 export async function probeQuestionReport(user: string) {
-  const course = findCourse(publicHealthRepair.course);
-  const question: Question | undefined =
-    course &&
-    (await loadDrillPool(course.id, course.data)).find(
-      ({ id }) => id === publicHealthRepair.questionId,
+  if (!providerAvailable())
+    throw new FinalsError("Question review is unavailable.", 503);
+  const candidateIds = [
+    ...new Set([...probeCoursePriority, ...activeCourses.map(({ id }) => id)]),
+  ];
+  let course: ReturnType<typeof findCourse>;
+  let question: Question | undefined;
+  for (const id of candidateIds) {
+    const candidate = findCourse(id);
+    if (!candidate || isInactiveCourseStub(candidate.data)) continue;
+    const picked = pickProbeQuestion(
+      candidate.data,
+      await loadDrillPool(candidate.id, candidate.data),
     );
-  if (!course || !question || !providerAvailable())
+    if (picked) {
+      course = candidate;
+      question = picked;
+      break;
+    }
+  }
+  if (!course || !question || !question.answer)
+    throw new FinalsError("Question review is unavailable.", 503);
+  const wrongAnswer = choices
+    .slice(0, question.options.length)
+    .find((choice) => choice !== question.answer);
+  if (!wrongAnswer)
     throw new FinalsError("Question review is unavailable.", 503);
   const scope = {
     course: course.id,
@@ -970,7 +1031,7 @@ export async function probeQuestionReport(user: string) {
         question,
         feedback: {
           id: question.id,
-          answer: "B",
+          answer: wrongAnswer,
           response: null,
           correct: false,
           rationale: question.rationale,
@@ -980,7 +1041,7 @@ export async function probeQuestionReport(user: string) {
       },
       "answer_key",
     );
-    if (decision?.correction?.answer !== publicHealthRepair.answer)
+    if (decision?.correction?.answer !== question.answer)
       throw new FinalsError(
         "The provider check did not reach the expected verified correction.",
         503,
@@ -1031,7 +1092,8 @@ export async function questionReportStatus(
 export async function inspectQuestionReport(id: string) {
   const row = await findReport(id);
   const catalog = findCourse(row.course);
-  if (!catalog) throw new FinalsError("This course is unavailable.", 404);
+  if (!catalog || isInactiveCourseStub(catalog.data))
+    throw new FinalsError("This course is unavailable.", 404);
   const scope = {
     course: catalog.id,
     user: row.reporter_id,

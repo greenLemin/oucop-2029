@@ -15,8 +15,8 @@
   line-height: 1.5;
 }
 .exam :global(.answer:has(input:focus-visible)) {
-  outline: 3px solid var(--focus);
-  outline-offset: 2px;
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: var(--focus-ring-offset);
 }
 .exam :global(.score-panel) {
   border-left: 1px solid var(--line);

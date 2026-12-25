@@ -7,11 +7,12 @@ import {
   db,
   errorResponse,
   FinalsError,
-  isFinalsError,
   json,
   requireApiUser,
 } from "@/lib/finals/db";
+import { readBoundedJson } from "@/lib/finals/request-body";
 import { verifyGuestExamArtifact } from "@/lib/finals/guest-ai";
+import { canonicalJson, stableUuidV5 } from "@/lib/finals/guest-import-utils";
 import { reviewSubmissionStatements } from "@/lib/finals/review-state";
 import type { AttemptState } from "@/lib/finals/types";
 
@@ -42,37 +43,8 @@ const importBodySchema = z
   })
   .strict();
 
-function stable(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return "[" + value.map(stable).join(",") + "]";
-  const record = value as Record<string, unknown>;
-  return (
-    "{" +
-    Object.keys(record)
-      .sort()
-      .map((key) => JSON.stringify(key) + ":" + stable(record[key]))
-      .join(",") +
-    "}"
-  );
-}
-
 async function importId(userId: string, token: string) {
-  return stableUuid(
-    await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(userId + "\0exam\0" + token),
-    ),
-  );
-}
-
-function stableUuid(value: ArrayBuffer) {
-  const digest = new Uint8Array(value);
-  digest[6] = (digest[6] & 0x0f) | 0x50;
-  digest[8] = (digest[8] & 0x3f) | 0x80;
-  const hex = [...digest.subarray(0, 16)]
-    .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  return stableUuidV5(userId + "\0exam\0" + token);
 }
 
 async function importAttemptId(
@@ -80,55 +52,20 @@ async function importAttemptId(
   artifact: string,
   guestAttemptId: string,
 ) {
-  return stableUuid(
-    await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(
-        userId + "\0attempt\0" + artifact + "\0" + guestAttemptId,
-      ),
-    ),
+  return stableUuidV5(
+    userId + "\0attempt\0" + artifact + "\0" + guestAttemptId,
   );
-}
-
-async function boundedJson(request: Request) {
-  if (
-    !request.headers
-      .get("Content-Type")
-      ?.toLowerCase()
-      .startsWith("application/json") ||
-    !request.body
-  )
-    throw new FinalsError("This action needs a JSON request.", 415);
-  const reader = request.body.getReader();
-  const decoder = new TextDecoder();
-  let body = "";
-  let size = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 2_000_000) {
-        await reader.cancel();
-        throw new FinalsError("This guest exam is too large to import.", 413);
-      }
-      body += decoder.decode(value, { stream: true });
-    }
-    try {
-      return importBodySchema.parse(JSON.parse(body + decoder.decode()));
-    } catch (error) {
-      if (isFinalsError(error)) throw error;
-      throw new FinalsError("This guest exam import is invalid.", 400);
-    }
-  } finally {
-    reader.releaseLock();
-  }
 }
 
 export async function POST(request: Request) {
   try {
     const user = await requireApiUser(request);
-    const { artifact: token, attempts = [] } = await boundedJson(request);
+    const { artifact: token, attempts = [] } = await readBoundedJson(request, {
+      maxBytes: 2_000_000,
+      tooLargeMessage: "This guest exam is too large to import.",
+      invalidMessage: "This guest exam import is invalid.",
+      schema: importBodySchema,
+    });
     const artifact = await verifyGuestExamArtifact(token);
     const catalog = findCourse(artifact.course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
@@ -393,7 +330,8 @@ export async function POST(request: Request) {
         stored.deadline !== imported.deadline ||
         stored.submitted_at !== imported.submittedAt ||
         stored.score !== imported.score ||
-        stable(JSON.parse(stored.state)) !== stable(imported.state)
+        canonicalJson(JSON.parse(stored.state)) !==
+          canonicalJson(imported.state)
       )
         continue;
       acknowledgedIds.push(imported.sourceId);

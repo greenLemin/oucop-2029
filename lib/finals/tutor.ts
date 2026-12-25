@@ -26,6 +26,7 @@ import {
   bankPracticeReference,
   bankQuiz,
   needsTutorTopic,
+  practiceKeySource,
   requestsLivePersonalData,
   tutorQuery,
 } from "./tutor-study";
@@ -214,20 +215,15 @@ function unavailable(
   };
 }
 
-async function explainQuestion(
+async function explainGradedQuestion(
   scope: Scope,
-  { attemptId, qid }: TutorTurn,
+  qid: string,
   question: string,
+  graded: Awaited<ReturnType<typeof gradedQuestion>>,
+  history: TutorMessage[],
+  pool: "learner" | "anonymous",
   signal: AbortSignal,
 ): Promise<TutorReply> {
-  if (!attemptId || !qid)
-    throw new FinalsError("Open a graded question to request an explanation.");
-  const graded = await gradedQuestion(scope, attemptId, qid);
-  if (scope.customOnly && graded.feedback.correct)
-    throw new FinalsError(
-      "This question does not have a graded miss to explain.",
-      400,
-    );
   try {
     signal.throwIfAborted();
     const reference = bankPracticeReference(qid);
@@ -257,9 +253,10 @@ async function explainQuestion(
       question,
       graded,
       context: "",
-      history: [],
+      history,
       evidence,
       signal,
+      pool,
       clientIp: scope.clientIp,
     });
     return { ...reply, graded };
@@ -267,6 +264,31 @@ async function explainQuestion(
     if (isFinalsError(error) && error.status === 429) throw error;
     return { ...unavailable("explain", [], error), graded };
   }
+}
+
+async function explainQuestion(
+  scope: Scope,
+  { attemptId, qid }: TutorTurn,
+  question: string,
+  signal: AbortSignal,
+): Promise<TutorReply> {
+  if (!attemptId || !qid)
+    throw new FinalsError("Open a graded question to request an explanation.");
+  const graded = await gradedQuestion(scope, attemptId, qid);
+  if (scope.customOnly && graded.feedback.correct)
+    throw new FinalsError(
+      "This question does not have a graded miss to explain.",
+      400,
+    );
+  return explainGradedQuestion(
+    scope,
+    qid,
+    question,
+    graded,
+    [],
+    "learner",
+    signal,
+  );
 }
 
 export function extractSavedQuote(rationale: string) {
@@ -586,6 +608,11 @@ export async function guestTutorTurn(
           "This question is not in the current course drill bank.",
           422,
         );
+      sourceQuestion = (
+        await applyQuestionCorrections({ course: scope.course, user: "" }, [
+          sourceQuestion,
+        ])
+      ).questions[0];
     } else {
       if (!supplied.artifact || !supplied.artifactId)
         throw new FinalsError(
@@ -623,31 +650,24 @@ export async function guestTutorTurn(
     };
     const graded = {
       question: publicQuestion(sourceQuestion),
-      feedback: reviewQuestion(sourceQuestion, state),
+      feedback: {
+        ...reviewQuestion(sourceQuestion, state),
+        rationaleSource: practiceKeySource(
+          scope.data,
+          sourceQuestion.id,
+          sourceQuestion.sources,
+        ),
+      },
     };
-    const evidence = await explanationEvidence(
+    return explainGradedQuestion(
       scope,
-      graded as Awaited<ReturnType<typeof gradedQuestion>>,
+      supplied.qid,
+      question,
+      graded,
+      history,
+      "anonymous",
       signal,
     );
-    if (!providerAvailable())
-      return { ...unavailable("explain", evidence), graded };
-    return {
-      ...(await generateTutorReply({
-        user: scope.user,
-        courseTitle: scope.courseTitle,
-        mode: "explain",
-        question,
-        graded,
-        context: "",
-        history,
-        evidence,
-        signal,
-        pool: "anonymous",
-        clientIp: scope.clientIp,
-      })),
-      graded,
-    };
   }
   let tutorScope = scope;
   if (input.mode === "plan") {

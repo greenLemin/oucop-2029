@@ -6,6 +6,8 @@ import {
   Check,
   ChevronDown,
   ChevronLeft,
+  Flag,
+  FolderCog,
   GraduationCap,
   LayoutGrid,
   MessageCircle,
@@ -22,7 +24,7 @@ function CourseSwitcher({
   currentCourse,
   courses,
 }: {
-  currentCourse: HeaderCourseOption;
+  currentCourse?: HeaderCourseOption;
   courses: HeaderCourseOption[];
 }) {
   const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({
@@ -30,6 +32,7 @@ function CourseSwitcher({
     align: "start",
     itemSelector: "a.app-popover-item",
   });
+  const label = currentCourse ? currentCourse.title : "Courses";
 
   return (
     <>
@@ -42,9 +45,9 @@ function CourseSwitcher({
         className="course-switcher-trigger"
         popoverTarget={id}
         aria-expanded={open}
-        title={currentCourse.title}
+        title={label}
       >
-        <span className="course-switcher-label">{currentCourse.title}</span>
+        <span className="course-switcher-label">{label}</span>
         <span className="sr-only">, switch course</span>
         <ChevronDown size={14} aria-hidden="true" />
       </button>
@@ -60,7 +63,9 @@ function CourseSwitcher({
       >
         <div className="app-popover-heading">Courses</div>
         {courses.map((course) => {
-          const active = course.id === currentCourse.id;
+          const active = Boolean(
+            currentCourse && course.id === currentCourse.id,
+          );
           return (
             <a
               key={course.id}
@@ -97,6 +102,96 @@ function CourseSwitcher({
   );
 }
 
+function OwnerToolsMenu({
+  showCourseSetup,
+  showQuestionReports,
+}: {
+  showCourseSetup: boolean;
+  showQuestionReports: boolean;
+}) {
+  const { id, triggerRef, popoverRef, open, close } = useAnchoredPopover({
+    placement: "bottom",
+    align: "end",
+    itemSelector: "a.app-popover-item",
+  });
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="header-quiet-link owner-tools-trigger"
+        popoverTarget={id}
+        aria-expanded={open}
+      >
+        <span>Owner tools</span>
+        <ChevronDown size={14} aria-hidden="true" />
+      </button>
+
+      <nav
+        ref={popoverRef}
+        id={id}
+        popover="auto"
+        className="app-popover app-popover-menu"
+        data-placement="bottom"
+        data-align="end"
+        aria-label="Owner tools"
+      >
+        <div className="app-popover-heading">Owner tools</div>
+        {showCourseSetup && (
+          <a
+            href="/settings/course-files"
+            className="app-popover-item"
+            onClick={close}
+          >
+            <FolderCog size={16} aria-hidden="true" />
+            <span className="app-popover-item-main">
+              <strong>Course setup</strong>
+              <small>Import files &amp; check AI</small>
+            </span>
+          </a>
+        )}
+        {showQuestionReports && (
+          <a
+            href="/settings/question-reports"
+            className="app-popover-item"
+            onClick={close}
+          >
+            <Flag size={16} aria-hidden="true" />
+            <span className="app-popover-item-main">
+              <strong>Question maintenance</strong>
+              <small>Review reported items</small>
+            </span>
+          </a>
+        )}
+      </nav>
+    </>
+  );
+}
+
+export function OwnerToolsNav({
+  current,
+}: {
+  current: "course-files" | "question-reports";
+}) {
+  return (
+    <nav className="course-nav owner-settings-nav" aria-label="Owner tools">
+      <a
+        href="/settings/course-files"
+        aria-current={current === "course-files" ? "page" : undefined}
+      >
+        Course setup
+      </a>
+      <a
+        href="/settings/question-reports"
+        aria-current={current === "question-reports" ? "page" : undefined}
+      >
+        Question maintenance
+      </a>
+    </nav>
+  );
+}
+
 export function SiteHeader({
   owner = false,
   library = false,
@@ -109,13 +204,16 @@ export function SiteHeader({
 }: {
   owner?: boolean;
   library?: boolean;
-  signedIn?: boolean;
+  signedIn?: boolean | null;
   showChat?: boolean;
   returnTo?: string;
   focus?: FocusContext;
   currentCourse?: HeaderCourseOption;
   courses?: HeaderCourseOption[];
 }) {
+  const hasCourses = Boolean(courses && courses.length > 0);
+  const showOwnerTools = owner || showChat;
+
   return (
     <header
       className={
@@ -147,12 +245,7 @@ export function SiteHeader({
         ) : (
           <>
             <div
-              className={
-                "masthead-left" +
-                (currentCourse && courses && courses.length > 0
-                  ? " has-course"
-                  : "")
-              }
+              className={"masthead-left" + (hasCourses ? " has-course" : "")}
             >
               {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- Use document navigation on the deployed Vinext router. */}
               <a
@@ -166,7 +259,7 @@ export function SiteHeader({
                 <span className="wordmark-full">P2 Finals</span>
                 <span className="wordmark-short">P2 Finals</span>
               </a>
-              {currentCourse && courses && courses.length > 0 && (
+              {hasCourses && courses && (
                 <CourseSwitcher
                   currentCourse={currentCourse}
                   courses={courses}
@@ -187,43 +280,46 @@ export function SiteHeader({
                   <span>Study Chat</span>
                 </a>
               )}
-              {owner && (
-                <a
-                  className="header-quiet-link hide-mobile"
-                  href="/settings/course-files"
-                >
-                  Course setup
-                </a>
+              {showOwnerTools && (
+                <OwnerToolsMenu
+                  showCourseSetup={owner}
+                  showQuestionReports={showChat}
+                />
               )}
               <AppearanceControl />
-              <span
-                className={
-                  "persistence-badge hide-mobile" + (signedIn ? " account" : "")
-                }
-                title={
-                  signedIn
-                    ? "Signed in to your account"
-                    : "Saved locally in this browser"
-                }
-              >
-                {signedIn ? "Signed in" : "On this device"}
-              </span>
-              {signedIn ? (
-                <a
-                  className="header-quiet-link"
-                  href={accountSignOutPath("/")}
-                  target="_top"
-                >
-                  Sign out
-                </a>
-              ) : (
-                <a
-                  className="button secondary small"
-                  href={accountSignInPath(returnTo)}
-                  target="_top"
-                >
-                  Sign in
-                </a>
+              {signedIn !== null && (
+                <>
+                  <span
+                    className={
+                      "persistence-badge hide-mobile" +
+                      (signedIn ? " account" : "")
+                    }
+                    title={
+                      signedIn
+                        ? "Signed in to your account"
+                        : "Saved locally in this browser"
+                    }
+                  >
+                    {signedIn ? "Signed in" : "On this device"}
+                  </span>
+                  {signedIn ? (
+                    <a
+                      className="header-quiet-link"
+                      href={accountSignOutPath("/")}
+                      target="_top"
+                    >
+                      Sign out
+                    </a>
+                  ) : (
+                    <a
+                      className="button secondary small"
+                      href={accountSignInPath(returnTo)}
+                      target="_top"
+                    >
+                      Sign in
+                    </a>
+                  )}
+                </>
               )}
             </div>
           </>

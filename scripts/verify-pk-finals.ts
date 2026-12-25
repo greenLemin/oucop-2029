@@ -11,6 +11,7 @@ import {
   fieldCorrect,
   sanitizeAnswer,
 } from "../lib/finals/answers";
+import { examDocumentId, isMockVersion } from "../lib/finals/premade";
 import { findEvidence } from "../lib/finals/evidence";
 import type {
   Answer,
@@ -23,9 +24,9 @@ const course = findCourse("pharmacokinetics");
 assert.ok(course);
 validateCourse(course.data);
 assert.equal(course.code, "PHAR 7834");
-assert.equal(course.data.documents.length, 17);
-assert.equal(Object.keys(course.data.exams).length, 5);
-assert.equal(allQuestions(course.data).length, 170);
+assert.equal(course.data.documents.length, 31);
+assert.equal(Object.keys(course.data.exams).length, 10);
+assert.equal(allQuestions(course.data).length, 340);
 assert.ok(
   course.data.pages.every(
     ({ documentId }) => !documentId.startsWith("practice-"),
@@ -44,7 +45,7 @@ for (const [version, exam] of Object.entries(course.data.exams)) {
       .every((question) => [4, 5].includes(question.options.length)),
   );
   const booklet: Document | undefined = course.data.documents.find(
-    ({ id }) => id === "practice-" + version.toLowerCase(),
+    ({ id }) => id === examDocumentId(version),
   );
   assert.equal(booklet?.formulaPage, booklet?.pages);
   assert.ok(booklet?.formulaPage);
@@ -76,6 +77,19 @@ for (const [version, exam] of Object.entries(course.data.exams)) {
     cursor: 0,
   };
   assert.ok(exam.every((question) => reviewQuestion(question, state).correct));
+  if (isMockVersion(version)) {
+    const writtenItems = exam.filter((q) => q.fields?.length);
+    assert.equal(writtenItems.length, 11);
+    for (const item of writtenItems) {
+      assert.equal(item.fields?.length, 1);
+      assert.equal(answerComplete(item, {}), false);
+      assert.equal(
+        reviewQuestion(item, { ...state, answers: {} }).correct,
+        false,
+      );
+    }
+    continue;
+  }
   const written = exam.find((q) => q.fields && q.fields.length > 1);
   assert.ok(written?.fields?.length);
   const partial = { [written.fields[0].id]: written.fields[0].expected };
@@ -119,5 +133,5 @@ assert.ok(
     evidence.every(({ source }) => !source.documentId.startsWith("practice-")),
 );
 console.log(
-  "Verified 170 PK final questions, five formula sheets, mixed grading, answer isolation and source retrieval.",
+  "Verified 340 PK final questions, ten formula sheets, mixed grading, answer isolation and source retrieval.",
 );

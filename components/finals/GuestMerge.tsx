@@ -37,9 +37,8 @@ import type { GuestDrillExportRecord } from "@/lib/finals/guest-drill-contract";
 import {
   clearBlockedFingerprint,
   computeMergeFingerprint,
-  computeRetryCooldownMs,
-  MAX_AUTO_RETRIES,
-  nowMs,
+  createGuestMergeRetryScheduler,
+  type GuestMergeRetryScheduler,
   PermanentMergeError,
   postMergeJson,
   readBlockedFingerprint,
@@ -47,7 +46,6 @@ import {
   writeBlockedFingerprint,
 } from "@/lib/finals/guest-merge";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Notice } from "./Shared";
 import { importStudy } from "./useStudy";
 
 type ExportRecord = GuestExportRecord;
@@ -63,25 +61,18 @@ export function GuestMerge() {
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [pending, setPending] = useState(0);
+  const [syncing, setSyncing] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const running = useRef(false);
-  const needsTransientRetry = useRef(false);
-  const transientRetries = useRef(0);
-  const nextRetryAt = useRef(0);
-  const retryTimer = useRef<number | null>(null);
+  const retryScheduler = useRef<GuestMergeRetryScheduler | null>(null);
 
   const run = useCallback(
     async (force = false) => {
       if (running.current) return;
       running.current = true;
+      setSyncing(true);
       if (force) {
-        if (retryTimer.current !== null) {
-          window.clearTimeout(retryTimer.current);
-          retryTimer.current = null;
-        }
-        needsTransientRetry.current = false;
-        transientRetries.current = 0;
-        nextRetryAt.current = 0;
+        retryScheduler.current?.reset();
       }
       setError("");
       setStatus("");
@@ -98,14 +89,21 @@ export function GuestMerge() {
       let tutorAnyImported = false;
       let rejected = false;
       let failureMessage = "";
+      let transientRetryAfterMs: number | undefined;
       const errors: string[] = [];
       const transientErrors: string[] = [];
       const addError = (message: string) => {
         if (message && !errors.includes(message)) errors.push(message);
       };
-      const addTransientError = (message: string) => {
+      const addTransientError = (message: string, retryAfterMs?: number) => {
         if (message && !transientErrors.includes(message))
           transientErrors.push(message);
+        if (retryAfterMs !== undefined) {
+          transientRetryAfterMs =
+            transientRetryAfterMs === undefined
+              ? retryAfterMs
+              : Math.max(transientRetryAfterMs, retryAfterMs);
+        }
       };
       try {
         const all = (await exportGuestAttempts()).sort(
@@ -133,7 +131,8 @@ export function GuestMerge() {
           aiBatches.length +
           aiDrafts.length +
           tutorChats.length +
-          studyEntries.length;
+          studyEntries.length +
+          (hasTutorMarker ? 1 : 0);
         setPending(pendingCount);
         const fingerprint = computeMergeFingerprint({
           attempts: all,
@@ -150,14 +149,10 @@ export function GuestMerge() {
         });
         currentFingerprint = fingerprint;
         const blocked = readBlockedFingerprint();
-        if (
-          !force &&
-          blocked === fingerprint &&
-          (pendingCount || hasTutorMarker)
-        ) {
+        if (!force && blocked === fingerprint && pendingCount) {
           setError(
-            pendingCount
-              ? "Some guest records could not be imported. The local copy remains available to export or remove."
+            pendingCount > 1 || !hasTutorMarker
+              ? "Some guest records could not be imported. Their local copies remain safe in this browser to export or remove."
               : "Guest Tutor chats could not be synced. Retry import or remove browser guest data.",
           );
           return;
@@ -172,6 +167,8 @@ export function GuestMerge() {
             addError(
               "Your guest Tutor session expired or its cookie is missing, so guest Tutor chats could not be synced.",
             );
+          } else if (hasTutorMarker) {
+            setPending((count) => Math.max(0, count - 1));
           }
         } catch (cause) {
           const message =
@@ -180,7 +177,7 @@ export function GuestMerge() {
               : "Guest Tutor chats could not be synced.";
           if (cause instanceof PermanentMergeError) addError(message);
           else if (cause instanceof TransientMergeError)
-            addTransientError(message);
+            addTransientError(message, cause.retryAfterMs);
           else addTransientError(message);
         }
 
@@ -220,9 +217,10 @@ export function GuestMerge() {
           acknowledge: (records: T[]) => Promise<string[]>,
         ): Promise<number> {
           if (!batch.length) return 0;
-          const split = async () => {
+          const split = async (reason?: string) => {
             if (batch.length === 1) {
               rejected = true;
+              if (reason) recordFailure(reason);
               return 0;
             }
             const mid = Math.floor(batch.length / 2);
@@ -231,22 +229,30 @@ export function GuestMerge() {
               (await importBatch(route, batch.slice(mid), acknowledge))
             );
           };
-          if (sizeOf(batch) > maxBytes) return split();
+          if (sizeOf(batch) > maxBytes) {
+            return split(
+              "A guest record is too large to import. Its local copy remains safe in this browser.",
+            );
+          }
           const res = await postMergeJson<{ acknowledgedIds?: unknown }>(
             route,
             { version: 1, records: batch },
             {
               networkError:
-                "Sync interrupted. Remaining progress is safe in this browser.",
+                "Connection dropped while syncing guest progress. Your local copy is safe and will retry automatically when you reconnect.",
               unreadableJson:
-                "Sync could not be confirmed. Your local copy was kept.",
+                "Sync could not be confirmed. Your local copy is safe and will retry automatically.",
               fallbackError:
-                "Sync interrupted. Remaining progress is safe in this browser.",
+                "Sync interrupted. Your local copy is safe and will retry automatically when you reconnect.",
             },
           );
-          if (res.kind === "permanent") return split();
+          if (res.kind === "permanent") return split(res.message);
           if (res.kind === "transient")
-            throw new TransientMergeError(res.message, res.status);
+            throw new TransientMergeError(
+              res.message,
+              res.status,
+              res.retryAfterMs,
+            );
           if (!Array.isArray(res.data?.acknowledgedIds)) {
             throw new TransientMergeError(
               "Sync could not be confirmed. Your local copy was kept.",
@@ -310,7 +316,11 @@ export function GuestMerge() {
               },
             );
             if (res.kind === "transient")
-              throw new TransientMergeError(res.message, res.status);
+              throw new TransientMergeError(
+                res.message,
+                res.status,
+                res.retryAfterMs,
+              );
             if (res.kind === "permanent") {
               if (batch.length > 1) {
                 const mid = Math.floor(batch.length / 2);
@@ -420,7 +430,11 @@ export function GuestMerge() {
             },
           );
           if (res.kind === "transient")
-            throw new TransientMergeError(res.message, res.status);
+            throw new TransientMergeError(
+              res.message,
+              res.status,
+              res.retryAfterMs,
+            );
           if (res.kind === "permanent") {
             if (res.status === 403) {
               expiredDraftsSkipped++;
@@ -474,7 +488,11 @@ export function GuestMerge() {
             },
           );
           if (res.kind === "transient")
-            throw new TransientMergeError(res.message, res.status);
+            throw new TransientMergeError(
+              res.message,
+              res.status,
+              res.retryAfterMs,
+            );
           if (res.kind === "permanent") {
             if (items.length > 1) {
               const mid = Math.floor(items.length / 2);
@@ -640,38 +658,29 @@ export function GuestMerge() {
             `${unsupportedCount} local-only guest ${unsupportedCount === 1 ? "attempt remains" : "attempts remain"} in this browser and is not imported.`,
           );
 
-        if (rejected || failureMessage || errors.length > 0) {
-          needsTransientRetry.current = false;
-          transientRetries.current = 0;
-          nextRetryAt.current = 0;
+        if (transientErrors.length > 0) {
+          throw new TransientMergeError(
+            transientErrors.join(" "),
+            undefined,
+            transientRetryAfterMs,
+          );
+        } else if (rejected || failureMessage || errors.length > 0) {
+          retryScheduler.current?.reset();
           const permanentMessage =
             [failureMessage, ...errors].filter(Boolean).join(" ") ||
-            "Some records could not be verified. Their local copies are safe. Retry sync or export a backup.";
-          const combinedMessage = [
-            permanentMessage,
-            ...transientErrors.filter(
-              (item) => !permanentMessage.includes(item),
-            ),
-          ].join(" ");
-          setError(combinedMessage);
+            "Some records could not be verified. Their local copies are safe. Retry import or export a backup.";
+          setError(permanentMessage);
           writeBlockedFingerprint(currentFingerprint);
-        } else if (transientErrors.length > 0) {
-          throw new TransientMergeError(transientErrors.join(" "));
         } else {
           clearBlockedFingerprint();
-          needsTransientRetry.current = false;
-          transientRetries.current = 0;
-          nextRetryAt.current = 0;
+          retryScheduler.current?.reset();
         }
         if (anyImported) router.refresh();
       } catch (cause) {
-        needsTransientRetry.current = true;
-        nextRetryAt.current =
-          nowMs() + computeRetryCooldownMs(transientRetries.current);
         const message =
           cause instanceof Error
             ? cause.message
-            : "Guest attempts could not be imported. They remain in this browser.";
+            : "Guest attempts could not be imported. They remain safe in this browser.";
         const unfinished = await countUnimportableGuestAIRecords().catch(
           () => 0,
         );
@@ -687,9 +696,12 @@ export function GuestMerge() {
               ? ` ${unfinished} unfinished AI ${unfinished === 1 ? "build remains" : "builds remain"} locally. Retry the import while its session is still active.`
               : ""),
         );
-        if (rejected || permanentParts.length > 0)
-          writeBlockedFingerprint(currentFingerprint);
-        else clearBlockedFingerprint();
+        clearBlockedFingerprint();
+        const retryAfterMs =
+          cause instanceof TransientMergeError
+            ? cause.retryAfterMs
+            : transientRetryAfterMs;
+        retryScheduler.current?.scheduleAfterFailure(retryAfterMs);
         if (
           imported + drillsImported + aiImported ||
           chatsImported ||
@@ -702,34 +714,30 @@ export function GuestMerge() {
         }
       } finally {
         running.current = false;
+        setSyncing(false);
       }
     },
     [router],
   );
 
   useEffect(() => {
+    const scheduler = createGuestMergeRetryScheduler(
+      () => {
+        void run(false);
+      },
+      { isRunning: () => running.current },
+    );
+    retryScheduler.current = scheduler;
     const timer = window.setTimeout(() => void run(), 0);
     const handleOnline = () => {
-      if (!needsTransientRetry.current || running.current) return;
-      if (transientRetries.current >= MAX_AUTO_RETRIES) return;
-      const remaining = Math.max(0, nextRetryAt.current - nowMs());
-      if (retryTimer.current !== null) window.clearTimeout(retryTimer.current);
-      retryTimer.current = window.setTimeout(() => {
-        retryTimer.current = null;
-        if (!needsTransientRetry.current || running.current) return;
-        if (transientRetries.current >= MAX_AUTO_RETRIES) return;
-        transientRetries.current += 1;
-        void run(false);
-      }, remaining);
+      scheduler.scheduleOnOnline();
     };
     window.addEventListener("online", handleOnline);
     return () => {
       window.clearTimeout(timer);
       window.removeEventListener("online", handleOnline);
-      if (retryTimer.current !== null) {
-        window.clearTimeout(retryTimer.current);
-        retryTimer.current = null;
-      }
+      scheduler.dispose();
+      if (retryScheduler.current === scheduler) retryScheduler.current = null;
     };
   }, [run]);
 
@@ -753,13 +761,7 @@ export function GuestMerge() {
     await clearGuestBrowserData();
     clearGuestTutorMarker();
     clearBlockedFingerprint();
-    if (retryTimer.current !== null) {
-      window.clearTimeout(retryTimer.current);
-      retryTimer.current = null;
-    }
-    needsTransientRetry.current = false;
-    transientRetries.current = 0;
-    nextRetryAt.current = 0;
+    retryScheduler.current?.reset();
     setPending(0);
     setError("");
     setStatus("Guest study data was removed from this browser.");
@@ -770,44 +772,46 @@ export function GuestMerge() {
     <>
       <section className="import-status" aria-live="polite">
         {error ? (
-          <div className="import-error-banner">
-            <div className="import-error-header">
-              <Notice error>{error}</Notice>
+          <div className="import-error-banner" role="alert">
+            <div className="import-error-copy">
+              <h2 className="import-error-title">
+                {pending > 0
+                  ? `${pending} guest ${pending === 1 ? "item" : "items"} could not sync yet`
+                  : "Guest progress could not sync yet"}
+              </h2>
+              <p className="import-error-body">{error}</p>
+              {status && (
+                <p role="status" className="import-partial-status">
+                  {status}
+                </p>
+              )}
+            </div>
+            <div className="import-error-actions">
               <button
-                className="button secondary small"
+                className="button primary"
                 type="button"
+                disabled={syncing}
                 onClick={() => void run(true)}
               >
-                Retry import
+                {syncing ? "Retrying…" : "Retry import"}
+              </button>
+              <button
+                className="button secondary"
+                type="button"
+                disabled={syncing}
+                onClick={() => void download()}
+              >
+                Export backup
+              </button>
+              <button
+                className="text-link import-remove-link"
+                type="button"
+                disabled={syncing}
+                onClick={() => setConfirmClear(true)}
+              >
+                Remove browser guest data
               </button>
             </div>
-            {status && (
-              <p role="status" className="import-partial-status">
-                {status}
-              </p>
-            )}
-            <details>
-              <summary>
-                Some progress is still on this device.{" "}
-                <strong>Manage sync</strong>
-              </summary>
-              <div className="button-row" style={{ marginTop: ".75rem" }}>
-                <button
-                  className="button secondary small"
-                  type="button"
-                  onClick={() => void download()}
-                >
-                  Export backup
-                </button>
-                <button
-                  className="text-link"
-                  type="button"
-                  onClick={() => setConfirmClear(true)}
-                >
-                  Remove browser guest data
-                </button>
-              </div>
-            </details>
           </div>
         ) : status ? (
           <p role="status">{status}</p>

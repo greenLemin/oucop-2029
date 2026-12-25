@@ -7,7 +7,10 @@ import {
 } from "./catalog";
 import { applyQuestionCorrections } from "./question-grading";
 import { gradeAnswer, sanitizeAnswer } from "./answers";
-import { calculationImportItemSchema } from "./guest-drill-contract";
+import {
+  calculationImportItemSchema,
+  isSameGuestDrill,
+} from "./guest-drill-contract";
 import { reconstructCalculationQuestion } from "./calculation-templates";
 import { db, FinalsError, isFinalsError } from "./db";
 import { guestAttemptId } from "./guest-import-contract";
@@ -95,50 +98,6 @@ type StoredAttempt = {
   state: string;
   review_synced: number;
 };
-
-function stable(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return "[" + value.map(stable).join(",") + "]";
-  const record = value as Record<string, unknown>;
-  return (
-    "{" +
-    Object.keys(record)
-      .sort()
-      .map((key) => JSON.stringify(key) + ":" + stable(record[key]))
-      .join(",") +
-    "}"
-  );
-}
-
-function comparableState(state: AttemptState): string {
-  const copy = { ...state };
-  delete copy.gradingRevisions;
-  return stable(copy);
-}
-
-function isCompatibleDrillRow(
-  stored: StoredAttempt | undefined,
-  userId: string,
-  course: string,
-  record: RecordInput,
-  state: AttemptState,
-) {
-  return Boolean(
-    stored &&
-    stored.user_id === userId &&
-    stored.course === course &&
-    stored.version === null &&
-    stored.custom_exam_id === null &&
-    stored.title === record.title &&
-    stored.mode === record.mode &&
-    stored.created_at === record.createdAt &&
-    stored.updated_at === record.updatedAt &&
-    stored.deadline === record.deadline &&
-    stored.submitted_at === record.submittedAt &&
-    comparableState(JSON.parse(stored.state) as AttemptState) ===
-      comparableState(state),
-  );
-}
 
 async function resolveReviewSource(
   scope: { course: string; user: string; data: CourseData },
@@ -365,7 +324,15 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
     const legacy =
       targetId === record.id ? undefined : legacyById.get(record.id);
     if (legacy) {
-      if (isCompatibleDrillRow(legacy, userId, catalog.id, record, state)) {
+      if (
+        legacy.user_id === userId &&
+        isSameGuestDrill(
+          legacy,
+          { ...record, course: catalog.id },
+          state,
+          record.id,
+        )
+      ) {
         const reviewSynced = record.submittedAt === null ? 0 : 2;
         const migratedRevision = legacy.revision + 1;
         const submittedCondition =
@@ -495,12 +462,13 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
       .bind(targetId, userId)
       .first<StoredAttempt>();
     if (
-      !isCompatibleDrillRow(
-        stored ?? undefined,
-        userId,
-        catalog.id,
-        record,
+      !stored ||
+      stored.user_id !== userId ||
+      !isSameGuestDrill(
+        stored,
+        { ...record, course: catalog.id },
         state,
+        targetId,
       )
     )
       continue;

@@ -43,6 +43,11 @@ import {
   guestAILease,
   type GuestAIRecord,
 } from "@/lib/finals/guest-store";
+import {
+  isObservableGuestDraft,
+  observeGuestDraftOnce,
+  runWithGuestBuildLock,
+} from "./guest-ai-lock";
 import { isTransientRequestError, requestError } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
@@ -277,9 +282,17 @@ export function GuestAIExams({
     () => (stalled ? rows.find((row) => row.id === stalled.id) : undefined),
     [rows, stalled],
   );
-  const stalledRetryAt = providerRetryDeadline(
-    (stalledRow?.build as Build | undefined)?.pause,
+  const stalledBuild = stalledRow?.build as Build | undefined;
+  const stalledReadyCount = stalledBuild?.readyCount ?? 0;
+  const stalledCanShorten = Boolean(
+    stalledRow &&
+    !stalledRow.artifact &&
+    stalledRow.continuation &&
+    stalledBuild &&
+    stalledBuild.status !== "ready" &&
+    stalledReadyCount > 0,
   );
+  const stalledRetryAt = providerRetryDeadline(stalledBuild?.pause);
   const stalledWaiting = stalledRetryAt !== undefined && stalledRetryAt > clock;
   const focus = useMemo<CustomFocus>(
     () => (scope === "all" ? { kind: "all" } : { kind: scope, ids: focusIds }),
@@ -552,7 +565,9 @@ export function GuestAIExams({
     controller.current = owner;
     let stopped = false;
     const leaseOwner = crypto.randomUUID();
-    const useLease = !navigator.locks;
+    const hasWebLocks =
+      typeof navigator !== "undefined" && Boolean(navigator.locks?.request);
+    const useLease = !hasWebLocks;
     const wait = (ms: number) =>
       new Promise<void>((resolve) => {
         const finish = () => {
@@ -563,24 +578,48 @@ export function GuestAIExams({
         const timer = window.setTimeout(finish, Math.min(ms, 2_147_000_000));
         owner.signal.addEventListener("abort", finish, { once: true });
       });
+    const syncRow = async () => {
+      const latest = await getGuestAI(activeId);
+      if (stopped || owner.signal.aborted) return undefined;
+      setClock(Date.now());
+      if (latest) {
+        setRows((items) =>
+          [latest, ...items.filter((item) => item.id !== latest.id)].sort(
+            (a, b) => b.updatedAt - a.updatedAt,
+          ),
+        );
+      } else {
+        setRows((items) => items.filter((item) => item.id !== activeId));
+      }
+      return latest;
+    };
     const run = async () => {
-      let row = await getGuestAI(activeId);
-      if (row)
-        setRows((items) => [
-          row!,
-          ...items.filter((item) => item.id !== row!.id),
-        ]);
-      else setRows((items) => items.filter((item) => item.id !== activeId));
+      let row = await syncRow();
       let retries = 0;
       let progress = -1;
-      while (row?.continuation && !stopped && !owner.signal.aborted) {
+      let observingLocalLease = false;
+      while (isObservableGuestDraft(row) && !stopped && !owner.signal.aborted) {
         try {
-          if (useLease && !(await guestAILease(row.id, leaseOwner))) {
-            await wait(2_000);
-            continue;
+          if (useLease) {
+            if (!(await guestAILease(row.id, leaseOwner))) {
+              observingLocalLease = true;
+              const observed = await observeGuestDraftOnce({
+                syncRow,
+                setError,
+                setLeaseStatus,
+                wait,
+              });
+              if (!observed) break;
+              row = observed;
+              continue;
+            }
+            if (observingLocalLease) {
+              observingLocalLease = false;
+              setLeaseStatus(null);
+            }
           }
-          const latest = await getGuestAI(row.id);
-          if (!latest || latest.manualPause) break;
+          const latest = await syncRow();
+          if (!isObservableGuestDraft(latest)) break;
           row = latest;
           if (!navigator.onLine) {
             await wait(3_000);
@@ -683,13 +722,19 @@ export function GuestAIExams({
       }
     };
     const locked = async () => {
-      if (navigator.locks)
-        await navigator.locks.request(
-          "p2-guest-build:" + activeId,
-          { mode: "exclusive", signal: owner.signal },
+      if (hasWebLocks) {
+        await runWithGuestBuildLock({
+          locks: navigator.locks,
+          lockName: "p2-guest-build:" + activeId,
+          signal: owner.signal,
+          isStopped: () => stopped,
           run,
-        );
-      else {
+          syncRow,
+          setError,
+          setLeaseStatus,
+          wait,
+        });
+      } else {
         try {
           await run();
         } finally {
@@ -852,6 +897,8 @@ export function GuestAIExams({
       await putGuestAI(copy);
       setRows((previous) => [copy, ...previous]);
       setRecentId(copy.id);
+      if (operation === "shorten")
+        setStalled((before) => (before?.id === row.id ? null : before));
       if (copy.status === "building") {
         autoStarted.current.add(copy.id);
         setActiveId(copy.id);
@@ -1232,7 +1279,12 @@ export function GuestAIExams({
           </div>
           {stalled && (
             <Notice error>
-              <p>{stalled.message}</p>
+              <p>
+                {stalled.message}
+                {stalledCanShorten && stalledBuild
+                  ? ` (${stalledReadyCount} of ${stalledBuild.settings.total} ${stalledReadyCount === 1 ? "question" : "questions"} saved.)`
+                  : ""}
+              </p>
               <div className="notice-actions">
                 {stalledRow && (
                   <button
@@ -1250,6 +1302,19 @@ export function GuestAIExams({
                   >
                     <Play size={15} aria-hidden="true" />
                     {stalledWaiting ? "Waiting…" : "Retry"}
+                  </button>
+                )}
+                {stalledRow && stalledCanShorten && (
+                  <button
+                    type="button"
+                    className="button secondary"
+                    disabled={Boolean(busy || activeId)}
+                    onClick={() => {
+                      void copyAction(stalledRow, "shorten");
+                    }}
+                  >
+                    Keep {stalledReadyCount} generated{" "}
+                    {stalledReadyCount === 1 ? "question" : "questions"}
                   </button>
                 )}
                 {onPremade && (
@@ -1291,8 +1356,8 @@ export function GuestAIExams({
                 });
               } else {
                 if (
-                  build?.status === "paused" &&
-                  pause?.kind === "evidence" &&
+                  build &&
+                  build.status !== "ready" &&
                   count > 0 &&
                   row.continuation
                 ) {
@@ -1317,8 +1382,16 @@ export function GuestAIExams({
                 disabled: Boolean(busy) || Boolean(launchingId),
               });
 
+              const highlighted =
+                row.id === recentId && build?.status === "ready";
+
               return (
-                <li className="saved-exam" key={row.id}>
+                <li
+                  className={
+                    "saved-exam" + (highlighted ? " is-highlighted" : "")
+                  }
+                  key={row.id}
+                >
                   <div className="saved-exam-row">
                     <div className="saved-exam-main">
                       <div className="saved-exam-title">

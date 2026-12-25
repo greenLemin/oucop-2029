@@ -25,6 +25,7 @@ import {
   json,
   requireApiUser,
 } from "@/lib/finals/db";
+import { readBoundedJson } from "@/lib/finals/request-body";
 import { providerAvailable } from "@/lib/finals/tutor-ai";
 import type { CustomSummary } from "@/lib/finals/custom-types";
 
@@ -168,35 +169,10 @@ export async function GET(request: Request, context: Context) {
 export async function POST(request: Request, context: Context) {
   try {
     const scope = await getScope(request, context);
-    if (
-      !request.body ||
-      !request.headers.get("Content-Type")?.startsWith("application/json")
-    )
-      throw new FinalsError("This action needs a JSON request.", 415);
-    const reader = request.body.getReader();
-    const decoder = new TextDecoder();
-    let body = "";
-    let size = 0;
-    try {
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > 12_000) {
-          await reader.cancel();
-          throw new FinalsError("This request is too large.", 413);
-        }
-        body += decoder.decode(value, { stream: true });
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    let input: unknown;
-    try {
-      input = JSON.parse(body + decoder.decode());
-    } catch {
-      throw new FinalsError("This exam setting is invalid.");
-    }
+    const input = await readBoundedJson(request, {
+      maxBytes: 12_000,
+      invalidMessage: "This exam setting is invalid.",
+    });
     const parsed = actions.safeParse(input);
     if (!parsed.success)
       throw new FinalsError("Check the exam settings and try again.");
@@ -216,12 +192,12 @@ export async function POST(request: Request, context: Context) {
         const original = buildState(row);
         if (
           action.action === "shorten" &&
-          (row.status !== "paused" ||
-            original.pause?.kind !== "evidence" ||
+          (row.status === "ready" ||
+            original.questions.length >= original.settings.total ||
             !original.questions.length)
         )
           throw new FinalsError(
-            "Only a source-limited draft with generated questions can be kept as a partial exam.",
+            "Only an unfinished draft with generated questions can be kept as a partial exam.",
             409,
           );
         if (action.action === "replace" && row.status !== "ready")

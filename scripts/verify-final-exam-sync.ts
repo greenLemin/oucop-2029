@@ -311,6 +311,17 @@ assert.deepEqual(
   balancedObjectiveTargets(precisionObjectives, 10).map(({ target }) => target),
   [4, 3, 3],
 );
+const twoLectures = finalObjectives(pharmacokinetics.data).filter((o) =>
+  ["Vancomycin", "Warfarin PK"].includes(o.topic),
+);
+const shortExam = balancedObjectiveTargets(twoLectures, 4);
+assert.deepEqual(
+  shortExam
+    .filter((t) => t.target)
+    .map((t) => t.id.slice(0, 2))
+    .sort(),
+  ["L1", "L1", "L2", "L2"],
+);
 const phenytoin = pharmacokinetics.data.documents.find(
   ({ id }) => id === "l5-slides",
 );

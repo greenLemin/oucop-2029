@@ -5,11 +5,12 @@ export default function NotebooksLoading() {
     <main
       id="main-content"
       className="frame notebook-directory"
-      role="status"
       aria-busy="true"
       aria-label="Loading Gemini Notebooks"
     >
-      <span className="sr-only">Loading Gemini Notebooks…</span>
+      <span className="sr-only" role="status">
+        Loading Gemini Notebooks…
+      </span>
       <span
         className="skeleton-block is-raised skeleton-line"
         style={{ width: "5.5rem", height: "1.1rem" }}

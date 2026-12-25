@@ -9,11 +9,12 @@ export default function CourseLoading() {
       <main
         className="frame course-page"
         id="main-content"
-        role="status"
         aria-busy="true"
         aria-label="Loading course workspace"
       >
-        <span className="sr-only">Loading course workspace…</span>
+        <span className="sr-only" role="status">
+          Loading course workspace…
+        </span>
         <div className="skeleton-course-header" aria-hidden="true">
           <span className="skeleton-block skeleton-course-glyph" />
           <span className="skeleton-block skeleton-course-title" />

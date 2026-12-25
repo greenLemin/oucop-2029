@@ -47,7 +47,7 @@ globalFixture.__corpusFixture = {
 
 const bundled = await build({
   stdin: {
-    contents: `export { manifestDigest, retrieveWorkspaceCourseEvidence, importCorpus, currentCorpusRevisions } from './lib/finals/corpus';`,
+    contents: `export { lecturePages, manifestDigest, retrieveWorkspaceCourseEvidence, importCorpus, currentCorpusRevisions } from './lib/finals/corpus';`,
     resolveDir: process.cwd(),
     loader: "ts",
   },
@@ -129,6 +129,7 @@ const bundled = await build({
                 if (spec.table === "pages") {
                   const course = spec.equals.find(([column]) => column === "course")?.[1];
                   let rows = current.pages.get(String(course)) ?? [];
+                  if (spec.in) rows = rows.filter(row => spec.in[1].includes(row.documentId));
                   if (spec.range) rows = rows.slice(spec.range[0], spec.range[1] + 1);
                   return { data: rows, error: null };
                 }
@@ -303,6 +304,36 @@ try {
       })),
     );
     return manifest;
+  }
+
+  // A cold exam build must retain page 501 without reading any unselected documents.
+  {
+    const course = "lecture-pages";
+    const data = makeData(
+      Array.from({ length: 501 }, (_, n) => "Lecture " + (n + 1)),
+    );
+    await setupCourse(course, "fixture-revision", data);
+    const rows = globalFixture.__corpusFixture.pages.get(course)!;
+    rows.unshift({
+      documentId: "other",
+      page: 1,
+      purpose: "teaching",
+      text: "Not selected",
+    });
+    rows[10].purpose = "key";
+    const read = () =>
+      corpusModule.lecturePages(
+        { course, data },
+        [],
+        ["doc-1"],
+        new AbortController().signal,
+      );
+    const result = await read();
+    assert.equal(result.pages.length, 500);
+    assert.equal(result.pages.at(-1).text, "Lecture 501");
+    assert.equal(result.revision, "fixture-revision");
+    rows.pop();
+    await assert.rejects(read(), /Full lecture text/);
   }
 
   // 1. Corrupt, oversized, malformed, tampered, and mismatched snapshots fall back to Postgres.

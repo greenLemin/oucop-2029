@@ -1,18 +1,13 @@
 import { createClient } from "@supabase/supabase-js";
 import assert from "node:assert/strict";
-const base = process.argv[2];
-if (
-  !base ||
-  !/^https:\/\/[a-z0-9-]+-oucop-2029\.jacobalmeida200211\.workers\.dev$/.test(
-    base,
-  )
-)
-  throw Error("Preview URL required");
+import { verificationTarget } from "./verification-target.mjs";
+const base = verificationTarget(process.argv[2]);
 const {
   SUPABASE_URL: url,
   SUPABASE_SECRET_KEY: key,
   SUPABASE_PUBLISHABLE_KEY: pub,
 } = process.env;
+assert.equal(url, "https://yeixenfglbqgzbyxfsoe.supabase.co");
 const db = createClient(url, key),
   anon = createClient(url, pub);
 const email = "migration-" + crypto.randomUUID() + "@example.com",
@@ -73,17 +68,21 @@ try {
     403,
   );
   assert.equal(await postStatus(strictAction), 403);
-  const login = await fetch(base + "/signin", {
-    method: "POST",
-    redirect: "manual",
-    headers: { origin: base },
-    body: new URLSearchParams({ email, password, action: "login" }),
-  });
-  assert.equal(login.status, 303);
-  cookie = login.headers
-    .getSetCookie()
-    .map((x) => x.split(";")[0])
-    .join("; ");
+  async function signIn(email, password) {
+    const login = await fetch(base + "/signin", {
+      method: "POST",
+      redirect: "manual",
+      headers: { origin: base },
+      body: new URLSearchParams({ email, password, action: "login" }),
+    });
+    assert.equal(login.status, 303);
+    return login.headers
+      .getSetCookie()
+      .map((x) => x.split(";")[0])
+      .join("; ");
+  }
+  cookie = await signIn(email, password);
+  await call("/api/chat/threads", null, 404);
   assert.equal((await call("/api/session")).userId, user.id);
   await call("/api/finals-admin?view=question-reports", null, 403);
   await call("/");
@@ -146,6 +145,30 @@ try {
     ],
     "B",
   );
+  // A separate account cannot open or update the first student's attempt.
+  const otherEmail = "isolation-" + crypto.randomUUID() + "@example.com";
+  const otherPassword = crypto.randomUUID() + "B4!";
+  const other = await db.auth.admin.createUser({
+    email: otherEmail,
+    password: otherPassword,
+    email_confirm: true,
+  });
+  if (other.error) throw other.error;
+  try {
+    cookie = await signIn(otherEmail, otherPassword);
+    await call(endpoint + "?view=attempt&id=" + id, null, 404);
+    await call(
+      endpoint,
+      { action: "save", id, revision: 1, qid, answer: "C" },
+      404,
+    );
+    assert.equal((await call(endpoint + "?view=attempts")).attempts.length, 0);
+  } finally {
+    const removed = await db.auth.admin.deleteUser(other.data.user.id);
+    if (removed.error) throw removed.error;
+  }
+  cookie = await signIn(email, password);
+  assert.equal((await call(endpoint + "?view=attempts")).attempts.length, 2);
   const resume = await call(endpoint + "?view=attempt&id=" + id);
   assert.equal(resume.answers[qid], "A");
   const graded = await call(endpoint, {
@@ -154,8 +177,89 @@ try {
     revision: resume.revision,
   });
   assert.ok(graded.submittedAt);
+  assert.equal(graded.total, 34);
+  assert.equal(Object.keys(graded.feedback).length, 34);
+  const retry = await call(endpoint, {
+    action: "submit",
+    id,
+    revision: resume.revision,
+  });
+  assert.equal(retry.submittedAt, graded.submittedAt);
+  assert.equal(retry.score, graded.score);
   await call(endpoint + "?view=review");
   await call(endpoint + "?view=attempts");
+  if (process.argv.includes("--ai")) {
+    const path = endpoint + "/custom-exams";
+    const customExamId = crypto.randomUUID();
+    const total = 4;
+    let exam = await call(
+      path,
+      {
+        action: "create",
+        id: customExamId,
+        title: "Parity verification",
+        settings: {
+          total,
+          mode: "exam",
+          multipleChoice: total,
+          calculations: 0,
+          grounded: true,
+          focus: { kind: "lectures", ids: ["Vancomycin", "Warfarin PK"] },
+        },
+      },
+      201,
+    );
+    const action = (action) =>
+      call(path, { action, id: customExamId, revision: exam.revision });
+    exam = await action("pause");
+    assert.equal(exam.status, "paused");
+    cookie = await signIn(email, password);
+    exam = await call(path + "?id=" + customExamId);
+    assert.equal(exam.status, "paused");
+    exam = await action("resume");
+    for (let n = 0; n < 18 && exam.status === "building"; n++) {
+      exam = await action("advance");
+      console.log(
+        "AI exam",
+        exam.stage,
+        exam.readyCount,
+        exam.status,
+        exam.issue,
+      );
+    }
+    assert.equal(exam.status, "ready");
+    assert.equal(exam.readyCount, total);
+    const attempt = await call(endpoint, {
+      action: "start",
+      id: crypto.randomUUID(),
+      mode: "exam",
+      customExamId,
+    });
+    assert.equal(new Set(attempt.questions.map((q) => q.stem)).size, total);
+    const result = await call(endpoint, {
+      action: "submit",
+      id: attempt.id,
+      revision: attempt.revision,
+    });
+    assert.equal(Object.keys(result.feedback).length, total);
+    assert.ok(
+      Object.values(result.feedback).every((item) => item.sources?.length),
+    );
+    const sources = Object.values(result.feedback).map(
+      (item) => item.sources[0].documentId,
+    );
+    console.log("AI sources", sources);
+    assert.deepEqual(sources.map((id) => id.split("-")[0]).sort(), [
+      "l1",
+      "l1",
+      "l2",
+      "l2",
+    ]);
+    exam = await call(path + "?id=" + customExamId);
+    await action("delete");
+    const history = await call(endpoint + "?view=attempt&id=" + attempt.id);
+    assert.equal(history.submittedAt, result.submittedAt);
+  }
   await db.auth.admin.updateUserById(user.id, {
     app_metadata: { oucop_admin: true },
   });
@@ -200,8 +304,13 @@ try {
     .getSetCookie()
     .map((x) => x.split(";")[0])
     .join("; ");
-  if (process.argv.includes("--embedding"))
-    console.log(await call("/api/chat/models/probe", { key: "embeddings" }));
+  if (process.argv.includes("--embedding")) {
+    const { capability } = await call("/api/chat/models/probe", {
+      key: "embeddings",
+    });
+    console.log("Embedding probe", capability);
+    assert.ok(capability.alias, "Embedding endpoint unavailable");
+  }
   if (process.argv.includes("--probe")) {
     const output = await call(
       "/api/finals-admin?action=builder-probe&profile=primary",
@@ -223,12 +332,15 @@ try {
   const statements = [
     "finals_review_state",
     "finals_attempts",
+    "finals_custom_exams",
+    "finals_study_items",
     "finals_ai_calls",
   ].map((table) => ({
     query: "DELETE FROM " + table + " WHERE user_id=($1->>0)",
     args: [user.id],
   }));
   const result = await db.rpc("study_batch", { statements });
-  if (result.error) console.error(result.error.message);
-  await db.auth.admin.deleteUser(user.id);
+  const removed = await db.auth.admin.deleteUser(user.id);
+  if (removed.error) throw removed.error;
+  if (result.error) throw result.error;
 }

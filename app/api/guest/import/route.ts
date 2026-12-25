@@ -1,7 +1,4 @@
-import {
-  importGuestRecords,
-  validateGuestImportBodySize,
-} from "@/lib/finals/guest-import";
+import { importGuestRecords } from "@/lib/finals/guest-import";
 import { importGuestTutorChats } from "@/lib/finals/guest-chat-import";
 import {
   errorResponse,
@@ -9,45 +6,18 @@ import {
   json,
   requireApiUser,
 } from "@/lib/finals/db";
+import { readBoundedJson } from "@/lib/finals/request-body";
 
 export const dynamic = "force-dynamic";
-
-async function boundedJson(request: Request) {
-  if (
-    !request.headers
-      .get("Content-Type")
-      ?.toLowerCase()
-      .startsWith("application/json") ||
-    !request.body
-  ) {
-    throw new FinalsError("This action needs a JSON request.", 415);
-  }
-  const reader = request.body.getReader();
-  const decoder = new TextDecoder();
-  let body = "";
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      validateGuestImportBodySize(size);
-      body += decoder.decode(value, { stream: true });
-    }
-    try {
-      return JSON.parse(body + decoder.decode()) as unknown;
-    } catch {
-      throw new FinalsError("This guest import is invalid.");
-    }
-  } finally {
-    reader.releaseLock();
-  }
-}
 
 export async function POST(request: Request) {
   try {
     const user = await requireApiUser(request);
-    const value = await boundedJson(request);
+    const value = await readBoundedJson(request, {
+      maxBytes: 512_000,
+      tooLargeMessage: "This guest import is too large.",
+      invalidMessage: "This guest import is invalid.",
+    });
     if (!value || typeof value !== "object" || Array.isArray(value))
       throw new FinalsError("This guest import is invalid.");
     const batch = value as Record<string, unknown>;

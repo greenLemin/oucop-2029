@@ -60,21 +60,25 @@ export function planSteps(
   objectiveId?: string,
   attemptId?: string,
   questionId?: string,
+  options?: { hasDrills?: boolean; customOnly?: boolean },
 ) {
+  const hasDrills = options?.hasDrills ?? true;
+  const practiceTool = hasDrills ? "drills" : "ai";
+  const tutorView = options?.customOnly ? "ask" : "tutor";
   const objective = encodeURIComponent(objectiveId || "");
   const review =
     attemptId && questionId
       ? `?attempt=${encodeURIComponent(attemptId)}&question=${encodeURIComponent(questionId)}`
-      : `?tool=drills&objective=${objective}`;
+      : `?tool=${practiceTool}&objective=${objective}`;
   const tasks = [
     { label: `Review a question in ${topic}`, href: review },
     {
       label: "Practice focused questions",
-      href: `?tool=drills&objective=${objective}`,
+      href: `?tool=${practiceTool}&objective=${objective}`,
     },
     {
       label: "Learn the concepts you missed",
-      href: `?view=tutor&objective=${objective}&mode=teach`,
+      href: `?view=${tutorView}&objective=${objective}&mode=teach`,
     },
     { label: "Build a focused quiz", href: `?tool=ai&objective=${objective}` },
   ];

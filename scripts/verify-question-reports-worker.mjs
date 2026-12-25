@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
-import { resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 import { Miniflare } from "miniflare";
+import { courseQuestionBank } from "./fixture-course-bank.mjs";
 
-const server = resolve("dist/server");
+const server = new URL("../dist/server/", import.meta.url);
 const chunks = (await readdir(server, { recursive: true })).filter(
   (file) => file !== "index.js" && /\.[cm]?js$/.test(file),
 );
@@ -14,33 +17,285 @@ const pk = JSON.parse(
   ),
 );
 // Shared corrections apply to the active final drill pool (mock versions).
-const [shared, noChange, conflict, rejectedQuestion, staleQuestion] =
-  pk.exams.V6.filter((q) => q.options.length === 4);
+const [
+  shared,
+  noChange,
+  conflict,
+  rejectedQuestion,
+  staleQuestion,
+  retryFailureQuestion,
+  retryConflictQuestion,
+  retryNoChangeQuestion,
+] = pk.exams.V6.filter((q) => q.options.length === 4);
+
+const supabaseUrl = "https://supabase.test.local";
+const pkManifest = createHash("sha256")
+  .update(
+    JSON.stringify(
+      [...pk.documents]
+        .sort((a, b) => a.id.localeCompare(b.id))
+        .map(({ id, sha256, pages }) => [id, sha256, pages]),
+    ),
+  )
+  .digest("hex");
+const pkRevision = "pk-corpus-rev-1";
+const pkDocuments = pk.documents.map(({ id, sha256, pages }) => ({
+  id,
+  sha256,
+  pages,
+}));
+const pkPages = pk.documents
+  .slice()
+  .sort((a, b) => a.id.localeCompare(b.id))
+  .flatMap((doc) =>
+    Array.from({ length: doc.pages }, (_, index) => ({
+      documentId: doc.id,
+      page: index + 1,
+      purpose: "teaching",
+      text: `Pharmacokinetics verified course passage for ${doc.id} page ${index + 1}: steady-state clearance, half-life, volume of distribution, and dosing interval principles.`,
+    })),
+  );
+
+const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(`
+  CREATE TABLE finals_attempts (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL,
+    course TEXT NOT NULL,
+    version TEXT,
+    custom_exam_id TEXT,
+    title TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deadline INTEGER,
+    submitted_at INTEGER,
+    score INTEGER,
+    revision INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL
+  );
+  CREATE TABLE finals_question_corrections (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    course TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    question_id TEXT NOT NULL,
+    previous_revision TEXT NOT NULL,
+    report_id TEXT,
+    prior TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    proofs TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX finals_question_correction_revision
+    ON finals_question_corrections (course, subject, question_id, previous_revision);
+  CREATE TABLE finals_question_reports (
+    id TEXT PRIMARY KEY NOT NULL,
+    course TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    question_id TEXT NOT NULL,
+    reporter_id TEXT NOT NULL,
+    attempt_id TEXT NOT NULL,
+    based_on TEXT NOT NULL,
+    category TEXT NOT NULL,
+    status TEXT NOT NULL,
+    lease TEXT,
+    lease_until INTEGER NOT NULL DEFAULT 0,
+    detail TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX finals_question_report_revision
+    ON finals_question_reports (course, subject, question_id, based_on);
+  CREATE TABLE finals_report_snapshots (
+    report_id TEXT PRIMARY KEY NOT NULL,
+    item TEXT NOT NULL
+  );
+  CREATE TABLE finals_report_proposals (
+    report_id TEXT PRIMARY KEY NOT NULL,
+    proposal TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE finals_ai_calls (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    pool TEXT NOT NULL
+  );
+  CREATE TABLE finals_ai_active (
+    call_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (call_id, scope_key)
+  );
+  CREATE TABLE finals_ai_admissions (
+    call_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    window_start INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (call_id, scope_key)
+  );
+  CREATE TABLE finals_review_state (
+    user_id TEXT NOT NULL,
+    course TEXT NOT NULL,
+    question_id TEXT NOT NULL,
+    attempt_id TEXT NOT NULL,
+    flagged INTEGER NOT NULL DEFAULT 0,
+    explicit_flag INTEGER NOT NULL DEFAULT 0,
+    missed INTEGER NOT NULL DEFAULT 0,
+    due_at INTEGER,
+    due_from_flag INTEGER NOT NULL DEFAULT 0,
+    streak INTEGER NOT NULL DEFAULT 0,
+    last_submission_at INTEGER NOT NULL DEFAULT 0,
+    last_submission_id TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (user_id, course, question_id)
+  );
+  CREATE TABLE finals_builder_canaries (
+    profile_key TEXT PRIMARY KEY NOT NULL,
+    model TEXT NOT NULL,
+    reasoning_profile TEXT NOT NULL,
+    policy_version INTEGER NOT NULL,
+    streak INTEGER NOT NULL DEFAULT 0,
+    sample_hash TEXT NOT NULL,
+    last_passed_at INTEGER,
+    last_failed_at INTEGER,
+    expires_at INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL
+  );
+`);
+
+function runStudyBatch(statements) {
+  const out = [];
+  sqlite.exec("BEGIN");
+  try {
+    for (const { query, args } of statements) {
+      const bound = [];
+      const sql = query
+        .replace(/jsonb_array_elements_text\(/g, "json_each(")
+        .replace(
+          /\(\$1->>(\d+)\)(?:::(?:bigint|jsonb))?|\(\$1->(\d+)\)/g,
+          (_, textIndex, jsonIndex) => {
+            const raw = args[Number(textIndex ?? jsonIndex)];
+            bound.push(Array.isArray(raw) ? JSON.stringify(raw) : raw);
+            return "?";
+          },
+        );
+      const trimmed = sql.trim();
+      const stmt = sqlite.prepare(trimmed);
+      if (/^(select|with)\b/i.test(trimmed) || /\breturning\b/i.test(trimmed)) {
+        const rows = stmt.all(...bound);
+        out.push({
+          results: rows,
+          meta: { changes: rows.length },
+          success: true,
+        });
+      } else {
+        const info = stmt.run(...bound);
+        out.push({
+          results: [],
+          meta: { changes: Number(info.changes ?? 0) },
+          success: true,
+        });
+      }
+    }
+    sqlite.exec("COMMIT");
+    return out;
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    throw error;
+  }
+}
+
 let calls = 0;
 let mock = "fix";
 let expected = "A";
+let onModelCall = null;
+
 const worker = new Miniflare({
   modules: ["index.js", ...chunks].map((file) => ({
     type: "ESModule",
-    path: resolve(server, file),
+    path: fileURLToPath(new URL(file, server)),
   })),
-  modulesRoot: server,
+  modulesRoot: fileURLToPath(server),
   compatibilityDate: "2026-05-15",
   compatibilityFlags: ["nodejs_compat"],
-  d1Databases: { DB: "question-reports" },
-  r2Buckets: ["BUCKET"],
+  r2Buckets: ["COURSE_PDFS"],
   bindings: {
-    GUIDED_LEARNING_OWNER_ID: "owner",
+    SUPABASE_URL: supabaseUrl,
+    SUPABASE_SECRET_KEY: "test-secret-key",
+    SUPABASE_PUBLISHABLE_KEY: "test-publishable-key",
+    OU_LITELLM_BASE_URL: "https://litellm.lib.ou.edu/v1",
+    OU_LITELLM_API_KEY: "test",
+    FINALS_RATE_LIMIT_KEY: "test-rate-limit-key",
     FINALS_PRIVATE_CHAT: "false",
-    STUDY_AI_API_KEY: "test",
     FINALS_QUESTION_REPORT_AUTO: "true",
+    FINALS_LIVE_AI: "true",
   },
   async outboundService(request) {
+    const url = new URL(request.url);
+    if (url.origin === supabaseUrl) {
+      if (url.pathname === "/auth/v1/user") {
+        const auth = request.headers.get("authorization") ?? "";
+        const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+        if (!token)
+          return Response.json({ error: "unauthorized" }, { status: 401 });
+        return Response.json({
+          id: token,
+          email: token + "@sites.test",
+          email_confirmed_at: "2026-01-01T00:00:00Z",
+          app_metadata: token === "owner" ? { oucop_admin: true } : {},
+        });
+      }
+      if (url.pathname === "/rest/v1/rpc/study_batch") {
+        const { statements } = await request.json();
+        return Response.json(runStudyBatch(statements));
+      }
+      if (url.pathname === "/rest/v1/rpc/admit_ai_call") {
+        return Response.json({ admitted: true });
+      }
+      if (url.pathname === "/rest/v1/rpc/course_question_bank") {
+        const { course_id: course, exam_version: version } =
+          await request.json();
+        return Response.json(await courseQuestionBank(course, version));
+      }
+      if (url.pathname === "/rest/v1/courses") {
+        const accept = request.headers.get("accept") ?? "";
+        const row = {
+          id: "pharmacokinetics",
+          manifest: pkManifest,
+          revision: pkRevision,
+        };
+        return Response.json(
+          accept.includes("pgrst.object+json") ? row : [row],
+        );
+      }
+      if (url.pathname === "/rest/v1/documents") {
+        return Response.json(pkDocuments);
+      }
+      if (url.pathname === "/rest/v1/pages") {
+        const range = request.headers.get("range");
+        const offset = Number(url.searchParams.get("offset") ?? 0);
+        const limit = url.searchParams.get("limit");
+        let start = offset;
+        let end = limit ? offset + Number(limit) : pkPages.length;
+        if (range) {
+          const match = /^(\d+)-(\d+)$/.exec(range.replace(/^items=/, ""));
+          if (match) {
+            start = Number(match[1]);
+            end = Number(match[2]) + 1;
+          }
+        }
+        return Response.json(pkPages.slice(start, end));
+      }
+      return Response.json([]);
+    }
+
     assert.equal(request.url, "https://litellm.lib.ou.edu/v1/chat/completions");
     const { messages } = await request.json();
     const item = JSON.parse(messages[1].content);
     assert.ok(!Object.hasOwn(item, "response") && !Object.hasOwn(item, "user"));
     calls++;
+    if (onModelCall) onModelCall(calls);
     if (mock === "failure")
       return Response.json({ error: { code: "rate_limit" } }, { status: 429 });
     const passage = item.coursePassages.find(({ text }) => text.length >= 48);
@@ -67,6 +322,7 @@ const worker = new Miniflare({
     });
   },
 });
+
 const api = "/api/finals/pharmacokinetics";
 const admin = "/api/finals-admin";
 function http(user, path, body, extraHeaders = {}) {
@@ -77,8 +333,7 @@ function http(user, path, body, extraHeaders = {}) {
       : { Origin: "http://localhost", "Sec-Fetch-Site": "same-origin" }),
   };
   if (user) {
-    headers["oai-authenticated-user-id"] = user;
-    headers["oai-authenticated-user-email"] = user + "@sites.test";
+    headers.Cookie = "oucop_access=" + user;
   }
   for (const [name, value] of Object.entries(extraHeaders)) {
     if (value === null) delete headers[name];
@@ -98,23 +353,7 @@ async function call(user, path, body, status = 200, extraHeaders = {}) {
 }
 
 try {
-  const db = await worker.getD1Database("DB");
-  for (const file of (await readdir(new URL("../drizzle/", import.meta.url)))
-    .filter((name) => /^\d{4}_.*\.sql$/.test(name) && name >= "0004_")
-    .sort()) {
-    const sql = await readFile(
-      new URL("../drizzle/" + file, import.meta.url),
-      "utf8",
-    );
-    await db.batch(
-      sql
-        .split("--> statement-breakpoint")
-        .map((part) => part.trim())
-        .filter(Boolean)
-        .map((part) => db.prepare(part)),
-    );
-  }
-  async function seed(user, question, answer = question.answer) {
+  function seed(user, question, answer = question.answer) {
     const id = crypto.randomUUID();
     const state = {
       questionIds: [question.id],
@@ -125,14 +364,13 @@ try {
       requiredFields: { [question.id]: [] },
       snapshot: [question],
     };
-    await db
+    sqlite
       .prepare(
         `INSERT INTO finals_attempts
       (id,user_id,course,title,mode,created_at,updated_at,submitted_at,score,state)
       VALUES (?,?,'pharmacokinetics','Fixture','exam',1,2,2,?,?)`,
       )
-      .bind(id, user, Number(answer === question.answer), JSON.stringify(state))
-      .run();
+      .run(id, user, Number(answer === question.answer), JSON.stringify(state));
     return id;
   }
   const report = (attemptId, qid) => ({
@@ -145,8 +383,8 @@ try {
   const learner = "learner";
   const other = "other";
   expected = shared.answer === "A" ? "B" : "A";
-  const attempt = await seed(learner, shared, expected);
-  const duplicateAttempt = await seed(other, shared, expected);
+  const attempt = seed(learner, shared, expected);
+  const duplicateAttempt = seed(other, shared, expected);
   const rejectedCsrf = [
     { Origin: "https://evil.example" },
     { "Sec-Fetch-Site": "same-site" },
@@ -176,11 +414,28 @@ try {
   assert.equal(confirmed.status, "needs_owner");
   assert.equal((await result(learner, attempt)).score, 0);
   assert.equal((await result(other, duplicateAttempt)).score, 0);
-  assert.equal((await http("owner", "/chat")).status, 404);
+  async function assertNotFoundPage(res, forbidden) {
+    const text = await res.text();
+    assert.ok(
+      res.status === 404 ||
+        /NEXT_HTTP_ERROR_FALLBACK;404|not found/i.test(text),
+      `expected not-found page, got status ${res.status}`,
+    );
+    if (forbidden) assert.doesNotMatch(text, forbidden);
+  }
+  await assertNotFoundPage(await http("owner", "/chat"));
   assert.equal((await http("owner", "/api/chat/models")).status, 404);
-  assert.equal((await http("owner", "/settings/question-reports")).status, 200);
-  assert.equal((await http(learner, "/settings/question-reports")).status, 404);
-  assert.equal((await http(null, "/settings/question-reports")).status, 404);
+  const ownerSettings = await http("owner", "/settings/question-reports");
+  assert.equal(ownerSettings.status, 200);
+  assert.match(await ownerSettings.text(), /<h1>Question maintenance<\/h1>/);
+  await assertNotFoundPage(
+    await http(learner, "/settings/question-reports"),
+    /<h1>Question maintenance<\/h1>/,
+  );
+  await assertNotFoundPage(
+    await http(null, "/settings/question-reports"),
+    /<h1>Question maintenance<\/h1>/,
+  );
   assert.match(await (await http("owner", "/")).text(), /Question maintenance/);
   assert.doesNotMatch(
     await (await http(learner, "/")).text(),
@@ -277,7 +532,7 @@ try {
   );
 
   expected = rejectedQuestion.answer === "A" ? "B" : "A";
-  const rejectedAttempt = await seed(learner, rejectedQuestion, expected);
+  const rejectedAttempt = seed(learner, rejectedQuestion, expected);
   const rejected = await call(
     learner,
     api,
@@ -303,37 +558,35 @@ try {
   );
 
   expected = staleQuestion.answer === "A" ? "B" : "A";
-  const staleAttempt = await seed(learner, staleQuestion, expected);
+  const staleAttempt = seed(learner, staleQuestion, expected);
   const stale = await call(
     learner,
     api,
     report(staleAttempt, staleQuestion.id),
   );
   assert.equal(stale.status, "needs_owner");
-  const staleRow = await db
+  const staleRow = sqlite
     .prepare("SELECT based_on FROM finals_question_reports WHERE id=?")
-    .bind(stale.id)
-    .first();
+    .get(stale.id);
   const prior = JSON.stringify({
     answer: staleQuestion.answer,
     rationale: staleQuestion.rationale,
     sources: staleQuestion.sources,
   });
-  await db
+  sqlite
     .prepare(
       `INSERT INTO finals_question_corrections
     (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
     VALUES (?,'pharmacokinetics','',?,?,NULL,?,?, '[]',?)`,
     )
-    .bind(
+    .run(
       crypto.randomUUID(),
       staleQuestion.id,
       staleRow.based_on,
       prior,
       prior,
       Date.now(),
-    )
-    .run();
+    );
   await call(
     "owner",
     admin + "?action=approve-question-report&id=" + stale.id,
@@ -342,14 +595,201 @@ try {
   );
   assert.equal((await result(learner, staleAttempt)).score, 0);
 
+  // Retry cleanup on the same based_on revision: prior stored proposals must be
+  // cleared on lease claim so failed, conflicting, or no_change retries never
+  // leave stale proposals inspectable or approvable.
+  for (const scenario of [
+    {
+      name: "failure",
+      question: retryFailureQuestion,
+      retryMock: "failure",
+      retryAnswer: null,
+      expectedStatus: "needs_owner",
+    },
+    {
+      name: "conflict",
+      question: retryConflictQuestion,
+      retryMock: "conflict",
+      retryAnswer: null,
+      expectedStatus: "needs_owner",
+    },
+    {
+      name: "no_change",
+      question: retryNoChangeQuestion,
+      retryMock: "fix",
+      retryAnswer: retryNoChangeQuestion.answer,
+      expectedStatus: "no_change",
+    },
+  ]) {
+    mock = "fix";
+    expected = scenario.question.answer === "A" ? "B" : "A";
+    const retryAttempt = seed(learner, scenario.question, expected);
+    const seeded = await call(
+      learner,
+      api,
+      report(retryAttempt, scenario.question.id),
+    );
+    assert.equal(seeded.status, "needs_owner", scenario.name);
+    const before = await call(
+      "owner",
+      admin + "?view=question-report&id=" + seeded.id,
+    );
+    assert.ok(
+      before.proposal,
+      `expected initial proposal for ${scenario.name}`,
+    );
+
+    mock = scenario.retryMock;
+    if (scenario.retryAnswer !== null) expected = scenario.retryAnswer;
+    const retried = await call(
+      "owner",
+      admin + "?action=retry-question-report&id=" + seeded.id,
+      {},
+    );
+    assert.equal(retried.status, scenario.expectedStatus, scenario.name);
+
+    const after = await call(
+      "owner",
+      admin + "?view=question-report&id=" + seeded.id,
+    );
+    assert.equal(
+      after.proposal,
+      undefined,
+      `expected proposal omitted after ${scenario.name} retry`,
+    );
+    await call(
+      "owner",
+      admin + "?action=approve-question-report&id=" + seeded.id,
+      {},
+      409,
+    );
+  }
+
+  // Concurrent revision race on auto-publish must also clear the proposal before
+  // transitioning to needs_owner.
+  {
+    const raceQuestion = {
+      ...shared,
+      id: "custom-race-" + crypto.randomUUID(),
+    };
+    const raceAttempt = seed(other, raceQuestion);
+    mock = "fix";
+    expected = raceQuestion.answer === "A" ? "B" : "A";
+    let injected = false;
+    onModelCall = () => {
+      if (injected) return;
+      injected = true;
+      const raceRow = sqlite
+        .prepare(
+          "SELECT based_on FROM finals_question_reports WHERE question_id=?",
+        )
+        .get(raceQuestion.id);
+      const racePrior = JSON.stringify({
+        answer: raceQuestion.answer,
+        rationale: raceQuestion.rationale,
+        sources: raceQuestion.sources,
+      });
+      sqlite
+        .prepare(
+          `INSERT INTO finals_question_corrections
+        (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
+        VALUES (?,'pharmacokinetics',?,?,?,NULL,?,?,'[]',?)`,
+        )
+        .run(
+          crypto.randomUUID(),
+          other,
+          raceQuestion.id,
+          raceRow.based_on,
+          racePrior,
+          racePrior,
+          Date.now(),
+        );
+    };
+    const raced = await call(other, api, report(raceAttempt, raceQuestion.id));
+    onModelCall = null;
+    assert.equal(raced.status, "needs_owner");
+    const racedDetail = await call(
+      "owner",
+      admin + "?view=question-report&id=" + raced.id,
+    );
+    assert.equal(racedDetail.proposal, undefined);
+    await call(
+      "owner",
+      admin + "?action=approve-question-report&id=" + raced.id,
+      {},
+      409,
+    );
+  }
+
+  // Lease-loss guard: if another worker takes over the lease while a stale
+  // worker is mid-review, the stale worker's INSERT ... SELECT must not
+  // overwrite the newer worker's proposal.
+  {
+    const leaseQuestion = {
+      ...shared,
+      id: "custom-lease-" + crypto.randomUUID(),
+    };
+    const leaseAttempt = seed(other, leaseQuestion);
+    const newerProposal = {
+      prior: {
+        answer: leaseQuestion.answer,
+        rationale: leaseQuestion.rationale,
+        sources: leaseQuestion.sources,
+      },
+      revision: {
+        answer: leaseQuestion.answer === "C" ? "D" : "C",
+        rationale: "Newer worker proposal.",
+        sources: leaseQuestion.sources,
+      },
+      proofs: [],
+      basedOn: "original:pharmacokinetics:" + leaseQuestion.id,
+    };
+    mock = "fix";
+    expected = leaseQuestion.answer === "A" ? "B" : "A";
+    let stolen = false;
+    onModelCall = () => {
+      if (stolen) return;
+      stolen = true;
+      const row = sqlite
+        .prepare("SELECT id FROM finals_question_reports WHERE question_id=?")
+        .get(leaseQuestion.id);
+      sqlite
+        .prepare(
+          "UPDATE finals_question_reports SET lease='newer-lease',lease_until=?,status='needs_owner' WHERE id=?",
+        )
+        .run(Date.now() + 60_000, row.id);
+      sqlite
+        .prepare(
+          "INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)",
+        )
+        .run(row.id, JSON.stringify(newerProposal), Date.now());
+    };
+    const staleResult = await call(
+      other,
+      api,
+      report(leaseAttempt, leaseQuestion.id),
+    );
+    onModelCall = null;
+    assert.equal(staleResult.status, "needs_owner");
+    const detailAfterSteal = await call(
+      "owner",
+      admin + "?view=question-report&id=" + staleResult.id,
+    );
+    assert.equal(
+      detailAfterSteal.proposal.revision.rationale,
+      "Newer worker proposal.",
+    );
+  }
+
+  mock = "fix";
   expected = noChange.answer;
-  const second = await seed(learner, noChange);
+  const second = seed(learner, noChange);
   assert.equal(
     (await call(learner, api, report(second, noChange.id))).status,
     "no_change",
   );
   mock = "conflict";
-  const third = await seed(learner, conflict);
+  const third = seed(learner, conflict);
   assert.equal(
     (await call(learner, api, report(third, conflict.id))).status,
     "needs_owner",
@@ -360,8 +800,8 @@ try {
   );
 
   const privateQuestion = { ...shared, id: "custom-" + crypto.randomUUID() };
-  const privateAttempt = await seed(other, privateQuestion);
-  const unrelated = await seed("unrelated", privateQuestion);
+  const privateAttempt = seed(other, privateQuestion);
+  const unrelated = seed("unrelated", privateQuestion);
   expected = privateQuestion.answer === "A" ? "B" : "A";
   mock = "fix";
   assert.equal(
@@ -373,7 +813,7 @@ try {
   for (const mode of ["invented", "failure"]) {
     mock = mode;
     const item = { ...shared, id: "custom-" + crypto.randomUUID() };
-    const sample = await seed("new-" + mode, item);
+    const sample = seed("new-" + mode, item);
     assert.equal(
       (await call("new-" + mode, api, report(sample, item.id))).status,
       "needs_owner",
@@ -381,7 +821,7 @@ try {
     assert.equal((await result("new-" + mode, sample)).score, 1);
   }
   console.log(
-    "Question report approval, owner access, stale revisions, rejection, rollback, provider failure, and learner isolation passed.",
+    "Question report approval, retry cleanup, owner access, stale revisions, rejection, rollback, provider failure, and learner isolation passed.",
   );
 } finally {
   await worker.dispose();

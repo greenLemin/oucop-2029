@@ -249,6 +249,7 @@ export function Exam({
   }, []);
   const heading = useRef<HTMLHeadingElement>(null);
   const statusBar = useRef<HTMLElement>(null);
+  const questionControls = useRef<HTMLDivElement>(null);
   const focusQuestion = useCallback(
     () =>
       requestAnimationFrame(() => {
@@ -386,6 +387,7 @@ export function Exam({
     const root = document.documentElement;
     if (!examFocusActive) {
       root.style.removeProperty("--sticky-header-offset");
+      root.style.removeProperty("--sticky-footer-offset");
       return;
     }
 
@@ -407,6 +409,25 @@ export function Exam({
       } else {
         root.style.removeProperty("--sticky-header-offset");
       }
+
+      const controls =
+        questionControls.current ??
+        document.querySelector<HTMLElement>(".question-controls");
+      const isStickyFooter = controls
+        ? window.getComputedStyle(controls).position === "sticky"
+        : false;
+      const footerHeight =
+        isStickyFooter && controls
+          ? Math.ceil(controls.getBoundingClientRect().height)
+          : 0;
+      if (footerHeight > 0) {
+        root.style.setProperty(
+          "--sticky-footer-offset",
+          `calc(${footerHeight}px + 1rem)`,
+        );
+      } else {
+        root.style.removeProperty("--sticky-footer-offset");
+      }
     };
 
     syncStickyOffset();
@@ -416,9 +437,13 @@ export function Exam({
         ? new ResizeObserver(syncStickyOffset)
         : undefined;
     const header = document.querySelector(".site-header");
+    const controls =
+      questionControls.current ??
+      document.querySelector<HTMLElement>(".question-controls");
     if (observer) {
       if (header) observer.observe(header);
       if (statusBar.current) observer.observe(statusBar.current);
+      if (controls) observer.observe(controls);
     }
     window.addEventListener("resize", syncStickyOffset);
 
@@ -426,6 +451,7 @@ export function Exam({
       observer?.disconnect();
       window.removeEventListener("resize", syncStickyOffset);
       root.style.removeProperty("--sticky-header-offset");
+      root.style.removeProperty("--sticky-footer-offset");
     };
   }, [examFocusActive]);
 
@@ -1371,7 +1397,6 @@ export function Exam({
               <button
                 type="button"
                 className="citation-pill focus-formula-link"
-                aria-label={`Formula sheet, page ${formulaPage}`}
                 onClick={(event) =>
                   openCitation(
                     {
@@ -1919,7 +1944,7 @@ export function Exam({
             />
           )}
 
-          <div className="question-controls">
+          <div className="question-controls" ref={questionControls}>
             <button
               className="button secondary"
               type="button"
@@ -2250,7 +2275,10 @@ function QuestionStem({ text }: { text: string }) {
                     {cells.map((cell, col) => (
                       <td key={col}>
                         {/^_+$/.test(cell) ? (
-                          <span aria-label="blank">{cell}</span>
+                          <>
+                            <span aria-hidden="true">{cell}</span>
+                            <span className="sr-only">blank</span>
+                          </>
                         ) : (
                           cell
                         )}

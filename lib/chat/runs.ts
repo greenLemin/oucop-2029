@@ -19,6 +19,10 @@ import {
 } from "./provider";
 import { indexHistory, retrieveContext } from "./retrieval";
 import {
+  filterReferencedCitations,
+  normalizeCitationMarkers,
+} from "./citations";
+import {
   CANCELLATION_RESERVE,
   heartbeatDelayMs,
   remainingSubrequests,
@@ -451,7 +455,13 @@ async function startRunWithinBudget(
   let reasoning = "";
   let reasoningSummary = "";
   let usage: Usage | undefined;
+  let candidateCitations: Citation[] = [];
   let citations: Citation[] = [];
+  const finalizePartialCitations = () => {
+    if (!text || !candidateCitations.length) return;
+    text = normalizeCitationMarkers(text);
+    citations = filterReferencedCitations(text, candidateCitations);
+  };
   const statusEvents: string[] = [];
   const emit = async (event: string, data: unknown) => {
     signal.throwIfAborted();
@@ -590,6 +600,12 @@ async function startRunWithinBudget(
       ]);
       await emitStatus();
       const evidence = context.evidence;
+      candidateCitations = evidence.map(({ id, label, href, text }) => ({
+        id,
+        label,
+        href,
+        excerpt: text.slice(0, 1250),
+      }));
       const preference = run.input.preferences;
       const contextText =
         systemPrompt({
@@ -760,6 +776,8 @@ async function startRunWithinBudget(
         text = parsed.data.title;
         await emit("delta", { text });
       } else {
+        if (candidateCitations.length)
+          await emit("citations", { citations: candidateCitations });
         const result = await streamCompletion({
           key: registry.key,
           alias: model.alias,
@@ -788,23 +806,14 @@ async function startRunWithinBudget(
           },
         });
         if (!text.trim()) throw new ProviderError("empty_answer");
-        text = text.replace(/\[S\d+(?:,\s*S\d+)+\]/gi, (group) =>
-          group.replace(/,\s*/g, "]["),
-        );
+        text = normalizeCitationMarkers(text);
         {
           const available = new Set(evidence.map(({ id }) => id));
           text = text.replace(/\[(S\d+)\]/gi, (marker, id: string) =>
             available.has(id.toUpperCase()) ? marker : "(source unverified)",
           );
         }
-        citations = evidence
-          .filter(({ id }) => new RegExp("\\[" + id + "\\]", "i").test(text))
-          .map(({ id, label, href, text }) => ({
-            id,
-            label,
-            href,
-            excerpt: text.slice(0, 1250),
-          }));
+        citations = filterReferencedCitations(text, candidateCitations);
         if (tutor && preference?.mode === "cards") {
           const cards = text
             .split("\n")
@@ -816,8 +825,9 @@ async function startRunWithinBudget(
           text = cards.length
             ? cards.slice(0, preference.count).join("\n")
             : "No flashcards had linked evidence. Select a different page or try a narrower topic.";
+          citations = filterReferencedCitations(text, candidateCitations);
         }
-        if (citations.length) await emit("citations", { citations });
+        if (candidateCitations.length) await emit("citations", { citations });
         if (usage) await emit("usage", usage);
         if (result.finish !== "stop")
           throw new FinalsError(
@@ -871,6 +881,7 @@ async function startRunWithinBudget(
       const stopped = isStopped() && !heartbeatFailure;
       if (!finalized && !cleanupAttempted) {
         cleanupAttempted = true;
+        finalizePartialCitations();
         const saved = await settleCleanup(
           save(stopped ? "cancelled" : "interrupted"),
         );
@@ -898,6 +909,7 @@ async function startRunWithinBudget(
       const stopped = isStopped() && !heartbeatFailure;
       if (!finalized && !cleanupAttempted) {
         cleanupAttempted = true;
+        finalizePartialCitations();
         const saved = await settleCleanup(
           save(stopped ? "cancelled" : "interrupted"),
         );

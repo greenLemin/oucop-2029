@@ -4,6 +4,7 @@ import {
   activeCourses,
   findCourse,
   hasCourseExams,
+  isInactiveCourseStub,
   loadCourseBank,
   loadCourseExam,
   loadDrillPool,
@@ -169,7 +170,7 @@ async function questionsFor(
   );
 }
 
-async function reconcileScore(
+export async function reconcileScore(
   scope: Scope,
   row: AttemptRow,
   grading?: Awaited<ReturnType<typeof questionsFor>>,
@@ -178,6 +179,7 @@ async function reconcileScore(
   const state = parse(row);
   const { questions, revisions } =
     grading ?? (await questionsFor(scope, row, state));
+  if (state.questionIds.length > 0 && questions.length === 0) return row;
   if (
     row.score !== null &&
     Object.entries(revisions).every(
@@ -673,21 +675,26 @@ async function refreshCorrectedReviewEntries(scope: Scope) {
   const changed = (await reviewDetails(scope, results)).filter(
     ({ entry, missed }) => Number(missed) !== entry.missed,
   );
+  const now = Date.now();
   for (let offset = 0; offset < changed.length; offset += 25) {
     await db().batch(
       changed.slice(offset, offset + 25).map(({ entry, missed }) =>
         db()
           .prepare(
             `
-      UPDATE finals_review_state SET missed=?,due_at=CASE WHEN ?=1 THEN COALESCE(due_at,?)
-        WHEN flagged=0 AND streak=0 THEN NULL ELSE due_at END,
-        due_from_flag=CASE WHEN ?=1 THEN 0 ELSE due_from_flag END
+      UPDATE finals_review_state SET missed=?,
+        due_at=CASE WHEN ?=1 THEN CASE WHEN due_at IS NULL OR due_at>? THEN ? ELSE due_at END
+          WHEN flagged=0 AND streak=0 THEN NULL ELSE due_at END,
+        streak=CASE WHEN ?=1 THEN 0 ELSE streak END,
+        due_from_flag=CASE WHEN ?=1 THEN 0 WHEN flagged=1 AND streak=0 THEN 1 ELSE due_from_flag END
       WHERE user_id=? AND course=? AND question_id=? AND attempt_id=? AND missed=?`,
           )
           .bind(
             Number(missed),
             Number(missed),
-            Date.now(),
+            now,
+            now,
+            Number(missed),
             Number(missed),
             scope.user,
             scope.course,
@@ -1155,6 +1162,12 @@ export async function gradedQuestion(
 export async function backfillPublicHealthScores(cursor?: string) {
   const course = findCourse(publicHealthRepair.course);
   if (!course) throw new FinalsError("This course is unavailable.", 404);
+  if (isInactiveCourseStub(course.data)) {
+    throw new FinalsError(
+      "Public Health & Policy course data is not bundled in this build.",
+      503,
+    );
+  }
   const rows = await db()
     .prepare(
       `SELECT * FROM finals_attempts WHERE course=? AND submitted_at IS NOT NULL

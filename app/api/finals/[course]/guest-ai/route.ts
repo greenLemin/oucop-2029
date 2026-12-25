@@ -37,6 +37,7 @@ import {
   isFinalsError,
   json,
 } from "@/lib/finals/db";
+import { readBoundedJson } from "@/lib/finals/request-body";
 import {
   guestExamArtifact,
   guestQuotaId,
@@ -220,40 +221,6 @@ const actions = z.discriminatedUnion("action", [
   }),
 ]);
 
-async function readJson(request: Request) {
-  if (
-    !request.headers
-      .get("Content-Type")
-      ?.toLowerCase()
-      .startsWith("application/json") ||
-    !request.body
-  )
-    throw new FinalsError("This action needs a JSON request.", 415);
-  const reader = request.body.getReader();
-  const decoder = new TextDecoder();
-  let body = "";
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 2_000_000) {
-        await reader.cancel();
-        throw new FinalsError("This guest continuation is too large.", 413);
-      }
-      body += decoder.decode(value, { stream: true });
-    }
-    try {
-      return JSON.parse(body + decoder.decode()) as unknown;
-    } catch {
-      throw new FinalsError("This request is invalid.", 400);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-}
-
 function withCookie(response: Response, value?: string) {
   if (!value) return response;
   const headers = new Headers(response.headers);
@@ -373,7 +340,12 @@ export async function POST(request: Request, context: Context) {
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
     if (isInactiveCourseStub(catalog.data))
       throw new FinalsError("This course is unavailable.", 404);
-    const parsed = actions.safeParse(await readJson(request));
+    const parsed = actions.safeParse(
+      await readBoundedJson(request, {
+        maxBytes: 2_000_000,
+        tooLargeMessage: "This guest continuation is too large.",
+      }),
+    );
     if (!parsed.success)
       throw new FinalsError("This guest study action is invalid.", 400);
     const action = parsed.data;
@@ -537,11 +509,11 @@ export async function POST(request: Request, context: Context) {
           session,
         );
         if (
-          original.state.pause?.kind !== "evidence" ||
+          original.state.questions.length >= original.state.settings.total ||
           !original.state.questions.length
         )
           throw new FinalsError(
-            "Only a source-limited draft with generated questions can be kept as a partial exam.",
+            "Only an unfinished draft with generated questions can be kept as a partial exam.",
             409,
           );
         const state = copyExam(
