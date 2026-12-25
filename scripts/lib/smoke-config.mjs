@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
+import { verificationTarget } from "../migration/verification-target.mjs";
 
 export const DEFAULT_PREVIEW_URL =
   "https://migration-oucop-2029.jacobalmeida200211.workers.dev";
 
 const PRODUCTION_HOST = "oucop-2029.app";
-const PREVIEW_WORKERS_HOST_RE =
-  /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?-oucop-2029\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.workers\.dev$/;
+const PREVIEW_URL_EXAMPLE =
+  "https://*-oucop-2029.jacobalmeida200211.workers.dev";
 
 const courseStatus = JSON.parse(
   readFileSync(new URL("../../lib/finals/course-status.json", import.meta.url), "utf8"),
@@ -61,9 +62,13 @@ function extractCliBaseUrl(argv) {
  * Priority: --base-url=<url>, positional URL argument, BASE_URL, PREVIEW_URL,
  * then the default migration preview URL.
  *
+ * Allowed origins come from verificationTarget: production, Cloudflare Workers
+ * preview URLs for the pinned jacobalmeida200211 account, and local Workers on
+ * http://127.0.0.1:<port>.
+ *
  * Policies:
- * - "read-only": allows Cloudflare Workers preview URLs and https://oucop-2029.app
- * - "mutating": allows only Cloudflare Workers preview URLs
+ * - "read-only": allows any verificationTarget origin
+ * - "mutating": rejects production; allows pinned preview URLs and local Workers
  */
 export function resolveTargetUrl({
   mode,
@@ -85,12 +90,8 @@ export function resolveTargetUrl({
   try {
     parsed = new URL(raw);
   } catch {
-    throw new Error(`Invalid target URL "${raw}". Expected an https:// origin.`);
-  }
-
-  if (parsed.protocol !== "https:") {
     throw new Error(
-      `Target URL "${raw}" must use https:// (received "${parsed.protocol}").`,
+      `Invalid target URL "${raw}". Expected an https:// OUCOP origin or a local Worker on http://127.0.0.1:<port>.`,
     );
   }
 
@@ -98,7 +99,14 @@ export function resolveTargetUrl({
     throw new Error(`Target URL "${raw}" must not include embedded credentials.`);
   }
 
-  if (parsed.port !== "") {
+  const isLocal = parsed.hostname === "127.0.0.1";
+  if (parsed.protocol !== "https:" && !(isLocal && parsed.protocol === "http:")) {
+    throw new Error(
+      `Target URL "${raw}" must use https:// (received "${parsed.protocol}").`,
+    );
+  }
+
+  if (!isLocal && parsed.port !== "") {
     throw new Error(`Target URL "${raw}" must not specify a custom port.`);
   }
 
@@ -108,26 +116,25 @@ export function resolveTargetUrl({
     );
   }
 
-  const host = parsed.hostname;
-  const isPreviewWorkersHost = PREVIEW_WORKERS_HOST_RE.test(host);
-  const isProductionHost = host === PRODUCTION_HOST;
-
-  if (mode === "mutating") {
-    if (isProductionHost) {
+  let origin;
+  try {
+    origin = verificationTarget(parsed.origin);
+  } catch {
+    if (mode === "mutating") {
       throw new Error(
-        `Refusing to run mutating smoke checks against production origin "https://${PRODUCTION_HOST}". Target a Cloudflare Workers preview URL (*-oucop-2029.*.workers.dev) instead.`,
+        `Mutating smoke checks only allow Cloudflare Workers preview URLs (${PREVIEW_URL_EXAMPLE}) or a local Worker on http://127.0.0.1:<port>; received "${parsed.origin}".`,
       );
     }
-    if (!isPreviewWorkersHost) {
-      throw new Error(
-        `Mutating smoke checks only allow Cloudflare Workers preview URLs (https://*-oucop-2029.*.workers.dev); received "${parsed.origin}".`,
-      );
-    }
-  } else if (!isPreviewWorkersHost && !isProductionHost) {
     throw new Error(
-      `Read-only smoke checks only allow Cloudflare Workers preview URLs (https://*-oucop-2029.*.workers.dev) or https://${PRODUCTION_HOST}; received "${parsed.origin}".`,
+      `Read-only smoke checks only allow Cloudflare Workers preview URLs (${PREVIEW_URL_EXAMPLE}), https://${PRODUCTION_HOST}, or a local Worker on http://127.0.0.1:<port>; received "${parsed.origin}".`,
     );
   }
 
-  return parsed.origin;
+  if (mode === "mutating" && parsed.hostname === PRODUCTION_HOST) {
+    throw new Error(
+      `Refusing to run mutating smoke checks against production origin "https://${PRODUCTION_HOST}". Target a Cloudflare Workers preview URL (${PREVIEW_URL_EXAMPLE}) instead.`,
+    );
+  }
+
+  return origin;
 }

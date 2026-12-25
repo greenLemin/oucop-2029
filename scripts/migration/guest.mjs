@@ -5,6 +5,7 @@ import {
   resolveSmokeCourses,
   resolveTargetUrl,
 } from "../lib/smoke-config.mjs";
+import { verificationTarget } from "./verification-target.mjs";
 
 const rawArgs = process.argv.slice(2);
 const allCourseIds = new Set(ALL_COURSE_IDS);
@@ -12,11 +13,21 @@ const courseFilter = rawArgs.find(
   (arg) => !arg.startsWith("-") && allCourseIds.has(arg),
 );
 const urlArgs = rawArgs.filter((arg) => arg !== courseFilter);
-const base = resolveTargetUrl({ mode: "mutating", argv: urlArgs });
-const courses = resolveSmokeCourses();
+const base = verificationTarget(
+  resolveTargetUrl({ mode: "mutating", argv: urlArgs }),
+);
+const allowedCourses = resolveSmokeCourses();
+let courses = allowedCourses;
+if (courseFilter) {
+  if (!allowedCourses.includes(courseFilter)) {
+    throw new Error(
+      `Course "${courseFilter}" is inactive. Set INCLUDE_INACTIVE_COURSES=1 to run smoke checks for it.`,
+    );
+  }
+  courses = [courseFilter];
+}
 
 for (const course of courses) {
-  if (courseFilter && course !== courseFilter) continue;
   const data = JSON.parse(
     readFileSync(new URL(`../../data/${course}.json`, import.meta.url), "utf8"),
   );
@@ -38,6 +49,7 @@ for (const course of courses) {
     if (!r.ok) throw Error(course + " " + r.status + " " + result.error);
     return result;
   }
+  let cleanup;
   try {
     const initial = await call({
       action: "create",
@@ -52,6 +64,7 @@ for (const course of courses) {
         grounded: true,
       },
     });
+    cleanup = initial.continuation;
     let result = initial;
     for (let i = 0; i < 12 && result.build.status === "building"; i++) {
       const step = {
@@ -70,9 +83,13 @@ for (const course of courses) {
       if (!i) assert.deepEqual(await call(step), result);
     }
     assert.ok(result.artifact && result.build.readyCount === 1);
-    await call({ action: "delete", continuation: initial.continuation });
+    const artifact = JSON.parse(Buffer.from(result.artifact.split(".")[0], "base64url"));
+    assert.equal(artifact.questions.length, 1);
+    assert.ok(artifact.questions[0].sources?.length, "Generated question has no course references");
   } catch (error) {
     console.error(course, error.message);
     process.exitCode = 1;
+  } finally {
+    if (cleanup) await call({ action: "delete", continuation: cleanup });
   }
 }
