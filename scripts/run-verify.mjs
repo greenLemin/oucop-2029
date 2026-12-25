@@ -151,6 +151,12 @@ const OFFLINE_CHECKS = [
     args: ["scripts/verify-chat-streaming-ui.ts"],
   },
   {
+    name: "verify:chat-security-headers",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-chat-security-headers.ts"],
+  },
+  {
     name: "verify:storage-gc",
     phase: "Phase 1 (offline)",
     bin: "tsx",
