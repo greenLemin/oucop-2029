@@ -2,7 +2,7 @@
 import StudyDesk, { NextFocusRibbon } from "./StudyDesk";
 import { useStudy } from "./useStudy";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { courseLink } from "@/lib/finals/links";
 import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-capabilities";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
@@ -51,7 +51,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   const [tool, setTool] = useState<PracticeTool>(() => resolvePracticeTool(initialTool, capabilities));
   const [version, setVersion] = useState(versions[0]);
   const [mode, setMode] = useState<"exam" | "study">("exam");
-  const [minutes, setMinutes] = useState(() => (format.suggestedMinutes ? String(format.suggestedMinutes) : ""));
+  const [minutes, setMinutes] = useState("");
   const [focus, setFocus] = useState("mixed");
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
@@ -237,7 +237,10 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     finally { setPaging(false); }
   }
 
-  const coverage = (review?.coverage ?? []).filter((item) => objectives.some((objective) => objective.id === item.id));
+  const coverage = useMemo(() => {
+    const objectiveIds = new Set(objectives.map((objective) => objective.id));
+    return (review?.coverage ?? []).filter((item) => objectiveIds.has(item.id));
+  }, [objectives, review?.coverage]);
   const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
 
   return <div className="workspace">
@@ -291,7 +294,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     )}
     {section === "desk" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry study desk</button></section> : <Notice>Loading study desk…</Notice>)}
     {section === "desk" && review && <>
-      <NextFocusRibbon coverage={coverage} misses={review.items} study={study} hasDrills={canDrill} customOnly={customOnly} />
+      <NextFocusRibbon coverage={coverage} misses={review.items} study={study} clock={reviewClock} hasDrills={canDrill} customOnly={customOnly} />
       <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} hasDrills={canDrill} customOnly={customOnly} />
     </>}
     <div>

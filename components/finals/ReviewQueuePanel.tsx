@@ -218,7 +218,7 @@ export function ReviewQueuePanel({
                   {visibleItems.map((item, index) => {
                     const canNote = item.missed || item.flagged;
                     const noteId = `mistake:${item.attemptId}:${item.id}`;
-                    const noteItem = study.items.find((entry) => entry.id === noteId);
+                    const noteItem = study.itemsById.get(noteId);
                     const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
                     const noteOpen = canNote && Boolean(openNotes[noteId]);
                     const topicLabel = item.objectiveIds
