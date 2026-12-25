@@ -220,6 +220,12 @@ async function processReport(report: Report, admission?: { user?: string; client
     .bind(lease, now + 45_000, now, report.id, now).first();
   if (!claim) return publicReport(await findReport(report.id));
 
+  async function clearProposal() {
+    await db().prepare(`DELETE FROM finals_report_proposals
+      WHERE report_id=? AND EXISTS (SELECT 1 FROM finals_question_reports WHERE id=? AND lease=?)`)
+      .bind(report.id, report.id, lease).run();
+  }
+
   async function finish(status: Status, detail: string) {
     await db().prepare(`UPDATE finals_question_reports SET status=?,detail=?,lease=NULL,lease_until=0,updated_at=?
       WHERE id=? AND lease=?`).bind(status, detail, Date.now(), report.id, lease).run();
@@ -227,6 +233,7 @@ async function processReport(report: Report, admission?: { user?: string; client
   }
 
   try {
+    await clearProposal();
     let basedOn = report.based_on;
     const latest = await latestQuestionRevision(report);
     if (latest.id !== basedOn) {
@@ -260,7 +267,6 @@ async function processReport(report: Report, admission?: { user?: string; client
         return publicReport(await findReport(report.id));
       }
       basedOn = rebased.based_on;
-      await db().prepare("DELETE FROM finals_report_proposals WHERE report_id=?").bind(report.id).run();
     }
     const catalog = findCourse(report.course);
     if (!catalog || isInactiveCourseStub(catalog.data)) return finish("needs_owner", "Course material is unavailable.");
@@ -305,9 +311,10 @@ async function processReport(report: Report, admission?: { user?: string; client
     if (!decision.correction) return finish("no_change", "The AI review found course evidence supporting the current answer.");
     const prior: CorrectionValue = { answer: item.feedback.answer, rationale: item.feedback.rationale, sources: item.feedback.sources };
     const proposal: Proposal = { prior, revision: decision.correction, proofs: decision.proofs, basedOn };
-    await db().prepare(`INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)
+    await db().prepare(`INSERT INTO finals_report_proposals (report_id,proposal,created_at)
+      SELECT id,?,? FROM finals_question_reports WHERE id=? AND lease=?
       ON CONFLICT(report_id) DO UPDATE SET proposal=excluded.proposal,created_at=excluded.created_at`)
-      .bind(report.id, JSON.stringify(proposal), Date.now()).run();
+      .bind(JSON.stringify(proposal), Date.now(), report.id, lease).run();
     if (!report.subject || report.subject.startsWith("ai:") || config.FINALS_QUESTION_REPORT_AUTO !== "true")
       return finish("needs_owner", report.subject.startsWith("ai:") ? "Private guest question: suggestion available for inspection only." : "A proposed correction awaits owner approval.");
 
@@ -327,9 +334,11 @@ async function processReport(report: Report, admission?: { user?: string; client
         .bind("The answer or rationale was corrected from verified course pages.", timestamp, report.id, lease, correctionId),
     ]);
     const result = await findReport(report.id);
-    return result.lease === lease
-      ? finish("needs_owner", "The question changed while this report was being reviewed.")
-      : publicReport(result);
+    if (result.lease === lease) {
+      await clearProposal();
+      return finish("needs_owner", "The question changed while this report was being reviewed.");
+    }
+    return publicReport(result);
   } catch (cause) {
     console.warn("finals_question_report_failed", { course: report.course, type: cause instanceof Error ? cause.name : "unknown" });
     return finish("needs_owner", "Automatic review could not finish. The owner can retry.");
