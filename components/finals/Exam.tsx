@@ -405,7 +405,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     } finally {
       setSubmitting(false);
     }
-  }, [attempt, id, draft, deadline, mutate, gradingDeferred, submitting, syncClock]);
+  }, [attempt, id, draft, deadline, mutate, gradingDeferred, submitting, syncClock, setSubmitDialogOpen]);
 
   useEffect(() => {
     if (!expired || submitting || gradingDeferred && (!draft || finalSyncDraft.current === draft)) return;
