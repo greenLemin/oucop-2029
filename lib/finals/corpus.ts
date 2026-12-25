@@ -1352,11 +1352,27 @@ export async function lecturePages(scope: CorpusScope, objectives: CourseData["o
   const manifest = await manifestDigest(data);
   const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal).catch(() => undefined);
   signal?.throwIfAborted();
-  if (!revision) throw new FinalsError("Full lecture text is temporarily unavailable. Resume when the index is ready.", 503);
+  const unavailable = () => new FinalsError("Full lecture text is temporarily unavailable. Resume when the index is ready.", 503);
+  if (!revision) throw unavailable();
   if (!docs.size) return { pages: [], revision };
-  const rows = await fetchDocumentPages(scope.course, [...docs.keys()], DEFAULT_SEARCH_PURPOSES, signal).catch(() => null);
+
+  // Exam generation needs every selected page in order, but no search ranking.
+  // Avoid tokenizing the whole course (including exam keys) on a cold Worker.
+  const client = database();
+  const documentIds = [...docs.keys()];
+  const count = [...docs.values()].reduce((n, doc) => n + doc.pages, 0);
+  const batches = await waitForRead(Promise.all(Array.from({ length: Math.ceil(count / 500) }, async (_, i) => {
+    const { data: rows, error } = await client.from("pages")
+      .select("documentId:document_id,page,purpose,text:body")
+      .eq("course", scope.course).in("document_id", documentIds)
+      .order("document_id").order("page").range(i * 500, i * 500 + 499);
+    if (error || !rows) throw unavailable();
+    return normalizePageRows(rows);
+  })), signal);
   signal?.throwIfAborted();
-  if (!rows) throw new FinalsError("Full lecture text is temporarily unavailable. Resume when the index is ready.", 503);
+  const rows = batches.flat();
+  if (rows.length !== count || await waitForRead(currentCorpusRevision(scope.course, manifest), signal) !== revision)
+    throw unavailable();
   const pages: Evidence[] = [];
   for (const p of rows) {
     const doc = docs.get(p.documentId);

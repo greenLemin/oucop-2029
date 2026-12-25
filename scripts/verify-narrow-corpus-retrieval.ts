@@ -188,14 +188,20 @@ function makeQueryBuilder(table: string) {
   const filters: { col: string; op: "eq" | "in"; value: unknown }[] = [];
   const orders: string[] = [];
   let limitCount: number | null = null;
+  let rangeSlice: [number, number] | null = null;
   const builder = {
     select() { return builder; },
     eq(col: string, value: unknown) { filters.push({ col, op: "eq", value }); return builder; },
     in(col: string, values: unknown[]) { filters.push({ col, op: "in", value: values }); return builder; },
     order(col: string) { orders.push(col); return builder; },
     limit(n: number) { limitCount = n; return builder; },
-    range() {
-      throw new Error(`Forbidden .range() full-table pagination on ${table}`);
+    range(from: number, to: number) {
+      const docFiltered = filters.some((f) => f.col === "document_id");
+      if (table !== "pages" || !docFiltered) {
+        throw new Error(`Forbidden unfiltered .range() full-table pagination on ${table}`);
+      }
+      rangeSlice = [from, to];
+      return builder;
     },
     async maybeSingle() {
       const result = await run();
@@ -220,8 +226,10 @@ function makeQueryBuilder(table: string) {
     }
     const where = clauses.length ? ` where ${clauses.join(" and ")}` : "";
     const orderBy = orders.length ? ` order by ${orders.join(", ")}` : "";
-    const limit = limitCount !== null ? ` limit ${limitCount}` : "";
-    const res = await pg.query(`select * from public.${table}${where}${orderBy}${limit}`, params);
+    const slice = rangeSlice
+      ? ` offset ${rangeSlice[0]} limit ${rangeSlice[1] - rangeSlice[0] + 1}`
+      : limitCount !== null ? ` limit ${limitCount}` : "";
+    const res = await pg.query(`select * from public.${table}${where}${orderBy}${slice}`, params);
     if (table === "pages") metrics.pageRowsReturned += res.rows.length;
     return { data: res.rows, error: null };
   }
