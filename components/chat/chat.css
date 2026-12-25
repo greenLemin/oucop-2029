@@ -1009,7 +1009,10 @@
   -webkit-appearance: none;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 0.25rem;
+  min-width: var(--target-min, 2.75rem);
+  min-height: var(--target-min, 2.75rem);
   padding: 0.28rem 0.65rem;
   border: 1px solid var(--line);
   border-radius: 999px;
