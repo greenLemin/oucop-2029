@@ -63,6 +63,7 @@ async function runSignoutTests() {
   let logoutCalls: LogoutCall[] = [];
   let refreshCalls: RefreshCall[] = [];
   let failLogoutTokens = new Set<string>();
+  let dropLogoutTokens = new Set<string>();
   let failAllWithStatus: number | null = null;
   let dropConnections = false;
   let refreshReturnErrorStatus: number | null = null;
@@ -71,6 +72,7 @@ async function runSignoutTests() {
     logoutCalls = [];
     refreshCalls = [];
     failLogoutTokens = new Set();
+    dropLogoutTokens = new Set();
     failAllWithStatus = null;
     dropConnections = false;
     refreshReturnErrorStatus = null;
@@ -99,6 +101,10 @@ async function runSignoutTests() {
       logoutCalls.push({ scope, authorization });
 
       const bearerToken = authorization?.replace(/^Bearer\s+/i, "") ?? "";
+      if (dropLogoutTokens.has(bearerToken)) {
+        req.socket.destroy();
+        return;
+      }
       if (failLogoutTokens.has(bearerToken)) {
         res.writeHead(401, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "invalid_jwt", message: "JWT expired" }));
@@ -291,14 +297,33 @@ async function runSignoutTests() {
       assertClearedSessionCookies(res.headers.getSetCookie(), "network error sign-out");
     }
 
-    // 7. Sign-out with no session cookies: makes zero Supabase calls, clears cookies, redirects 303
+    // 7. GET /signout is rejected as 405 Allow: POST, clears no cookies, makes no Supabase calls
     resetMockState();
     {
       const res = await mf.dispatchFetch(`${workerOrigin}/signout`, {
         method: "GET",
         redirect: "manual",
         headers: {
-          "Sec-Fetch-Site": "same-origin",
+          Origin: workerOrigin,
+          Cookie: "oucop_access=active-access-token; oucop_refresh=active-refresh-token",
+        },
+      });
+      assert.equal(res.status, 405, "GET /signout must return 405");
+      assert.equal(res.headers.get("allow"), "POST");
+      assert.equal(res.headers.get("set-cookie"), null, "GET /signout must not set cookies");
+      assert.equal(res.headers.getSetCookie().length, 0, "GET /signout must not clear cookies");
+      assert.equal(logoutCalls.length, 0);
+      assert.equal(refreshCalls.length, 0);
+    }
+
+    // 8. POST /signout with no session cookies: makes zero Supabase calls, clears cookies, redirects 303
+    resetMockState();
+    {
+      const res = await mf.dispatchFetch(`${workerOrigin}/signout`, {
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          Origin: workerOrigin,
         },
       });
       assert.equal(res.status, 303, "cookie-less sign-out must redirect with 303");
@@ -307,7 +332,23 @@ async function runSignoutTests() {
       assert.equal(refreshCalls.length, 0);
     }
 
-    // 8. Existing CSRF protection remains intact (cross-origin POST -> 403)
+    // 9. POST /signout missing Origin header -> 403, no cookie clear, no Supabase calls
+    resetMockState();
+    {
+      const res = await mf.dispatchFetch(`${workerOrigin}/signout`, {
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          Cookie: "oucop_refresh=valid-refresh-token",
+        },
+      });
+      assert.equal(res.status, 403, "POST /signout without Origin must return 403");
+      assert.equal(res.headers.getSetCookie().length, 0, "403 must not clear cookies");
+      assert.equal(logoutCalls.length, 0);
+      assert.equal(refreshCalls.length, 0);
+    }
+
+    // 10. Existing CSRF protection remains intact (cross-origin POST -> 403)
     resetMockState();
     {
       const res = await mf.dispatchFetch(`${workerOrigin}/signout`, {
@@ -319,8 +360,32 @@ async function runSignoutTests() {
         },
       });
       assert.equal(res.status, 403, "cross-origin POST /signout must return 403");
+      assert.equal(res.headers.getSetCookie().length, 0, "403 must not clear cookies");
       assert.equal(logoutCalls.length, 0);
       assert.equal(refreshCalls.length, 0);
+    }
+
+    // 11. Non-AuthError throw from admin.signOut still falls back to refreshSession
+    resetMockState();
+    dropLogoutTokens.add("throwing-access-token");
+    {
+      const res = await mf.dispatchFetch(`${workerOrigin}/signout`, {
+        method: "POST",
+        redirect: "manual",
+        headers: {
+          Origin: workerOrigin,
+          Cookie: "oucop_access=throwing-access-token; oucop_refresh=fallback-refresh-token",
+        },
+      });
+      assert.equal(res.status, 303, "thrown signOut error must still redirect with 303");
+      assertClearedSessionCookies(res.headers.getSetCookie(), "thrown signOut sign-out");
+      assert.deepEqual(refreshCalls, [
+        { grantType: "refresh_token", refreshToken: "fallback-refresh-token" },
+      ]);
+      assert.deepEqual(logoutCalls, [
+        { scope: "local", authorization: "Bearer throwing-access-token" },
+        { scope: "local", authorization: "Bearer refreshed-access-token" },
+      ]);
     }
 
     console.log("Worker sign-out revocation tests passed.");

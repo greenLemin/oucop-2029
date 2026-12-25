@@ -63,33 +63,51 @@ const worker = {
         "Cache-Control": "no-store",
       });
       if (url.pathname === "/signout") {
-        const method = request.method.toUpperCase();
-        const origin = request.headers.get("origin");
-        const fetchSite = request.headers.get("sec-fetch-site");
-        if (
-          (method !== "GET" && method !== "POST") ||
-          (origin !== null && origin !== url.origin) ||
-          (fetchSite !== null &&
-            fetchSite !== "same-origin" &&
-            fetchSite !== "none") ||
-          (method === "POST" && origin === null && fetchSite === null)
-        )
-          return new Response(null, { status: 403 });
+        if (request.method.toUpperCase() !== "POST") {
+          return new Response(null, {
+            status: 405,
+            headers: {
+              Allow: "POST",
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+        if (request.headers.get("origin") !== url.origin) {
+          return new Response(null, {
+            status: 403,
+            headers: { "Cache-Control": "no-store" },
+          });
+        }
         const access = cookie.match(/(?:^|;\s*)oucop_access=([^;]+)/)?.[1];
         if (access || refresh) {
           try {
             const client = auth();
             let revoked = false;
             if (access) {
-              const { error } = await client.admin.signOut(access, "local");
-              revoked = !error;
+              try {
+                const { error } = await client.admin.signOut(access, "local");
+                revoked = !error;
+              } catch {
+                // Access-token sign-out threw; fall back to refreshSession below.
+              }
             }
             if (!revoked && refresh) {
-              const { data } = await client.refreshSession({
-                refresh_token: refresh,
-              });
-              if (data.session?.access_token) {
-                await client.admin.signOut(data.session.access_token, "local");
+              try {
+                const { data } = await client.refreshSession({
+                  refresh_token: refresh,
+                });
+                if (data.session?.access_token) {
+                  try {
+                    await client.admin.signOut(
+                      data.session.access_token,
+                      "local",
+                    );
+                  } catch {
+                    // Best-effort revocation of refreshed token.
+                  }
+                }
+              } catch {
+                // Best-effort revocation; always clear local cookies below.
               }
             }
           } catch {
