@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import {
   ExamSaveQueue,
   ensureExamQueueDrained,
+  shouldAutoRetryTransientSave,
   type ExamQueueSnapshot,
 } from "../components/finals/exam-save-queue";
 import {
+  isAbortError,
   isTimeoutError,
   isTransientRequestError,
   messageFrom,
@@ -700,16 +702,195 @@ async function testPauseReasonsKeepConflictExpiredAndPermanentDistinctFromTransi
   assert.equal(authSnapshot?.pauseReason, "error");
 }
 
+async function testStalledFinalSyncTimesOutRestoresFrontAndReplays() {
+  let server = makeAttempt();
+  let stallFirst = true;
+  const receivedSignals: (AbortSignal | undefined)[] = [];
+  const payloads: Record<string, unknown>[] = [];
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+  const started = Date.now();
+
+  const queue = new ExamSaveQueue({
+    attemptId: server.id,
+    saveTimeoutMs: 5_000,
+    finalSyncTimeoutMs: 30,
+    mutate: (body, signal) => {
+      receivedSignals.push(signal);
+      payloads.push(body);
+      if (stallFirst) {
+        stallFirst = false;
+        return new Promise<Attempt>((_resolve, reject) => {
+          assert.ok(signal, "finalSync save must receive a bounded AbortSignal");
+          if (signal.aborted) {
+            reject(signal.reason);
+            return;
+          }
+          const keepAlive = setTimeout(() => {
+            reject(new Error("Expected finalSync AbortSignal.timeout to fire before fallback"));
+          }, 500);
+          signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(keepAlive);
+              reject(signal.reason);
+            },
+            { once: true },
+          );
+        });
+      }
+      assert.equal(body.revision, server.revision);
+      const next: Attempt = {
+        ...server,
+        revision: server.revision + 1,
+        answers:
+          typeof body.qid === "string" && body.answer !== undefined
+            ? { ...server.answers, [body.qid]: body.answer as Answer }
+            : server.answers,
+      };
+      server = next;
+      return Promise.resolve(next);
+    },
+    onAttempt: (next) => {
+      server = next;
+    },
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: messageFrom,
+  });
+
+  queue.syncAttempt(server, { reset: true });
+  queue.enqueue({ qid: "q3", answer: { f1: "250" }, finalSync: true });
+  queue.enqueue({ qid: "q1", answer: "A" });
+
+  const drained = await queue.drain();
+  const elapsed = Date.now() - started;
+  assert.equal(drained, false, "drain settles to false when finalSync times out");
+  assert.equal(receivedSignals.length, 1);
+  assert.equal(receivedSignals[0]?.aborted, true, "finalSync AbortSignal timed out");
+  assert.ok(elapsed < 2_000, `finalSync timeout (${elapsed}ms) fires before the longer regular save timeout`);
+  assert.equal(payloads[0]?.finalSync, true);
+  assert.equal(latestSnapshot?.saving, false);
+  assert.equal(latestSnapshot?.hasPending, true);
+  assert.equal(latestSnapshot?.paused, true);
+  assert.equal(latestSnapshot?.pauseReason, "transient");
+  assert.equal(latestSnapshot?.saveStatus, "Not saved");
+  assert.match(latestSnapshot?.error ?? "", /timed out/i);
+  assert.deepEqual(latestSnapshot?.optimisticAnswers.q3, { f1: "250" });
+
+  const replayed = await queue.retry();
+  assert.equal(replayed, true, "retry replays timed-out finalSync and subsequent queued save");
+  assert.equal(payloads.length, 3);
+  assert.equal(payloads[1]?.finalSync, true);
+  assert.deepEqual(payloads[1]?.answer, { f1: "250" });
+  assert.equal(payloads[2]?.qid, "q1");
+  assert.equal(payloads[2]?.answer, "A");
+  assert.deepEqual(server.answers.q3, { f1: "250" });
+  assert.equal(server.answers.q1, "A");
+  assert.equal(server.revision, 2);
+  assert.equal(latestSnapshot?.saveStatus, "Saved");
+  assert.equal(latestSnapshot?.pauseReason, null);
+}
+
+async function testOnlineAutoRetryCoversPauseAfterOnlineEvent() {
+  let server = makeAttempt();
+  let stallFirst = true;
+  let latestSnapshot: ExamQueueSnapshot | undefined;
+
+  const queue = new ExamSaveQueue({
+    attemptId: server.id,
+    saveTimeoutMs: 30,
+    mutate: (body, signal) => {
+      if (stallFirst) {
+        stallFirst = false;
+        return new Promise<Attempt>((_resolve, reject) => {
+          assert.ok(signal);
+          if (signal.aborted) {
+            reject(signal.reason);
+            return;
+          }
+          const keepAlive = setTimeout(() => {
+            reject(new Error("Expected AbortSignal.timeout to fire before fallback"));
+          }, 500);
+          signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(keepAlive);
+              reject(signal.reason);
+            },
+            { once: true },
+          );
+        });
+      }
+      assert.equal(body.revision, server.revision);
+      const next: Attempt = {
+        ...server,
+        revision: server.revision + 1,
+        answers:
+          typeof body.qid === "string" && body.answer !== undefined
+            ? { ...server.answers, [body.qid]: body.answer as Answer }
+            : server.answers,
+      };
+      server = next;
+      return Promise.resolve(next);
+    },
+    onAttempt: (next) => {
+      server = next;
+    },
+    onStateChange: (snapshot) => {
+      latestSnapshot = snapshot;
+    },
+    formatError: messageFrom,
+  });
+
+  queue.syncAttempt(server, { reset: true });
+  queue.enqueue({ qid: "q1", answer: "A" });
+
+  // An online event that fires while the save is in flight cannot retry yet.
+  assert.equal(latestSnapshot?.saving, true);
+  assert.equal(shouldAutoRetryTransientSave(queue.getSnapshot(), true), false);
+
+  const drained = await queue.drain();
+  assert.equal(drained, false);
+  assert.equal(latestSnapshot?.paused, true);
+  assert.equal(latestSnapshot?.pauseReason, "transient");
+  assert.equal(latestSnapshot?.hasPending, true);
+  // The later timeout pause must still auto-retry because the browser is online,
+  // even though the online event happened before the pause existed.
+  assert.equal(shouldAutoRetryTransientSave(queue.getSnapshot(), true), true);
+  assert.equal(shouldAutoRetryTransientSave(queue.getSnapshot(), false), false);
+  assert.equal(shouldAutoRetryTransientSave({ ...queue.getSnapshot(), pauseReason: "conflict" }, true), false);
+  assert.equal(shouldAutoRetryTransientSave({ ...queue.getSnapshot(), pauseReason: "expired" }, true), false);
+  assert.equal(shouldAutoRetryTransientSave({ ...queue.getSnapshot(), hasPending: false }, true), false);
+
+  const retried = await queue.retry();
+  assert.equal(retried, true);
+  assert.equal(server.answers.q1, "A");
+  assert.equal(latestSnapshot?.saveStatus, "Saved");
+}
+
 async function testClientPostDataDefaultTimeoutAndMessageFormatting() {
   const timeoutErr = new DOMException("The operation was aborted due to timeout", "TimeoutError");
   const abortErr = new DOMException("The operation was aborted", "AbortError");
   assert.equal(isTimeoutError(timeoutErr), true);
-  assert.equal(isTimeoutError(abortErr), true);
+  assert.equal(isTimeoutError(abortErr), false, "deliberate AbortError cancellation is not a timeout");
+  assert.equal(isAbortError(abortErr), true);
+  assert.equal(isAbortError(timeoutErr), false);
   assert.equal(isTimeoutError(new Error("Other")), false);
+  assert.equal(isTimeoutError({ name: "Error", cause: timeoutErr }), true, "wrapped TimeoutError cause is a timeout");
+  assert.equal(isTimeoutError({ name: "Error", cause: abortErr }), false);
+  const timeoutAbort = new AbortController();
+  timeoutAbort.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
+  assert.equal(isTimeoutError(timeoutAbort.signal.reason), true, "AbortSignal timeout reason is a timeout");
+  const deliberateAbort = new AbortController();
+  deliberateAbort.abort();
+  assert.equal(isTimeoutError(deliberateAbort.signal.reason), false, "AbortController.abort() reason is cancellation");
+  assert.equal(isAbortError(deliberateAbort.signal.reason), true);
   assert.equal(isTransientRequestError(timeoutErr), true);
-  assert.equal(isTransientRequestError(abortErr), true);
+  assert.equal(isTransientRequestError(abortErr), false, "caller cancellation is not retryable");
   assert.match(messageFrom(timeoutErr), /timed out/i);
-  assert.match(messageFrom(abortErr), /timed out/i);
+  assert.doesNotMatch(messageFrom(abortErr), /timed out/i);
+  assert.match(messageFrom(abortErr), /cancelled/i);
 
   const originalFetch = globalThis.fetch;
   let capturedSignal: AbortSignal | null | undefined;
@@ -739,6 +920,8 @@ await testDrainFailureRetainsPendingUntilRetryable();
 await testResetIgnoresStaleInFlightResolutionAndRejection();
 await testEnsureExamQueueDrainedHelper();
 await testStalledRegularSaveTimesOutRestoresFrontAndReplays();
+await testStalledFinalSyncTimesOutRestoresFrontAndReplays();
 await testPauseReasonsKeepConflictExpiredAndPermanentDistinctFromTransient();
+await testOnlineAutoRetryCoversPauseAfterOnlineEvent();
 await testClientPostDataDefaultTimeoutAndMessageFormatting();
 console.log("ExamSaveQueue verification passed.");

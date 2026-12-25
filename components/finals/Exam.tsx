@@ -26,7 +26,12 @@ import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import type { Answer, Attempt, Choice, QuestionReview } from "@/lib/finals/types";
 import { attemptLink, getData, isTimeoutError, messageFrom, postData } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { ExamSaveQueue, ensureExamQueueDrained, type ExamQueueSnapshot } from "./exam-save-queue";
+import {
+  ExamSaveQueue,
+  ensureExamQueueDrained,
+  shouldAutoRetryTransientSave,
+  type ExamQueueSnapshot,
+} from "./exam-save-queue";
 import { useCitationDrawer } from "./citation-drawer-context";
 import {
   EXAM_SHORTCUTS_CHANGE_EVENT,
@@ -144,7 +149,7 @@ type Draft = { qid: string; values: Record<string, string> };
 export type GuestExamTransport = {
   retryMissed?: () => Promise<void>;
   load: (signal?: AbortSignal) => Promise<Attempt>;
-  mutate: (body: Record<string, unknown>) => Promise<Attempt>;
+  mutate: (body: Record<string, unknown>, signal?: AbortSignal) => Promise<Attempt>;
   reportQuestion: (body: { qid: string; category: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
@@ -208,7 +213,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const expired = seconds === 0 && !submittedAt;
 
   const mutate = useCallback((body: Record<string, unknown>, signal?: AbortSignal) => guestTransport
-    ? guestTransport.mutate(body) : postData<Attempt>(course, body, signal), [course, guestTransport]);
+    ? guestTransport.mutate(body, signal) : postData<Attempt>(course, body, signal), [course, guestTransport]);
 
   useEffect(() => {
     const queue = new ExamSaveQueue({
@@ -450,7 +455,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     !sameAnswer(attempt.answers[draft.qid], writtenValues(draft.values)));
 
   const retryPendingSaves = useCallback(async () => {
-    if (!attempt || attempt.submittedAt || expired) return;
+    if (!attempt || attempt.submittedAt || expired || submitting || gradingDeferred) return;
     setLoadError("");
     if (draft && dirty) {
       triedDraft.current = draft;
@@ -461,23 +466,51 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       });
     }
     await queueRef.current?.retry();
-  }, [attempt, expired, draft, dirty, deadline]);
+  }, [attempt, expired, submitting, gradingDeferred, draft, dirty, deadline]);
 
   const canAutoRetryOnline = Boolean(attempt && submittedAt === null && !expired);
+  const onlineRetryUsed = useRef(false);
   useEffect(() => {
-    if (!canAutoRetryOnline) return;
-    const handleOnline = () => {
+    if (!canAutoRetryOnline) {
+      onlineRetryUsed.current = false;
+      return;
+    }
+    const tryOnlineRetry = () => {
       const queue = queueRef.current;
       if (!queue) return;
-      const snapshot = queue.getSnapshot();
-      if (snapshot.paused && snapshot.pauseReason === "transient" && snapshot.hasPending) {
-        setLoadError("");
-        void queue.retry();
-      }
+      const online = typeof window === "undefined" ? true : window.navigator.onLine;
+      if (!shouldAutoRetryTransientSave(queue.getSnapshot(), online)) return;
+      if (onlineRetryUsed.current) return;
+      onlineRetryUsed.current = true;
+      setLoadError("");
+      void queue.retry();
+    };
+    const handleOnline = () => {
+      onlineRetryUsed.current = false;
+      tryOnlineRetry();
     };
     window.addEventListener("online", handleOnline);
     return () => window.removeEventListener("online", handleOnline);
   }, [canAutoRetryOnline]);
+
+  useEffect(() => {
+    if (!canAutoRetryOnline) return;
+    if (!queueState.hasPending || queueState.saveStatus === "Saved") {
+      onlineRetryUsed.current = false;
+      return;
+    }
+    if (onlineRetryUsed.current) return;
+    const online = typeof window === "undefined" ? true : window.navigator.onLine;
+    if (!shouldAutoRetryTransientSave(queueState, online)) return;
+    const queue = queueRef.current;
+    if (!queue) return;
+    onlineRetryUsed.current = true;
+    queueMicrotask(() => {
+      if (queueRef.current !== queue) return;
+      setLoadError("");
+      void queue.retry();
+    });
+  }, [canAutoRetryOnline, queueState]);
 
   async function retryCorrections() {
     if (submitting) return;
@@ -783,6 +816,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     : isSaving ? "Saving…" : "Saved";
   const answeredPct = Math.min(100, Math.round((answered / Math.max(1, attempt.total)) * 100));
   const canRetrySave = Boolean((queueState.hasPending || dirty) && !expired && !submitted);
+  const retrySaveDisabled = queueState.saving || submitting || gradingDeferred;
   const currentStruck = struckOptions[current.id] ?? [];
 
   const metaSlot = typeof document !== "undefined" ? document.getElementById("exam-focus-meta-slot") : null;
@@ -878,22 +912,24 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     )}
     {!submitted && hasUnifiedHeader && createPortal(
       <>
-        <span className={"save-pill" + (failedSave ? " is-error" : "")} role="status">
-          {failedSave ? <AlertCircle size={15} aria-hidden="true" /> :
-            saveLabel === "Saved" ? <CheckCircle2 size={15} aria-hidden="true" /> :
-            <span className="save-dot is-saving" aria-hidden="true" />}
-          <span>{saveLabel}</span>
+        <div className={"save-pill" + (failedSave ? " is-error" : "")} role="group" aria-label="Save status">
+          <span className="save-pill-status" role="status">
+            {failedSave ? <AlertCircle size={15} aria-hidden="true" /> :
+              saveLabel === "Saved" ? <CheckCircle2 size={15} aria-hidden="true" /> :
+              <span className="save-dot is-saving" aria-hidden="true" />}
+            <span>{saveLabel}</span>
+          </span>
           {failedSave && canRetrySave && (
             <button
               type="button"
               className="save-pill-retry"
-              disabled={queueState.saving}
+              disabled={retrySaveDisabled}
               onClick={() => void retryPendingSaves()}
             >
               Retry
             </button>
           )}
-        </span>
+        </div>
         {seconds !== undefined && (
           <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
             <Clock3 size={14} aria-hidden="true" />
@@ -948,21 +984,23 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             <span className="meta-pill">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
           </div>
           <div className="exam-status-right">
-            <span className={"save-pill" + (failedSave ? " is-error" : "")} role="status">
-              {failedSave ? <AlertCircle size={15} aria-hidden="true" /> :
-                <span className={"save-dot" + (isSaving ? " is-saving" : "")} aria-hidden="true" />}
-              <span>{saveLabel}</span>
+            <div className={"save-pill" + (failedSave ? " is-error" : "")} role="group" aria-label="Save status">
+              <span className="save-pill-status" role="status">
+                {failedSave ? <AlertCircle size={15} aria-hidden="true" /> :
+                  <span className={"save-dot" + (isSaving ? " is-saving" : "")} aria-hidden="true" />}
+                <span>{saveLabel}</span>
+              </span>
               {failedSave && canRetrySave && (
                 <button
                   type="button"
                   className="save-pill-retry"
-                  disabled={queueState.saving}
+                  disabled={retrySaveDisabled}
                   onClick={() => void retryPendingSaves()}
                 >
                   Retry
                 </button>
               )}
-            </span>
+            </div>
             {seconds !== undefined && (
               <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
                 <Clock3 size={14} aria-hidden="true" />
@@ -1018,7 +1056,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       <button className="inline-action" type="button" disabled={submitting} onClick={() => void retryCorrections()}>Try again</button></Notice>}
     {error && <Notice error>{error}{" "}
       {canRetrySave
-        ? <button className="inline-action" type="button" disabled={queueState.saving} onClick={() => void retryPendingSaves()}>Retry save</button>
+        ? <button className="inline-action" type="button" disabled={retrySaveDisabled} onClick={() => void retryPendingSaves()}>Retry save</button>
         : <button className="inline-action" type="button" onClick={() => { setLoadError(""); queueRef.current?.clearError(); setReload((n) => n + 1); }}>Reload attempt</button>}
     </Notice>}
     {retryError && <Notice error>{retryError}</Notice>}

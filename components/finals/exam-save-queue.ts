@@ -41,6 +41,13 @@ export type ExamQueueSnapshot = {
   error: string;
 };
 
+export function shouldAutoRetryTransientSave(
+  snapshot: Pick<ExamQueueSnapshot, "paused" | "pauseReason" | "hasPending">,
+  online: boolean,
+): boolean {
+  return online && snapshot.paused && snapshot.pauseReason === "transient" && snapshot.hasPending;
+}
+
 export type ExamQueueOptions = {
   attemptId: string;
   mutate: (body: Record<string, unknown>, signal?: AbortSignal) => Promise<Attempt>;

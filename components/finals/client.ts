@@ -25,11 +25,25 @@ export function requestError(
 
 export const DEFAULT_POST_TIMEOUT_MS = 20_000;
 
+function errorName(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("name" in error)) return undefined;
+  const name = (error as { name?: unknown }).name;
+  return typeof name === "string" ? name : undefined;
+}
+
+export function isAbortError(error: unknown): boolean {
+  return errorName(error) === "AbortError";
+}
+
+function hasTimeoutReason(error: unknown, depth: number): boolean {
+  if (depth > 3 || !error || typeof error !== "object") return false;
+  if (errorName(error) === "TimeoutError") return true;
+  if (!("cause" in error)) return false;
+  return hasTimeoutReason((error as { cause?: unknown }).cause, depth + 1);
+}
+
 export function isTimeoutError(error: unknown): boolean {
-  return Boolean(
-    error && typeof error === "object" && "name" in error &&
-    ((error as { name?: unknown }).name === "TimeoutError" || (error as { name?: unknown }).name === "AbortError"),
-  );
+  return hasTimeoutReason(error, 0);
 }
 
 export function isTransientRequestError(error: unknown) {
@@ -72,6 +86,9 @@ export async function readData<T>(response: Response): Promise<T> {
 export function messageFrom(error: unknown) {
   if (isTimeoutError(error)) {
     return "The request timed out. Check your connection and try again.";
+  }
+  if (isAbortError(error)) {
+    return "The request was cancelled.";
   }
   return error instanceof Error ? error.message : "This request couldn’t be completed. Try again.";
 }

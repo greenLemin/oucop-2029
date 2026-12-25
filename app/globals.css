@@ -3194,6 +3194,12 @@
     color: var(--danger);
   }
 
+  .save-pill-status {
+    display: inline-flex;
+    align-items: center;
+    gap: inherit;
+  }
+
   .save-pill-retry {
     display: inline-flex;
     align-items: center;
