@@ -17,6 +17,8 @@ export type ReviewQueueRow = {
   flagged: boolean;
   dueAt?: number;
   objectiveIds: string[];
+  sourceHref?: string;
+  sourceLabel?: string;
 };
 
 export type ReviewQueuePanelProps = {
@@ -162,9 +164,9 @@ export function ReviewQueuePanel({
                   You’re caught up.{" "}
                   <a
                     className="text-link"
-                    href={hasDrills ? `${coursePath}?tool=drills` : `${coursePath}?view=practice`}
+                    href={hasDrills ? `${coursePath}?tool=drills` : `${coursePath}?tool=ai`}
                   >
-                    {hasDrills ? "Start a quick drill" : "Go to practice"}
+                    {hasDrills ? "Start a quick drill" : "Build an AI quiz"}
                   </a>
                 </p>
               )}
@@ -255,6 +257,16 @@ export function ReviewQueuePanel({
                             Review answer
                             <span className="sr-only"> for {item.stem.slice(0, 100)}</span>
                           </a>
+                          {canNote && (
+                            <MistakeNoteButton
+                              open={noteOpen}
+                              hasNote={hasNote}
+                              stem={item.stem}
+                              onClick={() =>
+                                setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))
+                              }
+                            />
+                          )}
                           <button
                             className="icon-button"
                             type="button"
@@ -283,16 +295,6 @@ export function ReviewQueuePanel({
                               <MessageCircle size={16} aria-hidden="true" />
                             </a>
                           )}
-                          {canNote && (
-                            <MistakeNoteButton
-                              open={noteOpen}
-                              hasNote={hasNote}
-                              stem={item.stem}
-                              onClick={() =>
-                                setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))
-                              }
-                            />
-                          )}
                         </div>
                         {canNote && noteOpen && (
                           <MistakeNoteDrawer
@@ -300,6 +302,8 @@ export function ReviewQueuePanel({
                             questionId={item.id}
                             stem={item.stem}
                             study={study}
+                            sourceHref={item.sourceHref}
+                            sourceLabel={item.sourceLabel}
                           />
                         )}
                       </li>

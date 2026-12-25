@@ -154,12 +154,6 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const offlineHealthExams = current === "practice" && !attemptId
     && await healthExamsUnavailable(course, catalog.data).catch(() => true);
   const versions = offlineHealthExams ? [] : examVersions;
-  const practiceCapabilities = resolvePracticeCapabilities({
-    course,
-    objectives,
-    hasPremade: versions.length > 0,
-    requestedTool: get("tool"),
-  });
   const hasMocks = versions.some(isMockVersion);
   const format = {
     ...(course === "pharmaceutical-care-i-health-module"
@@ -200,6 +194,21 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const revisions = guestData && guestBankReady ? await guestRevisions(course, guestData, versions).catch(() => null) : null;
   const drillableIds = guestData && guestBankReady && !attemptId && revisions
     ? [...new Set(guestDrillPool(guestData, versions).flatMap(q => q.objectiveIds))] : [];
+  const hasPremade = versions.length > 0;
+  let hasDrillBank = false;
+  if (!hasPremade) {
+    const drillData = guestPractice
+      ? guestData
+      : await hydrateCourseData(course, catalog.data).catch(() => null);
+    hasDrillBank = Boolean(drillData && guestDrillPool(drillData, versions).length > 0);
+  }
+  const practiceCapabilities = resolvePracticeCapabilities({
+    course,
+    objectives,
+    hasPremade,
+    hasDrills: hasDrillBank,
+    requestedTool: get("tool"),
+  });
   // Evidence page lists are used server-side. The picker and local grader
   // need only the objective labels, including those on historical attempts.
   const guestObjectives = catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic }));

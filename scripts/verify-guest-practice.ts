@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { courses, drillPool, findCourse, reviewQuestion } from "../lib/finals/catalog";
 import { calculationDrill, calculationDrillCapabilities } from "../lib/finals/calculation-templates";
 import { resolvePracticeCapabilities, resolvePracticeTool } from "../lib/finals/practice-capabilities";
@@ -22,13 +23,14 @@ import {
   guestReadinessProjection,
   putGuestAI,
   reconcileGuestPreset,
+  reviewItems,
   startGuestAIExam,
   startGuestAttempt,
   startGuestDrill,
   updateGuestAttempt,
 } from "../lib/finals/guest-store";
 import type { GuestReadinessProjection, GuestRecord, GuestReviewItem } from "../lib/finals/guest-store";
-import type { Question } from "../lib/finals/types";
+import type { Answer, Question } from "../lib/finals/types";
 import { dueDrillTitle } from "../lib/finals/review-constants";
 
 const course = findCourse("pharmacokinetics");
@@ -104,19 +106,86 @@ assert.deepEqual(biotechCapabilities.topics, [], "courses without calculation te
 // Shared practice capability resolver & tool fallback rules
 const pda2 = findCourse("principles-of-drug-action-ii");
 assert.ok(pda2, "Principles of Drug Action II course exists");
+const health = findCourse("pharmaceutical-care-i-health-module");
+assert.ok(health, "Pharmaceutical Care I - Health Module course exists");
+
+// Drill-only/offline bank case: health PDFs unavailable hides premade exams,
+// but the active drill bank still keeps Quick drills available.
+const healthObjectives = finalObjectives(health.data);
+const healthOfflinePool = guestDrillPool(health.data, []);
+assert.ok(healthOfflinePool.length > 0, "Health Module retains active drills when exam versions are unavailable");
+assert.ok(healthOfflinePool.some(({ id }) => id.startsWith("hm-drill-")), "Health Module offline drill pool includes authored drills");
+const healthOffline = resolvePracticeCapabilities({
+  course: health.id,
+  objectives: healthObjectives,
+  hasPremade: false,
+  hasDrills: healthOfflinePool.length > 0,
+  requestedTool: "drills",
+});
+assert.equal(healthOffline.hasPremade, false, "Health Module offline sets hasPremade=false");
+assert.equal(healthOffline.hasCatalogDrills, true, "Health Module offline exposes catalog Quick drills from its drill pool");
+assert.equal(healthOffline.hasDrills, true, "Health Module offline keeps Quick drills available from its drill pool");
+assert.equal(healthOffline.initialTool, "drills", "Health Module offline honors ?tool=drills");
+assert.equal(resolvePracticeTool("premade", healthOffline), "drills", "Health Module offline falls back from premade to drills");
+const healthFromDrills = resolvePracticeCapabilities({
+  course: health.id,
+  objectives: healthObjectives,
+  hasPremade: false,
+  drills: health.data.drills,
+});
+assert.equal(healthFromDrills.hasCatalogDrills, true, "Health Module derives catalog Quick drills from active authored drill data");
+assert.equal(healthFromDrills.hasDrills, true, "Health Module derives Quick drills from active authored drill data");
+assert.equal(healthFromDrills.initialTool, "drills", "drill-only courses default to Quick drills instead of AI");
+
+// Signed-in customOnly drill-only courses expose Quick drills without premade exams.
 for (const customCourse of [biotech, pda2]) {
+  const pool = guestDrillPool(customCourse.data, []);
+  assert.ok(pool.length > 0, `${customCourse.id} has an active drill pool`);
   const caps = resolvePracticeCapabilities({
     course: customCourse.id,
     objectives: finalObjectives(customCourse.data),
     hasPremade: false,
+    hasDrills: pool.length > 0,
     requestedTool: "drills",
   });
   assert.equal(caps.hasPremade, false, `${customCourse.id} without premade sets hasPremade=false`);
-  assert.equal(caps.hasDrills, false, `${customCourse.id} hides Quick drills when no pools exist`);
+  assert.equal(caps.hasCatalogDrills, true, `${customCourse.id} exposes catalog Quick drills from its drill pool`);
+  assert.equal(caps.hasDrills, true, `${customCourse.id} exposes Quick drills from its drill pool`);
   assert.deepEqual(caps.calculationTopics, [], `${customCourse.id} has no calculation topics`);
-  assert.equal(caps.initialTool, "ai", `${customCourse.id} falls back from ?tool=drills to ai`);
-  assert.equal(resolvePracticeTool("premade", caps), "ai", `${customCourse.id} falls back from ?tool=premade to ai`);
+  assert.equal(caps.initialTool, "drills", `${customCourse.id} honors ?tool=drills without premade exams`);
+  assert.equal(resolvePracticeTool("premade", caps), "drills", `${customCourse.id} falls back from ?tool=premade to drills`);
 }
+
+// Courses with no drill pool, no calculation templates, and no premade exams still fall back to AI.
+const noPool = resolvePracticeCapabilities({
+  course: biotech.id,
+  objectives: finalObjectives(biotech.data),
+  hasPremade: false,
+  hasDrills: false,
+  requestedTool: "drills",
+});
+assert.equal(noPool.hasDrills, false, "course without drills, calculations, or premade hides Quick drills");
+assert.equal(noPool.initialTool, "ai", "course without drills falls back from ?tool=drills to ai");
+assert.equal(resolvePracticeTool("premade", noPool), "ai", "course without drills falls back from ?tool=premade to ai");
+const archivedOnly = resolvePracticeCapabilities({
+  course: biotech.id,
+  objectives: finalObjectives(biotech.data),
+  hasPremade: false,
+  drills: [{ archived: true, objectiveIds: [finalObjectives(biotech.data)[0]!.id] }],
+  requestedTool: "drills",
+});
+assert.equal(archivedOnly.hasDrills, false, "archived-only drill rows do not enable Quick drills");
+assert.equal(archivedOnly.initialTool, "ai", "archived-only drill rows fall back to ai");
+
+// Premade courses keep their existing behavior when premade exams exist.
+const premadePreservesDrills = resolvePracticeCapabilities({
+  course: biotech.id,
+  objectives: finalObjectives(biotech.data),
+  hasPremade: true,
+  hasDrills: false,
+});
+assert.equal(premadePreservesDrills.hasDrills, true, "premade exams preserve Quick drills availability");
+assert.equal(premadePreservesDrills.initialTool, "premade", "premade exams remain the default tool");
 
 const pp3Practice = resolvePracticeCapabilities({
   course: pp3.id,
@@ -138,6 +207,15 @@ assert.equal(
   true,
   "courses with calculation templates keep Quick drills even without premade exams",
 );
+const pp3CalculationsOnly = resolvePracticeCapabilities({
+  course: pp3.id,
+  objectives: finalObjectives(pp3.data),
+  hasPremade: false,
+  hasDrills: false,
+  requestedTool: "drills",
+});
+assert.equal(pp3CalculationsOnly.hasDrills, true, "calculation templates alone keep the Quick drills tool available");
+assert.equal(pp3CalculationsOnly.hasCatalogDrills, false, "calculation templates alone do not expose catalog Quick drills");
 assert.equal(
   resolvePracticeTool("drills", { hasPremade: true, hasDrills: false }),
   "premade",
@@ -323,6 +401,109 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   assert.deepEqual(computeGuestCourseReadiness([projection(writtenWrong)], t0 + 1000), { due: 1, latestPercent: 0 });
   assertDueParity([writtenCorrect], new Set(), t0 + 1000);
   assertDueParity([writtenWrong], new Set(), t0 + 1000);
+
+  // reviewItems export parity, unsubmitted draft exclusion, duplicate question IDs in one attempt, and sort order
+  const draftRecord: GuestRecord = {
+    ...makeRecord("g-draft", t0 + 5000, false),
+    submittedAt: null,
+  };
+  assert.deepEqual(
+    reviewItems([missed, draftRecord], new Set(), t0 + 1000),
+    computeGuestReviewItems([missed], new Set(), t0 + 1000),
+    "reviewItems matches computeGuestReviewItems and ignores unsubmitted drafts",
+  );
+
+  // Duplicate question IDs within one attempt are deduplicated per attempt
+  const duplicateInAttempt: GuestRecord = {
+    ...makeRecord("g-dup-in-attempt", t0 + 3600_000, true),
+    questions: [q, q],
+  };
+  const afterDupRetry = reviewItems([missed, duplicateInAttempt], new Set(), duplicateInAttempt.submittedAt! + 3 * day);
+  assert.equal(afterDupRetry.length, 1, "duplicate question IDs in one attempt produce a single review item");
+  assert.equal(afterDupRetry[0].dueAt, duplicateInAttempt.submittedAt! + 3 * day,
+    "duplicate question IDs in one attempt do not double-advance the streak");
+  assertDueParity([missed, duplicateInAttempt], new Set(), duplicateInAttempt.submittedAt! + 3 * day);
+
+  // Flag-first, then descending updatedAt sort order
+  const mcQuestions = all.filter((item) => Boolean(item.answer)).slice(0, 4);
+  assert.equal(mcQuestions.length, 4, "at least four multiple-choice questions exist for sort-order check");
+  const [qOldFlag, qNewFlag, qOldMiss, qNewMiss] = mcQuestions;
+  const wrongOf = (item: Question) => (item.answer === "A" ? "B" : "A");
+  const makeMulti = (id: string, submittedAt: number, question: Question, correct: boolean, flags: string[] = []): GuestRecord => ({
+    id, course: course.id, version: null, kind: "drill", title: "Quick drill", mode: "study",
+    createdAt: submittedAt - 1000, updatedAt: submittedAt, deadline: null, submittedAt,
+    answers: { [question.id]: correct ? question.answer! : wrongOf(question) },
+    flags, checked: [question.id], cursor: 0, questions: [question],
+  });
+  const sortedItems = reviewItems(
+    [
+      makeMulti("s-old-flag", t0 + 1000, qOldFlag, true, [qOldFlag.id]),
+      makeMulti("s-new-miss", t0 + 4000, qNewMiss, false),
+      makeMulti("s-new-flag", t0 + 3000, qNewFlag, true, [qNewFlag.id]),
+      makeMulti("s-old-miss", t0 + 2000, qOldMiss, false),
+    ],
+    new Set([qOldFlag.id, qNewFlag.id]),
+    t0 + 5000,
+  );
+  assert.deepEqual(
+    sortedItems.map(({ question }) => question.id),
+    [qNewFlag.id, qOldFlag.id, qNewMiss.id, qOldMiss.id],
+    "reviewItems sorts flagged items first, then by descending updatedAt",
+  );
+
+  // Scaling regression benchmark: 40 submitted attempts from pharmaceutical-care-i-health-module.json
+  const careModule = JSON.parse(
+    readFileSync(new URL("../data/pharmaceutical-care-i-health-module.json", import.meta.url), "utf8"),
+  ) as { exams: Record<string, Question[]> };
+  const careVersions = Object.keys(careModule.exams);
+  assert.ok(careVersions.length > 0, "pharmaceutical-care-i-health-module exams exist");
+  const buildCareAttempts = (count: number): GuestRecord[] =>
+    Array.from({ length: count }, (_, index) => {
+      const version = careVersions[index % careVersions.length]!;
+      const questions = careModule.exams[version]!;
+      const answers: Record<string, Answer> = {};
+      for (let qIndex = 0; qIndex < questions.length; qIndex++) {
+        const item = questions[qIndex]!;
+        if (!item.answer) continue;
+        answers[item.id] = (index + qIndex) % 3 === 0 ? wrongOf(item) : item.answer;
+      }
+      const submittedAt = t0 + index * day;
+      return {
+        id: `care-attempt-${index}`,
+        course: "pharmaceutical-care-i-health-module",
+        version,
+        kind: "premade",
+        mode: "exam",
+        createdAt: submittedAt - 1000,
+        updatedAt: submittedAt,
+        deadline: null,
+        submittedAt,
+        answers,
+        flags: index % 4 === 0 ? [questions[0]!.id] : [],
+        checked: [],
+        cursor: 0,
+        questions,
+      };
+    });
+  const care40 = buildCareAttempts(40);
+  const care40Flags = new Set(care40.flatMap(({ flags }) => flags));
+  const careNow = t0 + 40 * day + 1000;
+  // Warm up JIT before timing
+  for (let i = 0; i < 3; i++) reviewItems(care40, care40Flags, careNow);
+  const benchStart = performance.now();
+  const careResult = reviewItems(care40, care40Flags, careNow);
+  const careElapsedMs = performance.now() - benchStart;
+  assert.ok(careResult.length > 0, "40-attempt benchmark produces review items");
+  for (let i = 1; i < careResult.length; i++) {
+    const prev = careResult[i - 1]!;
+    const curr = careResult[i]!;
+    assert.ok(
+      Number(prev.flagged) > Number(curr.flagged)
+        || (prev.flagged === curr.flagged && prev.updatedAt >= curr.updatedAt),
+      "40-attempt benchmark output maintains flag-first descending updatedAt order",
+    );
+  }
+  assert.ok(careElapsedMs < 50, `40-attempt reviewItems completed in ${careElapsedMs.toFixed(2)}ms (< 50ms budget)`);
 }
 
 // Schema-versioned IndexedDB test double with cursor/error injection for readiness tests.

@@ -10,7 +10,7 @@ import { calculationDrill } from "@/lib/finals/calculation-templates";
 import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-capabilities";
 import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
-import { courseApi, courseLink } from "@/lib/finals/links";
+import { courseApi, courseLink, sourceLink } from "@/lib/finals/links";
 import {
   guestDashboard, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
   guestQuestionReportSource,
@@ -70,7 +70,7 @@ export function GuestPractice({
   capabilities: CoursePracticeCapabilities; practicePdf?: string;
   initialAttempt?: string; initialQuestion?: string; initialSection: Section;
 }) {
-  const { hasPremade, hasDrills, calculationTopics } = capabilities;
+  const { hasPremade, hasCatalogDrills, hasDrills, calculationTopics } = capabilities;
   const versions = Object.keys(examDetails);
   const correctionsUnavailable = !revisions;
   const currentBanks = useMemo(() => courseBanks(course, revisions), [course, revisions]);
@@ -247,16 +247,21 @@ export function GuestPractice({
   const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));
   const reviewQueueRows = useMemo<ReviewQueueRow[]>(
     () =>
-      reviewItems.map((item) => ({
-        id: item.question.id,
-        attemptId: item.attemptId,
-        stem: item.question.stem,
-        missed: item.missed,
-        flagged: item.flagged,
-        dueAt: item.dueAt,
-        objectiveIds: item.question.objectiveIds,
-      })),
-    [reviewItems],
+      reviewItems.map((item) => {
+        const primarySource = item.question.sources?.[0];
+        return {
+          id: item.question.id,
+          attemptId: item.attemptId,
+          stem: item.question.stem,
+          missed: item.missed,
+          flagged: item.flagged,
+          dueAt: item.dueAt,
+          objectiveIds: item.question.objectiveIds,
+          sourceHref: primarySource ? sourceLink(course, primarySource) : undefined,
+          sourceLabel: primarySource?.label,
+        };
+      }),
+    [course, reviewItems],
   );
   const objectiveCoverage = useMemo(() => {
     const totals = new Map<string, { answered: number; correct: number }>();
@@ -279,6 +284,7 @@ export function GuestPractice({
     .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.question.id.localeCompare(b.question.id));
   const dueBatch = dueItems.slice(0, 5);
+  const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
   const reviewSignals = useMemo(
     () => reviewItems.map(({ question: q, attemptId, flagged, missed, dueAt }) => ({
       id: q.id,
@@ -462,7 +468,7 @@ export function GuestPractice({
 
     {section === "drills" && hasDrills && (
       <QuickDrillsPanel
-        hasPremade={hasPremade}
+        hasCatalogDrills={hasCatalogDrills}
         objectives={objectives}
         calculationTopics={calculationTopics}
         focus={focus}
@@ -476,9 +482,8 @@ export function GuestPractice({
     )}
 
     {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} historyCount={history.length} objectives={objectiveCoverage.length} />
+      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={history.length} objectives={objectiveCoverage.length} />
       {reviewSection === "queue" && <>
-      {!loadingHistory && <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} />}
       <ReviewQueuePanel
         course={course}
         customOnly={customOnly}
@@ -533,15 +538,17 @@ export function GuestPractice({
           ) : undefined
         }
       />
-      {!loadingHistory && <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} />}
-
       </>}
+      {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : <>
+        <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} />
+        <StudyDesk course={course} coverage={objectiveCoverage} misses={reviewSignals} study={study} hasDrills={hasDrills} customOnly={customOnly} />
+      </>)}
       <div>
         {reviewSection === "objectives" && (
           <ObjectivesMatrix
             course={course}
             items={objectiveCoverage}
-            canPracticeDrill={hasPremade}
+            canPracticeDrill={hasDrills}
             busy={busy}
             customOnly={customOnly}
             showStudyPlan

@@ -4,7 +4,7 @@ import { RotateCcw } from "lucide-react";
 import type { Objective } from "@/lib/finals/types";
 
 export type QuickDrillsPanelProps = {
-  hasPremade: boolean;
+  hasCatalogDrills: boolean;
   objectives: Objective[];
   calculationTopics: string[];
   focus: string;
@@ -17,7 +17,7 @@ export type QuickDrillsPanelProps = {
 };
 
 export function QuickDrillsPanel({
-  hasPremade,
+  hasCatalogDrills,
   objectives,
   calculationTopics,
   focus,
@@ -32,7 +32,7 @@ export function QuickDrillsPanel({
 
   return (
     <>
-      {hasPremade && (
+      {hasCatalogDrills && (
         <section className="panel practice-panel" aria-labelledby="drill-launch-title">
           <div className="panel-heading">
             <RotateCcw aria-hidden="true" size={20} />
@@ -100,7 +100,7 @@ export function QuickDrillsPanel({
             </label>
             <button
               type="submit"
-              className={hasPremade ? "button secondary" : "button primary"}
+              className={hasCatalogDrills ? "button secondary" : "button primary"}
               disabled={busy}
             >
               {busy ? "Starting…" : "Start calculation drill"}

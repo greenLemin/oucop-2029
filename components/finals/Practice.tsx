@@ -47,7 +47,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
   versionActivity: VersionActivity[];
   open: AttemptSummary | null; expired: AttemptSummary | null; activityUnavailable: boolean; capabilities: CoursePracticeCapabilities; format: PracticeFormat;
 }) {
-  const { hasPremade: hasPreset, hasDrills, calculationTopics, initialTool } = capabilities;
+  const { hasPremade: hasPreset, hasCatalogDrills, hasDrills, calculationTopics, initialTool } = capabilities;
   const [tool, setTool] = useState<PracticeTool>(() => resolvePracticeTool(initialTool, capabilities));
   const [version, setVersion] = useState(versions[0]);
   const [mode, setMode] = useState<"exam" | "study">("exam");
@@ -105,7 +105,7 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
 
     {tool === "drills" && hasDrills && (
       <QuickDrillsPanel
-        hasPremade={hasPreset}
+        hasCatalogDrills={hasCatalogDrills}
         objectives={objectives}
         calculationTopics={calculationTopics}
         focus={focus}
@@ -135,8 +135,9 @@ type ReviewData = {
 type AttemptsData = { attempts: AttemptSummary[]; more: boolean };
 
 export function Review({ customOnly, hasPreset, hasDrills, course, objectives }: {
-  customOnly?: boolean; hasPreset: boolean; hasDrills: boolean; course: string; objectives: Objective[];
+  customOnly?: boolean; hasPreset: boolean; hasDrills?: boolean; course: string; objectives: Objective[];
 }) {
+  const canDrill = hasDrills ?? hasPreset;
   const [review, setReview] = useState<ReviewData>();
   const [history, setHistory] = useState<AttemptsData>();
   const { section, filter, navigate } = useReviewNavigation();
@@ -237,16 +238,16 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
   }
 
   const coverage = (review?.coverage ?? []).filter((item) => objectives.some((objective) => objective.id === item.id));
+  const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
 
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
-    <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
-    {section === "queue" && review && <NextFocusRibbon coverage={coverage} misses={review.items} study={study} />}
+    <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} desk={dueCardsCount} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
     {section === "queue" && (
       <ReviewQueuePanel
         course={course}
         customOnly={customOnly}
-        hasDrills={hasDrills}
+        hasDrills={canDrill}
         headingId="review-title"
         description="Missed, flagged, and due questions from submitted practice."
         items={review?.items ?? []}
@@ -288,17 +289,22 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
         }
       />
     )}
-    {section === "queue" && review && <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} />}
+    {section === "desk" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry study desk</button></section> : <Notice>Loading study desk…</Notice>)}
+    {section === "desk" && review && <>
+      <NextFocusRibbon coverage={coverage} misses={review.items} study={study} hasDrills={canDrill} customOnly={customOnly} />
+      <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} hasDrills={canDrill} customOnly={customOnly} />
+    </>}
     <div>
       {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}
       {section === "objectives" && review && (
         <ObjectivesMatrix
           course={course}
           items={coverage}
-          canPracticeDrill={hasPreset}
+          canPracticeDrill={canDrill}
           busy={start.busy}
           customOnly={customOnly}
           showStudyPlan
+          onOpenStudyDesk={() => navigate("desk")}
           headingId="objectives-title"
           onPractice={(id) => void start.start({ mode: "study", focus: id })}
         />
