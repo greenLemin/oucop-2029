@@ -10,6 +10,7 @@ import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getCli
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import { courseApi } from "@/lib/finals/links";
 import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, type GuestAIRecord } from "@/lib/finals/guest-store";
+import { isObservableGuestDraft, observeGuestDraftOnce, runWithGuestBuildLock } from "./guest-ai-lock";
 import { isTransientRequestError, requestError } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
@@ -256,23 +257,48 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     const owner = new AbortController(); controller.current = owner;
     let stopped = false;
     const leaseOwner = crypto.randomUUID();
-    const useLease = !navigator.locks;
+    const hasWebLocks = typeof navigator !== "undefined" && Boolean(navigator.locks?.request);
+    const useLease = !hasWebLocks;
     const wait = (ms: number) => new Promise<void>((resolve) => {
       const finish = () => { clearTimeout(timer); owner.signal.removeEventListener("abort", finish); resolve(); };
       const timer = window.setTimeout(finish, Math.min(ms, 2_147_000_000));
       owner.signal.addEventListener("abort", finish, { once: true });
     });
+    const syncRow = async () => {
+      const latest = await getGuestAI(activeId);
+      if (stopped || owner.signal.aborted) return undefined;
+      setClock(Date.now());
+      if (latest) {
+        setRows((items) =>
+          [latest, ...items.filter((item) => item.id !== latest.id)].sort((a, b) => b.updatedAt - a.updatedAt),
+        );
+      } else {
+        setRows((items) => items.filter((item) => item.id !== activeId));
+      }
+      return latest;
+    };
     const run = async () => {
-      let row = await getGuestAI(activeId);
-      if (row) setRows((items) => [row!, ...items.filter((item) => item.id !== row!.id)]);
-      else setRows((items) => items.filter((item) => item.id !== activeId));
+      let row = await syncRow();
       let retries = 0;
       let progress = -1;
-      while (row?.continuation && !stopped && !owner.signal.aborted) {
+      let observingLocalLease = false;
+      while (isObservableGuestDraft(row) && !stopped && !owner.signal.aborted) {
         try {
-          if (useLease && !await guestAILease(row.id, leaseOwner)) { await wait(2_000); continue; }
-          const latest = await getGuestAI(row.id);
-          if (!latest || latest.manualPause) break;
+          if (useLease) {
+            if (!(await guestAILease(row.id, leaseOwner))) {
+              observingLocalLease = true;
+              const observed = await observeGuestDraftOnce({ syncRow, setError, setLeaseStatus, wait });
+              if (!observed) break;
+              row = observed;
+              continue;
+            }
+            if (observingLocalLease) {
+              observingLocalLease = false;
+              setLeaseStatus(null);
+            }
+          }
+          const latest = await syncRow();
+          if (!isObservableGuestDraft(latest)) break;
           row = latest;
           if (!navigator.onLine) { await wait(3_000); continue; }
           if (row.status === "paused") {
@@ -338,8 +364,19 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       }
     };
     const locked = async () => {
-      if (navigator.locks) await navigator.locks.request("p2-guest-build:" + activeId, { mode: "exclusive", signal: owner.signal }, run);
-      else {
+      if (hasWebLocks) {
+        await runWithGuestBuildLock({
+          locks: navigator.locks,
+          lockName: "p2-guest-build:" + activeId,
+          signal: owner.signal,
+          isStopped: () => stopped,
+          run,
+          syncRow,
+          setError,
+          setLeaseStatus,
+          wait,
+        });
+      } else {
         try { await run(); } finally { await guestAILease(activeId, leaseOwner, true); }
       }
     };
