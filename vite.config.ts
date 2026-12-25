@@ -1,8 +1,14 @@
 import "./scripts/prepare-study-ocr.mjs";
+import { fileURLToPath } from "node:url";
 import { courseData } from "./scripts/vite/course-data";
+import { chatMarkdownStubCode } from "./scripts/vite/chat-markdown-stub";
 import vinext from "vinext";
 import { defineConfig, type Plugin } from "vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
+
+const CHAT_MARKDOWN_FALLBACK_MODULE_PATH = fileURLToPath(
+  new URL("./components/chat/ChatMarkdownFallback.tsx", import.meta.url),
+);
 
 const VIRTUAL_PDFJS_ID = "\0ssr-stub:extraction-reader";
 const VIRTUAL_PDFJS_WORKER_URL_ID = "\0ssr-stub:extraction-worker-url";
@@ -57,13 +63,7 @@ function ssrChatRendererStubs(): Plugin {
         if (!isServerBuildEnvironment(this.environment?.name)) return;
         if (id === VIRTUAL_CHAT_MARKDOWN_MODULE_ID) {
           return {
-            code: `export function ChatMarkdown({ text }) {
-  return text ?? null;
-}
-export function QuizText({ text }) {
-  return text ?? null;
-}
-`,
+            code: chatMarkdownStubCode(CHAT_MARKDOWN_FALLBACK_MODULE_PATH),
             map: null,
           };
         }

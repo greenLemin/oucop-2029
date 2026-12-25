@@ -2,6 +2,10 @@
 
 import { lazy, memo, Suspense } from "react";
 import type { ChatMarkdownProps } from "./ChatMarkdown";
+import {
+  ChatMarkdownFallback,
+  QuizTextFallback,
+} from "./ChatMarkdownFallback";
 
 export type { ChatMarkdownProps };
 
@@ -29,12 +33,12 @@ const LazyQuizTextImpl = lazy(() =>
 export const ChatMarkdown = memo(function ChatMarkdown(
   props: ChatMarkdownProps,
 ) {
-  const fallback = props.inline ? (
-    <span className={props.className}>{props.text}</span>
-  ) : (
-    <div className={props.className} style={{ whiteSpace: "pre-wrap" }}>
-      {props.text}
-    </div>
+  const fallback = (
+    <ChatMarkdownFallback
+      text={props.text}
+      inline={props.inline}
+      className={props.className}
+    />
   );
 
   return (
@@ -46,7 +50,7 @@ export const ChatMarkdown = memo(function ChatMarkdown(
 
 export const QuizText = memo(function QuizText({ text }: { text: string }) {
   return (
-    <Suspense fallback={<span>{text}</span>}>
+    <Suspense fallback={<QuizTextFallback text={text} />}>
       <LazyQuizTextImpl text={text} />
     </Suspense>
   );
