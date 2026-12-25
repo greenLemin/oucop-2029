@@ -3,7 +3,7 @@ import { findCourse } from "@/lib/finals/catalog";
 import { validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
 import { db, errorResponse, FinalsError, isFinalsError, json, requireApiUser } from "@/lib/finals/db";
-import { requireGuestSameOrigin, verifyGuestBuildForImport } from "@/lib/finals/guest-ai";
+import { verifyGuestBuildForImport } from "@/lib/finals/guest-ai";
 
 export const dynamic = "force-dynamic";
 const bodySchema = z.object({
@@ -49,7 +49,6 @@ async function draftId(userId: string, continuation: string) {
 
 export async function POST(request: Request) {
   try {
-    requireGuestSameOrigin(request);
     const user = await requireApiUser(request);
     const { course, continuation } = await boundedJson(request);
     const catalog = findCourse(course);

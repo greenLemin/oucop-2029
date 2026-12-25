@@ -2,14 +2,14 @@ import { getAccount } from "@/app/account";
 import { chatAction } from "@/lib/chat/actions";
 import { tutorOwner } from "@/lib/chat/tutor";
 import { findCourse } from "@/lib/finals/catalog";
-import { errorResponse, FinalsError } from "@/lib/finals/db";
-import { guestQuotaId, guestSession, requireGuestSameOrigin } from "@/lib/finals/guest-ai";
+import { assertSameOrigin, errorResponse, FinalsError } from "@/lib/finals/db";
+import { guestQuotaId, guestSession } from "@/lib/finals/guest-ai";
 
 export const dynamic = "force-dynamic";
 
 async function handle(request: Request, context: { params: Promise<{ course: string; path: string[] }> }) {
   try {
-    requireGuestSameOrigin(request);
+    assertSameOrigin(request);
     const { course, path } = await context.params;
     const catalog = findCourse(course);
     if (!catalog) throw new FinalsError("Course not found.", 404);
