@@ -26,10 +26,17 @@ sqlite.exec(`
   );
   CREATE UNIQUE INDEX finals_guest_step_continuation
     ON finals_guest_steps (session_hash, build_id, continuation_hash);
+  CREATE TABLE finals_ai_admissions (
+    call_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    window_start INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY(call_id, scope_key)
+  );
 `);
 
 function toSqliteSql(sql: string) {
-  return sql.replace(/\bOFFSET\s+(\d+)\b/gi, "LIMIT -1 OFFSET $1");
+  return sql.replace(/\bOFFSET\s+(\d+|\?)/gi, "LIMIT -1 OFFSET $1");
 }
 
 function executeStatement<T = Record<string, unknown>>(
@@ -118,7 +125,13 @@ const stubBucket = {
   },
 };
 
-const stubEnv = {
+const stubEnv: {
+  FINALS_GUEST_SIGNING_KEY: string;
+  COURSE_PDFS: typeof stubBucket;
+  FINALS_GUEST_STEPS_MAX_PER_SESSION?: string;
+  FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS?: string;
+  FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES?: string;
+} = {
   FINALS_GUEST_SIGNING_KEY: "test-guest-signing-key",
   COURSE_PDFS: stubBucket,
 };
@@ -167,12 +180,28 @@ const {
   claimGuestStep,
   completeGuestStep,
   deleteGuestStepResults,
+  releaseGuestStep,
 } = await import("../lib/finals/guest-step-store");
+const { isFinalsError } = await import("../lib/finals/db");
 
 function rowCount(buildId: string) {
   const row = sqlite
     .prepare("SELECT COUNT(*) AS count FROM finals_guest_steps WHERE build_id = ?")
     .get(buildId) as { count: number };
+  return row.count;
+}
+
+function totalRowCount() {
+  const row = sqlite
+    .prepare("SELECT COUNT(*) AS count FROM finals_guest_steps")
+    .get() as { count: number };
+  return row.count;
+}
+
+function sessionRowCount(sessionHash: string) {
+  const row = sqlite
+    .prepare("SELECT COUNT(*) AS count FROM finals_guest_steps WHERE session_hash = ?")
+    .get(sessionHash) as { count: number };
   return row.count;
 }
 
@@ -357,6 +386,273 @@ try {
   assert.equal(rowCount(backlogBuildId), 0, "deleteGuestStepResults removes all rows for build");
   assert.equal(deleteCalls.length, 1, "deleteGuestStepResults issues a single batched R2 delete call");
   assert.equal(deleteCalls[0].length, 2, "deleteGuestStepResults deletes both remaining keys in one batch");
+
+  // 5. releaseGuestStep deletes uncommitted rows and leaves committed rows intact.
+  const releaseSession = "guest-session-release";
+  const releaseBuild = "build-release";
+  const failedClaim = await claimGuestStep({
+    sessionId: releaseSession,
+    buildId: releaseBuild,
+    stepId: "failed-step",
+    operation: "advance",
+    continuation: "cont-failed",
+  });
+  assert.equal(failedClaim.kind, "claimed");
+  assert.equal(rowCount(releaseBuild), 1, "uncommitted claim inserts 1 row");
+  await releaseGuestStep({
+    sessionId: releaseSession,
+    buildId: releaseBuild,
+    stepId: "failed-step",
+    leaseToken: failedClaim.leaseToken,
+  });
+  assert.equal(rowCount(releaseBuild), 0, "releaseGuestStep deletes uncommitted row instead of leaving a 24h tombstone");
+
+  const committedClaim = await claimGuestStep({
+    sessionId: releaseSession,
+    buildId: releaseBuild,
+    stepId: "committed-step",
+    operation: "advance",
+    continuation: "cont-committed",
+  });
+  assert.equal(committedClaim.kind, "claimed");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: releaseSession,
+      buildId: releaseBuild,
+      stepId: "committed-step",
+      leaseToken: committedClaim.leaseToken,
+      resultKey: committedClaim.resultKey,
+      body: JSON.stringify({ ok: true }),
+    }),
+    true,
+  );
+  await releaseGuestStep({
+    sessionId: releaseSession,
+    buildId: releaseBuild,
+    stepId: "committed-step",
+    leaseToken: committedClaim.leaseToken,
+  });
+  assert.equal(rowCount(releaseBuild), 1, "releaseGuestStep keeps committed rows intact");
+  await deleteGuestStepResults(releaseSession, releaseBuild);
+
+  // 6. Per-session eviction across distinct build_id values deletes oldest rows and R2 keys
+  //    (and still deletes DB rows even if R2 delete fails).
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  deleteCalls.length = 0;
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "4";
+  const multiBuildSession = "guest-session-multi-build";
+  const multiKeys: string[] = [];
+  for (let b = 1; b <= 10; b += 1) {
+    if (b === 8) failNextDelete = true;
+    const bId = `distinct-build-${String(b).padStart(2, "0")}`;
+    const c = await claimGuestStep({
+      sessionId: multiBuildSession,
+      buildId: bId,
+      stepId: `step-${b}`,
+      operation: "advance",
+      continuation: `cont-distinct-${b}`,
+    });
+    assert.equal(c.kind, "claimed");
+    multiKeys.push(c.resultKey);
+    assert.equal(
+      await completeGuestStep({
+        sessionId: multiBuildSession,
+        buildId: bId,
+        stepId: `step-${b}`,
+        leaseToken: c.leaseToken,
+        resultKey: c.resultKey,
+        body: JSON.stringify({ build: b }),
+      }),
+      true,
+    );
+  }
+  const multiHash = (sqlite
+    .prepare("SELECT session_hash FROM finals_guest_steps LIMIT 1")
+    .get() as { session_hash: string }).session_hash;
+  assert.equal(
+    sessionRowCount(multiHash),
+    4,
+    "per-session cap evicts oldest rows across distinct build_ids down to cap",
+  );
+  assert.equal(
+    r2Objects.has(multiKeys[0]),
+    false,
+    "oldest build R2 object was evicted by per-session cap",
+  );
+  for (const key of multiKeys.slice(6)) {
+    assert.equal(r2Objects.has(key), true, "newest 4 build R2 objects remain");
+  }
+
+  // 7. Global active row cap rejects new rows with 429 while allowing retries of existing
+  //    cached/running steps and reclaiming expired rows first.
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "6";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS = "2";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES = "1000000";
+
+  const capClaim1 = await claimGuestStep({
+    sessionId: "global-sess-1",
+    buildId: "global-build-1",
+    stepId: "step-1",
+    operation: "advance",
+    continuation: "global-cont-1",
+  });
+  assert.equal(capClaim1.kind, "claimed");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: "global-sess-1",
+      buildId: "global-build-1",
+      stepId: "step-1",
+      leaseToken: capClaim1.leaseToken,
+      resultKey: capClaim1.resultKey,
+      body: JSON.stringify({ n: 1 }),
+    }),
+    true,
+  );
+
+  const capClaim2 = await claimGuestStep({
+    sessionId: "global-sess-2",
+    buildId: "global-build-2",
+    stepId: "step-2",
+    operation: "advance",
+    continuation: "global-cont-2",
+    clientTabId: "tab-a",
+  });
+  assert.equal(capClaim2.kind, "claimed");
+
+  // Retry of existing cached step still returns cached at global row cap.
+  const cachedRetry = await claimGuestStep({
+    sessionId: "global-sess-1",
+    buildId: "global-build-1",
+    stepId: "step-1",
+    operation: "advance",
+    continuation: "global-cont-1",
+  });
+  assert.equal(cachedRetry.kind, "cached");
+
+  // Retry of active running step still returns running (HTTP 202 path) at global row cap.
+  const runningRetry = await claimGuestStep({
+    sessionId: "global-sess-2",
+    buildId: "global-build-2",
+    stepId: "step-2",
+    operation: "advance",
+    continuation: "global-cont-2",
+    clientTabId: "tab-b",
+  });
+  assert.equal(runningRetry.kind, "running");
+
+  // New step from a third session is rejected with 429 FinalsError.
+  await assert.rejects(
+    () =>
+      claimGuestStep({
+        sessionId: "global-sess-3",
+        buildId: "global-build-3",
+        stepId: "step-3",
+        operation: "advance",
+        continuation: "global-cont-3",
+      }),
+    (error: unknown) => isFinalsError(error) && error.status === 429,
+    "claimGuestStep throws 429 FinalsError when global row cap is reached",
+  );
+
+  // If one of the active rows expires, cleanup frees a slot and the new claim succeeds.
+  sqlite
+    .prepare("UPDATE finals_guest_steps SET expires_at = ? WHERE build_id = ?")
+    .run(clock - 1, "global-build-1");
+  const capClaim3 = await claimGuestStep({
+    sessionId: "global-sess-3",
+    buildId: "global-build-3",
+    stepId: "step-3",
+    operation: "advance",
+    continuation: "global-cont-3",
+  });
+  assert.equal(capClaim3.kind, "claimed", "expired row is cleaned up before enforcing global row cap");
+  assert.equal(r2Objects.has(capClaim1.resultKey), false, "expired row R2 object is deleted during global cap cleanup");
+
+  // 8. Global result_bytes cap rejects oversized commits and claims with 429 and cleans up R2.
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS = "100";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES = "100";
+
+  const bytesClaim1 = await claimGuestStep({
+    sessionId: "bytes-sess-1",
+    buildId: "bytes-build-1",
+    stepId: "step-1",
+    operation: "advance",
+    continuation: "bytes-cont-1",
+  });
+  assert.equal(bytesClaim1.kind, "claimed");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: "bytes-sess-1",
+      buildId: "bytes-build-1",
+      stepId: "step-1",
+      leaseToken: bytesClaim1.leaseToken,
+      resultKey: bytesClaim1.resultKey,
+      body: "a".repeat(60),
+    }),
+    true,
+  );
+
+  const bytesClaim2 = await claimGuestStep({
+    sessionId: "bytes-sess-2",
+    buildId: "bytes-build-2",
+    stepId: "step-2",
+    operation: "advance",
+    continuation: "bytes-cont-2",
+  });
+  assert.equal(bytesClaim2.kind, "claimed");
+
+  // Committing 50 more bytes (60 + 50 = 110 > 100) throws 429 and deletes the R2 object.
+  await assert.rejects(
+    () =>
+      completeGuestStep({
+        sessionId: "bytes-sess-2",
+        buildId: "bytes-build-2",
+        stepId: "step-2",
+        leaseToken: bytesClaim2.leaseToken,
+        resultKey: bytesClaim2.resultKey,
+        body: "b".repeat(50),
+      }),
+    (error: unknown) => isFinalsError(error) && error.status === 429,
+    "completeGuestStep throws 429 FinalsError when global result_bytes cap would be exceeded",
+  );
+  assert.equal(r2Objects.has(bytesClaim2.resultKey), false, "rejected commit deletes its R2 object");
+
+  // Committing 40 bytes (60 + 40 = 100 <= 100) succeeds.
+  assert.equal(
+    await completeGuestStep({
+      sessionId: "bytes-sess-2",
+      buildId: "bytes-build-2",
+      stepId: "step-2",
+      leaseToken: bytesClaim2.leaseToken,
+      resultKey: bytesClaim2.resultKey,
+      body: "b".repeat(40),
+    }),
+    true,
+  );
+
+  // Now at 100/100 bytes, claiming a new step fails with 429.
+  await assert.rejects(
+    () =>
+      claimGuestStep({
+        sessionId: "bytes-sess-3",
+        buildId: "bytes-build-3",
+        stepId: "step-3",
+        operation: "advance",
+        continuation: "bytes-cont-3",
+      }),
+    (error: unknown) => isFinalsError(error) && error.status === 429,
+    "claimGuestStep throws 429 FinalsError when global result_bytes cap is full",
+  );
+  assert.equal(totalRowCount(), 2, "rejected claim inserts zero rows");
+
+  delete stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION;
+  delete stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS;
+  delete stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES;
 } finally {
   Date.now = realDateNow;
 }
