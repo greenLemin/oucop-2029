@@ -23,6 +23,7 @@ import { courseLink, sourceLink } from "@/lib/finals/links";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
+import { feedbackModeLabel } from "@/lib/finals/feedback-mode";
 import type { Answer, Attempt, Choice, QuestionReview } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -145,6 +146,7 @@ function writeStruckStorage(attemptId: string, state: Record<string, Choice[]>) 
 type Draft = { qid: string; values: Record<string, string> };
 export type GuestExamTransport = {
   retryMissed?: () => Promise<void>;
+  verify?: () => Promise<Attempt>;
   load: (signal?: AbortSignal) => Promise<Attempt>;
   mutate: (body: Record<string, unknown>) => Promise<Attempt>;
   reportQuestion: (body: { qid: string; category: string }) => Promise<{ id: string; status: string; detail: string | null }>;
@@ -175,6 +177,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const leaving = useRef(false);
   const retryId = useRef<string | undefined>(undefined);
   const [retrying, setRetrying] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [retryError, setRetryError] = useState("");
   const [flagBusy, setFlagBusy] = useState(false);
   const flagBusyRef = useRef(false);
@@ -465,6 +468,26 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     }
     leaving.current = true;
     location.reload();
+  }
+
+  async function retryVerification() {
+    if (verifying) return;
+    if (!guestTransport?.verify) {
+      await retryCorrections();
+      return;
+    }
+    setVerifying(true);
+    setLoadError("");
+    try {
+      const verified = await guestTransport.verify();
+      syncClock(verified);
+      setAttempt(verified);
+      queueRef.current?.syncAttempt(verified, { reset: true });
+    } catch (cause) {
+      setLoadError(messageFrom(cause));
+    } finally {
+      setVerifying(false);
+    }
   }
 
   const isActiveTimedExam = Boolean(attempt && attempt.deadline !== null && !attempt.submittedAt && !expired);
@@ -954,7 +977,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           <div className="exam-status-left">
             <h1 className={styles.attemptTitle}>{attempt.title}</h1>
             <span>{answered}/{attempt.total} answered</span>
-            <span className="meta-pill">{attempt.mode === "study" ? "Study mode" : "Exam mode"}</span>
+            <span className="meta-pill">{feedbackModeLabel(attempt.mode)}</span>
           </div>
           <div className="exam-status-right">
             <span className={"save-pill" + (failedSave ? " is-error" : "")} role="status">
@@ -1013,8 +1036,40 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       </div>
     ) : null}
 
-    {gradingDeferred && <Notice error>{expired ? "Grading will resume when exam corrections are available." : "Keep working. Grading is paused while exam corrections are unavailable."}{" "}
-      <button className="inline-action" type="button" disabled={submitting} onClick={() => void retryCorrections()}>Try again</button></Notice>}
+    {gradingDeferred && (submitted ? (
+      <Notice>
+        <span className="notice-layout">
+          <span>
+            Showing your saved results while answer-key verification is unavailable.
+          </span>
+          <span className="notice-actions">
+            <button
+              className="inline-action"
+              type="button"
+              disabled={verifying}
+              onClick={() => void retryVerification()}
+            >
+              {verifying ? "Retrying…" : "Retry"}
+            </button>
+          </span>
+        </span>
+      </Notice>
+    ) : (
+      <Notice error>
+        {expired
+          ? "Grading will resume when exam corrections are available."
+          : "Keep working. Grading is paused while exam corrections are unavailable."}{" "}
+        {guestTransport?.verify ? (
+          <button className="inline-action" type="button" disabled={verifying || submitting} onClick={() => void retryVerification()}>
+            {verifying ? "Retrying…" : "Retry"}
+          </button>
+        ) : (
+          <button className="inline-action" type="button" disabled={submitting} onClick={() => void retryCorrections()}>
+            Try again
+          </button>
+        )}
+      </Notice>
+    ))}
     {error && <Notice error>{error}{" "}
       {canRetrySave
         ? <button className="inline-action" type="button" disabled={queueState.saving} onClick={() => void retryPendingSaves()}>Retry save</button>
