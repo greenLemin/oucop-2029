@@ -19,9 +19,15 @@ import {
 } from "./provider";
 import { indexHistory, retrieveContext } from "./retrieval";
 import {
+  filterReferencedCitations,
+  normalizeCitationMarkers,
+} from "./citations";
+import {
   CANCELLATION_RESERVE,
   heartbeatDelayMs,
   remainingSubrequests,
+  replayDelayMs,
+  TURN_TIMEOUT_MS,
   withOrCreateSubrequestBudget,
 } from "@/lib/subrequest-budget";
 import {
@@ -204,9 +210,10 @@ async function replayRun(request: Request, run: RunReplay) {
     () => disconnect.abort(),
   );
   const timeoutController = new AbortController();
+  const startedAt = Date.now();
   const timeoutTimer = setTimeout(
     () => timeoutController.abort(),
-    120_000,
+    TURN_TIMEOUT_MS,
   );
   const signal = AbortSignal.any([
     request.signal,
@@ -227,8 +234,12 @@ async function replayRun(request: Request, run: RunReplay) {
         assistantId: run.assistantId,
       });
       let lastText = "";
+      let polls = 0;
       for (;;) {
         signal.throwIfAborted();
+        if (remainingSubrequests() <= 0) {
+          throw new DOMException("The response timed out.", "TimeoutError");
+        }
         const message = await getMessage(run.threadId, run.assistantId);
         if (
           message.text.length > lastText.length &&
@@ -255,15 +266,31 @@ async function replayRun(request: Request, run: RunReplay) {
             message.status === "cancelled" ? 409 : 502,
           );
         }
-        await replayDelay(250, signal);
+        const delay = replayDelayMs({
+          elapsedMs: Date.now() - startedAt,
+          available: remainingSubrequests(),
+          polls,
+        });
+        if (delay === undefined) {
+          throw new DOMException("The response timed out.", "TimeoutError");
+        }
+        polls++;
+        await replayDelay(delay, signal);
       }
     } catch (error) {
-      if (!signal.aborted) {
+      const timedOut =
+        timeoutController.signal.aborted &&
+        !request.signal.aborted &&
+        !disconnect.signal.aborted;
+      if (timedOut || !signal.aborted) {
+        const displayed = timedOut
+          ? shownError(new DOMException("The response timed out.", "TimeoutError"))
+          : shownError(error);
         await writer
           .write(
             encoder.encode(
               "event: error\ndata: " +
-                JSON.stringify({ error: shownError(error) }) +
+                JSON.stringify({ error: displayed }) +
                 "\n\n",
             ),
           )
@@ -452,7 +479,13 @@ async function startRunWithinBudget(
   let reasoning = "";
   let reasoningSummary = "";
   let usage: Usage | undefined;
+  let candidateCitations: Citation[] = [];
   let citations: Citation[] = [];
+  const finalizePartialCitations = () => {
+    if (!text || !candidateCitations.length) return;
+    text = normalizeCitationMarkers(text);
+    citations = filterReferencedCitations(text, candidateCitations);
+  };
   const statusEvents: string[] = [];
   const emit = async (event: string, data: unknown) => {
     signal.throwIfAborted();
@@ -568,6 +601,12 @@ async function startRunWithinBudget(
       ]);
       await emitStatus();
       const evidence = context.evidence;
+      candidateCitations = evidence.map(({ id, label, href, text }) => ({
+        id,
+        label,
+        href,
+        excerpt: text.slice(0, 1250),
+      }));
       const preference=run.input.preferences;
       const contextText = systemPrompt({
         tutor,
@@ -685,6 +724,8 @@ async function startRunWithinBudget(
         text = parsed.data.title;
         await emit("delta", { text });
       } else {
+        if (candidateCitations.length)
+          await emit("citations", { citations: candidateCitations });
         const result = await streamCompletion({
           key: registry.key,
           alias: model.alias,
@@ -713,21 +754,20 @@ async function startRunWithinBudget(
           },
         });
         if (!text.trim()) throw new ProviderError("empty_answer");
-        text = text.replace(/\[S\d+(?:,\s*S\d+)+\]/gi, (group) => group.replace(/,\s*/g, "]["));
+        text = normalizeCitationMarkers(text);
         {
           const available = new Set(evidence.map(({ id }) => id));
           text = text.replace(/\[(S\d+)\]/gi, (marker, id: string) =>
             available.has(id.toUpperCase()) ? marker : "(source unverified)",
           );
         }
-        citations = evidence
-          .filter(({ id }) => new RegExp("\\[" + id + "\\]", "i").test(text))
-          .map(({ id, label, href,text }) => ({ id, label, href,excerpt:text.slice(0,1250) }));
+        citations = filterReferencedCitations(text, candidateCitations);
         if (tutor&&preference?.mode==="cards"){
           const cards=text.split("\n").filter(line=>line.includes("::")&&citations.some(c=>line.includes("["+c.id+"]")));
           text=cards.length?cards.slice(0,preference.count).join("\n"):"No flashcards had linked evidence. Select a different page or try a narrower topic.";
+          citations = filterReferencedCitations(text, candidateCitations);
         }
-        if (citations.length) await emit("citations", { citations });
+        if (candidateCitations.length) await emit("citations", { citations });
         if (usage) await emit("usage", usage);
         if (result.finish !== "stop")
           throw new FinalsError(
@@ -781,6 +821,7 @@ async function startRunWithinBudget(
       const stopped = isStopped() && !heartbeatFailure;
       if (!finalized && !cleanupAttempted) {
         cleanupAttempted = true;
+        finalizePartialCitations();
         const saved = await settleCleanup(
           save(stopped ? "cancelled" : "interrupted"),
         );
@@ -808,6 +849,7 @@ async function startRunWithinBudget(
       const stopped = isStopped() && !heartbeatFailure;
       if (!finalized && !cleanupAttempted) {
         cleanupAttempted = true;
+        finalizePartialCitations();
         const saved = await settleCleanup(
           save(stopped ? "cancelled" : "interrupted"),
         );
