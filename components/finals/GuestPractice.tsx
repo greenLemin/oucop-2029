@@ -478,7 +478,7 @@ export function GuestPractice({
     {section === "review" && <>
       <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} historyCount={history.length} objectives={objectiveCoverage.length} />
       {reviewSection === "queue" && <>
-      {!loadingHistory && <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} />}
+      {!loadingHistory && <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} clock={reviewClock} />}
       <section className="panel" aria-labelledby="guest-review-title">
         <div className="panel-split">
           <div>

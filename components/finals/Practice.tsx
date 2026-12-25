@@ -270,7 +270,7 @@ export function Review({ customOnly, hasPreset, course, objectives }: {
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
     <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
-    {section === "queue" && review && <NextFocusRibbon coverage={coverage} misses={review.items} study={study} />}
+    {section === "queue" && review && <NextFocusRibbon coverage={coverage} misses={review.items} study={study} clock={reviewClock} />}
     {section === "queue" && <section className="panel" aria-labelledby="review-title">
       <div className="panel-split">
         <div>

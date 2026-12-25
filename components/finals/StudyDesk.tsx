@@ -36,15 +36,17 @@ export function NextFocusRibbon({
   coverage,
   misses,
   study,
+  clock,
 }: {
   coverage: Coverage[];
   misses: StudySignal[];
   study: StudyState;
+  clock: number;
 }) {
   const confidence = useMemo(() => confidenceFrom(study.items), [study.items]);
   const priorities = useMemo(
-    () => studyPriorities(coverage, misses, confidence),
-    [coverage, misses, confidence],
+    () => studyPriorities(coverage, misses, confidence, clock || undefined),
+    [coverage, misses, confidence, clock],
   );
   const focus = priorities[0];
 
