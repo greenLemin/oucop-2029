@@ -14,7 +14,7 @@ import {
   HINT_SELECTED_SEARCH_PURPOSES,
   selectedSearchPurposes,
 } from "./search-purposes";
-import { fileAvailable } from "./files";
+import { availableFiles } from "./files";
 import { examDocumentId, isMockVersion, practiceVersionIn } from "./premade";
 import { finalTeachingPage } from "./final-scope";
 import { canonicalQuote, normalizedQuote, quoteMatchesSource } from "./source-quote";
@@ -446,8 +446,8 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
     pageKeys.size !== corpus.pages.length || corpus.pages.some(({ documentId, page }) => page > (catalog.get(documentId)?.pages ?? 0)))
     throw new FinalsError("The index must match every original and physical page in the course catalog.");
   if (scope.customOnly) {
-    const files = await Promise.all(scope.data.documents.map((document) => fileAvailable(scope.course, document)));
-    if (files.some((available) => !available))
+    const files = await availableFiles(scope.course, scope.data.documents);
+    if (files.some(({ available }) => !available))
       throw new FinalsError("Upload all matching course PDFs before activating the course index.", 409);
     if (!corpus.pages.some(({ text, purpose }) => purpose !== "noncontent" && text.trim()))
       throw new FinalsError("The course index must contain searchable teaching material.");
