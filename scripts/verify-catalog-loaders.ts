@@ -20,6 +20,16 @@ type SelectSpec = {
 type RpcResult = { data: unknown; error: { code?: string; message?: string } | null };
 type StudyStatement = { sql: string; values: unknown[] };
 type StudyResult = { results: Record<string, unknown>[]; meta: { changes: number }; success: boolean };
+type BucketListResult = {
+  objects: { key: string }[];
+  truncated: boolean;
+  cursor?: string;
+};
+type FakeBucket = {
+  list: (options?: { prefix?: string; cursor?: string }) => Promise<BucketListResult>;
+  put: (key: string, value: Uint8Array, options?: unknown) => Promise<void>;
+  head?: (key: string) => Promise<unknown | null>;
+};
 type Fixture = {
   databaseCalls: number;
   studyDbCalls: number;
@@ -30,6 +40,8 @@ type Fixture = {
   studyRows: Map<string, Record<string, unknown>>;
   studyAll: (sql: string, values: unknown[]) => StudyResult;
   studyBatch: (statements: StudyStatement[]) => StudyResult[];
+  bucket: () => FakeBucket | null | undefined;
+  listCoursePdfKeys: (course: string, requiredKeys?: readonly string[]) => Promise<Set<string> | null>;
 };
 
 function defaultStudyAll(): StudyResult {
@@ -50,10 +62,12 @@ const fixture: Fixture = {
   studyRows: new Map(),
   studyAll: defaultStudyAll,
   studyBatch: defaultStudyBatch,
+  bucket: () => null,
+  listCoursePdfKeys: async () => null,
 };
 (globalThis as typeof globalThis & { __catalogFixture: Fixture }).__catalogFixture = fixture;
 
-function reset(next: Partial<Pick<Fixture, "rpc" | "select" | "studyAll" | "studyBatch">> = {}) {
+function reset(next: Partial<Pick<Fixture, "rpc" | "select" | "studyAll" | "studyBatch" | "bucket" | "listCoursePdfKeys">> = {}) {
   fixture.databaseCalls = 0;
   fixture.studyDbCalls = 0;
   fixture.rpcCalls = [];
@@ -63,6 +77,8 @@ function reset(next: Partial<Pick<Fixture, "rpc" | "select" | "studyAll" | "stud
   fixture.select = next.select ?? (async () => { throw new Error("Unexpected catalog PostgREST call"); });
   fixture.studyAll = next.studyAll ?? defaultStudyAll;
   fixture.studyBatch = next.studyBatch ?? defaultStudyBatch;
+  fixture.bucket = next.bucket ?? (() => null);
+  fixture.listCoursePdfKeys = next.listCoursePdfKeys ?? (async () => null);
 }
 
 const dataFiles: Record<string, string> = {
@@ -102,7 +118,9 @@ const bundled = await build({
     contents: `
       export * from "./lib/finals/catalog";
       export { GET as guestBankGET } from "./app/api/finals/[course]/guest-bank/route";
-      export { guestDrillPool, guestRevisions } from "./lib/finals/guest-bank";
+      export { guestDrillPool, guestRevisions, healthExamsUnavailable } from "./lib/finals/guest-bank";
+      export { listCoursePdfKeys, importPdf } from "./lib/finals/files";
+      export { pdfObjectKey, sha256Hex } from "./lib/finals/pdf-serving";
       export { isSharedQuestion } from "./lib/finals/question-subject";
       export { importGuestRecords } from "./lib/finals/guest-import";
     `,
@@ -179,7 +197,7 @@ const bundled = await build({
           contents: `
             const fixture = () => globalThis.__catalogFixture;
             export const config = {};
-            export const bucket = () => null;
+            export const bucket = () => fixture().bucket();
             export class FinalsError extends Error {
               constructor(message, status = 400, headers) {
                 super(message);
@@ -221,7 +239,11 @@ const bundled = await build({
         }));
         builder.onLoad({ filter: /^files-stub$/, namespace: "catalog-fixture" }, () => ({
           contents: `
+            const fixture = () => globalThis.__catalogFixture;
             export async function fileAvailable() { return true; }
+            export async function listCoursePdfKeys(course, requiredKeys) {
+              return fixture().listCoursePdfKeys(course, requiredKeys);
+            }
             export async function verifyStoredPdf() { return true; }
             export async function servePdf() {}
             export async function importPdf() {}
@@ -252,6 +274,11 @@ type CatalogModule = {
   guestBankGET(request: Request, context: { params: Promise<{ course: string }> }): Promise<Response>;
   guestDrillPool(data: CourseData, versions: string[]): Question[];
   guestRevisions(course: string, data: CourseData, versions: string[]): Promise<Record<string, string>>;
+  healthExamsUnavailable(course: string, data: CourseData, version?: string): Promise<boolean>;
+  listCoursePdfKeys(course: string, requiredKeys?: readonly string[]): Promise<Set<string> | null>;
+  importPdf(course: string, document: CourseData["documents"][number], request: Request): Promise<void>;
+  pdfObjectKey(course: string, document: Pick<CourseData["documents"][number], "id" | "sha256">): string;
+  sha256Hex(bytes: BufferSource): Promise<string>;
   isSharedQuestion(drills: Question[], exams: Question[], questionId: string): boolean;
   importGuestRecords(userId: string, value: unknown): Promise<{ acknowledgedIds: string[] }>;
 };
@@ -280,6 +307,11 @@ const {
   guestBankGET,
   guestDrillPool,
   guestRevisions,
+  healthExamsUnavailable,
+  listCoursePdfKeys,
+  importPdf,
+  pdfObjectKey,
+  sha256Hex,
   isSharedQuestion,
   importGuestRecords,
 } = catalog;
@@ -952,7 +984,189 @@ try {
     assert.doesNotMatch(migration, /grant execute[^;]*(?:to|,)\s*(?:public|anon|authenticated)\b/i);
   }
 
-  console.log("Catalog loader checks passed: RPC, PostgREST fallback, per-request dedupe, guest-import preload, hydrated shortcuts, inactive stub guard, partial banks, slim Worker flows, report classification, migration shape.");
+  // 12. Cached R2 prefix listing, importPdf invalidation, single-version scoping, and fail-open errors.
+  {
+    const healthCourse = "pharmaceutical-care-i-health-module";
+    const healthFull = localCourse(healthCourse);
+    const healthSlim = findCourse(healthCourse)?.data;
+    assert.ok(healthSlim, "fixture catalog contains health module");
+
+    // 12a. Null/undefined bucket returns null without caching.
+    reset({ bucket: () => null });
+    assert.equal(await listCoursePdfKeys("fixture-null-bucket"), null, "null bucket returns null");
+    reset({ bucket: () => undefined });
+    assert.equal(await listCoursePdfKeys("fixture-null-bucket"), null, "undefined bucket returns null");
+
+    // 12b. Paginated prefix listing, 60s cache hit, 15s missing-key TTL, importPdf invalidation, transient errors.
+    const cacheCourse = "fixture-r2-cache";
+    const sampleBytes = new TextEncoder().encode("%PDF-1.4\n%test\n");
+    const sampleSha = await sha256Hex(sampleBytes);
+    const doc1: CourseData["documents"][number] = {
+      id: "practice-v1", title: "Practice V1", file: "practice-v1.pdf",
+      bytes: sampleBytes.byteLength, sha256: sampleSha, pages: 1, group: "Exams", kind: "exam", relativePath: "practice-v1.pdf",
+    };
+    const doc2: CourseData["documents"][number] = {
+      id: "practice-v2", title: "Practice V2", file: "practice-v2.pdf",
+      bytes: sampleBytes.byteLength, sha256: sampleSha, pages: 1, group: "Exams", kind: "exam", relativePath: "practice-v2.pdf",
+    };
+    const key1 = pdfObjectKey(cacheCourse, doc1);
+    const key2 = pdfObjectKey(cacheCourse, doc2);
+    const storedKeys = new Set<string>([key1]);
+    let listCalls = 0;
+    let failList = false;
+    const listPrefixes: (string | undefined)[] = [];
+    const fakeBucket: FakeBucket = {
+      async list(options) {
+        listCalls++;
+        listPrefixes.push(options?.prefix);
+        if (failList) throw new Error("transient R2 list failure");
+        const all = [...storedKeys].filter((k) => !options?.prefix || k.startsWith(options.prefix));
+        if (!options?.cursor && all.length > 1) {
+          return { objects: [{ key: all[0] }], truncated: true, cursor: "page-2" };
+        }
+        if (options?.cursor === "page-2") {
+          return { objects: all.slice(1).map((key) => ({ key })), truncated: false };
+        }
+        return { objects: all.map((key) => ({ key })), truncated: false };
+      },
+      async put(key) {
+        storedKeys.add(key);
+      },
+    };
+
+    reset({ bucket: () => fakeBucket });
+    // Transient error is not cached.
+    failList = true;
+    await assert.rejects(() => listCoursePdfKeys(cacheCourse), /transient R2 list failure/);
+    assert.equal(listCalls, 1);
+    failList = false;
+
+    // Missing required key uses shorter 15s TTL.
+    const realNow = Date.now;
+    let nowOffset = 0;
+    Date.now = () => realNow() + nowOffset;
+    try {
+      const first = await listCoursePdfKeys(cacheCourse, [key1, key2]);
+      assert.ok(first?.has(key1) && !first.has(key2));
+      assert.equal(listCalls, 2);
+      assert.equal(listPrefixes[1], "finals/" + cacheCourse + "/");
+
+      nowOffset = 10_000;
+      const stillCached = await listCoursePdfKeys(cacheCourse, [key1, key2]);
+      assert.equal(stillCached, first, "missing-key cache hits within 15s TTL");
+      assert.equal(listCalls, 2);
+
+      nowOffset = 16_000;
+      await listCoursePdfKeys(cacheCourse, [key1, key2]);
+      assert.equal(listCalls, 3, "missing-key cache expires after 15s TTL");
+
+      // importPdf uploads key2 and immediately invalidates the cache.
+      await importPdf(cacheCourse, doc2, new Request("http://localhost/upload", {
+        method: "PUT",
+        headers: { "Content-Type": "application/pdf" },
+        body: sampleBytes,
+      }));
+      const afterImport = await listCoursePdfKeys(cacheCourse, [key1, key2]);
+      assert.ok(afterImport?.has(key1) && afterImport.has(key2), "paginated list returns both keys after importPdf invalidation");
+      assert.equal(listCalls, 5, "importPdf invalidated cache and paginated list followed cursor (2 pages)");
+
+      // Complete key set uses 60s TTL.
+      nowOffset = 16_000 + 45_000;
+      const warmFull = await listCoursePdfKeys(cacheCourse, [key1, key2]);
+      assert.equal(warmFull, afterImport, "complete key set stays cached for 60s");
+      assert.equal(listCalls, 5);
+
+      nowOffset = 16_000 + 61_000;
+      await listCoursePdfKeys(cacheCourse, [key1, key2]);
+      assert.equal(listCalls, 7, "complete key set refetches after 60s TTL");
+    } finally {
+      Date.now = realNow;
+    }
+
+    // 12c. healthExamsUnavailable & guestBankGET: single-version scoping, missing keys, importPdf invalidation, and transient R2 errors.
+    const healthExamDocs = healthFull.documents.filter((doc) => doc.kind === "exam" || doc.kind === "exam-key");
+    const v2ExamDoc = healthExamDocs.find((doc) => doc.id === "practice-v2");
+    assert.ok(v2ExamDoc, "health module has practice-v2 document");
+    const healthKeys = new Set(healthExamDocs.map((doc) => pdfObjectKey(healthCourse, doc)));
+    const v2Key = pdfObjectKey(healthCourse, v2ExamDoc);
+    let healthListCalls = 0;
+    let healthFailList = false;
+    const healthBucket: FakeBucket = {
+      async list(options) {
+        healthListCalls++;
+        if (healthFailList) throw new Error("R2 503");
+        const prefix = options?.prefix ?? "";
+        return {
+          objects: [...healthKeys].filter((k) => k.startsWith(prefix)).map((key) => ({ key })),
+          truncated: false,
+        };
+      },
+      async put(key) {
+        healthKeys.add(key);
+      },
+    };
+    const healthRpc = async (_name: string, args: Record<string, unknown>): Promise<RpcResult> => {
+      const version = args.exam_version as string | null;
+      if (version) {
+        return { data: { exams: healthFull.exams[version] ? { [version]: healthFull.exams[version] } : {}, drills: [] }, error: null };
+      }
+      return { data: { exams: healthFull.exams, drills: healthFull.drills ?? [] }, error: null };
+    };
+
+    reset({
+      bucket: () => healthBucket,
+      listCoursePdfKeys: (course, requiredKeys) => listCoursePdfKeys(course, requiredKeys),
+      rpc: healthRpc,
+    });
+
+    // Remove only V2 exam PDF; V1 should remain available while V2 and full-course are unavailable.
+    healthKeys.delete(v2Key);
+    assert.equal(await healthExamsUnavailable(healthCourse, healthSlim, "V1"), false, "V1 stays available when only V2 PDF is missing");
+    assert.equal(healthListCalls, 1, "single R2 list call populates cache");
+    assert.equal(await healthExamsUnavailable(healthCourse, healthSlim, "V2"), true, "V2 is unavailable when its PDF is missing");
+    assert.equal(await healthExamsUnavailable(healthCourse, healthSlim), true, "full-course check reports unavailable when V2 PDF is missing");
+    assert.equal(healthListCalls, 1, "subsequent availability checks hit the isolate cache");
+
+    const v1Resp = await guestBankGET(
+      new Request("http://localhost/api/finals/" + healthCourse + "/guest-bank?version=V1"),
+      { params: Promise.resolve({ course: healthCourse }) },
+    );
+    assert.equal(v1Resp.status, 200, "guestBankGET?version=V1 succeeds when V1 PDFs are present");
+
+    const v2Resp = await guestBankGET(
+      new Request("http://localhost/api/finals/" + healthCourse + "/guest-bank?version=V2"),
+      { params: Promise.resolve({ course: healthCourse }) },
+    );
+    assert.equal(v2Resp.status, 503, "guestBankGET?version=V2 returns 503 when V2 PDF is missing");
+
+    // Transient R2 error fails open after logging instead of hiding exams.
+    healthKeys.add(v2Key);
+    // Force cache expiry to test transient R2 error path.
+    const realNowHealth = Date.now;
+    const origError = console.error;
+    const errorLogs: unknown[][] = [];
+    console.error = (...args: unknown[]) => { errorLogs.push(args); };
+    try {
+      Date.now = () => realNowHealth() + 65_000;
+      healthFailList = true;
+      assert.equal(await healthExamsUnavailable(healthCourse, healthSlim, "V2"), false, "transient R2 error fails open");
+      assert.ok(errorLogs.some((args) => args[0] === "health_exams_availability_check_failed"), "transient R2 error is logged");
+
+      // After R2 recovers, the failed call was not cached so listing succeeds and finds all 20 PDFs.
+      healthFailList = false;
+      assert.equal(await healthExamsUnavailable(healthCourse, healthSlim), false, "all 20 PDFs present after recovery");
+      const v2Ok = await guestBankGET(
+        new Request("http://localhost/api/finals/" + healthCourse + "/guest-bank?version=V2"),
+        { params: Promise.resolve({ course: healthCourse }) },
+      );
+      assert.equal(v2Ok.status, 200, "guestBankGET?version=V2 returns 200 once PDFs are present");
+    } finally {
+      Date.now = realNowHealth;
+      console.error = origError;
+    }
+  }
+
+  console.log("Catalog loader checks passed: RPC, PostgREST fallback, per-request dedupe, guest-import preload, hydrated shortcuts, inactive stub guard, partial banks, slim Worker flows, report classification, migration shape, R2 prefix cache & health availability.");
 } finally {
   await rm(directory, { recursive: true, force: true });
 }

@@ -144,16 +144,23 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
     );
   }
 
-  const activity =
+  const inactiveCourse = isInactiveCourseStub(catalog.data);
+  const guestPractice = !user && !inactiveCourse && (current === "practice" || current === "review");
+  const [activity, offlineHealthExams, guestData] = await Promise.all([
     user && current === "practice" && !attemptId
-      ? await latestCoursePractice({ user: user.userId, course, data: catalog.data }).catch(() => undefined)
-      : null;
+      ? latestCoursePractice({ user: user.userId, course, data: catalog.data }).catch(() => undefined)
+      : Promise.resolve(null),
+    current === "practice" && !attemptId
+      ? healthExamsUnavailable(course, catalog.data)
+      : Promise.resolve(false),
+    guestPractice
+      ? hydrateCourseData(course, catalog.data).catch(() => null)
+      : Promise.resolve(null),
+  ]);
   const objectives = finalObjectives(catalog.data);
   const calculationTopics = calculationDrillCapabilities(course, objectives).topics;
   const examMeta = courseExamMeta(catalog.data);
   const examVersions = courseExamVersions(catalog.data);
-  const offlineHealthExams = current === "practice" && !attemptId
-    && await healthExamsUnavailable(course, catalog.data).catch(() => true);
   const versions = offlineHealthExams ? [] : examVersions;
   const hasMocks = versions.some(isMockVersion);
   const format = {
@@ -191,9 +198,6 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const tool = get("tool");
   const practiceTool =
     tool === "ai" || tool === "drills" || tool === "premade" ? tool : undefined;
-  const inactiveCourse = isInactiveCourseStub(catalog.data);
-  const guestPractice = !user && !inactiveCourse && (current === "practice" || current === "review");
-  const guestData = guestPractice ? await hydrateCourseData(course, catalog.data).catch(() => null) : null;
   const guestBankReady = Boolean(guestData && versions.every((version) => Boolean(guestData.exams[version]?.length)));
   const revisions = guestData && guestBankReady ? await guestRevisions(course, guestData, versions).catch(() => null) : null;
   const drillableIds = guestData && guestBankReady && !attemptId && revisions

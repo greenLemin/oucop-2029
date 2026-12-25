@@ -1,5 +1,7 @@
 import { courseExamVersions, hydrateCourseData, isInactiveCourseStub } from "./catalog";
-import { fileAvailable } from "./files";
+import { listCoursePdfKeys } from "./files";
+import { pdfObjectKey } from "./pdf-serving";
+import { examDocumentId } from "./premade";
 import { applyQuestionCorrections, loadQuestionCorrections } from "./question-grading";
 import type { CourseData, Question } from "./types";
 import { guestBankDigest } from "./guest-practice";
@@ -7,11 +9,31 @@ export { guestDrillPool } from "./guest-practice";
 
 type Corrections = Awaited<ReturnType<typeof loadQuestionCorrections>>;
 
-export async function healthExamsUnavailable(course: string, data: CourseData) {
+export async function healthExamsUnavailable(course: string, data: CourseData, version?: string) {
   if (course !== "pharmaceutical-care-i-health-module") return false;
-  const files = data.documents.filter(doc => doc.kind === "exam" || doc.kind === "exam-key");
-  return files.length !== courseExamVersions(data).length * 2 || !await Promise.all(files.map(doc => fileAvailable(course, doc)))
-    .then(found => found.every(Boolean)).catch(() => false);
+  const files = version
+    ? (() => {
+        const targetIds = new Set([examDocumentId(version, false), examDocumentId(version, true)]);
+        return data.documents.filter(
+          (doc) => (doc.kind === "exam" || doc.kind === "exam-key") && targetIds.has(doc.id),
+        );
+      })()
+    : data.documents.filter((doc) => doc.kind === "exam" || doc.kind === "exam-key");
+  const expectedCount = version ? 2 : courseExamVersions(data).length * 2;
+  if (files.length !== expectedCount) return true;
+  const requiredKeys = files.map((doc) => pdfObjectKey(course, doc));
+  try {
+    const keys = await listCoursePdfKeys(course, requiredKeys);
+    if (!keys) return false;
+    return requiredKeys.some((key) => !keys.has(key));
+  } catch (error) {
+    console.error("health_exams_availability_check_failed", {
+      course,
+      version: version ?? null,
+      name: error instanceof Error ? error.name : "Unknown",
+    });
+    return false;
+  }
 }
 
 export async function guestQuestions(course: string, questions: Question[], corrections: Corrections) {
