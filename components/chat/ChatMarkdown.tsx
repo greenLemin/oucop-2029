@@ -19,6 +19,7 @@ import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
 import { ExternalLink, FileText } from "lucide-react";
 import { parseCoursePdfHref, type ParsedCoursePdfHref } from "@/lib/finals/links";
+import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import { useCitationDrawer } from "../finals/citation-drawer-context";
 import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
@@ -38,20 +39,75 @@ const REHYPE_PLUGINS_HIGHLIGHT = [rehypeKatex, rehypeHighlight];
 
 function CopyableCodeBlock({ children }: { children?: ReactNode }) {
   const block = useRef<HTMLPreElement>(null);
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  const scheduleReset = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      if (mountedRef.current) {
+        setCopyStatus("idle");
+      }
+    }, 1600);
+  };
+
+  const handleCopy = async () => {
+    if (!block.current) return;
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (!navigator.clipboard?.writeText) {
+      setCopyStatus("failed");
+      scheduleReset();
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(block.current.innerText);
+    } catch {
+      if (!mountedRef.current) return;
+      setCopyStatus("failed");
+      scheduleReset();
+      return;
+    }
+    if (!mountedRef.current) return;
+    setCopyStatus("copied");
+    scheduleReset();
+  };
+
+  const statusMessage =
+    copyStatus === "copied"
+      ? "Code copied"
+      : copyStatus === "failed"
+        ? "Couldn't copy code"
+        : "";
+
   return (
     <div className="chat-code">
       <button
         type="button"
         onClick={() => {
-          if (!block.current) return;
-          void navigator.clipboard.writeText(block.current.innerText);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1600);
+          void handleCopy();
         }}
       >
-        {copied ? "Copied" : "Copy"}
+        {copyStatus === "copied" ? "Copied" : "Copy"}
       </button>
+      <StatusAnnouncer srOnly message={statusMessage} />
       <pre ref={block}>{children}</pre>
     </div>
   );
