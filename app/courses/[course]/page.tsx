@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import { notFound, redirect } from "next/navigation";
 import { chatAllowed } from "@/lib/chat/access";
-import { getAccount } from "@/app/account";
+import { getAccountStatus } from "@/app/account";
 import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
+import { AuthOutageNotice } from "@/components/finals/RouteStatus";
 import { CourseWorkspace } from "@/components/finals/CourseWorkspace";
 import { GuestPractice } from "@/components/finals/GuestPractice";
 import { GuestMerge } from "@/components/finals/GuestMerge";
@@ -14,7 +15,7 @@ import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestCoursePractice } from "@/lib/finals/attempts";
 import { calculationDrillCapabilities } from "@/lib/finals/calculation-templates";
 import { config, isOwner } from "@/lib/finals/db";
-import { guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
+import { guestAttemptSkipsBank, guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
 import { courseLink, sourceLink } from "@/lib/finals/links";
 import { getPracticeCapabilities, parsePracticeTool, resolvePracticeTool } from "@/lib/finals/practice-tools";
 
@@ -47,7 +48,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const search = await searchParams;
   const get = (name: string) => (typeof search[name] === "string" ? search[name] : undefined);
   const view = get("view");
-  const user = await getAccount();
+  const { user, authUnavailable } = await getAccountStatus();
   const tabs = catalog.customOnly
     ? (["practice", "review", "ask", "materials"] as const)
     : (["practice", "review", "tutor", "materials"] as const);
@@ -118,6 +119,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                   ))}
                 </nav>
               </div>
+              {authUnavailable && <AuthOutageNotice />}
             </div>
           </div>
           <ChatDesk
@@ -194,9 +196,16 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const practiceCapabilities = getPracticeCapabilities({ versions, calculationTopics });
   const resolvedPracticeTool = resolvePracticeTool(rawTool, practiceCapabilities);
   const inactiveCourse = isInactiveCourseStub(catalog.data);
+  const guestResultView = guestAttemptSkipsBank({
+    attemptId,
+    section: get("section"),
+    result: get("result"),
+  });
   const guestPractice = !user && !inactiveCourse && (current === "practice" || current === "review");
-  const guestData = guestPractice ? await hydrateCourseData(course, catalog.data).catch(() => null) : null;
+  const needsGuestBank = guestPractice && !guestResultView;
+  const guestData = needsGuestBank ? await hydrateCourseData(course, catalog.data).catch(() => null) : null;
   const guestBankReady = Boolean(guestData && versions.every((version) => Boolean(guestData.exams[version]?.length)));
+  const guestBankUnavailable = needsGuestBank && !guestBankReady;
   const revisions = guestData && guestBankReady ? await guestRevisions(course, guestData, versions).catch(() => null) : null;
   const drillableIds = guestData && guestBankReady && !attemptId && revisions
     ? [...new Set(guestDrillPool(guestData, versions).flatMap(q => q.objectiveIds))] : [];
@@ -273,6 +282,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
           </>
         ) : (
           <>
+            {authUnavailable && <AuthOutageNotice />}
             {showOfflineHealthNotice && (
               <p className="notice" role="status" style={{ marginTop: "1rem" }}>
                 Health Module practice finals will appear here when their source PDFs finish importing.
@@ -286,6 +296,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                 customOnly={catalog.customOnly}
                 examDetails={format.versions}
                 revisions={revisions}
+                bankUnavailable={guestBankUnavailable}
                 drillableIds={drillableIds}
                 calculationDocuments={catalog.data.documents.map(({ id, title }) => ({ id, title }))}
                 objectives={guestObjectives.filter(o => activeIds.has(o.id))}

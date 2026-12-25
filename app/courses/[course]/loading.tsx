@@ -1,4 +1,5 @@
 import { SiteHeader } from "@/components/finals/Shell";
+import { RouteLoadingStatus } from "@/components/finals/RouteStatus";
 
 const tabs = [0, 1, 2, 3];
 
@@ -12,7 +13,7 @@ export default function CourseLoading() {
         aria-busy="true"
         aria-label="Loading course workspace"
       >
-        <span className="sr-only" role="status">Loading course workspace…</span>
+        <RouteLoadingStatus label="Loading course workspace…" />
         <div className="skeleton-course-header" aria-hidden="true">
           <span className="skeleton-block skeleton-course-glyph" />
           <span className="skeleton-block skeleton-course-title" />
