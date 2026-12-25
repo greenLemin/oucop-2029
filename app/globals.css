@@ -4368,7 +4368,7 @@
   .exam-preferences select { min-height: 3rem; }
   .exam-preferences legend { margin-bottom: .45rem; }
   .exam-preferences .segmented-control { width: 100%; display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); background: var(--paper-raised); }
-  .exam-preferences .segmented-control button { justify-content: center; text-align: center; min-height: 2.5rem; padding: .45rem .55rem; line-height: 1.25; white-space: normal; }
+  .exam-preferences .segmented-control button { justify-content: center; text-align: center; min-height: var(--target-min); padding: .45rem .55rem; line-height: 1.25; white-space: normal; }
   .exam-preferences .timer-group { display: grid; gap: .35rem; }
   .exam-preferences .timer-hint { margin: 0; font-size: .8125rem; line-height: 1.35; color: var(--muted); }
   .launch-bar { display: grid; gap: .6rem; }
