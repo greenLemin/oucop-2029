@@ -3,7 +3,8 @@ import { findCourse } from "@/lib/finals/catalog";
 import { validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
 import { gradeAnswer, sanitizeAnswer } from "@/lib/finals/answers";
-import { db, errorResponse, FinalsError, isFinalsError, json, requireApiUser } from "@/lib/finals/db";
+import { db, errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
+import { readBoundedJson } from "@/lib/finals/request-body";
 import { verifyGuestExamArtifact } from "@/lib/finals/guest-ai";
 import { reviewSubmissionStatements } from "@/lib/finals/review-state";
 import type { AttemptState } from "@/lib/finals/types";
@@ -43,36 +44,15 @@ async function importAttemptId(userId: string, artifact: string, guestAttemptId:
   return stableUuid(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(userId + "\0attempt\0" + artifact + "\0" + guestAttemptId)));
 }
 
-async function boundedJson(request: Request) {
-  if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json") || !request.body)
-    throw new FinalsError("This action needs a JSON request.", 415);
-  const reader = request.body.getReader();
-  const decoder = new TextDecoder();
-  let body = "";
-  let size = 0;
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 2_000_000) {
-        await reader.cancel();
-        throw new FinalsError("This guest exam is too large to import.", 413);
-      }
-      body += decoder.decode(value, { stream: true });
-    }
-    try { return importBodySchema.parse(JSON.parse(body + decoder.decode())); }
-    catch (error) {
-      if (isFinalsError(error)) throw error;
-      throw new FinalsError("This guest exam import is invalid.", 400);
-    }
-  } finally { reader.releaseLock(); }
-}
-
 export async function POST(request: Request) {
   try {
     const user = await requireApiUser(request);
-    const { artifact: token, attempts = [] } = await boundedJson(request);
+    const { artifact: token, attempts = [] } = await readBoundedJson(request, {
+      maxBytes: 2_000_000,
+      tooLargeMessage: "This guest exam is too large to import.",
+      invalidMessage: "This guest exam import is invalid.",
+      schema: importBodySchema,
+    });
     const artifact = await verifyGuestExamArtifact(token);
     const catalog = findCourse(artifact.course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);

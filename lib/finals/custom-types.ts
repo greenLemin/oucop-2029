@@ -64,7 +64,16 @@ export function balancedObjectiveTargets(objectives: Objective[], total: number)
   const count = Math.max(0, Math.trunc(total));
   const base = Math.floor(count / objectives.length);
   const remainder = count % objectives.length;
-  return objectives.map(({ id }, index) => ({ id, target: base + (index < remainder ? 1 : 0) }));
+  // Distribute extra slots across lectures before assigning a second slot
+  // within any one lecture. Preserve the original order in the result.
+  const byTopic = new Map<string, number>();
+  const order = objectives.map(({ topic }, index) => {
+    const rank = byTopic.get(topic) ?? 0;
+    byTopic.set(topic, rank + 1);
+    return { index, rank };
+  }).sort((a, b) => a.rank - b.rank);
+  const extra = new Set(order.slice(0, remainder).map(({ index }) => index));
+  return objectives.map(({ id }, index) => ({ id, target: base + Number(extra.has(index)) }));
 }
 
 export function buildLimits(selection: Objective[], customOnly?: boolean) {
