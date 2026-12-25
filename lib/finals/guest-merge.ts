@@ -12,11 +12,13 @@ export type MergeErrorKind = "transient" | "permanent";
 export class TransientMergeError extends Error {
   readonly kind = "transient" as const;
   readonly status?: number;
+  readonly retryAfterMs?: number;
 
-  constructor(message: string, status?: number) {
+  constructor(message: string, status?: number, retryAfterMs?: number) {
     super(message);
     this.name = "TransientMergeError";
     this.status = status;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -49,7 +51,37 @@ export function isTransientHttpStatus(status: number): boolean {
   return status >= 400 && !PERMANENT_HTTP_STATUSES.has(status);
 }
 
-export function classifyHttpStatus(status: number): MergeErrorKind {
+export function parseRetryAfterMs(
+  headers: Pick<Headers, "get"> | null | undefined,
+  now: number = nowMs(),
+): number | undefined {
+  const raw = headers?.get("retry-after")?.trim();
+  if (!raw) return undefined;
+  if (/^\d+$/.test(raw)) {
+    const seconds = Number(raw);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(MAX_RETRY_COOLDOWN_MS, seconds * 1_000);
+    }
+  }
+  const parsedDate = Date.parse(raw);
+  if (Number.isFinite(parsedDate)) {
+    return Math.min(MAX_RETRY_COOLDOWN_MS, Math.max(0, parsedDate - now));
+  }
+  return undefined;
+}
+
+export function isRetryableConflict(
+  status: number,
+  headers?: Pick<Headers, "get"> | null,
+): boolean {
+  return status === 409 && parseRetryAfterMs(headers) !== undefined;
+}
+
+export function classifyHttpStatus(
+  status: number,
+  headers?: Pick<Headers, "get"> | null,
+): MergeErrorKind {
+  if (isRetryableConflict(status, headers)) return "transient";
   return isPermanentHttpStatus(status) ? "permanent" : "transient";
 }
 
@@ -57,6 +89,115 @@ export function computeRetryCooldownMs(attemptIndex: number): number {
   const safeIndex = Math.max(0, Math.floor(attemptIndex));
   if (safeIndex < RETRY_COOLDOWNS_MS.length) return RETRY_COOLDOWNS_MS[safeIndex];
   return Math.min(MAX_RETRY_COOLDOWN_MS, 1_000 * 4 ** safeIndex);
+}
+
+export function computeRetryDelayMs(attemptIndex: number, retryAfterMs?: number): number {
+  const backoffMs = computeRetryCooldownMs(attemptIndex);
+  if (retryAfterMs === undefined || !Number.isFinite(retryAfterMs)) return backoffMs;
+  const boundedRetryAfter = Math.min(MAX_RETRY_COOLDOWN_MS, Math.max(0, Math.round(retryAfterMs)));
+  return Math.max(backoffMs, boundedRetryAfter);
+}
+
+export type RetrySchedulerTimers = {
+  setTimeout: (fn: () => void, delayMs: number) => number;
+  clearTimeout: (id: number) => void;
+  now?: () => number;
+};
+
+export type GuestMergeRetryScheduler = {
+  cancel(): void;
+  reset(): void;
+  scheduleAfterFailure(retryAfterMs?: number): number | null;
+  scheduleOnOnline(): number | null;
+  dispose(): void;
+  getState(): {
+    needsRetry: boolean;
+    retries: number;
+    nextRetryAt: number;
+    hasTimer: boolean;
+    disposed: boolean;
+  };
+};
+
+export function createGuestMergeRetryScheduler(
+  onRetry: () => void,
+  options?: {
+    isRunning?: () => boolean;
+    maxRetries?: number;
+    timers?: RetrySchedulerTimers;
+  },
+): GuestMergeRetryScheduler {
+  const isRunning = options?.isRunning ?? (() => false);
+  const maxRetries = options?.maxRetries ?? MAX_AUTO_RETRIES;
+  const setTimer = options?.timers?.setTimeout ?? ((fn, ms) => window.setTimeout(fn, ms));
+  const clearTimer = options?.timers?.clearTimeout ?? ((id) => window.clearTimeout(id));
+  const getNow = options?.timers?.now ?? nowMs;
+
+  let needsRetry = false;
+  let retries = 0;
+  let nextRetryAt = 0;
+  let timerId: number | null = null;
+  let disposed = false;
+
+  const cancel = () => {
+    if (timerId !== null) {
+      clearTimer(timerId);
+      timerId = null;
+    }
+  };
+
+  const reset = () => {
+    cancel();
+    needsRetry = false;
+    retries = 0;
+    nextRetryAt = 0;
+  };
+
+  const armTimer = (delayMs: number): number | null => {
+    if (disposed || !needsRetry || retries >= maxRetries) return null;
+    cancel();
+    const safeDelay = Math.max(0, delayMs);
+    timerId = setTimer(() => {
+      timerId = null;
+      if (disposed || !needsRetry || isRunning() || retries >= maxRetries) return;
+      retries += 1;
+      onRetry();
+    }, safeDelay);
+    return safeDelay;
+  };
+
+  const scheduleAfterFailure = (retryAfterMs?: number): number | null => {
+    needsRetry = true;
+    const delayMs = computeRetryDelayMs(retries, retryAfterMs);
+    nextRetryAt = getNow() + delayMs;
+    return armTimer(delayMs);
+  };
+
+  const scheduleOnOnline = (): number | null => {
+    if (disposed || !needsRetry || isRunning() || retries >= maxRetries) return null;
+    const remaining = Math.max(0, nextRetryAt - getNow());
+    return armTimer(remaining);
+  };
+
+  const dispose = () => {
+    disposed = true;
+    cancel();
+  };
+
+  return {
+    cancel,
+    reset,
+    scheduleAfterFailure,
+    scheduleOnOnline,
+    dispose,
+    getState: () => ({
+      needsRetry,
+      retries,
+      nextRetryAt,
+      hasTimer: timerId !== null,
+      disposed,
+    }),
+  };
 }
 
 export type FingerprintItem = { id: string; updatedAt: number };
@@ -186,7 +327,7 @@ export function isGuestDraftContinuationExpired(continuation: string | undefined
 export type MergeJsonResult<T> =
   | { kind: "ok"; data: T }
   | { kind: "permanent"; status: number; message: string }
-  | { kind: "transient"; status?: number; message: string };
+  | { kind: "transient"; status?: number; message: string; retryAfterMs?: number };
 
 export type MergeJsonMessages = {
   networkError: string;
@@ -226,10 +367,13 @@ export async function postMergeJson<T>(
         ? (parsed as { error: string }).error
         : messages.fallbackError;
     const message = messages.suffix ? `${detail} ${messages.suffix}` : detail;
-    if (isPermanentHttpStatus(response.status)) {
+    if (classifyHttpStatus(response.status, response.headers) === "permanent") {
       return { kind: "permanent", status: response.status, message };
     }
-    return { kind: "transient", status: response.status, message };
+    const retryAfterMs = parseRetryAfterMs(response.headers);
+    return retryAfterMs !== undefined
+      ? { kind: "transient", status: response.status, message, retryAfterMs }
+      : { kind: "transient", status: response.status, message };
   }
 
   if (!jsonReadable) {

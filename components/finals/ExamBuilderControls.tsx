@@ -3,22 +3,13 @@
 import { useMemo, useState } from "react";
 import { flushSync } from "react-dom";
 import { Search } from "lucide-react";
+import {
+  commitNumericDraft,
+  numericDraftValue,
+  type NumericDraft,
+} from "@/lib/finals/exam-builder-state";
 import type { CustomFocus } from "@/lib/finals/custom-types";
 import type { Objective } from "@/lib/finals/types";
-
-export function commitBoundedInteger(
-  raw: string,
-  min: number,
-  max: number,
-  fallback: number,
-): number {
-  const trimmed = raw.trim();
-  if (!/^[+-]?\d+$/.test(trimmed)) return fallback;
-  const parsed = Number.parseInt(trimmed, 10);
-  if (!Number.isFinite(parsed)) return fallback;
-  const upper = Math.max(min, max);
-  return Math.max(min, Math.min(upper, parsed));
-}
 
 export function filterObjectivesByTopic(
   objectives: Objective[],
@@ -66,8 +57,8 @@ export function ExamBuilderControls({
   onCalculationsChange: (nextCalculations: number) => void;
 }) {
   const [focusSearch, setFocusSearch] = useState("");
-  const [totalDraft, setTotalDraft] = useState<string | null>(null);
-  const [calculationsDraft, setCalculationsDraft] = useState<string | null>(null);
+  const [totalDraft, setTotalDraft] = useState<NumericDraft | null>(null);
+  const [calcDraft, setCalcDraft] = useState<NumericDraft | null>(null);
   const topics = useMemo(
     () => [...new Set(objectives.map(({ topic }) => topic))],
     [objectives],
@@ -76,22 +67,22 @@ export function ExamBuilderControls({
   const safeLimit = Math.max(1, limit);
   const boundedTotal = Math.max(1, Math.min(total || 1, safeLimit));
   const boundedCalculations = Math.max(0, Math.min(calculations || 0, boundedTotal));
+  const totalValue = numericDraftValue(totalDraft, boundedTotal);
+  const calcValue = numericDraftValue(calcDraft, boundedCalculations);
 
   const commitTotal = () => {
-    if (totalDraft === null) return;
-    const next = commitBoundedInteger(totalDraft, 1, safeLimit, boundedTotal);
+    const committed = commitNumericDraft(totalDraft, boundedTotal, 1, safeLimit);
     setTotalDraft(null);
-    if (next !== boundedTotal) {
-      onTotalChange(next);
+    if (committed !== null && committed !== boundedTotal) {
+      onTotalChange(committed);
     }
   };
 
   const commitCalculations = () => {
-    if (calculationsDraft === null) return;
-    const next = commitBoundedInteger(calculationsDraft, 0, boundedTotal, boundedCalculations);
-    setCalculationsDraft(null);
-    if (next !== boundedCalculations) {
-      onCalculationsChange(next);
+    const committed = commitNumericDraft(calcDraft, boundedCalculations, 0, boundedTotal);
+    setCalcDraft(null);
+    if (committed !== null && committed !== boundedCalculations) {
+      onCalculationsChange(committed);
     }
   };
 
@@ -139,8 +130,10 @@ export function ExamBuilderControls({
             min={1}
             max={safeLimit}
             step={1}
-            value={totalDraft ?? String(boundedTotal)}
-            onChange={(event) => setTotalDraft(event.target.value)}
+            value={totalValue}
+            onChange={(event) => {
+              setTotalDraft({ synced: boundedTotal, value: event.target.value });
+            }}
             onBlur={commitTotal}
             onKeyDown={(event) => {
               if (event.key === "Enter" && !event.nativeEvent.isComposing) {
@@ -159,8 +152,10 @@ export function ExamBuilderControls({
               min={0}
               max={boundedTotal}
               step={1}
-              value={calculationsDraft ?? String(boundedCalculations)}
-              onChange={(event) => setCalculationsDraft(event.target.value)}
+              value={calcValue}
+              onChange={(event) => {
+                setCalcDraft({ synced: boundedCalculations, value: event.target.value });
+              }}
               onBlur={commitCalculations}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && !event.nativeEvent.isComposing) {
