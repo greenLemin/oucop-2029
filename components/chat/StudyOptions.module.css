@@ -181,11 +181,30 @@
 }
 
 .passages a,
+.passages button,
 .actions a {
   color: var(--accent-ink, inherit);
   font-weight: 600;
   text-decoration: underline;
   text-underline-offset: 2px;
+}
+
+.passages button {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.passages button:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 
 .actions a {

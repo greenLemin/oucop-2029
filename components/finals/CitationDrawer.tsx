@@ -19,6 +19,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  RotateCw,
   X,
 } from "lucide-react";
 import { Group as ResizablePanelGroup, Panel as ResizablePanel, Separator as ResizableSeparator } from "react-resizable-panels";
@@ -229,6 +230,8 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     key: string;
     message: string;
   } | null>(null);
+  const [pdfRetryKey, setPdfRetryKey] = useState(0);
+  const [pageTextRetryKey, setPageTextRetryKey] = useState(0);
   const [pageTextState, setPageTextState] = useState<{
     key: string;
     data?: PageTextResponse;
@@ -328,6 +331,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
 
   // Fetch indexed CoursePage text for Page text tab and 404 fallback
   useEffect(() => {
+    void pageTextRetryKey;
     if (!activeCitation) return;
     const controller = new AbortController();
     const requestDocKey = `${activeCitation.course}::${activeCitation.documentId}`;
@@ -379,7 +383,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
       });
 
     return () => controller.abort();
-  }, [activeCitation, currentPage]);
+  }, [activeCitation, currentPage, pageTextRetryKey]);
 
   const goToPage = useCallback(
     (next: number) => {
@@ -404,6 +408,30 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     },
     [docKey],
   );
+
+  const handleRetryPdf = useCallback(() => {
+    setPdfUnavailable(null);
+    setPdfRetryKey((n) => n + 1);
+    setTab("pdf");
+    window.requestAnimationFrame(() => {
+      pdfTabRef.current?.focus();
+    });
+  }, []);
+
+  const handleRetryPageText = useCallback(() => {
+    setPageTextState(null);
+    setPageTextRetryKey((n) => n + 1);
+    window.requestAnimationFrame(() => {
+      textTabRef.current?.focus();
+    });
+  }, []);
+
+  const handleSwitchToPageText = useCallback(() => {
+    setTab("text");
+    window.requestAnimationFrame(() => {
+      textTabRef.current?.focus();
+    });
+  }, []);
 
   const handleTotalPages = useCallback(
     (total: number) => {
@@ -519,25 +547,50 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
 
           <div className={styles.headerButtons}>
             <div className={styles.divider} aria-hidden="true" />
-            <a
-              href={downloadUrl}
-              download
-              className={styles.iconAction}
-              aria-label={`Download ${resolvedTitle}`}
-              title="Download PDF"
-            >
-              <Download size={16} aria-hidden="true" />
-            </a>
-            <a
-              href={pdfPageUrl}
-              target="_blank"
-              rel="noreferrer"
-              className={styles.iconAction}
-              aria-label={`Open ${resolvedTitle} in new tab`}
-              title="Open in new tab"
-            >
-              <ExternalLink size={16} aria-hidden="true" />
-            </a>
+            {activePdfUnavailable ? (
+              <>
+                <button
+                  type="button"
+                  disabled
+                  className={styles.iconAction}
+                  aria-label={`Download unavailable: ${resolvedTitle} PDF file is unavailable`}
+                  title="Download unavailable — PDF file is unavailable"
+                >
+                  <Download size={16} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  disabled
+                  className={styles.iconAction}
+                  aria-label={`Open in new tab unavailable: ${resolvedTitle} PDF file is unavailable`}
+                  title="Open in new tab unavailable — PDF file is unavailable"
+                >
+                  <ExternalLink size={16} aria-hidden="true" />
+                </button>
+              </>
+            ) : (
+              <>
+                <a
+                  href={downloadUrl}
+                  download
+                  className={styles.iconAction}
+                  aria-label={`Download ${resolvedTitle}`}
+                  title="Download PDF"
+                >
+                  <Download size={16} aria-hidden="true" />
+                </a>
+                <a
+                  href={pdfPageUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={styles.iconAction}
+                  aria-label={`Open ${resolvedTitle} in new tab`}
+                  title="Open in new tab"
+                >
+                  <ExternalLink size={16} aria-hidden="true" />
+                </a>
+              </>
+            )}
             <button
               ref={isDesktop ? desktopCloseButtonRef : closeButtonRef}
               type="button"
@@ -637,8 +690,20 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
       <div className={styles.stage}>
         {activePdfUnavailable && (
           <div className={styles.recoveryNotice} role="status">
-            <AlertCircle size={16} className={styles.recoveryIcon} aria-hidden="true" />
-            <span>{activePdfUnavailable.message}</span>
+            <div className={styles.recoveryContent}>
+              <AlertCircle size={16} className={styles.recoveryIcon} aria-hidden="true" />
+              <span>{activePdfUnavailable.message}</span>
+            </div>
+            <div className={styles.recoveryActions}>
+              <button
+                type="button"
+                className={styles.recoveryBtn}
+                onClick={handleRetryPdf}
+              >
+                <RotateCw size={14} aria-hidden="true" />
+                <span>Retry PDF</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -650,16 +715,37 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
           className={styles.pdfPanel}
         >
           {activePdfUnavailable ? (
-            <div className={styles.loadingState}>
-              Switch to <strong>Page text</strong> to read the indexed lecture slide.
+            <div className={styles.errorPanel}>
+              <p>
+                Switch to <strong>Page text</strong> to read the indexed lecture slide, or try loading the PDF again.
+              </p>
+              <div className={styles.errorPanelActions}>
+                <button
+                  type="button"
+                  className={styles.recoveryBtn}
+                  onClick={handleRetryPdf}
+                >
+                  <RotateCw size={14} aria-hidden="true" />
+                  <span>Retry PDF</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.recoveryBtnSecondary}
+                  onClick={handleSwitchToPageText}
+                >
+                  View Page text
+                </button>
+              </div>
             </div>
           ) : (
             <PdfPageCanvas
               pdfUrl={pdfBaseUrl}
               page={currentPage}
               zoom={zoom}
+              retryKey={pdfRetryKey}
               onTotalPages={handleTotalPages}
               onLoadError={handlePdfError}
+              onSwitchToPageText={handleSwitchToPageText}
             />
           )}
         </div>
@@ -680,7 +766,17 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
           {!activePageText ? (
             <p className={styles.textBody}>Loading indexed page text…</p>
           ) : activePageText.error ? (
-            <p className={styles.textBody}>{activePageText.error}</p>
+            <div className={styles.textErrorState} role="alert">
+              <p className={styles.textBody}>{activePageText.error}</p>
+              <button
+                type="button"
+                className={styles.recoveryBtn}
+                onClick={handleRetryPageText}
+              >
+                <RotateCw size={14} aria-hidden="true" />
+                <span>Retry</span>
+              </button>
+            </div>
           ) : activePageText.data?.text?.trim() ? (
             <pre className={styles.textBody}>
               <HighlightedPageText

@@ -1,8 +1,8 @@
 "use client";
 
 import { Check, FileText } from "lucide-react";
-import { sourceLink } from "@/lib/finals/links";
 import { bookletVersion, examDocumentId, isMockVersion, versionTitle } from "@/lib/finals/premade";
+import { CourseDocumentTrigger } from "./CourseDocumentTrigger";
 import { attemptLink } from "./client";
 import type { PracticeFormat, VersionActivity } from "@/lib/finals/types";
 
@@ -63,10 +63,18 @@ export function PremadePicker({ activity, course, versions, details, minutes, po
       {links.length > 0 && (
         <div className="button-row" role="group" aria-label={versionTitle(value) + " resources"}>
           {links.map(({ id, label }) => (
-            <a key={id} className="text-link" target="_blank" rel="noreferrer" aria-label={`Open ${label}`}
-              href={sourceLink(course, { documentId: id, page: null, label })}>
-              <FileText size={15} aria-hidden="true" />{label}
-            </a>
+            <CourseDocumentTrigger
+              key={id}
+              course={course}
+              documentId={id}
+              page={null}
+              label={label}
+              className="text-link"
+              aria-label={`Open ${label}`}
+            >
+              <FileText size={15} aria-hidden="true" />
+              {label}
+            </CourseDocumentTrigger>
           ))}
         </div>
       )}

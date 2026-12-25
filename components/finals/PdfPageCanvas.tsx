@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { AlertCircle, RotateCw } from "lucide-react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { clampPageNumber } from "@/lib/finals/citation-navigation";
 import styles from "./CitationDrawer.module.css";
@@ -20,14 +21,18 @@ export function PdfPageCanvas({
   pdfUrl,
   page,
   zoom,
+  retryKey = 0,
   onTotalPages,
   onLoadError,
+  onSwitchToPageText,
 }: {
   pdfUrl: string;
   page: number;
   zoom: number;
+  retryKey?: number;
   onTotalPages: (total: number) => void;
   onLoadError: (error: PdfLoadError) => void;
+  onSwitchToPageText?: () => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -35,6 +40,7 @@ export function PdfPageCanvas({
   const onLoadErrorRef = useRef(onLoadError);
   const [loaded, setLoaded] = useState<LoadedDocument | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [renderRetryKey, setRenderRetryKey] = useState(0);
   const [containerWidth, setContainerWidth] = useState(560);
 
   useEffect(() => {
@@ -57,6 +63,7 @@ export function PdfPageCanvas({
   }, []);
 
   useEffect(() => {
+    void retryKey;
     let active = true;
     const controller = new AbortController();
     let loadingTask: PDFDocumentLoadingTask | null = null;
@@ -120,11 +127,12 @@ export function PdfPageCanvas({
         void loadingTask.destroy();
       }
     };
-  }, [pdfUrl]);
+  }, [pdfUrl, retryKey]);
 
   const activeDoc = loaded?.url === pdfUrl ? loaded.pdf : null;
 
   useEffect(() => {
+    void renderRetryKey;
     if (!activeDoc) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -178,7 +186,7 @@ export function PdfPageCanvas({
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [activeDoc, page, zoom, containerWidth]);
+  }, [activeDoc, page, zoom, containerWidth, renderRetryKey]);
 
   const isLoading = !activeDoc;
 
@@ -191,7 +199,32 @@ export function PdfPageCanvas({
       )}
       {renderError && (
         <div className={styles.recoveryNotice} role="alert">
-          {renderError}
+          <div className={styles.recoveryContent}>
+            <AlertCircle size={16} className={styles.recoveryIcon} aria-hidden="true" />
+            <span>{renderError}</span>
+          </div>
+          <div className={styles.recoveryActions}>
+            <button
+              type="button"
+              className={styles.recoveryBtn}
+              onClick={() => {
+                setRenderError(null);
+                setRenderRetryKey((n) => n + 1);
+              }}
+            >
+              <RotateCw size={14} aria-hidden="true" />
+              <span>Retry</span>
+            </button>
+            {onSwitchToPageText && (
+              <button
+                type="button"
+                className={styles.recoveryBtnSecondary}
+                onClick={onSwitchToPageText}
+              >
+                Page text
+              </button>
+            )}
+          </div>
         </div>
       )}
       <canvas

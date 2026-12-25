@@ -36,3 +36,78 @@ export function parseCoursePdfHref(href: string | null | undefined): ParsedCours
     return null;
   }
 }
+
+export type CourseDocumentTargetInput =
+  | {
+      course: string;
+      documentId: string;
+      page?: number | null;
+      label?: string;
+      highlightQuery?: string;
+      href?: undefined;
+    }
+  | {
+      href: string;
+      label?: string;
+      highlightQuery?: string;
+      course?: undefined;
+      documentId?: undefined;
+      page?: undefined;
+    };
+
+export type ResolvedCourseDocumentTarget =
+  | {
+      kind: "citation";
+      request: {
+        course: string;
+        documentId: string;
+        page: number | null;
+        label?: string;
+        highlightQuery?: string;
+      };
+    }
+  | {
+      kind: "external";
+      href: string;
+    };
+
+export function resolveCourseDocumentTarget(
+  input: CourseDocumentTargetInput,
+): ResolvedCourseDocumentTarget {
+  if ("course" in input && typeof input.course === "string" && typeof input.documentId === "string") {
+    const page =
+      typeof input.page === "number" && Number.isInteger(input.page) && input.page > 0
+        ? input.page
+        : null;
+    return {
+      kind: "citation",
+      request: {
+        course: input.course,
+        documentId: input.documentId,
+        page,
+        label: input.label,
+        highlightQuery: input.highlightQuery,
+      },
+    };
+  }
+
+  const parsed = parseCoursePdfHref(input.href);
+  if (parsed) {
+    return {
+      kind: "citation",
+      request: {
+        course: parsed.course,
+        documentId: parsed.documentId,
+        page: parsed.page,
+        label: input.label,
+        highlightQuery: input.highlightQuery,
+      },
+    };
+  }
+
+  return {
+    kind: "external",
+    href: input.href ?? "",
+  };
+}
+

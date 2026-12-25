@@ -11,7 +11,7 @@ import {
   mergeDocumentTotal,
   nextCitationTab,
 } from "../lib/finals/citation-navigation";
-import { parseCoursePdfHref } from "../lib/finals/links";
+import { parseCoursePdfHref, resolveCourseDocumentTarget } from "../lib/finals/links";
 import {
   pdfObjectKey,
   servePdfFromBucket,
@@ -55,6 +55,69 @@ assert.equal(parseCoursePdfHref("/courses/pharmacokinetics"), null);
 assert.equal(parseCoursePdfHref("javascript:alert(1)"), null);
 assert.equal(parseCoursePdfHref(""), null);
 assert.equal(parseCoursePdfHref(null), null);
+
+assert.deepEqual(
+  resolveCourseDocumentTarget({
+    course: "pharmacokinetics",
+    documentId: "pk-exam-a",
+    page: 3,
+    label: "Exam PDF",
+  }),
+  {
+    kind: "citation",
+    request: {
+      course: "pharmacokinetics",
+      documentId: "pk-exam-a",
+      page: 3,
+      label: "Exam PDF",
+      highlightQuery: undefined,
+    },
+  },
+);
+assert.deepEqual(
+  resolveCourseDocumentTarget({
+    course: "pharmacokinetics",
+    documentId: "pk-exam-a",
+    page: 0,
+    label: "Exam PDF",
+  }),
+  {
+    kind: "citation",
+    request: {
+      course: "pharmacokinetics",
+      documentId: "pk-exam-a",
+      page: null,
+      label: "Exam PDF",
+      highlightQuery: undefined,
+    },
+  },
+);
+assert.deepEqual(
+  resolveCourseDocumentTarget({
+    href: "/api/finals/pharmacokinetics/file/pk-lecture-1#page=4",
+    label: "Lecture 1",
+  }),
+  {
+    kind: "citation",
+    request: {
+      course: "pharmacokinetics",
+      documentId: "pk-lecture-1",
+      page: 4,
+      label: "Lecture 1",
+      highlightQuery: undefined,
+    },
+  },
+);
+assert.deepEqual(
+  resolveCourseDocumentTarget({
+    href: "https://fda.gov/drugs/example",
+    label: "FDA Guidance",
+  }),
+  {
+    kind: "external",
+    href: "https://fda.gov/drugs/example",
+  },
+);
 
 assert.equal(formatCitationLabel("Lecture 5 · p. 12", 12), "Lecture 5 · p. 12");
 assert.equal(formatCitationLabel("Lecture 5 (#page=12)", null), "Lecture 5 · p. 12");

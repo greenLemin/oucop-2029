@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Check } from "lucide-react";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { DocumentSummary, Objective } from "@/lib/finals/types";
-import { sourceLink } from "@/lib/finals/links";
+import { CourseDocumentTrigger } from "./CourseDocumentTrigger";
 import styles from "./ExamBlueprint.module.css";
 
 type BlueprintSettings = CustomSettings & { preset?: string; difficulty?: "foundational" | "applied" | "challenging" | "mixed"; documentIds?: string[] };
@@ -101,7 +101,15 @@ export function ExamBlueprint({ course, documents, coverage, total, calculations
       <div className={styles.documents}>
         {filtered.map((document) => <div key={document.id}>
           <label><input type="checkbox" checked={selected.includes(document.id)} onChange={() => onChange({ ...settings, preset: "custom", documentIds: selected.includes(document.id) ? selected.filter((id) => id !== document.id) : [...selected, document.id] } as BlueprintSettings)} /> <span>{document.title}<small>{document.group}</small></span></label>
-          <a href={sourceLink(course, { documentId: document.id, page: null, label: document.title })} target="_blank" rel="noreferrer" aria-label={`Open ${document.title}`}>Open</a>
+          <CourseDocumentTrigger
+            course={course}
+            documentId={document.id}
+            page={null}
+            label={document.title}
+            aria-label={`Open ${document.title}`}
+          >
+            Open
+          </CourseDocumentTrigger>
         </div>)}
         {!filtered.length && <p>No matching teaching materials.</p>}
       </div>

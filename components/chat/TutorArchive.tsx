@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Archive, Trash2 } from "lucide-react";
 import { getData, postData, messageFrom } from "@/components/finals/client";
 import { ModalDialog } from "@/components/finals/ConfirmDialog";
+import { CourseDocumentTrigger } from "@/components/finals/CourseDocumentTrigger";
 import { deleteGuestTutorChat, getGuestTutorChat, listGuestTutorChats } from "@/lib/finals/guest-store";
-import { sourceLink } from "@/lib/finals/links";
 import type { TutorMessage, TutorState, TutorSummary } from "@/lib/finals/types";
 
 function plainText(message: TutorMessage) {
@@ -29,6 +29,7 @@ export function TutorArchive({ course, signedIn, onContinue }: { course: string;
   const [open, setOpen] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const archiveTriggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let active = true;
@@ -65,7 +66,7 @@ export function TutorArchive({ course, signedIn, onContinue }: { course: string;
 
   if (!entries.length && !error) return null;
   return <>
-    <button type="button" className="chat-status-btn" onClick={() => { setOpen(true); setSelected(undefined); }}><Archive size={16} /> Earlier tutor chats</button>
+    <button ref={archiveTriggerRef} type="button" className="chat-status-btn" onClick={() => { setOpen(true); setSelected(undefined); }}><Archive size={16} /> Earlier tutor chats</button>
     <ModalDialog open={open} title={selected?.title || "Earlier tutor chats"} onClose={() => setOpen(false)} wide>
       {error && <p role="alert">{error}</p>}
       {selected ? <>
@@ -76,7 +77,17 @@ export function TutorArchive({ course, signedIn, onContinue }: { course: string;
           {message.citations?.map(({ source, id, text }) => <details key={id}>
             <summary>{source.label}</summary>
             <p>{text}</p>
-            <a className="text-link" href={sourceLink(course, source)} target="_blank" rel="noreferrer">Open source</a>
+            <CourseDocumentTrigger
+              course={course}
+              documentId={source.documentId}
+              page={source.page}
+              label={source.label}
+              className="text-link"
+              onBeforeOpen={() => setOpen(false)}
+              returnFocusRef={archiveTriggerRef}
+            >
+              Open source
+            </CourseDocumentTrigger>
           </details>)}
         </article>)}
         <button type="button" className="chat-btn-primary" onClick={() => { onContinue(transcript(selected)); setOpen(false); }}>Continue in a new chat</button>
