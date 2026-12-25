@@ -117,8 +117,8 @@ export async function POST(request: Request, context: Context) {
         if(row.revision!==action.revision)
           throw new FinalsError("This exam changed. Refresh and try again.",409);
         const original=buildState(row);
-        if(action.action==="shorten" && (row.status!=="paused" || original.pause?.kind!=="evidence" || !original.questions.length))
-          throw new FinalsError("Only a source-limited draft with generated questions can be kept as a partial exam.",409);
+        if(action.action==="shorten" && (row.status==="ready" || original.questions.length>=original.settings.total || !original.questions.length))
+          throw new FinalsError("Only an unfinished draft with generated questions can be kept as a partial exam.",409);
         if(action.action==="replace" && row.status!=="ready")
           throw new FinalsError("Finish building this exam before replacing a question.",409);
         const state=copyExam(original.settings,original.questions,action.action==="replace"?action.number:undefined);
