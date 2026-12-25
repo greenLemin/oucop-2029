@@ -4472,23 +4472,23 @@
     border-top: 1px solid var(--line); gap: .15rem;
   }
   .ledger-heading .history-link { font-size: .875rem; min-height: 2.75rem; display: inline-flex; align-items: center; }
-  .exam-summary .version-attempt { text-decoration: underline; text-underline-offset: .2rem; }
   .exam-preferences {
-    display: grid; grid-area: 1 / 2 / 3 / 3; gap: 1.1rem; padding: 1.25rem;
+    display: grid; grid-area: 1 / 2 / 3 / 3; gap: 1.25rem; padding: 1.25rem;
     grid-template-columns: minmax(0, 1fr); align-content: space-between;
     background: var(--surface-subtle); border-radius: var(--radius);
   }
+  .exam-preference-fields { display: grid; gap: 1rem; }
   .exam-preferences .field { display: grid; gap: .45rem; }
   .exam-preferences select { min-height: 3rem; }
   .exam-preferences legend { margin-bottom: .45rem; }
   .exam-preferences .segmented-control { width: 100%; display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); background: var(--paper-raised); }
-  .exam-preferences button { justify-content: center; text-align: center; padding: .35rem; }
-  .exam-preferences .mode-control button { display: grid; gap: .15rem; justify-items: start; text-align: left; padding: .5rem .65rem; line-height: 1.25; white-space: normal; }
-  .exam-preferences .mode-title { font-size: .875rem; font-weight: 600; }
-  .exam-preferences .mode-hint { font-size: .75rem; font-weight: 400; color: var(--muted); }
+  .exam-preferences .segmented-control button { justify-content: center; text-align: center; min-height: var(--target-min); padding: .45rem .55rem; line-height: 1.25; white-space: normal; }
+  .exam-preferences .timer-group { display: grid; gap: .35rem; }
+  .exam-preferences .timer-hint { margin: 0; font-size: .8125rem; line-height: 1.35; color: var(--muted); }
   .launch-bar { display: grid; gap: .6rem; }
   .launch-bar .button { width: 100%; min-height: 3rem; font-size: 1rem; white-space: normal; }
   .launch-bar .button.secondary { min-height: 2.75rem; font-size: .9375rem; }
+  .launch-bar .launch-note { margin: .15rem 0 0; font-size: .8125rem; line-height: 1.35; color: var(--muted); text-align: center; }
   .ai-workspace .panel p { margin: .4rem 0 1rem; }
   .course-page :is(button, a, input, summary, select, textarea, [tabindex]) {
     scroll-margin-block-start: calc(var(--sticky-header-offset) + 0.75rem);
@@ -4527,9 +4527,8 @@
     .resume .button { font-size: .875rem; padding-inline: .625rem; max-width: 42%; white-space: normal; }
     .practice-primary .version-card { min-height: 2.75rem; gap: .15rem; }
     .practice-primary .version-card svg { width: .8rem; }
-    .exam-preferences button { font-size: .875rem; }
+    .exam-preferences .segmented-control button { font-size: .875rem; }
     .exam-summary .button-row { column-gap: .7rem; }
-    .exam-summary .button-row:has(.version-attempt) svg { display: none; }
     .practice-primary .exam-summary { gap: 0; }
     .practice-primary .form-stack { gap: .75rem; }
   }
@@ -4581,14 +4580,37 @@
 }
 
 @layer components {
-  /* --- Route Error Boundaries --- */
+  /* --- Route Error Boundaries & Status --- */
   .route-error-panel {
     margin-top: 1.5rem;
-    padding: clamp(1.5rem, 3.2vw, 2.5rem);
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .route-error-alert {
+    display: flex;
+    align-items: flex-start;
+    gap: .65rem;
+    padding: .8rem clamp(1.25rem, 3vw, 2rem);
+    background: var(--danger-bg);
+    border-bottom: 1px solid var(--line);
+    color: var(--danger);
+    font-size: .875rem;
+    line-height: 1.45;
+  }
+
+  .route-error-alert p {
+    margin: 0;
+  }
+
+  .route-error-alert-icon {
+    flex: none;
+    margin-top: .1rem;
   }
 
   .route-error-inner {
-    max-width: 36rem;
+    max-width: 40rem;
+    padding: clamp(1.5rem, 3.2vw, 2.5rem);
     text-align: left;
   }
 
@@ -4637,6 +4659,33 @@
   .route-error-link:hover {
     text-decoration: underline;
     text-underline-offset: .25em;
+  }
+
+  .route-loading-status {
+    margin: 0 0 1rem;
+    color: var(--muted);
+    font-size: .92rem;
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .auth-outage-notice {
+    margin-block: 1rem;
+  }
+
+  .auth-outage-copy {
+    display: inline-flex;
+    align-items: flex-start;
+    gap: .55rem;
+    padding-block: .4rem;
+    color: var(--danger);
+    font-size: .9rem;
+    line-height: 1.45;
+  }
+
+  .auth-outage-icon {
+    flex: none;
+    margin-top: .15rem;
   }
 
   /* --- Route Loading Skeletons --- */

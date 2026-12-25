@@ -13,6 +13,10 @@ import { courseApi, courseLink } from "@/lib/finals/links";
 import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
 import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
+import {
+  classifyStudySyncStatus,
+  resolveFollowUpAction,
+} from "./tutor-status";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { AppearanceControl } from "@/components/finals/Appearance";
 import { uploadExtraction, videoDuration } from "./extract";
@@ -52,8 +56,6 @@ import {
   upsertBranches,
 } from "./reconciliation";
 import "./chat.css";
-import "katex/dist/katex.min.css";
-import "highlight.js/styles/github.css";
 
 type ThreadDraft = {
   text: string;
@@ -261,6 +263,9 @@ export function ChatDesk({
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   const [text, setText] = useState("");
+  const [pendingFollowPrompt, setPendingFollowPrompt] = useState<string | null>(
+    null,
+  );
   const [search, setSearch] = useState("");
   const [errorState, setErrorState] = useState<ErrorState | null>(null);
   const error = errorState?.message ?? "";
@@ -506,6 +511,7 @@ export function ChatDesk({
   ) => {
     draftBaselineRef.current = forKey;
     draftDirtyRef.current = false;
+    setPendingFollowPrompt(null);
     if (draft) {
       setText(draft.text);
       setFiles(draft.files);
@@ -1605,13 +1611,17 @@ export function ChatDesk({
   const hasVerifiedModel = models.some((m) => m.status === "verified");
   const mobileOpen = isMobile && mobileHistoryOpen;
   const deskItems = desk.items;
+  const deskItemsById = desk.itemsById;
   const deskStatus = desk.status;
   const deskReady = desk.ready;
+  const studySyncStatus = classifyStudySyncStatus(deskStatus);
+  const showStudySyncBanner = Boolean(tutor) && studySyncStatus.visible;
   const library = useMemo(
     () =>
       tutor && current && courseHref
         ? {
             items: deskItems,
+            itemsById: deskItemsById,
             status: deskStatus,
             ready: deskReady,
             save: (item: Parameters<typeof deskRef.current.save>[0]) =>
@@ -1623,7 +1633,7 @@ export function ChatDesk({
             review: courseHref + "?view=review",
           }
         : undefined,
-    [tutor, current, courseHref, deskItems, deskStatus, deskReady],
+    [tutor, current, courseHref, deskItems, deskItemsById, deskStatus, deskReady],
   );
   const showTopbar = !embedded || isMobile || desktopHistoryCollapsed || Boolean(current);
   const ShellTag = embedded ? "div" : "main";
@@ -1774,9 +1784,14 @@ export function ChatDesk({
         <ChatMessageList
           library={library}
           onFollow={(prompt) => {
+            if (resolveFollowUpAction(text, prompt) === "confirm") {
+              setPendingFollowPrompt(prompt);
+              return;
+            }
+            setPendingFollowPrompt(null);
             markDraftEdited();
-            setPreferences(initialPreferences());
             setText(prompt);
+            setFocusSignal((n) => n + 1);
           }}
           tutor={tutor}
           contextLabel={studyContext?.label}
@@ -1835,11 +1850,13 @@ export function ChatDesk({
             }
           }}
           onStarterClick={(prompt) => {
+            setPendingFollowPrompt(null);
             markDraftEdited();
             setText(prompt);
             setFocusSignal((n) => n + 1);
           }}
           onEdit={(m) => {
+            setPendingFollowPrompt(null);
             markDraftEdited();
             setStudyContext(m.studyContext);
             setText(m.text);
@@ -1879,6 +1896,62 @@ export function ChatDesk({
               }}><X size={16} /></button>
           </div>
         )}
+        {showStudySyncBanner && (
+          <div
+            className={
+              "chat-study-sync-banner" +
+              (studySyncStatus.tone === "caution"
+                ? " is-caution"
+                : studySyncStatus.tone === "error"
+                  ? " is-error"
+                  : "")
+            }
+            role="status"
+          >
+            <span className="chat-study-sync-text">{deskStatus}</span>
+            {studySyncStatus.retryable && (
+              <button
+                type="button"
+                className="chat-btn-secondary chat-study-sync-retry"
+                onClick={desk.retry}
+              >
+                Retry sync
+              </button>
+            )}
+          </div>
+        )}
+        {pendingFollowPrompt && text.trim() && (
+          <div className="chat-follow-confirm" role="status">
+            <span className="chat-follow-confirm-text">
+              Replace your unsent draft with &ldquo;{pendingFollowPrompt}&rdquo;?
+            </span>
+            <div className="chat-follow-confirm-actions">
+              <button
+                type="button"
+                className="chat-btn-primary"
+                onClick={() => {
+                  const nextPrompt = pendingFollowPrompt;
+                  setPendingFollowPrompt(null);
+                  markDraftEdited();
+                  setText(nextPrompt);
+                  setFocusSignal((n) => n + 1);
+                }}
+              >
+                Replace draft
+              </button>
+              <button
+                type="button"
+                className="chat-btn-secondary"
+                onClick={() => {
+                  setPendingFollowPrompt(null);
+                  setFocusSignal((n) => n + 1);
+                }}
+              >
+                Keep editing
+              </button>
+            </div>
+          </div>
+        )}
         <StudyOptions
           value={preferences}
           set={(value) => {
@@ -1893,10 +1966,14 @@ export function ChatDesk({
           courseTitle={tutor?.title}
           text={text}
           onTextChange={(value) => {
+            if (!value.trim()) setPendingFollowPrompt(null);
             setText(value);
             markDraftEdited();
           }}
-          onSend={() => void send(editing ? { editId: editing } : {})}
+          onSend={() => {
+            setPendingFollowPrompt(null);
+            void send(editing ? { editId: editing } : {});
+          }}
           onStop={stop}
           busy={busy}
           status={status}
@@ -1913,6 +1990,7 @@ export function ChatDesk({
           canSend={canSend}
           editing={Boolean(editing)}
           onCancelEdit={() => {
+            setPendingFollowPrompt(null);
             draftDirtyRef.current = false;
             clearDraftFor(draftKey(current?.id));
             setEditing(null);
