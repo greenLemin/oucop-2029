@@ -48,7 +48,7 @@ type MessageState = {
   status: string;
   citations: string;
   usage: string | null;
-  quizEligible: number;
+  quizEligible: number | null;
   payload: string;
 };
 
@@ -102,7 +102,7 @@ type FixtureState = {
   fetchCalls: string[];
   r2Gets: string[];
   batchLog: string[][];
-  providerMode: "fast" | "slow" | "deferredComplete";
+  providerMode: "fast" | "slow" | "deferredComplete" | "slowCited" | "interruptCited";
   pendingSaves: number;
   lookupChunkQueries: number;
   cancelPolls: number;
@@ -439,7 +439,15 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     return ok([], 1);
   }
   if (sql.startsWith("INSERT INTO chat_messages") && sql.includes("'user'")) {
-    const [id, threadId, parentId, , text, payload] = args;
+    const [id, threadId, parentId, , text, payload, , owner, runId] = args;
+    const thread = state.threads.get(String(threadId));
+    if (
+      !thread ||
+      thread.owner !== String(owner) ||
+      thread.activeRunId !== String(runId) ||
+      state.runs.has(String(runId))
+    )
+      return ok([], 0);
     state.messages.set(String(id), {
       id: String(id),
       threadId: String(threadId),
@@ -455,14 +463,22 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     return ok([], 1);
   }
   if (sql.startsWith("INSERT INTO chat_messages") && sql.includes("'assistant'")) {
-    const [id, threadId, parentId, , status] = args;
+    const [id, threadId, parentId, , , owner, runId] = args;
+    const thread = state.threads.get(String(threadId));
+    if (
+      !thread ||
+      thread.owner !== String(owner) ||
+      thread.activeRunId !== String(runId) ||
+      state.runs.has(String(runId))
+    )
+      return ok([], 0);
     state.messages.set(String(id), {
       id: String(id),
       threadId: String(threadId),
       parentId: parentId ? String(parentId) : null,
       role: "assistant",
       text: "",
-      status: status ? String(status) : "pending",
+      status: "pending",
       citations: "[]",
       usage: null,
       quizEligible: 0,
@@ -471,9 +487,15 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     return ok([], 1);
   }
   if (sql.startsWith("INSERT INTO chat_runs")) {
-    const [id, threadId, owner, assistantId, , updatedAt, , , payload] = args;
+    const [id, threadId, owner, assistantId, , updatedAt, , , payload, , , runId] = args;
     const thread = state.threads.get(String(threadId));
-    if (!thread || thread.owner !== String(owner) || thread.activeRunId !== String(id)) return ok([], 0);
+    if (
+      !thread ||
+      thread.owner !== String(owner) ||
+      thread.activeRunId !== String(runId) ||
+      state.runs.has(String(runId))
+    )
+      return ok([], 0);
     state.runs.set(String(id), {
       id: String(id),
       threadId: String(threadId),
@@ -485,6 +507,7 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     });
     return ok([], 1);
   }
+  if (sql.startsWith("INSERT INTO chat_quizzes")) return ok([], 1);
   if (sql.startsWith("INSERT INTO chat_history_vectors")) return ok([], 1);
   if (sql.startsWith("INSERT INTO chat_message_reasoning")) return ok([], 1);
   if (sql.startsWith("UPDATE chat_messages SET text=")) {
@@ -497,19 +520,18 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     message.status = status === "complete" && run.status === "cancelling" ? "cancelled" : String(status);
     message.citations = String(citations);
     message.usage = usage ? String(usage) : null;
-    message.quizEligible = Number(quizEligible);
+    message.quizEligible = quizEligible === null ? null : Number(quizEligible);
     if (status === "pending") state.pendingSaves++;
     if (sql.includes("RETURNING")) return ok([messageColumnsRow(message)], 1);
     return ok([], 1);
   }
-  if (sql.startsWith("UPDATE chat_messages SET quiz_eligible=")) {
-    const [quizEligible, assistantId, threadId] = args;
-    const message = state.messages.get(String(assistantId));
+  if (sql.startsWith("UPDATE chat_messages SET quiz_eligible=?")) {
+    const [eligible, messageId, threadId] = args;
+    const message = state.messages.get(String(messageId));
     if (!message || message.threadId !== String(threadId) || message.status !== "complete") return ok([], 0);
-    message.quizEligible = Number(quizEligible);
+    message.quizEligible = Number(eligible);
     return ok([], 1);
   }
-  if (sql.startsWith("INSERT INTO chat_quizzes")) return ok([], 1);
   if (sql.startsWith("UPDATE chat_runs SET status=CASE")) {
     const [status, , now, runId, ownerId, threadId] = args;
     const run = state.runs.get(String(runId));
@@ -541,12 +563,14 @@ function decodeCompiledStatement(statement: { query: string; args?: unknown[] })
   const sourceArgs = Array.isArray(statement.args) ? statement.args : [];
   const sql = String(statement.query)
     .replace(/\(\$1->>?(\d+)\)(?:::bigint)?/g, (_match, index) => {
-      values.push(sourceArgs[Number(index)]);
+      const position = Number(index);
+      while (values.length <= position) values.push(sourceArgs[values.length]);
       return "?";
     })
     .replace(/\bAS "([A-Za-z0-9_]+)"/g, "AS $1")
     .trim()
     .replace(/\s+/g, " ");
+  while (values.length < sourceArgs.length) values.push(sourceArgs[values.length]);
   return { sql, args: values };
 }
 
@@ -618,9 +642,9 @@ const bundled = await build({
     contents: `
       export { startRun } from './lib/chat/runs';
       export { beginRun, cancelRun } from './lib/chat/store';
-      export { clearCapabilityCache } from './lib/chat/models';
-      export { database } from './db/index';
       export { runWithWaitUntil } from './lib/worker-context';
+      export { database } from './db/index';
+      export { clearCapabilityCache } from './lib/chat/models';
       export { manifestDigest } from './lib/finals/corpus';
       export { selectDeterministicVectorShards } from './lib/chat/retrieval';
       export { admitProviderCall, releaseProviderCall } from './lib/finals/ai-admission';
@@ -695,13 +719,13 @@ try {
     startRun,
     beginRun,
     cancelRun,
-    clearCapabilityCache,
-    database,
-    runWithWaitUntil,
     manifestDigest,
     selectDeterministicVectorShards,
     admitProviderCall,
     releaseProviderCall,
+    runWithWaitUntil,
+    database,
+    clearCapabilityCache,
     runWithSubrequestBudget,
     subrequestCount,
     trackSubrequest,
@@ -716,13 +740,13 @@ try {
     startRun(request: Request, owner: string, threadId: string, options: Record<string, unknown>, tutor?: Record<string, unknown>): Promise<Response>;
     beginRun(owner: string, threadId: string, input: Record<string, unknown>, existingThread?: unknown, guest?: boolean, beforeWrite?: () => Promise<void>): Promise<unknown>;
     cancelRun(owner: string, threadId: string, runId: string): Promise<void>;
-    clearCapabilityCache(): void;
-    database(): unknown;
-    runWithWaitUntil<T>(waitUntilFn: (p: Promise<unknown>) => void, fn: () => T): T;
     manifestDigest(data: unknown): Promise<string>;
     selectDeterministicVectorShards<T>(shards: readonly T[], limit?: number): T[];
     admitProviderCall(input: { user: string; pool: string; clientIp?: string }): Promise<string>;
     releaseProviderCall(callId: string): Promise<void>;
+    runWithWaitUntil<T>(waitUntilFn: (promise: Promise<unknown>) => void, fn: () => T): T;
+    database(): unknown;
+    clearCapabilityCache(): void;
     runWithSubrequestBudget<T>(fn: () => T): T;
     subrequestCount(): number;
     trackSubrequest(count?: number): void;
@@ -803,6 +827,35 @@ try {
                 /* already closed */
               }
             }, { once: true });
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }
+      if (state.providerMode === "slowCited") {
+        const signal = init?.signal ?? null;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `data: ${JSON.stringify({ choices: [{ delta: { content: "Partial dosing rule [S1, S2] " }, finish_reason: null }] })}\n\n`,
+            ));
+            signal?.addEventListener("abort", () => {
+              try {
+                controller.error(new DOMException("Aborted", "AbortError"));
+              } catch {
+                /* already closed */
+              }
+            }, { once: true });
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }
+      if (state.providerMode === "interruptCited") {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(encoder.encode(
+              `data: ${JSON.stringify({ choices: [{ delta: { content: "Interrupted dosing note [S1, S2]" }, finish_reason: null }] })}\n\n`,
+            ));
+            controller.close();
           },
         });
         return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
@@ -990,12 +1043,13 @@ try {
           assert.ok(!body.includes("event: error"), `${input.label}: stream errored: ${body.slice(-500)}`);
           assert.ok(body.includes("event: done"), `${input.label}: stream did not complete`);
           state.lastBody = body;
-          await Promise.allSettled(waitUntilPromises);
           budgetFinal = subrequestCount();
           actualOutbound = state.outbound;
         });
       },
     );
+    // Background eligibility/indexing must settle before the next turn resets counters.
+    await Promise.allSettled(waitUntilPromises);
     assert.ok(actualOutbound > 0);
     assert.equal(budgetFinal, actualOutbound, `${input.label}: real instrumentation count must match actual outbound requests`);
     assert.ok(actualOutbound < SUBREQUEST_LIMIT, `${input.label}: ${actualOutbound} subrequests must stay below 50`);
@@ -1429,39 +1483,48 @@ try {
     }) as unknown as typeof setTimeout;
     globalThis.setTimeout = scaledSetTimeout;
     try {
-      await runWithSubrequestBudget(async () => {
-        const callId = await admitProviderCall({ user: owner, pool: "tutor" });
-        const request = new Request("https://example.test/api/chat/runs", { method: "POST", body: JSON.stringify({ id: runId }) });
-        const response = await startRun(
-          request,
-          owner,
-          threadId,
-          {
-            id: runId,
-            text: "Explain the unique evidence marker",
-            model: "deepseek",
-            effort: "low",
-          },
-          { course: course.id, title: `Course ${course.id}`, user: "owner-race", guest: false },
-        );
-        const bodyPromise = response.text();
-        await releaseProviderCall(callId);
-        const deadline = Date.now() + 2_000;
-        while (Date.now() < deadline && state.deferredPendingStarted < 1) {
-          await new Promise((resolve) => realSetTimeout(resolve, 5));
-        }
-        assert.ok(state.deferredPendingStarted >= 1, "in-flight pending heartbeat should start");
-        assert.equal(state.completeSavesSent, 0, "complete save must wait for in-flight heartbeat");
-        state.finishProvider?.();
-        await new Promise((resolve) => realSetTimeout(resolve, 60));
-        assert.equal(state.completeSavesSent, 0, "finalization awaits deferred heartbeat");
-        state.releaseDeferredPending?.();
-        const body = await bodyPromise;
-        assert.ok(!body.includes("event: error"), "deferred heartbeat must not emit a bogus error");
-        assert.ok(body.includes("event: done"), "done event must still be emitted");
-        assert.equal(state.runs.get(runId)?.status, "complete");
-        assert.equal(state.messages.get(state.runs.get(runId)!.assistantId)?.status, "complete");
-      });
+      const waitUntilPromises: Promise<unknown>[] = [];
+      await runWithWaitUntil(
+        (promise) => {
+          waitUntilPromises.push(promise);
+        },
+        async () => {
+          await runWithSubrequestBudget(async () => {
+            const callId = await admitProviderCall({ user: owner, pool: "tutor" });
+            const request = new Request("https://example.test/api/chat/runs", { method: "POST", body: JSON.stringify({ id: runId }) });
+            const response = await startRun(
+              request,
+              owner,
+              threadId,
+              {
+                id: runId,
+                text: "Explain the unique evidence marker",
+                model: "deepseek",
+                effort: "low",
+              },
+              { course: course.id, title: `Course ${course.id}`, user: "owner-race", guest: false },
+            );
+            const bodyPromise = response.text();
+            await releaseProviderCall(callId);
+            const deadline = Date.now() + 2_000;
+            while (Date.now() < deadline && state.deferredPendingStarted < 1) {
+              await new Promise((resolve) => realSetTimeout(resolve, 5));
+            }
+            assert.ok(state.deferredPendingStarted >= 1, "in-flight pending heartbeat should start");
+            assert.equal(state.completeSavesSent, 0, "complete save must wait for in-flight heartbeat");
+            state.finishProvider?.();
+            await new Promise((resolve) => realSetTimeout(resolve, 60));
+            assert.equal(state.completeSavesSent, 0, "finalization awaits deferred heartbeat");
+            state.releaseDeferredPending?.();
+            const body = await bodyPromise;
+            assert.ok(!body.includes("event: error"), "deferred heartbeat must not emit a bogus error");
+            assert.ok(body.includes("event: done"), "done event must still be emitted");
+            assert.equal(state.runs.get(runId)?.status, "complete");
+            assert.equal(state.messages.get(state.runs.get(runId)!.assistantId)?.status, "complete");
+          });
+        },
+      );
+      await Promise.allSettled(waitUntilPromises);
     } finally {
       globalThis.setTimeout = realSetTimeout;
       state.providerMode = "fast";
@@ -1554,16 +1617,126 @@ try {
   assert.match(retrievalSource, /chunkLookupStatements/);
   assert.match(storageGcSource, /isCorpusSnapshotKey/);
 
-  // 12. Isolate Supabase client reuse, setup/post-stream study_batch call-count budgets,
+  // 12. Citations emit before streaming deltas and persist filtered citations on cancel and interrupt.
+  {
+    state.courses.length = 0;
+    const added = await addCourses("cite", 3);
+    const owner = "owner-cite";
+    const threadId = "thread-cite";
+    state.attachments = [];
+    state.chunks = [];
+    state.lookupChunks = [];
+    state.shards = [];
+    seedThread(owner, threadId);
+
+    // 12a. Normal turn emits event: citations before event: delta.
+    state.providerMode = "fast";
+    resetCounters();
+    await runWithSubrequestBudget(async () => {
+      const runId = crypto.randomUUID();
+      const request = new Request("https://example.test/api/chat/runs", { method: "POST" });
+      const response = await startRun(request, owner, threadId, {
+        id: runId,
+        text: "Explain the unique evidence marker for cite-0 cite-1 cite-2",
+        model: "deepseek",
+        effort: "low",
+      });
+      const body = await response.text();
+      const citationsAt = body.indexOf("event: citations");
+      const deltaAt = body.indexOf("event: delta");
+      assert.ok(citationsAt > 0, "citations event must be emitted");
+      assert.ok(deltaAt > citationsAt, "citations event must be emitted before first delta");
+      const savedMsg = state.messages.get(state.runs.get(runId)!.assistantId);
+      const savedCitations = JSON.parse(savedMsg?.citations ?? "[]") as { id: string; href: string; excerpt?: string }[];
+      assert.deepEqual(savedCitations.map((c) => c.id), ["S1"], "completed turn saves only referenced citations");
+      assert.ok(savedCitations[0]?.href.startsWith("/api/finals/"), "saved citation preserves full href");
+      assert.ok((savedCitations[0]?.excerpt?.length ?? 0) > 0, "saved citation preserves verbatim excerpt");
+    });
+
+    // 12b. Cancelled turn before first heartbeat persists normalized partial text and referenced citations.
+    state.providerMode = "slowCited";
+    resetCounters();
+    await runWithSubrequestBudget(async () => {
+      const runId = crypto.randomUUID();
+      const abortController = new AbortController();
+      const request = new Request("https://example.test/api/chat/runs", {
+        method: "POST",
+        signal: abortController.signal,
+      });
+      const response = await startRun(request, owner, threadId, {
+        id: runId,
+        text: "Explain the unique evidence marker for cite-0 cite-1 cite-2",
+        model: "deepseek",
+        effort: "low",
+      });
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let seen = "";
+      while (!seen.includes("event: delta")) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        seen += decoder.decode(value, { stream: true });
+      }
+      assert.ok(seen.includes("event: citations"), "citations arrived before abort");
+      assert.ok(seen.indexOf("event: citations") < seen.indexOf("event: delta"), "citations arrived before delta");
+      abortController.abort();
+      await reader.cancel().catch(() => {});
+      const deadline = Date.now() + 2_000;
+      const assistantId = state.runs.get(runId)!.assistantId;
+      while (Date.now() < deadline && state.messages.get(assistantId)?.status !== "cancelled") {
+        await new Promise((resolve) => realSetTimeout(resolve, 10));
+      }
+      const cancelledMsg = state.messages.get(assistantId);
+      assert.equal(cancelledMsg?.status, "cancelled", "aborted turn persists cancelled status");
+      assert.ok(cancelledMsg?.text.includes("[S1][S2]"), "grouped markers normalized before cancelled save");
+      const cancelledCitations = JSON.parse(cancelledMsg?.citations ?? "[]") as { id: string; href: string; excerpt?: string }[];
+      assert.deepEqual(
+        cancelledCitations.map((c) => c.id),
+        ["S1", "S2"],
+        "cancelled turn persists only referenced citations (excluding unreferenced S3)",
+      );
+      assert.ok(cancelledCitations.every((c) => c.href.startsWith("/api/finals/") && (c.excerpt?.length ?? 0) > 0));
+    });
+
+    // 12c. Interrupted turn persists normalized partial text and referenced citations.
+    state.providerMode = "interruptCited";
+    resetCounters();
+    await runWithSubrequestBudget(async () => {
+      const runId = crypto.randomUUID();
+      const request = new Request("https://example.test/api/chat/runs", { method: "POST" });
+      const response = await startRun(request, owner, threadId, {
+        id: runId,
+        text: "Explain the unique evidence marker for cite-0 cite-1 cite-2",
+        model: "deepseek",
+        effort: "low",
+      });
+      const body = await response.text();
+      assert.ok(body.includes("event: error"), "interrupted stream emits error event");
+      const assistantId = state.runs.get(runId)!.assistantId;
+      const interruptedMsg = state.messages.get(assistantId);
+      assert.equal(interruptedMsg?.status, "interrupted", "failed stream persists interrupted status");
+      assert.ok(interruptedMsg?.text.includes("[S1][S2]"), "grouped markers normalized before interrupted save");
+      const interruptedCitations = JSON.parse(interruptedMsg?.citations ?? "[]") as { id: string }[];
+      assert.deepEqual(
+        interruptedCitations.map((c) => c.id),
+        ["S1", "S2"],
+        "interrupted turn persists only referenced citations",
+      );
+    });
+    assert.equal(added.length, 3);
+    state.providerMode = "fast";
+  }
+
+  // 13. Isolate Supabase client reuse, setup/post-stream study_batch call-count budgets,
   // immediate SSE close before background quizEligibility/indexHistory, done payload parity,
   // and concurrent 409 revision conflict preservation.
   {
-    // 12a. database() reuses the same Supabase client instance per isolate.
+    // 13a. database() reuses the same Supabase client instance per isolate.
     const firstClient = database();
     const secondClient = database();
     assert.equal(firstClient, secondClient, "database() must reuse a single Supabase client per isolate");
 
-    // 12b. Cold turn study_batch call-count budget + immediate SSE close + background quiz_eligible update.
+    // 13b. Cold turn study_batch call-count budget + immediate SSE close + background quiz_eligible update.
     clearCapabilityCache();
     state.courses.length = 0;
     const [course] = await addCourses("budget-check", 1);
@@ -1705,6 +1878,9 @@ try {
       assert.ok(Array.isArray(doneMessage.citations));
       assert.equal(doneMessage.quiz, undefined);
 
+      const pendingAssistant = state.messages.get(String(doneMessage.id));
+      assert.equal(pendingAssistant?.quizEligible, null, "complete turn stores null while background quiz_eligibility is pending");
+
       // Release background tasks and verify quiz_eligible is persisted to chat_messages.
       const waitDeadline = Date.now() + 1_000;
       while (Date.now() < waitDeadline && (!quizEligibilityStarted || !indexHistoryStarted)) {
@@ -1720,7 +1896,7 @@ try {
       const savedAssistant = state.messages.get(String(doneMessage.id));
       assert.equal(savedAssistant?.quizEligible, 1, "background quizEligibility must update chat_messages.quiz_eligible=1");
 
-      // 12c. Concurrent tab revision conflict still returns HTTP 409 from beginRun.
+      // 13c. Concurrent tab revision conflict still returns HTTP 409 from beginRun.
       const thread = state.threads.get(threadId)!;
       await assert.rejects(
         () =>
@@ -1750,7 +1926,7 @@ try {
         "concurrent tab revision change must return HTTP 409",
       );
 
-      // 12d. Generated quiz done payload matches messageView shape (publicQuiz + attempt: null) without getMessage.
+      // 13d. Generated quiz done payload matches messageView shape (publicQuiz + attempt: null) without getMessage.
       {
         const quizThreadId = "thread-quiz-done";
         seedThread(owner, quizThreadId);
@@ -1828,6 +2004,11 @@ try {
         assert.equal(quizDoneMessage.status, "complete");
         assert.equal(quizDoneMessage.text, "Pharmacokinetics Check");
         assert.equal(quizDoneMessage.quizEligible, false);
+        assert.equal(
+          state.messages.get(String(quizDoneMessage.id))?.quizEligible,
+          0,
+          "generated quiz turns persist confirmed false rather than pending eligibility",
+        );
         const quizObj = quizDoneMessage.quiz as Record<string, unknown> | undefined;
         assert.ok(quizObj && typeof quizObj.id === "string", "quiz payload must include id");
         assert.equal(quizObj.title, "Pharmacokinetics Check");

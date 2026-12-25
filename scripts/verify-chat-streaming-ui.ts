@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  QUIZ_ELIGIBILITY_POLL_DELAYS_MS,
+  applyQuizEligibility,
   directSendTitle,
   isCompactionStatus,
   mergeAttachments,
   mergeFinalizedMessage,
   patchThreadAfterDirect,
+  shouldPollQuizEligibility,
   shouldReconcileDirectLocally,
   shouldReconcileWithOpen,
   upsertBranches,
@@ -27,6 +30,11 @@ import {
   type BranchRef,
   type Message,
 } from "../components/chat/types";
+import {
+  filterReferencedCitations,
+  normalizeCitationMarkers,
+} from "../lib/chat/citations";
+import { remarkCitationLinks } from "../components/chat/citations";
 
 const root = process.cwd();
 const read = (relPath: string) =>
@@ -105,6 +113,94 @@ assert.deepEqual(
 const appended = mergeFinalizedMessage([], finalized);
 assert.equal(appended.length, 1);
 assert.deepEqual(appended[0], finalized);
+
+// Preliminary false in done must not overwrite quiz eligibility already confirmed live.
+const confirmed = mergeFinalizedMessage(
+  [{ ...streamed[1], quizEligible: true }],
+  { ...finalized, quizEligible: false },
+);
+assert.equal(
+  confirmed[0].quizEligible,
+  true,
+  "preliminary done quizEligible=false preserves live confirmed true",
+);
+const generatedQuiz = mergeFinalizedMessage(
+  [{ ...streamed[1], quizEligible: true }],
+  {
+    ...finalized,
+    quizEligible: false,
+    quiz: { id: "quiz-1", title: "Quiz", questions: [] },
+  },
+);
+assert.equal(
+  generatedQuiz[0].quizEligible,
+  false,
+  "generated quiz turns are not quiz-eligible",
+);
+
+// 1b. Background quiz eligibility polling helpers.
+const longAnswer = "A".repeat(90);
+assert.equal(
+  shouldPollQuizEligibility({
+    role: "assistant",
+    status: "complete",
+    text: longAnswer,
+    quizEligible: false,
+  }),
+  true,
+  "normal completed long answer polls for background eligibility",
+);
+assert.equal(
+  shouldPollQuizEligibility({
+    role: "assistant",
+    status: "complete",
+    text: "Too short",
+    quizEligible: false,
+  }),
+  false,
+  "short answers skip eligibility polling",
+);
+assert.equal(
+  shouldPollQuizEligibility({
+    role: "assistant",
+    status: "complete",
+    text: longAnswer,
+    quizEligible: true,
+  }),
+  false,
+  "already eligible answers skip polling",
+);
+assert.equal(
+  shouldPollQuizEligibility({
+    role: "assistant",
+    status: "complete",
+    text: longAnswer,
+    quizEligible: false,
+    quiz: { id: "quiz-1", title: "Quiz", questions: [] },
+  }),
+  false,
+  "generated quiz answers skip eligibility polling",
+);
+assert.equal(
+  shouldPollQuizEligibility({
+    role: "assistant",
+    status: "cancelled",
+    text: longAnswer,
+    quizEligible: false,
+  }),
+  false,
+  "cancelled answers skip eligibility polling",
+);
+assert.ok(QUIZ_ELIGIBILITY_POLL_DELAYS_MS.length >= 4);
+assert.ok(QUIZ_ELIGIBILITY_POLL_DELAYS_MS.reduce((a, b) => a + b, 0) >= 9_000);
+const liveMessages: Message[] = [
+  { id: "u1", role: "user", text: "Explain" },
+  { id: "a1", role: "assistant", text: longAnswer, status: "complete", quizEligible: false },
+];
+const eligibleMessages = applyQuizEligibility(liveMessages, "a1", true);
+assert.equal(eligibleMessages[1].quizEligible, true);
+assert.equal(applyQuizEligibility(eligibleMessages, "a1", true), eligibleMessages);
+assert.equal(applyQuizEligibility(liveMessages, "missing", true), liveMessages);
 
 // 2. Title, reconciliation decision, branch and attachment metadata refresh.
 assert.equal(directSendTitle("  Explain pharmacokinetics  ", false), "Explain pharmacokinetics");
@@ -365,6 +461,13 @@ assert.ok(
   "synchronous flush before error/done events",
 );
 assert.match(desk, /const completed = d\.message as Message;\s*setMessages\(\(m\) =>\s*mergeFinalizedMessage\(m, completed, secs\)/);
+assert.match(desk, /if \(shouldPollQuizEligibility\(completed\)\) \{\s*void pollQuizEligibility\(threadId, completed\.id\);/);
+assert.match(
+  desk,
+  /"\/threads\/" \+ threadId \+ "\/messages\/" \+ messageId/,
+  "background quiz eligibility polling uses the lightweight message check",
+);
+assert.match(desk, /applyQuizEligibility\(list, messageId, true\)/);
 assert.match(desk, /mergeFinalizedMessage/);
 assert.match(desk, /patchThreadAfterDirect/);
 assert.match(desk, /upsertBranches/);
@@ -431,11 +534,115 @@ assert.match(markdown, /remarkGfm,\s*remarkMath,\s*\[remarkCitationLinks/);
 assert.match(markdown, /rehypeKatex/);
 assert.match(markdown, /rehypeHighlight/);
 assert.match(markdown, /formatCitationLabel\(/);
+assert.match(
+  markdown,
+  /import\s*\{\s*StatusAnnouncer\s*\}\s*from\s*["']@\/components\/ui\/status-announcer["']/,
+  "ChatMarkdown imports StatusAnnouncer",
+);
+const copyableBlockStart = markdown.indexOf("function CopyableCodeBlock");
+const copyableBlockEnd = markdown.indexOf("function extractText", copyableBlockStart);
+assert.ok(copyableBlockStart > 0 && copyableBlockEnd > copyableBlockStart);
+const copyableBlock = markdown.slice(copyableBlockStart, copyableBlockEnd);
+assert.match(
+  copyableBlock,
+  /<StatusAnnouncer\s+srOnly\b/,
+  "CopyableCodeBlock renders StatusAnnouncer srOnly",
+);
+assert.match(
+  copyableBlock,
+  /navigator\.clipboard\?\.writeText/,
+  "CopyableCodeBlock guards navigator.clipboard.writeText availability",
+);
+assert.match(
+  copyableBlock,
+  /try\s*\{[\s\S]*?await\s+navigator\.clipboard\.writeText\([\s\S]*?\}\s*catch\s*\{/,
+  "CopyableCodeBlock awaits clipboard write and catches failures",
+);
+assert.match(
+  copyableBlock,
+  /Code copied/,
+  "CopyableCodeBlock announces copy success",
+);
+assert.match(
+  copyableBlock,
+  /Couldn't copy code/,
+  "CopyableCodeBlock announces copy failure",
+);
+assert.match(
+  copyableBlock,
+  /window\.clearTimeout\(timerRef\.current\)/,
+  "CopyableCodeBlock clears reset timer on repeat clicks and unmount",
+);
 assert.match(messageList, /memo\(function ChatMessageTurn/);
 assert.match(messageList, /const handleOpenCitation = useCallback/);
 assert.match(messageList, /const checkpointsByMessage = useMemo/);
 assert.match(studyOptions, /<ChatMarkdown text=\{title\} citations=\{citations\} inline \/>/);
 assert.match(studyOptions, /cardCitationSources\(c,\s*m\.citations\)/);
+
+// 7. Citation normalization, filtering, and early inline linkification.
+assert.equal(
+  normalizeCitationMarkers("Dose per [S1, S2] and [s3,  S4]."),
+  "Dose per [S1][S2] and [s3][S4].",
+  "grouped citation markers expand into individual clickable tokens",
+);
+const candidateSources = [
+  { id: "S1", label: "Lecture 1", href: "/api/finals/pk/file/l1#page=2", excerpt: "Verbatim excerpt 1" },
+  { id: "S2", label: "Lecture 2", href: "/api/finals/pk/file/l2#page=4", excerpt: "Verbatim excerpt 2" },
+  { id: "S3", label: "Lecture 3", href: "/api/finals/pk/file/l3#page=6", excerpt: "Verbatim excerpt 3" },
+];
+assert.deepEqual(
+  filterReferencedCitations("Dosing rule [S1, S3] applies.", candidateSources),
+  [candidateSources[0], candidateSources[2]],
+  "filterReferencedCitations keeps only referenced sources with verbatim excerpts",
+);
+assert.deepEqual(
+  filterReferencedCitations("No markers yet", candidateSources),
+  [],
+  "unreferenced candidate sources are excluded",
+);
+const mdTree = {
+  type: "root" as const,
+  children: [
+    {
+      type: "paragraph" as const,
+      children: [{ type: "text" as const, value: "See [S1] for trough dosing." }],
+    },
+  ],
+};
+remarkCitationLinks(candidateSources)(mdTree);
+assert.equal(
+  (mdTree.children[0].children[1] as { type: string; url?: string }).type,
+  "link",
+  "remarkCitationLinks converts [S1] to a link as soon as citations are available",
+);
+assert.equal(
+  (mdTree.children[0].children[1] as { type: string; url?: string }).url,
+  "/api/finals/pk/file/l1#page=2",
+);
+
+// 8. Stop flushes stream buffers locally without calling open(), and status badges render.
+const stopStart = desk.indexOf("const stop = () => {");
+const stopEnd = desk.indexOf("const togglePin", stopStart);
+assert.ok(stopStart > 0 && stopEnd > stopStart);
+const stopBody = desk.slice(stopStart, stopEnd);
+assert.match(stopBody, /flushStreamBuffers\(\);/, "stop() flushes buffered frame tokens");
+assert.match(stopBody, /status:\s*"cancelled"/, "stop() marks active assistant message cancelled locally");
+assert.match(stopBody, /filterReferencedCitations\(/, "stop() filters unreferenced citations locally");
+assert.match(stopBody, /method:\s*"DELETE"/, "stop() cancels server run in background");
+assert.doesNotMatch(stopBody, /\bopen\(/, "stop() must not immediately reload the thread via open()");
+
+const finallyEnd = desk.indexOf("useEffect(() => {\n    executeSendRef.current = executeSend;");
+const finallyStart = desk.lastIndexOf("} finally {", finallyEnd);
+assert.ok(finallyStart > 0 && finallyEnd > finallyStart);
+const finallyBody = desk.slice(finallyStart, finallyEnd);
+assert.ok(
+  finallyBody.indexOf("flushStreamBuffers();") > 0 &&
+    finallyBody.indexOf("flushStreamBuffers();") < finallyBody.indexOf('deltaBufferRef.current = ""'),
+  "executeSend finally flushes buffered tokens before clearing buffers",
+);
+
+assert.match(messageList, /m\.status === "cancelled" \? "Stopped" : "Interrupted"/);
+assert.match(messageList, /m\.quizEligible && !m\.quiz && m\.status === "complete"/);
 
 console.log(
   "All chat streaming, reconciliation, citation popover, and flashcard assertions passed.",

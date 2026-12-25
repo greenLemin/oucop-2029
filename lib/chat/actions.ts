@@ -13,6 +13,7 @@ import {
   createThread,
   deleteSkill,
   deleteThread,
+  getMessageQuizEligibility,
   getThread,
   gradeQuiz,
   listSkills,
@@ -221,15 +222,13 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
     } else if (id.safeParse(item).success) {
       if (!action) {
         if (method === "GET") {
-          const result = await threadDetail(
-            owner,
-            item,
-            search.get("before") ?? undefined,
+          return json(
+            await threadDetail(
+              owner,
+              item,
+              search.get("before") ?? undefined,
+            ),
           );
-          return json({
-            ...result,
-            attachments: await listAttachments(item, owner),
-          });
         }
         if (method === "PATCH") {
           const input = await body(
@@ -245,6 +244,14 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
           await deleteThread(owner, item);
           return new Response(null, { status: 204 });
         }
+      }
+      if (
+        action === "messages" &&
+        !subaction &&
+        id.safeParse(target).success &&
+        method === "GET"
+      ) {
+        return json(await getMessageQuizEligibility(owner, item, target));
       }
       if (action === "attachments")
         return attachmentAction(
