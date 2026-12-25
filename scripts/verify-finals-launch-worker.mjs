@@ -260,6 +260,8 @@ try {
   const audit = "/api/finals-admin?view=verify-files&course=" + courses[0] + "&file=" + doc.id;
   await getJson(audit, null, 401);
   await getJson(audit, "student-0", 403);
+  await getJson("/api/finals-admin?view=verify-files&course=" + courses[0], owner, 400);
+  await getJson("/api/finals-admin?view=verify-files&course=" + courses[0] + "&file=", owner, 400);
   assert.deepEqual(await getJson(audit, owner), { files: [{ id: doc.id, verified: false }] });
   await getJson("/api/finals-admin", owner, 404);
   await getJson("/api/finals-admin?course=" + courses[0], "student-0", 404, { action: "probe" });
