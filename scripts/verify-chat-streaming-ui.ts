@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  ChatMarkdownFallback,
+  QuizTextFallback,
+} from "../components/chat/ChatMarkdownFallback";
+import { chatMarkdownStubCode } from "../scripts/vite/chat-markdown-stub";
 import {
   directSendTitle,
   isCompactionStatus,
@@ -27,6 +34,11 @@ import {
   type BranchRef,
   type Message,
 } from "../components/chat/types";
+import {
+  filterReferencedCitations,
+  normalizeCitationMarkers,
+} from "../lib/chat/citations";
+import { remarkCitationLinks } from "../components/chat/citations";
 
 const root = process.cwd();
 const read = (relPath: string) =>
@@ -519,6 +531,131 @@ assert.match(messageList, /const checkpointsByMessage = useMemo/);
 assert.match(studyOptions, /<ChatMarkdown text=\{title\} citations=\{citations\} inline \/>/);
 assert.match(studyOptions, /cardCitationSources\(c,\s*m\.citations\)/);
 
+// 7. Citation normalization, filtering, and early inline linkification.
+assert.equal(
+  normalizeCitationMarkers("Dose per [S1, S2] and [s3,  S4]."),
+  "Dose per [S1][S2] and [s3][S4].",
+  "grouped citation markers expand into individual clickable tokens",
+);
+const candidateSources = [
+  { id: "S1", label: "Lecture 1", href: "/api/finals/pk/file/l1#page=2", excerpt: "Verbatim excerpt 1" },
+  { id: "S2", label: "Lecture 2", href: "/api/finals/pk/file/l2#page=4", excerpt: "Verbatim excerpt 2" },
+  { id: "S3", label: "Lecture 3", href: "/api/finals/pk/file/l3#page=6", excerpt: "Verbatim excerpt 3" },
+];
+assert.deepEqual(
+  filterReferencedCitations("Dosing rule [S1, S3] applies.", candidateSources),
+  [candidateSources[0], candidateSources[2]],
+  "filterReferencedCitations keeps only referenced sources with verbatim excerpts",
+);
+assert.deepEqual(
+  filterReferencedCitations("No markers yet", candidateSources),
+  [],
+  "unreferenced candidate sources are excluded",
+);
+const mdTree = {
+  type: "root" as const,
+  children: [
+    {
+      type: "paragraph" as const,
+      children: [{ type: "text" as const, value: "See [S1] for trough dosing." }],
+    },
+  ],
+};
+remarkCitationLinks(candidateSources)(mdTree);
+assert.equal(
+  (mdTree.children[0].children[1] as { type: string; url?: string }).type,
+  "link",
+  "remarkCitationLinks converts [S1] to a link as soon as citations are available",
+);
+assert.equal(
+  (mdTree.children[0].children[1] as { type: string; url?: string }).url,
+  "/api/finals/pk/file/l1#page=2",
+);
+
+// 8. Stop flushes stream buffers locally without calling open(), and status badges render.
+const stopStart = desk.indexOf("const stop = () => {");
+const stopEnd = desk.indexOf("const togglePin", stopStart);
+assert.ok(stopStart > 0 && stopEnd > stopStart);
+const stopBody = desk.slice(stopStart, stopEnd);
+assert.match(stopBody, /flushStreamBuffers\(\);/, "stop() flushes buffered frame tokens");
+assert.match(stopBody, /status:\s*"cancelled"/, "stop() marks active assistant message cancelled locally");
+assert.match(stopBody, /filterReferencedCitations\(/, "stop() filters unreferenced citations locally");
+assert.match(stopBody, /method:\s*"DELETE"/, "stop() cancels server run in background");
+assert.doesNotMatch(stopBody, /\bopen\(/, "stop() must not immediately reload the thread via open()");
+
+const finallyEnd = desk.indexOf("useEffect(() => {\n    executeSendRef.current = executeSend;");
+const finallyStart = desk.lastIndexOf("} finally {", finallyEnd);
+assert.ok(finallyStart > 0 && finallyEnd > finallyStart);
+const finallyBody = desk.slice(finallyStart, finallyEnd);
+assert.ok(
+  finallyBody.indexOf("flushStreamBuffers();") > 0 &&
+    finallyBody.indexOf("flushStreamBuffers();") < finallyBody.indexOf('deltaBufferRef.current = ""'),
+  "executeSend finally flushes buffered tokens before clearing buffers",
+);
+
+assert.match(messageList, /m\.status === "cancelled" \? "Stopped" : "Interrupted"/);
+assert.match(messageList, /m\.quizEligible && !m\.quiz && m\.status === "complete"/);
+
+// 9. Lazy ChatMarkdown SSR stubs render the same fallback DOM as the client.
+const lazyMarkdown = read("components/chat/LazyChatMarkdown.tsx");
+const viteConfig = read("vite.config.ts");
+const fallbackModulePath = path.join(
+  root,
+  "components/chat/ChatMarkdownFallback.tsx",
+);
+const blockFallbackMarkup = renderToStaticMarkup(
+  createElement(ChatMarkdownFallback, {
+    text: "Line 1\nLine 2",
+    className: "chat-body",
+  }),
+);
+const inlineFallbackMarkup = renderToStaticMarkup(
+  createElement(ChatMarkdownFallback, {
+    text: "Inline answer",
+    inline: true,
+    className: "chat-inline",
+  }),
+);
+const quizFallbackMarkup = renderToStaticMarkup(
+  createElement(QuizTextFallback, { text: "Quiz prompt" }),
+);
+
+assert.equal(
+  blockFallbackMarkup,
+  '<div class="chat-body" style="white-space:pre-wrap">Line 1\nLine 2</div>',
+  "block fallback retains wrapper, class, pre-wrap style, and text",
+);
+assert.equal(
+  inlineFallbackMarkup,
+  '<span class="chat-inline">Inline answer</span>',
+  "inline fallback retains span wrapper, class, and text",
+);
+assert.equal(
+  quizFallbackMarkup,
+  "<span>Quiz prompt</span>",
+  "QuizText fallback retains span wrapper and text",
+);
+assert.match(
+  lazyMarkdown,
+  /<ChatMarkdownFallback[\s\S]*?text=\{props\.text\}[\s\S]*?inline=\{props\.inline\}[\s\S]*?className=\{props\.className\}/,
+  "client ChatMarkdown fallback uses the shared fallback component",
+);
+assert.match(
+  lazyMarkdown,
+  /<QuizTextFallback text=\{text\} \/>/,
+  "client QuizText fallback uses the shared fallback component",
+);
+const stubCode = chatMarkdownStubCode(fallbackModulePath);
+assert.equal(
+  stubCode,
+  `export { ChatMarkdownFallback as ChatMarkdown, QuizTextFallback as QuizText } from ${JSON.stringify(fallbackModulePath)};\n`,
+  "SSR ChatMarkdown stub re-exports the shared fallback components",
+);
+assert.match(
+  viteConfig,
+  /code:\s*chatMarkdownStubCode\(CHAT_MARKDOWN_FALLBACK_MODULE_PATH\)/,
+  "virtual ChatMarkdown SSR module uses the shared fallback stub code",
+);
 console.log(
   "All chat streaming, reconciliation, citation popover, and flashcard assertions passed.",
 );

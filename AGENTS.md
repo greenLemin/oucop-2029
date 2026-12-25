@@ -69,6 +69,7 @@ All standalone verification scripts invoke `node` or local `tsx` directly (no `n
 - `npm run verify:dual-fts`
 - `npm run verify:corpus-snapshots`
 - `npm run verify:chat-subrequests`
+- `npm run verify:chat-thread-detail`
 - `npm run verify:quote-quality`
 - `npm run verify:provider-transport`
 
