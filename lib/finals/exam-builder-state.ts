@@ -6,23 +6,34 @@ export type BlueprintSettings = CustomSettings & {
   documentIds?: string[];
 };
 
-export function parseNumericDraft(
+export type NumericDraft = { synced: number; value: string };
+
+export function commitBoundedInteger(
   raw: string,
   min: number,
   max: number,
-): { draft: string; value: number | null } {
+  fallback: number,
+): number {
   const trimmed = raw.trim();
-  if (!trimmed) return { draft: "", value: null };
-  if (!/^\d+$/.test(trimmed)) return { draft: raw, value: null };
+  if (!/^[+-]?\d+$/.test(trimmed)) return fallback;
   const parsed = Number.parseInt(trimmed, 10);
-  if (!Number.isFinite(parsed)) return { draft: raw, value: null };
+  if (!Number.isFinite(parsed)) return fallback;
   const upper = Math.max(min, max);
-  return { draft: raw, value: Math.max(min, Math.min(upper, parsed)) };
+  return Math.max(min, Math.min(upper, parsed));
 }
 
-export function commitNumericDraft(raw: string, min: number, max: number): number {
-  const { value } = parseNumericDraft(raw, min, max);
-  return value ?? min;
+export function numericDraftValue(draft: NumericDraft | null, boundedValue: number): string {
+  return draft && draft.synced === boundedValue ? draft.value : String(boundedValue);
+}
+
+export function commitNumericDraft(
+  draft: NumericDraft | null,
+  boundedValue: number,
+  min: number,
+  max: number,
+): number | null {
+  if (!draft || draft.synced !== boundedValue) return null;
+  return commitBoundedInteger(draft.value, min, max, boundedValue);
 }
 
 const simulationFormats: Record<string, [number, number, number?]> = {

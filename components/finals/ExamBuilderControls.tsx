@@ -1,8 +1,13 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { flushSync } from "react-dom";
 import { Search } from "lucide-react";
-import { commitNumericDraft, parseNumericDraft } from "@/lib/finals/exam-builder-state";
+import {
+  commitNumericDraft,
+  numericDraftValue,
+  type NumericDraft,
+} from "@/lib/finals/exam-builder-state";
 import type { CustomFocus } from "@/lib/finals/custom-types";
 import type { Objective } from "@/lib/finals/types";
 
@@ -52,8 +57,8 @@ export function ExamBuilderControls({
   onCalculationsChange: (nextCalculations: number) => void;
 }) {
   const [focusSearch, setFocusSearch] = useState("");
-  const [totalDraft, setTotalDraft] = useState<{ synced: number; value: string } | null>(null);
-  const [calcDraft, setCalcDraft] = useState<{ synced: number; value: string } | null>(null);
+  const [totalDraft, setTotalDraft] = useState<NumericDraft | null>(null);
+  const [calcDraft, setCalcDraft] = useState<NumericDraft | null>(null);
   const topics = useMemo(
     () => [...new Set(objectives.map(({ topic }) => topic))],
     [objectives],
@@ -62,12 +67,24 @@ export function ExamBuilderControls({
   const safeLimit = Math.max(1, limit);
   const boundedTotal = Math.max(1, Math.min(total || 1, safeLimit));
   const boundedCalculations = Math.max(0, Math.min(calculations || 0, boundedTotal));
-  const totalValue =
-    totalDraft && totalDraft.synced === boundedTotal ? totalDraft.value : String(boundedTotal);
-  const calcValue =
-    calcDraft && calcDraft.synced === boundedCalculations
-      ? calcDraft.value
-      : String(boundedCalculations);
+  const totalValue = numericDraftValue(totalDraft, boundedTotal);
+  const calcValue = numericDraftValue(calcDraft, boundedCalculations);
+
+  const commitTotal = () => {
+    const committed = commitNumericDraft(totalDraft, boundedTotal, 1, safeLimit);
+    setTotalDraft(null);
+    if (committed !== null && committed !== boundedTotal) {
+      onTotalChange(committed);
+    }
+  };
+
+  const commitCalculations = () => {
+    const committed = commitNumericDraft(calcDraft, boundedCalculations, 0, boundedTotal);
+    setCalcDraft(null);
+    if (committed !== null && committed !== boundedCalculations) {
+      onCalculationsChange(committed);
+    }
+  };
 
   const query = focusSearch.trim().toLowerCase();
   const matchingTopics = useMemo(
@@ -115,19 +132,13 @@ export function ExamBuilderControls({
             step={1}
             value={totalValue}
             onChange={(event) => {
-              const next = parseNumericDraft(event.target.value, 1, safeLimit);
-              if (next.value !== null) {
-                setTotalDraft({ synced: next.value, value: next.draft });
-                if (next.value !== boundedTotal) onTotalChange(next.value);
-              } else {
-                setTotalDraft({ synced: boundedTotal, value: next.draft });
-              }
+              setTotalDraft({ synced: boundedTotal, value: event.target.value });
             }}
-            onBlur={() => {
-              if (!totalDraft) return;
-              const committed = commitNumericDraft(totalDraft.value, 1, safeLimit);
-              setTotalDraft(null);
-              if (committed !== boundedTotal) onTotalChange(committed);
+            onBlur={commitTotal}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                flushSync(commitTotal);
+              }
             }}
           />
         </label>
@@ -143,19 +154,13 @@ export function ExamBuilderControls({
               step={1}
               value={calcValue}
               onChange={(event) => {
-                const next = parseNumericDraft(event.target.value, 0, boundedTotal);
-                if (next.value !== null) {
-                  setCalcDraft({ synced: next.value, value: next.draft });
-                  if (next.value !== boundedCalculations) onCalculationsChange(next.value);
-                } else {
-                  setCalcDraft({ synced: boundedCalculations, value: next.draft });
-                }
+                setCalcDraft({ synced: boundedCalculations, value: event.target.value });
               }}
-              onBlur={() => {
-                if (!calcDraft) return;
-                const committed = commitNumericDraft(calcDraft.value, 0, boundedTotal);
-                setCalcDraft(null);
-                if (committed !== boundedCalculations) onCalculationsChange(committed);
+              onBlur={commitCalculations}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  flushSync(commitCalculations);
+                }
               }}
             />
           </label>
