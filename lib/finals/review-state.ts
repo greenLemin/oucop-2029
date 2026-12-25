@@ -150,10 +150,6 @@ export function reviewSubmissionStatements(
   return statements;
 }
 
-export async function recordReviewSubmission(scope: Scope, submission: Submission) {
-  await db().batch(reviewSubmissionStatements(scope, submission));
-}
-
 async function rebuildAffectedReviewState(
   database: ReturnType<typeof db>,
   scope: Scope,
