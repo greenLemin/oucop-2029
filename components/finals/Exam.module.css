@@ -168,6 +168,17 @@
   font-variant-numeric: tabular-nums;
 }
 
+.feedbackActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.feedbackNote {
+  margin-top: .5rem;
+}
+
 @media (max-width: 54rem) {
   .shortcutHint {
     display: none;

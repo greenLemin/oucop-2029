@@ -1085,16 +1085,6 @@ export function reviewItems(
 ): GuestReviewItem[] {
   return computeGuestReviewItems(rows, globalFlags, now, flagOverrides);
 }
-export async function acknowledgeGuestAttempts(ids: string[]): Promise<void> {
-  if (!ids.length) return;
-  await mutateAttemptsWithFlags(({ attemptStore, readinessStore, flagStore, attempts, flagRows }) => {
-    for (const id of ids) {
-      attemptStore.delete(id);
-      readinessStore.delete(id);
-    }
-    pruneOrphanReviewFlags(flagStore, attempts, new Set(ids), flagRows);
-  });
-}
 export async function acknowledgeUnchangedGuestAttempts(records: GuestExportRecord[]): Promise<string[]> {
   if (!records.length) return [];
   return mutateAttemptsWithFlags(({ attemptStore, readinessStore, flagStore, attempts, flagRows, flagsByCourse }) => {

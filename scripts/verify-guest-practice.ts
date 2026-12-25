@@ -8,7 +8,6 @@ import { guestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-p
 import {
   acknowledgeGuestAIImports,
   acknowledgeGuestAIArtifact,
-  acknowledgeGuestAttempts,
   acknowledgeUnchangedGuestAttempts,
   acknowledgeUnchangedGuestDrills,
   clearGuestBrowserData,
@@ -1102,11 +1101,6 @@ function pause() {
       return item.id;
     };
 
-    const directId = await submitDrill("Direct delete");
-    assert.ok(readinessStore().data.has(directId));
-    await acknowledgeGuestAttempts([directId]);
-    assert.equal(readinessStore().data.has(directId), false, "acknowledgeGuestAttempts removes projection");
-
     const premadeId = (await startGuestAttempt(course.id, "V1", [q], "exam")).id;
     await updateGuestAttempt(course.id, premadeId, { submit: true }, course.data.objectives);
     const exportedAttempt = (await exportGuestAttempts(course.id)).find(({ id }) => id === premadeId)!;
@@ -1172,10 +1166,14 @@ function pause() {
     await updateGuestAttempt(course.id, sharedDraft, { qid: qShared.id, flagged: true }, course.data.objectives);
     await updateGuestAttempt(course.id, sharedA, { qid: qShared.id, flagged: true }, course.data.objectives);
     assert.deepEqual(flagKeys(), [`${course.id}\u0000${qShared.id}`], "flag override exists while submitted attempts contain the question");
-    await acknowledgeGuestAttempts([sharedA]);
+    const sharedExports = await exportGuestDrillAttempts(course.id);
+    const exportedSharedA = sharedExports.find(({ id }) => id === sharedA)!;
+    const exportedSharedB = sharedExports.find(({ id }) => id === sharedB)!;
+    assert.deepEqual(exportedSharedA.flags, [qShared.id], "shared attempt export includes the resolved override");
+    assert.deepEqual(await acknowledgeUnchangedGuestDrills([exportedSharedA]), [sharedA]);
     assert.deepEqual(flagKeys(), [`${course.id}\u0000${qShared.id}`],
       "acknowledging one attempt keeps override while another submitted attempt contains the question");
-    await acknowledgeGuestAttempts([sharedB]);
+    assert.deepEqual(await acknowledgeUnchangedGuestDrills([exportedSharedB]), [sharedB]);
     assert.deepEqual(flagKeys(), [], "acknowledging the last submitted attempt prunes its orphan override");
     assert.ok(fake.databases.get("p2-finals-guest-v1")!.stores.get("attempts")!.data.has(sharedDraft),
       "draft containing the question does not keep an orphan override alive");

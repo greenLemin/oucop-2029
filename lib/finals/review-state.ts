@@ -123,10 +123,6 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
   return statements;
 }
 
-export async function recordReviewSubmission(scope: Scope, submission: Submission) {
-  await db().batch(reviewSubmissionStatements(scope, submission));
-}
-
 export async function syncReviewHistory(scope: Scope, loadQuestions: (attemptId: string) => Promise<Question[]>) {
   const database = db();
   const pending = await database.prepare(`
