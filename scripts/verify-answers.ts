@@ -121,4 +121,127 @@ assert.ok(fieldCorrect(numericField("mg", "500", 0, { accepted: ["500 mg/day"] }
 assert.ok(!fieldCorrect(clearanceField, "not a number"));
 assert.ok(!fieldCorrect(clearanceField, ""));
 
-console.log("Verified canonical pharmacy unit normalization, clinical suffixes, incompatible unit rejection, and symmetric half-ULP tolerance.");
+// 7. Microgram and second aliases
+const mcgField = numericField("mcg", "50", 0);
+for (const variant of ["50 mcg", "50 ug", "50 µg", "50 μg", "50ug", "50µg", "50μg"]) {
+  assert.ok(fieldCorrect(mcgField, variant), `Expected microgram variant "${variant}" to pass for mcg`);
+}
+assert.equal(canonicalizeUnit("ug"), "mcg");
+assert.equal(canonicalizeUnit("µg"), "mcg");
+assert.equal(canonicalizeUnit("μg"), "mcg");
+assert.ok(!fieldCorrect(mcgField, "50 mg"));
+assert.ok(!fieldCorrect(mcgField, "0.05 mg"));
+
+const secField = numericField("s", "30", 0);
+for (const variant of ["30 s", "30 sec", "30 secs", "30 second", "30 seconds", "30sec"]) {
+  assert.ok(fieldCorrect(secField, variant), `Expected second variant "${variant}" to pass for s`);
+}
+assert.equal(canonicalizeUnit("sec"), "s");
+assert.equal(canonicalizeUnit("secs"), "s");
+assert.equal(canonicalizeUnit("second"), "s");
+assert.equal(canonicalizeUnit("seconds"), "s");
+assert.ok(!fieldCorrect(secField, "0.5 min"));
+
+// 8. Hyphen products, factor reordering, and negative exponents for AUC & AUMC
+for (const aucUnit of ["mg·hr/L", "mg*hr/L", "mg·h/L"]) {
+  const field = numericField(aucUnit, "480", 0);
+  for (const variant of [
+    "480 mg-hr/L",
+    "480 mg-h/L",
+    "480 mg/L*hr",
+    "480 mg*L^-1*hr",
+    "480 mg*L**-1*hr",
+    "480 mg·L⁻¹·hr",
+    "480 hr*mg/L",
+    "480 hr-mg/L",
+    "480 (mg*hr)/L",
+    "480 (mg/L)*hr",
+    "480 mg-hr per L",
+  ]) {
+    assert.ok(fieldCorrect(field, variant), `Expected AUC variant "${variant}" to pass for ${aucUnit}`);
+  }
+  assert.ok(!fieldCorrect(field, "480 mg/(L*hr)"), `Expected wrong AUC denominator to fail for ${aucUnit}`);
+  assert.ok(!fieldCorrect(field, "480 mg-1/L"), `Expected malformed hyphen-digit to fail for ${aucUnit}`);
+}
+
+for (const aumcUnit of ["mg·hr²/L", "mg*hr^2/L", "mg·h²/L"]) {
+  const field = numericField(aumcUnit, "120", 0);
+  for (const variant of [
+    "120 mg-hr^2/L",
+    "120 mg-hr²/L",
+    "120 mg-h^2/L",
+    "120 mg*L^-1*hr^2",
+    "120 mg*L**-1*hr**2",
+    "120 hr^2*mg/L",
+    "120 mg/L*hr^2",
+    "120 (mg*hr^2)/L",
+  ]) {
+    assert.ok(fieldCorrect(field, variant), `Expected AUMC variant "${variant}" to pass for ${aumcUnit}`);
+  }
+  assert.ok(!fieldCorrect(field, "120 mg-hr/L"), `Expected AUC unit to fail for AUMC ${aumcUnit}`);
+  assert.ok(!fieldCorrect(field, "120 mg/(L*hr^2)"), `Expected inverted hr^2 to fail for AUMC ${aumcUnit}`);
+}
+
+// 9. Parenthesized denominators, nested groupings, and factor reordering for weight/time dosing
+const weightDayField = numericField("mg/kg/day", "15", 0);
+for (const variant of [
+  "15 mg/(kg·day)",
+  "15 mg/(kg*day)",
+  "15 mg/(kg day)",
+  "15 mg/(kg-day)",
+  "15 mg/((kg*day))",
+  "15 mg/(kg*(day))",
+  "15 mg/day/kg",
+  "15 mg/d/kg",
+  "15 mg*kg^-1*day^-1",
+  "15 mg*(kg*day)^-1",
+  "15 mg*(kg·day)⁻¹",
+  "15 mg per kg per day",
+  "15 mg per (kg·day)",
+]) {
+  assert.ok(fieldCorrect(weightDayField, variant), `Expected dosing variant "${variant}" to pass for mg/kg/day`);
+}
+assert.ok(!fieldCorrect(weightDayField, "15 mg/kg*day"), "Expected mg/kg*day (day in numerator) to fail for mg/kg/day");
+assert.ok(!fieldCorrect(weightDayField, "15 mg/(kg/day)"), "Expected mg/(kg/day) (day in numerator) to fail for mg/kg/day");
+assert.ok(fieldCorrect(numericField("mg*hr/kg", "15", 0), "15 mg/(kg/hr)"), "Expected division across nested division to distribute");
+
+for (const compoundUnit of ["mg/L/day", "kcal/kg/day", "mEq/kg/day", "mmol/kg/day", "mL/min/kg"]) {
+  const parts = compoundUnit.split("/");
+  const field = numericField(compoundUnit, "10", 0);
+  assert.ok(fieldCorrect(field, `10 ${parts[0]}/(${parts[1]}·${parts[2]})`), `Expected parenthesized denominator for ${compoundUnit}`);
+  assert.ok(fieldCorrect(field, `10 ${parts[0]}/${parts[2]}/${parts[1]}`), `Expected reordered denominator for ${compoundUnit}`);
+  assert.ok(fieldCorrect(field, `10 ${parts[0]}*${parts[1]}^-1*${parts[2]}^-1`), `Expected negative exponents for ${compoundUnit}`);
+}
+
+// 10. Spoken "per" rate prefixes and connectors
+for (const elimUnit of ["hr^-1", "h⁻¹"]) {
+  const field = numericField(elimUnit, "0.125", 3);
+  for (const variant of ["0.125 per hr", "0.125 per h", "0.125 per hour", "0.125 per hrs", "0.125 per hours", "0.125 1 per hr", "0.125 (per hr)"]) {
+    assert.ok(fieldCorrect(field, variant), `Expected per-rate variant "${variant}" to pass for ${elimUnit}`);
+  }
+  assert.ok(!fieldCorrect(field, "0.125 per"), `Expected bare "per" to fail for ${elimUnit}`);
+  assert.ok(!fieldCorrect(field, "0.125 per / hr"), `Expected malformed "per / hr" to fail for ${elimUnit}`);
+}
+
+// 11. Malformed expressions and unbalanced parentheses fall back safely without throwing
+for (const malformed of [
+  "mg/(kg*day",
+  "mg/kg)",
+  "()",
+  "mg/()",
+  "mg^",
+  "mg^1.5",
+  "mg--hr/L",
+  "-mg/L",
+  "mg-",
+  "mg/-hr",
+  "mg-1",
+  "per",
+  "mg / / L",
+  "(".repeat(64) + "mg" + ")".repeat(64),
+]) {
+  assert.doesNotThrow(() => canonicalizeUnit(malformed), `Expected malformed unit "${malformed}" not to throw`);
+  assert.ok(!fieldCorrect(weightDayField, `15 ${malformed}`), `Expected malformed unit "${malformed}" to be rejected`);
+}
+
+console.log("Verified canonical pharmacy unit normalization, algebraic exponent parsing, clinical suffixes, incompatible unit rejection, and symmetric half-ULP tolerance.");
