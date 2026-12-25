@@ -12,6 +12,7 @@ const TRACKED_EXTENSIONS = [".js", ".mjs", ".wasm"];
 const ALLOWED_EXTENSIONS = new Set(TRACKED_EXTENSIONS);
 const TOP_MODULE_COUNT = 5;
 const CHAT_DESK_SSR_LIMIT = 45 * 1024; // 45 KiB gzip cap for SSR ChatDesk chunk
+const CHAT_DESK_CLIENT_LIMIT = 60 * 1024; // 60 KiB gzip cap for initial client ChatDesk chunk
 const FORBIDDEN_SSR_RENDERERS = [
   {
     name: "katex",
@@ -24,6 +25,16 @@ const FORBIDDEN_SSR_RENDERERS = [
   {
     name: "react-markdown",
     pattern: /remarkRehypeOptions|react-markdown/,
+  },
+];
+const FORBIDDEN_CLIENT_CSS = [
+  {
+    name: "katex CSS",
+    pattern: /\.katex(?:-display)?\b/,
+  },
+  {
+    name: "highlight.js CSS",
+    pattern: /\.hljs-doctag\b|\.hljs-formula\b/,
   },
 ];
 const modules = [];
@@ -111,5 +122,73 @@ for (const mod of modules) {
       mod.gzip <= CHAT_DESK_SSR_LIMIT,
       `${mod.path} gzip ${mod.gzip} B (${formatKiB(mod.gzip)} KiB) exceeds ${CHAT_DESK_SSR_LIMIT} B (${formatKiB(CHAT_DESK_SSR_LIMIT)} KiB) ChatDesk SSR cap`,
     );
+  }
+}
+
+const clientDir = path.resolve(rootDir, "../client");
+const clientChunksDir = path.join(clientDir, "_next/static/chunks");
+const clientCssDir = path.join(clientDir, "_next/static/css");
+if (existsSync(clientChunksDir)) {
+  const chunkEntries = readdirSync(clientChunksDir);
+  const chatDeskChunks = chunkEntries.filter((name) =>
+    /^ChatDesk-.*\.(?:js|mjs)$/i.test(name),
+  );
+  const chatMarkdownChunks = chunkEntries.filter((name) =>
+    /^ChatMarkdown-.*\.(?:js|mjs)$/i.test(name),
+  );
+  assert.ok(
+    chatDeskChunks.length > 0,
+    `Expected a ChatDesk client chunk in ${clientChunksDir}`,
+  );
+  assert.ok(
+    chatMarkdownChunks.length > 0,
+    `Expected a deferred async ChatMarkdown client chunk in ${clientChunksDir}`,
+  );
+
+  for (const name of chatDeskChunks) {
+    const bytes = readFileSync(path.join(clientChunksDir, name));
+    const gzip = gzipSync(bytes, { level: 9 }).length;
+    const text = bytes.toString("utf8");
+    console.log(
+      `Client initial ChatDesk chunk: ${name} — ${gzip} B (${formatKiB(gzip)} KiB gzip, ${bytes.length} B raw)`,
+    );
+    assert.ok(
+      gzip <= CHAT_DESK_CLIENT_LIMIT,
+      `Client ${name} gzip ${gzip} B (${formatKiB(gzip)} KiB) exceeds ${CHAT_DESK_CLIENT_LIMIT} B (${formatKiB(CHAT_DESK_CLIENT_LIMIT)} KiB) initial ChatDesk client cap`,
+    );
+    for (const renderer of FORBIDDEN_SSR_RENDERERS) {
+      assert.ok(
+        !renderer.pattern.test(text),
+        `Client initial chunk ${name} unexpectedly bundles deferred renderer "${renderer.name}"`,
+      );
+    }
+  }
+
+  for (const name of chatMarkdownChunks) {
+    const bytes = readFileSync(path.join(clientChunksDir, name));
+    const gzip = gzipSync(bytes, { level: 9 }).length;
+    console.log(
+      `Client deferred ChatMarkdown chunk: ${name} — ${gzip} B (${formatKiB(gzip)} KiB gzip, ${bytes.length} B raw)`,
+    );
+  }
+
+  if (existsSync(clientCssDir)) {
+    const chatDeskCssFiles = readdirSync(clientCssDir).filter((name) =>
+      /^ChatDesk\..*\.css$/i.test(name),
+    );
+    for (const name of chatDeskCssFiles) {
+      const bytes = readFileSync(path.join(clientCssDir, name));
+      const gzip = gzipSync(bytes, { level: 9 }).length;
+      const text = bytes.toString("utf8");
+      console.log(
+        `Client initial ChatDesk CSS: ${name} — ${gzip} B (${formatKiB(gzip)} KiB gzip, ${bytes.length} B raw)`,
+      );
+      for (const forbidden of FORBIDDEN_CLIENT_CSS) {
+        assert.ok(
+          !forbidden.pattern.test(text),
+          `Client initial stylesheet ${name} unexpectedly bundles deferred "${forbidden.name}"`,
+        );
+      }
+    }
   }
 }
