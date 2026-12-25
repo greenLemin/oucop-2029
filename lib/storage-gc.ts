@@ -1,8 +1,12 @@
 import { courses, findCourse } from "./finals/catalog";
+import {
+  UPLOAD_LEASE_MS,
+  abortMultipartUploadIdempotent,
+} from "./r2-multipart-abort";
 
 export const HOURLY_CRON = "0 * * * *";
 export const DAILY_CRON = "15 3 * * *";
-export const CHAT_UPLOAD_LEASE_MS = 60 * 60 * 1000;
+export const CHAT_UPLOAD_LEASE_MS = UPLOAD_LEASE_MS;
 export const REPORT_RETENTION_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 // Keep each cron invocation safely below Cloudflare's 50 subrequest free-tier cap.
 export const SAFE_SUBREQUEST_BUDGET = 45;
@@ -10,17 +14,18 @@ export const SAFE_SUBREQUEST_BUDGET = 45;
 export const CATALOG_LOADER_SUBREQUESTS = 2;
 
 export const STEP_SUBREQUEST_CAPS = {
-  ai: 5,
+  ai: 3,
   guestSteps: 8,
   chatUploads: 11,
-  reports: 3,
+  reports: 2,
   finalsR2: 6,
   guestR2: 6,
-  chatR2: 6,
+  chatR2: 9,
 } as const;
 
 export const CHAT_ATTACHMENT_R2_PREFIXES = [
   "guest-chat/",
+  "tutor-chat/",
   "private-chat/",
 ] as const;
 
@@ -460,54 +465,6 @@ async function deleteR2KeysInChunks(
     }
   }
   return { deletedKeys, failedKeys, deletedCount: deletedKeys.size, errors };
-}
-
-function isMissingMultipartUploadError(error: unknown): boolean {
-  if (typeof error === "string") {
-    return /\b(NoSuchUpload|10024|404)\b|not\s*found|does not exist|no such upload/i.test(error);
-  }
-  if (!error || typeof error !== "object") return false;
-  const err = error as {
-    name?: unknown;
-    code?: unknown;
-    status?: unknown;
-    statusCode?: unknown;
-    message?: unknown;
-    cause?: unknown;
-    $metadata?: { httpStatusCode?: unknown };
-  };
-  if (
-    err.name === "NoSuchUpload" ||
-    err.code === "NoSuchUpload" ||
-    err.code === 10024 ||
-    err.code === "10024" ||
-    err.status === 404 ||
-    err.statusCode === 404 ||
-    err.$metadata?.httpStatusCode === 404
-  ) {
-    return true;
-  }
-  if (
-    typeof err.message === "string" &&
-    /\b(NoSuchUpload|10024|404)\b|not\s*found|does not exist|no such upload/i.test(err.message)
-  ) {
-    return true;
-  }
-  if (err.cause && err.cause !== error) return isMissingMultipartUploadError(err.cause);
-  return false;
-}
-
-async function abortMultipartUploadIdempotent(
-  bucket: StorageGcBucket,
-  objectKey: string,
-  uploadId: string,
-): Promise<void> {
-  try {
-    await bucket.resumeMultipartUpload(objectKey, uploadId).abort();
-  } catch (error) {
-    if (isMissingMultipartUploadError(error)) return;
-    throw error;
-  }
 }
 
 export async function sweepExpiredAiAdmissions<S extends StudyPreparedStatement>(

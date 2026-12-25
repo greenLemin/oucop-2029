@@ -593,7 +593,7 @@ for (const state of ["part", "completing", "deleting"] as const) {
   assert.equal(bucketState.events[0], "db:batch", "DB batch runs before R2 abort/delete");
 }
 
-// 7. Missing-upload errors (NoSuchUpload, code 10024, HTTP 404, not-found) are idempotent success
+// 7. Missing-upload errors (NoSuchUpload, code 10024, HTTP 404, $metadata 404, string, nested cause, not-found) are idempotent success
 const missingErrors: unknown[] = [
   Object.assign(new Error("The specified multipart upload does not exist."), {
     name: "NoSuchUpload",
@@ -603,6 +603,20 @@ const missingErrors: unknown[] = [
   }),
   Object.assign(new Error("HTTP 404 Not Found"), { status: 404 }),
   new Error("Upload not found"),
+  Object.assign(new Error("R2 error"), {
+    $metadata: { httpStatusCode: 404 },
+  }),
+  "NoSuchUpload: multipart upload does not exist",
+  new Error("Abort failed", {
+    cause: Object.assign(new Error("Wrapped missing upload"), {
+      code: "NoSuchUpload",
+    }),
+  }),
+  new Error("Outer failure", {
+    cause: new Error("Inner failure", {
+      cause: "HTTP 404 Not Found",
+    }),
+  }),
 ];
 
 for (const [idx, err] of missingErrors.entries()) {
@@ -738,6 +752,15 @@ for (const [idx, err] of missingErrors.entries()) {
     () => abortMultipartUploadIfExists("k", "u"),
     /AccessDenied/,
   );
+
+  // Self-referential cause error does not overflow stack and still rethrows
+  const selfRefError = new Error("Self-referential transient failure");
+  (selfRefError as { cause?: unknown }).cause = selfRefError;
+  bucketState.abortBehavior = { kind: "throw", error: selfRefError };
+  await assert.rejects(
+    () => abortMultipartUploadIfExists("k", "u"),
+    /Self-referential transient failure/,
+  );
 }
 
 // 9. R2 delete/abort errors after DB batch commits are logged without failing deleteAttachment or deleteThread
@@ -835,7 +858,7 @@ for (const [idx, err] of missingErrors.entries()) {
     bucketState.failNextDbBatch = new Error("Simulated indexing DB failure");
     bucketState.deleteBehavior = { kind: "throw", error: new Error("R2 cleanup 503") };
     await assert.rejects(
-      () => uploadAttachment(req, uploadThread, OWNER, false),
+      () => uploadAttachment(req, uploadThread, OWNER, "private-chat"),
       /Simulated indexing DB failure/,
     );
     const remainingAtts = sqlite

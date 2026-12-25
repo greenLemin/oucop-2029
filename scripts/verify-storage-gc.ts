@@ -1644,7 +1644,7 @@ async function main() {
     assert.equal(bucket.objects.size, 2, "only active catalog PDF and corpus snapshot remain");
   }
 
-  // 14. reconcileChatAttachmentsR2 deletes old unreferenced guest-chat/ and private-chat/ objects while sparing active/recent ones
+  // 14. reconcileChatAttachmentsR2 deletes old unreferenced guest-chat/, tutor-chat/, and private-chat/ objects while sparing active/recent ones
   {
     const chatNow = 1_800_500_000_000;
     const oldDate = new Date(chatNow - CHAT_UPLOAD_LEASE_MS - 60_000);
@@ -1654,6 +1654,7 @@ async function main() {
     const bucket = new FakeR2Bucket(db.events);
 
     const activeGuestKey = "guest-chat/u1/active-att";
+    const activeTutorKey = "tutor-chat/u3/active-att";
     const activePrivateKey = "private-chat/u2/active-att";
     const activeShardKey = `${activePrivateKey}/vectors/qwen/0`;
     const recentGuestKey = "guest-chat/u1/recent-upload";
@@ -1661,6 +1662,7 @@ async function main() {
     const noTimestampKey = "private-chat/u2/no-uploaded-date";
     const orphanGuestKey = "guest-chat/u1/orphan-att";
     const orphanGuestShardKey = "guest-chat/u1/orphan-att/vectors/qwen/0";
+    const orphanTutorKey = "tutor-chat/u3/orphan-att";
     const orphanPrivateKey = "private-chat/u2/orphan-att";
     const orphanPrivateShardKey = "private-chat/u2/orphan-att/vectors/qwen/8";
 
@@ -1670,6 +1672,14 @@ async function main() {
         thread_id: "t-g",
         user_id: "guest:1",
         object_key: activeGuestKey,
+        status: "ready",
+        created_at: oldDate.getTime(),
+      },
+      {
+        id: "active-tutor",
+        thread_id: "t-t",
+        user_id: "tutor:1",
+        object_key: activeTutorKey,
         status: "ready",
         created_at: oldDate.getTime(),
       },
@@ -1690,6 +1700,7 @@ async function main() {
     });
 
     bucket.put(activeGuestKey, undefined, oldDate);
+    bucket.put(activeTutorKey, undefined, oldDate);
     bucket.put(activePrivateKey, undefined, oldDate);
     bucket.put(activeShardKey, undefined, oldDate);
     bucket.put(recentGuestKey, undefined, recentDate);
@@ -1697,6 +1708,7 @@ async function main() {
     bucket.put(noTimestampKey); // missing uploaded date -> fail-closed
     bucket.put(orphanGuestKey, undefined, oldDate);
     bucket.put(orphanGuestShardKey, undefined, oldDate);
+    bucket.put(orphanTutorKey, undefined, oldDate);
     bucket.put(orphanPrivateKey, undefined, oldDate);
     bucket.put(orphanPrivateShardKey, undefined, oldDate);
 
@@ -1713,10 +1725,10 @@ async function main() {
       },
     );
     assert.equal(drySummary.errors, 0);
-    assert.equal(drySummary.counts.chatAttachmentR2OrphansDeleted, 4, "dry-run detects 4 chat R2 orphans");
-    assert.equal(bucket.objects.size, 10, "dry-run does not delete any R2 objects");
+    assert.equal(drySummary.counts.chatAttachmentR2OrphansDeleted, 5, "dry-run detects 5 chat R2 orphans");
+    assert.equal(bucket.objects.size, 12, "dry-run does not delete any R2 objects");
 
-    // Live daily run deletes only the 4 old unreferenced objects within subrequest budget
+    // Live daily run deletes only the 5 old unreferenced objects within subrequest budget
     const dbBefore = db.requests;
     const r2Before = bucket.requests;
     const liveSummary = await runStorageGc(
@@ -1731,14 +1743,16 @@ async function main() {
     );
     const actualRequests = db.requests - dbBefore + (bucket.requests - r2Before);
     assert.equal(liveSummary.errors, 0);
-    assert.equal(liveSummary.counts.chatAttachmentR2OrphansDeleted, 4);
+    assert.equal(liveSummary.counts.chatAttachmentR2OrphansDeleted, 5);
     assert.ok(liveSummary.subrequests <= SAFE_SUBREQUEST_BUDGET);
     assert.equal(actualRequests, liveSummary.subrequests, "chat R2 reconciliation subrequests accurately tracked");
     assert.ok(!bucket.objects.has(orphanGuestKey), "orphan guest attachment deleted");
     assert.ok(!bucket.objects.has(orphanGuestShardKey), "orphan guest vector shard deleted");
+    assert.ok(!bucket.objects.has(orphanTutorKey), "orphan tutor attachment deleted");
     assert.ok(!bucket.objects.has(orphanPrivateKey), "orphan private attachment deleted");
     assert.ok(!bucket.objects.has(orphanPrivateShardKey), "orphan private vector shard deleted");
     assert.ok(bucket.objects.has(activeGuestKey), "active guest attachment spared");
+    assert.ok(bucket.objects.has(activeTutorKey), "active tutor attachment spared");
     assert.ok(bucket.objects.has(activePrivateKey), "active private attachment spared");
     assert.ok(bucket.objects.has(activeShardKey), "active vector shard spared");
     assert.ok(bucket.objects.has(recentGuestKey), "recent upload spared");
@@ -1761,7 +1775,7 @@ async function main() {
       logger,
     );
     assert.equal(errResult.deleted, 0, "no objects deleted when DB active check fails");
-    assert.equal(errResult.errors, 2, "DB check errors counted across both prefixes");
+    assert.equal(errResult.errors, 3, "DB check errors counted across all three prefixes");
     assert.ok(bucket.objects.has(orphanAfterErr), "object spared when DB active check fails");
   }
 
