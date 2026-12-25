@@ -1,24 +1,59 @@
 export type Coverage = { id: string; title: string; topic: string; answered: number; correct: number };
 export type StudySignal = { id: string; missed: boolean; flagged: boolean; objectiveIds: string[]; dueAt?: number };
-export function studyPriorities(coverage: Coverage[], misses: StudySignal[] = [], confidence: Record<string, number> = {}) {
+export function studyPriorities(
+  coverage: Coverage[],
+  misses: StudySignal[] = [],
+  confidence: Record<string, number> = {},
+  now = Date.now(),
+) {
+  const counts = new Map<string, { missed: number; flagged: number; lowConfidence: number; due: number }>();
+  for (const m of misses) {
+    const isMissed = m.missed ? 1 : 0;
+    const isFlagged = m.flagged ? 1 : 0;
+    const isLowConfidence = confidence[m.id] === 1 ? 1 : 0;
+    const isDue = m.dueAt && m.dueAt <= now ? 1 : 0;
+    if (!isMissed && !isFlagged && !isLowConfidence && !isDue) continue;
+    const objectiveIds = m.objectiveIds.length > 1 ? new Set(m.objectiveIds) : m.objectiveIds;
+    for (const objectiveId of objectiveIds) {
+      const entry = counts.get(objectiveId);
+      if (entry) {
+        entry.missed += isMissed;
+        entry.flagged += isFlagged;
+        entry.lowConfidence += isLowConfidence;
+        entry.due += isDue;
+      } else {
+        counts.set(objectiveId, { missed: isMissed, flagged: isFlagged, lowConfidence: isLowConfidence, due: isDue });
+      }
+    }
+  }
   return coverage.map(objective => {
-    const related = misses.filter(m => m.objectiveIds.includes(objective.id));
-    const missed = related.filter(m => m.missed).length;
-    const flagged = related.filter(m => m.flagged).length;
-    const lowConfidence = related.filter(m => confidence[m.id] === 1).length;
-    const due = related.filter(m => m.dueAt && m.dueAt <= Date.now()).length;
+    const entry = counts.get(objective.id);
+    const missed = entry?.missed ?? 0;
+    const flagged = entry?.flagged ?? 0;
+    const lowConfidence = entry?.lowConfidence ?? 0;
+    const due = entry?.due ?? 0;
     const score = missed * 4 + flagged * 2 + lowConfidence * 3 + due * 2 + (objective.answered ? 1 - objective.correct / objective.answered : 0.5);
     const reasons = [missed && `${missed} missed`, flagged && `${flagged} flagged`, lowConfidence && `${lowConfidence} low confidence`, due && `${due} due`].filter(Boolean);
     return { ...objective, score, reason: reasons.length ? reasons.join(' · ') : objective.answered ? `${objective.correct} of ${objective.answered} correct` : 'Not practiced yet' };
   }).sort((a, b) => b.score - a.score);
 }
-export function planSteps(minutes: number, topic: string, objectiveId?: string, attemptId?: string, questionId?: string) {
+export function planSteps(
+  minutes: number,
+  topic: string,
+  objectiveId?: string,
+  attemptId?: string,
+  questionId?: string,
+  options?: { hasDrills?: boolean; customOnly?: boolean },
+) {
+  const hasDrills = options?.hasDrills ?? true;
+  const practiceTool = hasDrills ? 'drills' : 'ai';
+  const tutorView = options?.customOnly ? 'ask' : 'tutor';
   const objective = encodeURIComponent(objectiveId || '');
-  const review = attemptId && questionId ? `?attempt=${encodeURIComponent(attemptId)}&question=${encodeURIComponent(questionId)}` : `?tool=drills&objective=${objective}`;
+  const review = attemptId && questionId ? `?attempt=${encodeURIComponent(attemptId)}&question=${encodeURIComponent(questionId)}` : `?tool=${practiceTool}&objective=${objective}`;
   const tasks = [
     { label: `Review a question in ${topic}`, href: review },
-    { label: 'Practice focused questions', href: `?tool=drills&objective=${objective}` },
-    { label: 'Learn the concepts you missed', href: `?view=tutor&objective=${objective}&mode=teach` },
+    { label: 'Practice focused questions', href: `?tool=${practiceTool}&objective=${objective}` },
+    { label: 'Learn the concepts you missed', href: `?view=${tutorView}&objective=${objective}&mode=teach` },
     { label: 'Build a focused quiz', href: `?tool=ai&objective=${objective}` },
   ];
   const count = minutes <= 10 ? 2 : minutes <= 20 ? 3 : 4;

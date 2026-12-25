@@ -813,6 +813,28 @@ try {
     body: "sync",
   });
   assert.equal(syncFileRes.status, 201);
+  // Active guest run blocks import with HTTP 409 + Retry-After header
+  sqlite.prepare("UPDATE chat_threads SET active_run_id = ?, updated_at = ? WHERE id = ?").run(
+    "active-guest-run",
+    Date.now(),
+    syncThreadId,
+  );
+  const busyImportRes = await mf.dispatchFetch("http://localhost/api/finals/tutor-import", {
+    method: "POST",
+    headers: {
+      Origin: "http://localhost",
+      Cookie: `${syncGuestCookie}; oucop_access=student-token`,
+      "CF-Connecting-IP": "198.51.100.19",
+    },
+  });
+  assert.equal(busyImportRes.status, 409, "active guest run must block tutor-import with HTTP 409");
+  assert.equal(busyImportRes.headers.get("retry-after"), "3", "active-run 409 must include Retry-After header");
+  assert.equal(
+    (await busyImportRes.json()).error,
+    "Finish the guest response before syncing Tutor chats.",
+    "active-run 409 must preserve user-facing message",
+  );
+  sqlite.prepare("UPDATE chat_threads SET active_run_id = NULL WHERE id = ?").run(syncThreadId);
   const importRes = await mf.dispatchFetch("http://localhost/api/finals/tutor-import", {
     method: "POST",
     headers: {
