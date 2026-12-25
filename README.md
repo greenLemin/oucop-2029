@@ -12,28 +12,67 @@ Use Node 22.13 or later. Run `npm ci`, then `npm run verify:ai-exam` for the bui
 
 ## Runtime settings
 
-Cloudflare binds `COURSE_PDFS` to the private bucket `course-pdfs`. Preserve dashboard variables with `keep_vars`. Keep credentials in Worker secrets and a gitignored, owner-readable `.dev.vars` for local work. Never expose the secret key to the browser.
+Cloudflare binds `COURSE_PDFS` to `course-pdfs` in production (with `preview_bucket_name: "course-pdfs-preview"`) and binds `CF_VERSION_METADATA` via `version_metadata` for release tracking and rollbacks. Non-secret default runtime settings are version-controlled under `vars` in `wrangler.jsonc` while `keep_vars: true` preserves dashboard overrides. Keep the five secret/key credentials exclusively in Cloudflare Worker secrets and a gitignored, owner-readable `.dev.vars` for local work (`vite.config.ts` strips `.dev.vars` from build output). Never commit secrets or Cloudflare API tokens to `wrangler.jsonc` or git history, and never expose secret keys to the browser.
 
-| Name | Setting |
-| --- | --- |
-| SUPABASE_URL | https://yeixenfglbqgzbyxfsoe.supabase.co |
-| SUPABASE_PUBLISHABLE_KEY | Project publishable key |
-| SUPABASE_SECRET_KEY | Project secret key, server only |
-| FINALS_GUEST_SIGNING_KEY | Independent random secret, 32 bytes |
-| FINALS_RATE_LIMIT_KEY | Separate random secret, 32 bytes |
-| OU_LITELLM_API_KEY | OU secret |
-| OU_LITELLM_BASE_URL | https://litellm.lib.ou.edu/v1 |
-| FINALS_EMBEDDING_ENDPOINT | https://litellm.lib.ou.edu/v1/embeddings |
-| FINALS_EMBEDDING_MODEL | Qwen3 VL Embedding 8B |
-| FINALS_EMBEDDING_DIMENSIONS | 512 |
-| FINALS_AI_ALTERNATE_ENABLED | false |
-| FINALS_LIVE_AI | true |
-| FINALS_MAINTENANCE | false |
-| FINALS_PRIVATE_CHAT | true |
-| FINALS_QUESTION_REPORT_AUTO | true |
-| FINALS_STORAGE_GC_DRY_RUN | Optional; set `true` to log storage GC candidate counts without mutating R2 or Postgres |
+| Name | Source | Setting |
+| --- | --- | --- |
+| SUPABASE_URL | `wrangler.jsonc` `vars` | https://yeixenfglbqgzbyxfsoe.supabase.co |
+| SUPABASE_PUBLISHABLE_KEY | Worker secret / `.dev.vars` | Project publishable key |
+| SUPABASE_SECRET_KEY | Worker secret / `.dev.vars` | Project secret key, server only |
+| FINALS_GUEST_SIGNING_KEY | Worker secret / `.dev.vars` | Independent random secret, 32 bytes |
+| FINALS_RATE_LIMIT_KEY | Worker secret / `.dev.vars` | Separate random secret, 32 bytes |
+| OU_LITELLM_API_KEY | Worker secret / `.dev.vars` | OU secret |
+| OU_LITELLM_BASE_URL | `wrangler.jsonc` `vars` | https://litellm.lib.ou.edu/v1 |
+| FINALS_EMBEDDING_ENDPOINT | `wrangler.jsonc` `vars` | https://litellm.lib.ou.edu/v1/embeddings |
+| FINALS_EMBEDDING_MODEL | `wrangler.jsonc` `vars` | Qwen3 VL Embedding 8B |
+| FINALS_EMBEDDING_DIMENSIONS | `wrangler.jsonc` `vars` | 512 |
+| FINALS_AI_ALTERNATE_ENABLED | `wrangler.jsonc` `vars` | false |
+| FINALS_LIVE_AI | `wrangler.jsonc` `vars` | true |
+| FINALS_MAINTENANCE | `wrangler.jsonc` `vars` | false |
+| FINALS_PRIVATE_CHAT | `wrangler.jsonc` `vars` | true |
+| FINALS_QUESTION_REPORT_AUTO | `wrangler.jsonc` `vars` | true |
+| FINALS_STORAGE_GC_DRY_RUN | `env.preview` `vars` (`true`) / optional prod override | Set `true` to log storage GC candidate counts without mutating R2 or Postgres |
 
-The preview includes the five new Supabase and signing settings. For an authorized production rollout, promote the tested Worker version with its bindings, or supply the same settings before an independent deployment. Cloudflare Builds follows main. Set the Supabase Auth site URL and exact allowed sign-in redirect to the production origin and its `/signin` path at cutover. Keep the preview redirect only while in use.
+### Preview environment isolation
+
+Create the isolated preview R2 bucket once before uploading preview builds:
+
+```sh
+npx wrangler r2 bucket create course-pdfs-preview
+```
+
+`wrangler.jsonc` defines an explicit `env.preview` block that binds `COURSE_PDFS` exclusively to `course-pdfs-preview`, sets `FINALS_STORAGE_GC_DRY_RUN` to `"true"`, and disables scheduled crons (`"triggers": { "crons": [] }`) so preview deployments cannot mutate production PDFs or execute destructive storage garbage collection. To build and upload an isolated preview version locally:
+
+```sh
+npm run deploy:preview
+```
+
+### Automated versioned CD and rollback
+
+Production releases are managed by `.github/workflows/deploy-worker.yml` on pushes to `main` and `workflow_dispatch`:
+
+1. **Build, Verify, Attest, and Upload Version**: Runs `npm ci`, `npm run verify:ai-exam`, and `npm run build`, writes `SHA256SUMS.txt` for `dist/server/index.js` and `dist/server/wrangler.json`, generates a signed build provenance attestation (`actions/attest-build-provenance`), archives the release bundle under a run-unique artifact name, and uploads a candidate Worker version via `npm run deploy:version`.
+2. **Smoke Check Preview Version**: Probes core routes (`/`, `/signin`, `/courses/pharmacy-practice-iii`) on the uploaded version preview URL before unlocking promotion.
+3. **Promote Version to Production**: Pauses at the GitHub `production` Environment approval gate (configure required reviewers in repository Settings → Environments → `production`), verifies `SHA256SUMS.txt`, and promotes the exact tested version ID (`wrangler versions deploy <version-id>@100 --yes`).
+
+Configure these repository secrets in GitHub before enabling the workflow:
+
+- `CLOUDFLARE_API_TOKEN` (scoped with Workers Scripts Edit and Account Settings Read)
+- `CLOUDFLARE_ACCOUNT_ID`
+
+Local versioned release and rollback commands (after `npm run build`):
+
+```sh
+npm run deploy:version
+npm run deploy:promote -- <version-id>@100 --yes
+npm run deploy:rollback -- <prior-version-id> --yes --message "Revert regression"
+```
+
+Operators can inspect the active Worker version via `CF_VERSION_METADATA` or `npx wrangler versions list --config dist/server/wrangler.json`, and can also trigger a gated rollback from GitHub Actions by dispatching `Deploy Cloudflare Worker` with `promote_version_id` set to the last known-good version UUID.
+
+### Cloudflare Builds cutover
+
+Do **not** disable automatic Cloudflare Builds deployments on `main` until `.github/workflows/deploy-worker.yml` completes a verified end-to-end run (upload, preview smoke check, `production` Environment approval, and production promotion). Once verified, disable automatic `main`-branch deploys in Cloudflare Builds so GitHub Actions is the sole production deployment path. Set the Supabase Auth site URL and exact allowed sign-in redirect to the production origin and its `/signin` path at cutover, keeping preview redirects only while in use.
 
 Guests keep progress in browser storage. Sign-in uses verified Supabase email accounts and secure HttpOnly cookies. To grant administration, verify the intended account UUID and set `app_metadata.oucop_admin` to boolean true via the trusted Supabase Admin API. User-editable metadata cannot grant access. Private Chat requires that role and the private Chat flag. Maintenance remains closed. No permanent administrator was provisioned.
 

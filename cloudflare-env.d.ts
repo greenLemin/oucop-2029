@@ -1,6 +1,7 @@
 declare namespace Cloudflare {
   interface Env {
     COURSE_PDFS: R2Bucket;
+    CF_VERSION_METADATA?: WorkerVersionMetadata;
     SUPABASE_URL: string;
     SUPABASE_PUBLISHABLE_KEY: string;
     SUPABASE_SECRET_KEY: string;

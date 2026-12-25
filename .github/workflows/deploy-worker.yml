@@ -1,0 +1,266 @@
+name: Deploy Cloudflare Worker
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      promote_version_id:
+        description: "Optional existing Cloudflare Worker version UUID to promote or roll back to (skips build and upload)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-worker-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  upload-version:
+    name: Build, Verify, Attest, and Upload Version
+    if: github.event_name == 'push' || inputs.promote_version_id == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      version_id: ${{ steps.upload.outputs.version_id }}
+      preview_url: ${{ steps.upload.outputs.preview_url }}
+      artifact_name: ${{ steps.artifact-meta.outputs.artifact_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run full verification suite
+        run: npm run verify:ai-exam
+
+      - name: Build Worker bundle
+        run: npm run build
+
+      - name: Generate SHA-256 checksum manifest
+        run: |
+          set -euo pipefail
+          test -f dist/server/index.js
+          test -f dist/server/wrangler.json
+          sha256sum dist/server/index.js dist/server/wrangler.json > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest Worker build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/server/index.js
+            dist/server/wrangler.json
+            SHA256SUMS.txt
+
+      - name: Compute unique release artifact name
+        id: artifact-meta
+        env:
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${RUN_ID}" =~ ^[0-9]+$ || ! "${RUN_ATTEMPT}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Invalid run metadata for artifact naming."
+            exit 1
+          fi
+          echo "artifact_name=worker-release-${RUN_ID}-${RUN_ATTEMPT}" >> "${GITHUB_OUTPUT}"
+
+      - name: Upload release bundle and checksums artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.artifact-meta.outputs.artifact_name }}
+          path: |
+            dist/server/index.js
+            dist/server/wrangler.json
+            SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload candidate Worker version
+        id: upload
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GIT_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${GIT_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Unexpected git commit SHA format."
+            exit 1
+          fi
+          SHORT_SHA="${GIT_SHA:0:12}"
+          UPLOAD_LOG="$(mktemp)"
+          trap 'rm -f "${UPLOAD_LOG}"' EXIT
+
+          npm run deploy:version -- \
+            --tag "${SHORT_SHA}" \
+            --message "GitHub Actions run ${RUN_ID}.${RUN_ATTEMPT} (${SHORT_SHA})" \
+            2>&1 | tee "${UPLOAD_LOG}"
+
+          VERSION_ID="$(sed -n 's/.*Worker Version ID:[[:space:]]*\([0-9a-fA-F-]\{36\}\).*/\1/p' "${UPLOAD_LOG}" | tail -n 1)"
+          PREVIEW_URL="$(sed -n 's/.*Version Preview URL:[[:space:]]*\(https:\/\/[^[:space:]]*\).*/\1/p' "${UPLOAD_LOG}" | tail -n 1)"
+
+          if [[ ! "${VERSION_ID}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+            echo "::error::Failed to parse a valid Worker Version ID from wrangler versions upload output."
+            exit 1
+          fi
+          if [[ ! "${PREVIEW_URL}" =~ ^https://[a-zA-Z0-9.-]+\.workers\.dev$ ]]; then
+            echo "::error::Failed to parse a valid Version Preview URL from wrangler versions upload output."
+            exit 1
+          fi
+
+          echo "version_id=${VERSION_ID}" >> "${GITHUB_OUTPUT}"
+          echo "preview_url=${PREVIEW_URL}" >> "${GITHUB_OUTPUT}"
+          echo "Uploaded Worker version ${VERSION_ID} (${PREVIEW_URL})"
+
+  smoke-preview:
+    name: Smoke Check Preview Version
+    needs:
+      - upload-version
+    if: github.event_name == 'push' || inputs.promote_version_id == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Verify core routes on preview URL
+        env:
+          PREVIEW_URL: ${{ needs.upload-version.outputs.preview_url }}
+          VERSION_ID: ${{ needs.upload-version.outputs.version_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${PREVIEW_URL}" =~ ^https://[a-zA-Z0-9.-]+\.workers\.dev$ ]]; then
+            echo "::error::Invalid preview URL format."
+            exit 1
+          fi
+          if [[ ! "${VERSION_ID}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+            echo "::error::Invalid Worker Version ID format."
+            exit 1
+          fi
+
+          BODY_FILE="$(mktemp)"
+          trap 'rm -f "${BODY_FILE}"' EXIT
+
+          check_route() {
+            local route="$1"
+            local expected_pattern="$2"
+            local status
+            status="$(curl --silent --show-error --location \
+              --retry 5 --retry-delay 3 --retry-all-errors --max-time 20 \
+              --output "${BODY_FILE}" \
+              --write-out '%{http_code}' \
+              "${PREVIEW_URL}${route}")"
+            if [[ "${status}" != "200" ]]; then
+              echo "::error::Smoke check failed for ${route} (HTTP ${status})"
+              exit 1
+            fi
+            if [[ -n "${expected_pattern}" ]] && ! grep -Eiq "${expected_pattern}" "${BODY_FILE}"; then
+              echo "::error::Smoke check response for ${route} did not match expected marker."
+              exit 1
+            fi
+            echo "Verified ${route} -> HTTP ${status}"
+          }
+
+          check_route "/" "OUCOP 2029"
+          check_route "/signin" "Sign in"
+          check_route "/courses/pharmacy-practice-iii" "Pharmacy Practice"
+
+  promote-production:
+    name: Promote Version to Production
+    needs:
+      - upload-version
+      - smoke-preview
+    if: >-
+      !cancelled() && (
+        (
+          (github.event_name == 'push' || inputs.promote_version_id == '') &&
+          needs.upload-version.result == 'success' &&
+          needs.smoke-preview.result == 'success'
+        ) ||
+        (
+          github.event_name == 'workflow_dispatch' &&
+          inputs.promote_version_id != ''
+        )
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download verified release artifact
+        if: github.event_name == 'push' || inputs.promote_version_id == ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.upload-version.outputs.artifact_name }}
+          path: .
+
+      - name: Verify SHA-256 checksums
+        if: github.event_name == 'push' || inputs.promote_version_id == ''
+        run: |
+          set -euo pipefail
+          test -f SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Promote Worker version to production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          INPUT_VERSION_ID: ${{ inputs.promote_version_id }}
+          UPLOADED_VERSION_ID: ${{ needs.upload-version.outputs.version_id }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${INPUT_VERSION_ID}" ]]; then
+            VERSION_ID="${INPUT_VERSION_ID}"
+            DEPLOY_CONFIG="wrangler.jsonc"
+            DEPLOY_MESSAGE="Manual promotion/rollback via GitHub Actions run ${RUN_ID}.${RUN_ATTEMPT}"
+          else
+            VERSION_ID="${UPLOADED_VERSION_ID}"
+            DEPLOY_CONFIG="dist/server/wrangler.json"
+            DEPLOY_MESSAGE="Promoted verified build (${GIT_SHA:0:12}) via GitHub Actions run ${RUN_ID}.${RUN_ATTEMPT}"
+          fi
+
+          if [[ ! "${VERSION_ID}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+            echo "::error::Invalid Worker Version ID format; expected a 36-character UUID."
+            exit 1
+          fi
+
+          npx wrangler versions deploy "${VERSION_ID}@100" \
+            --config "${DEPLOY_CONFIG}" \
+            --yes \
+            --message "${DEPLOY_MESSAGE}"
