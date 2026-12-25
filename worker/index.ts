@@ -76,7 +76,26 @@ const worker = {
         )
           return new Response(null, { status: 403 });
         const access = cookie.match(/(?:^|;\s*)oucop_access=([^;]+)/)?.[1];
-        if (access) await auth().admin.signOut(access, "local");
+        if (access || refresh) {
+          try {
+            const client = auth();
+            let revoked = false;
+            if (access) {
+              const { error } = await client.admin.signOut(access, "local");
+              revoked = !error;
+            }
+            if (!revoked && refresh) {
+              const { data } = await client.refreshSession({
+                refresh_token: refresh,
+              });
+              if (data.session?.access_token) {
+                await client.admin.signOut(data.session.access_token, "local");
+              }
+            }
+          } catch {
+            // Best-effort revocation; always clear local cookies below.
+          }
+        }
         sessionCookies(headers);
       } else {
         if (request.method === "GET") return loginForm();
