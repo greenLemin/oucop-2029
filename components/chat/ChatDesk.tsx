@@ -52,8 +52,6 @@ import {
   upsertBranches,
 } from "./reconciliation";
 import "./chat.css";
-import "katex/dist/katex.min.css";
-import "highlight.js/styles/github.css";
 
 const useIsomorphicLayoutEffect =
   typeof window === "undefined" ? useEffect : useLayoutEffect;
@@ -1609,6 +1607,7 @@ export function ChatDesk({
   const mobileOpen = isMobile && mobileHistoryOpen;
   const currentId = current?.id;
   const deskItems = desk.items;
+  const deskItemsById = desk.itemsById;
   const deskStatus = desk.status;
   const deskReady = desk.ready;
   const library = useMemo(
@@ -1616,6 +1615,7 @@ export function ChatDesk({
       tutor && currentId && courseHref
         ? {
             items: deskItems,
+            itemsById: deskItemsById,
             status: deskStatus,
             ready: deskReady,
             save: (item: Parameters<typeof deskRef.current.save>[0]) =>
@@ -1627,7 +1627,7 @@ export function ChatDesk({
             review: courseHref + "?view=review",
           }
         : undefined,
-    [tutor, currentId, courseHref, deskItems, deskStatus, deskReady],
+    [tutor, currentId, courseHref, deskItems, deskItemsById, deskStatus, deskReady],
   );
 
   const messageListActionsRef = useRef<{

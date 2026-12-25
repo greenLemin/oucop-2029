@@ -14,6 +14,7 @@ const pkg = JSON.parse(read("package.json")) as {
 const desk = read("components/chat/ChatDesk.tsx");
 const messageList = read("components/chat/ChatMessageList.tsx");
 const markdown = read("components/chat/ChatMarkdown.tsx");
+const lazyMarkdown = read("components/chat/LazyChatMarkdown.tsx");
 
 // 1. The verifier must be wired into the release suite.
 assert.equal(
@@ -28,55 +29,20 @@ assert.match(
 );
 
 // 2. Static memoization invariants in ChatMessageList.tsx.
-assert.match(
-  messageList,
-  /const QUIZ_REMARK_PLUGINS = \[remarkMath\];/,
-  "QuizText remarkPlugins must be hoisted to a module-level constant",
-);
-assert.match(
-  messageList,
-  /const QUIZ_REHYPE_PLUGINS = \[rehypeKatex\];/,
-  "QuizText rehypePlugins must be hoisted to a module-level constant",
-);
-assert.match(
-  messageList,
-  /const QUIZ_MARKDOWN_COMPONENTS: Components = \{/,
-  "QuizText components map must be hoisted to a module-level constant",
-);
-assert.match(
-  messageList,
-  /const QuizText = memo\(function QuizText/,
-  "QuizText must be wrapped in React.memo",
-);
-assert.match(
-  messageList,
-  /remarkPlugins=\{QUIZ_REMARK_PLUGINS\}/,
-  "QuizText must pass the hoisted remarkPlugins constant",
-);
-assert.match(
-  messageList,
-  /rehypePlugins=\{QUIZ_REHYPE_PLUGINS\}/,
-  "QuizText must pass the hoisted rehypePlugins constant",
-);
-assert.match(
-  messageList,
-  /components=\{QUIZ_MARKDOWN_COMPONENTS\}/,
-  "QuizText must pass the hoisted components map",
-);
 assert.doesNotMatch(
   messageList,
   /remarkPlugins=\{\[remarkMath\]\}/,
-  "QuizText must not allocate inline remarkPlugins arrays",
+  "ChatMessageList must not allocate inline remarkPlugins arrays",
 );
 assert.doesNotMatch(
   messageList,
   /rehypePlugins=\{\[rehypeKatex\]\}/,
-  "QuizText must not allocate inline rehypePlugins arrays",
+  "ChatMessageList must not allocate inline rehypePlugins arrays",
 );
 assert.doesNotMatch(
   messageList,
   /components=\{\{\s*p:/,
-  "QuizText must not allocate inline markdown components",
+  "ChatMessageList must not allocate inline markdown components",
 );
 assert.match(
   messageList,
@@ -89,7 +55,42 @@ assert.match(
   "ChatMessageList must be wrapped in React.memo",
 );
 
-// 3. Static memoization invariants in ChatMarkdown.tsx.
+// 3. Static memoization invariants in ChatMarkdown.tsx and LazyChatMarkdown.tsx.
+assert.match(
+  markdown,
+  /const QUIZ_REMARK_PLUGINS = \[remarkMath\];/,
+  "QuizText remarkPlugins must be hoisted to a module-level constant",
+);
+assert.match(
+  markdown,
+  /const QUIZ_REHYPE_PLUGINS = \[rehypeKatex\];/,
+  "QuizText rehypePlugins must be hoisted to a module-level constant",
+);
+assert.match(
+  markdown,
+  /const QUIZ_COMPONENTS: Components = \{/,
+  "QuizText components map must be hoisted to a module-level constant",
+);
+assert.match(
+  markdown,
+  /export const QuizText = memo\(function QuizText/,
+  "QuizText must be wrapped in React.memo",
+);
+assert.match(
+  markdown,
+  /remarkPlugins=\{QUIZ_REMARK_PLUGINS\}/,
+  "QuizText must pass the hoisted remarkPlugins constant",
+);
+assert.match(
+  markdown,
+  /rehypePlugins=\{QUIZ_REHYPE_PLUGINS\}/,
+  "QuizText must pass the hoisted rehypePlugins constant",
+);
+assert.match(
+  markdown,
+  /components=\{QUIZ_COMPONENTS\}/,
+  "QuizText must pass the hoisted components map",
+);
 assert.match(
   markdown,
   /const REHYPE_PLUGINS_PLAIN = \[rehypeKatex\];/,
@@ -110,6 +111,16 @@ assert.match(
   /rehypePlugins=\{rehypePlugins\}/,
   "ChatMarkdown must pass the selected rehype plugin arrays",
 );
+assert.match(
+  lazyMarkdown,
+  /export const ChatMarkdown = memo\(function ChatMarkdown/,
+  "Lazy ChatMarkdown wrapper must be wrapped in React.memo",
+);
+assert.match(
+  lazyMarkdown,
+  /export const QuizText = memo\(function QuizText/,
+  "Lazy QuizText wrapper must be wrapped in React.memo",
+);
 
 // 4. Static prop-stability invariants in ChatDesk.tsx.
 assert.match(
@@ -119,7 +130,7 @@ assert.match(
 );
 assert.match(
   desk,
-  /\[tutor, currentId, courseHref, deskItems, deskStatus, deskReady\]/,
+  /\[tutor, currentId, courseHref, deskItems, deskItemsById, deskStatus, deskReady\]/,
   "library useMemo must depend on currentId instead of the full current object",
 );
 assert.match(
