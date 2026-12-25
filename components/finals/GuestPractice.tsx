@@ -596,6 +596,7 @@ export function GuestPractice({
             busy={busy}
             customOnly={customOnly}
             showStudyPlan
+            onOpenStudyDesk={() => navigate("desk")}
             headingId="guest-objectives-title"
             onPractice={startQuickDrill}
           />
