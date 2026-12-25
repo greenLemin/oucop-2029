@@ -259,6 +259,12 @@ export async function completeWithOu(
         "X-Request-Id": correlationId,
       },
       body, signal,
+    }).catch((cause: unknown) => {
+      // Workers can reject fetch with a plain Error on a transport failure.
+      // Only classify errors from the network call, never from admission or parsing.
+      if (signal.aborted || cause instanceof OuError ||
+          (cause instanceof Error && cause.name === "TimeoutError")) throw cause;
+      throw new OuError("connection", undefined, undefined, undefined, undefined, undefined, correlationId);
     });
     if (!response.ok) throw await serviceError(response);
     const raw = await readLimited(response, request.stream ? 1_000_000 : 131072);
