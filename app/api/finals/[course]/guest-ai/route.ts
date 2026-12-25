@@ -14,7 +14,7 @@ import { generationCorpusReady } from "@/lib/finals/corpus";
 import { config, db, errorResponse, FinalsError, isFinalsError, json } from "@/lib/finals/db";
 import {
   guestExamArtifact, guestQuotaId, guestSession, requireGuestSameOrigin, signGuestBuild,
-  signGuestExamArtifact, verifyGuestBuild, verifyGuestExamArtifact,
+  signGuestExamArtifact, verifyGuestBuild, verifyGuestBuildWithToken, verifyGuestExamArtifact,
 } from "@/lib/finals/guest-ai";
 import { claimGuestStep, completeGuestStep, deleteGuestStepResults, releaseGuestStep } from "@/lib/finals/guest-step-store";
 import type { GuestStepClaim } from "@/lib/finals/guest-step-store";
@@ -261,13 +261,13 @@ export async function POST(request: Request, context: Context) {
       return withCookie(json({ continuation: await signGuestBuild(build), build: summary(action.title, state) }, 201), session.setCookie);
     }
 
-    const build = await verifyGuestBuild(action.continuation, course, session);
+    const { build, canonicalToken } = await verifyGuestBuildWithToken(action.continuation, course, session);
     // Renew only after the signed draft and same-browser session have both been verified.
     build.expiresAt = session.expiresAt;
     if ((action.action === "advance" || action.action === "resume") && action.stepId) {
       const claim = await claimGuestStep({
         sessionId: session.id, buildId: build.id, stepId: action.stepId,
-        operation: action.action, continuation: action.continuation,
+        operation: action.action, continuation: canonicalToken,
         clientTabId: action.clientTabId,
       });
       if (claim.kind === "cached") return payloadResponse(claim.body, session.setCookie);
