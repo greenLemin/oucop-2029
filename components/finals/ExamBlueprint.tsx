@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Check } from "lucide-react";
 import { applyBlueprintPreset, type BlueprintSettings } from "@/lib/finals/exam-builder-state";
 import type { CustomSettings } from "@/lib/finals/custom-types";
+import { feedbackModeLabel } from "@/lib/finals/feedback-mode";
 import type { DocumentSummary, Objective } from "@/lib/finals/types";
 import { sourceLink } from "@/lib/finals/links";
 import styles from "./ExamBlueprint.module.css";
@@ -67,7 +68,7 @@ export function ExamBlueprint({ course, documents, coverage, total, calculations
         {safeCalc > 0
           ? `${safeTotal - safeCalc} multiple choice · ${safeCalc} calculations · `
           : `${safeTotal} multiple choice · `}
-        {settings.mode === "study" ? "Immediate feedback" : "Feedback after submission"}
+        {feedbackModeLabel(settings.mode)}
         {settings.minutes ? ` · ${settings.minutes} min` : ""}
         {` · ${estimateBuildTime(safeTotal)}`}
         {selected.length > 0 && (
