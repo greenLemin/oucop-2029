@@ -49,6 +49,15 @@ export function mergeFinalizedMessage(
     ...finalized,
     citations: finalized.citations ?? existing?.citations,
   };
+  // The done event is emitted before background quiz eligibility is known, so
+  // its preliminary false must not erase eligibility already confirmed live.
+  if (
+    finalized.quizEligible === false &&
+    !finalized.quiz &&
+    existing?.quizEligible === true
+  ) {
+    merged.quizEligible = true;
+  }
   const seconds = thinkingSeconds ?? existing?.thinkingSeconds;
   if (seconds) merged.thinkingSeconds = seconds;
   return existing
@@ -56,6 +65,38 @@ export function mergeFinalizedMessage(
         message.id === finalized.id ? merged : message,
       )
     : [...messages, merged];
+}
+
+/** Background eligibility is only pending for normal long-form answers. */
+export function shouldPollQuizEligibility(
+  message: Pick<Message, "role" | "status" | "quiz" | "quizEligible" | "text">,
+) {
+  return (
+    message.role === "assistant" &&
+    message.status === "complete" &&
+    !message.quiz &&
+    message.quizEligible !== true &&
+    message.text.trim().length >= 90
+  );
+}
+
+export const QUIZ_ELIGIBILITY_POLL_DELAYS_MS = [350, 900, 1800, 3000, 4500] as const;
+
+/** Apply a confirmed server-side quiz eligibility result to live messages. */
+export function applyQuizEligibility(
+  messages: Message[],
+  messageId: string,
+  quizEligible: boolean,
+): Message[] {
+  let changed = false;
+  const next = messages.map((message) => {
+    if (message.id !== messageId || message.quizEligible === quizEligible) {
+      return message;
+    }
+    changed = true;
+    return { ...message, quizEligible };
+  });
+  return changed ? next : messages;
 }
 
 /** Upsert direct-send branch records, newest first, matching server ordering. */
