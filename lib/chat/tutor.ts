@@ -104,7 +104,7 @@ export async function importTutorThreads(guestId: string, account: string) {
     if (remaining) {
       throw new FinalsError(
         "Tutor Chat account limit reached. Delete old threads, skills, or files before importing guest chats.",
-        429,
+        409,
       );
     }
   }

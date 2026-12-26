@@ -2380,7 +2380,7 @@ try {
     const guestImportCookie = guestImportSeed.headers.get("set-cookie")?.split(";")[0] || "";
     const guestImportThreadId = (await guestImportSeed.json()).thread.id;
 
-    // student-1 already has 4 threads (= maxThreads), so importing 1 guest thread must fail with 429
+    // student-1 already has 4 threads (= maxThreads), so importing 1 guest thread must fail with 409 without Retry-After
     const blockedImport = await tutorWorker.dispatchFetch("http://localhost/api/finals/tutor-import", {
       method: "POST",
       headers: {
@@ -2389,7 +2389,12 @@ try {
         "CF-Connecting-IP": "198.51.100.78",
       },
     });
-    assert.equal(blockedImport.status, 429, "importTutorThreads must return 429 when over tutor-account thread cap");
+    assert.equal(blockedImport.status, 409, "importTutorThreads must return 409 when over tutor-account thread cap");
+    assert.equal(
+      blockedImport.headers.get("retry-after"),
+      null,
+      "importTutorThreads account-limit 409 must omit Retry-After so GuestMerge treats it as permanent",
+    );
     assert.ok(
       sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(guestImportThreadId).owner_id.includes(":guest:"),
       "rejected import must leave guest thread untouched",
