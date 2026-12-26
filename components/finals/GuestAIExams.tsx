@@ -472,7 +472,8 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     setScope(settings.focus.kind); setFocusIds(settings.focus.kind === "all" ? [] : settings.focus.ids);
     setMode(settings.mode); setMinutes(settings.minutes ? String(settings.minutes) : "");
     setExtras({ preset: settings.preset, difficulty: settings.difficulty, documentIds: settings.documentIds });
-    document.getElementById("guest-ai-title")?.scrollIntoView({ behavior: "smooth" });
+    const reducedMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    document.getElementById("guest-ai-title")?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth" });
   };
 
   const launch = async (row: GuestAIRecord) => {

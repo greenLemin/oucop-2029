@@ -2224,6 +2224,11 @@ export function ChatDesk({
               mountedRef.current &&
               (e as Error).name !== "AbortError"
             ) {
+              setAttachments((prev) =>
+                prev.map((item) =>
+                  item.id === a.id ? { ...item, status: "failed" } : item,
+                ),
+              );
               reportError((e as Error).message, undefined, "extract");
             }
           } finally {

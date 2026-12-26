@@ -55,6 +55,7 @@ function RenameThreadForm({
           value={title}
           maxLength={120}
           autoFocus
+          disabled={saving}
           data-autofocus=""
           aria-invalid={error ? "true" : undefined}
           aria-describedby={error ? errorId : undefined}
@@ -66,6 +67,7 @@ function RenameThreadForm({
         variant="chat"
         busy={saving}
         submitLabel="Save"
+        busyLabel="Saving…"
         submitDisabled={!title.trim()}
         onCancel={onClose}
       />
@@ -223,12 +225,22 @@ export function SkillsDialog({
   };
 
   return (
-    <NativeModalDialog variant="chat" open={open} title="Skills" onClose={onClose} wide>
+    <NativeModalDialog
+      variant="chat"
+      open={open}
+      title="Skills"
+      locked={saving}
+      onClose={() => {
+        if (!saving) onClose();
+      }}
+      wide
+    >
       {editing ? (
         <form
           className="chat-dialog-form"
           onSubmit={async (e) => {
             e.preventDefault();
+            if (saving) return;
             const missingName = !name.trim();
             const missingInstructions = !instructions.trim();
             if (missingName || missingInstructions) {
@@ -273,6 +285,7 @@ export function SkillsDialog({
             <input
               type="text"
               value={name}
+              disabled={saving}
               aria-invalid={invalidFields.name ? "true" : undefined}
               aria-describedby={invalidFields.name ? errorId : undefined}
               onChange={(e) => {
@@ -295,6 +308,7 @@ export function SkillsDialog({
             <input
               type="text"
               value={slug}
+              disabled={saving}
               aria-invalid={invalidFields.slug ? "true" : undefined}
               aria-describedby={invalidFields.slug ? errorId : undefined}
               onChange={(e) => {
@@ -311,6 +325,7 @@ export function SkillsDialog({
             <input
               type="text"
               value={description}
+              disabled={saving}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Step-by-step receptor and pathway summary"
             />
@@ -320,6 +335,7 @@ export function SkillsDialog({
             <textarea
               rows={4}
               value={instructions}
+              disabled={saving}
               aria-invalid={invalidFields.instructions ? "true" : undefined}
               aria-describedby={invalidFields.instructions ? errorId : undefined}
               onChange={(e) => {
@@ -340,6 +356,7 @@ export function SkillsDialog({
             <button
               type="button"
               className="chat-btn-secondary"
+              disabled={saving}
               onClick={() => {
                 announceFormError("");
                 setInvalidFields({});
@@ -353,7 +370,11 @@ export function SkillsDialog({
               className="chat-btn-primary"
               disabled={saving}
             >
-              {editing === "new" ? "Create skill" : "Save changes"}
+              {saving
+                ? "Saving…"
+                : editing === "new"
+                  ? "Create skill"
+                  : "Save changes"}
             </button>
           </div>
         </form>
@@ -518,21 +539,43 @@ export function SourcesDialog({
         </div>
 
         <div className="chat-source-groups">
-          {grouped.map(([course, items]) => (
-            <div className="chat-source-group" key={course}>
-              <h3>{course}</h3>
-              {items.map((item) => (
-                <label className="chat-source-item" key={item.id}>
-                  <input
-                    type="checkbox"
-                    checked={sourceIds.includes(item.id)}
-                    onChange={() => onToggleSource(item.id)}
-                  />
-                  <span>{item.label}</span>
-                </label>
-              ))}
+          {grouped.length === 0 ? (
+            <div
+              className="chat-dialog-empty"
+              style={{ display: "grid", gap: "0.75rem", justifyItems: "start" }}
+            >
+              <p style={{ margin: 0 }}>
+                {query.trim()
+                  ? "No course materials match this filter."
+                  : "No course materials available."}
+              </p>
+              {query.trim() && (
+                <button
+                  type="button"
+                  className="chat-btn-secondary"
+                  onClick={() => setQuery("")}
+                >
+                  Clear filter
+                </button>
+              )}
             </div>
-          ))}
+          ) : (
+            grouped.map(([course, items]) => (
+              <div className="chat-source-group" key={course}>
+                <h3>{course}</h3>
+                {items.map((item) => (
+                  <label className="chat-source-item" key={item.id}>
+                    <input
+                      type="checkbox"
+                      checked={sourceIds.includes(item.id)}
+                      onChange={() => onToggleSource(item.id)}
+                    />
+                    <span>{item.label}</span>
+                  </label>
+                ))}
+              </div>
+            ))
+          )}
         </div>
 
         <div className="chat-dialog-actions">
@@ -571,6 +614,23 @@ export function FilesDialog({
   onRetryExtraction: (attachment: AttachmentItem) => Promise<void>;
   onDeleteAttachment: (attachment: AttachmentItem) => void;
 }) {
+  const [retryingIds, setRetryingIds] = useState<string[]>([]);
+  const retryingIdsRef = useRef<Set<string>>(new Set());
+
+  const handleRetry = async (attachment: AttachmentItem) => {
+    if (retryingIdsRef.current.has(attachment.id)) return;
+    retryingIdsRef.current.add(attachment.id);
+    setRetryingIds((prev) =>
+      prev.includes(attachment.id) ? prev : [...prev, attachment.id],
+    );
+    try {
+      await onRetryExtraction(attachment);
+    } finally {
+      retryingIdsRef.current.delete(attachment.id);
+      setRetryingIds((prev) => prev.filter((id) => id !== attachment.id));
+    }
+  };
+
   return (
     <NativeModalDialog variant="chat" open={open} title="Chat files" onClose={onClose} wide>
       <div className="chat-dialog-stack">
@@ -582,43 +642,53 @@ export function FilesDialog({
           <p className="chat-dialog-empty">No files uploaded to this chat yet.</p>
         ) : (
           <div className="chat-file-rows">
-            {attachments.map((a) => (
-              <div className="chat-file-row" key={a.id}>
-                <label className="chat-file-check">
-                  <input
-                    type="checkbox"
-                    checked={selectedAttachments.includes(a.id)}
-                    onChange={() => onToggleAttachment(a.id)}
-                  />
-                  <span>
-                    <strong>{a.name}</strong>
-                    <small>
-                      {a.status === "ready" ? "Ready" : "Processing…"}
-                    </small>
-                  </span>
-                </label>
-                <div className="chat-file-actions">
-                  {a.status !== "ready" && (
+            {attachments.map((a) => {
+              const isRetrying = retryingIds.includes(a.id);
+              const statusLabel = isRetrying
+                ? "Retrying…"
+                : a.status === "ready"
+                  ? "Ready"
+                  : a.status === "failed" || a.status === "error"
+                    ? "Extraction failed"
+                    : "Processing…";
+              return (
+                <div className="chat-file-row" key={a.id}>
+                  <label className="chat-file-check">
+                    <input
+                      type="checkbox"
+                      checked={selectedAttachments.includes(a.id)}
+                      onChange={() => onToggleAttachment(a.id)}
+                    />
+                    <span>
+                      <strong>{a.name}</strong>
+                      <small>{statusLabel}</small>
+                    </span>
+                  </label>
+                  <div className="chat-file-actions">
+                    {a.status !== "ready" && (
+                      <button
+                        type="button"
+                        className="chat-btn-secondary"
+                        disabled={isRetrying}
+                        onClick={() => void handleRetry(a)}
+                      >
+                        <RefreshCw size={14} aria-hidden="true" />
+                        <span>{isRetrying ? "Retrying…" : "Retry"}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="chat-btn-secondary"
-                      onClick={() => void onRetryExtraction(a)}
+                      className="chat-icon-btn is-danger"
+                      aria-label={"Delete " + a.name}
+                      disabled={isRetrying}
+                      onClick={() => onDeleteAttachment(a)}
                     >
-                      <RefreshCw size={14} aria-hidden="true" />
-                      <span>Retry</span>
+                      <Trash2 size={15} aria-hidden="true" />
                     </button>
-                  )}
-                  <button
-                    type="button"
-                    className="chat-icon-btn is-danger"
-                    aria-label={"Delete " + a.name}
-                    onClick={() => onDeleteAttachment(a)}
-                  >
-                    <Trash2 size={15} aria-hidden="true" />
-                  </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
         <div className="chat-dialog-actions">

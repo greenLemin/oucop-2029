@@ -146,7 +146,30 @@ export function ReviewQueuePanel({
           )}
         </>
       ) : loading ? (
-        <Notice>Loading your review queue…</Notice>
+        <>
+          <div style={{ marginTop: ".75rem" }}>
+            <Notice>Loading saved review history…</Notice>
+          </div>
+          <div className="filter-chips" role="group" aria-label="Filter review questions">
+            {(
+              [
+                ["all", "All"],
+                ["missed", "Missed"],
+                ["flagged", "Flagged"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                type="button"
+                className="filter-chip"
+                key={value}
+                aria-pressed={filter === value}
+                disabled
+              >
+                {label} · —
+              </button>
+            ))}
+          </div>
+        </>
       ) : (
         <>
           {banner}
