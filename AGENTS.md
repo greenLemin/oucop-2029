@@ -2,7 +2,7 @@
 
 ## Environment and Bootstrap
 
-- **Node.js**: Use Node 22.15 or later (`.nvmrc` pins `22.15.0`, matching `package.json`'s `>=22.15.0`; CI reads `.nvmrc`). Verification scripts use `node:module`'s `registerHooks` / `register` hooks requiring Node 22.15+.
+- **Node.js**: Use Node 22 LTS (`.nvmrc` pins major `22`; CI reads `.nvmrc`). Verification scripts (`verify:chat-memoization`, `verify:office-extract`, etc.) require Node 22.18+ for `node:module` `registerHooks` load-hook behavior and default TypeScript type-stripping in Worker threads.
 - **Install dependencies**: Run `npm ci` to install exact lockfile versions before running any checks or builds.
 
 ## Local Verification Gate
