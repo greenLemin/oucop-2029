@@ -1,4 +1,5 @@
-import { config, db } from "@/lib/finals/db";
+import type { BatchLock } from "@/db";
+import { config } from "@/lib/finals/db";
 
 export type ChatQuotaTier = "guest" | "tutor-account" | "private-chat";
 
@@ -308,16 +309,22 @@ export function quotaPolicyForTier(tier: ChatQuotaTier): TierQuotaPolicy | null 
   };
 }
 
-// study_batch serializes batches containing this marker with the existing
-// pg_advisory_xact_lock(290010) used by finals_ai_admissions. The no-op insert
-// lets tutor quota check+write batches run serially in one transaction without
-// requiring a schema migration.
-export function guestQuotaLock() {
-  return db()
-    .prepare(
-      "INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) SELECT ?,?,?,? WHERE FALSE",
-    )
-    .bind("guest-quota-lock", "guest-quota-lock", 0, 0);
+export type QuotaLockScope =
+  | "quota:tutor-account"
+  | "quota:guest-chat"
+  | "quota:guest-steps";
+
+export function quotaLockScopeForTier(
+  tier: "guest" | "tutor-account",
+): "quota:guest-chat" | "quota:tutor-account" {
+  return tier === "guest" ? "quota:guest-chat" : "quota:tutor-account";
+}
+
+// study_batch acquires pg_advisory_xact_lock(hashtextextended(scopeKey, 0)) for
+// each domain lock key in deterministic sorted order, serializing quota
+// check+write batches only within their own domain.
+export function guestQuotaLock(scopeKey: QuotaLockScope): BatchLock {
+  return { lockKey: scopeKey };
 }
 
 // Stale upload reservations (abandoned direct uploads or multipart sessions

@@ -5,6 +5,7 @@ import {
   activeGuestAttachmentSql,
   guestQuotaLock,
   ownerMatcherForTier,
+  quotaLockScopeForTier,
   quotaPolicyForTier,
   type ChatQuotaTier,
 } from "./guest-limits";
@@ -116,7 +117,7 @@ async function assertCompletionQuota(
 ) {
   const quota = attachmentCompletionQuotaSql(tier, user, id, size, now);
   const [, result] = await db().batch([
-    guestQuotaLock(),
+    guestQuotaLock(quotaLockScopeForTier(tier)),
     db()
       .prepare(
         `SELECT target.id FROM chat_attachments target
@@ -137,7 +138,7 @@ async function transitionAttachmentStatus(
 ) {
   const quota = attachmentCompletionQuotaSql(tier, user, id, size, now);
   const [, result] = await db().batch([
-    guestQuotaLock(),
+    guestQuotaLock(quotaLockScopeForTier(tier)),
     db()
       .prepare(
         `UPDATE chat_attachments SET status=?
@@ -167,7 +168,7 @@ async function cleanupRejectedGuestCompletion(
     .bind(id)
     .all<{ object_key: string }>();
   await db().batch([
-    guestQuotaLock(),
+    guestQuotaLock("quota:guest-chat"),
     db()
       .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
       .bind(id),

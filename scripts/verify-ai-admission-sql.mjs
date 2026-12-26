@@ -9,6 +9,10 @@ const migration0013Sql = await readFile(
   new URL("../supabase/migrations/202612180013_admit_ai_call_scoped_counters.sql", import.meta.url),
   "utf8",
 );
+const migration0014Sql = await readFile(
+  new URL("../supabase/migrations/202612180014_scoped_study_batch_locks_and_rate_rpc.sql", import.meta.url),
+  "utf8",
+);
 const overviewSource = await readFile(
   new URL("../components/finals/AiOverview.tsx", import.meta.url),
   "utf8",
@@ -288,6 +292,53 @@ assert.match(
 assert.match(
   migration0013Sql,
   /grant execute on function public\.release_ai_call\(text\) to service_role;/,
+);
+
+// Static migration 0014 contract checks (regression guard against global lock 290010).
+const studyBatch0014Start = migration0014Sql.indexOf("create or replace function public.study_batch");
+assert.ok(studyBatch0014Start > 0, "migration 0014 must redefine public.study_batch");
+const studyBatch0014Sql = migration0014Sql.slice(studyBatch0014Start);
+assert.ok(
+  !studyBatch0014Sql.includes("290010"),
+  "migration 0014 public.study_batch must not reintroduce global advisory lock 290010",
+);
+assert.ok(
+  studyBatch0014Sql.includes("pg_advisory_xact_lock(hashtextextended(v_lock_key, 0))"),
+  "migration 0014 public.study_batch must acquire domain-scoped advisory locks via hashtextextended",
+);
+assert.match(
+  migration0014Sql,
+  /create or replace function public\.admit_rate_scopes\(/,
+  "migration 0014 must define public.admit_rate_scopes",
+);
+assert.match(
+  migration0014Sql,
+  /create or replace function public\.refund_rate_scopes\(/,
+  "migration 0014 must define public.refund_rate_scopes",
+);
+assert.match(
+  migration0014Sql,
+  /revoke all on function public\.admit_rate_scopes\(text, jsonb, bigint, bigint, bigint\)\s+from public, anon, authenticated;/,
+);
+assert.match(
+  migration0014Sql,
+  /grant execute on function public\.admit_rate_scopes\(text, jsonb, bigint, bigint, bigint\)\s+to service_role;/,
+);
+assert.match(
+  migration0014Sql,
+  /revoke all on function public\.refund_rate_scopes\(text\[\], bigint\)\s+from public, anon, authenticated;/,
+);
+assert.match(
+  migration0014Sql,
+  /grant execute on function public\.refund_rate_scopes\(text\[\], bigint\)\s+to service_role;/,
+);
+assert.match(
+  migration0014Sql,
+  /revoke all on function public\.study_batch\(jsonb, text\[\]\) from public, anon, authenticated;/,
+);
+assert.match(
+  migration0014Sql,
+  /grant execute on function public\.study_batch\(jsonb, text\[\]\) to service_role;/,
 );
 
 let PGlite;
@@ -929,8 +980,255 @@ if (!PGlite) {
       );
     }
 
+    // 9. Apply migration 0014 (twice for idempotency) and verify scoped study_batch locks,
+    //    zero references to global lock 290010, admit_rate_scopes, and refund_rate_scopes.
+    await pg.exec(migration0014Sql);
+    await pg.exec(migration0014Sql);
+    await pg.exec("set search_path = study");
+
+    // Live regression check: public.study_batch(jsonb, text[]) must not reference 290010,
+    // and old 1-arg overload must be dropped.
+    const { rows: overloadRows } = await pg.query(
+      "select oid::regprocedure::text as sig from pg_proc where pronamespace = 'public'::regnamespace and proname = 'study_batch'",
+    );
+    assert.deepEqual(
+      overloadRows.map((r) => r.sig),
+      ["public.study_batch(jsonb,text[])"],
+      "public.study_batch must have only the (jsonb, text[]) overload with default null",
+    );
+    const { rows: batch0014DefRows } = await pg.query(
+      "select pg_get_functiondef('public.study_batch(jsonb,text[])'::regprocedure) as def",
+    );
+    assert.ok(
+      !batch0014DefRows[0].def.includes("290010"),
+      "live public.study_batch must not contain global lock 290010",
+    );
+    assert.ok(
+      batch0014DefRows[0].def.includes("pg_advisory_xact_lock(hashtextextended(v_lock_key, 0))"),
+      "live public.study_batch must use hashtextextended scoped advisory locks",
+    );
+
+    // Verify execute privileges on 0014 RPCs are strictly service_role only.
+    const { rows: rpcPrivRows } = await pg.query(`
+      select
+        has_function_privilege('service_role', 'public.admit_rate_scopes(text,jsonb,bigint,bigint,bigint)', 'EXECUTE') as svc_admit_rate,
+        has_function_privilege('anon', 'public.admit_rate_scopes(text,jsonb,bigint,bigint,bigint)', 'EXECUTE') as anon_admit_rate,
+        has_function_privilege('authenticated', 'public.admit_rate_scopes(text,jsonb,bigint,bigint,bigint)', 'EXECUTE') as auth_admit_rate,
+        has_function_privilege('service_role', 'public.refund_rate_scopes(text[],bigint)', 'EXECUTE') as svc_refund_rate,
+        has_function_privilege('anon', 'public.refund_rate_scopes(text[],bigint)', 'EXECUTE') as anon_refund_rate,
+        has_function_privilege('authenticated', 'public.refund_rate_scopes(text[],bigint)', 'EXECUTE') as auth_refund_rate,
+        has_function_privilege('service_role', 'public.study_batch(jsonb,text[])', 'EXECUTE') as svc_study_batch,
+        has_function_privilege('anon', 'public.study_batch(jsonb,text[])', 'EXECUTE') as anon_study_batch,
+        has_function_privilege('authenticated', 'public.study_batch(jsonb,text[])', 'EXECUTE') as auth_study_batch
+    `);
+    for (const [col, val] of Object.entries(rpcPrivRows[0])) {
+      assert.equal(val, col.startsWith("svc_"), `unexpected RPC privilege ${col}=${val}`);
+    }
+
+    // Verify 1-arg backward-compatible study_batch call still works and holds zero advisory locks.
+    await pg.exec("begin");
+    const oneArgRes = await pg.query("select public.study_batch($1::jsonb) as out", [
+      JSON.stringify([{ query: "SELECT id FROM finals_probe WHERE id = 1", args: [] }]),
+    ]);
+    assert.equal(oneArgRes.rows[0].out[0].results.length, 1, "1-arg study_batch must remain backward compatible");
+    const { rows: unlockedRows } = await pg.query(
+      "select classid, objid from pg_locks where locktype = 'advisory' and granted",
+    );
+    await pg.exec("rollback");
+    assert.equal(unlockedRows.length, 0, "unlocked study_batch must hold zero advisory locks");
+
+    // Verify scoped lock_keys acquire distinct hashtextextended locks and never 290010.
+    const lockHashes = new Map();
+    for (const domainKey of ["quota:tutor-account", "quota:guest-chat", "quota:guest-steps"]) {
+      await pg.exec("begin");
+      await pg.query("select public.study_batch($1::jsonb, $2::text[])", [
+        JSON.stringify([{ query: "SELECT id FROM finals_probe WHERE id = 1", args: [] }]),
+        [domainKey],
+      ]);
+      const { rows: domainLocks } = await pg.query(
+        "select classid, objid from pg_locks where locktype = 'advisory' and granted",
+      );
+      const { rows: expectedHash } = await pg.query(
+        "select ((hashtextextended($1, 0) >> 32) & 4294967295)::bigint as hi, (hashtextextended($1, 0) & 4294967295)::bigint as lo",
+        [domainKey],
+      );
+      await pg.exec("rollback");
+      assert.equal(domainLocks.length, 1, `study_batch(${domainKey}) must hold exactly 1 advisory lock`);
+      assert.notEqual(Number(domainLocks[0].objid), 290010, `study_batch(${domainKey}) must never lock 290010`);
+      const lockPair = `${Number(domainLocks[0].classid)}:${Number(domainLocks[0].objid)}`;
+      const expectedPair = `${Number(expectedHash[0].hi)}:${Number(expectedHash[0].lo)}`;
+      assert.equal(lockPair, expectedPair, `study_batch(${domainKey}) must lock hashtextextended('${domainKey}', 0)`);
+      lockHashes.set(domainKey, lockPair);
+    }
+    assert.equal(new Set(lockHashes.values()).size, 3, "all 3 quota domains must map to distinct advisory lock keys");
+
+    // Verify multi-key deduplication and sorting.
+    await pg.exec("begin");
+    await pg.query("select public.study_batch($1::jsonb, $2::text[])", [
+      JSON.stringify([{ query: "SELECT id FROM finals_probe WHERE id = 1", args: [] }]),
+      ["quota:guest-steps", "quota:guest-chat", "quota:guest-steps"],
+    ]);
+    const { rows: multiLocks } = await pg.query(
+      "select classid, objid from pg_locks where locktype = 'advisory' and granted",
+    );
+    await pg.exec("rollback");
+    assert.equal(multiLocks.length, 2, "duplicate lock_keys must deduplicate to 2 distinct advisory locks");
+
+    // Verify public.admit_rate_scopes: per-user, per-IP, global enforcement, atomic rollback on
+    // partial denial, zero advisory locks, bounded 1-in-16 cleanup, and refund_rate_scopes.
+    await pg.exec("truncate study.finals_ai_rate_counters");
+    async function callAdmitRateScopes(callId, scopes, opts = {}) {
+      const { rows } = await pg.query(
+        "select public.admit_rate_scopes($1, $2::jsonb, $3, $4, $5) as out",
+        [
+          callId,
+          JSON.stringify(scopes),
+          opts.now ?? nowMs,
+          opts.windowStart ?? windowStartMs,
+          opts.expiresAt ?? admissionExpMs,
+        ],
+      );
+      return rows[0].out;
+    }
+
+    // Holds zero advisory locks.
+    await pg.exec("begin");
+    const rateOut1 = await callAdmitRateScopes("rate-1", [
+      { scope_key: "chat-write:user:u1", limit: 2 },
+      { scope_key: "chat-write:ip:ip1", limit: 3 },
+      { scope_key: "chat-write:global", limit: 5 },
+    ]);
+    const { rows: rateLockRows } = await pg.query(
+      "select classid, objid from pg_locks where locktype = 'advisory' and granted",
+    );
+    await pg.exec("commit");
+    assert.deepEqual(rateOut1, { admitted: true });
+    assert.equal(rateLockRows.length, 0, "admit_rate_scopes must acquire zero advisory locks");
+
+    // Second call succeeds (user=2/2, ip=2/3, global=2/5).
+    assert.deepEqual(
+      await callAdmitRateScopes("rate-2", [
+        { scope_key: "chat-write:user:u1", limit: 2 },
+        { scope_key: "chat-write:ip:ip1", limit: 3 },
+        { scope_key: "chat-write:global", limit: 5 },
+      ]),
+      { admitted: true },
+    );
+
+    // Third call hits user limit (2/2) and MUST roll back global and ip increments atomically!
+    const rateDeniedUser = await callAdmitRateScopes("rate-3", [
+      { scope_key: "chat-write:user:u1", limit: 2 },
+      { scope_key: "chat-write:ip:ip1", limit: 3 },
+      { scope_key: "chat-write:global", limit: 5 },
+    ]);
+    assert.deepEqual(rateDeniedUser, { admitted: false, scope: "chat-write:user:u1" });
+    const { rows: afterUserDenyCounts } = await pg.query(
+      "select scope_key, count from study.finals_ai_rate_counters where window_start = $1 order by scope_key",
+      [windowStartMs],
+    );
+    assert.deepEqual(
+      afterUserDenyCounts.map((r) => [r.scope_key, Number(r.count)]),
+      [
+        ["chat-write:global", 2],
+        ["chat-write:ip:ip1", 2],
+        ["chat-write:user:u1", 2],
+      ],
+      "partial denial on user scope must roll back global and IP counter increments",
+    );
+
+    // Global denial rolls back new user and IP inserts completely.
+    const rateDeniedGlobal = await callAdmitRateScopes("rate-4", [
+      { scope_key: "chat-write:user:u-fresh", limit: 10 },
+      { scope_key: "chat-write:ip:ip-fresh", limit: 10 },
+      { scope_key: "chat-write:global", limit: 2 },
+    ]);
+    assert.deepEqual(rateDeniedGlobal, { admitted: false, scope: "chat-write:global" });
+    const { rows: freshAfterGlobalDeny } = await pg.query(
+      "select scope_key from study.finals_ai_rate_counters where scope_key in ('chat-write:user:u-fresh', 'chat-write:ip:ip-fresh')",
+    );
+    assert.equal(freshAfterGlobalDeny.length, 0, "global denial must leave zero rows for fresh user/ip scopes");
+
+    // Refund semantics: guest-report admission + refund restores counts and clamps at 0.
+    const reportWindow = Math.floor(nowMs / 86_400_000) * 86_400_000;
+    assert.deepEqual(
+      await callAdmitRateScopes(
+        "report-1",
+        [
+          { scope_key: "guest-report-ip:r1", limit: 1 },
+          { scope_key: "guest-report-global", limit: 2 },
+        ],
+        { windowStart: reportWindow, expiresAt: reportWindow + 172_800_000 },
+      ),
+      { admitted: true },
+    );
+    assert.deepEqual(
+      await callAdmitRateScopes(
+        "report-2",
+        [
+          { scope_key: "guest-report-ip:r1", limit: 1 },
+          { scope_key: "guest-report-global", limit: 2 },
+        ],
+        { windowStart: reportWindow, expiresAt: reportWindow + 172_800_000 },
+      ),
+      { admitted: false, scope: "guest-report-ip:r1" },
+    );
+    await pg.query("select public.refund_rate_scopes($1::text[], $2)", [
+      ["guest-report-ip:r1", "guest-report-global"],
+      reportWindow,
+    ]);
+    // Second refund clamps safely at 0.
+    await pg.query("select public.refund_rate_scopes($1::text[], $2)", [
+      ["guest-report-ip:r1", "guest-report-global"],
+      reportWindow,
+    ]);
+    const { rows: refundedRows } = await pg.query(
+      "select scope_key, count from study.finals_ai_rate_counters where window_start = $1 order by scope_key",
+      [reportWindow],
+    );
+    assert.deepEqual(
+      refundedRows.map((r) => [r.scope_key, Number(r.count)]),
+      [
+        ["guest-report-global", 0],
+        ["guest-report-ip:r1", 0],
+      ],
+      "refund_rate_scopes must decrement counts and clamp at 0",
+    );
+    // After refund, the next report admission succeeds.
+    assert.deepEqual(
+      await callAdmitRateScopes(
+        "report-3",
+        [
+          { scope_key: "guest-report-ip:r1", limit: 1 },
+          { scope_key: "guest-report-global", limit: 2 },
+        ],
+        { windowStart: reportWindow, expiresAt: reportWindow + 172_800_000 },
+      ),
+      { admitted: true },
+    );
+
+    // Bounded 1-in-16 cleanup in admit_rate_scopes deletes at most 200 expired rows per call.
+    await pg.exec("truncate study.finals_ai_rate_counters");
+    await pg.exec(`
+      insert into study.finals_ai_rate_counters(scope_key, window_start, count, expires_at)
+      select 'expired-rate-' || g, 1, 1, ${nowMs - 1000}
+      from generate_series(1, 250) as g;
+    `);
+    assert.deepEqual(
+      await callAdmitRateScopes(cleanupCallId, [{ scope_key: "chat-write:global", limit: 100 }]),
+      { admitted: true },
+    );
+    const { rows: remainingExpiredRate } = await pg.query(
+      "select count(*)::integer as n from study.finals_ai_rate_counters where expires_at <= $1",
+      [nowMs],
+    );
+    assert.equal(
+      Number(remainingExpiredRate[0].n),
+      50,
+      "admit_rate_scopes 1-in-16 cleanup must be bounded to 200 expired rows per call",
+    );
+
     console.log(
-      `Verified ${classifierCases.length} study_batch scanner cases, marker-locked study_batch, scoped admit_ai_call, release_ai_call, and AiOverview SQL against PGlite.`,
+      `Verified ${classifierCases.length} study_batch scanner cases, scoped study_batch locks (zero 290010), admit_ai_call, release_ai_call, admit_rate_scopes, refund_rate_scopes, and AiOverview SQL against PGlite.`,
     );
     console.log(
       `20-user burst benchmark (ms) — baseline study_batch: total=${baselineTotalMs.toFixed(2)} p50=${percentile(baselineLatencies, 50).toFixed(2)} p95=${percentile(baselineLatencies, 95).toFixed(2)} max=${percentile(baselineLatencies, 100).toFixed(2)} | ` +

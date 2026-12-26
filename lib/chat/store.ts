@@ -6,6 +6,7 @@ import {
   beginRunQuotaSql,
   guestQuotaLock,
   ownerMatcherForTier,
+  quotaLockScopeForTier,
   quotaPolicyForTier,
   saveRunQuotaSql,
   type ChatQuotaTier,
@@ -159,7 +160,7 @@ export async function createThread(
     if (tier === "guest") await purgeExpiredGuestChats().catch(() => {});
     const ownerMatch = ownerMatcherForTier(policy.tier, owner, "owner_id");
     const results = await db().batch([
-      guestQuotaLock(),
+      guestQuotaLock(quotaLockScopeForTier(policy.tier)),
       db()
         .prepare(
           `INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at)
@@ -1067,7 +1068,7 @@ export async function beginRun(
       ? text.slice(0, 75) || "Attachment chat"
       : thread.title;
   const writeStatements = [];
-  if (policy) writeStatements.push(guestQuotaLock());
+  if (policy) writeStatements.push(guestQuotaLock(quotaLockScopeForTier(policy.tier)));
   if (requiresReconcile)
     writeStatements.push(...reconcileRunStatements(owner, threadId, writeNow));
   const updateIdx = writeStatements.push(
@@ -1291,7 +1292,7 @@ export async function saveRun(
   const condition =
     "EXISTS (SELECT id FROM chat_runs WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling'))";
   const statements = [];
-  if (policy) statements.push(guestQuotaLock());
+  if (policy) statements.push(guestQuotaLock(quotaLockScopeForTier(policy.tier)));
   const messageIdx = statements.push(
     db()
       .prepare(
@@ -1508,7 +1509,7 @@ export async function putSkill(
     if (policy) {
       const ownerMatch = ownerMatcherForTier(policy.tier, owner, "owner_id");
       const results = await db().batch([
-        guestQuotaLock(),
+        guestQuotaLock(quotaLockScopeForTier(policy.tier)),
         db()
           .prepare(
             `INSERT INTO chat_skills(id,owner_id,name,slug,description,instructions,updated_at)
@@ -1606,7 +1607,7 @@ export async function snapshotRunSkills(
     assistantId,
   );
   const result = await db().batch([
-    guestQuotaLock(),
+    guestQuotaLock(quotaLockScopeForTier(policy.tier)),
     db()
       .prepare(
         `UPDATE chat_runs SET payload=? WHERE id=? AND owner_id=? AND thread_id=? AND ${quota.sql}`,
@@ -1656,7 +1657,7 @@ export async function saveQuiz(
       message,
     );
     const result = await db().batch([
-      guestQuotaLock(),
+      guestQuotaLock(quotaLockScopeForTier(policy.tier)),
       db()
         .prepare(
           `INSERT INTO chat_quizzes(id,owner_id,thread_id,message_id,payload,created_at)

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { database } from "@/db";
 import { rateLimitDigest } from "./ai-admission";
 import { gradedQuestion } from "./attempts";
 import { activeCourses, findCourse, isInactiveCourseStub, loadAllQuestions, loadDrillPool, runWithCatalogRequestScope } from "./catalog";
@@ -60,46 +61,79 @@ function positiveLimit(raw: string | undefined, fallback: number) {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+type GuestReportAdmissionToken = {
+  v: 1;
+  windowStart: number;
+  scopeKeys: string[];
+};
+
 export async function admitGuestQuestionReport(input: { clientIp?: string }) {
   const now = Date.now();
   const callId = crypto.randomUUID();
-  const expiresAt = now + GUEST_REPORT_WINDOW_MS;
+  const windowStart = Math.floor(now / GUEST_REPORT_WINDOW_MS) * GUEST_REPORT_WINDOW_MS;
+  const expiresAt = windowStart + GUEST_REPORT_WINDOW_MS * 2;
   const ipLimit = positiveLimit(config.FINALS_GUEST_REPORT_IP_PER_DAY, DEFAULT_GUEST_REPORT_IP_PER_DAY);
   const globalLimit = positiveLimit(config.FINALS_GUEST_REPORT_GLOBAL_PER_DAY, DEFAULT_GUEST_REPORT_GLOBAL_PER_DAY);
   const trimmedIp = input.clientIp?.trim();
   const ipKey = trimmedIp ? "guest-report-ip:" + await rateLimitDigest("guest-report-ip", trimmedIp, true) : undefined;
   const globalKey = "guest-report-global";
-  const admission = ipKey
-    ? db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
-      SELECT ?,scope_key,0,? FROM (
-        SELECT ? AS scope_key, ? AS scope_limit UNION ALL SELECT ?, ?
-      ) AS scopes
-      WHERE (SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=0 AND expires_at>?)<?
-        AND (SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=0 AND expires_at>?)<?`)
-        .bind(callId, expiresAt, ipKey, ipLimit, globalKey, globalLimit,
-          ipKey, now, ipLimit, globalKey, now, globalLimit)
-    : db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
-      SELECT ?,?,0,? WHERE (
-        SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=0 AND expires_at>?
-      )<?`).bind(callId, globalKey, expiresAt, globalKey, now, globalLimit);
-  const results = await db().batch([
-    db().prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(now),
-    admission,
-  ]);
-  const expected = ipKey ? 2 : 1;
-  if (Number(results[1]?.meta.changes ?? 0) !== expected) {
+  const scopes = [
+    ...(ipKey ? [{ scope_key: ipKey, limit: ipLimit }] : []),
+    { scope_key: globalKey, limit: globalLimit },
+  ];
+  const { data, error } = await database().rpc("admit_rate_scopes", {
+    p_call_id: callId,
+    p_scopes: scopes,
+    p_now: now,
+    p_window_start: windowStart,
+    p_expires_at: expiresAt,
+  });
+  if (error) {
+    console.error("admit_rate_scopes", error.code);
+    throw Error(error.message);
+  }
+  const outcome = data as { admitted?: boolean; scope?: string } | null;
+  if (!outcome?.admitted) {
     throw new FinalsError("Too many question reports were submitted recently. Try again tomorrow.", 429, {
       "Retry-After": String(Math.ceil(GUEST_REPORT_WINDOW_MS / 1000)),
     });
   }
-  return callId;
+  const token: GuestReportAdmissionToken = {
+    v: 1,
+    windowStart,
+    scopeKeys: scopes.map((scope) => scope.scope_key),
+  };
+  return JSON.stringify(token);
 }
 
-export async function refundGuestQuestionReport(callId: string) {
+export async function refundGuestQuestionReport(admissionToken: string) {
+  let parsed: GuestReportAdmissionToken | null = null;
+  try {
+    const value = JSON.parse(admissionToken) as Partial<GuestReportAdmissionToken>;
+    if (
+      value &&
+      value.v === 1 &&
+      typeof value.windowStart === "number" &&
+      Array.isArray(value.scopeKeys) &&
+      value.scopeKeys.every((key) => typeof key === "string")
+    ) {
+      parsed = { v: 1, windowStart: value.windowStart, scopeKeys: value.scopeKeys };
+    }
+  } catch {
+    parsed = null;
+  }
+  if (!parsed || !parsed.scopeKeys.length) return;
   let last: unknown;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      await db().prepare("DELETE FROM finals_ai_admissions WHERE call_id=?").bind(callId).run();
+      const { error } = await database().rpc("refund_rate_scopes", {
+        p_scope_keys: parsed.scopeKeys,
+        p_window_start: parsed.windowStart,
+      });
+      if (error) {
+        console.error("refund_rate_scopes", error.code);
+        throw Error(error.message);
+      }
       return;
     } catch (error) {
       last = error;
