@@ -7,7 +7,6 @@ import { db, errorResponse, FinalsError, json, requireApiUser } from "@/lib/fina
 import { readBoundedJson } from "@/lib/finals/request-body";
 import { verifyGuestExamArtifactWithToken } from "@/lib/finals/guest-ai";
 import { canonicalJson, stableUuidV5 } from "@/lib/finals/guest-import-utils";
-import { reviewSubmissionStatements } from "@/lib/finals/review-state";
 import type { AttemptState } from "@/lib/finals/types";
 
 export const dynamic = "force-dynamic";
@@ -106,7 +105,6 @@ export async function POST(request: Request) {
 
     const acknowledgedIds: string[] = [];
     const attemptIdMap: Record<string, string> = {};
-    const reviewSubmissions: Array<{ id: string; submittedAt: number; state: AttemptState }> = [];
     if (validAttempts.length) {
       await database.batch(validAttempts.map((imported) =>
         database.prepare(`INSERT INTO finals_attempts
@@ -126,7 +124,6 @@ export async function POST(request: Request) {
         WHERE id IN (${uniqueAttemptIds.map(() => "?").join(",")})`)
         .bind(...uniqueAttemptIds).all<StoredAttempt>();
       const storedById = new Map(storedRows.results.map((row) => [row.id, row]));
-      const seenReviewIds = new Set<string>();
       for (const imported of validAttempts) {
         const stored = storedById.get(imported.id);
         if (!stored || stored.user_id !== user.userId || stored.course !== catalog.id || stored.version !== null ||
@@ -136,32 +133,8 @@ export async function POST(request: Request) {
           canonicalJson(JSON.parse(stored.state)) !== canonicalJson(imported.state)) continue;
         acknowledgedIds.push(imported.sourceId);
         attemptIdMap[imported.sourceId] = imported.id;
-        if (imported.submittedAt !== null && stored.review_synced !== 1 && !seenReviewIds.has(imported.id)) {
-          seenReviewIds.add(imported.id);
-          reviewSubmissions.push({ id: imported.id, submittedAt: imported.submittedAt, state: imported.state });
-        }
       }
     }
-    reviewSubmissions.sort((a, b) => a.submittedAt - b.submittedAt || a.id.localeCompare(b.id));
-    const maxReviewBatchStatements = 400;
-    let reviewBatch: import("@/db").Statement[] = [];
-    for (const submission of reviewSubmissions) {
-      const statements = reviewSubmissionStatements({ user: user.userId, course: catalog.id }, {
-        id: submission.id, submittedAt: submission.submittedAt, isDueDrill: false, state: submission.state, questions: artifact.questions,
-      });
-      if (reviewBatch.length && reviewBatch.length + statements.length > maxReviewBatchStatements) {
-        await database.batch(reviewBatch);
-        reviewBatch = [];
-      }
-      if (statements.length > maxReviewBatchStatements) {
-        for (let offset = 0; offset < statements.length; offset += maxReviewBatchStatements) {
-          await database.batch(statements.slice(offset, offset + maxReviewBatchStatements));
-        }
-      } else {
-        reviewBatch.push(...statements);
-      }
-    }
-    if (reviewBatch.length) await database.batch(reviewBatch);
     return json({ exam: { id, artifactId: artifact.id, title: artifact.title, course: catalog.id, status: "ready" },
       acknowledgedArtifactIds: [artifact.id], acknowledgedIds, attemptIdMap }, 201);
   } catch (error) { return errorResponse(error); }

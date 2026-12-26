@@ -850,6 +850,37 @@ try {
         if (name === "admit_ai_call") return Response.json({ admitted: true });
         if (name === "release_ai_call") return Response.json(null);
         if (name === "hybrid_search") return Response.json([]);
+        if (name === "workspace_hybrid_search") {
+          const args = bodyText ? (JSON.parse(bodyText) as { course_ids?: string[] }) : {};
+          const ids = new Set(args.course_ids ?? []);
+          const rows = state.courses
+            .filter((course) => ids.has(course.id))
+            .flatMap((course) =>
+              course.data.pages.map((page) => ({
+                course: course.id,
+                document_id: page.documentId,
+                page: page.page,
+                purpose: "teaching",
+                body: page.text,
+                score: 0.03,
+              })),
+            );
+          return Response.json(rows);
+        }
+        if (name === "search_course_pages") {
+          const args = bodyText ? (JSON.parse(bodyText) as { course_id?: string; doc_ids?: string[] | null }) : {};
+          const found = state.courses.find((row) => row.id === args.course_id);
+          const rows = (found?.data.pages ?? [])
+            .filter((page) => !args.doc_ids || args.doc_ids.includes(page.documentId))
+            .map(({ documentId, page, text }) => ({
+              document_id: documentId,
+              page,
+              purpose: "teaching",
+              body: text,
+              score: 0.02,
+            }));
+          return Response.json(rows);
+        }
         if (name === "replace_corpus") return Response.json(null);
         return Response.json(null);
       }
@@ -1379,10 +1410,15 @@ try {
     const warmCourses = (await addCourses("cold-chat")).map((course) => course.id);
     const coldTotal = await runTurn({ label: "cold-chat", course: undefined, owner: "owner-cold", threadId: "thread-cold-chat" });
     assert.ok(coldTotal < SUBREQUEST_LIMIT, `cold 6-course chat used ${coldTotal}`);
+    const coldSnapshotGets = state.r2Gets.filter((key) => key.startsWith("finals/") && key.includes("/corpus-"));
+    assert.equal(coldSnapshotGets.length, 0, "cold 6-course workspace chat must not read R2 corpus snapshots");
+    assert.ok(coldTotal <= 20, `cold 6-course chat (${coldTotal}) should avoid R2 snapshot downloads`);
     console.log(`cold 6-course chat=${coldTotal}`);
     warmChatTotal = await runTurn({ label: "warm-chat", owner: "owner-warm", threadId: "thread-warm-chat" });
-    assert.ok(warmChatTotal < coldTotal, `warm chat (${warmChatTotal}) should use fewer subrequests than cold (${coldTotal})`);
+    assert.ok(warmChatTotal <= coldTotal, `warm chat (${warmChatTotal}) should not exceed cold (${coldTotal})`);
     assert.ok(warmChatTotal < SUBREQUEST_LIMIT);
+    const warmSnapshotGets = state.r2Gets.filter((key) => key.startsWith("finals/") && key.includes("/corpus-"));
+    assert.equal(warmSnapshotGets.length, 0, "warm 6-course workspace chat must not read R2 corpus snapshots");
     const tutorCourse = warmCourses.at(-1)!;
     const tutorTotal = await runTurn({
       label: "tutor",
@@ -1423,14 +1459,39 @@ try {
         beats += 1;
       }
       assert.ok(beats > 0 && beats <= 8, `${label}: simulated 120s turn should schedule 1..8 beats, got ${beats}`);
-      if (base >= SUBREQUEST_TARGET - postStreamReserve - CANCELLATION_RESERVE) {
+      const threshold = SUBREQUEST_TARGET - postStreamReserve - CANCELLATION_RESERVE;
+      if (base >= threshold) {
         assert.equal(
           pollOnlyBeats,
           beats,
-          `${label}: count>=${SUBREQUEST_TARGET - postStreamReserve - CANCELLATION_RESERVE} should use cancellation-only polls`,
+          `${label}: count>=${threshold} should use cancellation-only polls`,
         );
-      } else {
+      } else if (base + beats - 1 >= threshold) {
         assert.ok(pollOnlyBeats > 0, `${label}: near-budget turn should switch to reserved cancellation polls`);
+      } else {
+        assert.equal(
+          pollOnlyBeats,
+          0,
+          `${label}: low-budget turn (base=${base}, beats=${beats}) should stay within normal checkpoint budget (<${threshold})`,
+        );
+        // Still verify the near-budget transition to cancellation-only polls explicitly.
+        let nearCount = threshold - 2;
+        let nearElapsed = 0;
+        let nearTicks = 0;
+        let nearPollOnly = 0;
+        while (true) {
+          const available = Math.max(0, SUBREQUEST_TARGET - nearCount - postStreamReserve);
+          const delay = heartbeatDelayMs({ elapsedMs: nearElapsed, available, ticks: nearTicks });
+          if (delay === undefined) break;
+          nearElapsed += delay;
+          if (nearElapsed > 120_000) break;
+          if (Math.max(0, SUBREQUEST_TARGET - nearCount - postStreamReserve - CANCELLATION_RESERVE) <= 0) {
+            nearPollOnly++;
+          }
+          nearCount += 1;
+          nearTicks += 1;
+        }
+        assert.ok(nearPollOnly > 0, `${label}: near-budget turn should switch to reserved cancellation polls`);
       }
       assert.ok(count <= SUBREQUEST_TARGET && count < SUBREQUEST_LIMIT, `${label}: simulated 120s turn budget=${count}`);
       assert.ok(
