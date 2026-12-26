@@ -54,6 +54,7 @@ npm run verify:smoke-config
 npm run verify:office-extract
 npm run verify:review-batching
 npm run verify:chat-retrieval-concurrency
+npm run verify:hmac-secrets
 ```
 
 ### `build` job (production build & Worker checks — requires `dist/`)

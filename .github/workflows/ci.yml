@@ -121,6 +121,9 @@ jobs:
       - name: Verify chat retrieval concurrency
         run: npm run verify:chat-retrieval-concurrency
 
+      - name: Verify HMAC secrets
+        run: npm run verify:hmac-secrets
+
   build:
     name: Build & Worker checks
     runs-on: ubuntu-latest
