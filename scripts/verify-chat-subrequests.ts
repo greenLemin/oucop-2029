@@ -114,6 +114,7 @@ type FixtureState = {
   pushProviderChunk?: (chunk: string) => void;
   finishProvider?: () => void;
   completeSavesSent: number;
+  cancelledSavesSent: number;
   completionCalls: number;
   classifierCalls: number;
   historyIndexWrites: number;
@@ -122,7 +123,6 @@ type FixtureState = {
   releaseIndexEmbedding?: () => void;
   failIndexEmbedding: boolean;
   lastIndexEmbeddingSignal?: AbortSignal | null;
-  cancelledSavesSent: number;
 };
 
 const state: FixtureState = {
@@ -150,6 +150,7 @@ const state: FixtureState = {
   failNextPending: false,
   deferredPendingStarted: 0,
   completeSavesSent: 0,
+  cancelledSavesSent: 0,
   completionCalls: 0,
   classifierCalls: 0,
   historyIndexWrites: 0,
@@ -157,7 +158,6 @@ const state: FixtureState = {
   indexEmbeddingStarted: 0,
   failIndexEmbedding: false,
   lastIndexEmbeddingSignal: null,
-  cancelledSavesSent: 0,
 };
 
 function makeR2Bucket() {
@@ -1048,6 +1048,7 @@ try {
     state.pushProviderChunk = undefined;
     state.finishProvider = undefined;
     state.completeSavesSent = 0;
+    state.cancelledSavesSent = 0;
     state.completionCalls = 0;
     state.classifierCalls = 0;
     state.historyIndexWrites = 0;
@@ -1056,7 +1057,6 @@ try {
     state.releaseIndexEmbedding = undefined;
     state.failIndexEmbedding = false;
     state.lastIndexEmbeddingSignal = null;
-    state.cancelledSavesSent = 0;
   }
 
   async function drainBackground(tasks: Promise<unknown>[]) {
@@ -2183,47 +2183,53 @@ try {
     }) as unknown as typeof setTimeout;
     globalThis.setTimeout = scaledSetTimeout;
     try {
-      await runWithSubrequestBudget(async () => {
-        const request = new Request("https://example.test/api/chat/runs", {
-          method: "POST",
-          body: JSON.stringify({ id: runId }),
-        });
-        const response = await startRun(
-          request,
-          owner,
-          threadId,
-          { id: runId, text: "Explain the unique evidence marker", model: "deepseek", effort: "low" },
-          { course: course.id, title: `Course ${course.id}`, user: "owner-120s", guest: false },
-        );
-        const bodyPromise = response.text();
-        const deadline = realDateNow() + 3_000;
-        while (
-          realDateNow() < deadline &&
-          (virtualElapsed < 120_000 || completedBeats < scheduledBeats)
-        ) {
-          await new Promise((resolve) => realSetTimeout(resolve, 10));
-        }
-        await new Promise((resolve) => realSetTimeout(resolve, 100));
-        const batchesBeforeBurst = state.batchLog.length;
-        for (let i = 0; i < 20; i++) state.pushProviderChunk?.(` burst-${i}`);
-        assert.equal(
-          state.batchLog.length,
-          batchesBeforeBurst,
-          "callbacks.delta must never trigger inline study_batch calls",
-        );
-        state.finishProvider?.();
-        const body = await bodyPromise;
-        assert.ok(body.includes("event: done"), "120s simulated stream completes cleanly");
-        assert.ok(
-          state.pendingSaves >= 1 && state.pendingSaves <= 8,
-          `120s stream should persist dirty checkpoints (1..8 pending saves), got ${state.pendingSaves}`,
-        );
-        const combinedChecks = state.pendingSaves + state.cancelPolls;
-        assert.ok(
-          combinedChecks <= 8,
-          `120s stream must issue <=8 checkpoint/cancellation study_batch calls, got ${combinedChecks} (pendingSaves=${state.pendingSaves}, cancelPolls=${state.cancelPolls})`,
-        );
-      });
+      const backgroundTasks: Promise<unknown>[] = [];
+      await runWithWaitUntil(
+        (promise) => backgroundTasks.push(promise),
+        () =>
+          runWithSubrequestBudget(async () => {
+            const request = new Request("https://example.test/api/chat/runs", {
+              method: "POST",
+              body: JSON.stringify({ id: runId }),
+            });
+            const response = await startRun(
+              request,
+              owner,
+              threadId,
+              { id: runId, text: "Explain the unique evidence marker", model: "deepseek", effort: "low" },
+              { course: course.id, title: `Course ${course.id}`, user: "owner-120s", guest: false },
+            );
+            const bodyPromise = response.text();
+            const deadline = realDateNow() + 3_000;
+            while (
+              realDateNow() < deadline &&
+              (virtualElapsed < 120_000 || completedBeats < scheduledBeats)
+            ) {
+              await new Promise((resolve) => realSetTimeout(resolve, 10));
+            }
+            await new Promise((resolve) => realSetTimeout(resolve, 100));
+            const batchesBeforeBurst = state.batchLog.length;
+            for (let i = 0; i < 20; i++) state.pushProviderChunk?.(` burst-${i}`);
+            assert.equal(
+              state.batchLog.length,
+              batchesBeforeBurst,
+              "callbacks.delta must never trigger inline study_batch calls",
+            );
+            state.finishProvider?.();
+            const body = await bodyPromise;
+            await drainBackground(backgroundTasks);
+            assert.ok(body.includes("event: done"), "120s simulated stream completes cleanly");
+            assert.ok(
+              state.pendingSaves >= 1 && state.pendingSaves <= 8,
+              `120s stream should persist dirty checkpoints (1..8 pending saves), got ${state.pendingSaves}`,
+            );
+            const combinedChecks = state.pendingSaves + state.cancelPolls;
+            assert.ok(
+              combinedChecks <= 8,
+              `120s stream must issue <=8 checkpoint/cancellation study_batch calls, got ${combinedChecks} (pendingSaves=${state.pendingSaves}, cancelPolls=${state.cancelPolls})`,
+            );
+          }),
+      );
     } finally {
       globalThis.setTimeout = realSetTimeout;
       Date.now = realDateNow;
@@ -2260,33 +2266,39 @@ try {
     }) as unknown as typeof setTimeout;
     globalThis.setTimeout = scaledSetTimeout;
     try {
-      await runWithSubrequestBudget(async () => {
-        const request = new Request("https://example.test/api/chat/runs", {
-          method: "POST",
-          body: JSON.stringify({ id: runId }),
-        });
-        const response = await startRun(
-          request,
-          owner,
-          threadId,
-          { id: runId, text: "Explain the unique evidence marker", model: "deepseek", effort: "low" },
-          { course: course.id, title: `Course ${course.id}`, user: "owner-err", guest: false },
-        );
-        const bodyPromise = response.text();
-        const deadline = Date.now() + 2_000;
-        while (Date.now() < deadline && state.pendingSaves < 1) {
-          await new Promise((resolve) => realSetTimeout(resolve, 5));
-        }
-        assert.ok(
-          warnings.some((entry) => String(entry[0]).includes("checkpoint")),
-          "background checkpoint failure must be logged via console.warn",
-        );
-        assert.ok(state.pendingSaves >= 1, "dirty content retried and saved on subsequent tick");
-        state.finishProvider?.();
-        const body = await bodyPromise;
-        assert.ok(body.includes("event: done"), "stream completes despite transient checkpoint failure");
-        assert.ok(!body.includes("event: error"), "transient checkpoint failure must not emit SSE error");
-      });
+      const backgroundTasks: Promise<unknown>[] = [];
+      await runWithWaitUntil(
+        (promise) => backgroundTasks.push(promise),
+        () =>
+          runWithSubrequestBudget(async () => {
+            const request = new Request("https://example.test/api/chat/runs", {
+              method: "POST",
+              body: JSON.stringify({ id: runId }),
+            });
+            const response = await startRun(
+              request,
+              owner,
+              threadId,
+              { id: runId, text: "Explain the unique evidence marker", model: "deepseek", effort: "low" },
+              { course: course.id, title: `Course ${course.id}`, user: "owner-err", guest: false },
+            );
+            const bodyPromise = response.text();
+            const deadline = Date.now() + 2_000;
+            while (Date.now() < deadline && state.pendingSaves < 1) {
+              await new Promise((resolve) => realSetTimeout(resolve, 5));
+            }
+            assert.ok(
+              warnings.some((entry) => String(entry[0]).includes("checkpoint")),
+              "background checkpoint failure must be logged via console.warn",
+            );
+            assert.ok(state.pendingSaves >= 1, "dirty content retried and saved on subsequent tick");
+            state.finishProvider?.();
+            const body = await bodyPromise;
+            await drainBackground(backgroundTasks);
+            assert.ok(body.includes("event: done"), "stream completes despite transient checkpoint failure");
+            assert.ok(!body.includes("event: error"), "transient checkpoint failure must not emit SSE error");
+          }),
+      );
     } finally {
       console.warn = realWarn;
       globalThis.setTimeout = realSetTimeout;
@@ -2347,7 +2359,7 @@ try {
     assert.ok(!/\b2_?500\b/.test(runsSource), "lib/chat/runs.ts must not re-introduce 2,500ms polling");
   }
 
-  // 16. SSE stream closes immediately after done (before indexHistory completes),
+  // 17. SSE stream closes immediately after done (before indexHistory completes),
   // quizEligible is populated locally with 0 classifier calls, and indexHistory
   // runs in waitUntil with a detached signal.
   {
@@ -2418,7 +2430,7 @@ try {
     );
   }
 
-  // 17. Background indexHistory failure is silent and never fails the completed turn.
+  // 18. Background indexHistory failure is silent and never fails the completed turn.
   {
     state.courses.length = 0;
     const [course] = await addCourses("bg-fail", 1);
@@ -2460,7 +2472,7 @@ try {
     );
   }
 
-  // 18. Background indexHistory is skipped cleanly when remainingSubrequests() < 4.
+  // 19. Background indexHistory is skipped cleanly when remainingSubrequests() < 4.
   {
     state.courses.length = 0;
     const [course] = await addCourses("bg-budget", 1);
@@ -2504,7 +2516,7 @@ try {
     );
   }
 
-  // 19. Client disconnect after streamCompletion returns finish === "stop" does not
+  // 20. Client disconnect after streamCompletion returns finish === "stop" does not
   // persist the completed answer as "cancelled".
   {
     state.courses.length = 0;
@@ -2580,8 +2592,7 @@ try {
       state.deferPending = false;
     }
   }
-
-  // 20. Citations emit before streaming deltas and persist filtered citations on cancel and interrupt.
+  // 16. Citations emit before streaming deltas and persist filtered citations on cancel and interrupt.
   {
     state.courses.length = 0;
     const added = await addCourses("cite", 3);
@@ -2593,7 +2604,7 @@ try {
     state.shards = [];
     seedThread(owner, threadId);
 
-    // 20a. Normal turn emits event: citations before event: delta.
+    // 16a. Normal turn emits event: citations before event: delta.
     state.providerMode = "fast";
     resetCounters();
     const citeBackgroundTasks: Promise<unknown>[] = [];
@@ -2623,7 +2634,7 @@ try {
         }),
     );
 
-    // 20b. Cancelled turn before first heartbeat persists normalized partial text and referenced citations.
+    // 16b. Cancelled turn before first heartbeat persists normalized partial text and referenced citations.
     state.providerMode = "slowCited";
     resetCounters();
     await runWithSubrequestBudget(async () => {
@@ -2668,7 +2679,7 @@ try {
       assert.ok(cancelledCitations.every((c) => c.href.startsWith("/api/finals/") && (c.excerpt?.length ?? 0) > 0));
     });
 
-    // 20c. Interrupted turn persists normalized partial text and referenced citations.
+    // 16c. Interrupted turn persists normalized partial text and referenced citations.
     state.providerMode = "interruptCited";
     resetCounters();
     await runWithSubrequestBudget(async () => {
