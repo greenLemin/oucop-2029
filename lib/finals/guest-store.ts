@@ -548,15 +548,49 @@ export async function verifyGuestAttempt(course: string, id: string, objectives:
 }
 
 export async function guestQuestionReportSource(course: string, attemptId: string, questionId: string) {
-  const item = await transact("readonly", (store) => store.get(attemptId)) as GuestRecord | undefined;
-  if (!item || item.course !== course || !item.questions.some(({ id }) => id === questionId)) return;
-  if (item.kind === "ai") {
-    if (!item.guestAIId) return;
-    const generated = await getGuestAI(item.guestAIId);
-    if (!generated?.artifact) return;
-    return { kind: "ai" as const, artifact: generated.artifact, artifactId: item.guestAIId, qid: questionId };
+  let current = await transact("readonly", (store) => store.get(attemptId)) as GuestRecord | undefined;
+  if (!current || current.course !== course) return;
+  let questionIndex = current.questions.findIndex(({ id }) => id === questionId);
+  if (questionIndex === -1) return;
+
+  const visited = new Set<string>();
+  const maxHops = 20;
+  let hops = 0;
+  while (true) {
+    visited.add(current.id);
+    const nextId = current.reviewSources?.[questionIndex];
+    if (nextId && !visited.has(nextId) && hops < maxHops) {
+      const next = await transact("readonly", (store) => store.get(nextId)) as GuestRecord | undefined;
+      const nextIndex = next?.course === course ? next.questions.findIndex(({ id }) => id === questionId) : -1;
+      if (next && next.course === course && nextIndex !== -1) {
+        current = next;
+        questionIndex = nextIndex;
+        hops++;
+        continue;
+      }
+    }
+    break;
   }
-  if (item.version) return { kind: "premade" as const, version: item.version, qid: questionId };
+
+  if (current.kind === "ai") {
+    if (!current.guestAIId) return;
+    const generated = await getGuestAI(current.guestAIId);
+    if (!generated?.artifact) return;
+    return { kind: "ai" as const, artifact: generated.artifact, artifactId: current.guestAIId, qid: questionId };
+  }
+  if (current.version) return { kind: "premade" as const, version: current.version, qid: questionId };
+  const question = current.questions[questionIndex];
+  if (question?.calculationSource) {
+    return {
+      kind: "calculation" as const,
+      calculation: {
+        id: question.id,
+        templateId: question.calculationSource.templateId,
+        inputs: { ...question.calculationSource.inputs },
+        objectiveIds: [...question.objectiveIds],
+      } satisfies CalculationImportItem,
+    };
+  }
   return { kind: "drill" as const, qid: questionId };
 }
 export async function startGuestAttempt(course: string, version: string, questions: Question[], mode: "exam" | "study", minutes?: number, bankRevision?: string): Promise<AttemptSummary> {
@@ -931,18 +965,24 @@ export async function acknowledgeUnchangedGuestDrills(records: GuestDrillExportR
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest drills.")); };
   });
 }
+function countUnimportableAttemptsFromRows(attempts: GuestRecord[], ai: GuestAIRecord[]): number {
+  const validArtifacts = new Set(ai.filter(({ artifact }) => typeof artifact === "string" && artifact.length > 0).map(({ id }) => id));
+  return attempts.filter((row) => !isImportableGuestExam(row) && !toGuestDrillExport(row) && !(row.kind === "ai" && row.guestAIId && validArtifacts.has(row.guestAIId))).length;
+}
+function countUnimportableAIRecordsFromRows(rows: GuestAIRecord[], now = Date.now()): number {
+  return rows.filter(({ artifact, continuation }) => !artifact && (!continuation || isGuestDraftContinuationExpired(continuation, now))).length;
+}
 export async function countUnimportableGuestAttempts(course?: string): Promise<number> {
   const rows = course
     ? await transact("readonly", (store) => store.index("course").getAll(course))
     : await transact("readonly", (store) => store.getAll());
   const attempts = rows as GuestRecord[];
   const ai = await listAllGuestAI();
-  const validArtifacts = new Set(ai.filter(({ artifact }) => typeof artifact === "string" && artifact.length > 0).map(({ id }) => id));
-  return attempts.filter((row) => !isImportableGuestExam(row) && !toGuestDrillExport(row) && !(row.kind === "ai" && row.guestAIId && validArtifacts.has(row.guestAIId))).length;
+  return countUnimportableAttemptsFromRows(attempts, ai);
 }
 export async function countUnimportableGuestAIRecords(now = Date.now()): Promise<number> {
   const rows = await listAllGuestAI();
-  return rows.filter(({ artifact, continuation }) => !artifact && (!continuation || isGuestDraftContinuationExpired(continuation, now))).length;
+  return countUnimportableAIRecordsFromRows(rows, now);
 }
 function isImportableGuestExam(item: GuestRecord): item is GuestRecord & { version: string } {
   return preset(item) && typeof item.version === "string";
@@ -1119,11 +1159,7 @@ export async function getGuestTutorChat(id: string): Promise<GuestTutorChat | un
 export async function putGuestTutorChat(chat: GuestTutorChat): Promise<void> { await aiTransact("readwrite", (store) => store.put(chat), tutorStoreName); }
 export async function deleteGuestTutorChat(id: string): Promise<void> { await aiTransact("readwrite", (store) => store.delete(id), tutorStoreName); }
 
-export async function exportGuestAIImports(): Promise<GuestAIImportBatch[]> {
-  const [aiRecords, attemptRecords] = await Promise.all([
-    listAllGuestAI(), transact("readonly", (store) => store.getAll()),
-  ]);
-  const attempts = attemptRecords as GuestRecord[];
+function buildGuestAIImports(aiRecords: GuestAIRecord[], attempts: GuestRecord[]): GuestAIImportBatch[] {
   return aiRecords.flatMap((record) => {
     if (!record.artifact) return [];
     const linked = attempts.filter((item) => item.kind === "ai" && item.guestAIId === record.id).map((item) => ({
@@ -1133,8 +1169,7 @@ export async function exportGuestAIImports(): Promise<GuestAIImportBatch[]> {
     return [{ id: record.id, updatedAt: record.updatedAt, artifact: record.artifact, attempts: linked }];
   });
 }
-export async function exportGuestAIDrafts(now = Date.now()): Promise<GuestAIDraftExport[]> {
-  const records = await listAllGuestAI();
+function buildGuestAIDrafts(records: GuestAIRecord[], now = Date.now()): GuestAIDraftExport[] {
   return records.flatMap((record) => {
     if (!record.continuation || record.artifact) return [];
     if (isGuestDraftContinuationExpired(record.continuation, now)) return [];
@@ -1143,6 +1178,16 @@ export async function exportGuestAIDrafts(now = Date.now()): Promise<GuestAIDraf
     if (record.manualPause && pause?.kind !== "user") return [];
     return [{ id: record.id, course: record.course, title: record.title, updatedAt: record.updatedAt, continuation: record.continuation }];
   });
+}
+export async function exportGuestAIImports(): Promise<GuestAIImportBatch[]> {
+  const [aiRecords, attemptRecords] = await Promise.all([
+    listAllGuestAI(), transact("readonly", (store) => store.getAll()),
+  ]);
+  return buildGuestAIImports(aiRecords, attemptRecords as GuestRecord[]);
+}
+export async function exportGuestAIDrafts(now = Date.now()): Promise<GuestAIDraftExport[]> {
+  const records = await listAllGuestAI();
+  return buildGuestAIDrafts(records, now);
 }
 export async function acknowledgeUnchangedGuestAIDrafts(records: GuestAIDraftExport[]): Promise<string[]> {
   if (!records.length) return [];
@@ -1279,6 +1324,71 @@ function openStudyDb(): Promise<IDBDatabase> {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error("Could not open local study storage."));
   });
+}
+
+export type GuestMergeSnapshot = {
+  attempts: GuestExportRecord[];
+  drills: GuestDrillExportRecord[];
+  aiBatches: GuestAIImportBatch[];
+  aiDrafts: GuestAIDraftExport[];
+  tutorChats: GuestTutorChat[];
+  studyEntries: GuestStudyEntry[];
+  unimportableAttempts: number;
+  unimportableAIRecords: number;
+};
+
+// PR 224 can add a dedicated guest review-flag store to this same transaction and
+// GuestMergeSnapshot without adding another IndexedDB open.
+async function readGuestMergeStores(): Promise<{
+  attempts: GuestRecord[];
+  ai: GuestAIRecord[];
+  tutor: GuestTutorChat[];
+}> {
+  const database = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction([storeName, aiStoreName, tutorStoreName], "readonly");
+    let attempts: GuestRecord[] = [];
+    let ai: GuestAIRecord[] = [];
+    let tutor: GuestTutorChat[] = [];
+    const attemptsReq = tx.objectStore(storeName).getAll();
+    attemptsReq.onsuccess = () => { attempts = (attemptsReq.result as GuestRecord[] | undefined) ?? []; };
+    const aiReq = tx.objectStore(aiStoreName).getAll();
+    aiReq.onsuccess = () => { ai = (aiReq.result as GuestAIRecord[] | undefined) ?? []; };
+    const tutorReq = tx.objectStore(tutorStoreName).getAll();
+    tutorReq.onsuccess = () => { tutor = (tutorReq.result as GuestTutorChat[] | undefined) ?? []; };
+    tx.oncomplete = () => { database.close(); resolve({ attempts, ai, tutor }); };
+    tx.onerror = () => { database.close(); reject(tx.error ?? new Error("Could not read guest study data.")); };
+    tx.onabort = () => { database.close(); reject(tx.error ?? new Error("Guest data read was interrupted.")); };
+  });
+}
+
+export async function exportGuestMergeSnapshot(now = Date.now()): Promise<GuestMergeSnapshot> {
+  const [guestStores, studyRows] = await Promise.all([
+    readGuestMergeStores(),
+    listGuestStudyEntries(),
+  ]);
+  const sortedAI = [...guestStores.ai].sort((a, b) => b.updatedAt - a.updatedAt);
+  const attempts = guestStores.attempts
+    .filter(isImportableGuestExam)
+    .map(toExportRecord)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const drills = guestStores.attempts
+    .flatMap((row) => { const exported = toGuestDrillExport(row); return exported ? [exported] : []; })
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+  const aiBatches = buildGuestAIImports(sortedAI, guestStores.attempts);
+  const aiDrafts = buildGuestAIDrafts(sortedAI, now);
+  const tutorChats = [...guestStores.tutor].sort((a, b) => b.updatedAt - a.updatedAt);
+  const studyEntries = [...studyRows].sort((a, b) => b.item.updatedAt - a.item.updatedAt);
+  return {
+    attempts,
+    drills,
+    aiBatches,
+    aiDrafts,
+    tutorChats,
+    studyEntries,
+    unimportableAttempts: countUnimportableAttemptsFromRows(guestStores.attempts, sortedAI),
+    unimportableAIRecords: countUnimportableAIRecordsFromRows(sortedAI, now),
+  };
 }
 
 export async function listGuestStudyEntries(): Promise<GuestStudyEntry[]> {

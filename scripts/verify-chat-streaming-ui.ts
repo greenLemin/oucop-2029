@@ -585,6 +585,51 @@ assert.match(
   /window\.clearTimeout\(timerRef\.current\)/,
   "CopyableCodeBlock clears reset timer on repeat clicks and unmount",
 );
+assert.match(
+  copyableBlock,
+  /useEffect\(\(\) => \{\s*mountedRef\.current = true;/,
+  "CopyableCodeBlock restores mountedRef in StrictMode effect setup",
+);
+const copyButtonStart = messageList.indexOf("function CopyButton");
+const copyButtonEnd = messageList.indexOf("function BranchSwitcher", copyButtonStart);
+assert.ok(copyButtonStart > 0 && copyButtonEnd > copyButtonStart);
+const copyButton = messageList.slice(copyButtonStart, copyButtonEnd);
+assert.match(
+  copyButton,
+  /useEffect\(\(\) => \{\s*mountedRef\.current = true;/,
+  "CopyButton restores mountedRef in StrictMode effect setup",
+);
+assert.match(copyButton, /Copy failed/, "CopyButton shows clipboard failure feedback");
+
+const chatDialogs = read("components/chat/ChatDialogs.tsx");
+const skillsStart = chatDialogs.indexOf("export function SkillsDialog");
+const skillsEnd = chatDialogs.indexOf("export function SourcesDialog", skillsStart);
+assert.ok(skillsStart > 0 && skillsEnd > skillsStart);
+const skillsDialog = chatDialogs.slice(skillsStart, skillsEnd);
+assert.match(skillsDialog, /value=\{name\}\s+disabled=\{saving\}/);
+assert.match(skillsDialog, /value=\{slug\}\s+disabled=\{saving\}/);
+assert.match(skillsDialog, /value=\{description\}\s+disabled=\{saving\}/);
+assert.match(skillsDialog, /value=\{instructions\}\s+disabled=\{saving\}/);
+assert.match(
+  skillsDialog,
+  /<NativeModalDialog[\s\S]*?open=\{open\}[\s\S]*?title="Skills"[\s\S]*?locked=\{saving\}/,
+  "SkillsDialog locks the modal while saving",
+);
+
+const filesStart = chatDialogs.indexOf("export function FilesDialog");
+const filesEnd = chatDialogs.indexOf("export function SummaryDialog", filesStart);
+assert.ok(filesStart > 0 && filesEnd > filesStart);
+const filesDialog = chatDialogs.slice(filesStart, filesEnd);
+assert.match(
+  filesDialog,
+  /retryingIdsRef = useRef<Set<string>>\(new Set\(\)\)/,
+  "FilesDialog tracks pending retries in a ref for same-tick clicks",
+);
+assert.match(
+  filesDialog,
+  /if \(retryingIdsRef\.current\.has\(attachment\.id\)\) return;[\s\S]*?retryingIdsRef\.current\.add\(attachment\.id\)/,
+  "FilesDialog claims the ref lock before awaiting onRetryExtraction",
+);
 assert.match(messageList, /memo\(function ChatMessageTurn/);
 assert.match(messageList, /const handleOpenCitation = useCallback/);
 assert.match(messageList, /const checkpointsByMessage = useMemo/);
@@ -694,12 +739,12 @@ assert.match(
 );
 assert.doesNotMatch(
   desk,
-  /onFollow=\{\(prompt\) => \{[\s\S]*?setPreferences\(initialPreferences\(\)\)/,
+  /onFollow(?::\s*|=\s*\{)\(prompt\) => \{[\s\S]*?setPreferences\(initialPreferences\(\)\)/,
   "onFollow preserves the student's current study preferences",
 );
 assert.match(
   desk,
-  /onFollow=\{\(prompt\) => \{[\s\S]*?resolveFollowUpAction\(text, prompt\)[\s\S]*?setFocusSignal\(\(n\) => n \+ 1\)/,
+  /onFollow(?::\s*|=\s*\{)\(prompt\) => \{[\s\S]*?resolveFollowUpAction\(text, prompt\)[\s\S]*?setFocusSignal\(\(n\) => n \+ 1\)/,
   "onFollow guards unsent drafts and focuses the composer",
 );
 assert.match(
