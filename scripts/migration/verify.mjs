@@ -1,7 +1,9 @@
 import { createClient } from "@supabase/supabase-js";
 import assert from "node:assert/strict";
+import { resolveTargetUrl } from "../lib/smoke-config.mjs";
 import { verificationTarget } from "./verification-target.mjs";
-const base = verificationTarget(process.argv[2]);
+
+const base = verificationTarget(resolveTargetUrl({ mode: "mutating" }));
 const {
   SUPABASE_URL: url,
   SUPABASE_SECRET_KEY: key,
