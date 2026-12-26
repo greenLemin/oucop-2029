@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { AlertCircle, RotateCw } from "lucide-react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import {
   DEFAULT_PDF_DOCUMENT_CACHE_LIMIT,
@@ -18,6 +19,7 @@ import styles from "./CitationDrawer.module.css";
 
 type LoadedDocument = {
   url: string;
+  retryToken: number;
   pdf: PDFDocumentProxy;
 };
 
@@ -29,18 +31,22 @@ export function PdfPageCanvas({
   pdfUrl,
   page,
   zoom,
+  retryToken = 0,
   documentTitle,
   totalPages,
   onTotalPages,
   onLoadError,
+  onSwitchToPageText,
 }: {
   pdfUrl: string;
   page: number;
   zoom: number;
+  retryToken?: number;
   documentTitle?: string;
   totalPages?: number | null;
   onTotalPages: (total: number) => void;
   onLoadError: (error: PdfLoadError) => void;
+  onSwitchToPageText?: () => void;
 }) {
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -48,6 +54,7 @@ export function PdfPageCanvas({
   const onLoadErrorRef = useRef(onLoadError);
   const [loaded, setLoaded] = useState<LoadedDocument | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
+  const [renderRetryKey, setRenderRetryKey] = useState(0);
   const [containerWidth, setContainerWidth] = useState(560);
 
   useEffect(() => {
@@ -105,7 +112,7 @@ export function PdfPageCanvas({
         cachedOnLoad = true;
         onTotalPagesRef.current(pdf.numPages);
         setRenderError(null);
-        setLoaded({ url: pdfUrl, pdf });
+        setLoaded({ url: pdfUrl, retryToken, pdf });
       } catch (cause) {
         if (!active) return;
         if (
@@ -130,12 +137,15 @@ export function PdfPageCanvas({
       }
       pdfDocumentCache.unpin(pdfUrl);
     };
-  }, [pdfUrl]);
+  }, [pdfUrl, retryToken]);
 
   const cachedDoc = pdfDocumentCache.peek(pdfUrl) ?? null;
-  const activeDoc = cachedDoc ?? (loaded?.url === pdfUrl ? loaded.pdf : null);
+  const activeDoc =
+    cachedDoc ??
+    (loaded?.url === pdfUrl && loaded.retryToken === retryToken ? loaded.pdf : null);
 
   useEffect(() => {
+    void renderRetryKey;
     if (!activeDoc) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -189,7 +199,7 @@ export function PdfPageCanvas({
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [activeDoc, page, zoom, containerWidth]);
+  }, [activeDoc, page, zoom, containerWidth, renderRetryKey]);
 
   const isLoading = !activeDoc;
   const trimmedTitle = documentTitle?.trim();
@@ -209,9 +219,34 @@ export function PdfPageCanvas({
           Loading PDF page {page}…
         </div>
       )}
-      {renderError && (
-        <div className={styles.recoveryNotice} role="alert">
-          {renderError}
+      {renderError && activeDoc && (
+        <div className={styles.recoveryNotice}>
+          <div className={styles.recoveryContent} role="alert">
+            <AlertCircle size={16} className={styles.recoveryIcon} aria-hidden="true" />
+            <span>{renderError}</span>
+          </div>
+          <div className={styles.recoveryActions}>
+            <button
+              type="button"
+              className={styles.retryBtn}
+              onClick={() => {
+                setRenderError(null);
+                setRenderRetryKey((key) => key + 1);
+              }}
+            >
+              <RotateCw size={14} aria-hidden="true" />
+              <span>Retry</span>
+            </button>
+            {onSwitchToPageText && (
+              <button
+                type="button"
+                className={styles.retryBtnSecondary}
+                onClick={onSwitchToPageText}
+              >
+                View Page text
+              </button>
+            )}
+          </div>
         </div>
       )}
       <canvas
