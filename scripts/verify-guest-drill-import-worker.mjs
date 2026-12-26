@@ -137,7 +137,9 @@ try {
   assert.equal(legacyDrillRows.results.length, 1, 'legacy raw drill row must migrate without a derived duplicate');
   assert.equal(legacyDrillRows.results[0].id, legacyDrillTarget);
   assert.equal(legacyDrillRows.results[0].score, 1, 'legacy raw drill score must be repaired atomically');
-  assert.equal(legacyDrillRows.results[0].review_synced, 1, 'legacy raw drill pending review must sync');
+  assert.equal(legacyDrillRows.results[0].review_synced, 2, 'legacy raw drill pending review stays deferred until syncReviewHistory');
+  await worker.dispatchFetch('http://localhost/api/finals/pharmacokinetics?view=review', { headers: headers('alice') });
+  assert.equal((await database.prepare(`SELECT review_synced FROM finals_attempts WHERE id=?`).bind(legacyDrillTarget).first()).review_synced, 1);
 
   // Already-synced legacy raw drill row keeps review_synced=1, repairs stale score, and migrates review_state references.
   const legacySyncedQuestion = courseData.exams.V6.find(q => q.answer && !q.fields?.length && q.id !== catalogQuestion.id);
@@ -282,6 +284,7 @@ try {
   };
   const dueCorrectResponse = await request({ version: 1, records: [dueCorrectRecord] }, dueUser);
   assert.equal(dueCorrectResponse.status, 200, await dueCorrectResponse.clone().text());
+  await worker.dispatchFetch('http://localhost/api/finals/pharmacokinetics?view=review', { headers: headers(dueUser) });
   const reviewRow = (qid) => database.prepare(`SELECT missed, flagged, due_at, due_from_flag, streak
     FROM finals_review_state WHERE user_id=? AND course=? AND question_id=?`).bind(dueUser, 'pharmacokinetics', qid).first();
   const dueCorrectRow = await reviewRow(dueCorrectQuestion.id);
@@ -298,6 +301,7 @@ try {
   };
   const dueWrongResponse = await request({ version: 1, records: [dueWrongRecord] }, dueUser);
   assert.equal(dueWrongResponse.status, 200, await dueWrongResponse.clone().text());
+  await worker.dispatchFetch('http://localhost/api/finals/pharmacokinetics?view=review', { headers: headers(dueUser) });
   const dueWrongRow = await reviewRow(dueWrongQuestion.id);
   assert.equal(dueWrongRow.missed, 1);
   assert.equal(dueWrongRow.due_at, dueT2 + day, 'wrong due drill import schedules +1d');
