@@ -60,6 +60,7 @@ type FixtureState = {
     attachmentsMs: number;
     embedMs: number;
     studyBatchMs: number;
+    courseRevisionMs: number;
     r2GetMs: (key: string) => number;
     hybridSearchMs: (courseId: string) => number;
   };
@@ -83,6 +84,7 @@ const state: FixtureState = {
     attachmentsMs: 0,
     embedMs: 0,
     studyBatchMs: 0,
+    courseRevisionMs: 0,
     r2GetMs: () => 0,
     hybridSearchMs: () => 0,
   },
@@ -341,6 +343,12 @@ const bundled = await build({
                 order() { return builder; },
                 range() { return builder; },
                 async maybeSingle() {
+                  const f = fixture();
+                  if (spec.table === "courses" && f.delays.courseRevisionMs > 0) {
+                    f.events.push({ kind: "revision_start", id: "courses", at: performance.now() });
+                    await wait(f.delays.courseRevisionMs);
+                    f.events.push({ kind: "revision_end", id: "courses", at: performance.now() });
+                  }
                   const res = resolve();
                   return { data: res.data?.[0] ?? null, error: null };
                 },
@@ -384,7 +392,7 @@ const bundled = await build({
                 from(table) { return query(table); },
                 async rpc(name, args) {
                   const f = fixture();
-                  if (name === "hybrid_search") {
+                  if (name === "hybrid_search" || name === "search_course_pages") {
                     const courseId = String(args.course_id);
                     f.activeHybridSearches++;
                     f.maxActiveHybridSearches = Math.max(f.maxActiveHybridSearches, f.activeHybridSearches);
@@ -396,7 +404,59 @@ const bundled = await build({
                       f.events.push({ kind: "hybrid_end", id: courseId, at: performance.now() });
                     }
                     const hits = f.hybridSearchScores.get(courseId) ?? [];
-                    return { data: hits, error: null };
+                    if (name === "hybrid_search") return { data: hits, error: null };
+                    const course = f.courses.find((c) => c.id === courseId);
+                    const allowedDocs = Array.isArray(args.doc_ids) ? new Set(args.doc_ids) : null;
+                    const rows = hits
+                      .filter((hit) => !allowedDocs || allowedDocs.has(hit.document_id))
+                      .map((hit) => {
+                        const page = course?.data.pages.find(
+                          (p) => p.documentId === hit.document_id && p.page === hit.page,
+                        );
+                        return {
+                          document_id: hit.document_id,
+                          page: hit.page,
+                          purpose: "teaching",
+                          body: page?.text ?? "",
+                          score: hit.score,
+                        };
+                      });
+                    return { data: rows, error: null };
+                  }
+                  if (name === "workspace_hybrid_search") {
+                    const courseIds = Array.isArray(args.course_ids) ? args.course_ids.map(String) : [];
+                    const delayMs = courseIds.reduce(
+                      (max, id) => Math.max(max, f.delays.hybridSearchMs(id)),
+                      0,
+                    );
+                    f.activeHybridSearches++;
+                    f.maxActiveHybridSearches = Math.max(f.maxActiveHybridSearches, f.activeHybridSearches);
+                    f.events.push({ kind: "hybrid_start", id: "workspace", at: performance.now() });
+                    try {
+                      await wait(delayMs);
+                    } finally {
+                      f.activeHybridSearches--;
+                      f.events.push({ kind: "hybrid_end", id: "workspace", at: performance.now() });
+                    }
+                    const rows = [];
+                    for (const courseId of courseIds) {
+                      const course = f.courses.find((c) => c.id === courseId);
+                      const hits = f.hybridSearchScores.get(courseId) ?? [];
+                      for (const hit of hits) {
+                        const page = course?.data.pages.find(
+                          (p) => p.documentId === hit.document_id && p.page === hit.page,
+                        );
+                        rows.push({
+                          course: courseId,
+                          document_id: hit.document_id,
+                          page: hit.page,
+                          purpose: "teaching",
+                          body: page?.text ?? "",
+                          score: hit.score,
+                        });
+                      }
+                    }
+                    return { data: rows, error: null };
                   }
                   return { data: null, error: null };
                 },
@@ -511,6 +571,7 @@ try {
       attachmentsMs: 0,
       embedMs: 0,
       studyBatchMs: 0,
+      courseRevisionMs: 0,
       r2GetMs: () => 0,
       hybridSearchMs: () => 0,
     };
@@ -687,24 +748,11 @@ try {
       concurrentMs < HYBRID_SEARCH_MEAN_MS * 2,
       `concurrent 6-course retrieval should scale with slowest branch (${HYBRID_SEARCH_MEAN_MS}ms), took ${concurrentMs.toFixed(1)}ms`,
     );
-    assert.equal(state.r2Gets.length, 6, "cold turn reads 6 course snapshots");
+    assert.equal(state.r2Gets.length, 0, "narrow Postgres retrieval performs zero R2 snapshot reads on cold turns");
     assert.equal(res.history.length, 1, "history search returned matching turn");
     assert.ok(res.evidence.length >= 6, "returned evidence from courses and attachment");
 
-    // Verify hybrid_search overlapped with R2 corpus snapshot loading.
-    const firstR2End = Math.min(
-      ...state.events.filter((e) => e.kind === "r2_get_end").map((e) => e.at),
-    );
-    const hybridStartsBeforeR2End = state.events.filter(
-      (e) => e.kind === "hybrid_start" && e.at < firstR2End,
-    );
-    assert.equal(
-      hybridStartsBeforeR2End.length,
-      6,
-      `all 6 hybrid_search calls must start before first R2 load finishes (got ${hybridStartsBeforeR2End.length})`,
-    );
-
-    // Verify private/history SQL batch ran concurrently with courses.
+    // Verify private/history SQL batch ran concurrently with course retrieval.
     const batchStart = state.events.find((e) => e.kind === "study_batch_start")?.at ?? Infinity;
     const firstHybridEnd = Math.min(
       ...state.events.filter((e) => e.kind === "hybrid_end").map((e) => e.at),
@@ -714,7 +762,7 @@ try {
       "private attachment and history batch must start concurrently with course searches",
     );
 
-    // Warm second turn across the same 6 courses: zero R2 snapshot reads (no mid-turn cache eviction!).
+    // Warm second turn across the same 6 courses: still zero R2 snapshot reads.
     state.r2Gets.length = 0;
     state.delays.hybridSearchMs = () => 10;
     state.delays.studyBatchMs = 0;
@@ -736,7 +784,7 @@ try {
     assert.equal(
       state.r2Gets.length,
       0,
-      `all 6 course indexes must stay cached without mid-turn eviction (got ${state.r2Gets.length} R2 reads)`,
+      `warm turns must also perform zero R2 snapshot reads (got ${state.r2Gets.length} R2 reads)`,
     );
   }
 
@@ -916,7 +964,7 @@ try {
     );
   }
 
-  // 6. Bounded course concurrency caps active in-flight course lookups when course count exceeds cap.
+  // 6. Bounded course concurrency caps active in-flight per-course lookups when source-scoped across >6 courses.
   {
     await seedCourses("cap", 10);
     resetRunState();
@@ -929,7 +977,7 @@ try {
       query: "vancomycin renal pharmacokinetics",
       history: [],
       attachments: [],
-      sourceIds: [],
+      sourceIds: state.courses.map((c) => `${c.id}:${c.id}-doc`),
       evidenceOnly: true,
       credential: "cred",
       embedding: baseEmbedding,
@@ -944,11 +992,11 @@ try {
     );
   }
 
-  // 7. Direct retrieveWorkspaceCourseEvidence overlap test (when revision is fetched inside the call).
+  // 7. Direct retrieveWorkspaceCourseEvidence overlap test (revision validation overlaps search_course_pages).
   {
     await seedCourses("direct", 1);
     resetRunState();
-    state.delays.r2GetMs = () => 120;
+    state.delays.courseRevisionMs = 120;
     state.delays.hybridSearchMs = () => 120;
     const course = state.courses[0];
     const t0 = performance.now();
@@ -961,9 +1009,10 @@ try {
     );
     const elapsed = performance.now() - t0;
     assert.ok(matches.length > 0, "direct retrieveWorkspaceCourseEvidence returned matches");
+    assert.equal(state.r2Gets.length, 0, "direct retrieveWorkspaceCourseEvidence performs zero R2 reads");
     assert.ok(
       elapsed < 200,
-      `retrieveWorkspaceCourseEvidence must overlap hybrid_search (120ms) with corpus loading (120ms), took ${elapsed.toFixed(1)}ms`,
+      `retrieveWorkspaceCourseEvidence must overlap search_course_pages (120ms) with revision lookup (120ms), took ${elapsed.toFixed(1)}ms`,
     );
   }
 
