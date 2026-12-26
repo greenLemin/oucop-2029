@@ -3,10 +3,11 @@
 const currentTimestamp = () => Date.now();
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, ChevronDown, Clock, Info, Pause, Play, Sparkles } from "lucide-react";
+import { ChevronDown, CircleCheck, Clock, Info, Pause, Play, Sparkles, TriangleAlert } from "lucide-react";
 import type { DocumentSummary, Objective, Question } from "@/lib/finals/types";
 import type { CustomFocus, CustomSettings, LeaseOwner, ProviderProgress } from "@/lib/finals/custom-types";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
+import { canCalculateForSelection, type CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import { courseApi } from "@/lib/finals/links";
 import { FEEDBACK_FIELD_LABEL, FEEDBACK_MODE_OPTIONS } from "@/lib/finals/feedback-mode";
@@ -30,6 +31,7 @@ type ApiResult = { id?: string; continuation?: string; build: Build; artifact?: 
 type Availability = {
   available: boolean; generationReady: boolean; corpusReady: boolean;
   generationMode: "grounded" | "hybrid"; calculationObjectives?: string[];
+  calculationTemplates?: CalculationTemplateCapability[];
 };
 
 const endpoint = (course: string) => courseApi(course) + "/guest-ai";
@@ -139,8 +141,9 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const selected = useMemo(() => selectedObjectives(objectives, focus), [objectives, focus]);
   const { questionLimit } = buildLimits(selected, customOnly);
   const selectionValid = selected.length > 0 && (scope === "all" || focusIds.length > 0);
-  const calculationObjectives = availability?.calculationObjectives ?? [];
-  const canCalculate = !customOnly && selected.some(({ id }) => calculationObjectives.includes(id));
+  const selectedIds = useMemo(() => selected.map(({ id }) => id), [selected]);
+  const canCalculateWithoutDocuments = !customOnly && canCalculateForSelection(selectedIds, availability);
+  const canCalculate = !customOnly && canCalculateForSelection(selectedIds, availability, extras.documentIds);
   const boundedTotal = Math.max(1, Math.min(total, questionLimit));
   const effectiveCalculations = canCalculate ? Math.max(0, Math.min(calculations, boundedTotal)) : 0;
   const currentRef = useRef<GuestAIRecord | undefined>(undefined);
@@ -469,7 +472,8 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     setScope(settings.focus.kind); setFocusIds(settings.focus.kind === "all" ? [] : settings.focus.ids);
     setMode(settings.mode); setMinutes(settings.minutes ? String(settings.minutes) : "");
     setExtras({ preset: settings.preset, difficulty: settings.difficulty, documentIds: settings.documentIds });
-    document.getElementById("guest-ai-title")?.scrollIntoView({ behavior: "smooth" });
+    const reducedMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    document.getElementById("guest-ai-title")?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth" });
   };
 
   const launch = async (row: GuestAIRecord) => {
@@ -554,6 +558,17 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
             setCalculations(nextCalc);
           }}
         />
+        {availability && !canCalculate && selected.length > 0 && (
+          extras.documentIds?.length && canCalculateWithoutDocuments ? (
+            <p className="muted" style={{ fontSize: ".86rem" }}>
+              Selected document filters exclude all calculation formulas. Clear filters or include calculation source documents to add calculations.
+            </p>
+          ) : calculations > 0 ? (
+            <p className="muted" style={{ fontSize: ".86rem" }}>
+              This focus has no calculation problems yet. Adjust your selection or mix.
+            </p>
+          ) : null
+        )}
         <details className="builder-options">
           <summary>
             <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
@@ -577,7 +592,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       </div>}
       <div role="status" aria-live="polite" aria-atomic="true">
         {!current && recent && recentBuild && <p className="ai-progress">
-          {recentBuild.status === "ready" && <CheckCircle2 size={15} aria-hidden="true" />}
+          {recentBuild.status === "ready" && <CircleCheck size={15} aria-hidden="true" />}
           {recentBuild.readyCount} of {recentBuild.settings.total} questions ready ·{" "}
           {recentBuild.status === "ready" ? "Ready to start." : recentBuild.status === "paused"
             ? recentRetryAt !== undefined && recentRetryAt > clock ? "Retry will unlock shortly." : "Saved. Retry from the draft below."
@@ -629,7 +644,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               )}
               {leaseStatus === "other" && (
                 <div className="ai-lease-notice other">
-                  <AlertTriangle size={16} aria-hidden="true" />
+                  <TriangleAlert size={16} aria-hidden="true" />
                   <span>Another tab is updating this build. Checking saved progress…</span>
                 </div>
               )}
@@ -731,7 +746,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               <div className="saved-exam-title">
                 <strong>{row.title}</strong>
                 {build?.status === "ready" ? (
-                  <span className="status-tag correct"><CheckCircle2 size={12} aria-hidden="true" />Ready</span>
+                  <span className="status-tag correct"><CircleCheck size={12} aria-hidden="true" />Ready</span>
                 ) : build ? (
                   running ? (
                     <span className="status-tag building"><span className="status-dot" aria-hidden="true" />Building</span>
