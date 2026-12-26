@@ -1,3 +1,5 @@
+import { RouteLoadingStatus } from "@/components/finals/RouteStatus";
+
 const notebookRows = [0, 1, 2, 3, 4];
 
 export default function NotebooksLoading() {
@@ -8,7 +10,7 @@ export default function NotebooksLoading() {
       aria-busy="true"
       aria-label="Loading Gemini Notebooks"
     >
-      <span className="sr-only" role="status">Loading Gemini Notebooks…</span>
+      <RouteLoadingStatus label="Loading Gemini Notebooks…" />
       <span className="skeleton-block is-raised skeleton-line" style={{ width: "5.5rem", height: "1.1rem" }} aria-hidden="true" />
       <span className="skeleton-block skeleton-line is-heading" style={{ marginTop: "2rem" }} aria-hidden="true" />
       <span className="skeleton-block is-raised skeleton-line is-medium" style={{ marginTop: ".65rem" }} aria-hidden="true" />

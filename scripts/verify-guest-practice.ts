@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { courses, drillPool, findCourse, reviewQuestion } from "../lib/finals/catalog";
+import { courses, drillPool, findCourse, publicQuestion, reviewQuestion } from "../lib/finals/catalog";
 import { calculationDrill, calculationDrillCapabilities } from "../lib/finals/calculation-templates";
 import { calculationObjectives } from "../lib/finals/custom-capabilities";
 import { finalObjectives } from "../lib/finals/final-scope";
 import { guestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
+import { GuestReportSourceError, guestReportSourceSchema, resolveGuestReportSource } from "../lib/finals/guest-report-source";
 import {
   acknowledgeGuestAIImports,
   acknowledgeGuestAIArtifact,
@@ -16,8 +17,10 @@ import {
   exportGuestAIImports,
   exportGuestAttempts,
   exportGuestDrillAttempts,
+  getGuestAttempt,
   guestCourseReadiness,
   guestDashboard,
+  guestQuestionReportSource,
   guestReadinessProjection,
   putGuestAI,
   reconcileGuestPreset,
@@ -25,7 +28,9 @@ import {
   startGuestAIExam,
   startGuestAttempt,
   startGuestDrill,
+  startGuestReview,
   updateGuestAttempt,
+  verifyGuestAttempt,
 } from "../lib/finals/guest-store";
 import type { GuestReadinessProjection, GuestRecord, GuestReviewItem } from "../lib/finals/guest-store";
 import type { Answer, Question } from "../lib/finals/types";
@@ -967,6 +972,330 @@ function pause() {
     await pause();
     assert.equal(fake.databases.get("p2-finals-guest-v1")!.stores.get("guest-readiness-meta")!.data.get("backfill")?.complete, true,
       "fallback backfill still completes the marker");
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 7. guestQuestionReportSource resolves calculation drills, single/chained review drills, deleted origins, and cyclic/dangling reviewSources.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const premadeQ = course.data.exams.V1.find((item) => Boolean(item.answer))!;
+    const catalogQ = drillPool(course.data).find((item) => Boolean(item.answer) && item.id !== premadeQ.id)!;
+    const aiQ: Question = {
+      id: "ai-report-q1", number: 1, stem: "AI generated question", options: ["A", "B", "C", "D"],
+      answer: "A", rationale: "Grounded rationale.", objectiveIds: [premadeQ.objectiveIds[0]], sources: [],
+    };
+    const calcQ = calculations[0]!;
+    assert.ok(calcQ.calculationSource, "generated calculation question carries calculationSource");
+
+    const premadeAttempt = await startGuestAttempt(course.id, "V1", [premadeQ], "study", undefined, "rev-1");
+    await updateGuestAttempt(course.id, premadeAttempt.id, { qid: premadeQ.id, answer: premadeQ.answer === "A" ? "B" : "A" }, course.data.objectives);
+    await updateGuestAttempt(course.id, premadeAttempt.id, { submit: true }, course.data.objectives);
+
+    const catalogAttempt = await startGuestDrill(course.id, "Catalog drill", [catalogQ], "catalog");
+    await updateGuestAttempt(course.id, catalogAttempt.id, { qid: catalogQ.id, answer: catalogQ.answer === "A" ? "B" : "A" }, course.data.objectives);
+    await updateGuestAttempt(course.id, catalogAttempt.id, { submit: true }, course.data.objectives);
+
+    const calcAttempt = await startGuestDrill(course.id, "Calculation drill", [calcQ], "calculation");
+    await updateGuestAttempt(course.id, calcAttempt.id, { qid: calcQ.id, answer: { result: "0" } }, course.data.objectives);
+    await updateGuestAttempt(course.id, calcAttempt.id, { submit: true }, course.data.objectives);
+
+    const aiId = crypto.randomUUID();
+    const aiArtifact = "signed.report.artifact.token";
+    await putGuestAI({
+      id: aiId, course: course.id, title: "AI Exam", createdAt: Date.now() - 1000,
+      updatedAt: Date.now() - 500, status: "ready", artifact: aiArtifact,
+    });
+    const aiAttempt = await startGuestAIExam(course.id, "AI Exam", [aiQ], "study", undefined, aiId);
+    await updateGuestAttempt(course.id, aiAttempt.id, { qid: aiQ.id, answer: "B" }, course.data.objectives);
+    await updateGuestAttempt(course.id, aiAttempt.id, { submit: true }, course.data.objectives);
+
+    const aiCalcQ: Question = { ...calcQ, id: "ai-calc-report-q1", number: 1, stem: "AI generated calculation question" };
+    const aiCalcId = crypto.randomUUID();
+    const aiCalcArtifact = "signed.ai.calc.artifact.token";
+    await putGuestAI({
+      id: aiCalcId, course: course.id, title: "AI Calculation Exam", createdAt: Date.now() - 1000,
+      updatedAt: Date.now() - 500, status: "ready", artifact: aiCalcArtifact,
+    });
+    const aiCalcAttempt = await startGuestAIExam(course.id, "AI Calculation Exam", [aiCalcQ], "study", undefined, aiCalcId);
+    await updateGuestAttempt(course.id, aiCalcAttempt.id, { qid: aiCalcQ.id, answer: { result: "0" } }, course.data.objectives);
+    await updateGuestAttempt(course.id, aiCalcAttempt.id, { submit: true }, course.data.objectives);
+
+    const expectedCalcSource = {
+      kind: "calculation" as const,
+      calculation: {
+        id: calcQ.id,
+        templateId: calcQ.calculationSource.templateId,
+        inputs: calcQ.calculationSource.inputs,
+        objectiveIds: calcQ.objectiveIds,
+      },
+    };
+    const directCalcSource = await guestQuestionReportSource(course.id, calcAttempt.id, calcQ.id);
+    assert.deepEqual(directCalcSource, expectedCalcSource, "direct calculation drill resolves to kind 'calculation'");
+    assert.equal(guestReportSourceSchema.safeParse(directCalcSource).success, true, "calculation report source matches schema");
+    assert.deepEqual(await guestQuestionReportSource(course.id, premadeAttempt.id, premadeQ.id),
+      { kind: "premade", version: "V1", qid: premadeQ.id }, "direct premade attempt resolves to kind 'premade'");
+    assert.deepEqual(await guestQuestionReportSource(course.id, aiAttempt.id, aiQ.id),
+      { kind: "ai", artifact: aiArtifact, artifactId: aiId, qid: aiQ.id }, "direct AI attempt resolves to kind 'ai'");
+    assert.deepEqual(await guestQuestionReportSource(course.id, aiCalcAttempt.id, aiCalcQ.id),
+      { kind: "ai", artifact: aiCalcArtifact, artifactId: aiCalcId, qid: aiCalcQ.id },
+      "direct AI calculation attempt resolves AI artifact provenance");
+    assert.deepEqual(await guestQuestionReportSource(course.id, catalogAttempt.id, catalogQ.id),
+      { kind: "drill", qid: catalogQ.id }, "direct catalog drill resolves to kind 'drill'");
+
+    const banks = {
+      revisions: { V1: "rev-1" },
+      load: async () => ({ version: "V1", revision: "rev-1", questions: course.data.exams.V1 }),
+    };
+    const aiCalcReview = await startGuestReview(course.id, [{ attemptId: aiCalcAttempt.id, qid: aiCalcQ.id }], banks);
+    assert.deepEqual(await guestQuestionReportSource(course.id, aiCalcReview.id, aiCalcQ.id),
+      { kind: "ai", artifact: aiCalcArtifact, artifactId: aiCalcId, qid: aiCalcQ.id },
+      "review drill wrapping AI calculation question resolves AI artifact provenance");
+    const review1 = await startGuestReview(course.id, [
+      { attemptId: premadeAttempt.id, qid: premadeQ.id },
+      { attemptId: aiAttempt.id, qid: aiQ.id },
+      { attemptId: calcAttempt.id, qid: calcQ.id },
+      { attemptId: catalogAttempt.id, qid: catalogQ.id },
+    ], banks);
+    assert.deepEqual(await guestQuestionReportSource(course.id, review1.id, premadeQ.id),
+      { kind: "premade", version: "V1", qid: premadeQ.id }, "review drill resolves premade origin");
+    assert.deepEqual(await guestQuestionReportSource(course.id, review1.id, aiQ.id),
+      { kind: "ai", artifact: aiArtifact, artifactId: aiId, qid: aiQ.id }, "review drill resolves AI origin");
+    assert.deepEqual(await guestQuestionReportSource(course.id, review1.id, calcQ.id),
+      expectedCalcSource, "review drill resolves calculation origin");
+    assert.deepEqual(await guestQuestionReportSource(course.id, review1.id, catalogQ.id),
+      { kind: "drill", qid: catalogQ.id }, "review drill resolves catalog drill origin");
+
+    // Submit review1 with misses so we can chain review2 -> review1 -> origin.
+    await updateGuestAttempt(course.id, review1.id, { submit: true }, course.data.objectives);
+    const review2 = await startGuestReview(course.id, [{ attemptId: review1.id }], banks);
+    assert.deepEqual(await guestQuestionReportSource(course.id, review2.id, premadeQ.id),
+      { kind: "premade", version: "V1", qid: premadeQ.id }, "chained review drill resolves premade origin");
+    assert.deepEqual(await guestQuestionReportSource(course.id, review2.id, aiQ.id),
+      { kind: "ai", artifact: aiArtifact, artifactId: aiId, qid: aiQ.id }, "chained review drill resolves AI origin");
+    assert.deepEqual(await guestQuestionReportSource(course.id, review2.id, calcQ.id),
+      expectedCalcSource, "chained review drill resolves calculation origin");
+    assert.deepEqual(await guestQuestionReportSource(course.id, review2.id, catalogQ.id),
+      { kind: "drill", qid: catalogQ.id }, "chained review drill resolves catalog drill origin");
+
+    // Deleted origin calculation attempt still resolves from question.calculationSource.
+    fake.databases.get("p2-finals-guest-v1")!.stores.get("attempts")!.data.delete(calcAttempt.id);
+    fake.databases.get("p2-finals-guest-v1")!.stores.get("guest-readiness")!.data.delete(calcAttempt.id);
+    assert.deepEqual(await guestQuestionReportSource(course.id, review2.id, calcQ.id),
+      expectedCalcSource, "calculation question in review drill resolves even after original calculation attempt is deleted");
+
+    // Deleted AI artifact returns undefined so GuestPractice shows an unavailable message.
+    fake.databases.get("p2-finals-guest-v1")!.stores.get("guest-ai")!.data.delete(aiId);
+    assert.equal(await guestQuestionReportSource(course.id, review2.id, aiQ.id), undefined,
+      "review drill wrapping deleted AI artifact returns undefined");
+
+    // Cyclic and dangling reviewSources terminate cleanly and fall back to kind 'drill'.
+    const cycleA: GuestRecord = {
+      id: "cycle-a", course: course.id, version: null, kind: "drill", title: "Cycle A", mode: "study",
+      createdAt: 100, updatedAt: 100, deadline: null, submittedAt: 100,
+      answers: {}, flags: [], checked: [], cursor: 0, questions: [catalogQ], reviewSources: ["cycle-b"],
+    };
+    const cycleB: GuestRecord = {
+      id: "cycle-b", course: course.id, version: null, kind: "drill", title: "Cycle B", mode: "study",
+      createdAt: 100, updatedAt: 100, deadline: null, submittedAt: 100,
+      answers: {}, flags: [], checked: [], cursor: 0, questions: [catalogQ], reviewSources: ["cycle-a"],
+    };
+    const dangling: GuestRecord = {
+      id: "dangling-review", course: course.id, version: null, kind: "drill", title: "Dangling", mode: "study",
+      createdAt: 100, updatedAt: 100, deadline: null, submittedAt: 100,
+      answers: {}, flags: [], checked: [], cursor: 0, questions: [catalogQ], reviewSources: ["missing-attempt-id"],
+    };
+    await putRaw(fake, "attempts", [
+      cycleA as unknown as Record<string, unknown>,
+      cycleB as unknown as Record<string, unknown>,
+      dangling as unknown as Record<string, unknown>,
+    ]);
+    assert.deepEqual(await guestQuestionReportSource(course.id, "cycle-a", catalogQ.id),
+      { kind: "drill", qid: catalogQ.id }, "cyclic reviewSources terminates and falls back to drill");
+    assert.deepEqual(await guestQuestionReportSource(course.id, "dangling-review", catalogQ.id),
+      { kind: "drill", qid: catalogQ.id }, "dangling reviewSources falls back to drill");
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 8. Offline unverified submitted guest attempts render immutably and verify on retry.
+{
+  const fake = installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const bankQuestion = all.find((item) => Boolean(item.answer))!;
+    const newAnswer = bankQuestion.answer === "A" ? ("B" as const) : ("A" as const);
+    const attempt = await startGuestAttempt(course.id, "V1", [bankQuestion], "exam", undefined, "rev-original");
+    await updateGuestAttempt(course.id, attempt.id, { qid: bankQuestion.id, answer: bankQuestion.answer! }, course.data.objectives);
+    await updateGuestAttempt(course.id, attempt.id, { submit: true }, course.data.objectives);
+
+    const attemptsStore = fake.databases.get("p2-finals-guest-v1")!.stores.get("attempts")!;
+    const beforeSnapshot = structuredClone(attemptsStore.data.get(attempt.id));
+
+    let loadCalls = 0;
+    const offlineBanks = {
+      revisions: null,
+      load: async () => {
+        loadCalls++;
+        throw new Error("Supabase unavailable");
+      },
+    };
+    const opened = await getGuestAttempt(course.id, attempt.id, course.data.objectives, offlineBanks);
+    assert.ok(opened, "getGuestAttempt returns locally saved submitted attempt when revisions is null");
+    assert.equal(opened.gradingDeferred, true, "unverified submitted attempt sets gradingDeferred: true");
+    assert.equal(opened.score, 1, "unverified submitted attempt preserves saved score");
+    assert.equal(opened.feedback[bankQuestion.id]?.correct, true, "unverified submitted attempt renders saved feedback");
+    assert.equal(loadCalls, 0, "offline getGuestAttempt does not issue network load when revisions is null");
+    assert.deepEqual(attemptsStore.data.get(attempt.id), beforeSnapshot,
+      "opening an unverified submitted attempt never mutates the saved IndexedDB snapshot");
+
+    const flagged = await updateGuestAttempt(
+      course.id,
+      attempt.id,
+      { qid: bankQuestion.id, flagged: true },
+      course.data.objectives,
+      true,
+    );
+    assert.equal(flagged?.gradingDeferred, true, "toggling a flag on an unverified submitted attempt preserves gradingDeferred");
+    assert.deepEqual(flagged?.flags, [bankQuestion.id]);
+
+    let verifiedLoads = 0;
+    const recoveredBanks = {
+      revisions: null,
+      load: async (version: string) => {
+        verifiedLoads++;
+        assert.equal(version, "V1");
+        return {
+          version: "V1",
+          revision: "rev-updated",
+          questions: [{ ...bankQuestion, answer: newAnswer }],
+        };
+      },
+    };
+    const verified = await verifyGuestAttempt(course.id, attempt.id, course.data.objectives, recoveredBanks);
+    assert.equal(verifiedLoads, 1, "verifyGuestAttempt loads only the attempt's version");
+    assert.equal(verified?.gradingDeferred, undefined, "verifyGuestAttempt clears gradingDeferred on success");
+    assert.equal(verified?.score, 0, "verifyGuestAttempt applies reconciled answer key");
+    assert.equal(verified?.feedback[bankQuestion.id]?.correct, false);
+  } finally {
+    restoreIndexedDB();
+  }
+}
+
+// 9. report-question route source resolver: calculation reconstruction, 422 tampering, bank fallback, and snapshot shape.
+{
+  const calcQ = calculations[0]!;
+  assert.ok(calcQ.calculationSource);
+  const validCalcSource = guestReportSourceSchema.parse({
+    kind: "calculation",
+    calculation: {
+      id: calcQ.id,
+      templateId: calcQ.calculationSource.templateId,
+      inputs: calcQ.calculationSource.inputs,
+      objectiveIds: calcQ.objectiveIds,
+    },
+  });
+  const noopVerify = async () => { throw new Error("should not verify AI artifact"); };
+  const resolvedCalc = await resolveGuestReportSource({
+    course: course.id, data: course.data, source: validCalcSource, verifyArtifact: noopVerify,
+  });
+  assert.equal(resolvedCalc.identity, "calc:" + calcQ.id, "calculation report assigns private calc: subject");
+  assert.equal(resolvedCalc.question.id, calcQ.id);
+  assert.equal(resolvedCalc.question.fields?.[0]?.expected, calcQ.fields?.[0]?.expected);
+  const snapshot = {
+    question: publicQuestion(resolvedCalc.question),
+    feedback: reviewQuestion(resolvedCalc.question, { questionIds: [resolvedCalc.question.id], answers: {}, checked: [], flags: [], cursor: 0 }),
+  };
+  assert.equal(snapshot.question.fields?.length, 1, "calculation snapshot preserves field metadata");
+  assert.equal(snapshot.feedback.fieldResults?.[0]?.expected, calcQ.fields?.[0]?.expected, "calculation snapshot preserves expected answer");
+
+  // Tampered calculation inputs (out-of-range value) fail with HTTP 422.
+  const firstInputKey = Object.keys(calcQ.calculationSource.inputs)[0]!;
+  await assert.rejects(
+    () => resolveGuestReportSource({
+      course: course.id,
+      data: course.data,
+      source: {
+        kind: "calculation",
+        calculation: {
+          id: calcQ.id,
+          templateId: calcQ.calculationSource!.templateId,
+          inputs: { ...calcQ.calculationSource!.inputs, [firstInputKey]: 999_999 },
+          objectiveIds: calcQ.objectiveIds,
+        },
+      },
+      verifyArtifact: noopVerify,
+    }),
+    (error: unknown) => error instanceof GuestReportSourceError && error.status === 422,
+    "tampered calculation inputs are rejected with HTTP 422",
+  );
+
+  // Archived PK question (absent from drillPool, present in questionBank) resolves with shared identity "".
+  const archivedQ = archived[0]!;
+  assert.equal(drillPool(course.data).some(({ id }) => id === archivedQ.id), false, "archived question is absent from drillPool");
+  const resolvedArchived = await resolveGuestReportSource({
+    course: course.id, data: course.data, source: { kind: "drill", qid: archivedQ.id }, verifyArtifact: noopVerify,
+  });
+  assert.equal(resolvedArchived.identity, "", "archived static question resolves with shared empty identity");
+  assert.equal(resolvedArchived.question.id, archivedQ.id, "archived static question resolves via loadQuestionBank fallback");
+
+  // Out-of-scope Biotech question (absent from finalScope drillPool, present in questionBank) resolves via loadQuestionBank fallback.
+  const biotechPoolIds = new Set(drillPool(biotech.data).map(({ id }) => id));
+  const outOfScopeBiotech = [...Object.values(biotech.data.exams).flat(), ...(biotech.data.drills ?? [])]
+    .find((q) => !biotechPoolIds.has(q.id));
+  assert.ok(outOfScopeBiotech, "out-of-scope Biotech question exists");
+  const resolvedBiotech = await resolveGuestReportSource({
+    course: biotech.id, data: biotech.data, source: { kind: "drill", qid: outOfScopeBiotech.id }, verifyArtifact: noopVerify,
+  });
+  assert.equal(resolvedBiotech.identity, "", "out-of-scope static question resolves with shared empty identity");
+  assert.equal(resolvedBiotech.question.id, outOfScopeBiotech.id);
+
+  // Unknown drill question ID still rejects with HTTP 404.
+  await assert.rejects(
+    () => resolveGuestReportSource({
+      course: course.id, data: course.data, source: { kind: "drill", qid: "does-not-exist" }, verifyArtifact: noopVerify,
+    }),
+    (error: unknown) => error instanceof GuestReportSourceError && error.status === 404,
+    "unknown drill question ID rejects with HTTP 404",
+  );
+}
+
+// 10. In-progress attempts resumed from history stay resumable when the bank is loaded.
+{
+  installFakeIndexedDB(createFakeIndexedDB());
+  try {
+    const bankQuestion = all.find((item) => Boolean(item.answer))!;
+    const attempt = await startGuestAttempt(course.id, "V1", [bankQuestion], "exam", undefined, "rev-current");
+    const liveBanks = {
+      revisions: { V1: "rev-current" },
+      load: async () => {
+        throw new Error("matching revision should not need a network bank load");
+      },
+    };
+    const resumed = await getGuestAttempt(course.id, attempt.id, course.data.objectives, liveBanks);
+    assert.ok(resumed, "getGuestAttempt returns the saved in-progress attempt from section=history");
+    assert.equal(resumed.submittedAt, null, "in-progress attempt remains unsubmitted");
+    assert.equal(resumed.gradingDeferred, undefined,
+      "in-progress history attempt with a current bank revision is not deferred");
+    const saved = await updateGuestAttempt(
+      course.id,
+      attempt.id,
+      { qid: bankQuestion.id, answer: bankQuestion.answer! },
+      course.data.objectives,
+      Boolean(resumed.gradingDeferred),
+    );
+    assert.equal(saved?.answers[bankQuestion.id], bankQuestion.answer, "resumed attempt saves answers");
+    const submitted = await updateGuestAttempt(
+      course.id,
+      attempt.id,
+      { submit: true },
+      course.data.objectives,
+      Boolean(resumed.gradingDeferred),
+    );
+    assert.ok(submitted?.submittedAt, "resumed attempt can still submit");
+    assert.equal(submitted?.gradingDeferred, undefined, "submitted resumed attempt grades with the verified bank");
   } finally {
     restoreIndexedDB();
   }
