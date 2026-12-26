@@ -31,7 +31,6 @@ import {
   guestReadinessProjection,
   listGuestStudyEntries,
   putGuestAI,
-  putGuestTutorChat,
   reconcileGuestPreset,
   reviewItems,
   startGuestAIExam,
@@ -1782,9 +1781,9 @@ function pause() {
       id: "draft-expired", course: course.id, title: "Expired draft", createdAt: now - 5000,
       updatedAt: now - 4000, status: "building", continuation: encodePayload({ expiresAt: now - 1_000 }),
     });
-    await putGuestTutorChat({
+    await putRaw(fake, "guest-tutor", [{
       id: "chat-1", course: course.id, title: "PK question", createdAt: now - 1500, updatedAt: now - 500, messages: [],
-    });
+    }]);
     // Add an unimportable legacy attempt (no version, not drill/ai)
     await putRaw(fake, "attempts", [{
       id: "unimportable-legacy", course: course.id, version: null, mode: "exam",
