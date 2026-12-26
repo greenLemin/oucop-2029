@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   isEligibleFocusable,
   resolveNextTrapFocusIndex,
@@ -25,6 +26,10 @@ import {
   shouldFetchPageText,
   type DisposablePdfDocument,
 } from "../lib/finals/citation-cache";
+import {
+  EXAM_SHORTCUT_BLOCK_SELECTOR,
+  isExamShortcutBlockedTarget,
+} from "../lib/finals/exam-shortcuts";
 import { mapPdfLoadError } from "../lib/finals/pdf-client-loader";
 import { parseCoursePdfHref } from "../lib/finals/links";
 import {
@@ -391,6 +396,201 @@ assert.equal(
   isDrawerEscapeFocus(workspaceButton, null, drawerContainer, resizeContainer),
   false,
   "Escape without active focus in drawer/handle is not intercepted",
+);
+
+// 3c. Exam shortcut blocking inside desktop citation drawer
+assert.ok(
+  EXAM_SHORTCUT_BLOCK_SELECTOR.split(",")
+    .map((part) => part.trim())
+    .includes("[data-citation-drawer]"),
+  "EXAM_SHORTCUT_BLOCK_SELECTOR includes [data-citation-drawer]",
+);
+const matchesCitationDrawer = (selector: string) =>
+  selector
+    .split(",")
+    .map((part) => part.trim())
+    .includes("[data-citation-drawer]");
+assert.equal(
+  isExamShortcutBlockedTarget({
+    closest: (selector: string) =>
+      matchesCitationDrawer(selector) ? { getAttribute: () => "true" } : null,
+  }),
+  true,
+  'element inside [data-citation-drawer="true"] blocks exam shortcuts',
+);
+assert.equal(
+  isExamShortcutBlockedTarget({
+    parentElement: {
+      closest: (selector: string) =>
+        matchesCitationDrawer(selector) ? { getAttribute: () => "true" } : null,
+    },
+  }),
+  true,
+  'text node inside [data-citation-drawer="true"] blocks exam shortcuts',
+);
+assert.equal(
+  isExamShortcutBlockedTarget({ closest: () => null }),
+  false,
+  "exam workspace elements outside the drawer still allow exam shortcuts",
+);
+
+// 3d. Citation drawer recovery/retry wiring and accessible fallback states
+const citationDrawerSource = readFileSync(
+  new URL("../components/finals/CitationDrawer.tsx", import.meta.url),
+  "utf8",
+);
+const pdfPageCanvasSource = readFileSync(
+  new URL("../components/finals/PdfPageCanvas.tsx", import.meta.url),
+  "utf8",
+);
+const citationDrawerCss = readFileSync(
+  new URL("../components/finals/CitationDrawer.module.css", import.meta.url),
+  "utf8",
+);
+
+// Page text fetch retries rerun the keyed effect after clearing stale error state.
+assert.ok(
+  citationDrawerSource.includes("const [pageTextRetryKey, setPageTextRetryKey] = useState(0);"),
+  "page text retry key state exists",
+);
+assert.ok(
+  citationDrawerSource.includes(
+    "[activeCitation, currentPage, openNonce, onPageChange, tab, pageTextRetryKey]",
+  ),
+  "page text fetch effect depends on pageTextRetryKey plus lazy tab/nonce props",
+);
+assert.ok(
+  citationDrawerSource.includes("setPageTextState(null);") &&
+    /setPageTextRetryKey\(\(key\) => key \+ 1\);/.test(citationDrawerSource),
+  "page text retry clears stale state and increments retry key",
+);
+assert.ok(
+  citationDrawerSource.includes("onClick={handleRetryPageText}") &&
+    citationDrawerSource.includes("textTabRef.current?.focus();"),
+  "page text error retry action refetches and focuses the Page text tab",
+);
+assert.ok(
+  citationDrawerSource.includes("controller.abort();") &&
+    citationDrawerSource.includes("if (controller.signal.aborted) return;"),
+  "page text fetch keeps abort handling on cleanup and stale responses",
+);
+
+// PDF unavailable recovery has one Retry PDF action; fallback switches to Page text.
+const retryPdfLabels = citationDrawerSource.match(/>\s*Retry PDF\s*</g) ?? [];
+assert.equal(retryPdfLabels.length, 1, "only one Retry PDF action is rendered per state");
+assert.equal(
+  (citationDrawerSource.match(/onClick=\{handleRetryPdf\}/g) ?? []).length,
+  1,
+  "single Retry PDF handler binding",
+);
+assert.match(
+  citationDrawerSource,
+  /const handleRetryPdf = useCallback\(\(\) => \{[\s\S]*?requestAnimationFrame\(\(\) => \{\s*pdfTabRef\.current\?\.focus\(\);/,
+  "Retry PDF restores focus to the PDF tab after the recovery notice unmounts",
+);
+assert.ok(
+  citationDrawerSource.includes("onClick={handleSwitchToPageText}") &&
+    citationDrawerSource.includes("View Page text"),
+  "PDF unavailable fallback offers a View Page text action",
+);
+
+// Header actions stay in the tab order with aria-disabled + description instead of disabled removal.
+assert.equal(
+  (citationDrawerSource.match(/aria-disabled=\{activePdfUnavailable \? true : undefined\}/g) ?? [])
+    .length,
+  2,
+  "download and open-in-new-tab actions expose aria-disabled when PDF unavailable",
+);
+assert.equal(
+  (
+    citationDrawerSource.match(
+      /aria-describedby=\{\s*activePdfUnavailable \? "citation-pdf-recovery-notice" : undefined\s*\}/g,
+    ) ?? []
+  ).length,
+  2,
+  "disabled header actions point aria-describedby at the recovery notice",
+);
+assert.equal(
+  (citationDrawerSource.match(/if \(activePdfUnavailable\) event\.preventDefault\(\);/g) ?? [])
+    .length,
+  2,
+  "disabled header actions prevent activation while remaining focusable",
+);
+assert.ok(
+  citationDrawerSource.includes('id="citation-pdf-recovery-notice"') &&
+    citationDrawerCss.includes('.iconAction[aria-disabled="true"]'),
+  "recovery notice target and disabled action styling exist",
+);
+const recoveryNoticeIndex = citationDrawerSource.indexOf('id="citation-pdf-recovery-notice"');
+const recoveryStatusIndex = citationDrawerSource.indexOf(
+  'role="status"',
+  recoveryNoticeIndex,
+);
+const recoveryStatusEndIndex = citationDrawerSource.indexOf(
+  "</div>",
+  recoveryStatusIndex,
+);
+const recoveryRetryIndex = citationDrawerSource.indexOf(
+  "onClick={handleRetryPdf}",
+  recoveryStatusIndex,
+);
+assert.ok(
+  recoveryNoticeIndex >= 0 &&
+    recoveryStatusIndex > recoveryNoticeIndex &&
+    recoveryStatusEndIndex > recoveryStatusIndex &&
+    recoveryRetryIndex > recoveryStatusEndIndex,
+  "Retry PDF button lives outside the role=status live region",
+);
+
+// PdfPageCanvas keeps #246 retryToken plus a local renderRetryKey for render retries.
+assert.ok(
+  pdfPageCanvasSource.includes("const [renderRetryKey, setRenderRetryKey] = useState(0);") &&
+    /setRenderRetryKey\(\(key\) => key \+ 1\);/.test(pdfPageCanvasSource),
+  "PdfPageCanvas has local renderRetryKey retry state",
+);
+assert.ok(
+  pdfPageCanvasSource.includes("[activeDoc, page, zoom, containerWidth, renderRetryKey]") &&
+    !pdfPageCanvasSource.includes("setRetryToken"),
+  "render retry reruns only page rendering without reloading the PDF",
+);
+assert.ok(
+  pdfPageCanvasSource.includes("[pdfUrl, retryToken]") &&
+    pdfPageCanvasSource.includes(
+      "loaded?.url === pdfUrl && loaded.retryToken === retryToken ? loaded.pdf : null",
+    ),
+  "loaded document is cleared/survives only for matching URL and retryToken",
+);
+assert.ok(
+  pdfPageCanvasSource.includes("setLoaded(null);") &&
+    pdfPageCanvasSource.includes("loadingTask.destroy()") &&
+    pdfPageCanvasSource.includes("pdf.cleanup()") &&
+    pdfPageCanvasSource.includes("pdfDocumentCache.unpin(pdfUrl)"),
+  "PDF load effect invalidates stale loaded state and cleans up on URL/token changes",
+);
+assert.ok(
+  citationDrawerSource.includes("retryToken={retryToken}") &&
+    citationDrawerSource.includes("documentTitle={resolvedTitle}") &&
+    citationDrawerSource.includes("totalPages={resolvedTotalPages}") &&
+    citationDrawerSource.includes("onSwitchToPageText={handleSwitchToPageText}"),
+  "CitationDrawer preserves #242 canvas props and wires Page text switching",
+);
+assert.ok(
+  pdfPageCanvasSource.includes("documentTitle?: string;") &&
+    pdfPageCanvasSource.includes("totalPages?: number | null;") &&
+    pdfPageCanvasSource.includes('role="img"') &&
+    pdfPageCanvasSource.includes("aria-label={canvasLabel}"),
+  "PdfPageCanvas preserves #242 canvas title/total props and accessible role/label",
+);
+const renderErrorIndex = pdfPageCanvasSource.indexOf(
+  'className={styles.recoveryContent} role="alert"',
+);
+const renderErrorEndIndex = pdfPageCanvasSource.indexOf("</div>", renderErrorIndex);
+const renderRetryIndex = pdfPageCanvasSource.indexOf("setRenderRetryKey", renderErrorIndex);
+assert.ok(
+  renderErrorIndex >= 0 &&
+    renderErrorEndIndex > renderErrorIndex &&
+    renderRetryIndex > renderErrorEndIndex,
+  "render error Retry/Page text actions live outside the role=alert live region",
 );
 
 // 4. Pure PDF serving checks against a fake R2 bucket (no Worker/module hooks required).
