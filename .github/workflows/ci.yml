@@ -64,6 +64,9 @@ jobs:
       - name: Verify guest token security
         run: npm run verify:guest-token-security
 
+      - name: Verify HMAC secrets
+        run: npm run verify:hmac-secrets
+
       - name: Verify study flows
         run: npm run verify:study
 
