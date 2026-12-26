@@ -14,6 +14,7 @@ import {
   abortMultipartUploadIfExists,
   UPLOAD_LEASE_MS,
 } from "@/lib/chat/multipart";
+import { encodeUploadLeaseToken } from "./upload-lease";
 import { ftsQuery, ftsWordPattern, normalizeFtsText } from "../fts-query";
 import {
   listAttachmentsStatement,
@@ -343,24 +344,27 @@ export async function deleteThread(owner: string, id: string) {
     )
     .bind(id, owner, id, owner)
     .all<{ object_key: string }>();
+  const deletingAt = Date.now();
+  let uploads: Array<{
+    attachment_id: string;
+    object_key: string;
+    upload_id: string;
+    lease_token: string;
+  }> = [];
   try {
-    const uploads = await db()
-      .prepare(
-        `SELECT a.object_key,s.upload_id FROM chat_upload_sessions s
+    uploads = (
+      await db()
+        .prepare(
+          `SELECT a.id AS attachment_id,a.object_key,s.upload_id FROM chat_upload_sessions s
       JOIN chat_attachments a ON a.id=s.attachment_id WHERE a.thread_id=? AND a.user_id=? AND s.state != 'complete'`,
-      )
-      .bind(id, owner)
-      .all<{ object_key: string; upload_id: string }>();
-    for (const { object_key, upload_id } of uploads.results) {
-      if (!(await bucket().head(object_key))) {
-        await abortMultipartUploadIfExists(object_key, upload_id);
-      }
-    }
-    for (let i = 0; i < results.length; i += 1000)
-      await bucket().delete(
-        results.slice(i, i + 1000).map(({ object_key }) => object_key),
-      );
-    await db().batch([
+        )
+        .bind(id, owner)
+        .all<{ attachment_id: string; object_key: string; upload_id: string }>()
+    ).results.map((upload) => ({
+      ...upload,
+      lease_token: encodeUploadLeaseToken(crypto.randomUUID(), upload.object_key),
+    }));
+    const statements = [
       db()
         .prepare(
           "DELETE FROM chat_message_reasoning WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id=?)",
@@ -373,9 +377,16 @@ export async function deleteThread(owner: string, id: string) {
         .bind(id),
       db()
         .prepare(
-          "DELETE FROM chat_upload_sessions WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id=?)",
+          "DELETE FROM chat_upload_sessions WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id=?) AND state='complete'",
         )
         .bind(id),
+      ...uploads.map((upload) =>
+        db()
+          .prepare(
+            "UPDATE chat_upload_sessions SET state='deleting', lease_token=?, lease_at=? WHERE attachment_id=? AND upload_id=?",
+          )
+          .bind(upload.lease_token, deletingAt, upload.attachment_id, upload.upload_id),
+      ),
       db()
         .prepare(
           "DELETE FROM chat_vector_shards WHERE attachment_id IN (SELECT id FROM chat_attachments WHERE thread_id=?)",
@@ -406,7 +417,8 @@ export async function deleteThread(owner: string, id: string) {
           "DELETE FROM chat_threads WHERE id=? AND owner_id=? AND active_run_id='deleting'",
         )
         .bind(id, owner),
-    ]);
+    ];
+    await db().batch(statements);
   } catch (error) {
     await db()
       .prepare(
@@ -415,6 +427,38 @@ export async function deleteThread(owner: string, id: string) {
       .bind(id, owner)
       .run();
     throw error;
+  }
+  for (const { attachment_id, object_key, upload_id, lease_token } of uploads) {
+    try {
+      await abortMultipartUploadIfExists(object_key, upload_id);
+      await db()
+        .prepare(
+          "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
+        )
+        .bind(attachment_id, lease_token)
+        .run();
+    } catch (error) {
+      console.warn("chat_thread_multipart_abort_failed", {
+        threadId: id,
+        objectKey: object_key,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  const r2Keys = [
+    ...new Set(results.map(({ object_key }) => object_key).filter(Boolean)),
+  ];
+  for (let i = 0; i < r2Keys.length; i += 1000) {
+    const chunk = r2Keys.slice(i, i + 1000);
+    try {
+      await bucket().delete(chunk);
+    } catch (error) {
+      console.warn("chat_thread_r2_delete_failed", {
+        threadId: id,
+        count: chunk.length,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 }
 
