@@ -80,6 +80,7 @@ npm run verify:ai-admission-sql
 npm run verify:course-indexes
 npm run verify:dual-fts
 npm run verify:corpus-snapshots
+npm run verify:narrow-corpus
 npm run verify:chat-subrequests
 npm run verify:unit
 npx tsx scripts/verify-provider-transport.ts

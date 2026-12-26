@@ -13,6 +13,7 @@ import { canarySampleHash, recordCanary, resolveBuilderProfiles } from "./builde
 import type { BuilderProfile } from "./builder-canary-policy";
 import { config, FinalsError, isFinalsError } from "./db";
 import { completeWithOu, OuError, ouBytes, parseOuJson } from "./ou-provider";
+import { settleCleanup } from "../worker-context";
 import { normalizedQuote, quoteMatchesSource, quoteQualityIssue } from "./source-quote";
 import { builderModelProfiles, recordCall } from "./tutor-ai";
 import { choices } from "./types";
@@ -1260,7 +1261,7 @@ export async function advanceBuild(scope: Scope, id: string, signal: AbortSignal
       ? { ...summary, leaseBusy: true, leaseOwner: leaseOwnerFromToken(saved.row.lease, clientTabId), retryAfterMs: 1_000 }
       : summary;
   } finally {
-    await releaseSaved(scope, id, leaseToken);
+    await settleCleanup(releaseSaved(scope, id, leaseToken));
   }
 }
 

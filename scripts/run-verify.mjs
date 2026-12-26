@@ -276,6 +276,30 @@ const OFFLINE_CHECKS = [
     bin: "tsx",
     args: ["scripts/verify-chat-retrieval-concurrency.ts"],
   },
+  {
+    name: "verify:exam-navigation",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-exam-navigation.ts"],
+  },
+  {
+    name: "verify:hmac-secrets",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-hmac-secrets.ts"],
+  },
+  {
+    name: "verify:narrow-corpus-retrieval",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-narrow-corpus-retrieval.ts"],
+  },
+  {
+    name: "verify:migrations",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["scripts/verify-migrations.mjs"],
+  },
 ];
 
 const BUILD_CHECKS = [

@@ -93,8 +93,8 @@ export function messageFrom(error: unknown) {
   return error instanceof Error ? error.message : "This request couldn’t be completed. Try again.";
 }
 
-export function attemptLink(course: string, id: string) {
-  return courseLink(course) + "?attempt=" + encodeURIComponent(id);
+export function attemptLink(course: string, id: string, options?: { review?: boolean }) {
+  return courseLink(course) + (options?.review ? "?view=review&attempt=" : "?attempt=") + encodeURIComponent(id);
 }
 
 export function dateLabel(time: number) {

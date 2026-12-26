@@ -97,11 +97,17 @@ jobs:
       - name: Verify corpus snapshots
         run: npm run verify:corpus-snapshots
 
+      - name: Verify narrow corpus retrieval
+        run: npm run verify:narrow-corpus
+
       - name: Verify chat subrequests
         run: npm run verify:chat-subrequests
 
       - name: Verify unit suites
         run: npm run verify:unit
+
+      - name: Verify finals provider hardening
+        run: npx tsx scripts/verify-finals-provider-hardening.ts
 
       - name: Verify provider transport
         run: npx tsx scripts/verify-provider-transport.ts
