@@ -1,16 +1,23 @@
 "use client";
 
 import { createContext, useContext, useMemo, useState, type ReactNode } from "react";
+import {
+  resolveActiveCourseTab,
+  type CourseTab,
+  type ExamAttemptState,
+} from "@/lib/finals/course-navigation";
 import { courseLink } from "@/lib/finals/links";
 import { CourseGlyph, SiteHeader, type HeaderCourseOption } from "./Shell";
 
-export type CourseTab = "practice" | "review" | "tutor" | "materials" | "ask";
+export type { CourseTab };
 
 type FocusContext = { label: string; href: string };
 
 type ExamFocusContextValue = {
   inExamFocus: boolean;
   setExamFocus: (active: boolean) => void;
+  attemptState: ExamAttemptState;
+  setAttemptState: (state: ExamAttemptState) => void;
   courseTitle?: string;
   metaSlot: HTMLDivElement | null;
   statusSlot: HTMLDivElement | null;
@@ -20,6 +27,8 @@ type ExamFocusContextValue = {
 const defaultExamFocusContext: ExamFocusContextValue = {
   inExamFocus: false,
   setExamFocus: () => {},
+  attemptState: "idle",
+  setAttemptState: () => {},
   courseTitle: undefined,
   metaSlot: null,
   statusSlot: null,
@@ -34,7 +43,6 @@ export function useExamFocus() {
 
 type CourseShellProps = {
   initialFocus: boolean;
-  hasAttempt: boolean;
   signedIn: boolean;
   showChat: boolean;
   returnTo: string;
@@ -51,7 +59,6 @@ type CourseShellProps = {
 
 export function CourseShell({
   initialFocus,
-  hasAttempt,
   signedIn,
   showChat,
   returnTo,
@@ -66,6 +73,7 @@ export function CourseShell({
   children,
 }: CourseShellProps) {
   const [inExamFocus, setExamFocus] = useState(initialFocus);
+  const [attemptState, setAttemptState] = useState<ExamAttemptState>("idle");
   const [metaSlot, setMetaSlot] = useState<HTMLDivElement | null>(null);
   const [statusSlot, setStatusSlot] = useState<HTMLDivElement | null>(null);
   const [progressSlot, setProgressSlot] = useState<HTMLDivElement | null>(null);
@@ -83,16 +91,18 @@ export function CourseShell({
     () => ({
       inExamFocus,
       setExamFocus,
+      attemptState,
+      setAttemptState,
       courseTitle,
       metaSlot,
       statusSlot,
       progressSlot,
     }),
-    [inExamFocus, courseTitle, metaSlot, statusSlot, progressSlot],
+    [inExamFocus, attemptState, courseTitle, metaSlot, statusSlot, progressSlot],
   );
 
   const path = courseLink(course);
-  const activeTab: CourseTab = hasAttempt && !inExamFocus ? "review" : initialTab;
+  const activeTab: CourseTab = resolveActiveCourseTab(initialTab, attemptState);
   const tabLink = (tab: CourseTab) => path + (tab === "practice" ? "" : "?view=" + tab);
 
   return (

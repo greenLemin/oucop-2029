@@ -234,7 +234,6 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   return (
     <CourseShell
       initialFocus={inExamFocus}
-      hasAttempt={Boolean(attemptId)}
       signedIn={Boolean(user)}
       showChat={canChat}
       returnTo={returnTo}

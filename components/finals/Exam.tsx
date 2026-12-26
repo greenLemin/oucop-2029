@@ -20,6 +20,13 @@ import {
   X,
 } from "lucide-react";
 import { courseLink, sourceLink } from "@/lib/finals/links";
+import {
+  deriveExamAttemptState,
+  ensureReviewViewHref,
+  examDocumentTitle,
+  examFocusAfterAttemptState,
+  shouldRewriteReviewView,
+} from "@/lib/finals/course-navigation";
 import { accuracyTone } from "@/lib/finals/objectives-mastery";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
 import { choices } from "@/lib/finals/types";
@@ -280,21 +287,16 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   }, [attempt?.deadline, attempt?.submittedAt]);
 
   useEffect(() => {
-    if (!attempt) {
-      if (loadError) examFocus.setExamFocus(false);
-      return;
-    }
-    const active = attempt.submittedAt === null;
-    examFocus.setExamFocus(active);
+    const nextState = deriveExamAttemptState(attempt, loadError);
+    examFocus.setAttemptState(nextState);
+    if (nextState === "idle") return;
+    examFocus.setExamFocus(examFocusAfterAttemptState(nextState));
     if (examFocus.courseTitle) {
-      document.title = `${examFocus.courseTitle} · ${active ? "Exam focus" : "Review"}`;
+      const nextTitle = examDocumentTitle(examFocus.courseTitle, nextState);
+      if (nextTitle) document.title = nextTitle;
     }
-    if (!active) {
-      const url = new URL(window.location.href);
-      if (url.searchParams.get("view") !== "review") {
-        url.searchParams.set("view", "review");
-        window.history.replaceState(window.history.state, "", url);
-      }
+    if (nextState === "submitted" && shouldRewriteReviewView(window.location.href)) {
+      window.history.replaceState(window.history.state, "", ensureReviewViewHref(window.location.href));
     }
   }, [attempt, loadError, examFocus]);
 
