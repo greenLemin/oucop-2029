@@ -689,7 +689,7 @@ const STARTERS = [
   "Quiz me on a topic",
 ];
 
-export function ChatMessageList(props: Props) {
+export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const { openCitation } = useCitationDrawer();
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -902,4 +902,4 @@ export function ChatMessageList(props: Props) {
       </div>
     </div>
   );
-}
+});

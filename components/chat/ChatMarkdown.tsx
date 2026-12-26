@@ -37,6 +37,8 @@ export type CitationItem = NonNullable<Message["citations"]>[number];
 
 const CITATION_HREF_RE = /^\/(?:api\/(?:finals|chat)\/|chat\/source\/)/;
 const PDF_HREF_RE = /\.pdf(?:[?#]|$)/i;
+const REHYPE_PLUGINS_PLAIN = [rehypeKatex];
+const REHYPE_PLUGINS_HIGHLIGHT = [rehypeKatex, rehypeHighlight];
 
 function CopyableCodeBlock({ children }: { children?: ReactNode }) {
   const block = useRef<HTMLPreElement>(null);
@@ -490,10 +492,9 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     [citations],
   );
 
-  const rehypePlugins = useMemo(
-    () => (highlight ? [rehypeKatex, rehypeHighlight] : [rehypeKatex]),
-    [highlight],
-  );
+  const rehypePlugins = highlight
+    ? REHYPE_PLUGINS_HIGHLIGHT
+    : REHYPE_PLUGINS_PLAIN;
 
   const components = useMemo<Components>(() => {
     const byId = new Map<string, CitationItem>();

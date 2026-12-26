@@ -259,12 +259,22 @@ export async function readySet(scope: SavedScope, id: string) {
 }
 
 export async function readySets(scope: SavedScope, ids: string[]) {
+  const unique = [...new Set(ids)];
   const entries = new Map<string, Question[]>();
-  for (let start = 0; start < ids.length; start += 50) {
-    const chunk = ids.slice(start, start + 50);
-    const rows = await db().prepare(`SELECT * FROM finals_custom_exams WHERE user_id=? AND course=? AND status IN ('ready','deleted')
-      AND id IN (${chunk.map(() => "?").join(",")})`).bind(scope.user, scope.course, ...chunk).all<SavedRow>();
-    for (const row of rows.results) entries.set(row.id, buildState(row).questions);
+  if (!unique.length) return entries;
+  const statements = [];
+  for (let start = 0; start < unique.length; start += 50) {
+    const chunk = unique.slice(start, start + 50);
+    statements.push(
+      db().prepare(`SELECT * FROM finals_custom_exams WHERE user_id=? AND course=? AND status IN ('ready','deleted')
+        AND id IN (${chunk.map(() => "?").join(",")})`).bind(scope.user, scope.course, ...chunk),
+    );
+  }
+  for (let offset = 0; offset < statements.length; offset += 500) {
+    const batches = await db().batch<SavedRow>(statements.slice(offset, offset + 500));
+    for (const { results } of batches) {
+      for (const row of results) entries.set(row.id, buildState(row).questions);
+    }
   }
   return entries;
 }
