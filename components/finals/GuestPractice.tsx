@@ -37,6 +37,23 @@ type RetryAction =
 
 type PracticeError = { message: string; retry: RetryAction };
 
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted", "AbortError");
+}
+
+function withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+      (cause) => { signal.removeEventListener("abort", onAbort); reject(cause); },
+    );
+  });
+}
+
 function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestBanks {
   // Only share concurrent reads. A later start should see newly published corrections.
   const pending = new Map<string, Promise<GuestBank>>();
@@ -386,9 +403,9 @@ export function GuestPractice({
         gradingState.deferred = Boolean(attempt.gradingDeferred);
         return attempt;
       },
-      mutate: async (body: Record<string, unknown>) => {
+      mutate: async (body: Record<string, unknown>, signal?: AbortSignal) => {
         const qid = typeof body.qid === "string" ? body.qid : undefined;
-        const attempt = await updateGuestAttempt(course, selectedId, {
+        const attempt = await withAbortSignal(updateGuestAttempt(course, selectedId, {
           qid,
           ...(body.answer !== undefined ? { answer: body.answer as Attempt["answers"][string] } : {}),
           ...(typeof body.flagged === "boolean" ? { flagged: body.flagged } : {}),
@@ -396,7 +413,7 @@ export function GuestPractice({
           ...(body.check === true ? { check: true } : {}),
           ...(body.action === "submit" ? { submit: true } : {}),
           ...(body.finalSync === true ? { finalSync: true } : {}),
-        }, historicalObjectives, gradingState.deferred);
+        }, historicalObjectives, gradingState.deferred), signal);
         if (!attempt) throw new Error("This saved guest attempt is unavailable in this browser.");
         return attempt;
       },
