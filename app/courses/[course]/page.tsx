@@ -13,11 +13,11 @@ import { activeCourses, courseExamMeta, courseExamVersions, findCourse, hydrateC
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestCoursePractice } from "@/lib/finals/attempts";
-import { calculationDrillCapabilities } from "@/lib/finals/calculation-templates";
+import { resolvePracticeCapabilities } from "@/lib/finals/practice-capabilities";
 import { config, isOwner } from "@/lib/finals/db";
 import { guestAttemptSkipsBank, guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
 import { courseLink, sourceLink } from "@/lib/finals/links";
-import { getPracticeCapabilities, parsePracticeTool, resolvePracticeTool } from "@/lib/finals/practice-tools";
+import { requestedUnavailablePracticeTool } from "@/lib/finals/practice-tools";
 
 
 export const dynamic = "force-dynamic";
@@ -152,7 +152,6 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
       ? await latestCoursePractice({ user: user.userId, course, data: catalog.data }).catch(() => undefined)
       : null;
   const objectives = finalObjectives(catalog.data);
-  const calculationTopics = calculationDrillCapabilities(course, objectives).topics;
   const examMeta = courseExamMeta(catalog.data);
   const examVersions = courseExamVersions(catalog.data);
   const offlineHealthExams = (current === "practice" || current === "review")
@@ -192,9 +191,6 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
       label: practiceDocument.title,
       page: null,
     });
-  const rawTool = parsePracticeTool(get("tool"));
-  const practiceCapabilities = getPracticeCapabilities({ versions, calculationTopics });
-  const resolvedPracticeTool = resolvePracticeTool(rawTool, practiceCapabilities);
   const inactiveCourse = isInactiveCourseStub(catalog.data);
   const guestResultView = guestAttemptSkipsBank({
     attemptId,
@@ -209,6 +205,22 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
   const revisions = guestData && guestBankReady ? await guestRevisions(course, guestData, versions).catch(() => null) : null;
   const drillableIds = guestData && guestBankReady && !attemptId && revisions
     ? [...new Set(guestDrillPool(guestData, versions).flatMap(q => q.objectiveIds))] : [];
+  const hasPremade = versions.length > 0;
+  let hasDrillBank = false;
+  if (!hasPremade) {
+    const drillData = guestPractice
+      ? guestData
+      : await hydrateCourseData(course, catalog.data).catch(() => null);
+    hasDrillBank = Boolean(drillData && guestDrillPool(drillData, versions).length > 0);
+  }
+  const practiceCapabilities = resolvePracticeCapabilities({
+    course,
+    objectives,
+    hasPremade,
+    hasDrills: hasDrillBank,
+    requestedTool: get("tool"),
+  });
+  const requestedUnavailableTool = requestedUnavailablePracticeTool(get("tool"), practiceCapabilities);
   // Evidence page lists are used server-side. The picker and local grader
   // need only the objective labels, including those on historical attempts.
   const guestObjectives = catalog.data.objectives.map(({ id, title, topic }) => ({ id, title, topic }));
@@ -273,11 +285,10 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
               open={activity?.open ?? null}
               expired={activity?.expired ?? null}
               activityUnavailable={activity === undefined}
-              calculationTopics={calculationTopics}
+              capabilities={practiceCapabilities}
               attempt={attemptId}
               question={get("question")}
-              practiceTool={resolvedPracticeTool.tool}
-              requestedUnavailableTool={resolvedPracticeTool.requestedUnavailableTool}
+              requestedUnavailableTool={requestedUnavailableTool}
             />
           </>
         ) : (
@@ -301,18 +312,14 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                 calculationDocuments={catalog.data.documents.map(({ id, title }) => ({ id, title }))}
                 objectives={guestObjectives.filter(o => activeIds.has(o.id))}
                 historicalObjectives={catalog.data.finalScope ? guestObjectives : undefined}
-                hasPremade={versions.length > 0}
+                capabilities={practiceCapabilities}
                 practicePdf={offlineHealthExams ? undefined : practicePdf}
                 formulaPages={format.formulaPages}
                 suggestedMinutes={format.suggestedMinutes}
                 pointsPerQuestion={format.pointsPerQuestion}
                 initialAttempt={attemptId}
                 initialQuestion={get("question")}
-                initialSection={
-                  current === "review"
-                    ? "review"
-                    : rawTool ?? (versions.length ? "premade" : "ai")
-                }
+                initialSection={current === "review" ? "review" : practiceCapabilities.initialTool}
               />
             )}
           </>

@@ -2,8 +2,8 @@
 
 import { useState, type ReactNode } from "react";
 import { ClipboardList, FileText, Sparkles, Zap } from "lucide-react";
+import type { PracticeTool } from "@/lib/finals/practice-capabilities";
 import type { Source } from "@/lib/finals/types";
-import type { PracticeTool } from "@/lib/finals/practice-tools";
 import { useCitationDrawer } from "./citation-drawer-context";
 
 export type { PracticeTool };

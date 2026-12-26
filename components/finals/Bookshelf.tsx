@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { BookOpen, List, History, Ellipsis, ClipboardList, MessageCircle, Sparkles, Zap, Files, Monitor } from "lucide-react";
+import { BookOpen, ClipboardList, Ellipsis, Files, List, MessageCircle, Monitor, RotateCcwClock, Sparkles, Zap } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
 import { guestCourseReadiness, latestGuestPractice, latestGuestResult } from "@/lib/finals/guest-store";
 import type { AttemptSummary, CourseReadiness } from "@/lib/finals/types";
@@ -26,7 +26,7 @@ const shortcuts = [
   ["Premade exams", "?tool=premade", ClipboardList],
   ["AI exams", "?tool=ai", Sparkles],
   ["Quick drills", "?tool=drills", Zap],
-  ["Review", "?view=review", History],
+  ["Review", "?view=review", RotateCcwClock],
   ["Tutor", "?view=tutor", MessageCircle],
   ["Materials", "?view=materials", Files],
 ] as const;
@@ -167,7 +167,7 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {} }:
     )}
     {last && lastCourse && <a className="last-result"
       href={courseLink(last.course) + "?view=practice&section=history&result=all&attempt=" + encodeURIComponent(last.id)}>
-      <History size={17} aria-hidden /><span>Latest results</span>
+      <RotateCcwClock size={17} aria-hidden /><span>Latest results</span>
       <strong>{lastCourse.title} · {last.title}</strong>
     </a>}
     <div className="shelf-heading">

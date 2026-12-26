@@ -1,11 +1,14 @@
-export type PracticeTool = "premade" | "ai" | "drills";
+import {
+  resolvePracticeTool as resolveCapabilityTool,
+  type CoursePracticeCapabilities,
+  type PracticeTool,
+} from "./practice-capabilities";
+
+export type { PracticeTool };
 
 export type UnavailablePracticeTool = Exclude<PracticeTool, "ai">;
 
-export type PracticeCapabilities = {
-  hasPremade: boolean;
-  hasDrills: boolean;
-};
+export type PracticeCapabilities = Pick<CoursePracticeCapabilities, "hasPremade" | "hasDrills">;
 
 export type ResolvedPracticeTool = {
   tool: PracticeTool;
@@ -30,29 +33,31 @@ export function getPracticeCapabilities({
   };
 }
 
+export function requestedUnavailablePracticeTool(
+  requested: string | null | undefined,
+  capabilities: PracticeCapabilities,
+): UnavailablePracticeTool | undefined {
+  const parsed = parsePracticeTool(requested);
+  if (parsed === "premade" && !capabilities.hasPremade) return "premade";
+  if (parsed === "drills" && !capabilities.hasDrills) return "drills";
+  return undefined;
+}
+
 export function resolvePracticeTool(
   requested: string | null | undefined,
   capabilities: PracticeCapabilities,
 ): ResolvedPracticeTool {
-  const parsed = parsePracticeTool(requested);
-  if (parsed === "premade") {
-    return capabilities.hasPremade
-      ? { tool: "premade" }
-      : { tool: "ai", requestedUnavailableTool: "premade" };
-  }
-  if (parsed === "drills") {
-    return capabilities.hasDrills
-      ? { tool: "drills" }
-      : { tool: "ai", requestedUnavailableTool: "drills" };
-  }
-  if (parsed === "ai") {
-    return { tool: "ai" };
-  }
-  return { tool: capabilities.hasPremade ? "premade" : "ai" };
+  const tool = resolveCapabilityTool(requested, capabilities);
+  const unavailable = requestedUnavailablePracticeTool(requested, capabilities);
+  return unavailable ? { tool, requestedUnavailableTool: unavailable } : { tool };
 }
 
-export function unavailableToolMessage(tool: UnavailablePracticeTool): string {
+export function unavailableToolMessage(
+  tool: UnavailablePracticeTool,
+  fallback: PracticeTool = "ai",
+): string {
+  const fallbackLabel = fallback === "drills" ? "quick drills" : "AI exams";
   return tool === "premade"
-    ? "Premade exams aren’t available for this course right now. Showing AI exams instead."
-    : "Quick drills aren’t available for this course right now. Showing AI exams instead.";
+    ? `Premade exams aren’t available for this course right now. Showing ${fallbackLabel} instead.`
+    : `Quick drills aren’t available for this course right now. Showing ${fallbackLabel} instead.`;
 }

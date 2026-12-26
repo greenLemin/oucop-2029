@@ -64,12 +64,12 @@ async function main() {
 
   const calcOnly = { hasPremade: false, hasDrills: true };
   assert.deepEqual(resolvePracticeTool("premade", calcOnly), {
-    tool: "ai",
+    tool: "drills",
     requestedUnavailableTool: "premade",
   });
   assert.deepEqual(resolvePracticeTool("drills", calcOnly), { tool: "drills" });
   assert.deepEqual(resolvePracticeTool("ai", calcOnly), { tool: "ai" });
-  assert.deepEqual(resolvePracticeTool(undefined, calcOnly), { tool: "ai" });
+  assert.deepEqual(resolvePracticeTool(undefined, calcOnly), { tool: "drills" });
 
   const full = { hasPremade: true, hasDrills: true };
   assert.deepEqual(resolvePracticeTool("premade", full), { tool: "premade" });
@@ -124,8 +124,13 @@ async function main() {
     React.createElement(Practice, {
       ...basePracticeProps,
       versions: [],
-      calculationTopics: [],
-      initialTool: "drills",
+      capabilities: {
+        hasPremade: false,
+        hasCatalogDrills: false,
+        calculationTopics: [],
+        hasDrills: false,
+        initialTool: "drills",
+      },
     }),
   );
   assert.ok(
@@ -145,8 +150,13 @@ async function main() {
     React.createElement(Practice, {
       ...basePracticeProps,
       versions: [],
-      calculationTopics: [],
-      initialTool: "premade",
+      capabilities: {
+        hasPremade: false,
+        hasCatalogDrills: false,
+        calculationTopics: [],
+        hasDrills: false,
+        initialTool: "premade",
+      },
     }),
   );
   assert.ok(
@@ -162,8 +172,13 @@ async function main() {
     React.createElement(Practice, {
       ...basePracticeProps,
       versions: [],
-      calculationTopics: [],
-      initialTool: "ai",
+      capabilities: {
+        hasPremade: false,
+        hasCatalogDrills: false,
+        calculationTopics: [],
+        hasDrills: false,
+        initialTool: "ai",
+      },
       requestedUnavailableTool: "drills",
     }),
   );
@@ -174,8 +189,13 @@ async function main() {
     React.createElement(Practice, {
       ...basePracticeProps,
       versions: [],
-      calculationTopics: ["Clearance"],
-      initialTool: "drills",
+      capabilities: {
+        hasPremade: false,
+        hasCatalogDrills: false,
+        calculationTopics: ["Clearance"],
+        hasDrills: true,
+        initialTool: "drills",
+      },
     }),
   );
   assert.ok(calcOnlyDrillsHtml.includes("Practice calculations"));
@@ -186,13 +206,18 @@ async function main() {
     React.createElement(Practice, {
       ...basePracticeProps,
       versions: ["V1"],
-      calculationTopics: ["Clearance"],
+      capabilities: {
+        hasPremade: true,
+        hasCatalogDrills: true,
+        calculationTopics: ["Clearance"],
+        hasDrills: true,
+        initialTool: "premade",
+      },
       format: {
         versions: { V1: { total: 50, written: 0 } },
         suggestedMinutes: 50,
         formulaPages: {},
       },
-      initialTool: "premade",
     }),
   );
   assert.ok(fullPremadeHtml.includes("Choose an exam"));
