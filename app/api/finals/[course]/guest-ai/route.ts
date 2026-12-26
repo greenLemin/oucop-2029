@@ -4,17 +4,19 @@ import { z } from "zod";
 import { getAccount } from "@/app/account";
 import { admitGuestQuestionReport, refundGuestQuestionReport, saveGuestReportItem } from "@/lib/finals/question-reports";
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
-import { findCourse, isInactiveCourseStub, loadCourseExam, loadDrillPool, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
-import { calculationObjectives } from "@/lib/finals/custom-capabilities";
+import { findCourse, isInactiveCourseStub, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
+import { GuestReportSourceError, guestReportSourceSchema, resolveGuestReportSource } from "@/lib/finals/guest-report-source";
+import { calculationObjectives, calculationTemplates } from "@/lib/finals/custom-capabilities";
 import { advanceGuestBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
 import { providerAttemptLimit } from "@/lib/finals/custom-types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import { generationCorpusReady } from "@/lib/finals/corpus";
 import { config, db, errorResponse, FinalsError, isFinalsError, json } from "@/lib/finals/db";
+import { readBoundedJson } from "@/lib/finals/request-body";
 import {
   guestExamArtifact, guestQuotaId, guestSession, requireGuestSameOrigin, signGuestBuild,
-  signGuestExamArtifact, verifyGuestBuild, verifyGuestExamArtifact,
+  signGuestExamArtifact, verifyGuestBuild, verifyGuestBuildWithToken, verifyGuestExamArtifact,
 } from "@/lib/finals/guest-ai";
 import { claimGuestStep, completeGuestStep, deleteGuestStepResults, releaseGuestStep } from "@/lib/finals/guest-step-store";
 import type { GuestStepClaim } from "@/lib/finals/guest-step-store";
@@ -28,12 +30,7 @@ type Context = { params: Promise<{ course: string }> };
 const titleSchema = z.string().trim().min(1).max(80);
 const ids = z.array(z.string().trim().min(1).max(115)).min(1).max(90);
 const reportCategories = ["answer_key", "rationale", "wording", "citation"] as const;
-const reportSource = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("premade"), version: z.string().regex(/^V[1-9][0-9]?$/), qid: z.string().min(1).max(100) }).strict(),
-  z.object({ kind: z.literal("drill"), qid: z.string().min(1).max(100) }).strict(),
-  z.object({ kind: z.literal("ai"), artifact: z.string().min(1).max(1_400_000), artifactId: z.string().uuid(),
-    qid: z.string().min(1).max(100) }).strict(),
-]);
+const reportSource = guestReportSourceSchema;
 const settings = z.object({
   difficulty:z.enum(["foundational","applied","challenging","mixed"]).default("mixed"),
   documentIds:z.array(z.string().min(1).max(150)).max(60).optional(),
@@ -75,29 +72,6 @@ const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("tutor"), mode: z.enum(tutorModes), text: z.string().trim().max(1100), topic: z.string().trim().min(1).max(115).optional(),
     history: tutorHistory.optional(), explanation: guestExplanation.optional(), objectiveResults: objectiveResults.optional() }),
 ]);
-
-async function readJson(request: Request) {
-  if (!request.headers.get("Content-Type")?.toLowerCase().startsWith("application/json") || !request.body)
-    throw new FinalsError("This action needs a JSON request.", 415);
-  const reader = request.body.getReader();
-  const decoder = new TextDecoder();
-  let body = "";
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 2_000_000) {
-        await reader.cancel();
-        throw new FinalsError("This guest continuation is too large.", 413);
-      }
-      body += decoder.decode(value, { stream: true });
-    }
-    try { return JSON.parse(body + decoder.decode()) as unknown; }
-    catch { throw new FinalsError("This request is invalid.", 400); }
-  } finally { reader.releaseLock(); }
-}
 
 function withCookie(response: Response, value?: string) {
   if (!value) return response;
@@ -143,7 +117,8 @@ export async function GET(request: Request, context: Context) {
     const available = providerAvailable() && signingAvailable;
     return json({ available, generationReady: available,
       corpusReady, generationMode: corpusReady ? "grounded" : "hybrid",
-      calculationObjectives: calculationObjectives(course) });
+      calculationObjectives: calculationObjectives(course),
+      calculationTemplates: calculationTemplates(course) });
   } catch (error) { return errorResponse(error); }
 }
 
@@ -161,7 +136,10 @@ export async function POST(request: Request, context: Context) {
     const catalog = findCourse(course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
     if (isInactiveCourseStub(catalog.data)) throw new FinalsError("This course is unavailable.", 404);
-    const parsed = actions.safeParse(await readJson(request));
+    const parsed = actions.safeParse(await readBoundedJson(request, {
+      maxBytes: 2_000_000,
+      tooLargeMessage: "This guest continuation is too large.",
+    }));
     if (!parsed.success) throw new FinalsError("This guest study action is invalid.", 400);
     const action = parsed.data;
     const scope = {
@@ -177,19 +155,18 @@ export async function POST(request: Request, context: Context) {
 
     if (action.action === "report-question") {
       let question;
-      let identity = "";
-      if (action.source.kind === "premade") {
-        question = (await loadCourseExam(course, action.source.version, catalog.data))?.find(({ id }) => id === action.source.qid);
-      } else if (action.source.kind === "drill") {
-        question = (await loadDrillPool(course, catalog.data)).find(({ id }) => id === action.source.qid);
-      } else {
-        const verifiedArtifact = await verifyGuestExamArtifact(action.source.artifact, course);
-        if (verifiedArtifact.id !== action.source.artifactId)
-          throw new FinalsError("This generated exam does not match the selected attempt.", 422);
-        identity = "ai:" + verifiedArtifact.id;
-        question = verifiedArtifact.questions.find(({ id }) => id === action.source.qid);
+      let identity;
+      try {
+        ({ question, identity } = await resolveGuestReportSource({
+          course,
+          data: catalog.data,
+          source: action.source,
+          verifyArtifact: verifyGuestExamArtifact,
+        }));
+      } catch (error) {
+        if (error instanceof GuestReportSourceError) throw new FinalsError(error.message, error.status);
+        throw error;
       }
-      if (!question) throw new FinalsError("This question is not available in the current course.", 404);
       const effective=await applyQuestionCorrections(scope,[question]);
       const item=effective.questions[0];
       const revision=effective.revisions[item.id]??originalRevision(course,item.id);
@@ -239,8 +216,8 @@ export async function POST(request: Request, context: Context) {
       const id=crypto.randomUUID();
       if(action.action==="shorten"){
         const original=await verifyGuestBuild(action.continuation,course,session);
-        if(original.state.pause?.kind!=="evidence"||!original.state.questions.length)
-          throw new FinalsError("Only a source-limited draft with generated questions can be kept as a partial exam.",409);
+        if(original.state.questions.length>=original.state.settings.total||!original.state.questions.length)
+          throw new FinalsError("Only an unfinished draft with generated questions can be kept as a partial exam.",409);
         const state=copyExam(original.state.settings,original.state.questions);
         const title=original.title.slice(0,65)+" · verified partial";
         return withCookie(json({id,build:summary(title,state),artifact:await signGuestExamArtifact(guestExamArtifact(id,course,title,state))},201),session.setCookie);
@@ -262,13 +239,46 @@ export async function POST(request: Request, context: Context) {
       return withCookie(json({ continuation: await signGuestBuild(build), build: summary(action.title, state) }, 201), session.setCookie);
     }
 
-    const build = await verifyGuestBuild(action.continuation, course, session);
+    const { build, canonicalToken } = await verifyGuestBuildWithToken(action.continuation, course, session);
     // Renew only after the signed draft and same-browser session have both been verified.
     build.expiresAt = session.expiresAt;
-    if ((action.action === "advance" || action.action === "resume") && action.stepId) {
+    if (action.action === "resume") {
+      if (build.state.pause && "retryAt" in build.state.pause && build.state.pause.kind !== "daily-limit" && build.state.pause.retryAt && build.state.pause.retryAt > Date.now())
+        throw new FinalsError("This build can be resumed when its retry time arrives.", 429);
+      if (build.state.pause?.kind === "evidence") {
+        build.state.stalls = 0;
+        delete build.state.objectiveFailures;
+        delete build.state.objectiveCooldowns;
+        delete build.state.unavailableProposalObjectives;
+        delete build.state.failedProposalObjective;
+      }
+      if (build.state.pause?.kind === "provider-output" || build.state.pause?.kind === "provider-access" ||
+          build.state.pause?.kind === "provider-timeout") {
+        if (build.state.providerFailure) build.state.providerFailure.attempts = 0;
+      }
+      build.state.issue = null;
+      delete build.state.pause;
+      return withCookie(json({
+        continuation: await signGuestBuild(build), build: summary(build.title, build.state),
+      }), session.setCookie);
+    }
+    if (action.action === "pause") {
+      build.state.pause = { kind: "user" };
+      build.state.issue = null;
+      return withCookie(json({
+        continuation: await signGuestBuild(build), build: summary(build.title, build.state),
+      }), session.setCookie);
+    }
+    if (action.action === "delete") {
+      await deleteGuestStepResults(session.id, build.id);
+      return withCookie(json({ deleted: true }), session.setCookie);
+    }
+    if (!providerAvailable()) throw new FinalsError("AI exam generation is unavailable.", 503);
+
+    if (action.stepId) {
       const claim = await claimGuestStep({
         sessionId: session.id, buildId: build.id, stepId: action.stepId,
-        operation: action.action, continuation: action.continuation,
+        operation: action.action, continuation: canonicalToken,
         clientTabId: action.clientTabId,
       });
       if (claim.kind === "cached") return payloadResponse(claim.body, session.setCookie);
@@ -298,36 +308,6 @@ export async function POST(request: Request, context: Context) {
       }
       return payloadResponse(body, session!.setCookie);
     };
-    if (action.action === "resume") {
-      if (build.state.pause && "retryAt" in build.state.pause && build.state.pause.kind !== "daily-limit" && build.state.pause.retryAt && build.state.pause.retryAt > Date.now())
-        throw new FinalsError("This build can be resumed when its retry time arrives.", 429);
-      if (build.state.pause?.kind === "evidence") {
-        build.state.stalls = 0;
-        delete build.state.objectiveFailures;
-        delete build.state.objectiveCooldowns;
-        delete build.state.unavailableProposalObjectives;
-        delete build.state.failedProposalObjective;
-      }
-      if (build.state.pause?.kind === "provider-output" || build.state.pause?.kind === "provider-access" ||
-          build.state.pause?.kind === "provider-timeout") {
-        if (build.state.providerFailure) build.state.providerFailure.attempts = 0;
-      }
-      build.state.issue = null;
-      delete build.state.pause;
-      return await finishStep({ continuation: await signGuestBuild(build), build: summary(build.title, build.state) });
-    }
-    if (action.action === "pause") {
-      build.state.pause = { kind: "user" };
-      build.state.issue = null;
-      return withCookie(json({
-        continuation: await signGuestBuild(build), build: summary(build.title, build.state),
-      }), session.setCookie);
-    }
-    if (action.action === "delete") {
-      await deleteGuestStepResults(session.id, build.id);
-      return withCookie(json({ deleted: true }), session.setCookie);
-    }
-    if (!providerAvailable()) throw new FinalsError("AI exam generation is unavailable.", 503);
 
     const state = await advanceGuestBuild(scope, build.state, AbortSignal.any([request.signal, AbortSignal.timeout(95_000)]));
     const buildSummary = summary(build.title, state);

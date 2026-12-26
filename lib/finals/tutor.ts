@@ -11,7 +11,7 @@ import { ownerAskReply } from "./owner-ask";
 import { generateTutorReply, providerAvailable } from "./tutor-ai";
 import { noTutorEvidence } from "./tutor-output";
 import type { TutorReply } from "./tutor-output";
-import { bankPracticeReference, bankQuiz, needsTutorTopic, requestsLivePersonalData, tutorQuery } from "./tutor-study";
+import { bankPracticeReference, bankQuiz, needsTutorTopic, practiceKeySource, requestsLivePersonalData, tutorQuery } from "./tutor-study";
 import { verifyGuestExamArtifact } from "./guest-ai";
 import { applyQuestionCorrections } from "./question-grading";
 import { settleCleanup } from "../worker-context";
@@ -100,10 +100,15 @@ function unavailable(mode: TutorMode, evidence: Evidence[], reason?: unknown, as
     : " You can take a quick quiz, open Materials, or start a practice drill.") };
 }
 
-async function explainQuestion(scope: Scope, { attemptId, qid }: TutorTurn, question: string, signal: AbortSignal): Promise<TutorReply> {
-  if (!attemptId || !qid) throw new FinalsError("Open a graded question to request an explanation.");
-  const graded = await gradedQuestion(scope, attemptId, qid);
-  if (scope.customOnly && graded.feedback.correct) throw new FinalsError("This question does not have a graded miss to explain.", 400);
+async function explainGradedQuestion(
+  scope: Scope,
+  qid: string,
+  question: string,
+  graded: Awaited<ReturnType<typeof gradedQuestion>>,
+  history: TutorMessage[],
+  pool: "learner" | "anonymous",
+  signal: AbortSignal,
+): Promise<TutorReply> {
   try {
     signal.throwIfAborted();
     const reference = bankPracticeReference(qid);
@@ -120,14 +125,21 @@ async function explainQuestion(scope: Scope, { attemptId, qid }: TutorTurn, ques
       graded,
     };
     const reply = await generateTutorReply({
-      user: scope.user, courseTitle: scope.courseTitle, mode: "explain", question, graded, context: "", history: [], evidence, signal,
-      clientIp: scope.clientIp,
+      user: scope.user, courseTitle: scope.courseTitle, mode: "explain", question, graded, context: "", history, evidence, signal,
+      pool, clientIp: scope.clientIp,
     });
     return { ...reply, graded };
   } catch (error) {
     if (isFinalsError(error) && error.status === 429) throw error;
     return { ...unavailable("explain", [], error), graded };
   }
+}
+
+async function explainQuestion(scope: Scope, { attemptId, qid }: TutorTurn, question: string, signal: AbortSignal): Promise<TutorReply> {
+  if (!attemptId || !qid) throw new FinalsError("Open a graded question to request an explanation.");
+  const graded = await gradedQuestion(scope, attemptId, qid);
+  if (scope.customOnly && graded.feedback.correct) throw new FinalsError("This question does not have a graded miss to explain.", 400);
+  return explainGradedQuestion(scope, qid, question, graded, [], "learner", signal);
 }
 
 export function extractSavedQuote(rationale: string) {
@@ -277,6 +289,7 @@ export async function guestTutorTurn(
     } else if (supplied.drill) {
       sourceQuestion = (await loadDrillPool(scope.course, scope.data)).find(({ id }) => id === supplied.qid);
       if (!sourceQuestion) throw new FinalsError("This question is not in the current course drill bank.", 422);
+      sourceQuestion = (await applyQuestionCorrections({ course: scope.course, user: "" }, [sourceQuestion])).questions[0];
     } else {
       if (!supplied.artifact || !supplied.artifactId) throw new FinalsError("This generated exam could not be verified.", 422);
       const artifact = await verifyGuestExamArtifact(supplied.artifact, scope.course);
@@ -287,11 +300,14 @@ export async function guestTutorTurn(
     const answer = supplied.answer === null ? undefined : sanitizeAnswer(sourceQuestion, supplied.answer);
     if (supplied.answer !== null && answer === undefined) throw new FinalsError("This saved answer does not match the question.", 422);
     const state = { questionIds: [sourceQuestion.id], answers: answer ? { [sourceQuestion.id]: answer } : {}, flags: [], checked: [], cursor: 0 };
-    const graded = { question: publicQuestion(sourceQuestion), feedback: reviewQuestion(sourceQuestion, state) };
-    const evidence = await explanationEvidence(scope, graded as Awaited<ReturnType<typeof gradedQuestion>>, signal);
-    if (!providerAvailable()) return { ...unavailable("explain", evidence), graded };
-    return { ...(await generateTutorReply({ user: scope.user, courseTitle: scope.courseTitle, mode: "explain", question,
-      graded, context: "", history, evidence, signal, pool: "anonymous", clientIp: scope.clientIp })), graded };
+    const graded = {
+      question: publicQuestion(sourceQuestion),
+      feedback: {
+        ...reviewQuestion(sourceQuestion, state),
+        rationaleSource: practiceKeySource(scope.data, sourceQuestion.id, sourceQuestion.sources),
+      },
+    };
+    return explainGradedQuestion(scope, supplied.qid, question, graded, history, "anonymous", signal);
   }
   let tutorScope = scope;
   if (input.mode === "plan") {

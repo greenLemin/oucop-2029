@@ -17,8 +17,11 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
+import "katex/dist/katex.min.css";
+import "highlight.js/styles/github.css";
 import { ExternalLink, FileText } from "lucide-react";
 import { parseCoursePdfHref, type ParsedCoursePdfHref } from "@/lib/finals/links";
+import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import { useCitationDrawer } from "../finals/citation-drawer-context";
 import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
 import { remarkCitationLinks } from "./citations";
@@ -36,20 +39,75 @@ const PDF_HREF_RE = /\.pdf(?:[?#]|$)/i;
 
 function CopyableCodeBlock({ children }: { children?: ReactNode }) {
   const block = useRef<HTMLPreElement>(null);
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "failed">("idle");
+  const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+    };
+  }, []);
+
+  const scheduleReset = () => {
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      if (mountedRef.current) {
+        setCopyStatus("idle");
+      }
+    }, 1600);
+  };
+
+  const handleCopy = async () => {
+    if (!block.current) return;
+    if (timerRef.current !== null) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (!navigator.clipboard?.writeText) {
+      setCopyStatus("failed");
+      scheduleReset();
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(block.current.innerText);
+    } catch {
+      if (!mountedRef.current) return;
+      setCopyStatus("failed");
+      scheduleReset();
+      return;
+    }
+    if (!mountedRef.current) return;
+    setCopyStatus("copied");
+    scheduleReset();
+  };
+
+  const statusMessage =
+    copyStatus === "copied"
+      ? "Code copied"
+      : copyStatus === "failed"
+        ? "Couldn't copy code"
+        : "";
+
   return (
     <div className="chat-code">
       <button
         type="button"
         onClick={() => {
-          if (!block.current) return;
-          void navigator.clipboard.writeText(block.current.innerText);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1600);
+          void handleCopy();
         }}
       >
-        {copied ? "Copied" : "Copy"}
+        {copyStatus === "copied" ? "Copied" : "Copy"}
       </button>
+      <StatusAnnouncer srOnly message={statusMessage} />
       <pre ref={block}>{children}</pre>
     </div>
   );
@@ -377,13 +435,34 @@ function InlineCitationPopover({
   );
 }
 
-type ChatMarkdownProps = {
+export type ChatMarkdownProps = {
   text: string;
   citations?: Message["citations"];
   inline?: boolean;
   highlight?: boolean;
   className?: string;
 };
+
+const DISALLOWED_MARKDOWN_ELEMENTS = ["img"];
+
+const QUIZ_REMARK_PLUGINS = [remarkMath];
+const QUIZ_REHYPE_PLUGINS = [rehypeKatex];
+const QUIZ_COMPONENTS: Components = {
+  p: ({ children }) => <span>{children}</span>,
+};
+
+export const QuizText = memo(function QuizText({ text }: { text: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={QUIZ_REMARK_PLUGINS}
+      rehypePlugins={QUIZ_REHYPE_PLUGINS}
+      disallowedElements={DISALLOWED_MARKDOWN_ELEMENTS}
+      components={QUIZ_COMPONENTS}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+});
 
 export const ChatMarkdown = memo(function ChatMarkdown({
   text,
@@ -471,6 +550,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     <ReactMarkdown
       remarkPlugins={remarkPlugins}
       rehypePlugins={rehypePlugins}
+      disallowedElements={DISALLOWED_MARKDOWN_ELEMENTS}
       components={components}
     >
       {text}
