@@ -5,7 +5,7 @@ import { findCourse } from "@/lib/finals/catalog";
 import { calculationObjectives, calculationTemplates } from "@/lib/finals/custom-capabilities";
 import { generationCorpusReady } from "@/lib/finals/corpus";
 import { advanceBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
-import { buildState, createSaved, deleteSaved, customSummary, findSaved, listSaved, renameSaved, setSavedStatus } from "@/lib/finals/custom-store";
+import { buildState, createSaved, deleteSaved, customSummary, finalizeSavedPartial, findSaved, listSaved, renameSaved, setSavedStatus } from "@/lib/finals/custom-store";
 import { errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
 import { providerAvailable } from "@/lib/finals/tutor-ai";
@@ -113,19 +113,19 @@ export async function POST(request: Request, context: Context) {
         await deleteSaved(scope, action.id, action.revision);
         return json({ deleted: true });
       case "shorten":
+        return json(customSummary(await finalizeSavedPartial(scope, action.id, action.revision)));
       case "replace": {
-        const row=await findSaved(scope,action.id);
-        if(row.revision!==action.revision)
-          throw new FinalsError("This exam changed. Refresh and try again.",409);
-        const original=buildState(row);
-        if(action.action==="shorten" && (row.status==="ready" || original.questions.length>=original.settings.total || !original.questions.length))
-          throw new FinalsError("Only an unfinished draft with generated questions can be kept as a partial exam.",409);
-        if(action.action==="replace" && row.status!=="ready")
-          throw new FinalsError("Finish building this exam before replacing a question.",409);
-        const state=copyExam(original.settings,original.questions,action.action==="replace"?action.number:undefined);
-        if(action.action==="replace"){validateSettings(scope,state.settings);await requireGenerationProvider()}
-        return json(customSummary(await createSaved(scope,crypto.randomUUID(),
-          row.title.slice(0,65)+(action.action==="replace"?" · revised":" · verified partial"),state)),201);
+        const row = await findSaved(scope, action.id);
+        if (row.revision !== action.revision)
+          throw new FinalsError("This exam changed. Refresh and try again.", 409);
+        if (row.status !== "ready")
+          throw new FinalsError("Finish building this exam before replacing a question.", 409);
+        const original = buildState(row);
+        const state = copyExam(original.settings, original.questions, action.number);
+        validateSettings(scope, state.settings);
+        await requireGenerationProvider();
+        return json(customSummary(await createSaved(scope, crypto.randomUUID(),
+          row.title.slice(0, 65) + " · revised", state)), 201);
       }
       case "create": {
         if (scope.customOnly && action.settings.calculations)
