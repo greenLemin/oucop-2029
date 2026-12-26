@@ -100,7 +100,13 @@ export async function releaseProviderCall(callId: string) {
   let last: unknown;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      await db().prepare("DELETE FROM finals_ai_active WHERE call_id=?").bind(callId).run();
+      const { error } = await database().rpc("release_ai_call", {
+        p_call_id: callId,
+      });
+      if (error) {
+        console.error("release_ai_call", error.code);
+        throw Error(error.message);
+      }
       return;
     } catch (error) {
       last = error;

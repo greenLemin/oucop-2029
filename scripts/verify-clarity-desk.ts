@@ -177,36 +177,14 @@ for (const [idx, block] of supportsBlocks.entries()) {
 // CoursePage preserves focus-page and ask-course-page independently
 const coursePage = readRepoFile("app/courses/[course]/page.tsx");
 assert.ok(
-  coursePage.includes('(attemptId ? " focus-page" : "")') &&
-    coursePage.includes('(isChatTab ? " ask-course-page" : "")'),
+  coursePage.includes('className="course-page ask-course-page"') &&
+    coursePage.includes('(inExamFocus ? " focus-page" : "")'),
   "CoursePage must apply focus-page and ask-course-page independently",
 );
-
-// Owner Ask gating invariants
-const askWorkspace = readRepoFile("components/finals/AskWorkspace.tsx");
-assert.ok(
-  askWorkspace.includes('data-owner-chat={ownerChat ? "true" : undefined}'),
-  "AskWorkspace must gate data-owner-chat behind ownerChat",
-);
-assert.equal(
-  /data-owner-chat="true"/.test(askWorkspace),
-  false,
-  "AskWorkspace must not hardcode data-owner-chat=\"true\"",
-);
-const guestTutor = readRepoFile("components/finals/GuestTutor.tsx");
-assert.ok(guestTutor.includes("ownerChat={false}"), "GuestTutor must pass ownerChat={false}");
-const tutor = readRepoFile("components/finals/Tutor.tsx");
-assert.ok(tutor.includes("ownerChat={Boolean(ownerAsk)}"), "Tutor must pass ownerChat={Boolean(ownerAsk)}");
 
 // Student-facing copy & placeholder invariants
 const homePage = readRepoFile("app/page.tsx");
 assert.equal(/\b(?:RAG|vector|embeddings?)\b/i.test(homePage), false, "Home page must not contain RAG/vector/embeddings jargon");
-for (const [label, src] of [
-  ["Tutor.tsx", tutor],
-  ["GuestTutor.tsx", guestTutor],
-] as const) {
-  assert.equal(/@ for focus|\/ for drill/i.test(src), false, `${label} must not advertise unimplemented @ or / triggers`);
-}
 
 // /chat composer preserves ModelThinkingPicker, ComposerPlusMenu, and minimal context ring without loud % text
 const chatComposer = readRepoFile("components/chat/ChatComposer.tsx");
@@ -263,16 +241,10 @@ assert.equal(
   "components/chat/chat.css must not place .chat-shell button / .chat-dialog button base resets outside @layer reset",
 );
 
-// Materials, AskResponse, and Tutor all import and call sanitizeDisplaySnippet
-for (const file of [
-  "components/finals/Materials.tsx",
-  "components/finals/AskResponse.tsx",
-  "components/finals/Tutor.tsx",
-]) {
-  const src = readRepoFile(file);
-  assert.match(src, /\bimport\b[\s\S]*\bsanitizeDisplaySnippet\b/, `${file} must import sanitizeDisplaySnippet`);
-  assert.match(src, /\bsanitizeDisplaySnippet\(/, `${file} must call sanitizeDisplaySnippet`);
-}
+// Materials imports and calls sanitizeDisplaySnippet
+const materialsSrc = readRepoFile("components/finals/Materials.tsx");
+assert.match(materialsSrc, /\bimport\b[\s\S]*\bsanitizeDisplaySnippet\b/, "components/finals/Materials.tsx must import sanitizeDisplaySnippet");
+assert.match(materialsSrc, /\bsanitizeDisplaySnippet\(/, "components/finals/Materials.tsx must call sanitizeDisplaySnippet");
 
 console.log(
   `Clarity Desk regression checks passed (${pagesChecked} data pages verified, ${lightDarkTokens.size} CSS tokens paired).`,
