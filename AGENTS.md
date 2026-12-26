@@ -32,11 +32,14 @@ npm run verify:citation-drawer
 npm run verify:final-sync
 npm run verify:exam-queue
 npm run verify:pda
+npm run verify:exam-builder
 npm run verify:guest-practice
+npm run verify:guest-token-security
 npm run verify:study
 npm run verify:catalog-loaders
 npm run verify:chat-runs
 npm run verify:chat-ui
+npm run verify:chat-security-headers
 npm run verify:storage-gc
 npm run verify:ai-admission-sql
 npm run verify:dual-fts

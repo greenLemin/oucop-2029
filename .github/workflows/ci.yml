@@ -55,8 +55,14 @@ jobs:
       - name: Verify PDA catalog
         run: npm run verify:pda
 
+      - name: Verify exam builder controls
+        run: npm run verify:exam-builder
+
       - name: Verify guest practice
         run: npm run verify:guest-practice
+
+      - name: Verify guest token security
+        run: npm run verify:guest-token-security
 
       - name: Verify study flows
         run: npm run verify:study
@@ -69,6 +75,9 @@ jobs:
 
       - name: Verify chat UI
         run: npm run verify:chat-ui
+
+      - name: Verify chat security headers
+        run: npm run verify:chat-security-headers
 
       - name: Verify storage GC
         run: npm run verify:storage-gc
