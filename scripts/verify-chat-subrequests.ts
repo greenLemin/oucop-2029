@@ -847,6 +847,7 @@ try {
       if (url.pathname.startsWith("/rest/v1/rpc/")) {
         const name = url.pathname.slice("/rest/v1/rpc/".length);
         if (name === "admit_ai_call") return Response.json({ admitted: true });
+        if (name === "release_ai_call") return Response.json(null);
         if (name === "hybrid_search") return Response.json([]);
         if (name === "replace_corpus") return Response.json(null);
         return Response.json(null);
