@@ -4,20 +4,20 @@ import { useStudy } from "./useStudy";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import {
-  AlertCircle,
   ArrowLeft,
   ArrowRight,
-  Check,
-  Minus,
   Bookmark,
-  CheckCircle2,
+  Check,
   ChevronDown,
+  CircleAlert,
+  CircleCheck,
+  CircleX,
   Clock3,
   EyeOff,
   FileText,
   MessageCircle,
+  Minus,
   X,
-  XCircle,
 } from "lucide-react";
 import { courseLink, sourceLink } from "@/lib/finals/links";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
@@ -983,8 +983,8 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       <>
         <div className={"save-pill" + (failedSave ? " is-error" : "")} role="group" aria-label="Save status">
           <span className="save-pill-status" role="status">
-            {failedSave ? <AlertCircle size={15} aria-hidden="true" /> :
-              saveLabel === "Saved" ? <CheckCircle2 size={15} aria-hidden="true" /> :
+            {failedSave ? <CircleAlert size={15} aria-hidden="true" /> :
+              saveLabel === "Saved" ? <CircleCheck size={15} aria-hidden="true" /> :
               <span className="save-dot is-saving" aria-hidden="true" />}
             <span>{saveLabel}</span>
           </span>
@@ -1055,7 +1055,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           <div className="exam-status-right">
             <div className={"save-pill" + (failedSave ? " is-error" : "")} role="group" aria-label="Save status">
               <span className="save-pill-status" role="status">
-                {failedSave ? <AlertCircle size={15} aria-hidden="true" /> :
+                {failedSave ? <CircleAlert size={15} aria-hidden="true" /> :
                   <span className={"save-dot" + (isSaving ? " is-saving" : "")} aria-hidden="true" />}
                 <span>{saveLabel}</span>
               </span>
@@ -1274,13 +1274,13 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
                     <span className={"answer-text" + (isStruck ? " is-struck" : "")}>{option}</span>
                     {isCorrectChoice && (
                       <span className="answer-note" style={{ marginTop: 0, flex: "none" }}>
-                        <CheckCircle2 size={14} aria-hidden="true" />
+                        <CircleCheck size={14} aria-hidden="true" />
                         {selected ? "Your answer · Correct" : "Correct answer"}
                       </span>
                     )}
                     {isWrongSelected && (
                       <span className="answer-note" style={{ marginTop: 0, flex: "none" }}>
-                        <XCircle size={14} aria-hidden="true" />
+                        <CircleX size={14} aria-hidden="true" />
                         Your answer
                       </span>
                     )}
@@ -1497,7 +1497,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, guest
   const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
   const noteOpen = Boolean(openNotes[noteId]);
   const tone = review.correct ? "good" : review.response ? "wrong" : "caution";
-  const Icon = review.correct ? CheckCircle2 : review.response ? XCircle : AlertCircle;
+  const Icon = review.correct ? CircleCheck : review.response ? CircleX : CircleAlert;
 
   return <div className={"feedback " + tone}>
     <div className="feedback-title">

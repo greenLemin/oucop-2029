@@ -465,7 +465,7 @@ export function GuestPractice({
           <span className="notice-actions">
             <button className="inline-action" type="button"
               disabled={loadingHistory || busy || Boolean(flaggingId)} onClick={retryFailedAction}>
-              {loadingHistory || busy || Boolean(flaggingId) ? "Retrying…" : "Retry"}
+              {loadingHistory || busy || Boolean(flaggingId) ? "Retrying…" : "Try again"}
             </button>
             <button className="inline-action notice-dismiss" type="button" onClick={() => setError(undefined)}>
               Dismiss
@@ -517,7 +517,7 @@ export function GuestPractice({
     )}
 
     {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={loadingHistory ? "…" : history.length} objectives={objectiveCoverage.length} />
+      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={history.length} objectives={objectiveCoverage.length} loading={loadingHistory} />
       {reviewSection === "queue" && <>
       <ReviewQueuePanel
         course={course}
@@ -561,7 +561,7 @@ export function GuestPractice({
                   </span>
                   <span className="notice-actions">
                     <button className="inline-action" type="button" disabled={loadingHistory} onClick={refreshDashboard}>
-                      {loadingHistory ? "Retrying…" : "Retry"}
+                      {loadingHistory ? "Retrying…" : "Try again"}
                     </button>
                     <button className="inline-action notice-dismiss" type="button" onClick={() => setStaleDismissed(true)}>
                       Dismiss
@@ -610,7 +610,7 @@ export function GuestPractice({
           </>
         )}
 
-        {reviewSection === "history" && (loadingHistory ? <Notice>Loading attempt history…</Notice> : <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{entry.submittedAt ? "Results" : "Resume"}</button>} />)}
+        {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
       </div>
     </>}
   </div>;
