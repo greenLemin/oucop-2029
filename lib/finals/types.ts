@@ -151,7 +151,7 @@ export type Attempt = AttemptSummary & {
   feedback: Record<string, QuestionReview>;
   objectives: (Objective & { correct: number; total: number })[];
 };
-export type ReviewItem = { dueAt?:number; response?:string; rationale?:string; sourceLabel?:string; sourceHref?:string; id: string; stem: string; missed: boolean; flagged: boolean; objectiveIds: string[]; attemptId: string };
+export type ReviewItem = { dueAt?:number; response?:string; rationale?:string; sourceLabel?:string; sourceHref?:string; id: string; stem: string; missed: boolean; flagged: boolean; unsure?: boolean; objectiveIds: string[]; attemptId: string };
 
 export const tutorModes = ["ask", "hint", "summary", "flashcards", "case", "quiz", "plan", "explain"] as const;
 export type TutorMode = typeof tutorModes[number];

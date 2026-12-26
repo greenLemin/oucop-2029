@@ -257,6 +257,25 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   assert.deepEqual(computeGuestReviewItems([makeRecord("g1", t0, true)], new Set(), t0 + 1000), [],
     "never-missed unflagged guest question stays unscheduled");
 
+  // Unflagged correct answer marked Unsure appears in queue without auto-scheduling a dueAt
+  const unsureOnly = computeGuestReviewItems([makeRecord("g1", t0, true)], new Set(), t0 + 1000, undefined, new Set([q.id]));
+  assert.equal(unsureOnly.length, 1, "unflagged correct answer rated Unsure enters guest review queue");
+  assert.equal(unsureOnly[0].unsure, true);
+  assert.equal(unsureOnly[0].missed, false);
+  assert.equal(unsureOnly[0].flagged, false);
+  assert.equal(unsureOnly[0].dueAt, undefined, "Unsure-only guest item is not auto-scheduled for spaced review");
+  assert.deepEqual(
+    computeGuestReviewItems([makeRecord("g1", t0, true)], new Set(), t0 + 1000, undefined, new Set()),
+    [],
+    "clearing Unsure removes unflagged correct answer from guest review queue",
+  );
+
+  // Missed + Unsure produces a single row without duplication
+  const missedAndUnsure = computeGuestReviewItems([makeRecord("g-miss-unsure", t0, false)], new Set(), t0 + 1000, undefined, new Set([q.id]));
+  assert.equal(missedAndUnsure.length, 1, "missed + Unsure produces one guest review row");
+  assert.equal(missedAndUnsure[0].missed, true);
+  assert.equal(missedAndUnsure[0].unsure, true);
+
   // Miss -> due immediately; correct retry -> +3d (not due immediately, due at +3d)
   const missed = makeRecord("g-miss", t0, false);
   const retry1 = makeRecord("g-retry1", t0 + 3600_000, true, [], "Review drill");

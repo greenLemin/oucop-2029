@@ -38,6 +38,14 @@
   min-width: 0;
 }
 
+.ribbonReason {
+  color: var(--muted);
+  font-size: .8rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .ribbonSep {
   color: var(--line-strong);
   user-select: none;
@@ -545,6 +553,10 @@
   }
 
   .ribbonFocus {
+    white-space: normal;
+  }
+
+  .ribbonReason {
     white-space: normal;
   }
 

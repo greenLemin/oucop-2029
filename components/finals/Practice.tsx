@@ -212,7 +212,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
           ...current,
           items: current.items.flatMap((row) => {
             if (row.id !== item.id) return [row];
-            if (nextFlagged || row.missed || isDue) return [{ ...row, flagged: nextFlagged, dueAt: nextDueAt }];
+            if (nextFlagged || row.missed || row.unsure || isDue) return [{ ...row, flagged: nextFlagged, dueAt: nextDueAt }];
             return [];
           }),
           dueCount: Math.max(0, current.dueCount + (isDue ? 1 : 0) - (wasDue ? 1 : 0)),
@@ -237,6 +237,18 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     finally { setPaging(false); }
   }
 
+  const reviewItems = useMemo(() => {
+    const items = review?.items ?? [];
+    if (!study.ready) return items;
+    return items.flatMap((row) => {
+      const conf = study.itemsById.get("confidence:" + row.id);
+      if (!conf) return [row];
+      const nextUnsure = conf.confidence === 1;
+      const isDue = row.dueAt !== undefined && row.dueAt <= reviewClock;
+      if (!row.missed && !row.flagged && !nextUnsure && !isDue) return [];
+      return nextUnsure === Boolean(row.unsure) ? [row] : [{ ...row, unsure: nextUnsure }];
+    });
+  }, [review?.items, reviewClock, study.itemsById, study.ready]);
   const coverage = useMemo(() => {
     const objectiveIds = new Set(objectives.map((objective) => objective.id));
     return (review?.coverage ?? []).filter((item) => objectiveIds.has(item.id));
@@ -245,15 +257,15 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
 
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
-    <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} desk={dueCardsCount} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
+    <ReviewNavigation section={section} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
     {section === "queue" && (
       <ReviewQueuePanel
         course={course}
         customOnly={customOnly}
         hasDrills={canDrill}
         headingId="review-title"
-        description="Missed, flagged, and due questions from submitted practice."
-        items={review?.items ?? []}
+        description="Missed, flagged, unsure, and due questions from submitted practice."
+        items={reviewItems}
         dueCount={review?.dueCount ?? 0}
         hasSubmissions={Boolean(review?.hasSubmissions)}
         objectives={objectives}
@@ -294,8 +306,8 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     )}
     {section === "desk" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry study desk</button></section> : <Notice>Loading study desk…</Notice>)}
     {section === "desk" && review && <>
-      <NextFocusRibbon coverage={coverage} misses={review.items} study={study} clock={reviewClock} hasDrills={canDrill} customOnly={customOnly} />
-      <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} hasDrills={canDrill} customOnly={customOnly} />
+      <NextFocusRibbon coverage={coverage} misses={reviewItems} study={study} clock={reviewClock} hasDrills={canDrill} customOnly={customOnly} />
+      <StudyDesk course={course} coverage={coverage} misses={reviewItems} study={study} hasDrills={canDrill} customOnly={customOnly} />
     </>}
     <div>
       {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}

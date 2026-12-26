@@ -266,7 +266,9 @@ export function GuestPractice({
       "calculation", () => calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []),
       { kind: "calculation-drill" });
   };
-  const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));
+  const filteredReview = reviewItems.filter(({ missed, flagged, unsure }) =>
+    filter === "all" || (filter === "missed" ? missed : filter === "flagged" ? flagged : Boolean(unsure)),
+  );
   const reviewQueueRows = useMemo<ReviewQueueRow[]>(
     () =>
       reviewItems.map((item) => {
@@ -277,6 +279,7 @@ export function GuestPractice({
           stem: item.question.stem,
           missed: item.missed,
           flagged: item.flagged,
+          unsure: Boolean(item.unsure),
           dueAt: item.dueAt,
           objectiveIds: item.question.objectiveIds,
           sourceHref: primarySource ? sourceLink(course, primarySource) : undefined,
@@ -308,12 +311,13 @@ export function GuestPractice({
   const dueBatch = dueItems.slice(0, 5);
   const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
   const reviewSignals = useMemo(
-    () => reviewItems.map(({ question: q, attemptId, flagged, missed, dueAt }) => ({
+    () => reviewItems.map(({ question: q, attemptId, flagged, missed, unsure, dueAt }) => ({
       id: q.id,
       attemptId,
       objectiveIds: q.objectiveIds,
       flagged,
       missed,
+      unsure: Boolean(unsure),
       dueAt,
     })),
     [reviewItems],
@@ -363,7 +367,7 @@ export function GuestPractice({
       const updated = await updateGuestAttempt(course, item.attemptId, { qid: item.question.id, flagged }, historicalObjectives);
       if (!updated) throw new Error("Could not update this review flag. Try again.");
       setReviewItems((current) => current.flatMap((row) => row.question.id === item.question.id
-        ? flagged || row.missed || (row.dueAt !== undefined && row.dueAt <= reviewClock)
+        ? flagged || row.missed || row.unsure || (row.dueAt !== undefined && row.dueAt <= reviewClock)
           ? [{ ...row, flagged }]
           : []
         : [row]));
@@ -551,7 +555,7 @@ export function GuestPractice({
         customOnly={customOnly}
         hasDrills={hasDrills}
         headingId="guest-review-title"
-        description="Missed, flagged, and due questions from your completed attempts stay in this browser."
+        description="Missed, flagged, unsure, and due questions from your completed attempts stay in this browser."
         items={reviewQueueRows}
         dueCount={dueItems.length}
         hasSubmissions={history.some((entry) => Boolean(entry.submittedAt))}

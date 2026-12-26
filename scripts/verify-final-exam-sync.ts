@@ -306,6 +306,35 @@ assert.ok(Object.values(pda.data.exams).flat().flatMap(({ figures }) => figures 
   assert.equal(beforeTick.find(({ id }) => id === "OBJ-C")?.reason, "1 flagged");
   assert.equal(afterTick.find(({ id }) => id === "OBJ-C")?.reason, "1 flagged · 1 due");
 
+  // Unsure ratings with objectiveIds score even when absent from misses, without double-counting items in misses.
+  const unsureOnlyPriorities = studyPriorities(
+    edgeCoverage,
+    [{ id: "q1", missed: true, flagged: false, objectiveIds: ["OBJ-A"] }],
+    {
+      q1: { confidence: 1, objectiveIds: ["OBJ-A"] },
+      q_lucky: { confidence: 1, objectiveIds: ["OBJ-C", "OBJ-C"] },
+      q_solid: { confidence: 3, objectiveIds: ["OBJ-D"] },
+      q_getting: { confidence: 2, objectiveIds: ["OBJ-D"] },
+    },
+    now,
+  );
+  assert.equal(unsureOnlyPriorities.find(({ id }) => id === "OBJ-A")?.reason, "1 missed · 1 low confidence",
+    "question in misses and rated Unsure is counted once for missed and once for lowConfidence");
+  assert.equal(unsureOnlyPriorities.find(({ id }) => id === "OBJ-C")?.reason, "1 low confidence",
+    "unflagged correct answer rated Unsure raises objective priority even when absent from misses");
+  assert.equal(unsureOnlyPriorities.find(({ id }) => id === "OBJ-C")?.score, 3,
+    "standalone Unsure rating adds +3 priority score");
+  assert.equal(unsureOnlyPriorities.find(({ id }) => id === "OBJ-D")?.reason, "Not practiced yet",
+    "Getting there (2) and Confident (3) ratings do not add low-confidence boost");
+  const clearedUnsure = studyPriorities(
+    edgeCoverage,
+    [{ id: "q_lucky", missed: false, flagged: false, unsure: true, objectiveIds: ["OBJ-C"] }],
+    { q_lucky: { confidence: 3, objectiveIds: ["OBJ-C"] } },
+    now,
+  );
+  assert.equal(clearedUnsure.find(({ id }) => id === "OBJ-C")?.reason, "2 of 2 correct",
+    "updating rating to Confident clears low-confidence boost even if misses still had unsure: true");
+
   const edgeReviews: QuestionReview[] = [
     { id: "r1", response: "A", correct: true, rationale: "", objectiveIds: ["OBJ-A", "OBJ-A", "OBJ-B"], sources: [] },
     { id: "r2", response: "B", correct: false, rationale: "", objectiveIds: ["OBJ-B", "UNKNOWN"], sources: [] },

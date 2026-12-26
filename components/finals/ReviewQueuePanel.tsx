@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { Bookmark, CircleAlert, Clock, MessageCircle } from "lucide-react";
+import { Bookmark, CircleAlert, CircleHelp, Clock, MessageCircle } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
 import type { Objective } from "@/lib/finals/types";
 import type { ReviewFilter } from "./ReviewNavigation";
@@ -15,6 +15,7 @@ export type ReviewQueueRow = {
   stem: string;
   missed: boolean;
   flagged: boolean;
+  unsure?: boolean;
   dueAt?: number;
   objectiveIds: string[];
   sourceHref?: string;
@@ -79,7 +80,8 @@ export function ReviewQueuePanel({
     (item) =>
       filter === "all" ||
       (filter === "missed" && item.missed) ||
-      (filter === "flagged" && item.flagged),
+      (filter === "flagged" && item.flagged) ||
+      (filter === "unsure" && Boolean(item.unsure)),
   );
   const visibleItems = filteredItems.slice(0, visibleCount);
   const tutorView = customOnly ? "ask" : "tutor";
@@ -156,6 +158,7 @@ export function ReviewQueuePanel({
                 ["all", "All"],
                 ["missed", "Missed"],
                 ["flagged", "Flagged"],
+                ["unsure", "Unsure"],
               ] as const
             ).map(([value, label]) => (
               <button
@@ -174,7 +177,7 @@ export function ReviewQueuePanel({
         <>
           {banner}
           {items.length === 0 && dueCount === 0 ? (
-            <Empty title="No missed, flagged, or due questions">
+            <Empty title="No missed, flagged, unsure, or due questions">
               {!hasSubmissions ? (
                 <>
                   <p>Submit a practice session to add questions to your queue.</p>
@@ -202,13 +205,19 @@ export function ReviewQueuePanel({
                     ["all", "All"],
                     ["missed", "Missed"],
                     ["flagged", "Flagged"],
+                    ["unsure", "Unsure"],
                   ] as const
                 ).map(([value, label]) => {
                   const count =
                     value === "all"
                       ? items.length
-                      : items.filter((item) => (value === "missed" ? item.missed : item.flagged))
-                          .length;
+                      : items.filter((item) =>
+                          value === "missed"
+                            ? item.missed
+                            : value === "flagged"
+                              ? item.flagged
+                              : Boolean(item.unsure),
+                        ).length;
                   return (
                     <button
                       type="button"
@@ -239,7 +248,7 @@ export function ReviewQueuePanel({
               {visibleItems.length > 0 && (
                 <ul className="content-list">
                   {visibleItems.map((item, index) => {
-                    const canNote = item.missed || item.flagged;
+                    const canNote = item.missed || item.flagged || Boolean(item.unsure);
                     const noteId = `mistake:${item.attemptId}:${item.id}`;
                     const noteItem = study.itemsById.get(noteId);
                     const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
@@ -263,6 +272,12 @@ export function ReviewQueuePanel({
                               <span className="status-tag flagged">
                                 <Bookmark size={12} aria-hidden="true" />
                                 Flagged
+                              </span>
+                            )}
+                            {item.unsure && (
+                              <span className="status-tag unsure">
+                                <CircleHelp size={12} aria-hidden="true" />
+                                Unsure
                               </span>
                             )}
                             {item.dueAt !== undefined && item.dueAt <= reviewClock && (
