@@ -12,6 +12,10 @@ import { accountSignInPath } from "@/lib/account-links";
 import { CHAT_AUTH_HEADER, CHAT_AUTH_SIGNED_IN } from "@/lib/chat/auth";
 import { courseApi, courseLink } from "@/lib/finals/links";
 import {
+  chatSignInReturnTo,
+  resolveInitialThreadId,
+} from "@/lib/chat/thread-return";
+import {
   chatErrorFromResponse,
   isAuthExpiredError,
   parseChatResponse,
@@ -19,6 +23,10 @@ import {
 import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
 import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
+import {
+  classifyStudySyncStatus,
+  resolveFollowUpAction,
+} from "./tutor-status";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { AppearanceControl } from "@/components/finals/Appearance";
 import { uploadExtraction, videoDuration } from "./extract";
@@ -57,23 +65,14 @@ import {
   shouldReconcileWithOpen,
   upsertBranches,
 } from "./reconciliation";
+import {
+  draftKey,
+  hasDraftContent,
+  persistThreadDrafts,
+  restoreThreadDrafts,
+  type ThreadDraft,
+} from "./drafts";
 import "./chat.css";
-import "katex/dist/katex.min.css";
-import "highlight.js/styles/github.css";
-
-type ThreadDraft = {
-  text: string;
-  files: File[];
-  preferences: Preferences;
-  studyContext?: Message["studyContext"];
-  editing: string | null;
-  skillIds: string[];
-  sourceIds: string[];
-  evidenceOnly: boolean;
-  selectedAttachments: string[];
-};
-
-type StoredDraft = Omit<ThreadDraft, "files" | "editing">;
 
 type RetryTag =
   | "initial-threads"
@@ -177,21 +176,8 @@ type ThreadAttachmentsResponse = {
   attachments?: AttachmentItem[];
 };
 
-function draftKey(id?: string | null) {
-  return id || "new";
-}
-
 function nowMs() {
   return Date.now();
-}
-
-function isDefaultPreferences(p: Preferences) {
-  return (
-    p.mode === "ask" &&
-    p.depth === "standard" &&
-    p.count === 5 &&
-    p.difficulty === "exam"
-  );
 }
 
 function sameStudyContext(
@@ -203,28 +189,16 @@ function sameStudyContext(
   return a.label === b.label && a.context === b.context;
 }
 
-function hasDraftContent(d: ThreadDraft) {
-  return Boolean(
-    d.text.trim() ||
-      d.files.length > 0 ||
-      !isDefaultPreferences(d.preferences) ||
-      d.studyContext ||
-      d.editing ||
-      d.skillIds.length > 0 ||
-      d.sourceIds.length > 0 ||
-      d.evidenceOnly ||
-      d.selectedAttachments.length > 0,
-  );
-}
-
 export function ChatDesk({
   owner,
   tutor,
+  initialThread,
   embedded = false,
   returnTo,
 }: {
   owner: boolean;
   tutor?: TutorCourse;
+  initialThread?: string;
   embedded?: boolean;
   returnTo?: string;
 }) {
@@ -239,6 +213,10 @@ export function ChatDesk({
     return next;
   };
   const draftStorageKey = "p2.chat.drafts." + (tutor?.id ?? "standalone");
+  const initialThreadId = resolveInitialThreadId({
+    tutorThread: tutor?.thread,
+    initialThread,
+  });
   const courseHref = tutor ? courseLink(tutor.id) : undefined;
   const reviewHref = tutor?.attempt ? courseHref + "?attempt=" + encodeURIComponent(tutor.attempt) +
     (tutor.question ? "&question=" + encodeURIComponent(tutor.question) : "") : undefined;
@@ -261,6 +239,9 @@ export function ChatDesk({
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   const [text, setText] = useState("");
+  const [pendingFollowPrompt, setPendingFollowPrompt] = useState<string | null>(
+    null,
+  );
   const [search, setSearch] = useState("");
   const [errorState, setErrorState] = useState<ErrorState | null>(null);
   const error = errorState?.message ?? "";
@@ -480,30 +461,7 @@ export function ChatDesk({
   };
 
   const persistDrafts = () => {
-    try {
-      const serializable: Record<string, StoredDraft> = {};
-      for (const [k, d] of draftsRef.current.entries()) {
-        const stored: StoredDraft = {
-          text: d.text,
-          preferences: d.preferences,
-          studyContext: d.studyContext,
-          skillIds: d.skillIds,
-          sourceIds: d.sourceIds,
-          evidenceOnly: d.evidenceOnly,
-          selectedAttachments: d.selectedAttachments,
-        };
-        if (hasDraftContent({ ...stored, files: [], editing: null })) {
-          serializable[k] = stored;
-        }
-      }
-      if (Object.keys(serializable).length > 0) {
-        sessionStorage.setItem(draftStorageKey, JSON.stringify(serializable));
-      } else {
-        sessionStorage.removeItem(draftStorageKey);
-      }
-    } catch {
-      /* ignore storage errors */
-    }
+    persistThreadDrafts(sessionStorage, draftStorageKey, draftsRef.current);
   };
 
   const captureDraft = (): ThreadDraft => ({
@@ -545,6 +503,7 @@ export function ChatDesk({
   ) => {
     draftBaselineRef.current = forKey;
     draftDirtyRef.current = false;
+    setPendingFollowPrompt(null);
     if (draft) {
       setText(draft.text);
       setFiles(draft.files);
@@ -579,28 +538,16 @@ export function ChatDesk({
       try {
         const raw = sessionStorage.getItem(draftStorageKey);
         if (raw) {
-          const parsed = JSON.parse(raw) as Record<string, StoredDraft>;
-          const next = new Map<string, ThreadDraft>();
-          for (const [k, d] of Object.entries(parsed)) {
-            if (d && typeof d.text === "string") {
-              next.set(k, {
-                text: d.text,
-                files: [],
-                preferences: d.preferences ?? initialPreferences(),
-                studyContext: d.studyContext,
-                editing: null,
-                skillIds: Array.isArray(d.skillIds) ? d.skillIds : [],
-                sourceIds: Array.isArray(d.sourceIds) ? d.sourceIds : [],
-                evidenceOnly: Boolean(d.evidenceOnly),
-                selectedAttachments: Array.isArray(d.selectedAttachments)
-                  ? d.selectedAttachments
-                  : [],
-              });
-            }
-          }
+          const next = restoreThreadDrafts(raw);
           draftsRef.current = next;
           const savedNew = next.get("new");
-          if (savedNew && !tutor?.thread && !tutor?.question && !tutor?.focus) {
+          if (
+            savedNew &&
+            !initialThreadId &&
+            !tutor?.thread &&
+            !tutor?.question &&
+            !tutor?.focus
+          ) {
             if (savedNew.text) setText((prev) => prev || savedNew.text);
             if (!tutor?.mode) setPreferences(savedNew.preferences);
             if (!tutor?.documents?.length) {
@@ -619,7 +566,7 @@ export function ChatDesk({
     return () => {
       active = false;
     };
-  }, [draftStorageKey, tutor?.thread, tutor?.question, tutor?.focus, tutor?.mode, tutor?.documents?.length]);
+  }, [draftStorageKey, initialThreadId, tutor?.thread, tutor?.question, tutor?.focus, tutor?.mode, tutor?.documents?.length]);
 
   useEffect(() => {
     if (!draftsReady || !draftDirtyRef.current) return;
@@ -919,9 +866,21 @@ export function ChatDesk({
   }, [search]);
 
   useEffect(() => {
+    if (!draftsReady || !initialThreadId) return;
+    if (currentRef.current?.id === initialThreadId) return;
     let active = true;
-    const thread=tutor?.thread;
-    if(thread&&/^[a-zA-Z0-9_-]{1,100}$/.test(thread))queueMicrotask(()=>{if(active)void openSaved(thread)});
+    queueMicrotask(() => {
+      if (active && currentRef.current?.id !== initialThreadId) {
+        void openSaved(initialThreadId);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [draftsReady, initialThreadId]);
+
+  useEffect(() => {
+    let active = true;
     void readInitial<ModelsResponse>("/models")
       .then((d) => {
         if (!active) return;
@@ -1672,13 +1631,17 @@ export function ChatDesk({
   const hasVerifiedModel = models.some((m) => m.status === "verified");
   const mobileOpen = isMobile && mobileHistoryOpen;
   const deskItems = desk.items;
+  const deskItemsById = desk.itemsById;
   const deskStatus = desk.status;
   const deskReady = desk.ready;
+  const studySyncStatus = classifyStudySyncStatus(deskStatus);
+  const showStudySyncBanner = Boolean(tutor) && studySyncStatus.visible;
   const library = useMemo(
     () =>
       tutor && current && courseHref
         ? {
             items: deskItems,
+            itemsById: deskItemsById,
             status: deskStatus,
             ready: deskReady,
             save: (item: Parameters<typeof deskRef.current.save>[0]) =>
@@ -1690,23 +1653,17 @@ export function ChatDesk({
             review: courseHref + "?view=review",
           }
         : undefined,
-    [tutor, current, courseHref, deskItems, deskStatus, deskReady],
+    [tutor, current, courseHref, deskItems, deskItemsById, deskStatus, deskReady],
   );
   const showTopbar = !embedded || isMobile || desktopHistoryCollapsed || Boolean(current);
   const ShellTag = embedded ? "div" : "main";
-  const baseSignInReturnTo =
-    returnTo ?? (courseHref ? courseHref + "?view=tutor" : "/chat");
-  const tutorSignInHref = (() => {
-    if (!tutor || !current?.id) return baseSignInReturnTo;
-    try {
-      const url = new URL(baseSignInReturnTo, "https://app.local");
-      url.searchParams.set("thread", current.id);
-      return `${url.pathname}${url.search}${url.hash}`;
-    } catch {
-      return baseSignInReturnTo;
-    }
-  })();
-  const signInHref = accountSignInPath(tutorSignInHref);
+  const signInReturnTo = chatSignInReturnTo({
+    returnTo,
+    courseHref,
+    currentThreadId: current?.id,
+    initialThreadId,
+  });
+  const signInHref = accountSignInPath(signInReturnTo);
 
   return (
     <ShellTag
@@ -1854,9 +1811,14 @@ export function ChatDesk({
         <ChatMessageList
           library={library}
           onFollow={(prompt) => {
+            if (resolveFollowUpAction(text, prompt) === "confirm") {
+              setPendingFollowPrompt(prompt);
+              return;
+            }
+            setPendingFollowPrompt(null);
             markDraftEdited();
-            setPreferences(initialPreferences());
             setText(prompt);
+            setFocusSignal((n) => n + 1);
           }}
           tutor={tutor}
           contextLabel={studyContext?.label}
@@ -1915,11 +1877,13 @@ export function ChatDesk({
             }
           }}
           onStarterClick={(prompt) => {
+            setPendingFollowPrompt(null);
             markDraftEdited();
             setText(prompt);
             setFocusSignal((n) => n + 1);
           }}
           onEdit={(m) => {
+            setPendingFollowPrompt(null);
             markDraftEdited();
             setStudyContext(m.studyContext);
             setText(m.text);
@@ -1959,6 +1923,62 @@ export function ChatDesk({
               }}><X size={16} /></button>
           </div>
         )}
+        {showStudySyncBanner && (
+          <div
+            className={
+              "chat-study-sync-banner" +
+              (studySyncStatus.tone === "caution"
+                ? " is-caution"
+                : studySyncStatus.tone === "error"
+                  ? " is-error"
+                  : "")
+            }
+            role="status"
+          >
+            <span className="chat-study-sync-text">{deskStatus}</span>
+            {studySyncStatus.retryable && (
+              <button
+                type="button"
+                className="chat-btn-secondary chat-study-sync-retry"
+                onClick={desk.retry}
+              >
+                Retry sync
+              </button>
+            )}
+          </div>
+        )}
+        {pendingFollowPrompt && text.trim() && (
+          <div className="chat-follow-confirm" role="status">
+            <span className="chat-follow-confirm-text">
+              Replace your unsent draft with &ldquo;{pendingFollowPrompt}&rdquo;?
+            </span>
+            <div className="chat-follow-confirm-actions">
+              <button
+                type="button"
+                className="chat-btn-primary"
+                onClick={() => {
+                  const nextPrompt = pendingFollowPrompt;
+                  setPendingFollowPrompt(null);
+                  markDraftEdited();
+                  setText(nextPrompt);
+                  setFocusSignal((n) => n + 1);
+                }}
+              >
+                Replace draft
+              </button>
+              <button
+                type="button"
+                className="chat-btn-secondary"
+                onClick={() => {
+                  setPendingFollowPrompt(null);
+                  setFocusSignal((n) => n + 1);
+                }}
+              >
+                Keep editing
+              </button>
+            </div>
+          </div>
+        )}
         <StudyOptions
           value={preferences}
           set={(value) => {
@@ -1973,10 +1993,14 @@ export function ChatDesk({
           courseTitle={tutor?.title}
           text={text}
           onTextChange={(value) => {
+            if (!value.trim()) setPendingFollowPrompt(null);
             setText(value);
             markDraftEdited();
           }}
-          onSend={() => void send(editing ? { editId: editing } : {})}
+          onSend={() => {
+            setPendingFollowPrompt(null);
+            void send(editing ? { editId: editing } : {});
+          }}
           onStop={stop}
           busy={busy}
           status={status}
@@ -1994,6 +2018,7 @@ export function ChatDesk({
           canSend={canSend}
           editing={Boolean(editing)}
           onCancelEdit={() => {
+            setPendingFollowPrompt(null);
             draftDirtyRef.current = false;
             clearDraftFor(draftKey(current?.id));
             setEditing(null);

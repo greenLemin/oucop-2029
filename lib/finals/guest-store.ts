@@ -531,12 +531,20 @@ export async function getGuestAttempt(course: string, id: string, objectives: Ob
   const saved = await transact("readonly", (store) => store.get(id)) as GuestRecord | undefined;
   if (!saved || saved.course !== course) return;
   const current = await currentRecord(saved, banks);
-  if (!current && saved.submittedAt !== null)
-    throw new Error("Could not verify the current answer key. Your results are saved. Refresh to try again.");
   const item = current ?? saved;
   if (current && item.submittedAt === null && item.deadline !== null && item.deadline <= Date.now())
     return updateGuestAttempt(course, id, { submit: true }, objectives);
   return toAttempt(item, objectives, !current);
+}
+
+export async function verifyGuestAttempt(course: string, id: string, objectives: Objective[], banks: GuestBanks): Promise<Attempt | undefined> {
+  const saved = await transact("readonly", (store) => store.get(id)) as GuestRecord | undefined;
+  if (!saved || saved.course !== course) return;
+  if (!preset(saved) || !saved.version) return toAttempt(saved, objectives, false);
+  const bank = await banks.load(saved.version);
+  if (saved.bankRevision === bank.revision) return toAttempt(saved, objectives, false);
+  const updated = await persistBank(saved, bank.revision, bank.questions);
+  return toAttempt(updated ?? saved, objectives, !updated);
 }
 
 export async function guestQuestionReportSource(course: string, attemptId: string, questionId: string) {
@@ -632,14 +640,15 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
       const item = request.result as GuestRecord | undefined;
       if (!item || item.course !== course) return;
       if (item.submittedAt !== null) {
+        const gradingDeferred = correctionsUnavailable && preset(item);
         if (changes.qid && changes.flagged !== undefined && item.questions.some(({ id: qid }) => qid === changes.qid)) {
           const next: GuestRecord = { ...item, flags: [...item.flags], updatedAt: Date.now() };
           next.flags = changes.flagged ? [...new Set([...next.flags, changes.qid])] : next.flags.filter((qid) => qid !== changes.qid);
-          result = toAttempt(next, objectives);
+          result = toAttempt(next, objectives, gradingDeferred);
           store.put(next);
           syncReadiness(readinessStore, next);
           queueGlobalFlagSync(store, readinessStore, course, id, changes.qid, changes.flagged, next.updatedAt);
-        } else result = toAttempt(item, objectives);
+        } else result = toAttempt(item, objectives, gradingDeferred);
         return;
       }
       const now = Date.now();
@@ -838,19 +847,6 @@ export function computeGuestCourseReadiness(records: GuestReadinessProjection[],
 
 export function reviewItems(rows: GuestRecord[], globalFlags: Set<string>, now = Date.now()): GuestReviewItem[] {
   return computeGuestReviewItems(rows, globalFlags, now);
-}
-export async function acknowledgeGuestAttempts(ids: string[]): Promise<void> {
-  if (!ids.length) return;
-  const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction([storeName, readinessStoreName], "readwrite");
-    const store = tx.objectStore(storeName);
-    const readinessStore = tx.objectStore(readinessStoreName);
-    ids.forEach((id) => { store.delete(id); readinessStore.delete(id); });
-    tx.oncomplete = () => { db.close(); resolve(); };
-    tx.onerror = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest attempts.")); };
-    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Could not remove imported guest attempts.")); };
-  });
 }
 export async function acknowledgeUnchangedGuestAttempts(records: GuestExportRecord[]): Promise<string[]> {
   if (!records.length) return [];

@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  ChatMarkdownFallback,
+  QuizTextFallback,
+} from "../components/chat/ChatMarkdownFallback";
+import { chatMarkdownStubCode } from "../scripts/vite/chat-markdown-stub";
 import {
   directSendTitle,
   isCompactionStatus,
@@ -39,9 +46,27 @@ import {
   parseChatResponse,
 } from "../components/chat/chat-errors";
 import {
+  classifyStudySyncStatus,
+  resolveFollowUpAction,
+} from "../components/chat/tutor-status";
+import {
+  extractHighlightQuery,
   filterReferencedCitations,
   normalizeCitationMarkers,
 } from "../lib/chat/citations";
+import { accountSignInPath } from "../lib/account-links";
+import { initialPreferences } from "../lib/chat/study";
+import {
+  chatSignInReturnTo,
+  resolveInitialThreadId,
+  sanitizeThreadId,
+} from "../lib/chat/thread-return";
+import {
+  hasDraftContent,
+  persistThreadDrafts,
+  restoreThreadDrafts,
+  type ThreadDraft,
+} from "../components/chat/drafts";
 import { remarkCitationLinks } from "../components/chat/citations";
 
 const root = process.cwd();
@@ -631,6 +656,358 @@ assert.match(desk, /markSessionExpired/);
 assert.match(desk, /signInHref=\{errorState\?\.authExpired \? signInHref : undefined\}/);
 assert.match(composer, /props\.signInHref \?/);
 assert.match(composer, /chat-error-signin/);
+
+// 7b. Tutor study sync banner, guarded follow-ups, and unified citations.
+assert.deepEqual(classifyStudySyncStatus(""), {
+  visible: false,
+  retryable: false,
+  tone: "idle",
+});
+assert.deepEqual(classifyStudySyncStatus("Loading…"), {
+  visible: false,
+  retryable: false,
+  tone: "idle",
+});
+assert.deepEqual(classifyStudySyncStatus("Synced"), {
+  visible: false,
+  retryable: false,
+  tone: "idle",
+});
+assert.deepEqual(classifyStudySyncStatus("Saved on this device"), {
+  visible: false,
+  retryable: false,
+  tone: "idle",
+});
+assert.deepEqual(classifyStudySyncStatus("Saving…"), {
+  visible: true,
+  retryable: false,
+  tone: "active",
+});
+assert.deepEqual(
+  classifyStudySyncStatus("Still loading. Your changes will save when ready."),
+  {
+    visible: true,
+    retryable: false,
+    tone: "active",
+  },
+);
+assert.deepEqual(classifyStudySyncStatus("Saved locally · retry when online"), {
+  visible: true,
+  retryable: true,
+  tone: "caution",
+});
+assert.deepEqual(
+  classifyStudySyncStatus("Could not save. Check device storage."),
+  {
+    visible: true,
+    retryable: false,
+    tone: "error",
+  },
+  "local IndexedDB save failures do not offer Retry sync",
+);
+assert.deepEqual(
+  classifyStudySyncStatus("Study storage unavailable. Reload to retry."),
+  {
+    visible: true,
+    retryable: false,
+    tone: "error",
+  },
+  "unavailable device storage tells the student to reload rather than Retry sync",
+);
+
+assert.equal(
+  resolveFollowUpAction("", "Show me a worked example using the same concept."),
+  "insert",
+);
+assert.equal(
+  resolveFollowUpAction("   ", "Show me a worked example using the same concept."),
+  "insert",
+);
+assert.equal(
+  resolveFollowUpAction(
+    "Show me a worked example using the same concept.",
+    "Show me a worked example using the same concept.",
+  ),
+  "insert",
+);
+assert.equal(
+  resolveFollowUpAction(
+    "My unsent pharmacology question",
+    "Show me a worked example using the same concept.",
+  ),
+  "confirm",
+);
+
+assert.doesNotMatch(
+  studyOptions,
+  /library\.status/,
+  "SaveResponse must not repeat course-level library.status under each assistant turn",
+);
+assert.doesNotMatch(
+  studyOptions,
+  /target="_blank"/,
+  "SaveResponse must not render duplicate target=_blank cited passages",
+);
+assert.match(
+  studyOptions,
+  /!m\.citations\?\.length&&!m\.quiz&&library/,
+  "SaveResponse keeps no-passage verification notice when an answer has no citations",
+);
+assert.match(
+  desk,
+  /chat-study-sync-banner[\s\S]*?role="status"[\s\S]*?onClick=\{desk\.retry\}[\s\S]*?Retry sync/,
+  "ChatDesk renders a single polite study sync status banner with Retry sync wired to desk.retry",
+);
+assert.doesNotMatch(
+  desk,
+  /onFollow=\{\(prompt\) => \{[\s\S]*?setPreferences\(initialPreferences\(\)\)/,
+  "onFollow preserves the student's current study preferences",
+);
+assert.match(
+  desk,
+  /onFollow=\{\(prompt\) => \{[\s\S]*?resolveFollowUpAction\(text, prompt\)[\s\S]*?setFocusSignal\(\(n\) => n \+ 1\)/,
+  "onFollow guards unsent drafts and focuses the composer",
+);
+assert.match(
+  messageList,
+  /chat-citation-passages[\s\S]*?Inspect cited passages[\s\S]*?parsedPdf \?[\s\S]*?onOpenCitation\(/,
+  "ChatMessageList unifies cited passages inside div.chat-citations and routes course PDFs through CitationDrawer",
+);
+assert.match(
+  messageList,
+  /const displayedCitations = useMemo\([\s\S]*?filterReferencedCitations\(m\.text, m\.citations\)/,
+  "streaming citations preserve 239's referenced-citation filtering",
+);
+const citationGroupStart = messageList.indexOf('<div className="chat-citations"');
+const citationGroupEnd = messageList.indexOf("{m.quiz &&", citationGroupStart);
+assert.ok(citationGroupStart > 0 && citationGroupEnd > citationGroupStart);
+const citationGroupSource = messageList.slice(
+  citationGroupStart,
+  citationGroupEnd,
+);
+assert.doesNotMatch(
+  citationGroupSource,
+  /m\.citations/,
+  "citation pills and passages render displayedCitations, not raw m.citations",
+);
+assert.match(
+  citationGroupSource,
+  /displayedCitations\.some\(\(c\) => c\.excerpt\)[\s\S]*?displayedCitations[\s\S]*?filter\(\(c\) => c\.excerpt\)/,
+  "passages are filtered from displayedCitations with excerpts",
+);
+assert.match(
+  citationGroupSource,
+  /chat-citation-passages[\s\S]*?onOpenCitation\([\s\S]*?highlightQuery: extractHighlightQuery\(c\.excerpt\)/,
+  "passage links pass an excerpt-derived highlightQuery to CitationDrawer",
+);
+assert.equal(
+  extractHighlightQuery("“Verbatim excerpt 1”"),
+  "Verbatim excerpt 1",
+  "excerpt quote punctuation is stripped for page-text highlighting",
+);
+assert.equal(
+  extractHighlightQuery("   "),
+  undefined,
+  "blank excerpts do not produce highlight queries",
+);
+
+// 7c. Standalone /chat?thread=<id> forwarding, opening, draft recovery, and sign-in returnTo.
+assert.equal(sanitizeThreadId("thread_123-abc"), "thread_123-abc");
+assert.equal(sanitizeThreadId("../other"), undefined);
+assert.equal(sanitizeThreadId("a".repeat(101)), undefined);
+assert.equal(sanitizeThreadId(["thread-1"]), undefined);
+assert.equal(sanitizeThreadId(undefined), undefined);
+assert.equal(
+  resolveInitialThreadId({ initialThread: "standalone-thread" }),
+  "standalone-thread",
+  "standalone /chat?thread accepts a valid initial thread id",
+);
+assert.equal(
+  resolveInitialThreadId({ tutorThread: "tutor-thread", initialThread: "standalone-thread" }),
+  "tutor-thread",
+  "embedded tutor thread wins over a standalone prop",
+);
+assert.equal(
+  resolveInitialThreadId({ tutorThread: "../bad", initialThread: "standalone-thread" }),
+  "standalone-thread",
+  "invalid tutor thread falls back to a valid initial thread",
+);
+
+const chatPage = read("app/chat/page.tsx");
+assert.match(
+  chatPage,
+  /searchParams:\s*Promise<Record<string, string \| string\[\] \| undefined>>/,
+  "standalone /chat page reads Next searchParams",
+);
+assert.match(chatPage, /await searchParams/);
+assert.match(chatPage, /sanitizeThreadId\(search\.thread\)/);
+assert.match(
+  chatPage,
+  /<ChatDesk[\s\S]*?initialThread=\{initialThread\}/,
+  "standalone /chat page forwards the validated thread id to ChatDesk",
+);
+
+const initialOpenStart = desk.indexOf("if (!draftsReady || !initialThreadId) return;");
+const initialOpenEnd = desk.indexOf("}, [draftsReady, initialThreadId]);", initialOpenStart);
+assert.ok(initialOpenStart > 0 && initialOpenEnd > initialOpenStart);
+const initialOpenBody = desk.slice(initialOpenStart, initialOpenEnd);
+assert.match(
+  initialOpenBody,
+  /void openSaved\(initialThreadId\)/,
+  "ChatDesk opens initialThread after drafts load",
+);
+assert.match(
+  desk,
+  /const initialThreadId = resolveInitialThreadId\(\{[\s\S]*?tutorThread: tutor\?\.thread,[\s\S]*?initialThread,[\s\S]*?\}\);/,
+  "ChatDesk resolves tutor and standalone initial thread ids",
+);
+
+// Draft persistence used by 401 recovery saves the current thread's draft and restores it.
+const draftPrefs = initialPreferences();
+const sampleDraft: ThreadDraft = {
+  text: "Unsent pharmacology draft",
+  files: [],
+  preferences: draftPrefs,
+  studyContext: { label: "Earlier tutor chat", context: "Renal dosing" },
+  editing: null,
+  skillIds: ["skill-1"],
+  sourceIds: [],
+  evidenceOnly: false,
+  selectedAttachments: ["att-1"],
+};
+assert.equal(hasDraftContent(sampleDraft), true);
+assert.equal(
+  hasDraftContent({ ...sampleDraft, text: "   ", studyContext: undefined, skillIds: [], selectedAttachments: [] }),
+  false,
+  "blank default drafts are not persisted",
+);
+const draftStorage = new Map<string, string>();
+const fakeStorage = {
+  getItem: (key: string) => draftStorage.get(key) ?? null,
+  setItem: (key: string, value: string) => {
+    draftStorage.set(key, value);
+  },
+  removeItem: (key: string) => {
+    draftStorage.delete(key);
+  },
+};
+const draftStorageKey = "p2.chat.drafts.standalone";
+const liveDrafts = new Map<string, ThreadDraft>([["thread-1", sampleDraft]]);
+persistThreadDrafts(fakeStorage, draftStorageKey, liveDrafts);
+const savedRaw = fakeStorage.getItem(draftStorageKey);
+assert.ok(savedRaw, "401 recovery writes current draft to sessionStorage");
+const restoredDrafts = restoreThreadDrafts(savedRaw);
+assert.equal(restoredDrafts.get("thread-1")?.text, "Unsent pharmacology draft");
+assert.deepEqual(restoredDrafts.get("thread-1")?.studyContext, {
+  label: "Earlier tutor chat",
+  context: "Renal dosing",
+});
+assert.deepEqual(restoredDrafts.get("thread-1")?.skillIds, ["skill-1"]);
+assert.deepEqual(restoredDrafts.get("thread-1")?.selectedAttachments, ["att-1"]);
+assert.deepEqual(restoredDrafts.get("thread-1")?.files, []);
+persistThreadDrafts(fakeStorage, draftStorageKey, new Map());
+assert.equal(fakeStorage.getItem(draftStorageKey), null, "clearing drafts removes sessionStorage entry");
+assert.equal(restoreThreadDrafts("{not-json").size, 0, "malformed draft storage is ignored");
+persistThreadDrafts(
+  {
+    setItem: () => {
+      throw new Error("quota");
+    },
+    removeItem: () => {
+      throw new Error("quota");
+    },
+  },
+  draftStorageKey,
+  liveDrafts,
+);
+const markExpiredStart = desk.indexOf("const markSessionExpired =");
+const markExpiredEnd = desk.indexOf("const reportCaughtError", markExpiredStart);
+assert.ok(markExpiredStart > 0 && markExpiredEnd > markExpiredStart);
+const markExpiredBody = desk.slice(markExpiredStart, markExpiredEnd);
+assert.ok(
+  markExpiredBody.indexOf("saveCurrentDraftRef.current()") > 0 &&
+    markExpiredBody.indexOf("saveCurrentDraftRef.current()") <
+      markExpiredBody.indexOf("setSessionExpired(true)"),
+  "markSessionExpired saves the current draft before expiring the session",
+);
+assert.match(
+  desk,
+  /saveCurrentDraftRef\.current = \(\) => \{\s*saveDraftFor\(draftKey\(currentRef\.current\?\.id\)\);\s*draftDirtyRef\.current = false;\s*\};/,
+  "saveCurrentDraftRef persists the latest composer draft for the open thread",
+);
+assert.match(
+  desk,
+  /const persistDrafts = \(\) => \{\s*persistThreadDrafts\(sessionStorage, draftStorageKey, draftsRef\.current\);\s*\};/,
+  "ChatDesk persists drafts through the tested storage helper",
+);
+
+const standaloneReturn = chatSignInReturnTo({ currentThreadId: "thread-abc" });
+assert.equal(standaloneReturn, "/chat?thread=thread-abc");
+assert.equal(
+  chatSignInReturnTo({ initialThreadId: "thread-abc" }),
+  "/chat?thread=thread-abc",
+  "standalone returnTo preserves initial thread before thread API load",
+);
+const standaloneSignIn = accountSignInPath(standaloneReturn);
+const standaloneSignInUrl = new URL(standaloneSignIn, "https://app.local");
+assert.equal(standaloneSignInUrl.pathname, "/signin");
+assert.equal(
+  standaloneSignInUrl.searchParams.get("return_to"),
+  "/chat?thread=thread-abc",
+  "standalone sign-in return_to round-trips /chat?thread=<id>",
+);
+assert.equal(
+  chatSignInReturnTo({
+    returnTo: "/courses/pk?view=tutor",
+    currentThreadId: "tutor-thread",
+  }),
+  "/courses/pk?view=tutor&thread=tutor-thread",
+  "tutor sign-in returnTo preserves the open thread",
+);
+assert.equal(
+  chatSignInReturnTo({
+    returnTo: "/courses/pk?view=tutor",
+    currentThreadId: "new-thread",
+    initialThreadId: "old-thread",
+  }),
+  "/courses/pk?view=tutor&thread=new-thread",
+  "open thread overrides initial thread in sign-in returnTo",
+);
+assert.equal(
+  chatSignInReturnTo({
+    returnTo: "/courses/pk?view=tutor",
+    initialThreadId: "tutor-thread",
+  }),
+  "/courses/pk?view=tutor&thread=tutor-thread",
+  "tutor sign-in returnTo preserves initial thread after 401 before load",
+);
+assert.equal(
+  chatSignInReturnTo({ returnTo: "/courses/pk?view=tutor" }),
+  "/courses/pk?view=tutor",
+);
+assert.equal(
+  chatSignInReturnTo({ currentThreadId: "bad thread" }),
+  "/chat",
+  "invalid thread ids are not added to sign-in returnTo",
+);
+for (const unsafe of ["https://evil.example/chat", "//evil.example/chat"]) {
+  const safeReturn = chatSignInReturnTo({
+    returnTo: unsafe,
+    currentThreadId: "thread-abc",
+  });
+  assert.ok(safeReturn.startsWith("/") && !safeReturn.startsWith("//"));
+  assert.doesNotMatch(safeReturn, /evil\.example/);
+}
+assert.match(
+  desk,
+  /const signInReturnTo = chatSignInReturnTo\(\{[\s\S]*?currentThreadId: current\?\.id,[\s\S]*?initialThreadId,[\s\S]*?\}\);/,
+  "ChatDesk uses tested sign-in returnTo helper with current and initial thread",
+);
+assert.match(
+  desk,
+  /const signInHref = accountSignInPath\(signInReturnTo\);/,
+);
+
 // 8. Citation normalization, filtering, and early inline linkification.
 assert.equal(
   normalizeCitationMarkers("Dose per [S1, S2] and [s3,  S4]."),
@@ -696,6 +1073,66 @@ assert.ok(
 assert.match(messageList, /m\.status === "cancelled" \? "Stopped" : "Interrupted"/);
 assert.match(messageList, /m\.quizEligible && !m\.quiz && m\.status === "complete"/);
 
+// 9. Lazy ChatMarkdown SSR stubs render the same fallback DOM as the client.
+const lazyMarkdown = read("components/chat/LazyChatMarkdown.tsx");
+const viteConfig = read("vite.config.ts");
+const fallbackModulePath = path.join(
+  root,
+  "components/chat/ChatMarkdownFallback.tsx",
+);
+const blockFallbackMarkup = renderToStaticMarkup(
+  createElement(ChatMarkdownFallback, {
+    text: "Line 1\nLine 2",
+    className: "chat-body",
+  }),
+);
+const inlineFallbackMarkup = renderToStaticMarkup(
+  createElement(ChatMarkdownFallback, {
+    text: "Inline answer",
+    inline: true,
+    className: "chat-inline",
+  }),
+);
+const quizFallbackMarkup = renderToStaticMarkup(
+  createElement(QuizTextFallback, { text: "Quiz prompt" }),
+);
+
+assert.equal(
+  blockFallbackMarkup,
+  '<div class="chat-body" style="white-space:pre-wrap">Line 1\nLine 2</div>',
+  "block fallback retains wrapper, class, pre-wrap style, and text",
+);
+assert.equal(
+  inlineFallbackMarkup,
+  '<span class="chat-inline">Inline answer</span>',
+  "inline fallback retains span wrapper, class, and text",
+);
+assert.equal(
+  quizFallbackMarkup,
+  "<span>Quiz prompt</span>",
+  "QuizText fallback retains span wrapper and text",
+);
+assert.match(
+  lazyMarkdown,
+  /<ChatMarkdownFallback[\s\S]*?text=\{props\.text\}[\s\S]*?inline=\{props\.inline\}[\s\S]*?className=\{props\.className\}/,
+  "client ChatMarkdown fallback uses the shared fallback component",
+);
+assert.match(
+  lazyMarkdown,
+  /<QuizTextFallback text=\{text\} \/>/,
+  "client QuizText fallback uses the shared fallback component",
+);
+const stubCode = chatMarkdownStubCode(fallbackModulePath);
+assert.equal(
+  stubCode,
+  `export { ChatMarkdownFallback as ChatMarkdown, QuizTextFallback as QuizText } from ${JSON.stringify(fallbackModulePath)};\n`,
+  "SSR ChatMarkdown stub re-exports the shared fallback components",
+);
+assert.match(
+  viteConfig,
+  /code:\s*chatMarkdownStubCode\(CHAT_MARKDOWN_FALLBACK_MODULE_PATH\)/,
+  "virtual ChatMarkdown SSR module uses the shared fallback stub code",
+);
 console.log(
-  "All chat streaming, reconciliation, citation popover, flashcard, and auth recovery assertions passed.",
+  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, and auth recovery assertions passed.",
 );
