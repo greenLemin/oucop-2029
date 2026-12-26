@@ -4,6 +4,7 @@ import { activeCourses, drillPool, findCourse, hasCourseExams, hydrateCourseData
 import { calculationDrill, calculationDrillCapabilities } from "./calculation-templates";
 import { db, FinalsError } from "./db";
 import { readySet, readySets } from "./custom-store";
+import { computeObjectiveCoverage, type ObjectiveCoverageAttempt } from "./objective-coverage";
 import { applyQuestionCorrections, correctionsMap, loadQuestionCorrections, publicHealthRepair, questionCorrectionsStatement } from "./question-grading";
 import type { ActiveCorrection, Corrections } from "./question-grading";
 import { dueDrillTitle, legacyReviewAttemptsStatement, listDueReviewStatement, listReviewStateStatement, pendingReviewAttemptsStatement,
@@ -486,22 +487,24 @@ async function loadReviewContext(
 
 function summarizeSubmittedRecords(rows: AttemptRow[], loader: ReviewLoader) {
   const byQuestion = new Map<string, { question: Question; state: AttemptState; attemptId: string }>();
-  const answeredByQuestion = new Map(byQuestion);
+  const submittedAttempts: ObjectiveCoverageAttempt[] = [];
   for (const row of rows) {
     const attempt = loader.attempts.get(row.id);
     if (!attempt) continue;
     const { questions, state } = attempt;
+    submittedAttempts.push({
+      id: row.id,
+      submittedAt: row.submitted_at === null ? null : Number(row.submitted_at),
+      questions,
+      answers: state.answers,
+    });
     for (const question of questions) {
-      const record = { question, state, attemptId: row.id };
-      if (!byQuestion.has(question.id)) byQuestion.set(question.id, record);
-      if (!answeredByQuestion.has(question.id) && answerComplete(question, state.answers[question.id])) {
-        answeredByQuestion.set(question.id, record);
-      }
+      if (!byQuestion.has(question.id)) byQuestion.set(question.id, { question, state, attemptId: row.id });
     }
   }
   return {
     records: [...byQuestion.values()],
-    answered: [...answeredByQuestion.values()],
+    submittedAttempts,
     hasSubmissions: rows.length > 0,
   };
 }
@@ -620,19 +623,17 @@ function buildObjectivePerformance(scope: Scope, records: ReviewRecord[], cached
   return objectiveScores(scope.data.objectives, records.map(cachedReview));
 }
 
-function buildCoverage(scope: Scope, answered: ReviewRecord[], pool: Question[], cachedReview: CachedReview = reviewCache()) {
-  const scores = new Map(objectiveScores(scope.data.objectives, answered.map(cachedReview))
-    .map((score) => [score.id, score]));
+function buildCoverage(scope: Scope, submittedAttempts: ObjectiveCoverageAttempt[], pool: Question[]) {
   const available = new Set(pool.flatMap(({ objectiveIds }) => objectiveIds));
-  return scope.data.objectives.map((objective) => {
-    const score = scores.get(objective.id);
-    return { ...objective, answered: score?.total ?? 0, correct: score?.correct ?? 0, drillAvailable: available.has(objective.id) };
-  });
+  return computeObjectiveCoverage(scope.data.objectives, submittedAttempts).map((objective) => ({
+    ...objective,
+    drillAvailable: available.has(objective.id),
+  }));
 }
 
 export async function objectiveCoverage(scope: Scope) {
   const courseDataPromise = hydrateCourseData(scope.course, scope.data);
-  const [{ records, answered, hasSubmissions }, hydratedData] = await Promise.all([
+  const [{ records, submittedAttempts, hasSubmissions }, hydratedData] = await Promise.all([
     reviewRecords(scope, courseDataPromise),
     courseDataPromise,
   ]);
@@ -640,7 +641,7 @@ export async function objectiveCoverage(scope: Scope) {
   const cachedReview = reviewCache();
   return {
     objectives: buildObjectivePerformance(scope, records, cachedReview),
-    coverage: buildCoverage(scope, answered, pool, cachedReview),
+    coverage: buildCoverage(scope, submittedAttempts, pool),
     hasSubmissions,
   };
 }
@@ -660,7 +661,7 @@ export async function setPersistentReviewFlag(scope: Scope, input: { attemptId: 
 export async function reviewQueue(scope: Scope) {
   const { loader, submittedRows, pending, legacy, correctedCandidates } = await loadReviewContext(scope, { prehydrateBank: true });
   await loader.hydrateAttempts(submittedRows);
-  const { records, answered, hasSubmissions } = summarizeSubmittedRecords(submittedRows, loader);
+  const { records, submittedAttempts, hasSubmissions } = summarizeSubmittedRecords(submittedRows, loader);
   const importingHistory = await importReviewHistory(scope, loader, { pending, legacy });
   await refreshCorrectedReviewEntries(scope, loader, correctedCandidates);
   const now = Date.now();
@@ -682,7 +683,7 @@ export async function reviewQueue(scope: Scope) {
   const cachedReview = reviewCache();
   const objectivePerformance = buildObjectivePerformance(scope, records, cachedReview);
   const pool = drillPool(await loader.ensureCourseData());
-  const coverage = buildCoverage(scope, answered, pool, cachedReview);
+  const coverage = buildCoverage(scope, submittedAttempts, pool);
   return { items, objectives: objectivePerformance, coverage, hasSubmissions, importingHistory, dueCount };
 }
 
