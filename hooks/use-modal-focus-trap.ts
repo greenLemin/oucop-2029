@@ -71,6 +71,36 @@ export function resolveNextTrapFocusIndex(
   return currentIndex < 0 || currentIndex >= count - 1 ? 0 : null;
 }
 
+export function wrapModalTabFocus(
+  event: Pick<KeyboardEvent, "key" | "shiftKey" | "defaultPrevented" | "preventDefault">,
+  container: HTMLElement | null,
+): boolean {
+  if (event.key !== "Tab" || event.defaultPrevented || !container) return false;
+  const focusables = getVisibleFocusableElements(container);
+  if (focusables.length === 0) {
+    event.preventDefault();
+    container.focus();
+    return true;
+  }
+
+  const activeEl = document.activeElement as HTMLElement | null;
+  const currentIndex =
+    activeEl && container.contains(activeEl)
+      ? focusables.indexOf(activeEl)
+      : -1;
+  const wrapIndex = resolveNextTrapFocusIndex(
+    currentIndex,
+    focusables.length,
+    event.shiftKey,
+  );
+  if (wrapIndex !== null) {
+    event.preventDefault();
+    focusables[wrapIndex]?.focus();
+    return true;
+  }
+  return false;
+}
+
 function hasExternalOpenDialog(container: HTMLElement): boolean {
   const dialogs = document.querySelectorAll<HTMLDialogElement>("dialog[open]");
   for (const dialog of dialogs) {
@@ -163,28 +193,7 @@ export function useModalFocusTrap({
         return;
       }
 
-      if (event.key !== "Tab") return;
-      const focusables = getVisibleFocusableElements(container);
-      if (focusables.length === 0) {
-        event.preventDefault();
-        container.focus();
-        return;
-      }
-
-      const activeEl = document.activeElement as HTMLElement | null;
-      const currentIndex =
-        activeEl && container.contains(activeEl)
-          ? focusables.indexOf(activeEl)
-          : -1;
-      const wrapIndex = resolveNextTrapFocusIndex(
-        currentIndex,
-        focusables.length,
-        event.shiftKey,
-      );
-      if (wrapIndex !== null) {
-        event.preventDefault();
-        focusables[wrapIndex]?.focus();
-      }
+      wrapModalTabFocus(event, container);
     };
 
     document.addEventListener("keydown", onKeyDown);
