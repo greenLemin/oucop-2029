@@ -1,3 +1,4 @@
+import { remainingSubrequests } from "@/lib/subrequest-budget";
 import { gradeAnswer } from "./answers";
 import { db } from "./db";
 import { dueDrillTitle } from "./review-constants";
@@ -36,10 +37,10 @@ export type PendingAttempt = {
 const day = 86_400_000;
 const historyPageSize = 16;
 const historyBatchSize = 4;
-const questionChunkSize = 50;
 const rebuildScanPageSize = 50;
 const questionLoadBatchSize = 8;
 const rebuildRetryLimit = 4;
+const syncResponseReserve = 6;
 const advanceCondition = `(
           finals_review_state.missed=1
           OR (finals_review_state.due_from_flag=0 AND finals_review_state.due_at IS NOT NULL AND finals_review_state.due_at<=excluded.last_submission_at)
@@ -204,67 +205,68 @@ type ReviewGuardSignature = {
   correctionMaxSeq: number;
 };
 
-async function loadReviewGuardSignature(
+async function loadReviewRebuildState(
   database: ReturnType<typeof db>,
   scope: Scope,
-): Promise<ReviewGuardSignature> {
-  const [attempts, corrections] = await Promise.all([
+  affectedQuestionIds: string[],
+): Promise<{ signature: ReviewGuardSignature; snapshots: ReviewStateSnapshot[] }> {
+  const [attempts, corrections, snapshotResult] = await database.batch([
     database.prepare(`
       SELECT COUNT(*) AS attempt_count, COALESCE(MAX(revision), 0) AS max_revision
       FROM finals_attempts
       WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
-    `).bind(scope.user, scope.course).all<{ attempt_count: number; max_revision: number }>(),
+    `).bind(scope.user, scope.course),
     database.prepare(`
       SELECT COUNT(*) AS correction_count, COALESCE(MAX(seq), 0) AS max_seq
       FROM finals_question_corrections
       WHERE course=? AND subject IN ('', ?)
-    `).bind(scope.course, scope.user).all<{ correction_count: number; max_seq: number }>(),
+    `).bind(scope.course, scope.user),
+    database.prepare(`
+      SELECT question_id, attempt_id, explicit_flag, flagged, missed, due_at, due_from_flag, streak,
+        last_submission_at, last_submission_id
+      FROM finals_review_state
+      WHERE user_id=? AND course=? AND question_id IN (
+        SELECT value FROM jsonb_array_elements_text(?::jsonb)
+      )
+      ORDER BY question_id
+    `).bind(scope.user, scope.course, JSON.stringify(affectedQuestionIds)),
   ]);
+  const attemptRow = attempts.results[0] as { attempt_count?: unknown; max_revision?: unknown } | undefined;
+  const correctionRow = corrections.results[0] as { correction_count?: unknown; max_seq?: unknown } | undefined;
+  const snapshotRows = snapshotResult.results as unknown as ReviewStateSnapshot[];
   return {
-    attemptCount: Number(attempts.results[0]?.attempt_count ?? 0),
-    attemptMaxRevision: Number(attempts.results[0]?.max_revision ?? 0),
-    correctionCount: Number(corrections.results[0]?.correction_count ?? 0),
-    correctionMaxSeq: Number(corrections.results[0]?.max_seq ?? 0),
+    signature: {
+      attemptCount: Number(attemptRow?.attempt_count ?? 0),
+      attemptMaxRevision: Number(attemptRow?.max_revision ?? 0),
+      correctionCount: Number(correctionRow?.correction_count ?? 0),
+      correctionMaxSeq: Number(correctionRow?.max_seq ?? 0),
+    },
+    snapshots: snapshotRows.map((row) => ({
+      question_id: String(row.question_id),
+      attempt_id: String(row.attempt_id),
+      explicit_flag: Number(row.explicit_flag),
+      flagged: Number(row.flagged),
+      missed: Number(row.missed),
+      due_at: row.due_at === null ? null : Number(row.due_at),
+      due_from_flag: Number(row.due_from_flag),
+      streak: Number(row.streak),
+      last_submission_at: Number(row.last_submission_at),
+      last_submission_id: String(row.last_submission_id),
+    })),
   };
-}
-
-async function loadReviewStateSnapshots(
-  database: ReturnType<typeof db>,
-  scope: Scope,
-  affectedQuestionIds: string[],
-): Promise<ReviewStateSnapshot[]> {
-  const { results } = await database.prepare(`
-    SELECT question_id, attempt_id, explicit_flag, flagged, missed, due_at, due_from_flag, streak,
-      last_submission_at, last_submission_id
-    FROM finals_review_state
-    WHERE user_id=? AND course=? AND question_id IN (
-      SELECT value FROM jsonb_array_elements_text(?::jsonb)
-    )
-    ORDER BY question_id
-  `).bind(scope.user, scope.course, JSON.stringify(affectedQuestionIds)).all<ReviewStateSnapshot>();
-  return results.map((row) => ({
-    question_id: String(row.question_id),
-    attempt_id: String(row.attempt_id),
-    explicit_flag: Number(row.explicit_flag),
-    flagged: Number(row.flagged),
-    missed: Number(row.missed),
-    due_at: row.due_at === null ? null : Number(row.due_at),
-    due_from_flag: Number(row.due_from_flag),
-    streak: Number(row.streak),
-    last_submission_at: Number(row.last_submission_at),
-    last_submission_id: String(row.last_submission_id),
-  }));
 }
 
 async function scanMatchingAttempts(
   database: ReturnType<typeof db>,
   scope: Scope,
   affectedQuestionIds: Set<string>,
+  reserve: number,
 ) {
   const matching: Array<{ row: PendingAttempt; state: AttemptState }> = [];
   let cursorAt: number | null = null;
   let cursorId = "";
   for (;;) {
+    if (remainingSubrequests(reserve + 1) <= 0) return null;
     const scanned: { results: PendingAttempt[] } = cursorAt === null
       ? await database.prepare(`
           SELECT id, title, version, custom_exam_id, state, submitted_at FROM finals_attempts
@@ -298,9 +300,11 @@ async function loadReplayEventsByQuestion(
   matching: Array<{ row: PendingAttempt; state: AttemptState }>,
   affectedQuestionIds: Set<string>,
   loadQuestions: (attempt: PendingAttempt) => Promise<Question[]>,
+  reserve: number,
 ) {
   const eventsByQuestion = new Map<string, ReviewReplayEvent[]>();
   for (let offset = 0; offset < matching.length; offset += questionLoadBatchSize) {
+    if (remainingSubrequests(reserve + 1) <= 0) return null;
     const group = matching.slice(offset, offset + questionLoadBatchSize);
     const loaded = await Promise.all(group.map(async ({ row, state }) => ({
       row,
@@ -514,6 +518,7 @@ async function rebuildAffectedReviewState(
   scope: Scope,
   affectedQuestionIds: Set<string>,
   loadQuestions: (attempt: PendingAttempt, generation: number) => Promise<Question[]>,
+  reserve: number,
 ) {
   const affectedList = [...affectedQuestionIds];
   if (!affectedList.length) return { rebuilt: true, generation: 0 };
@@ -521,10 +526,11 @@ async function rebuildAffectedReviewState(
   // study_batch transaction. Concurrent flags, corrections, replay-field changes, or submissions
   // invalidate the optimistic guard and retry with fresh data instead of partially overwriting.
   for (let generation = 0; generation < rebuildRetryLimit; generation++) {
-    const signature = await loadReviewGuardSignature(database, scope);
-    const snapshots = await loadReviewStateSnapshots(database, scope, affectedList);
+    if (remainingSubrequests(reserve + 2) <= 0) return { rebuilt: false, generation };
+    const { signature, snapshots } = await loadReviewRebuildState(database, scope, affectedList);
     if (!snapshots.length) return { rebuilt: true, generation };
-    const matching = await scanMatchingAttempts(database, scope, affectedQuestionIds);
+    const matching = await scanMatchingAttempts(database, scope, affectedQuestionIds, reserve);
+    if (!matching) return { rebuilt: false, generation };
     const questionCache = new Map<string, Promise<Question[]>>();
     const loadCachedQuestions = (attempt: PendingAttempt) => {
       let cached = questionCache.get(attempt.id);
@@ -534,13 +540,15 @@ async function rebuildAffectedReviewState(
       }
       return cached;
     };
-    const eventsByQuestion = await loadReplayEventsByQuestion(matching, affectedQuestionIds, loadCachedQuestions);
+    const eventsByQuestion = await loadReplayEventsByQuestion(matching, affectedQuestionIds, loadCachedQuestions, reserve);
+    if (!eventsByQuestion) return { rebuilt: false, generation };
     const rows = snapshots.flatMap((snapshot) => {
       const events = eventsByQuestion.get(snapshot.question_id);
       // Unresolved or archived questions must not reset previously persisted review state.
       return events?.length ? [replayReviewState(snapshot, events)] : [];
     });
     if (!rows.length) return { rebuilt: true, generation };
+    if (remainingSubrequests(reserve) < 1) return { rebuilt: false, generation };
     const results = await database.batch([reviewRebuildStatement(database, scope, rows, signature)]);
     const applied = new Set<string>();
     for (const result of results) {
@@ -557,12 +565,14 @@ export async function syncReviewHistory(
   scope: Scope,
   loadQuestions: (attempt: PendingAttempt, generation: number) => Promise<Question[]>,
   preloaded?: { pending: PendingAttempt[]; legacy: PendingAttempt[] },
+  reserve = syncResponseReserve,
 ) {
   const database = db();
   let combined: PendingAttempt[];
   if (preloaded) {
     combined = [...preloaded.pending, ...preloaded.legacy];
   } else {
+    if (remainingSubrequests(reserve) < 1) return true;
     const [pending, legacy] = await database.batch<PendingAttempt>([
       pendingReviewAttemptsStatement(scope),
       legacyReviewAttemptsStatement(scope),
@@ -588,12 +598,15 @@ export async function syncReviewHistory(
 
   const affectedQuestionIds = new Set<string>();
   const pageQuestionIds = [...earliestByQuestion.keys()];
-  for (let offset = 0; offset < pageQuestionIds.length; offset += questionChunkSize) {
-    const chunk = pageQuestionIds.slice(offset, offset + questionChunkSize);
+  if (pageQuestionIds.length) {
+    if (remainingSubrequests(reserve) < 1) return true;
     const existing = await database.prepare(`
       SELECT question_id, last_submission_at, last_submission_id FROM finals_review_state
-      WHERE user_id=? AND course=? AND question_id IN (${chunk.map(() => "?").join(",")})
-    `).bind(scope.user, scope.course, ...chunk).all<{ question_id: string; last_submission_at: number; last_submission_id: string }>();
+      WHERE user_id=? AND course=? AND question_id IN (
+        SELECT value FROM jsonb_array_elements_text(?::jsonb)
+      )
+    `).bind(scope.user, scope.course, JSON.stringify(pageQuestionIds))
+      .all<{ question_id: string; last_submission_at: number; last_submission_id: string }>();
     for (const row of existing.results) {
       const earliest = earliestByQuestion.get(row.question_id);
       if (!earliest) continue;
@@ -607,7 +620,7 @@ export async function syncReviewHistory(
 
   let generation = 0;
   if (affectedQuestionIds.size > 0) {
-    const result = await rebuildAffectedReviewState(database, scope, affectedQuestionIds, loadQuestions);
+    const result = await rebuildAffectedReviewState(database, scope, affectedQuestionIds, loadQuestions, reserve);
     if (!result.rebuilt) return true;
     generation = result.generation;
   }
@@ -623,6 +636,7 @@ export async function syncReviewHistory(
   };
 
   for (let offset = 0; offset < parsedPage.length; offset += historyBatchSize) {
+    if (remainingSubrequests(reserve) < 1) return true;
     const group = parsedPage.slice(offset, offset + historyBatchSize);
     const submissions = await Promise.all(group.map(async ({ row, state }): Promise<Submission> => ({
       id: row.id,
@@ -631,6 +645,7 @@ export async function syncReviewHistory(
       state,
       questions: await loadPageQuestions(row),
     })));
+    if (remainingSubrequests(reserve) < 1) return true;
     await database.batch(submissions.flatMap((submission) => reviewSubmissionStatements(scope, submission)));
   }
   return rows.length > historyPageSize;

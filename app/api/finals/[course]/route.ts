@@ -9,6 +9,7 @@ import { dropChat, getChat, listChats } from "@/lib/finals/tutor";
 import { questionReportStatus, reportCategories, reportQuestion } from "@/lib/finals/question-reports";
 import { providerAvailable } from "@/lib/finals/tutor-ai";
 import { choices } from "@/lib/finals/types";
+import { withOrCreateSubrequestBudget } from "@/lib/subrequest-budget";
 
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ course: string }> };
@@ -47,7 +48,8 @@ function requiredId(value: string | null) {
   return id.data;
 }
 
-export async function GET(request: Request, context: Context) {
+export function GET(request: Request, context: Context) {
+  return withOrCreateSubrequestBudget(async () => {
   try {
     const search = new URL(request.url).searchParams;
     const id = search.get("id");
@@ -132,9 +134,11 @@ export async function GET(request: Request, context: Context) {
   } catch (error) {
     return errorResponse(error);
   }
+  });
 }
 
-export async function POST(request: Request, context: Context) {
+export function POST(request: Request, context: Context) {
+  return withOrCreateSubrequestBudget(async () => {
   try {
     const scope = await scopeFor(request, context);
     const parsed = actions.safeParse(await readBoundedJson(request, { maxBytes: 8_000 }));
@@ -154,4 +158,5 @@ export async function POST(request: Request, context: Context) {
   } catch (error) {
     return errorResponse(error);
   }
+  });
 }

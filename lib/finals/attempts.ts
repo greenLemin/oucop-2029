@@ -77,19 +77,34 @@ async function questionsFor(scope: Scope, row: AttemptRow, state: AttemptState, 
   return applyQuestionCorrections(scope, await originalQuestions(scope, row, state, ctx), ctx?.corrections);
 }
 
+function prepareReconcileUpdate(
+  scope: Scope,
+  row: AttemptRow,
+  state: AttemptState,
+  grading: Awaited<ReturnType<typeof questionsFor>>,
+) {
+  if (row.submitted_at === null) return null;
+  const { questions, revisions } = grading;
+  if (state.questionIds.length > 0 && questions.length === 0) return null;
+  if (row.score !== null && Object.entries(revisions).every(([id, revision]) => state.gradingRevisions?.[id] === revision)) {
+    return null;
+  }
+  const score = questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
+  if (Object.keys(revisions).length) state.gradingRevisions = revisions;
+  return db().prepare(`UPDATE finals_attempts SET score=?,state=?,revision=revision+1
+    WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NOT NULL RETURNING *`)
+    .bind(score, JSON.stringify(state), row.id, scope.user, scope.course, row.revision);
+}
+
 export async function reconcileScore(
   scope: Scope, row: AttemptRow, grading?: Awaited<ReturnType<typeof questionsFor>>,
 ): Promise<AttemptRow> {
   if (row.submitted_at === null) return row;
   const state = parse(row);
-  const { questions, revisions } = grading ?? await questionsFor(scope, row, state);
-  if (state.questionIds.length > 0 && questions.length === 0) return row;
-  if (row.score !== null && Object.entries(revisions).every(([id, revision]) => state.gradingRevisions?.[id] === revision)) return row;
-  const score = questions.filter((question) => gradeAnswer(question, state.answers[question.id])).length;
-  if (Object.keys(revisions).length) state.gradingRevisions = revisions;
-  const updated = await db().prepare(`UPDATE finals_attempts SET score=?,state=?,revision=revision+1
-    WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NOT NULL RETURNING *`)
-    .bind(score, JSON.stringify(state), row.id, scope.user, scope.course, row.revision).first<AttemptRow>();
+  const resolved = grading ?? await questionsFor(scope, row, state);
+  const statement = prepareReconcileUpdate(scope, row, state, resolved);
+  if (!statement) return row;
+  const updated = await statement.first<AttemptRow>();
   return updated ?? required(scope, row.id);
 }
 
@@ -140,22 +155,37 @@ export async function submittedQuestions(scope: Scope, id: string) {
   return originalQuestions(scope, source, parse(source));
 }
 
-async function finalize(scope: Scope, row: AttemptRow, ctx?: QuestionContext) {
-  if (row.submitted_at !== null) return row;
+async function buildFinalizationStatements(
+  scope: Scope,
+  row: AttemptRow,
+  ctx?: QuestionContext,
+  now = Date.now(),
+) {
   const state = parse(row);
   const { questions, revisions } = await questionsFor(scope, row, state, ctx);
   const score = questions.filter((q) => gradeAnswer(q, state.answers[q.id])).length;
   if (Object.keys(revisions).length) state.gradingRevisions = revisions;
-  const now = Date.now();
-  await db().batch([
+  return [
     db().prepare(`UPDATE finals_attempts SET submitted_at=?,score=?,updated_at=?,state=?,review_synced=2,revision=revision+1
-      WHERE id=? AND user_id=? AND course=? AND submitted_at IS NULL AND revision=?`)
+      WHERE id=? AND user_id=? AND course=? AND submitted_at IS NULL AND revision=? RETURNING *`)
       .bind(now, score, now, JSON.stringify(state), row.id, scope.user, scope.course, row.revision),
-    ...reviewSubmissionStatements(scope, { id: row.id, submittedAt: now, state, questions,
+    ...reviewSubmissionStatements(scope, {
+      id: row.id,
+      submittedAt: now,
+      state,
+      questions,
       isDueDrill: (state.dueDrill === true || row.title === dueDrillTitle) && row.version === null && row.custom_exam_id === null,
-      allowReflag: true }),
-  ]);
-  return required(scope, row.id);
+      allowReflag: true,
+    }),
+  ];
+}
+
+async function finalize(scope: Scope, row: AttemptRow, ctx?: QuestionContext) {
+  if (row.submitted_at !== null) return row;
+  const statements = await buildFinalizationStatements(scope, row, ctx);
+  const results = await db().batch<AttemptRow>(statements);
+  const updated = results[0]?.results[0];
+  return updated ?? required(scope, row.id);
 }
 
 export async function getAttempt(scope: Scope, id: string) {
@@ -164,21 +194,79 @@ export async function getAttempt(scope: Scope, id: string) {
   return view(row, scope);
 }
 
+async function fetchAttemptsByIds(scope: Scope, ids: string[]): Promise<Map<string, AttemptRow>> {
+  const unique = [...new Set(ids)];
+  const byId = new Map<string, AttemptRow>();
+  if (!unique.length) return byId;
+  const statements = [];
+  for (let offset = 0; offset < unique.length; offset += 50) {
+    const chunk = unique.slice(offset, offset + 50);
+    statements.push(
+      db().prepare(`SELECT * FROM finals_attempts WHERE user_id=? AND course=? AND id IN (${chunk.map(() => "?").join(",")})`)
+        .bind(scope.user, scope.course, ...chunk),
+    );
+  }
+  for (let offset = 0; offset < statements.length; offset += 500) {
+    const batches = await db().batch<AttemptRow>(statements.slice(offset, offset + 500));
+    for (const { results } of batches) {
+      for (const row of results) byId.set(row.id, row);
+    }
+  }
+  return byId;
+}
+
 export async function listAttempts(scope: Scope, offset = 0) {
   await finalizeExpired(scope);
-  const records = await db().prepare("SELECT * FROM finals_attempts WHERE user_id=? AND course=? ORDER BY updated_at DESC, id DESC LIMIT 31 OFFSET ?")
-    .bind(scope.user, scope.course, offset).all<AttemptRow>();
-  const corrections = await loadQuestionCorrections(scope);
-  const rows = await Promise.all(records.results.slice(0, 30).map(async (row) => {
-    if (row.submitted_at === null) return row;
+  const [recordsResult, correctionsResult] = await db().batch([
+    db().prepare("SELECT * FROM finals_attempts WHERE user_id=? AND course=? ORDER BY updated_at DESC, id DESC LIMIT 31 OFFSET ?")
+      .bind(scope.user, scope.course, offset),
+    questionCorrectionsStatement(scope),
+  ]);
+  const records = recordsResult.results as unknown as AttemptRow[];
+  const corrections = correctionsMap(correctionsResult.results as unknown as ActiveCorrection[]);
+  const page = records.slice(0, 30);
+  const parsedAffected: Array<{ index: number; row: AttemptRow; state: AttemptState }> = [];
+  const customIds: string[] = [];
+  for (let index = 0; index < page.length; index++) {
+    const row = page[index];
+    if (row.submitted_at === null) continue;
     const state = parse(row);
     const affected = state.questionIds.some((id) => corrections.has(id) ||
       (scope.course === publicHealthRepair.course && id === publicHealthRepair.questionId));
-    if (!affected && row.score !== null) return row;
-    const grading = await applyQuestionCorrections(scope, await originalQuestions(scope, row, state), corrections);
-    return reconcileScore(scope, row, grading);
-  }));
-  return { attempts: await Promise.all(rows.map((row) => summary(row, scope.course, scope.data))), more: records.results.length > 30 };
+    if (!affected && row.score !== null) continue;
+    parsedAffected.push({ index, row, state });
+    if (!state.snapshot && row.custom_exam_id) customIds.push(row.custom_exam_id);
+  }
+  const customExams = customIds.length ? await readySets(scope, customIds) : undefined;
+  const ctx: QuestionContext = { corrections, customExams };
+  const rows = [...page];
+  const pendingUpdates: Array<{ index: number; row: AttemptRow; statement: import("@/db").Statement }> = [];
+  for (const { index, row, state } of parsedAffected) {
+    const grading = await applyQuestionCorrections(scope, await originalQuestions(scope, row, state, ctx), corrections);
+    const statement = prepareReconcileUpdate(scope, row, state, grading);
+    if (statement) pendingUpdates.push({ index, row, statement });
+  }
+  if (pendingUpdates.length) {
+    const updateResults = await db().batch<AttemptRow>(pendingUpdates.map(({ statement }) => statement));
+    const conflicted: Array<{ index: number; id: string }> = [];
+    for (let i = 0; i < pendingUpdates.length; i++) {
+      const updated = updateResults[i]?.results[0];
+      if (updated) {
+        rows[pendingUpdates[i].index] = updated;
+      } else {
+        conflicted.push({ index: pendingUpdates[i].index, id: pendingUpdates[i].row.id });
+      }
+    }
+    if (conflicted.length) {
+      const refetched = await fetchAttemptsByIds(scope, conflicted.map(({ id }) => id));
+      for (const { index, id } of conflicted) {
+        const latest = refetched.get(id);
+        if (!latest) throw new FinalsError("This attempt could not be found.", 404);
+        rows[index] = latest;
+      }
+    }
+  }
+  return { attempts: await Promise.all(rows.map((row) => summary(row, scope.course, scope.data))), more: records.length > 30 };
 }
 
 export async function latestOpen(scope: Scope) {
@@ -298,17 +386,81 @@ function correctedReviewCandidatesStatement(scope: Scope) {
 }
 
 async function finalizeExpiredRows(scope: Scope, rows: AttemptRow[], ctx?: QuestionContext) {
-  for (const row of rows) {
-    let current = row;
-    while (current.submitted_at === null && current.deadline !== null && current.deadline + FINAL_SYNC_MS <= Date.now()) {
-      const next = await finalize(scope, current, ctx);
-      if (next.revision === current.revision) break;
-      current = next;
+  let pending = rows.filter((row) =>
+    row.submitted_at === null && row.deadline !== null && row.deadline + FINAL_SYNC_MS <= Date.now(),
+  );
+  if (!pending.length) return;
+
+  const missingCustomIds: string[] = [];
+  for (const row of pending) {
+    if (!row.custom_exam_id || ctx?.customExams?.has(row.custom_exam_id)) continue;
+    if (!parse(row).snapshot) missingCustomIds.push(row.custom_exam_id);
+  }
+  const [corrections, fetchedCustomExams] = await Promise.all([
+    ctx?.corrections ? Promise.resolve(ctx.corrections) : loadQuestionCorrections(scope),
+    missingCustomIds.length ? readySets(scope, missingCustomIds) : Promise.resolve(new Map<string, Question[]>()),
+  ]);
+  const customExams = fetchedCustomExams.size
+    ? new Map([...(ctx?.customExams ?? []), ...fetchedCustomExams])
+    : ctx?.customExams;
+  const sharedCtx: QuestionContext = {
+    corrections,
+    hydratedData: ctx?.hydratedData,
+    customExams,
+  };
+
+  while (pending.length) {
+    const now = Date.now();
+    const groups = await Promise.all(
+      pending.map(async (row) => ({
+        row,
+        statements: await buildFinalizationStatements(scope, row, sharedCtx, now),
+      })),
+    );
+    const conflicted: AttemptRow[] = [];
+    let batchStatements: import("@/db").Statement[] = [];
+    let batchEntries: Array<{ row: AttemptRow; updateIndex: number }> = [];
+
+    const flush = async () => {
+      if (!batchStatements.length) return;
+      const results = await db().batch<AttemptRow>(batchStatements);
+      for (const { row, updateIndex } of batchEntries) {
+        if (!results[updateIndex]?.results.length) conflicted.push(row);
+      }
+      batchStatements = [];
+      batchEntries = [];
+    };
+
+    for (const { row, statements } of groups) {
+      if (batchStatements.length > 0 && batchStatements.length + statements.length > 500) {
+        await flush();
+      }
+      batchEntries.push({ row, updateIndex: batchStatements.length });
+      batchStatements.push(...statements);
     }
+    await flush();
+
+    if (!conflicted.length) break;
+    const refetched = await fetchAttemptsByIds(scope, conflicted.map(({ id }) => id));
+    const nextPending: AttemptRow[] = [];
+    const retryNow = Date.now();
+    for (const prev of conflicted) {
+      const next = refetched.get(prev.id);
+      if (!next) continue;
+      if (
+        next.revision !== prev.revision &&
+        next.submitted_at === null &&
+        next.deadline !== null &&
+        next.deadline + FINAL_SYNC_MS <= retryNow
+      ) {
+        nextPending.push(next);
+      }
+    }
+    pending = nextPending;
   }
 }
 
-async function finalizeExpired(scope: Scope) {
+export async function finalizeExpired(scope: Scope) {
   const rows = await expiredAttemptsStatement(scope).all<AttemptRow>();
   await finalizeExpiredRows(scope, rows.results);
 }
