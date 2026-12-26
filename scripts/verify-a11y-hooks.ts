@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { nextMenuItemIndex } from "../hooks/use-anchored-popover";
 import { nextRovingRadioIndex } from "../hooks/use-roving-radio";
-import { resolveNextTrapFocusIndex } from "../hooks/use-modal-focus-trap";
+import { resolveNextTrapFocusIndex, wrapModalTabFocus } from "../hooks/use-modal-focus-trap";
+import { isPointerOutsideDialog } from "../hooks/use-native-dialog";
 import {
   EXAM_SHORTCUT_BLOCK_SELECTOR,
+  formatExamShortcutHint,
   isExamShortcutBlockedTarget,
   parseShortcutPreference,
+  resolveExamShortcut,
 } from "../lib/finals/exam-shortcuts";
 
 // 1. Anchored popover menu item navigation (ArrowDown, ArrowUp, Home, End)
@@ -74,5 +77,98 @@ assert.equal(isExamShortcutBlockedTarget(null), false);
 assert.equal(parseShortcutPreference(null), true, "shortcuts are enabled by default");
 assert.equal(parseShortcutPreference("on"), true);
 assert.equal(parseShortcutPreference("off"), false, "explicit opt-out persists");
+
+// 5. Exam shortcut resolution across active study/exam and post-submit review modes
+const baseShortcutCtx = {
+  key: "ArrowRight",
+  repeat: false,
+  submitted: false,
+  mode: "study" as const,
+  hasReview: false,
+  hasFields: false,
+  optionCount: 4,
+  answerComplete: false,
+  canCheck: false,
+  canSelect: true,
+  flagBusy: false,
+  shortcutsEnabled: true,
+  canGoPrev: true,
+  canGoNext: true,
+};
+
+// Post-submit review allows ArrowLeft, ArrowRight, and F (unless flagBusy or shortcuts off), never A-E or C
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "ArrowLeft" }), { type: "prev" });
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "ArrowRight" }), { type: "next" });
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "f" }), { type: "flag-review" });
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "f", flagBusy: true }), null);
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "f", shortcutsEnabled: false }), null);
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "ArrowRight", shortcutsEnabled: false }), { type: "next" });
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "a" }), null);
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, submitted: true, hasReview: true, key: "c", canCheck: true }), null);
+
+// Active study mode: C selects choice C when answer is incomplete, checks when complete, and does nothing when shortcuts off
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", canCheck: false }), { type: "select", choice: "C" });
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: true }), { type: "check" });
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: true, shortcutsEnabled: false }), null);
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: true, repeat: true }), null);
+// Completed study MCQ never falls through to selecting C when check is unavailable (checkingQid/gradingDeferred)
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: false }), null);
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "c", answerComplete: true, canCheck: false, canSelect: false }), null);
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "a", canCheck: false, canSelect: false }), null);
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "a", canCheck: true }), { type: "select", choice: "A" });
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "study", key: "f" }), { type: "flag-active" });
+
+// Active exam mode: C selects choice C even when complete (if selection allowed); F flags
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "exam", key: "c", answerComplete: true, canCheck: true }), { type: "select", choice: "C" });
+assert.equal(resolveExamShortcut({ ...baseShortcutCtx, mode: "exam", key: "c", answerComplete: true, canCheck: false, canSelect: false }), null);
+assert.deepEqual(resolveExamShortcut({ ...baseShortcutCtx, mode: "exam", key: "f" }), { type: "flag-active" });
+
+// Hint bar formatting
+assert.equal(
+  formatExamShortcutHint({ shortcutsEnabled: true, submitted: true, mode: "exam", hasReview: true, hasFields: false }),
+  "Keys: arrows navigate, F flag",
+);
+assert.equal(
+  formatExamShortcutHint({ shortcutsEnabled: true, submitted: false, mode: "study", hasReview: false, hasFields: false }),
+  "Keys: A–E select, C check, arrows navigate, F flag",
+);
+assert.equal(
+  formatExamShortcutHint({ shortcutsEnabled: true, submitted: false, mode: "study", hasReview: false, hasFields: true }),
+  "Keys: arrows navigate, C check, F flag",
+);
+assert.equal(
+  formatExamShortcutHint({ shortcutsEnabled: true, submitted: false, mode: "exam", hasReview: false, hasFields: false }),
+  "Keys: A–E select, arrows navigate, F flag",
+);
+assert.equal(
+  formatExamShortcutHint({ shortcutsEnabled: false, submitted: true, mode: "exam", hasReview: true, hasFields: false }),
+  "Single-key shortcuts off",
+);
+
+// 6. Native dialog backdrop hit-testing and Tab focus-trap helper export
+const mockDialog = {
+  getBoundingClientRect: () => ({ left: 100, right: 500, top: 80, bottom: 320 }),
+};
+assert.equal(isPointerOutsideDialog({ clientX: 250, clientY: 200 }, mockDialog), false);
+assert.equal(isPointerOutsideDialog({ clientX: 100, clientY: 80 }, mockDialog), false);
+assert.equal(isPointerOutsideDialog({ clientX: 500, clientY: 320 }, mockDialog), false);
+assert.equal(isPointerOutsideDialog({ clientX: 99, clientY: 200 }, mockDialog), true);
+assert.equal(isPointerOutsideDialog({ clientX: 501, clientY: 200 }, mockDialog), true);
+assert.equal(isPointerOutsideDialog({ clientX: 250, clientY: 79 }, mockDialog), true);
+assert.equal(isPointerOutsideDialog({ clientX: 250, clientY: 321 }, mockDialog), true);
+assert.equal(
+  wrapModalTabFocus(
+    { key: "Enter", shiftKey: false, defaultPrevented: false, preventDefault: () => {} },
+    null,
+  ),
+  false,
+);
+assert.equal(
+  wrapModalTabFocus(
+    { key: "Tab", shiftKey: false, defaultPrevented: true, preventDefault: () => {} },
+    null,
+  ),
+  false,
+);
 
 console.log("All accessibility hook unit assertions passed.");

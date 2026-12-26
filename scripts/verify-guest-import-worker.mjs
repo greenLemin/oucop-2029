@@ -8,16 +8,26 @@ const chunks = (await readdir(server, {recursive:true})).filter(f=>f !== 'index.
 const fixture = await createGuestStudyFixture();
 const db = fixture.database;
 let strippedPhpCatalogCalls = 0;
+let outboundSubrequests = 0;
+let studyBatchCalls = 0;
+let maxBatchStatements = 0;
+const signingSecret = 'guest-import-worker-test-signing-secret';
 const fixtureOutbound = fixture.outboundService;
 fixture.outboundService = async (request) => {
+  outboundSubrequests++;
   const url = new URL(request.url);
+  if (url.pathname === '/rest/v1/rpc/study_batch') {
+    studyBatchCalls++;
+    const body = await request.clone().json();
+    maxBatchStatements = Math.max(maxBatchStatements, body.statements?.length ?? 0);
+  }
   if (url.pathname === '/rest/v1/rpc/course_question_bank') {
     const body = await request.clone().json();
     if (body.course_id === 'public-health-policy') strippedPhpCatalogCalls++;
   }
   return fixtureOutbound(request);
 };
-const worker = new Miniflare({modules:['index.js',...chunks].map(file=>({type:'ESModule',path:fileURLToPath(new URL(file,server))})), modulesRoot:fileURLToPath(server), compatibilityDate:'2026-05-15', compatibilityFlags:['nodejs_compat'], r2Buckets:['BUCKET'], bindings: fixture.bindings, outboundService: fixture.outboundService});
+const worker = new Miniflare({modules:['index.js',...chunks].map(file=>({type:'ESModule',path:fileURLToPath(new URL(file,server))})), modulesRoot:fileURLToPath(server), compatibilityDate:'2026-05-15', compatibilityFlags:['nodejs_compat'], r2Buckets:['BUCKET'], bindings: { ...fixture.bindings, FINALS_GUEST_SIGNING_KEY: signingSecret }, outboundService: fixture.outboundService});
 try {
  const data=JSON.parse(await readFile(new URL('../data/pharmacokinetics.json',import.meta.url),'utf8'));
  const q=data.exams.V1[0]; const now=Date.now();
@@ -239,5 +249,153 @@ try {
  assert.equal(raceReview.attempt_id,raceRecord.id,'review_state must stay on raw ID when migration is skipped');
  assert.equal(raceReview.last_submission_id,raceRecord.id);
 
- console.log('Guest import worker: authentication, atomic scoring, user-scoped IDs, review, retries, conflict isolation, null-score reconciliation, DB corrections, legacy raw-ID migration and deadline passed.');
+ const measure=async (fn)=>{
+  const startOutbound=outboundSubrequests;
+  const startStudyBatch=studyBatchCalls;
+  maxBatchStatements=0;
+  const result=await fn();
+  return {
+   result,
+   outbound: outboundSubrequests-startOutbound,
+   studyBatch: studyBatchCalls-startStudyBatch,
+   maxStatements: maxBatchStatements,
+  };
+ };
+
+ // Batched 20-chat import: <= 2 study_batch RPC calls, conflict preservation for older updates.
+ const objective=data.objectives[0];
+ const makeChat=(index,updatedOffset=0)=>({
+  id: crypto.randomUUID(),
+  course: 'pharmacokinetics',
+  title: `Guest chat ${index+1}`,
+  createdAt: now-60_000+index*100,
+  updatedAt: now-30_000+index*100+updatedOffset,
+  messages: [
+   { id: crypto.randomUUID(), role: 'student', mode: 'ask', text: `Question ${index+1}`, topic: objective.id },
+   { id: crypto.randomUUID(), role: 'tutor', mode: 'ask', text: `Answer ${index+1}` },
+  ],
+ });
+ const twentyChats=Array.from({ length: 20 }, (_, i) => makeChat(i));
+ const chatBatchRun=await measure(()=>request('/api/guest/import','alice',{ version: 1, chats: twentyChats }));
+ assert.equal(chatBatchRun.result.status,200,await chatBatchRun.result.clone().text());
+ const chatBatchBody=await chatBatchRun.result.json();
+ assert.deepEqual(chatBatchBody.acknowledgedChatIds,twentyChats.map(({ id }) => id));
+ assert.ok(chatBatchRun.studyBatch<=2,`20-chat import must use <= 2 study_batch RPC calls, got ${chatBatchRun.studyBatch}`);
+ assert.ok(chatBatchRun.maxStatements<=500,`study_batch statement count must stay <= 500, got ${chatBatchRun.maxStatements}`);
+
+ // Older chat update must remain unacknowledged and preserve newer stored copy.
+ const staleChat={ ...twentyChats[0], title: 'Stale title', updatedAt: twentyChats[0].updatedAt-5_000 };
+ const staleChatRes=await request('/api/guest/import','alice',{ version: 1, chats: [staleChat] });
+ assert.equal(staleChatRes.status,200,await staleChatRes.clone().text());
+ assert.deepEqual((await staleChatRes.json()).acknowledgedChatIds,[],'older chat update must remain unacknowledged');
+
+ // Combined 20-record + 20-chat import stays well below SUBREQUEST_TARGET (48).
+ const twentyRecords=Array.from({ length: 20 }, (_, i) => ({
+  id: crypto.randomUUID(),
+  course: 'pharmacokinetics',
+  version: 'V1',
+  mode: 'exam',
+  createdAt: now-50_000+i*100,
+  updatedAt: now-40_000+i*100,
+  deadline: now+60*60_000,
+  submittedAt: now-40_000+i*100,
+  answers: { [q.id]: i%2===0 ? q.answer : (q.answer==='A' ? 'B' : 'A') },
+  flags: i===0 ? [q.id] : [],
+  checked: [],
+  cursor: 0,
+ }));
+ const combinedChats=Array.from({ length: 20 }, (_, i) => makeChat(i+20));
+ const combinedRun=await measure(()=>request('/api/guest/import','alice',{ version: 1, records: twentyRecords, chats: combinedChats }));
+ assert.equal(combinedRun.result.status,200,await combinedRun.result.clone().text());
+ const combinedBody=await combinedRun.result.json();
+ assert.deepEqual(combinedBody.acknowledgedIds,twentyRecords.map(({ id }) => id));
+ assert.deepEqual(combinedBody.acknowledgedChatIds,combinedChats.map(({ id }) => id));
+ assert.ok(combinedRun.outbound<48,`combined 20-record + 20-chat import must stay below SUBREQUEST_TARGET (48), got ${combinedRun.outbound}`);
+ assert.ok(combinedRun.maxStatements<=500,`study_batch statement count must stay <= 500, got ${combinedRun.maxStatements}`);
+
+ // Batched 20-attempt generated exam import: <= 5 study_batch RPC calls, chronological review sync, conflict handling.
+ const canonical=(value)=>{
+  if (value===null || typeof value==='string' || typeof value==='boolean') return JSON.stringify(value);
+  if (typeof value==='number' && Number.isFinite(value)) return JSON.stringify(value);
+  if (Array.isArray(value)) return '['+value.map(canonical).join(',')+']';
+  return '{'+Object.keys(value).filter((key)=>value[key]!==undefined).sort()
+   .map((key)=>JSON.stringify(key)+':'+canonical(value[key])).join(',')+'}';
+ };
+ const signGuestExamArtifact=async (artifactPayload)=>{
+  const text=canonical(artifactPayload);
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(`P2 Finals HMAC v1\0guest-durable-exam-artifact-v1\0${signingSecret}`));
+  const hmacKey=await crypto.subtle.importKey('raw',digest,{ name: 'HMAC', hash: 'SHA-256' },false,['sign']);
+  const sig=new Uint8Array(await crypto.subtle.sign('HMAC',hmacKey,new TextEncoder().encode(text)));
+  return Buffer.from(text,'utf8').toString('base64url')+'.'+Buffer.from(sig).toString('base64url');
+ };
+ const mcQuestions=data.exams.V1.filter((item)=>!item.fields?.length).slice(0,2).map((item,idx)=>({
+  ...item,
+  id: `guest-batch-q-${idx+1}`,
+  number: idx+1,
+  objectiveIds: [objective.id],
+  provenance: 'course-evidence',
+  sources: item.sources?.length ? item.sources : [{ documentId: data.documents[0].id, page: 1, label: 'Fixture source' }],
+ }));
+ const artifactId=crypto.randomUUID();
+ const artifactToken=await signGuestExamArtifact({
+  version: 1,
+  kind: 'p2-finals-guest-exam',
+  id: artifactId,
+  course: 'pharmacokinetics',
+  createdAt: now-120_000,
+  title: 'Batched 20-Attempt Exam',
+  settings: { total: mcQuestions.length, multipleChoice: mcQuestions.length, calculations: 0, mode: 'exam', focus: { kind: 'objectives', ids: [objective.id] } },
+  questions: mcQuestions,
+ });
+ // Send 20 submitted attempts in reverse chronological order so sorting is verified.
+ // Latest attempt (index 0 in array, submittedAt = now - 1000) answers q0 correctly; earlier attempts miss q0.
+ const q0=mcQuestions[0];
+ const wrongAnswer=q0.answer==='A' ? 'B' : 'A';
+ const twentyAttempts=Array.from({ length: 20 }, (_, i) => {
+  const submittedAt=now-1_000-i*1_000;
+  return {
+   id: crypto.randomUUID(),
+   guestAIId: artifactId,
+   mode: 'exam',
+   createdAt: submittedAt-500,
+   updatedAt: submittedAt,
+   deadline: submittedAt+60*60_000,
+   submittedAt,
+   answers: { [q0.id]: i===0 ? q0.answer : wrongAnswer },
+   flags: i===19 ? [q0.id] : [],
+   checked: [],
+   cursor: 0,
+  };
+ });
+ const examBatchRun=await measure(()=>request('/api/guest/import-exam','alice',{ artifact: artifactToken, attempts: twentyAttempts }));
+ assert.equal(examBatchRun.result.status,201,await examBatchRun.result.clone().text());
+ const examBatchBody=await examBatchRun.result.json();
+ assert.deepEqual(examBatchBody.acknowledgedArtifactIds,[artifactId]);
+ assert.deepEqual(examBatchBody.acknowledgedIds,twentyAttempts.map(({ id }) => id));
+ assert.equal(Object.keys(examBatchBody.attemptIdMap).length,20);
+ assert.ok(examBatchRun.studyBatch<=5,`20-attempt exam import must use <= 5 study_batch RPC calls, got ${examBatchRun.studyBatch}`);
+ assert.ok(examBatchRun.maxStatements<=500,`study_batch statement count must stay <= 500, got ${examBatchRun.maxStatements}`);
+ const importedExamId=examBatchBody.exam.id;
+ const latestAttemptId=examBatchBody.attemptIdMap[twentyAttempts[0].id];
+ const examReviewRow=await db.prepare("SELECT attempt_id,missed,flagged FROM finals_review_state WHERE user_id='alice' AND course='pharmacokinetics' AND question_id=?")
+  .bind(q0.id).first();
+ assert.equal(examReviewRow.attempt_id,latestAttemptId,'chronological review sync must end on the latest submission');
+ assert.equal(examReviewRow.missed,0,'latest submission answered q0 correctly');
+ assert.equal(examReviewRow.flagged,1,'flag from earlier submission is preserved');
+
+ // Retry acknowledges all 20 without duplicating rows; modified attempt remains unacknowledged.
+ const modifiedAttempt={ ...twentyAttempts[0], answers: { [q0.id]: wrongAnswer } };
+ const examConflictRes=await request('/api/guest/import-exam','alice',{ artifact: artifactToken, attempts: [modifiedAttempt, twentyAttempts[1]] });
+ assert.equal(examConflictRes.status,201,await examConflictRes.clone().text());
+ const examConflictBody=await examConflictRes.json();
+ assert.deepEqual(examConflictBody.acknowledgedIds,[twentyAttempts[1].id],'modified attempt must remain unacknowledged while unmodified attempt is acknowledged');
+ assert.equal(examConflictBody.attemptIdMap[modifiedAttempt.id],undefined);
+ assert.equal(examConflictBody.attemptIdMap[twentyAttempts[1].id],examBatchBody.attemptIdMap[twentyAttempts[1].id]);
+
+ // Conflicting stored exam returns 409.
+ await db.prepare("UPDATE finals_custom_exams SET title='Conflicting title' WHERE id=?").bind(importedExamId).run();
+ const conflictingExamRes=await request('/api/guest/import-exam','alice',{ artifact: artifactToken, attempts: [] });
+ assert.equal(conflictingExamRes.status,409,'conflicting stored exam must return 409');
+
+ console.log(`Guest import worker: passed (20-chat study_batch=${chatBatchRun.studyBatch}, 20-record+20-chat outbound=${combinedRun.outbound}, 20-attempt exam study_batch=${examBatchRun.studyBatch}).`);
 } finally {await worker.dispose();}

@@ -159,7 +159,7 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {} }:
       </section>
     )}
     {last && lastCourse && <a className="last-result"
-      href={courseLink(last.course) + "?view=practice&section=history&attempt=" + encodeURIComponent(last.id)}>
+      href={courseLink(last.course) + "?view=practice&section=history&result=all&attempt=" + encodeURIComponent(last.id)}>
       <RotateCcwClock size={17} aria-hidden /><span>Latest results</span>
       <strong>{lastCourse.title} · {last.title}</strong>
     </a>}
