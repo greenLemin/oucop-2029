@@ -179,6 +179,49 @@
   margin-top: .5rem;
 }
 
+.exam :global(.review-actions) {
+  margin-top: .4rem;
+}
+
+.exam :global(.review-actions summary) {
+  display: inline-flex;
+  align-items: center;
+  gap: .4rem;
+  min-height: var(--target-min, 2.75rem);
+  padding: .5rem .35rem;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+  font-weight: 600;
+  font-size: .92rem;
+  line-height: 1.4;
+  color: var(--ink);
+  list-style: none;
+}
+
+.exam :global(.review-actions summary::-webkit-details-marker) {
+  display: none;
+}
+
+.exam :global(.review-actions summary::before) {
+  content: "▸";
+  font-size: .85em;
+  color: var(--muted);
+}
+
+.exam :global(.review-actions[open] summary::before) {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .exam :global(.review-actions summary::before) {
+    transition: transform var(--motion-state-change);
+  }
+}
+
+.exam :global(.review-actions .button-row) {
+  margin-top: .5rem;
+}
+
 @media (max-width: 54rem) {
   .shortcutHint {
     display: none;
