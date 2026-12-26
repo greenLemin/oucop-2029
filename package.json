@@ -48,6 +48,7 @@
     "verify:study-sync": "npx tsx scripts/verify-study-sync.ts",
     "verify:signout": "npx tsx scripts/verify-signout-revocation.ts",
     "verify:review-batching": "npx tsx scripts/verify-review-batching.ts",
+    "verify:attempt-projection": "npx tsx scripts/verify-attempt-summary-projection.ts",
     "verify:chat-retrieval-concurrency": "npx tsx scripts/verify-chat-retrieval-concurrency.ts",
     "verify:quiz-eligibility": "npx tsx scripts/verify-quiz-eligibility.ts",
     "verify:exam-navigation": "npx tsx scripts/verify-exam-navigation.ts",

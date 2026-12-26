@@ -124,6 +124,9 @@ jobs:
       - name: Verify review batching
         run: npm run verify:review-batching
 
+      - name: Verify attempt summary projection
+        run: npm run verify:attempt-projection
+
       - name: Verify chat retrieval concurrency
         run: npm run verify:chat-retrieval-concurrency
 

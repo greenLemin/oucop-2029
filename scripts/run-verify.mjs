@@ -271,6 +271,12 @@ const OFFLINE_CHECKS = [
     args: ["scripts/verify-review-batching.ts"],
   },
   {
+    name: "verify:attempt-projection",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-attempt-summary-projection.ts"],
+  },
+  {
     name: "verify:chat-retrieval-concurrency",
     phase: "Phase 1 (offline)",
     bin: "tsx",

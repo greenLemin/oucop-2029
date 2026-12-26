@@ -1,0 +1,602 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+import { build } from "esbuild";
+import type { AttemptState, AttemptSummary, CourseData, CourseReadiness, Question, VersionActivity } from "../lib/finals/types";
+
+const root = process.cwd();
+const course = "pharmacy-practice-iii";
+const fullCourseData = JSON.parse(
+  await readFile(path.join(root, "data", `${course}.json`), "utf8"),
+) as CourseData;
+
+const sampleQuestions: Question[] = (
+  fullCourseData.drills?.length
+    ? fullCourseData.drills
+    : Object.values(fullCourseData.exams).flat()
+).slice(0, 10);
+assert.ok(sampleQuestions.length >= 10, "Expected at least 10 sample questions in course data");
+
+type LoggedStudyBatch = {
+  queries: string[];
+  responseBytes: number;
+  responseText: string;
+  results: { results: Record<string, unknown>[]; meta: { changes: number }; success: boolean }[];
+};
+
+const batchLog: LoggedStudyBatch[] = [];
+const pg = new PGlite();
+
+const studyMigration = await readFile(
+  path.join(root, "supabase/migrations/202612180002_study.sql"),
+  "utf8",
+);
+const batchMigration = await readFile(
+  path.join(root, "supabase/migrations/202612180007_ai_admission_and_study_batch.sql"),
+  "utf8",
+);
+await pg.exec(`
+  CREATE ROLE anon;
+  CREATE ROLE authenticated;
+  CREATE ROLE service_role;
+`);
+await pg.exec(studyMigration);
+await pg.exec(batchMigration);
+
+const rawJsonParse = JSON.parse;
+let attemptStateParseCount = 0;
+
+function withParseCounter<T>(fn: () => Promise<T>): Promise<{ result: T; parses: number }> {
+  attemptStateParseCount = 0;
+  const patchedParse: typeof JSON.parse = function patchedJsonParse(
+    text: string,
+    reviver?: (this: unknown, key: string, value: unknown) => unknown,
+  ) {
+    if (typeof text === "string" && text.startsWith("{") && text.includes('"questionIds"')) {
+      attemptStateParseCount += 1;
+    }
+    return rawJsonParse.call(JSON, text, reviver);
+  };
+  JSON.parse = patchedParse;
+  return fn().then(
+    (result) => {
+      JSON.parse = rawJsonParse;
+      return { result, parses: attemptStateParseCount };
+    },
+    (error) => {
+      JSON.parse = rawJsonParse;
+      throw error;
+    },
+  );
+}
+
+const originalFetch = globalThis.fetch;
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  if (url.startsWith("https://fixture.supabase.co/rest/v1/rpc/study_batch")) {
+    const body = rawJsonParse(String(init?.body ?? "{}")) as {
+      statements: { query: string; args: unknown[] }[];
+    };
+    const res = await pg.query<{ out: LoggedStudyBatch["results"] }>(
+      "select public.study_batch($1::jsonb) as out",
+      [JSON.stringify(body.statements)],
+    );
+    const results = res.rows[0]?.out ?? [];
+    const responseText = JSON.stringify(results);
+    batchLog.push({
+      queries: body.statements.map((s) => s.query),
+      responseBytes: Buffer.byteLength(responseText, "utf8"),
+      responseText,
+      results,
+    });
+    return new Response(responseText, {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  if (url.startsWith("https://fixture.supabase.co/rest/v1/practice_questions")) {
+    const parsedUrl = new URL(url);
+    const versionParam = parsedUrl.searchParams.get("version");
+    const targetVersion = versionParam?.startsWith("eq.") ? versionParam.slice(3) : undefined;
+    const rows = Object.entries(fullCourseData.exams)
+      .filter(([v]) => !targetVersion || v === targetVersion)
+      .flatMap(([v, questions]) => questions.map((payload) => ({ version: v, payload })));
+    return new Response(JSON.stringify(rows), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }
+  return originalFetch(input, init);
+}) as typeof fetch;
+
+const bundled = await build({
+  stdin: {
+    contents: `
+      export {
+        launcherReadiness,
+        latestLauncherPractice,
+        latestCoursePractice,
+        latestOpen,
+        listAttempts,
+      } from "./lib/finals/attempts";
+      export { db } from "./lib/finals/db";
+    `,
+    resolveDir: root,
+    loader: "ts",
+  },
+  bundle: true,
+  write: false,
+  format: "esm",
+  platform: "node",
+  absWorkingDir: root,
+  plugins: [
+    {
+      name: "attempt-projection-fixture",
+      setup(builder) {
+        builder.onResolve({ filter: /^cloudflare:workers$/ }, () => ({
+          path: "cloudflare:workers",
+          namespace: "fixture",
+        }));
+        builder.onLoad({ filter: /^cloudflare:workers$/, namespace: "fixture" }, () => ({
+          contents: `
+            export const env = {
+              SUPABASE_URL: "https://fixture.supabase.co",
+              SUPABASE_SECRET_KEY: "fixture-secret-key",
+              SUPABASE_PUBLISHABLE_KEY: "fixture-publishable-key",
+            };
+          `,
+          loader: "js",
+        }));
+      },
+    },
+  ],
+});
+
+const tempDir = await mkdtemp(path.join(tmpdir(), "attempt-projection-"));
+const bundlePath = path.join(tempDir, "bundle.mjs");
+await writeFile(bundlePath, bundled.outputFiles[0].text, "utf8");
+
+type Scope = { user: string; course: string; data: CourseData };
+type BundleApi = {
+  launcherReadiness: (user: string) => Promise<Record<string, CourseReadiness>>;
+  latestLauncherPractice: (user: string) => Promise<{
+    course: string;
+    courseTitle: string;
+    attempt: AttemptSummary;
+    serverTime: number;
+  } | null>;
+  latestCoursePractice: (scope: Scope) => Promise<{
+    open: AttemptSummary | null;
+    expired: AttemptSummary | null;
+    versions: VersionActivity[];
+  }>;
+  latestOpen: (scope: Scope) => Promise<AttemptSummary | null>;
+  listAttempts: (scope: Scope, offset?: number) => Promise<{
+    attempts: AttemptSummary[];
+    more: boolean;
+  }>;
+  db: () => {
+    prepare: (sql: string) => {
+      bind: (...args: unknown[]) => {
+        all: <T = Record<string, unknown>>() => Promise<{ results: T[] }>;
+        first: <T = Record<string, unknown>>() => Promise<T | null>;
+      };
+    };
+  };
+};
+
+const api = (await import(bundlePath)) as BundleApi;
+
+function makeDrillState(questions: Question[], answeredCount: number): AttemptState {
+  const answers: AttemptState["answers"] = {};
+  const requiredFields: Record<string, string[]> = {};
+  for (let i = 0; i < questions.length; i += 1) {
+    const q = questions[i];
+    requiredFields[q.id] = q.fields?.map((f) => f.id) ?? [];
+    if (i < answeredCount) {
+      if (q.fields?.length) {
+        answers[q.id] = Object.fromEntries(q.fields.map((f) => [f.id, f.expected]));
+      } else {
+        answers[q.id] = q.answer ?? "A";
+      }
+    }
+  }
+  return {
+    questionIds: questions.map((q) => q.id),
+    answers,
+    flags: questions.slice(0, 3).map((q) => q.id),
+    checked: questions.slice(0, 5).map((q) => q.id),
+    cursor: 2,
+    requiredFields,
+    snapshot: questions,
+    gradingRevisions: Object.fromEntries(questions.map((q) => [q.id, "rev-1"])),
+  };
+}
+
+async function measure<T>(fn: () => Promise<T>) {
+  batchLog.length = 0;
+  const { result, parses } = await withParseCounter(fn);
+  const batches = batchLog.map((b) => ({ ...b }));
+  const totalBytes = batches.reduce((sum, b) => sum + b.responseBytes, 0);
+  return { result, parses, batches, totalBytes };
+}
+
+function assertNoStrippedKeys(batches: LoggedStudyBatch[], label: string) {
+  for (const batch of batches) {
+    for (const stmt of batch.results) {
+      for (const row of stmt.results) {
+        if (typeof row.state !== "string") continue;
+        const parsed = rawJsonParse(row.state) as Record<string, unknown>;
+        for (const forbidden of ["snapshot", "flags", "checked", "gradingRevisions"]) {
+          assert.equal(
+            Object.hasOwn(parsed, forbidden),
+            false,
+            `${label}: stripped state must not contain "${forbidden}"`,
+          );
+        }
+      }
+    }
+  }
+}
+
+try {
+  const userId = "bench-user";
+  const scope: Scope = { user: userId, course, data: fullCourseData };
+  const now = Date.now();
+
+  // Seed 31 submitted drill attempts with embedded Question[] snapshots so listAttempts returns 30 + more=true.
+  for (let i = 0; i < 31; i += 1) {
+    const answered = (i % 10) + 1;
+    const score = Math.min(answered, 8);
+    const state = makeDrillState(sampleQuestions, answered);
+    const ts = now - (40 - i) * 60_000;
+    await pg.query(
+      `INSERT INTO study.finals_attempts
+        (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id)
+       VALUES ($1, $2, $3, NULL, $4, 'study', $5, $6, NULL, $7, $8, 1, $9, NULL)`,
+      [
+        `drill-submitted-${String(i).padStart(2, "0")}`,
+        userId,
+        course,
+        `Mixed practice #${i + 1}`,
+        ts - 30_000,
+        ts,
+        ts,
+        score,
+        JSON.stringify(state),
+      ],
+    );
+  }
+
+  // Seed 1 open drill attempt with embedded snapshot (for latestOpen & latestLauncherPractice).
+  const openState = makeDrillState(sampleQuestions, 4);
+  await pg.query(
+    `INSERT INTO study.finals_attempts
+      (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id)
+     VALUES ($1, $2, $3, NULL, $4, 'study', $5, $6, $7, NULL, NULL, 1, $8, NULL)`,
+    [
+      "drill-open-latest",
+      userId,
+      course,
+      "Mixed practice (open)",
+      now - 10_000,
+      now - 5_000,
+      now + 3_600_000,
+      JSON.stringify(openState),
+    ],
+  );
+
+  // Seed a due review item for launcherReadiness.
+  await pg.query(
+    `INSERT INTO study.finals_review_state
+      (user_id, course, question_id, attempt_id, missed, flagged, due_at, streak, due_from_flag)
+     VALUES ($1, $2, $3, $4, 1, 0, $5, 0, 0)`,
+    [userId, course, sampleQuestions[0].id, "drill-submitted-30", now - 1_000],
+  );
+
+  // --- Baseline measurements (pre-patch SQL & double-parse behavior) ---
+  const baselineReadiness = await measure(async () => {
+    const dueRows = await api.db()
+      .prepare(`SELECT course, COUNT(*) AS due FROM finals_review_state
+        WHERE user_id=? AND course IN (?) AND due_at IS NOT NULL AND due_at<=? GROUP BY course`)
+      .bind(userId, course, now)
+      .all<{ course: string; due: number | string }>();
+    const latestRows = await api.db()
+      .prepare(`SELECT course, score, state FROM (
+        SELECT course, score, state, ROW_NUMBER() OVER (
+          PARTITION BY course ORDER BY submitted_at DESC, id DESC
+        ) AS rank FROM finals_attempts
+        WHERE user_id=? AND submitted_at IS NOT NULL AND score IS NOT NULL AND course IN (?)
+      ) AS latest WHERE rank=1`)
+      .bind(userId, course)
+      .all<{ course: string; score: number | string; state: string }>();
+    const out: Record<string, CourseReadiness> = {};
+    for (const row of dueRows.results) {
+      const due = Number(row.due) || 0;
+      if (due > 0) out[row.course] = { due, latestPercent: null };
+    }
+    for (const row of latestRows.results) {
+      const parsed = JSON.parse(row.state) as Partial<AttemptState>;
+      const total = Array.isArray(parsed.questionIds) ? parsed.questionIds.length : 0;
+      if (total <= 0) continue;
+      out[row.course] = { due: out[row.course]?.due ?? 0, latestPercent: Math.round((Number(row.score) / total) * 100) };
+    }
+    return out;
+  });
+
+  const baselineLauncherPractice = await measure(async () => {
+    const row = await api.db()
+      .prepare(`SELECT *, course FROM finals_attempts WHERE user_id=? AND submitted_at IS NULL
+        AND (deadline IS NULL OR deadline>?) AND course IN (?) ORDER BY updated_at DESC, id DESC LIMIT 1`)
+      .bind(userId, now, course)
+      .first<Record<string, unknown>>();
+    if (row && typeof row.state === "string") JSON.parse(row.state);
+    return row;
+  });
+
+  const baselineCoursePractice = await measure(async () => {
+    const open = await api.db()
+      .prepare(`SELECT * FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NULL
+        AND (deadline IS NULL OR deadline>?) ORDER BY updated_at DESC, id DESC LIMIT 1`)
+      .bind(userId, course, now)
+      .first<Record<string, unknown>>();
+    const latestSubmitted = await api.db()
+      .prepare(`SELECT * FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
+        ORDER BY submitted_at DESC, id DESC LIMIT 1`)
+      .bind(userId, course)
+      .first<Record<string, unknown>>();
+    if (open && typeof open.state === "string") JSON.parse(open.state);
+    return { open, latestSubmitted };
+  });
+
+  // For listAttempts baseline: 30 submitted rows (offset=1 skips the 1 open row so all 30 are submitted).
+  const baselineListAttempts = await measure(async () => {
+    const records = await api.db()
+      .prepare(`SELECT * FROM finals_attempts WHERE user_id=? AND course=? ORDER BY updated_at DESC, id DESC LIMIT 31 OFFSET 1`)
+      .bind(userId, course)
+      .all<Record<string, unknown>>();
+    const attempts: AttemptSummary[] = records.results.slice(0, 30).map((row) => {
+      // Simulate baseline double parse (once in listAttempts map, once in summary).
+      const s1 = JSON.parse(String(row.state)) as AttemptState;
+      const s2 = JSON.parse(String(row.state)) as AttemptState;
+      const answered = s2.questionIds.filter((id) => {
+        const answer = s2.answers[id];
+        const fields = s2.requiredFields?.[id];
+        return fields?.length
+          ? typeof answer === "object" && fields.every((field) => answer[field]?.trim())
+          : typeof answer === "string";
+      }).length;
+      return {
+        id: String(row.id),
+        version: (row.version as string | null) ?? null,
+        customExamId: (row.custom_exam_id as string | null) ?? null,
+        kind: row.custom_exam_id ? "ai" : row.version ? "premade" : "drill",
+        title: String(row.title),
+        mode: row.mode as "exam" | "study",
+        createdAt: Number(row.created_at),
+        updatedAt: Number(row.updated_at),
+        deadline: row.deadline === null ? null : Number(row.deadline),
+        submittedAt: row.submitted_at === null ? null : Number(row.submitted_at),
+        score: row.score === null ? null : Number(row.score),
+        total: s1.questionIds.length,
+        answered,
+      };
+    });
+    return { attempts, more: records.results.length > 30 };
+  });
+
+  // --- Patched measurements ---
+  const patchedReadiness = await measure(() => api.launcherReadiness(userId));
+  const patchedLauncherPractice = await measure(() => api.latestLauncherPractice(userId));
+  const patchedLatestOpen = await measure(() => api.latestOpen(scope));
+  const patchedCoursePractice = await measure(() => api.latestCoursePractice(scope));
+  const patchedListAttempts = await measure(() => api.listAttempts(scope, 1));
+
+  // 1. Verify exact functional parity.
+  assert.deepEqual(patchedReadiness.result, baselineReadiness.result, "launcherReadiness output mismatch");
+  assert.ok(patchedLauncherPractice.result, "latestLauncherPractice should return open attempt");
+  assert.equal(patchedLauncherPractice.result.course, course);
+  assert.equal(patchedLauncherPractice.result.attempt.id, "drill-open-latest");
+  assert.equal(patchedLauncherPractice.result.attempt.total, 10);
+  assert.equal(patchedLauncherPractice.result.attempt.answered, 4);
+
+  assert.ok(patchedLatestOpen.result, "latestOpen should return open attempt");
+  assert.deepEqual(patchedLatestOpen.result, patchedLauncherPractice.result.attempt);
+
+  assert.equal(patchedCoursePractice.result.expired, null, "non-expired latestSubmitted must yield expired=null");
+  assert.deepEqual(patchedCoursePractice.result.open, patchedLatestOpen.result);
+
+  assert.equal(patchedListAttempts.result.attempts.length, 30);
+  assert.equal(patchedListAttempts.result.more, true);
+  assert.deepEqual(patchedListAttempts.result, baselineListAttempts.result, "listAttempts output mismatch");
+
+  // 2. Verify launcherReadiness never selects state and never calls JSON.parse.
+  assert.equal(patchedReadiness.parses, 0, "launcherReadiness must not call JSON.parse");
+  for (const batch of patchedReadiness.batches) {
+    for (const stmt of batch.results) {
+      for (const row of stmt.results) {
+        assert.equal(Object.hasOwn(row, "state"), false, "launcherReadiness must not select state");
+      }
+    }
+  }
+
+  // 3. Verify latestCoursePractice transfers zero state bytes for non-expired latestSubmitted.
+  const latestSubmittedBatch = patchedCoursePractice.batches.find((b) =>
+    b.queries.some((q) => q.includes("ORDER BY submitted_at DESC, id DESC LIMIT 1")),
+  );
+  assert.ok(latestSubmittedBatch, "expected latestSubmitted query in latestCoursePractice");
+  const submittedRow = latestSubmittedBatch.results[0]?.results[0];
+  assert.ok(submittedRow, "expected latestSubmitted row");
+  assert.equal(Object.hasOwn(submittedRow, "state"), false, "latestSubmitted must not transfer state when not expired");
+  assert.deepEqual(
+    Object.keys(submittedRow).sort(),
+    ["deadline", "id", "submitted_at"],
+    "latestSubmitted must select only id, deadline, submitted_at",
+  );
+
+  // 4. Verify stripped JSON projection excludes snapshot/flags/checked/gradingRevisions.
+  assertNoStrippedKeys(patchedLatestOpen.batches, "latestOpen");
+  assertNoStrippedKeys(patchedLauncherPractice.batches, "latestLauncherPractice");
+  assertNoStrippedKeys(patchedCoursePractice.batches, "latestCoursePractice");
+  assertNoStrippedKeys(patchedListAttempts.batches, "listAttempts");
+
+  // 5. Verify listAttempts parses at most once per row (30 vs 60 baseline).
+  assert.equal(baselineListAttempts.parses, 60, "baseline should double-parse 30 submitted rows");
+  assert.ok(
+    patchedListAttempts.parses <= 30,
+    `listAttempts must parse at most once per row (got ${patchedListAttempts.parses})`,
+  );
+
+  // 6. Verify >= 70% PostgREST payload byte reduction across all four queries.
+  const comparisons = [
+    { name: "launcherReadiness", baseline: baselineReadiness.totalBytes, patched: patchedReadiness.totalBytes },
+    { name: "latestLauncherPractice", baseline: baselineLauncherPractice.totalBytes, patched: patchedLauncherPractice.totalBytes },
+    { name: "latestCoursePractice", baseline: baselineCoursePractice.totalBytes, patched: patchedCoursePractice.totalBytes },
+    { name: "listAttempts", baseline: baselineListAttempts.totalBytes, patched: patchedListAttempts.totalBytes },
+  ];
+  for (const item of comparisons) {
+    const reduction = (item.baseline - item.patched) / item.baseline;
+    console.log(
+      `[bench] ${item.name}: ${item.baseline}B -> ${item.patched}B (-${(reduction * 100).toFixed(1)}%)`,
+    );
+    assert.ok(
+      reduction >= 0.7,
+      `${item.name} byte reduction ${(reduction * 100).toFixed(1)}% is below 70% target`,
+    );
+  }
+  console.log(
+    `[bench] listAttempts JSON.parse calls (30 submitted rows): ${baselineListAttempts.parses} -> ${patchedListAttempts.parses}`,
+  );
+
+  // 7. Edge case: expired latestCoursePractice fetches full AttemptRow, reconciles score, and preserves snapshot/flags/checked.
+  const expiredState = makeDrillState(sampleQuestions, 10);
+  const expiredDeadline = now - 5_000;
+  const expiredSubmittedAt = now - 1_000;
+  await pg.query(
+    `INSERT INTO study.finals_attempts
+      (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id)
+     VALUES ($1, $2, $3, NULL, $4, 'exam', $5, $6, $7, $8, NULL, 1, $9, NULL)`,
+    [
+      "drill-expired-latest",
+      userId,
+      course,
+      "Timed drill (expired)",
+      now - 60_000,
+      expiredSubmittedAt,
+      expiredDeadline,
+      expiredSubmittedAt,
+      JSON.stringify(expiredState),
+    ],
+  );
+  const expiredCheck = await measure(() => api.latestCoursePractice(scope));
+  assert.ok(expiredCheck.result.expired, "expired latestSubmitted must populate expired summary");
+  assert.equal(expiredCheck.result.expired.id, "drill-expired-latest");
+  assert.equal(expiredCheck.result.expired.score, 10, "expired attempt with null score must be reconciled via snapshot");
+  assert.equal(expiredCheck.result.expired.total, 10);
+  assert.equal(expiredCheck.result.expired.answered, 10);
+
+  // Verify DB state was NOT stripped during reconcileScore.
+  const expiredDbRow = await pg.query<{ state: string }>(
+    `SELECT state FROM study.finals_attempts WHERE id = $1`,
+    ["drill-expired-latest"],
+  );
+  const expiredDbState = rawJsonParse(expiredDbRow.rows[0].state) as AttemptState;
+  assert.equal(expiredDbState.snapshot?.length, 10, "reconcileScore must preserve snapshot in DB");
+  assert.equal(expiredDbState.flags.length, 3, "reconcileScore must preserve flags in DB");
+  assert.equal(expiredDbState.checked.length, 5, "reconcileScore must preserve checked in DB");
+
+  // 8. Edge case: listAttempts reconciles a submitted row with score=null via find() without clobbering snapshot/flags/checked.
+  const nullScoreState = makeDrillState(sampleQuestions, 7);
+  await pg.query(
+    `INSERT INTO study.finals_attempts
+      (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id)
+     VALUES ($1, $2, $3, NULL, $4, 'study', $5, $6, NULL, $7, NULL, 1, $8, NULL)`,
+    [
+      "drill-null-score",
+      userId,
+      course,
+      "Needs score repair",
+      now - 500,
+      now + 10_000,
+      now + 10_000,
+      JSON.stringify(nullScoreState),
+    ],
+  );
+  const repairedPage = await api.listAttempts(scope, 0);
+  const repairedSummary = repairedPage.attempts.find((a) => a.id === "drill-null-score");
+  assert.ok(repairedSummary, "repaired attempt must appear in listAttempts");
+  assert.equal(repairedSummary.score, 7, "null-score drill must reconcile score from full snapshot");
+  assert.equal(repairedSummary.answered, 7);
+
+  const repairedDbRow = await pg.query<{ state: string }>(
+    `SELECT state FROM study.finals_attempts WHERE id = $1`,
+    ["drill-null-score"],
+  );
+  const repairedDbState = rawJsonParse(repairedDbRow.rows[0].state) as AttemptState;
+  assert.equal(repairedDbState.snapshot?.length, 10, "listAttempts repair must preserve snapshot in DB");
+  assert.equal(repairedDbState.flags.length, 3, "listAttempts repair must preserve flags in DB");
+  assert.equal(repairedDbState.checked.length, 5, "listAttempts repair must preserve checked in DB");
+
+  // 9. Edge case: legacy attempt without requiredFields uses loadResolveQuestions fallback.
+  const firstVersion = Object.keys(fullCourseData.exams)[0];
+  const versionQuestions = fullCourseData.exams[firstVersion].slice(0, 3);
+  const legacyState: AttemptState = {
+    questionIds: versionQuestions.map((q) => q.id),
+    answers: {
+      [versionQuestions[0].id]: versionQuestions[0].fields?.length
+        ? Object.fromEntries(versionQuestions[0].fields.map((f) => [f.id, f.expected]))
+        : (versionQuestions[0].answer ?? "A"),
+    },
+    flags: [],
+    checked: [],
+    cursor: 0,
+  };
+  await pg.query(
+    `INSERT INTO study.finals_attempts
+      (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id)
+     VALUES ($1, $2, $3, $4, $5, 'study', $6, $7, NULL, $8, 1, 1, $9, NULL)`,
+    [
+      "legacy-no-required-fields",
+      userId,
+      course,
+      firstVersion,
+      "Legacy premade attempt",
+      now - 400,
+      now + 20_000,
+      now + 20_000,
+      JSON.stringify(legacyState),
+    ],
+  );
+  const legacyPage = await api.listAttempts(scope, 0);
+  const legacySummary = legacyPage.attempts.find((a) => a.id === "legacy-no-required-fields");
+  assert.ok(legacySummary, "legacy attempt must appear in listAttempts");
+  assert.equal(legacySummary.total, 3);
+  assert.equal(legacySummary.answered, 1, "legacy attempt without requiredFields must fall back to loadResolveQuestions");
+
+  // 10. Edge case: launcherReadiness handles non-array questionIds gracefully.
+  await pg.query(
+    `INSERT INTO study.finals_attempts
+      (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id)
+     VALUES ($1, $2, $3, NULL, 'Malformed state', 'study', $4, $5, NULL, $6, 5, 1, $7, NULL)`,
+    [
+      "malformed-question-ids",
+      "malformed-user",
+      course,
+      now - 1000,
+      now,
+      now,
+      JSON.stringify({ questionIds: null, answers: {} }),
+    ],
+  );
+  const malformedReadiness = await api.launcherReadiness("malformed-user");
+  assert.deepEqual(malformedReadiness, {}, "non-array questionIds must project total=0 and skip course");
+
+  console.log("Attempt summary projection & expiry-guard verification passed.");
+} finally {
+  JSON.parse = rawJsonParse;
+  globalThis.fetch = originalFetch;
+  await pg.close();
+  await rm(tempDir, { recursive: true, force: true });
+}

@@ -33,6 +33,7 @@ type Start = {
   sourceAttemptId?: string; reviewFilter?: ReviewFilter; calculationFocus?: string;
 };
 const FINAL_SYNC_MS = 2000;
+const ATTEMPT_SUMMARY_COLUMNS = `id, version, custom_exam_id, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, (state::jsonb - 'snapshot' - 'flags' - 'checked' - 'gradingRevisions')::text AS state`;
 
 type Save = { finalSync?: boolean; id: string; revision: number; qid?: string; answer?: Answer; flagged?: boolean; cursor?: number; check?: boolean };
 
@@ -40,8 +41,8 @@ function parse(row: AttemptRow): AttemptState {
   return JSON.parse(row.state) as AttemptState;
 }
 
-async function summary(row: AttemptRow, course: string, data: CourseData): Promise<AttemptSummary> {
-  const state = parse(row);
+async function summary(row: AttemptRow, course: string, data: CourseData, parsedState?: AttemptState): Promise<AttemptSummary> {
+  const state = parsedState ?? parse(row);
   return {
     id: row.id, version: row.version, customExamId: row.custom_exam_id,
     kind: row.custom_exam_id ? "ai" : row.version ? "premade" : "drill",
@@ -166,24 +167,30 @@ export async function getAttempt(scope: Scope, id: string) {
 
 export async function listAttempts(scope: Scope, offset = 0) {
   await finalizeExpired(scope);
-  const records = await db().prepare("SELECT * FROM finals_attempts WHERE user_id=? AND course=? ORDER BY updated_at DESC, id DESC LIMIT 31 OFFSET ?")
+  const records = await db().prepare(`SELECT ${ATTEMPT_SUMMARY_COLUMNS} FROM finals_attempts WHERE user_id=? AND course=? ORDER BY updated_at DESC, id DESC LIMIT 31 OFFSET ?`)
     .bind(scope.user, scope.course, offset).all<AttemptRow>();
   const corrections = await loadQuestionCorrections(scope);
   const rows = await Promise.all(records.results.slice(0, 30).map(async (row) => {
-    if (row.submitted_at === null) return row;
+    if (row.submitted_at === null) return { row };
     const state = parse(row);
     const affected = state.questionIds.some((id) => corrections.has(id) ||
       (scope.course === publicHealthRepair.course && id === publicHealthRepair.questionId));
-    if (!affected && row.score !== null) return row;
-    const grading = await applyQuestionCorrections(scope, await originalQuestions(scope, row, state), corrections);
-    return reconcileScore(scope, row, grading);
+    if (!affected && row.score !== null) return { row, state };
+    const fullRow = await find(scope, row.id);
+    if (!fullRow) return { row, state };
+    const fullState = parse(fullRow);
+    const grading = await applyQuestionCorrections(scope, await originalQuestions(scope, fullRow, fullState), corrections);
+    return { row: await reconcileScore(scope, fullRow, grading), state: fullState };
   }));
-  return { attempts: await Promise.all(rows.map((row) => summary(row, scope.course, scope.data))), more: records.results.length > 30 };
+  return {
+    attempts: await Promise.all(rows.map(({ row, state }) => summary(row, scope.course, scope.data, state))),
+    more: records.results.length > 30,
+  };
 }
 
 export async function latestOpen(scope: Scope) {
   const row = await db().prepare(`
-    SELECT * FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NULL
+    SELECT ${ATTEMPT_SUMMARY_COLUMNS} FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NULL
     AND (deadline IS NULL OR deadline>?) ORDER BY updated_at DESC, id DESC LIMIT 1
   `).bind(scope.user, scope.course, Date.now()).first<AttemptRow>();
   return row ? summary(row, scope.course, scope.data) : null;
@@ -201,8 +208,8 @@ export async function latestCoursePractice(scope: Scope) {
   await finalizeExpired(scope);
   const [open, latestSubmitted, versions] = await Promise.all([
     latestOpen(scope),
-    db().prepare(`SELECT * FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
-      ORDER BY submitted_at DESC, id DESC LIMIT 1`).bind(scope.user, scope.course).first<AttemptRow>(),
+    db().prepare(`SELECT id, deadline, submitted_at FROM finals_attempts WHERE user_id=? AND course=? AND submitted_at IS NOT NULL
+      ORDER BY submitted_at DESC, id DESC LIMIT 1`).bind(scope.user, scope.course).first<Pick<AttemptRow, "id" | "deadline" | "submitted_at">>(),
     // One link per booklet, without fetching the answer snapshots or paginating history.
     db().prepare(LATEST_COURSE_PRACTICE_VERSIONS_SQL)
       .bind(scope.user, scope.course, Date.now())
@@ -215,10 +222,14 @@ export async function latestCoursePractice(scope: Scope) {
         return null;
       }),
   ]);
-  const expired = latestSubmitted?.deadline != null && latestSubmitted.submitted_at != null &&
-    latestSubmitted.submitted_at >= latestSubmitted.deadline
-    ? await summary(await reconcileScore(scope, latestSubmitted), scope.course, scope.data)
-    : null;
+  let expired: AttemptSummary | null = null;
+  if (latestSubmitted?.deadline != null && latestSubmitted.submitted_at != null &&
+    latestSubmitted.submitted_at >= latestSubmitted.deadline) {
+    const expiredRow = await find(scope, latestSubmitted.id);
+    if (expiredRow) {
+      expired = await summary(await reconcileScore(scope, expiredRow), scope.course, scope.data);
+    }
+  }
   return { open, expired, versions: versions?.results ?? [] };
 }
 
@@ -231,7 +242,7 @@ export async function latestLauncherResult(user: string) {
 
 export async function latestLauncherPractice(user: string) {
   const placeholders = activeCourses.map(() => "?").join(", ");
-  const row = await db().prepare(`SELECT *, course FROM finals_attempts WHERE user_id=? AND submitted_at IS NULL
+  const row = await db().prepare(`SELECT ${ATTEMPT_SUMMARY_COLUMNS}, course FROM finals_attempts WHERE user_id=? AND submitted_at IS NULL
     AND (deadline IS NULL OR deadline>?) AND course IN (${placeholders}) ORDER BY updated_at DESC, id DESC LIMIT 1`)
     .bind(user, Date.now(), ...activeCourses.map(({ id }) => id)).first<AttemptRow & { course: string }>();
   if (!row) return null;
@@ -249,13 +260,17 @@ export async function launcherReadiness(user: string): Promise<Record<string, Co
       WHERE user_id=? AND course IN (${placeholders}) AND due_at IS NOT NULL AND due_at<=?
       GROUP BY course`)
       .bind(user, ...ids, now).all<{ course: string; due: number | string }>(),
-    db().prepare(`SELECT course, score, state FROM (
+    db().prepare(`SELECT course, score,
+      CASE WHEN jsonb_typeof(state::jsonb -> 'questionIds') = 'array'
+        THEN jsonb_array_length(state::jsonb -> 'questionIds')
+        ELSE 0 END AS total
+    FROM (
       SELECT course, score, state, ROW_NUMBER() OVER (
         PARTITION BY course ORDER BY submitted_at DESC, id DESC
       ) AS rank FROM finals_attempts
       WHERE user_id=? AND submitted_at IS NOT NULL AND score IS NOT NULL AND course IN (${placeholders})
     ) AS latest WHERE rank=1`)
-      .bind(user, ...ids).all<{ course: string; score: number | string; state: string }>(),
+      .bind(user, ...ids).all<{ course: string; score: number | string; total: number | string }>(),
   ]);
   const readiness: Record<string, CourseReadiness> = {};
   for (const row of dueRows.results) {
@@ -263,13 +278,7 @@ export async function launcherReadiness(user: string): Promise<Record<string, Co
     if (due > 0) readiness[row.course] = { due, latestPercent: null };
   }
   for (const row of latestRows.results) {
-    let total = 0;
-    try {
-      const state = JSON.parse(row.state) as Partial<AttemptState>;
-      total = Array.isArray(state.questionIds) ? state.questionIds.length : 0;
-    } catch {
-      total = 0;
-    }
+    const total = Number(row.total) || 0;
     if (total <= 0) continue;
     const latestPercent = Math.round((Number(row.score) / total) * 100);
     readiness[row.course] = { due: readiness[row.course]?.due ?? 0, latestPercent };
