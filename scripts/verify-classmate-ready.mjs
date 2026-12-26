@@ -1,17 +1,10 @@
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { resolveSmokeCourses, resolveTargetUrl } from "./lib/smoke-config.mjs";
 
-const base = (process.argv.find((arg) => arg.startsWith("--base-url="))?.slice(11) ||
-  "https://migration-oucop-2029.jacobalmeida200211.workers.dev").replace(/\/$/, "");
-const courses = [
-  "pharmacy-practice-iii",
-  "pharmacokinetics",
-  "pharmaceutical-biotechnology",
-  "pharmaceutical-care-i-health-module",
-  "public-health-policy",
-  "principles-of-drug-action-ii",
-];
+const base = resolveTargetUrl({ mode: "read-only" });
+const courses = resolveSmokeCourses();
 
 await Promise.all(courses.map(async course => {
   const data = JSON.parse(await readFile(new URL(`../data/${course}.json`, import.meta.url), "utf8"));
