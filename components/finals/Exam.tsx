@@ -25,9 +25,14 @@ import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
 import { feedbackModeLabel } from "@/lib/finals/feedback-mode";
 import type { Answer, Attempt, Choice, QuestionReview } from "@/lib/finals/types";
-import { attemptLink, getData, messageFrom, postData } from "./client";
-import { ConfirmDialog } from "./ConfirmDialog";
-import { ExamSaveQueue, ensureExamQueueDrained, type ExamQueueSnapshot } from "./exam-save-queue";
+import { attemptLink, getData, isTimeoutError, messageFrom, postData } from "./client";
+import { ConfirmDialog, ModalDialog } from "./ConfirmDialog";
+import {
+  ExamSaveQueue,
+  ensureExamQueueDrained,
+  shouldAutoRetryTransientSave,
+  type ExamQueueSnapshot,
+} from "./exam-save-queue";
 import { useCitationDrawer } from "./citation-drawer-context";
 import {
   EXAM_SHORTCUTS_CHANGE_EVENT,
@@ -53,6 +58,7 @@ const emptyQueueSnapshot: ExamQueueSnapshot = {
   saving: false,
   hasPending: false,
   paused: false,
+  pauseReason: null,
   checkingQid: null,
   saveStatus: "",
   error: "",
@@ -148,7 +154,7 @@ export type GuestExamTransport = {
   retryMissed?: () => Promise<void>;
   verify?: () => Promise<Attempt>;
   load: (signal?: AbortSignal) => Promise<Attempt>;
-  mutate: (body: Record<string, unknown>) => Promise<Attempt>;
+  mutate: (body: Record<string, unknown>, signal?: AbortSignal) => Promise<Attempt>;
   reportQuestion: (body: { qid: string; category: string }) => Promise<{ id: string; status: string; detail: string | null }>;
 };
 
@@ -200,7 +206,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     window.scrollBy({ top: heading.current.getBoundingClientRect().top - offset, behavior: "instant" });
   }), []);
   const summaryHeading = useRef<HTMLHeadingElement>(null);
-  const dialog = useRef<HTMLDialogElement>(null);
+  const [submitDialogOpen, setSubmitDialogOpen] = useState(false);
   const navigator = useRef<HTMLDetailsElement>(null);
   const [draft, setDraft] = useState<Draft>();
   const triedDraft = useRef<Draft | undefined>(undefined);
@@ -214,7 +220,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const expired = seconds === 0 && !submittedAt;
 
   const mutate = useCallback((body: Record<string, unknown>, signal?: AbortSignal) => guestTransport
-    ? guestTransport.mutate(body) : postData<Attempt>(course, body, signal), [course, guestTransport]);
+    ? guestTransport.mutate(body, signal) : postData<Attempt>(course, body, signal), [course, guestTransport]);
 
   useEffect(() => {
     const queue = new ExamSaveQueue({
@@ -376,7 +382,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     if (submitting || !attempt || attempt.submittedAt || gradingDeferred) return;
     setLoadError("");
     setSubmitting(true);
-    dialog.current?.close();
+    setSubmitDialogOpen(false);
     try {
       if (draft) {
         triedDraft.current = draft;
@@ -388,6 +394,12 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       }
       const drained = queueRef.current ? await queueRef.current.drain() : true;
       if (!drained) {
+        const reason = queueRef.current?.getSnapshot().error;
+        setLoadError(
+          reason
+            ? `Could not submit because pending answers were not saved: ${reason}`
+            : "Could not submit because pending answers could not be saved. Retry saving your answers and submit again.",
+        );
         return;
       }
       const latest = queueRef.current?.getAttempt() ?? attempt;
@@ -401,11 +413,15 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       setDraft(undefined);
       requestAnimationFrame(() => summaryHeading.current?.focus());
     } catch (cause) {
-      setLoadError(messageFrom(cause));
+      if (isTimeoutError(cause)) {
+        setLoadError("Submitting timed out. Your saved answers are safe — try submitting again or reload to check if it was already graded.");
+      } else {
+        setLoadError(messageFrom(cause));
+      }
     } finally {
       setSubmitting(false);
     }
-  }, [attempt, id, draft, deadline, mutate, gradingDeferred, submitting, syncClock]);
+  }, [attempt, id, draft, deadline, mutate, gradingDeferred, submitting, syncClock, setSubmitDialogOpen]);
 
   useEffect(() => {
     if (!expired || submitting || gradingDeferred && (!draft || finalSyncDraft.current === draft)) return;
@@ -430,7 +446,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           if (draft && !sameAnswer(latest.answers[draft.qid], writtenValues(draft.values)))
             setLoadError("Your last answer did not sync before time ended. The result uses your saved answers.");
           setDraft(undefined);
-          dialog.current?.close();
+          setSubmitDialogOpen(false);
           requestAnimationFrame(() => summaryHeading.current?.focus());
         }
       } catch (cause) {
@@ -446,7 +462,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     !sameAnswer(attempt.answers[draft.qid], writtenValues(draft.values)));
 
   const retryPendingSaves = useCallback(async () => {
-    if (!attempt || attempt.submittedAt || expired) return;
+    if (!attempt || attempt.submittedAt || expired || submitting || gradingDeferred) return;
     setLoadError("");
     if (draft && dirty) {
       triedDraft.current = draft;
@@ -457,7 +473,51 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       });
     }
     await queueRef.current?.retry();
-  }, [attempt, expired, draft, dirty, deadline]);
+  }, [attempt, expired, submitting, gradingDeferred, draft, dirty, deadline]);
+
+  const canAutoRetryOnline = Boolean(attempt && submittedAt === null && !expired);
+  const onlineRetryUsed = useRef(false);
+  useEffect(() => {
+    if (!canAutoRetryOnline) {
+      onlineRetryUsed.current = false;
+      return;
+    }
+    const tryOnlineRetry = () => {
+      const queue = queueRef.current;
+      if (!queue) return;
+      const online = typeof window === "undefined" ? true : window.navigator.onLine;
+      if (!shouldAutoRetryTransientSave(queue.getSnapshot(), online)) return;
+      if (onlineRetryUsed.current) return;
+      onlineRetryUsed.current = true;
+      setLoadError("");
+      void queue.retry();
+    };
+    const handleOnline = () => {
+      onlineRetryUsed.current = false;
+      tryOnlineRetry();
+    };
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, [canAutoRetryOnline]);
+
+  useEffect(() => {
+    if (!canAutoRetryOnline) return;
+    if (!queueState.hasPending || queueState.saveStatus === "Saved") {
+      onlineRetryUsed.current = false;
+      return;
+    }
+    if (onlineRetryUsed.current) return;
+    const online = typeof window === "undefined" ? true : window.navigator.onLine;
+    if (!shouldAutoRetryTransientSave(queueState, online)) return;
+    const queue = queueRef.current;
+    if (!queue) return;
+    onlineRetryUsed.current = true;
+    queueMicrotask(() => {
+      if (queueRef.current !== queue) return;
+      setLoadError("");
+      void queue.retry();
+    });
+  }, [canAutoRetryOnline, queueState]);
 
   async function retryCorrections() {
     if (submitting) return;
@@ -805,7 +865,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const nextIndex = (questions: Attempt["questions"]) =>
     attempt.questions.indexOf(questions.find(q => attempt.questions.indexOf(q) > index) ?? questions[0]);
   const checkBeforeSubmit = (questions: Attempt["questions"], filterToApply?: ActiveFilter) => {
-    if (dialog.current?.open) dialog.current.close();
+    setSubmitDialogOpen(false);
     if (filterToApply) setActiveFilter(filterToApply);
     jump(nextIndex(questions));
   };
@@ -825,6 +885,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     : isSaving ? "Saving…" : "Saved";
   const answeredPct = Math.min(100, Math.round((answered / Math.max(1, attempt.total)) * 100));
   const canRetrySave = Boolean((queueState.hasPending || dirty) && !expired && !submitted);
+  const retrySaveDisabled = queueState.saving || submitting || gradingDeferred;
   const currentStruck = struckOptions[current.id] ?? [];
 
   const metaSlot = typeof document !== "undefined" ? document.getElementById("exam-focus-meta-slot") : null;
@@ -906,7 +967,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         </>
       )}
     </div>
-    {!submitted && <button className="button secondary full" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => dialog.current?.showModal()}>Submit {isExam ? "exam" : "drill"}</button>}
+    {!submitted && <button className="button secondary full" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => setSubmitDialogOpen(true)}>Submit {isExam ? "exam" : "drill"}</button>}
   </details>;
 
   return <div className={`workspace ${styles.exam}`} style={{ marginTop: 0 }} data-shortcuts={shortcutsEnabled ? "on" : "off"}>
@@ -920,12 +981,24 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     )}
     {!submitted && hasUnifiedHeader && createPortal(
       <>
-        <span className={"save-pill" + (failedSave ? " is-error" : "")} role="status">
-          {failedSave ? <AlertCircle size={15} aria-hidden="true" /> :
-            saveLabel === "Saved" ? <CheckCircle2 size={15} aria-hidden="true" /> :
-            <span className="save-dot is-saving" aria-hidden="true" />}
-          <span>{saveLabel}</span>
-        </span>
+        <div className={"save-pill" + (failedSave ? " is-error" : "")} role="group" aria-label="Save status">
+          <span className="save-pill-status" role="status">
+            {failedSave ? <AlertCircle size={15} aria-hidden="true" /> :
+              saveLabel === "Saved" ? <CheckCircle2 size={15} aria-hidden="true" /> :
+              <span className="save-dot is-saving" aria-hidden="true" />}
+            <span>{saveLabel}</span>
+          </span>
+          {failedSave && canRetrySave && (
+            <button
+              type="button"
+              className="save-pill-retry"
+              disabled={retrySaveDisabled}
+              onClick={() => void retryPendingSaves()}
+            >
+              Retry
+            </button>
+          )}
+        </div>
         {seconds !== undefined && (
           <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
             <Clock3 size={14} aria-hidden="true" />
@@ -957,7 +1030,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           type="button"
           data-navigator-collapsed={navigatorOpen ? undefined : "true"}
           disabled={expired || gradingDeferred || submitting}
-          onClick={() => dialog.current?.showModal()}
+          onClick={() => setSubmitDialogOpen(true)}
         >
           Submit {isExam ? "exam" : "drill"}
         </button>
@@ -980,11 +1053,23 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             <span className="meta-pill">{feedbackModeLabel(attempt.mode)}</span>
           </div>
           <div className="exam-status-right">
-            <span className={"save-pill" + (failedSave ? " is-error" : "")} role="status">
-              {failedSave ? <AlertCircle size={15} aria-hidden /> :
-                <span className={"save-dot" + (isSaving ? " is-saving" : "")} aria-hidden="true" />}
-              {saveLabel}
-            </span>
+            <div className={"save-pill" + (failedSave ? " is-error" : "")} role="group" aria-label="Save status">
+              <span className="save-pill-status" role="status">
+                {failedSave ? <AlertCircle size={15} aria-hidden="true" /> :
+                  <span className={"save-dot" + (isSaving ? " is-saving" : "")} aria-hidden="true" />}
+                <span>{saveLabel}</span>
+              </span>
+              {failedSave && canRetrySave && (
+                <button
+                  type="button"
+                  className="save-pill-retry"
+                  disabled={retrySaveDisabled}
+                  onClick={() => void retryPendingSaves()}
+                >
+                  Retry
+                </button>
+              )}
+            </div>
             {seconds !== undefined && (
               <span className={seconds < 300 ? "timer urgent" : "timer"} role="timer" aria-label="Time remaining">
                 <Clock3 size={14} aria-hidden="true" />
@@ -1016,7 +1101,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               type="button"
               data-navigator-collapsed={navigatorOpen ? undefined : "true"}
               disabled={expired || gradingDeferred || submitting}
-              onClick={() => dialog.current?.showModal()}
+              onClick={() => setSubmitDialogOpen(true)}
             >
               Submit {isExam ? "exam" : "drill"}
             </button>
@@ -1072,7 +1157,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     ))}
     {error && <Notice error>{error}{" "}
       {canRetrySave
-        ? <button className="inline-action" type="button" disabled={queueState.saving} onClick={() => void retryPendingSaves()}>Retry save</button>
+        ? <button className="inline-action" type="button" disabled={retrySaveDisabled} onClick={() => void retryPendingSaves()}>Retry save</button>
         : <button className="inline-action" type="button" onClick={() => { setLoadError(""); queueRef.current?.clearError(); setReload((n) => n + 1); }}>Reload attempt</button>}
     </Notice>}
     {retryError && <Notice error>{retryError}</Notice>}
@@ -1267,7 +1352,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
             {submitted && isLastInShown &&
               <a className="button primary" href={reviewReturn}>{section === "history" ? "Back to history" : "Finish review"}</a>}
             {!submitted && (isLastInShown || !canGoNext) && (
-              <button className="button primary" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => dialog.current?.showModal()}>
+              <button className="button primary" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => setSubmitDialogOpen(true)}>
                 Submit {isExam ? "exam" : "drill"}
               </button>
             )}
@@ -1319,43 +1404,43 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
       </details>;
     })()}
 
-    <dialog ref={dialog} className="app-dialog" aria-labelledby="finish-title" closedby="any"
-      onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
-      <div className="app-dialog-head">
-        <h2 id="finish-title">Submit {isExam ? "this exam" : "this drill"}?</h2>
+    <ModalDialog
+      open={submitDialogOpen}
+      title={`Submit ${isExam ? "this exam" : "this drill"}?`}
+      locked={submitting}
+      onClose={() => { if (!submitting) setSubmitDialogOpen(false); }}
+    >
+      <p className="app-dialog-copy">
+        <strong>{answered} of {attempt.total} answered.</strong>{" "}
+        {unanswered.length || partiallyAnswered.length ? "Check unfinished answers before grading." : "Submit to grade your answers."}
+      </p>
+      <div className={styles.checklist}>
+        {unanswered.length > 0 && <button type="button" disabled={expired || submitting} onClick={() => checkBeforeSubmit(unanswered, "unanswered")}>
+          {unanswered.length} unanswered <span>Go to question {nextIndex(unanswered) + 1}</span>
+        </button>}
+        {partiallyAnswered.length > 0 && <button type="button" disabled={expired || submitting} onClick={() => checkBeforeSubmit(partiallyAnswered, "partial")}>
+          {partiallyAnswered.length} partially answered <span>Check answers</span>
+        </button>}
+        {flagged.length > 0 && <button type="button" disabled={expired || submitting} onClick={() => checkBeforeSubmit(flagged, "flagged")}>
+          {flagged.length} flagged <span>Review flags</span>
+        </button>}
+      </div>
+      <div className="app-dialog-actions">
         <button
           type="button"
-          className="icon-button ghost"
-          aria-label="Close dialog"
-          onClick={() => dialog.current?.close()}
+          className="button secondary"
+          autoFocus
+          data-autofocus=""
+          disabled={submitting}
+          onClick={() => setSubmitDialogOpen(false)}
         >
-          <X size={18} aria-hidden="true" />
+          Keep working
+        </button>
+        <button className="button primary" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => void submit()}>
+          {submitting ? "Submitting…" : `Submit ${isExam ? "exam" : "drill"}`}
         </button>
       </div>
-      <div className="app-dialog-body">
-        <p className="app-dialog-copy">
-          <strong>{answered} of {attempt.total} answered.</strong>{" "}
-          {unanswered.length || partiallyAnswered.length ? "Check unfinished answers before grading." : "Submit to grade your answers."}
-        </p>
-        <div className={styles.checklist}>
-          {unanswered.length > 0 && <button type="button" disabled={expired || submitting} onClick={() => checkBeforeSubmit(unanswered, "unanswered")}>
-            {unanswered.length} unanswered <span>Go to question {nextIndex(unanswered) + 1}</span>
-          </button>}
-          {partiallyAnswered.length > 0 && <button type="button" disabled={expired || submitting} onClick={() => checkBeforeSubmit(partiallyAnswered, "partial")}>
-            {partiallyAnswered.length} partially answered <span>Check answers</span>
-          </button>}
-          {flagged.length > 0 && <button type="button" disabled={expired || submitting} onClick={() => checkBeforeSubmit(flagged, "flagged")}>
-            {flagged.length} flagged <span>Review flags</span>
-          </button>}
-        </div>
-        <div className="app-dialog-actions">
-          <form method="dialog"><button className="button secondary" autoFocus>Keep working</button></form>
-          <button className="button primary" type="button" disabled={expired || gradingDeferred || submitting} onClick={() => void submit()}>
-            {submitting ? "Submitting…" : `Submit ${isExam ? "exam" : "drill"}`}
-          </button>
-        </div>
-      </div>
-    </dialog>
+    </ModalDialog>
 
     <ConfirmDialog
       open={Boolean(timedExitDestination)}
