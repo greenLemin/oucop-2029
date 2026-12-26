@@ -1,6 +1,6 @@
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
-import { activeCourses, drillPool, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseBank, loadCourseExam, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, reviewQuestion, versionTitle } from "./catalog";
+import { activeCourses, drillPool, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseBank, loadCourseExam, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, versionTitle } from "./catalog";
 import { calculationDrill, calculationDrillCapabilities } from "./calculation-templates";
 import { db, FinalsError } from "./db";
 import { readySet, readySets } from "./custom-store";
@@ -314,7 +314,7 @@ async function finalizeExpired(scope: Scope) {
 }
 
 type AttemptLike = Pick<AttemptRow, "id" | "version" | "custom_exam_id" | "state">;
-type HydratedAttempt = { questions: Question[]; state: AttemptState };
+type HydratedAttempt = { questions: Question[]; questionsById: ReadonlyMap<string, Question>; state: AttemptState };
 
 class ReviewLoader {
   readonly corrections: Corrections;
@@ -382,10 +382,16 @@ class ReviewLoader {
         if (!saved && options.strictCustom) throw new FinalsError("Exam questions are unavailable.", 404);
         original = saved ?? [];
       } else {
-        original = await loadResolveQuestions(this.scope.course, courseData ?? this.scope.data, state.questionIds, row.version);
+        original = courseData
+          ? resolveQuestions(courseData, state.questionIds)
+          : await loadResolveQuestions(this.scope.course, this.scope.data, state.questionIds, row.version);
       }
       const { questions } = await applyQuestionCorrections(this.scope, original, this.corrections);
-      this.attempts.set(row.id, { questions, state });
+      const questionsById = new Map<string, Question>();
+      for (const question of questions) {
+        if (!questionsById.has(question.id)) questionsById.set(question.id, question);
+      }
+      this.attempts.set(row.id, { questions, questionsById, state });
     }
   }
 
@@ -419,7 +425,7 @@ class ReviewLoader {
     if (fromRaw.length) await this.hydrateAttempts(fromRaw);
     return entries.flatMap((entry) => {
       const attempt = this.attempts.get(entry.attempt_id);
-      const question = attempt?.questions.find(({ id }) => id === entry.question_id);
+      const question = attempt?.questionsById.get(entry.question_id);
       return question && attempt ? [{ entry, question, response: attempt.state.answers[question.id], missed: !gradeAnswer(question, attempt.state.answers[question.id]) }] : [];
     });
   }

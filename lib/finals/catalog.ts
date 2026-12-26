@@ -383,8 +383,21 @@ export function drillPool(data: CourseData) {
   return questionBank(data).filter((question) => !question.archived);
 }
 
+const questionBankIndexCache = new WeakMap<CourseData, ReadonlyMap<string, Question>>();
+
+export function questionBankIndex(data: CourseData): ReadonlyMap<string, Question> {
+  const cached = questionBankIndexCache.get(data);
+  if (cached) return cached;
+  const index = new Map<string, Question>();
+  for (const question of questionBank(data)) {
+    index.set(question.id, question);
+  }
+  questionBankIndexCache.set(data, index);
+  return index;
+}
+
 export function resolveQuestions(data: CourseData, ids: string[]) {
-  const bank = new Map(questionBank(data).map((question) => [question.id, question]));
+  const bank = questionBankIndex(data);
   return ids.map((id) => {
     const question = bank.get(id);
     if (!question) throw new Error("A saved question is unavailable.");
