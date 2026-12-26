@@ -142,7 +142,16 @@ export function Materials({ course, documents }: { course: string; documents: Do
   const { openCitation, activeCitation, currentPage } = useCitationDrawer();
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState("all");
+  const [searchRetry, setSearchRetry] = useState(0);
   const [search, setSearch] = useState<{ query: string; group: string; matches: SearchMatch[]; error?: string }>();
+  const retrySearch = () => {
+    setSearch(undefined);
+    setSearchRetry((count) => count + 1);
+  };
+  const clearSearch = () => {
+    setQuery("");
+    setGroupFilter("all");
+  };
   const normalized = query.trim().toLowerCase();
   const docs = documents.filter(
     (doc) =>
@@ -172,7 +181,7 @@ export function Materials({ course, documents }: { course: string; documents: Do
       window.clearTimeout(timeout);
       controller.abort();
     };
-  }, [course, normalized, groupFilter]);
+  }, [course, normalized, groupFilter, searchRetry]);
 
   const active = search?.query === normalized && search.group === groupFilter && normalized.length >= 2 ? search : undefined;
 
@@ -234,7 +243,16 @@ export function Materials({ course, documents }: { course: string; documents: Do
             {!active ? (
               <Notice>Searching course text…</Notice>
             ) : active.error ? (
-              <Notice error>{active.error}</Notice>
+              <Notice error>
+                <span className="notice-layout">
+                  <span>{active.error}</span>
+                  <span className="notice-actions">
+                    <button className="inline-action" type="button" onClick={retrySearch}>
+                      Try again
+                    </button>
+                  </span>
+                </span>
+              </Notice>
             ) : active.matches.length ? (
               <div className="excerpt-cards">
                 {active.matches.map((match) => (
@@ -249,6 +267,9 @@ export function Materials({ course, documents }: { course: string; documents: Do
             ) : docs.length === 0 ? (
               <Empty title="No matching materials">
                 <p>Try another phrase or topic.</p>
+                <button type="button" className="button secondary small" onClick={clearSearch}>
+                  Clear search
+                </button>
               </Empty>
             ) : (
               <p className="muted" style={{ marginTop: ".5rem" }}>
@@ -261,6 +282,11 @@ export function Materials({ course, documents }: { course: string; documents: Do
         {docs.length === 0 && normalized.length < 2 && (
           <Empty title="No matching document titles">
             <p>Try a lecture topic or search for a phrase inside the PDFs.</p>
+            {(query || groupFilter !== "all") && (
+              <button type="button" className="button secondary small" onClick={clearSearch}>
+                Clear search
+              </button>
+            )}
           </Empty>
         )}
 

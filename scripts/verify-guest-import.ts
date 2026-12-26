@@ -1,20 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { registerHooks } from "node:module";
+import { register } from "node:module";
 import { gradeAnswer } from "../lib/finals/answers";
 
-registerHooks({
-  load(url, context, nextLoad) {
-    if (url.endsWith("/lib/finals/db.ts")) {
-      return {
-        shortCircuit: true,
-        format: "module",
-        source: "export function db() { throw new Error('Unexpected database call'); } export const config = {}; export class FinalsError extends Error {} export function isFinalsError() { return false; }",
-      };
-    }
-    return nextLoad(url, context);
-  },
-});
+register("./verify-guest-import-hooks.mjs", import.meta.url);
 const { applyQuestionCorrections, originalRevision } = await import("../lib/finals/question-grading");
 import { isSameGuestDrill, type GuestDrillIdentity, type StoredGuestDrill } from "../lib/finals/guest-drill-contract";
 import { guestAttemptId, isSameGuestAttempt } from "../lib/finals/guest-import-contract";
