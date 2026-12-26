@@ -1,6 +1,11 @@
 /// <reference types="vite/client" />
-import { unzipSync, strFromU8 } from "fflate";
 import { loadPdfjs } from "@/lib/finals/pdf-client-loader";
+import {
+  extractOfficeXmlEntries,
+  type OfficeKind,
+  type OfficeXmlEntry,
+} from "./office-archive";
+import type { OfficeExtractWorkerResponse } from "./office-extract.worker";
 
 type Page = {
   content: string;
@@ -8,7 +13,6 @@ type Page = {
 };
 export type ExtractionOptions = { ocr?: boolean; progress?: (message: string) => void; signal?: AbortSignal };
 const LIMIT = 25 * 1024 * 1024;
-const MAX_EXPANDED = 100 * 1024 * 1024;
 function xmlText(xml: string): string {
   const doc = new DOMParser().parseFromString(xml, "application/xml");
   if (doc.querySelector("parsererror")) throw new Error("Invalid document XML");
@@ -20,6 +24,102 @@ function xmlText(xml: string): string {
     )
     .filter(Boolean)
     .join("\n");
+}
+const YIELD_BUDGET_MS = 8;
+function yieldToEventLoop(): Promise<void> {
+  const scheduler = (
+    globalThis as {
+      scheduler?: { yield?: () => Promise<void> };
+    }
+  ).scheduler;
+  if (typeof scheduler?.yield === "function") {
+    try {
+      return scheduler.yield();
+    } catch {
+      // Fall through to a task yield when scheduler.yield is unavailable/denied.
+    }
+  }
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+class OfficeWorkerUnavailableError extends Error {
+  constructor(cause: unknown) {
+    super(
+      cause instanceof Error ? cause.message : "Document worker unavailable",
+    );
+    this.name = "OfficeWorkerUnavailableError";
+  }
+}
+let officeWorkerFactory: (() => Promise<Worker> | Worker) | null = null;
+export function __setOfficeWorkerFactoryForTest(
+  factory: (() => Promise<Worker> | Worker) | null,
+) {
+  officeWorkerFactory = factory;
+}
+async function createOfficeWorker(): Promise<Worker> {
+  if (officeWorkerFactory) return officeWorkerFactory();
+  const { default: OfficeExtractWorker } = await import(
+    "./office-extract.worker?worker"
+  );
+  return new OfficeExtractWorker();
+}
+async function extractOfficeInWorker(
+  buffer: ArrayBuffer,
+  kind: OfficeKind,
+  signal?: AbortSignal,
+): Promise<OfficeXmlEntry[] | null> {
+  signal?.throwIfAborted();
+  let worker: Worker;
+  try {
+    worker = await createOfficeWorker();
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    return null;
+  }
+  if (signal?.aborted) {
+    worker.terminate();
+    signal.throwIfAborted();
+  }
+  try {
+    return await new Promise<OfficeXmlEntry[]>((resolve, reject) => {
+      const cleanup = () => {
+        worker.onmessage = null;
+        worker.onerror = null;
+        worker.onmessageerror = null;
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      worker.onmessage = (event: MessageEvent<OfficeExtractWorkerResponse>) => {
+        cleanup();
+        const data = event.data;
+        if (data?.ok) resolve(data.entries);
+        else reject(new Error(data?.error || "Document extraction failed"));
+      };
+      worker.onerror = (event) => {
+        cleanup();
+        reject(new Error(event.message || "Document extraction failed"));
+      };
+      worker.onmessageerror = () => {
+        cleanup();
+        reject(new Error("Document extraction failed"));
+      };
+      try {
+        worker.postMessage({ buffer, kind }, [buffer]);
+      } catch (error) {
+        cleanup();
+        reject(new OfficeWorkerUnavailableError(error));
+      }
+    });
+  } catch (error) {
+    if (error instanceof OfficeWorkerUnavailableError) return null;
+    throw error;
+  } finally {
+    worker.terminate();
+  }
 }
 export async function extractDocument(file: File, options: ExtractionOptions = {}): Promise<Page[] | null> {
   options.signal?.throwIfAborted();
@@ -73,53 +173,51 @@ export async function extractDocument(file: File, options: ExtractionOptions = {
     return pages;
   }
   if (!name.endsWith(".docx") && !name.endsWith(".pptx")) return null;
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  // Inspect central directory sizes before decompression to prevent ZIP bombs.
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let total = 0,
-    entries = 0;
-  for (let i = 0; i + 46 <= bytes.length; i++)
-    if (view.getUint32(i, true) === 0x02014b50) {
-      const size = view.getUint32(i + 24, true),
-        compressed = view.getUint32(i + 20, true);
-      total += size;
-      entries++;
-      if (
-        size > MAX_EXPANDED ||
-        total > MAX_EXPANDED ||
-        entries > 5000 ||
-        (size > 1024 * 1024 && size > compressed * 200)
-      )
-        throw new Error("Document archive exceeds extraction limits");
-      i +=
-        45 +
-        view.getUint16(i + 28, true) +
-        view.getUint16(i + 30, true) +
-        view.getUint16(i + 32, true);
+  const kind: OfficeKind = name.endsWith(".docx") ? "docx" : "pptx";
+  const buffer = await file.arrayBuffer();
+  options.signal?.throwIfAborted();
+  let entries: OfficeXmlEntry[];
+  if (typeof Worker !== "undefined") {
+    const workerEntries = await extractOfficeInWorker(
+      buffer,
+      kind,
+      options.signal,
+    );
+    if (workerEntries) {
+      entries = workerEntries;
+    } else {
+      options.signal?.throwIfAborted();
+      const fallbackBuffer =
+        buffer.byteLength === 0 && file.size > 0
+          ? await file.arrayBuffer()
+          : buffer;
+      options.signal?.throwIfAborted();
+      entries = extractOfficeXmlEntries(fallbackBuffer, kind);
     }
-  if (!entries) throw new Error("Invalid document archive");
-  const zip = unzipSync(bytes, {
-    filter: (f) =>
-      name.endsWith(".docx")
-        ? f.name === "word/document.xml"
-        : /^ppt\/slides\/slide\d+\.xml$/.test(f.name),
-  });
-  if (name.endsWith(".docx")) {
-    const data = zip["word/document.xml"];
-    if (!data) throw new Error("Document text is missing");
-    return [
-      { content: xmlText(strFromU8(data)), locator: { section: "Document" } },
-    ];
+  } else {
+    entries = extractOfficeXmlEntries(buffer, kind);
   }
-  return Object.entries(zip)
-    .sort(
-      ([a], [b]) =>
-        Number(a.match(/slide(\d+)/)?.[1]) - Number(b.match(/slide(\d+)/)?.[1]),
-    )
-    .map(([path, data]) => ({
-      content: xmlText(strFromU8(data)),
-      locator: { slide: Number(path.match(/slide(\d+)/)?.[1]) },
+  if (kind === "docx") {
+    return entries.map((entry) => ({
+      content: xmlText(entry.xml),
+      locator: entry.locator,
     }));
+  }
+  const pages: Page[] = [];
+  let sliceStart = performance.now();
+  for (let i = 0; i < entries.length; i++) {
+    if (i > 0 && performance.now() - sliceStart >= YIELD_BUDGET_MS) {
+      await yieldToEventLoop();
+      options.signal?.throwIfAborted();
+      sliceStart = performance.now();
+    }
+    options.signal?.throwIfAborted();
+    pages.push({
+      content: xmlText(entries[i].xml),
+      locator: entries[i].locator,
+    });
+  }
+  return pages;
 }
 export async function videoDuration(file: File): Promise<number | undefined> {
   if (!file.type.startsWith("video/")) return undefined;

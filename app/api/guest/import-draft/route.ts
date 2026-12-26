@@ -4,7 +4,7 @@ import { validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
 import { db, errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
-import { requireGuestSameOrigin, verifyGuestBuildForImportWithToken } from "@/lib/finals/guest-ai";
+import { verifyGuestBuildForImportWithToken } from "@/lib/finals/guest-ai";
 import { stableUuidV5 } from "@/lib/finals/guest-import-utils";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +19,6 @@ async function draftId(userId: string, continuation: string) {
 
 export async function POST(request: Request) {
   try {
-    requireGuestSameOrigin(request);
     const user = await requireApiUser(request);
     const { course, continuation } = await readBoundedJson(request, {
       maxBytes: 2_000_000,
