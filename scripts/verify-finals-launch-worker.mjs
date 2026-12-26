@@ -217,16 +217,6 @@ try {
       }
     }
   }
-  const offlineTutor = await request("/api/finals/pharmacokinetics", "offline-tutor", {
-    action: "send", mode: "ask", text: "What does AUMC stand for?",
-    chatId: crypto.randomUUID(), turnId: crypto.randomUUID(), runId: crypto.randomUUID(),
-  });
-  assert.equal(offlineTutor.status, 200);
-  const tutorResult = JSON.parse((await offlineTutor.text()).trim().split("\n").at(-1)).chat.messages.at(-1);
-  assert.equal(tutorResult.status, "unavailable");
-  assert.ok(tutorResult.citations.some(({ text, source }) =>
-    /area under the first moment curve/i.test(text) && source.documentId === "l3-slides"));
-
   const homepage = await request("/");
   assert.equal(homepage.status, 200);
   const homeText = await homepage.text();

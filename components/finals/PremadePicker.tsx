@@ -131,7 +131,7 @@ export function ExamSettings({ course, version, previous, mode, minutes, suggest
           </>
         ) : completed && previous ? (
           <>
-            <a className="button primary" href={attemptLink(course, previous.id) + "&section=history&result=all"}>
+            <a className="button primary" href={attemptLink(course, previous.id, { review: true }) + "&section=history&result=all"}>
               View results
             </a>
             <button className="button secondary" type={onStart ? "button" : "submit"} disabled={busy} onClick={onStart}>

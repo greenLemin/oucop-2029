@@ -21,7 +21,7 @@ function limitFor(pool: string) {
 }
 
 export async function rateLimitDigest(namespace: string, value: string, allowGuestSigningKey = false) {
-  const secret = config.FINALS_RATE_LIMIT_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim() ||
+  const secret = config.FINALS_RATE_LIMIT_KEY?.trim() ||
     (allowGuestSigningKey ? config.FINALS_GUEST_SIGNING_KEY?.trim() : undefined);
   if (!secret) throw new FinalsError("Rate limiting unavailable.", 503);
   const body = namespace + "\0" + value;
@@ -100,7 +100,13 @@ export async function releaseProviderCall(callId: string) {
   let last: unknown;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      await db().prepare("DELETE FROM finals_ai_active WHERE call_id=?").bind(callId).run();
+      const { error } = await database().rpc("release_ai_call", {
+        p_call_id: callId,
+      });
+      if (error) {
+        console.error("release_ai_call", error.code);
+        throw Error(error.message);
+      }
       return;
     } catch (error) {
       last = error;

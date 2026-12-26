@@ -9,7 +9,17 @@ import {StudyOptions} from "./StudyOptions";
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
 import { accountSignInPath } from "@/lib/account-links";
+import { CHAT_AUTH_HEADER, CHAT_AUTH_SIGNED_IN } from "@/lib/chat/auth";
 import { courseApi, courseLink } from "@/lib/finals/links";
+import {
+  chatSignInReturnTo,
+  resolveInitialThreadId,
+} from "@/lib/chat/thread-return";
+import {
+  chatErrorFromResponse,
+  isAuthExpiredError,
+  parseChatResponse,
+} from "./chat-errors";
 import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
 import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
@@ -46,33 +56,29 @@ import type {
   Thread,
 } from "./types";
 import {
+  QUIZ_ELIGIBILITY_POLL_DELAYS_MS,
+  applyQuizEligibility,
   directSendTitle,
   isCompactionStatus,
   mergeAttachments,
   mergeFinalizedMessage,
   patchThreadAfterDirect,
+  shouldPollQuizEligibility,
   shouldReconcileDirectLocally,
   shouldReconcileWithOpen,
   upsertBranches,
 } from "./reconciliation";
+import {
+  draftKey,
+  hasDraftContent,
+  persistThreadDrafts,
+  restoreThreadDrafts,
+  type ThreadDraft,
+} from "./drafts";
 import "./chat.css";
 
 const useIsomorphicLayoutEffect =
   typeof window === "undefined" ? useEffect : useLayoutEffect;
-
-type ThreadDraft = {
-  text: string;
-  files: File[];
-  preferences: Preferences;
-  studyContext?: Message["studyContext"];
-  editing: string | null;
-  skillIds: string[];
-  sourceIds: string[];
-  evidenceOnly: boolean;
-  selectedAttachments: string[];
-};
-
-type StoredDraft = Omit<ThreadDraft, "files" | "editing">;
 
 type RetryTag =
   | "initial-threads"
@@ -99,6 +105,7 @@ type ErrorState = {
   message: string;
   tag?: RetryTag;
   retry?: RetryAction;
+  authExpired?: boolean;
 };
 
 type PendingUpload = {
@@ -130,10 +137,6 @@ type PendingSend = {
   selectedAttachmentIds: string[];
   uploads: PendingUpload[];
   threadId?: string;
-};
-
-type ApiErrorResponse = {
-  error?: string;
 };
 
 type ThreadsResponse = {
@@ -179,34 +182,8 @@ type ThreadAttachmentsResponse = {
   attachments?: AttachmentItem[];
 };
 
-function extractApiError(payload: unknown): string | undefined {
-  if (
-    typeof payload === "object" &&
-    payload !== null &&
-    "error" in payload &&
-    typeof (payload as ApiErrorResponse).error === "string" &&
-    (payload as ApiErrorResponse).error
-  ) {
-    return (payload as ApiErrorResponse).error;
-  }
-  return undefined;
-}
-
-function draftKey(id?: string | null) {
-  return id || "new";
-}
-
 function nowMs() {
   return Date.now();
-}
-
-function isDefaultPreferences(p: Preferences) {
-  return (
-    p.mode === "ask" &&
-    p.depth === "standard" &&
-    p.count === 5 &&
-    p.difficulty === "exam"
-  );
 }
 
 function sameStudyContext(
@@ -218,36 +195,38 @@ function sameStudyContext(
   return a.label === b.label && a.context === b.context;
 }
 
-function hasDraftContent(d: ThreadDraft) {
-  return Boolean(
-    d.text.trim() ||
-      d.files.length > 0 ||
-      !isDefaultPreferences(d.preferences) ||
-      d.studyContext ||
-      d.editing ||
-      d.skillIds.length > 0 ||
-      d.sourceIds.length > 0 ||
-      d.evidenceOnly ||
-      d.selectedAttachments.length > 0,
-  );
-}
-
 export function ChatDesk({
   owner,
   tutor,
+  initialThread,
   embedded = false,
   returnTo,
 }: {
   owner: boolean;
   tutor?: TutorCourse;
+  initialThread?: string;
   embedded?: boolean;
   returnTo?: string;
 }) {
   const apiBase = tutor ? courseApi(tutor.id) + "/tutor-chat" : "/api/chat";
+  const expectsSignedIn = !tutor || tutor.signedIn;
+  const chatAuthHeaders = expectsSignedIn
+    ? { [CHAT_AUTH_HEADER]: CHAT_AUTH_SIGNED_IN }
+    : undefined;
+  const withChatAuthHeaders = (headers?: HeadersInit): Headers => {
+    const next = new Headers(headers);
+    if (expectsSignedIn) next.set(CHAT_AUTH_HEADER, CHAT_AUTH_SIGNED_IN);
+    return next;
+  };
   const draftStorageKey = "p2.chat.drafts." + (tutor?.id ?? "standalone");
+  const initialThreadId = resolveInitialThreadId({
+    tutorThread: tutor?.thread,
+    initialThread,
+  });
   const courseHref = tutor ? courseLink(tutor.id) : undefined;
   const reviewHref = tutor?.attempt ? courseHref + "?attempt=" + encodeURIComponent(tutor.attempt) +
     (tutor.question ? "&question=" + encodeURIComponent(tutor.question) : "") : undefined;
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [studyContext, setStudyContext] = useState<Message["studyContext"]>();
   const [loadingContext, setLoadingContext] = useState(Boolean(tutor?.question || tutor?.focus));
   const handoff = useRef(true);
@@ -312,6 +291,7 @@ export function ChatDesk({
     useState<Checkpoint | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const quizEligibilityPolls = useRef<Set<string>>(new Set());
   const runRef = useRef<string | null>(null);
   const pendingSendRef = useRef<PendingSend | null>(null);
   const draftsRef = useRef<Map<string, ThreadDraft>>(new Map());
@@ -401,6 +381,7 @@ export function ChatDesk({
   const retryInitialRef = useRef<() => Promise<void>>(async () => {});
   const applyModelsRef = useRef<(data: ModelsResponse, preferKey?: string) => void>(() => {});
   const openRef = useRef<(id: string, switching?: boolean, keepSelection?: boolean) => Promise<Message[] | undefined>>(async () => undefined);
+  const saveCurrentDraftRef = useRef<() => void>(() => {});
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -423,14 +404,46 @@ export function ChatDesk({
     message: string,
     retry?: Omit<RetryAction, "id">,
     tag?: RetryTag,
+    authExpired = false,
   ) => {
     if (!mountedRef.current) return;
-    if (!retry || retry.tag !== "send") pendingSendRef.current = null;
+    if (authExpired || !retry || retry.tag !== "send") pendingSendRef.current = null;
     setErrorState({
       message,
-      tag: retry?.tag ?? tag,
-      retry: retry ? { ...retry, id: ++retrySeqRef.current } : undefined,
+      tag: authExpired ? undefined : (retry?.tag ?? tag),
+      retry:
+        authExpired || !retry
+          ? undefined
+          : { ...retry, id: ++retrySeqRef.current },
+      authExpired,
     });
+  };
+
+  const markSessionExpired = (message?: string) => {
+    if (!mountedRef.current) return;
+    saveCurrentDraftRef.current();
+    setSessionExpired(true);
+    reportError(
+      message || "Your session expired. Sign in to continue.",
+      undefined,
+      undefined,
+      true,
+    );
+  };
+
+  const reportCaughtError = (
+    caught: unknown,
+    retry?: Omit<RetryAction, "id">,
+    tag?: RetryTag,
+    fallbackMessage = "Request failed",
+  ) => {
+    const message =
+      caught instanceof Error && caught.message ? caught.message : fallbackMessage;
+    if (isAuthExpiredError(caught)) {
+      markSessionExpired(message);
+      return;
+    }
+    reportError(message, retry, tag);
   };
 
   const clearError = (keepPending = false) => {
@@ -440,7 +453,7 @@ export function ChatDesk({
 
   const clearErrorFor = (...tags: RetryTag[]) => {
     setErrorState((prev) => {
-      if (!prev?.tag) return prev;
+      if (!prev || prev.authExpired || !prev.tag) return prev;
       return tags.includes(prev.tag) ? null : prev;
     });
   };
@@ -455,30 +468,7 @@ export function ChatDesk({
   };
 
   const persistDrafts = () => {
-    try {
-      const serializable: Record<string, StoredDraft> = {};
-      for (const [k, d] of draftsRef.current.entries()) {
-        const stored: StoredDraft = {
-          text: d.text,
-          preferences: d.preferences,
-          studyContext: d.studyContext,
-          skillIds: d.skillIds,
-          sourceIds: d.sourceIds,
-          evidenceOnly: d.evidenceOnly,
-          selectedAttachments: d.selectedAttachments,
-        };
-        if (hasDraftContent({ ...stored, files: [], editing: null })) {
-          serializable[k] = stored;
-        }
-      }
-      if (Object.keys(serializable).length > 0) {
-        sessionStorage.setItem(draftStorageKey, JSON.stringify(serializable));
-      } else {
-        sessionStorage.removeItem(draftStorageKey);
-      }
-    } catch {
-      /* ignore storage errors */
-    }
+    persistThreadDrafts(sessionStorage, draftStorageKey, draftsRef.current);
   };
 
   const captureDraft = (): ThreadDraft => ({
@@ -501,6 +491,12 @@ export function ChatDesk({
     }
     persistDrafts();
   };
+  useEffect(() => {
+    saveCurrentDraftRef.current = () => {
+      saveDraftFor(draftKey(currentRef.current?.id));
+      draftDirtyRef.current = false;
+    };
+  });
 
   const clearDraftFor = (key: string) => {
     draftsRef.current.delete(key);
@@ -549,28 +545,16 @@ export function ChatDesk({
       try {
         const raw = sessionStorage.getItem(draftStorageKey);
         if (raw) {
-          const parsed = JSON.parse(raw) as Record<string, StoredDraft>;
-          const next = new Map<string, ThreadDraft>();
-          for (const [k, d] of Object.entries(parsed)) {
-            if (d && typeof d.text === "string") {
-              next.set(k, {
-                text: d.text,
-                files: [],
-                preferences: d.preferences ?? initialPreferences(),
-                studyContext: d.studyContext,
-                editing: null,
-                skillIds: Array.isArray(d.skillIds) ? d.skillIds : [],
-                sourceIds: Array.isArray(d.sourceIds) ? d.sourceIds : [],
-                evidenceOnly: Boolean(d.evidenceOnly),
-                selectedAttachments: Array.isArray(d.selectedAttachments)
-                  ? d.selectedAttachments
-                  : [],
-              });
-            }
-          }
+          const next = restoreThreadDrafts(raw);
           draftsRef.current = next;
           const savedNew = next.get("new");
-          if (savedNew && !tutor?.thread && !tutor?.question && !tutor?.focus) {
+          if (
+            savedNew &&
+            !initialThreadId &&
+            !tutor?.thread &&
+            !tutor?.question &&
+            !tutor?.focus
+          ) {
             if (savedNew.text) setText((prev) => prev || savedNew.text);
             if (!tutor?.mode) setPreferences(savedNew.preferences);
             if (!tutor?.documents?.length) {
@@ -589,7 +573,7 @@ export function ChatDesk({
     return () => {
       active = false;
     };
-  }, [draftStorageKey, tutor?.thread, tutor?.question, tutor?.focus, tutor?.mode, tutor?.documents?.length]);
+  }, [draftStorageKey, initialThreadId, tutor?.thread, tutor?.question, tutor?.focus, tutor?.mode, tutor?.documents?.length]);
 
   useEffect(() => {
     if (!draftsReady || !draftDirtyRef.current) return;
@@ -633,18 +617,27 @@ export function ChatDesk({
     path: string,
     options?: RequestInit,
   ): Promise<T> => {
-    if (tutor?.signedIn && (path.startsWith("/threads?") || path === "/skills"))
-      await syncGuestTutor().catch((e) => reportError((e as Error).message));
-    const r = await fetch(apiBase + path, options);
+    if (
+      tutor?.signedIn &&
+      !sessionExpired &&
+      (path.startsWith("/threads?") || path === "/skills")
+    ) {
+      await syncGuestTutor().catch((e) => reportCaughtError(e));
+    }
+    const r = await fetch(apiBase + path, {
+      ...options,
+      headers: withChatAuthHeaders(options?.headers),
+    });
     if (r.ok && tutor && !tutor.signedIn && options?.method === "POST" && (path === "/threads" || path === "/skills"))
       noteGuestTutorActivity();
-    if (!r.ok) {
-      const errBody: unknown =
-        r.status === 204 ? null : await r.json().catch(() => null);
-      throw Error(extractApiError(errBody) || "Request failed");
+    try {
+      return (await parseChatResponse(r)) as T;
+    } catch (e) {
+      if (isAuthExpiredError(e)) {
+        markSessionExpired((e as Error).message);
+      }
+      throw e;
     }
-    if (r.status === 204) return {} as T;
-    return (await r.json()) as T;
   };
 
   const jsonReq = (body: unknown): RequestInit => ({
@@ -652,6 +645,40 @@ export function ChatDesk({
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+
+  const pollQuizEligibility = async (threadId: string, messageId: string) => {
+    if (quizEligibilityPolls.current.has(messageId)) return;
+    quizEligibilityPolls.current.add(messageId);
+    try {
+      for (const delay of QUIZ_ELIGIBILITY_POLL_DELAYS_MS) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (!mountedRef.current) return;
+        try {
+          const result = await api<{
+            quizEligible?: boolean;
+            pending?: boolean;
+          }>("/threads/" + threadId + "/messages/" + messageId);
+          if (typeof result.quizEligible !== "boolean") return;
+          if (result.quizEligible) {
+            setMessages((list) =>
+              applyQuizEligibility(list, messageId, true),
+            );
+            return;
+          }
+          if (!result.pending) {
+            setMessages((list) =>
+              applyQuizEligibility(list, messageId, false),
+            );
+            return;
+          }
+        } catch {
+          /* transient check failure: retry within the background window */
+        }
+      }
+    } finally {
+      quizEligibilityPolls.current.delete(messageId);
+    }
+  };
 
   useEffect(() => {
     if (!tutor) return;
@@ -701,7 +728,7 @@ export function ChatDesk({
       }
       clearErrorFor("refresh");
     } catch (e) {
-      reportError((e as Error).message, { tag: "refresh", run: () => void refresh() });
+      reportCaughtError(e, { tag: "refresh", run: () => void refresh() });
     } finally {
       setLoadingThreads(false);
     }
@@ -752,7 +779,7 @@ export function ChatDesk({
       try { setAnswers(JSON.parse(localStorage.getItem("p2.quiz."+id)??"{}")??{}); } catch {setAnswers({});}
       return d.messages as Message[];
     } catch (e) {
-      reportError((e as Error).message, {
+      reportCaughtError(e, {
         tag: "open",
         run: () => void openRef.current(id, switching, keepSelection),
       });
@@ -796,7 +823,7 @@ export function ChatDesk({
       applyModelsRef.current(d, preferKey);
       clearErrorFor("models");
     } catch (e) {
-      reportError((e as Error).message, {
+      reportCaughtError(e, {
         tag: "models",
         run: () => void loadModels(preferKey),
       });
@@ -831,10 +858,15 @@ export function ChatDesk({
     setLoadingThreads(false);
     setLoadingModels(false);
     if (failure) {
-      reportError((failure as Error).message || "Could not load chat", {
-        tag: failedTag,
-        run: () => void retryInitialRef.current(),
-      });
+      reportCaughtError(
+        failure,
+        {
+          tag: failedTag,
+          run: () => void retryInitialRef.current(),
+        },
+        undefined,
+        "Could not load chat",
+      );
     } else {
       clearErrorFor("initial-threads", "initial-models");
     }
@@ -845,6 +877,10 @@ export function ChatDesk({
 
   const readInitial=useEffectEvent(<T = Record<string, unknown>>(path:string)=>api<T>(path));
   const openSaved=useEffectEvent((id:string)=>open(id, true));
+  const reportInitialError = useEffectEvent(
+    (caught: unknown, retry: Omit<RetryAction, "id">) =>
+      reportCaughtError(caught, retry),
+  );
   useEffect(() => {
     let active = true;
     void readInitial<ThreadsResponse>("/threads?q=" + encodeURIComponent(search))
@@ -856,7 +892,7 @@ export function ChatDesk({
       })
       .catch((e) => {
         if (active) {
-          reportError((e as Error).message, {
+          reportInitialError(e, {
             tag: "initial-threads",
             run: () => void retryInitialRef.current(),
           });
@@ -871,9 +907,21 @@ export function ChatDesk({
   }, [search]);
 
   useEffect(() => {
+    if (!draftsReady || !initialThreadId) return;
+    if (currentRef.current?.id === initialThreadId) return;
     let active = true;
-    const thread=tutor?.thread;
-    if(thread&&/^[a-zA-Z0-9_-]{1,100}$/.test(thread))queueMicrotask(()=>{if(active)void openSaved(thread)});
+    queueMicrotask(() => {
+      if (active && currentRef.current?.id !== initialThreadId) {
+        void openSaved(initialThreadId);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [draftsReady, initialThreadId]);
+
+  useEffect(() => {
+    let active = true;
     void readInitial<ModelsResponse>("/models")
       .then((d) => {
         if (!active) return;
@@ -882,7 +930,7 @@ export function ChatDesk({
       })
       .catch((e) => {
         if (active) {
-          reportError((e as Error).message, {
+          reportInitialError(e, {
             tag: "initial-models",
             run: () => void retryInitialRef.current(),
           });
@@ -1005,6 +1053,7 @@ export function ChatDesk({
             duration,
             apiBase,
             controller.signal,
+            chatAuthHeaders,
           );
           ensureActive();
         }
@@ -1058,7 +1107,12 @@ export function ChatDesk({
           attachmentId,
           upload.file,
           apiBase,
-          { ocr: pending.ocr, progress: setStatus, signal: controller.signal },
+          {
+            ocr: pending.ocr,
+            progress: setStatus,
+            signal: controller.signal,
+            headers: chatAuthHeaders,
+          },
         );
         ensureActive();
         upload.extracted = true;
@@ -1119,11 +1173,11 @@ export function ChatDesk({
           evidenceOnly: pending.evidenceOnly,
           ...pending.extra,
         }),
+        headers: withChatAuthHeaders({ "Content-Type": "application/json" }),
         signal: controller.signal,
       });
       if (!r.ok) {
-        const d: unknown = await r.json().catch(() => null);
-        throw Error(extractApiError(d) || "Could not start response");
+        throw await chatErrorFromResponse(r, "Could not start response");
       }
       if (!r.body) throw Error("Streaming unavailable");
       const reader = r.body.getReader();
@@ -1332,6 +1386,9 @@ export function ChatDesk({
             setMessages((m) =>
               mergeFinalizedMessage(m, completed, secs),
             );
+            if (shouldPollQuizEligibility(completed)) {
+              void pollQuizEligibility(threadId, completed.id);
+            }
             setLiveReasoning("");
             setLiveSummary("");
             setLiveUsage(null);
@@ -1447,14 +1504,17 @@ export function ChatDesk({
         mountedRef.current &&
         (e as Error).name !== "AbortError"
       ) {
-        const message = (e as Error).message || "Could not start response";
-        if (activeAssistantId) {
+        if (isAuthExpiredError(e)) {
+          markSessionExpired((e as Error).message);
+        } else if (activeAssistantId) {
+          const message = (e as Error).message || "Could not start response";
           reportError(message, {
             tag: "regenerate",
             run: () =>
               void sendRef.current({ regenerateId: activeAssistantId }),
           });
         } else {
+          const message = (e as Error).message || "Could not start response";
           pendingSendRef.current = pending;
           reportError(message, {
             tag: "send",
@@ -1565,6 +1625,7 @@ export function ChatDesk({
     if (threadId && runId)
       void fetch(apiBase + "/threads/" + threadId + "/runs/" + runId, {
         method: "DELETE",
+        headers: withChatAuthHeaders(),
       }).catch(() => {});
   };
 
@@ -1577,7 +1638,7 @@ export function ChatDesk({
       clearErrorFor("pin");
       await refresh();
     } catch (e) {
-      reportError((e as Error).message, {
+      reportCaughtError(e, {
         tag: "pin",
         run: () => void togglePin(thread),
       });
@@ -1705,7 +1766,7 @@ export function ChatDesk({
           clearErrorFor("grade");
           await openRef.current(thread.id);
         } catch (e) {
-          reportError((e as Error).message, undefined, "grade");
+          reportCaughtError(e, undefined, "grade");
         }
       },
       onDrillQuiz: (quizId) => void sendRef.current({ drillQuizId: quizId }),
@@ -1726,7 +1787,7 @@ export function ChatDesk({
           setOlder(Boolean(d.older));
           clearErrorFor("load-older");
         } catch (e) {
-          reportError((e as Error).message, undefined, "load-older");
+          reportCaughtError(e, undefined, "load-older");
         }
       },
       onStarterClick: (prompt) => {
@@ -1759,7 +1820,7 @@ export function ChatDesk({
           clearErrorFor("branch");
           await openRef.current(thread.id);
         } catch (e) {
-          reportError((e as Error).message, undefined, "branch");
+          reportCaughtError(e, undefined, "branch");
         }
       },
       onOpenCheckpoint: (cp) => setSummaryCheckpoint(cp),
@@ -1815,8 +1876,13 @@ export function ChatDesk({
   );
   const showTopbar = !embedded || isMobile || desktopHistoryCollapsed || Boolean(current);
   const ShellTag = embedded ? "div" : "main";
-  const tutorSignInHref =
-    returnTo ?? (courseHref ? courseHref + "?view=tutor" : "/");
+  const signInReturnTo = chatSignInReturnTo({
+    returnTo,
+    courseHref,
+    currentThreadId: current?.id,
+    initialThreadId,
+  });
+  const signInHref = accountSignInPath(signInReturnTo);
 
   return (
     <ShellTag
@@ -1854,11 +1920,13 @@ export function ChatDesk({
         models={models}
         onOpenModelStatus={() => setModelStatusOpen(true)}
       >
-        {tutor && <>
+        {tutor ? <>
           {reviewHref && <a className="chat-status-btn" href={reviewHref}>Return to practice session</a>}
           <TutorArchive course={tutor.id} signedIn={tutor.signedIn} onContinue={create} />
-          {!tutor.signedIn && <a className="chat-status-btn" href={accountSignInPath(tutorSignInHref)} target="_top">Sign in to sync chats</a>}
-        </>}
+          {(!tutor.signedIn || sessionExpired) && <a className="chat-status-btn" href={signInHref} target="_top">Sign in to sync chats</a>}
+        </> : sessionExpired ? (
+          <a className="chat-status-btn" href={signInHref} target="_top">Sign in to continue</a>
+        ) : null}
       </ChatSidebar>
 
       <section className="chat-main" inert={mobileOpen}>
@@ -2082,6 +2150,7 @@ export function ChatDesk({
           status={status}
           error={error}
           retryAvailable={Boolean(errorState?.retry)}
+          signInHref={errorState?.authExpired ? signInHref : undefined}
           onRetryError={() => {
             const retry = errorState?.retry;
             if (retry) {
@@ -2306,9 +2375,17 @@ export function ChatDesk({
             setStatus("Reading " + a.name + "…");
             const response = await fetch(
               apiBase + "/threads/" + current.id + "/attachments/" + a.id,
-              { signal: controller.signal },
+              {
+                signal: controller.signal,
+                headers: withChatAuthHeaders(),
+              },
             );
-            if (!response.ok) throw Error("Could not retrieve attachment");
+            if (!response.ok) {
+              throw await chatErrorFromResponse(
+                response,
+                "Could not retrieve attachment",
+              );
+            }
             const blob = await response.blob();
             controller.signal.throwIfAborted();
             await uploadExtraction(
@@ -2316,7 +2393,12 @@ export function ChatDesk({
               a.id,
               new File([blob], a.name, { type: a.mimeType }),
               apiBase,
-              { ocr, progress: setStatus, signal: controller.signal },
+              {
+                ocr,
+                progress: setStatus,
+                signal: controller.signal,
+                headers: chatAuthHeaders,
+              },
             );
             controller.signal.throwIfAborted();
             const opened = await open(current.id);
@@ -2332,7 +2414,7 @@ export function ChatDesk({
                   item.id === a.id ? { ...item, status: "failed" } : item,
                 ),
               );
-              reportError((e as Error).message, undefined, "extract");
+              reportCaughtError(e, undefined, "extract");
             }
           } finally {
             if (abortRef.current === controller) abortRef.current = null;
@@ -2364,7 +2446,7 @@ export function ChatDesk({
               await api("/models/probe", jsonReq({ key }));
               await loadModels(key === "embeddings" ? undefined : key);
             } catch (e) {
-              reportError((e as Error).message, undefined, "probe");
+              reportCaughtError(e, undefined, "probe");
             } finally {
               setProbingKey(null);
             }

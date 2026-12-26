@@ -70,44 +70,11 @@ assert.ok(feedback.feedback[written.id].fieldResults.every(({ correct }) => corr
 assert.equal(feedback.answered, 1);
 
 if (process.env.FINALS_TEST_PROVIDER_FREE === "1") {
-  assert.equal((await call("?view=chats")).available, false, "Use a Worker without an AI key for this fixture");
-  const tutor = async (action, payload) => {
-    const response = await fetch(root + pk, body({
-      action: "send", chatId: crypto.randomUUID(), turnId: crypto.randomUUID(), runId: crypto.randomUUID(),
-      text: "", mode: action, ...payload,
-    }));
-    const text = await response.text();
-    assert.equal(response.status, 200, text);
-    return JSON.parse(text.trim().split("\n").at(-1));
-  };
+  const chats = await call("?view=chats");
+  assert.equal(chats.available, false, "Use a Worker without an AI key for this fixture");
+  assert.ok(Array.isArray(chats.chats), "Archived chats remain readable without a provider");
   const courseMatches = await call("?view=materials&q=Vd");
   assert.ok(courseMatches.matches.some(({ text }) => /\bVd\b/i.test(text)), "Two-letter Materials search reaches retrieval");
-  const { chat: quiz } = await tutor("quiz", { topic: "Vancomycin" });
-  const quizMessage = quiz.messages.at(-1);
-  assert.equal(quizMessage.items.length, 3);
-  const { prompt, options, sources, ...hidden } = quizMessage.items[0];
-  assert.deepEqual(sources, []);
-  assert.deepEqual(hidden, {}, "The scored answer, rationale, and question ID stay hidden until checking");
-  const bank = Object.values(data.exams).flat().find(({ stem }) => stem === prompt);
-  assert.ok(bank && bank.objectiveIds.some((id) => data.objectives.some((item) => item.id === id && item.topic === "Vancomycin")));
-  const choice = options.indexOf(bank.options["ABCD".indexOf(bank.answer)]);
-  const checked = await call("", body({ action: "gradeTutor", chatId: quiz.id, messageId: quizMessage.id, index: 0, choice }));
-  const gradedItem = checked.messages.at(-1).items[0];
-  assert.equal(gradedItem.answer, choice);
-  assert.equal(gradedItem.explanation, bank.rationale);
-  assert.ok(gradedItem.sources[0].documentId.endsWith("-key"));
-  assert.equal((await call("?view=chat&id=" + quiz.id)).messages.at(-1).items[0].selected, choice);
-
-  const noGrade = await tutor("explain", { attemptId: study.id, qid: study.questions[0].id });
-  assert.match(noGrade.error, /grade this question/i);
-  const { chat: explanation } = await tutor("explain", { attemptId: study.id, qid: written.id });
-  const reply = explanation.messages.at(-1);
-  assert.equal(reply.status, "unavailable");
-  assert.equal(reply.graded.question.id, written.id);
-  assert.equal(reply.graded.feedback.rationale, written.rationale);
-  assert.equal(reply.graded.feedback.rationaleSource.documentId, "practice-v1-key");
-  assert.deepEqual(reply.graded.feedback.fieldResults, feedback.feedback[written.id].fieldResults);
-
   for (const course of [pk, pp]) {
     const url = root + course + "/custom-exams";
     const builderId = crypto.randomUUID();
@@ -117,6 +84,6 @@ if (process.env.FINALS_TEST_PROVIDER_FREE === "1") {
     assert.equal(start.status, 503, await start.clone().text());
     assert.match((await start.json()).error, /start preset practice or open a saved exam/i);
   }
-  console.log("Provider-free Worker checks passed for short search, quiz grading, graded explanations and the preset-practice fallback.");
+  console.log("Provider-free Worker checks passed for chat archive access, short Materials search, and the preset-practice fallback.");
 }
 console.log("PK Worker verified all 170 live-shaped responses, per-part feedback, saved drafts, and cross-course isolation.");

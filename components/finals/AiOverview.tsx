@@ -17,7 +17,7 @@ export async function AiOverview(){
     chatConfiguration().catch(()=>null),
     Promise.all(courses.map(async c=>({title:c.title,ready:await generationCorpusReady({course:c.id,data:findCourse(c.id)!.data}).catch(()=>false)}))).catch(()=>null),
     safeCount("SELECT count(*) AS count FROM finals_ai_active WHERE (scope_key='global' OR scope_key LIKE 'global:%') AND expires_at>(extract(epoch FROM clock_timestamp())*1000)::bigint"),
-    safeCount("SELECT count(*) AS count FROM finals_ai_admissions WHERE (scope_key='global' OR scope_key LIKE 'global:%') AND window_start=(floor(extract(epoch FROM clock_timestamp())/60)*60000)::bigint")
+    safeCount("SELECT COALESCE((SELECT count FROM finals_ai_rate_counters WHERE scope_key='global' AND window_start=(floor(extract(epoch FROM clock_timestamp())/60)*60000)::bigint), 0)::bigint AS count")
   ]);
   const metricsUnavailable = active === null || minute === null;
   const searchStatus = registry

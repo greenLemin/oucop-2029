@@ -20,6 +20,14 @@ import {
   X,
 } from "lucide-react";
 import { courseLink, sourceLink } from "@/lib/finals/links";
+import {
+  deriveExamAttemptState,
+  ensureReviewViewHref,
+  examDocumentTitle,
+  examFocusAfterAttemptState,
+  shouldRewriteReviewView,
+} from "@/lib/finals/course-navigation";
+import { accuracyTone } from "@/lib/finals/objectives-mastery";
 import { answerComplete, sameAnswer, writtenValues } from "@/lib/finals/answers";
 import { choices } from "@/lib/finals/types";
 import { examDocumentId, isMockVersion } from "@/lib/finals/premade";
@@ -27,6 +35,7 @@ import { feedbackModeLabel } from "@/lib/finals/feedback-mode";
 import type { Answer, Attempt, Choice, QuestionReview } from "@/lib/finals/types";
 import { attemptLink, getData, isTimeoutError, messageFrom, postData } from "./client";
 import { ConfirmDialog, ModalDialog } from "./ConfirmDialog";
+import { useExamFocus } from "./CourseShell";
 import {
   ExamSaveQueue,
   ensureExamQueueDrained,
@@ -162,6 +171,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   customOnly?: boolean; course: string; id: string; initialQuestion?: string; formulaPages: Record<string, number>; pointsPerQuestion?: number; guestTransport?: GuestExamTransport;
 }) {
   const { openCitation } = useCitationDrawer();
+  const examFocus = useExamFocus();
   const [attempt, setAttempt] = useState<Attempt>();
   const [index, setIndex] = useState(0);
   const [now, setNow] = useState(0);
@@ -275,6 +285,20 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
     const timer = window.setInterval(() => setNow(performance.now()), 250);
     return () => window.clearInterval(timer);
   }, [attempt?.deadline, attempt?.submittedAt]);
+
+  useEffect(() => {
+    const nextState = deriveExamAttemptState(attempt, loadError);
+    examFocus.setAttemptState(nextState);
+    if (nextState === "idle") return;
+    examFocus.setExamFocus(examFocusAfterAttemptState(nextState));
+    if (examFocus.courseTitle) {
+      const nextTitle = examDocumentTitle(examFocus.courseTitle, nextState);
+      if (nextTitle) document.title = nextTitle;
+    }
+    if (nextState === "submitted" && shouldRewriteReviewView(window.location.href)) {
+      window.history.replaceState(window.history.state, "", ensureReviewViewHref(window.location.href));
+    }
+  }, [attempt, loadError, examFocus]);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -888,9 +912,9 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const retrySaveDisabled = queueState.saving || submitting || gradingDeferred;
   const currentStruck = struckOptions[current.id] ?? [];
 
-  const metaSlot = typeof document !== "undefined" ? document.getElementById("exam-focus-meta-slot") : null;
-  const statusSlot = typeof document !== "undefined" ? document.getElementById("exam-focus-status-slot") : null;
-  const progressSlot = typeof document !== "undefined" ? document.getElementById("exam-focus-progress-slot") : null;
+  const metaSlot = examFocus.metaSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-meta-slot") : null);
+  const statusSlot = examFocus.statusSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-status-slot") : null);
+  const progressSlot = examFocus.progressSlot ?? (typeof document !== "undefined" ? document.getElementById("exam-focus-progress-slot") : null);
   const hasUnifiedHeader = Boolean(metaSlot && statusSlot && progressSlot);
 
   const canGoPrev = activeIndex > 0 || (activeIndex === -1 && shown.length > 0);
@@ -1385,14 +1409,16 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
               <ul className="content-list">
                 {group.map((objective) => {
                   const objPct = objective.total ? Math.round((objective.correct / objective.total) * 100) : 0;
+                  const objTone = accuracyTone(objPct);
+                  const objStatusClass = objTone === "good" ? "correct" : objTone === "caution" ? "missed" : "danger";
                   return <li className="content-row" key={objective.id}>
                     <div>
                       <strong>{objective.title}</strong>
                       <div className="progress-track" style={{ maxWidth: "18rem", marginTop: ".4rem" }} aria-hidden="true">
-                        <div className="progress-fill good" style={{ width: `${objPct}%` }} />
+                        <div className={`progress-fill ${objTone}`} style={{ width: `${objPct}%` }} />
                       </div>
                     </div>
-                    <span className={"status-tag " + (objPct >= 80 ? "correct" : objPct >= 60 ? "missed" : "danger")}>
+                    <span className={"status-tag " + objStatusClass}>
                       {objective.correct}/{objective.total} · {objPct}%
                     </span>
                   </li>;
