@@ -194,55 +194,27 @@ export async function listAttachments(thread: string, user: string) {
   const rows = await listAttachmentsStatement(thread, user).all<AttachmentSummaryRow>();
   return rows.results.map(presentAttachment);
 }
-export async function uploadAttachment(
-  request: Request,
-  thread: string,
-  user: string,
-  tier: ChatQuotaTier = "private-chat",
-  beforeWrite?: () => Promise<void>,
-) {
-  await owned(thread, user);
-  const url = new URL(request.url);
-  const name = (url.searchParams.get("name") || "")
-    .replace(/[\u0000-\u001f/\\]/g, "_")
-    .slice(0, 200);
-  const mime = (
-    request.headers.get("content-type") || "application/octet-stream"
-  )
-    .split(";")[0]
-    .toLowerCase();
-  const allowed =
-    /\.(pdf|pptx|docx|txt|md|csv|png|jpe?g|webp|gif|mp4|webm|mov)$/i.test(name);
-  if (/\.(mp4|webm|mov)$/i.test(name)) {
-    const duration = Number(url.searchParams.get("duration"));
-    if (!Number.isFinite(duration) || duration <= 0 || duration > 600)
-      throw new FinalsError(
-        "Video duration must be between 0 and 600 seconds.",
-      );
-  }
-  if (!name || !allowed || !request.body)
-    throw new FinalsError("Choose a supported file.", 415);
-  const length = Number(request.headers.get("content-length"));
-  const policy = quotaPolicyForTier(tier);
-  const maxFile = policy ? policy.maxFileBytes : MAX_FILE;
-  const maxImage = Math.min(8 * 1024 * 1024, maxFile);
-  if (/\.(png|jpe?g|webp|gif)$/i.test(name) && length > maxImage)
-    throw new FinalsError(
-      tier === "guest"
-        ? "Guest files must be 5 MiB or smaller."
-        : `Images must be ${Math.max(1, Math.floor(maxImage / (1024 * 1024)))} MiB or smaller.`,
-      413,
-    );
-  if (!Number.isSafeInteger(length) || length <= 0 || length > maxFile)
-    throw new FinalsError(
-      tier === "guest"
-        ? "Guest files must be between 1 byte and 5 MiB."
-        : tier === "tutor-account"
-          ? `Tutor Chat files must be between 1 byte and ${Math.max(1, Math.floor(maxFile / (1024 * 1024)))} MiB.`
-          : "Files must be between 1 byte and 25 MiB.",
-      413,
-    );
+export async function reserveAttachmentSlot({
+  thread,
+  user,
+  name,
+  mime,
+  size,
+  tier = "private-chat",
+  beforeWrite,
+  signedInLimitMessage,
+}: {
+  thread: string;
+  user: string;
+  name: string;
+  mime: string;
+  size: number;
+  tier?: ChatQuotaTier;
+  beforeWrite?: () => Promise<void>;
+  signedInLimitMessage: string;
+}) {
   await beforeWrite?.();
+  const policy = quotaPolicyForTier(tier);
   if (policy && policy.tier !== "guest")
     await purgeExpiredUploads(policy.globalOwnerLike).catch(() => {});
   const id = crypto.randomUUID(),
@@ -292,7 +264,7 @@ export async function uploadAttachment(
             user,
             name,
             mime,
-            length,
+            size,
             key,
             created,
             thread,
@@ -308,7 +280,7 @@ export async function uploadAttachment(
             cutoff,
             cutoff,
             cutoff,
-            length,
+            size,
             policy.maxOwnerBytes,
             ...globalFileArgs,
             policy.globalOwnerLike,
@@ -316,7 +288,7 @@ export async function uploadAttachment(
             cutoff,
             cutoff,
             cutoff,
-            length,
+            size,
             policy.maxGlobalBytes,
           ),
       ])
@@ -332,7 +304,7 @@ export async function uploadAttachment(
         user,
         name,
         mime,
-        length,
+        size,
         key,
         created,
         thread,
@@ -349,9 +321,69 @@ export async function uploadAttachment(
         ? "Guest file storage limit reached. Delete an existing file or sign in for more space."
         : tier === "tutor-account"
           ? "Tutor Chat file storage limit reached. Delete old threads or files to free space."
-          : "A chat can have up to 50 files.",
+          : signedInLimitMessage,
       policy ? 429 : 400,
     );
+  return { id, key, created };
+}
+export async function uploadAttachment(
+  request: Request,
+  thread: string,
+  user: string,
+  tier: ChatQuotaTier = "private-chat",
+  beforeWrite?: () => Promise<void>,
+) {
+  await owned(thread, user);
+  const url = new URL(request.url);
+  const name = (url.searchParams.get("name") || "")
+    .replace(/[\u0000-\u001f/\\]/g, "_")
+    .slice(0, 200);
+  const mime = (
+    request.headers.get("content-type") || "application/octet-stream"
+  )
+    .split(";")[0]
+    .toLowerCase();
+  const allowed =
+    /\.(pdf|pptx|docx|txt|md|csv|png|jpe?g|webp|gif|mp4|webm|mov)$/i.test(name);
+  if (/\.(mp4|webm|mov)$/i.test(name)) {
+    const duration = Number(url.searchParams.get("duration"));
+    if (!Number.isFinite(duration) || duration <= 0 || duration > 600)
+      throw new FinalsError(
+        "Video duration must be between 0 and 600 seconds.",
+      );
+  }
+  if (!name || !allowed || !request.body)
+    throw new FinalsError("Choose a supported file.", 415);
+  const length = Number(request.headers.get("content-length"));
+  const policy = quotaPolicyForTier(tier);
+  const maxFile = policy ? policy.maxFileBytes : MAX_FILE;
+  const maxImage = Math.min(8 * 1024 * 1024, maxFile);
+  if (/\.(png|jpe?g|webp|gif)$/i.test(name) && length > maxImage)
+    throw new FinalsError(
+      tier === "guest"
+        ? "Guest files must be 5 MiB or smaller."
+        : `Images must be ${Math.max(1, Math.floor(maxImage / (1024 * 1024)))} MiB or smaller.`,
+      413,
+    );
+  if (!Number.isSafeInteger(length) || length <= 0 || length > maxFile)
+    throw new FinalsError(
+      tier === "guest"
+        ? "Guest files must be between 1 byte and 5 MiB."
+        : tier === "tutor-account"
+          ? `Tutor Chat files must be between 1 byte and ${Math.max(1, Math.floor(maxFile / (1024 * 1024)))} MiB.`
+          : "Files must be between 1 byte and 25 MiB.",
+      413,
+    );
+  const { id, key, created } = await reserveAttachmentSlot({
+    thread,
+    user,
+    name,
+    mime,
+    size: length,
+    tier,
+    beforeWrite,
+    signedInLimitMessage: "A chat can have up to 50 files.",
+  });
   try {
     if (length <= 8 * 1024 * 1024) {
       const fixed = new FixedLengthStream(length);

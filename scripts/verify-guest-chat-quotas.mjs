@@ -2148,6 +2148,131 @@ try {
     await tutorRateWorker.dispose();
   }
 
+  // 25. Strict same-origin CSRF enforcement on tutor-chat, guest-ai, and import routes
+  const csrfRejectVariants = [
+    { label: "Sec-Fetch-Site: same-site", headers: { "Content-Type": "application/json", "Sec-Fetch-Site": "same-site" } },
+    { label: "Sec-Fetch-Site: none", headers: { "Content-Type": "application/json", "Sec-Fetch-Site": "none" } },
+    { label: "empty Origin", headers: { "Content-Type": "application/json", Origin: "" } },
+    { label: "omitted Origin and Sec-Fetch-Site", headers: { "Content-Type": "application/json" } },
+    { label: "mismatched Origin", headers: { "Content-Type": "application/json", Origin: "https://evil.example" } },
+  ];
+  const tutorMutationCases = [
+    { method: "POST", path: "/threads", body: JSON.stringify({ title: "csrf-rejected" }) },
+    { method: "PATCH", path: `/threads/${seedThreadId}`, body: JSON.stringify({ pinned: true }) },
+    { method: "DELETE", path: `/threads/${seedThreadId}` },
+    { method: "PUT", path: `/threads/${seedThreadId}`, body: JSON.stringify({}) },
+  ];
+  for (const variant of csrfRejectVariants) {
+    for (const mutation of tutorMutationCases) {
+      const res = await mf.dispatchFetch(`${base}${mutation.path}`, {
+        method: mutation.method,
+        headers: { ...variant.headers, Cookie: consistencyCookie, "CF-Connecting-IP": "198.51.100.70" },
+        ...(mutation.body !== undefined ? { body: mutation.body } : {}),
+      });
+      assert.equal(
+        res.status,
+        403,
+        `tutor-chat ${mutation.method} with ${variant.label} must return 403`,
+      );
+    }
+    const guestAiPost = await mf.dispatchFetch("http://localhost/api/finals/pharmacokinetics/guest-ai", {
+      method: "POST",
+      headers: { ...variant.headers, "CF-Connecting-IP": "198.51.100.70" },
+      body: JSON.stringify({ action: "tutor", mode: "ask", text: "test" }),
+    });
+    assert.equal(
+      guestAiPost.status,
+      403,
+      `guest-ai POST with ${variant.label} must return 403`,
+    );
+    const tutorImportPost = await mf.dispatchFetch("http://localhost/api/finals/tutor-import", {
+      method: "POST",
+      headers: { ...variant.headers, Cookie: consistencyCookie },
+    });
+    assert.equal(
+      tutorImportPost.status,
+      403,
+      `tutor-import POST with ${variant.label} must return 403`,
+    );
+    const draftImportPost = await mf.dispatchFetch("http://localhost/api/guest/import-draft", {
+      method: "POST",
+      headers: { ...variant.headers },
+      body: JSON.stringify({ course: "pharmacokinetics", continuation: "invalid" }),
+    });
+    assert.equal(
+      draftImportPost.status,
+      403,
+      `guest/import-draft POST with ${variant.label} must return 403`,
+    );
+  }
+  assert.equal(
+    (await mf.dispatchFetch(`${base}/models`)).status,
+    200,
+    "tutor-chat GET without Origin/Sec-Fetch-Site must succeed",
+  );
+  assert.equal(
+    (await mf.dispatchFetch(`${base}/models`, {
+      headers: { Origin: "http://localhost" },
+    })).status,
+    200,
+    "tutor-chat GET with matching Origin must succeed",
+  );
+  assert.equal(
+    (await mf.dispatchFetch(`${base}/models`, {
+      headers: { Origin: "null" },
+    })).status,
+    403,
+    "tutor-chat GET with opaque Origin: null must return 403",
+  );
+  assert.equal(
+    (await mf.dispatchFetch(`${base}/models`, {
+      headers: { Origin: "https://evil.example" },
+    })).status,
+    403,
+    "tutor-chat GET with mismatched Origin must return 403",
+  );
+  assert.equal(
+    (await mf.dispatchFetch(`${base}/models`, {
+      headers: { "Sec-Fetch-Site": "cross-site" },
+    })).status,
+    403,
+    "tutor-chat GET with Sec-Fetch-Site: cross-site must return 403",
+  );
+  assert.equal(
+    (await mf.dispatchFetch("http://localhost/api/finals/pharmacokinetics/guest-ai")).status,
+    200,
+    "guest-ai GET without Origin/Sec-Fetch-Site must succeed",
+  );
+  assert.equal(
+    (await mf.dispatchFetch("http://localhost/api/finals/pharmacokinetics/guest-ai", {
+      headers: { Origin: "http://localhost" },
+    })).status,
+    200,
+    "guest-ai GET with matching Origin must succeed",
+  );
+  assert.equal(
+    (await mf.dispatchFetch("http://localhost/api/finals/pharmacokinetics/guest-ai", {
+      headers: { Origin: "null" },
+    })).status,
+    403,
+    "guest-ai GET with opaque Origin: null must return 403",
+  );
+  assert.equal(
+    (await mf.dispatchFetch("http://localhost/api/finals/pharmacokinetics/guest-ai", {
+      headers: { Origin: "https://evil.example" },
+    })).status,
+    403,
+    "guest-ai GET with mismatched Origin must return 403",
+  );
+  assert.equal(
+    (await mf.dispatchFetch("http://localhost/api/finals/pharmacokinetics/guest-ai", {
+      headers: { "Sec-Fetch-Site": "cross-site" },
+    })).status,
+    403,
+    "guest-ai GET with Sec-Fetch-Site: cross-site must return 403",
+  );
+  console.log("PASS 25: strict same-origin CSRF checks enforced on tutor-chat, guest-ai, and import routes");
+
   console.log("ALL GUEST & TUTOR ACCOUNT CHAT QUOTA & RATE LIMIT CHECKS PASSED");
 } finally {
   await mf.dispose();

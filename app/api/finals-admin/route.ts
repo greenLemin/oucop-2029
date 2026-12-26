@@ -65,7 +65,7 @@ export async function POST(request: Request) {
       if (profile !== "primary" && profile !== "alternate")
         throw new FinalsError("Choose the primary or alternate builder profile.", 400);
       const cycle = Number.parseInt(params.get("cycle") ?? "1", 10);
-      if (![1, 2, 3].includes(cycle)) throw new FinalsError("Choose a builder canary cycle from one to three.", 400);
+      if (![1, 2, 3].includes(cycle)) throw new FinalsError("Choose a builder test cycle from one to three.", 400);
       return json(await probeBuilderProfile(owner.userId, profile,
         AbortSignal.any([request.signal, AbortSignal.timeout(160_000)]),
         request.headers.get("cf-connecting-ip") ?? undefined, cycle));
