@@ -22,19 +22,21 @@ type Corrections = Awaited<ReturnType<typeof loadQuestionCorrections>>;
 
 export async function healthExamsUnavailable(course: string, data: CourseData, version?: string) {
   if (course !== "pharmaceutical-care-i-health-module") return false;
+  const allExamFiles = data.documents.filter((doc) => doc.kind === "exam" || doc.kind === "exam-key");
   const files = version
     ? (() => {
         const targetIds = new Set([examDocumentId(version, false), examDocumentId(version, true)]);
-        return data.documents.filter(
-          (doc) => (doc.kind === "exam" || doc.kind === "exam-key") && targetIds.has(doc.id),
-        );
+        return allExamFiles.filter((doc) => targetIds.has(doc.id));
       })()
-    : data.documents.filter((doc) => doc.kind === "exam" || doc.kind === "exam-key");
+    : allExamFiles;
   const expectedCount = version ? 2 : courseExamVersions(data).length * 2;
   if (files.length !== expectedCount) return true;
   const requiredKeys = files.map((doc) => pdfObjectKey(course, doc));
+  // Pass every exam PDF key so a missing other-version PDF shortens the
+  // isolate cache to the negative TTL even when this call only checks one version.
+  const allExamKeys = allExamFiles.map((doc) => pdfObjectKey(course, doc));
   try {
-    const keys = await listCoursePdfKeys(course, requiredKeys);
+    const keys = await listCoursePdfKeys(course, allExamKeys);
     if (!keys) return false;
     return requiredKeys.some((key) => !keys.has(key));
   } catch (error) {

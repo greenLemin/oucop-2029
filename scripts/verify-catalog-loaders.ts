@@ -1553,15 +1553,29 @@ try {
     );
     assert.equal(v2Resp.status, 503, "guestBankGET?version=V2 returns 503 when V2 PDF is missing");
 
-    // Transient R2 error fails open after logging instead of hiding exams.
+    // A V1 check while V2 is missing must cache with the 15s negative TTL, so a
+    // newly uploaded V2 PDF becomes visible after 15s (not after the 60s positive TTL).
     healthKeys.add(v2Key);
-    // Force cache expiry to test transient R2 error path.
     const realNowHealth = Date.now;
+    const baseNowHealth = realNowHealth();
+    try {
+      Date.now = () => baseNowHealth + 16_000;
+      assert.equal(
+        await healthExamsUnavailable(healthCourse, healthSlim, "V2"),
+        false,
+        "V2 recovers after the 15s negative TTL when warmed by a V1 check",
+      );
+    } finally {
+      Date.now = realNowHealth;
+    }
+
+    // Transient R2 error fails open after logging instead of hiding exams.
+    // Force cache expiry to test transient R2 error path.
     const origError = console.error;
     const errorLogs: unknown[][] = [];
     console.error = (...args: unknown[]) => { errorLogs.push(args); };
     try {
-      Date.now = () => realNowHealth() + 65_000;
+      Date.now = () => realNowHealth() + 90_000;
       healthFailList = true;
       assert.equal(await healthExamsUnavailable(healthCourse, healthSlim, "V2"), false, "transient R2 error fails open");
       assert.ok(errorLogs.some((args) => args[0] === "health_exams_availability_check_failed"), "transient R2 error is logged");
