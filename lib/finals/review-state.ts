@@ -24,7 +24,7 @@ export type ReviewStateRow = {
   streak: number;
 };
 
-type PendingAttempt = {
+export type PendingAttempt = {
   id: string;
   title: string;
   version: string | null;
@@ -264,7 +264,7 @@ async function scanMatchingAttempts(
 async function loadReplayEventsByQuestion(
   matching: Array<{ row: PendingAttempt; state: AttemptState }>,
   affectedQuestionIds: Set<string>,
-  loadQuestions: (attemptId: string) => Promise<Question[]>,
+  loadQuestions: (attempt: PendingAttempt) => Promise<Question[]>,
 ) {
   const eventsByQuestion = new Map<string, ReviewReplayEvent[]>();
   for (let offset = 0; offset < matching.length; offset += questionLoadBatchSize) {
@@ -272,7 +272,7 @@ async function loadReplayEventsByQuestion(
     const loaded = await Promise.all(group.map(async ({ row, state }) => ({
       row,
       state,
-      questions: (await loadQuestions(row.id)).filter((question) => affectedQuestionIds.has(question.id)),
+      questions: (await loadQuestions(row)).filter((question) => affectedQuestionIds.has(question.id)),
     })));
     for (const { row, state, questions } of loaded) {
       if (!questions.length) continue;
@@ -450,7 +450,7 @@ async function rebuildAffectedReviewState(
   database: ReturnType<typeof db>,
   scope: Scope,
   affectedQuestionIds: Set<string>,
-  loadQuestions: (attemptId: string) => Promise<Question[]>,
+  loadQuestions: (attempt: PendingAttempt) => Promise<Question[]>,
 ) {
   const affectedList = [...affectedQuestionIds];
   if (!affectedList.length) return true;
@@ -477,14 +477,21 @@ async function rebuildAffectedReviewState(
   return false;
 }
 
-export async function syncReviewHistory(scope: Scope, loadQuestions: (attemptId: string) => Promise<Question[]>) {
-  const database = db();
-  const pending = await database.prepare(`
+export function unsyncedReviewAttemptsStatement(scope: Scope) {
+  return db().prepare(`
     SELECT id, title, version, custom_exam_id, state, submitted_at FROM finals_attempts
     WHERE user_id=? AND course=? AND review_synced IN (0, 2) AND submitted_at IS NOT NULL
     ORDER BY submitted_at ASC, id ASC LIMIT ?
-  `).bind(scope.user, scope.course, historyPageSize + 1).all<PendingAttempt>();
-  const rows = pending.results;
+  `).bind(scope.user, scope.course, historyPageSize + 1);
+}
+
+export async function syncReviewHistory(
+  scope: Scope,
+  loadQuestions: (attempt: PendingAttempt) => Promise<Question[]>,
+  preloaded?: PendingAttempt[],
+) {
+  const database = db();
+  const rows = preloaded ?? (await unsyncedReviewAttemptsStatement(scope).all<PendingAttempt>()).results;
   const page = rows.slice(0, historyPageSize);
   if (!page.length) return false;
 
@@ -519,11 +526,11 @@ export async function syncReviewHistory(scope: Scope, loadQuestions: (attemptId:
   }
 
   const questionCache = new Map<string, Promise<Question[]>>();
-  const loadCachedQuestions = (attemptId: string) => {
-    let cached = questionCache.get(attemptId);
+  const loadCachedQuestions = (attempt: PendingAttempt) => {
+    let cached = questionCache.get(attempt.id);
     if (!cached) {
-      cached = loadQuestions(attemptId);
-      questionCache.set(attemptId, cached);
+      cached = loadQuestions(attempt);
+      questionCache.set(attempt.id, cached);
     }
     return cached;
   };
@@ -540,15 +547,15 @@ export async function syncReviewHistory(scope: Scope, loadQuestions: (attemptId:
       submittedAt: Number(row.submitted_at),
       isDueDrill: isDueDrillAttempt(row, state),
       state,
-      questions: await loadCachedQuestions(row.id),
+      questions: await loadCachedQuestions(row),
     })));
     await database.batch(submissions.flatMap((submission) => reviewSubmissionStatements(scope, submission)));
   }
   return rows.length > historyPageSize;
 }
 
-export async function reconcileStaleReviewState(scope: Scope) {
-  await db().prepare(`
+export function reconcileStaleReviewStateStatement(scope: Scope) {
+  return db().prepare(`
     UPDATE finals_review_state SET
       due_at=CASE
         WHEN due_from_flag=1 THEN NULL
@@ -561,27 +568,39 @@ export async function reconcileStaleReviewState(scope: Scope) {
       END
     WHERE user_id=? AND course=? AND missed=0 AND flagged=0
       AND due_at IS NOT NULL AND due_at<=last_submission_at
-  `).bind(3 * day, 7 * day, scope.user, scope.course).run();
+  `).bind(3 * day, 7 * day, scope.user, scope.course);
 }
 
-export async function listReviewState(scope: Scope, now = Date.now()) {
-  const { results } = await db().prepare(`
+export async function reconcileStaleReviewState(scope: Scope) {
+  await reconcileStaleReviewStateStatement(scope).run();
+}
+
+export function listReviewStateStatement(scope: Scope, now = Date.now()) {
+  return db().prepare(`
     SELECT question_id, attempt_id, missed, flagged, due_at, streak FROM finals_review_state
     WHERE user_id=? AND course=? AND (missed=1 OR flagged=1 OR (due_at IS NOT NULL AND due_at<=?))
     ORDER BY last_submission_at DESC, last_submission_id DESC, question_id
-  `).bind(scope.user, scope.course, now).all<ReviewStateRow>();
+  `).bind(scope.user, scope.course, now);
+}
+
+export async function listReviewState(scope: Scope, now = Date.now()) {
+  const { results } = await listReviewStateStatement(scope, now).all<ReviewStateRow>();
   return results;
 }
 
-export async function listDueReview(scope: Scope, now = Date.now(), limit?: number) {
+export function listDueReviewStatement(scope: Scope, now = Date.now(), limit?: number) {
   const statement = db().prepare(`
     SELECT question_id, attempt_id, missed, flagged, due_at, streak FROM finals_review_state
     WHERE user_id=? AND course=? AND due_at IS NOT NULL AND due_at<=?
     ORDER BY due_at, question_id${limit !== undefined ? " LIMIT ?" : ""}
   `);
-  const { results } = await (limit !== undefined
+  return limit !== undefined
     ? statement.bind(scope.user, scope.course, now, limit)
-    : statement.bind(scope.user, scope.course, now)).all<ReviewStateRow>();
+    : statement.bind(scope.user, scope.course, now);
+}
+
+export async function listDueReview(scope: Scope, now = Date.now(), limit?: number) {
+  const { results } = await listDueReviewStatement(scope, now, limit).all<ReviewStateRow>();
   return results;
 }
 
