@@ -3,6 +3,10 @@ import {
   UPLOAD_LEASE_MS,
   abortMultipartUploadIdempotent,
 } from "./r2-multipart-abort";
+import {
+  encodeUploadLeaseToken,
+  uploadLeaseObjectKey,
+} from "./chat/upload-lease";
 
 export const HOURLY_CRON = "0 * * * *";
 export const DAILY_CRON = "15 3 * * *";
@@ -24,13 +28,13 @@ export const STEP_SUBREQUEST_CAPS = {
   guestChats: 12,
   finalsR2: 6,
   guestR2: 6,
-  guestChatR2: 9,
+  chatR2: 9,
 } as const;
 
 export const CHAT_ATTACHMENT_R2_PREFIXES = [
   "guest-chat/",
-  "tutor-chat/",
   "private-chat/",
+  "tutor-chat/",
 ] as const;
 
 export type StorageGcMode = "hourly" | "daily" | "full";
@@ -162,7 +166,7 @@ export interface StorageGcCounts {
   finalsR2ObjectsDeleted: number;
   finalsR2SnapshotsDeleted: number;
   guestStepR2OrphansDeleted: number;
-  guestChatR2OrphansDeleted: number;
+  chatAttachmentR2OrphansDeleted: number;
 }
 
 export interface StorageGcSummary {
@@ -698,7 +702,12 @@ type AbandonedUploadSessionRow = {
   lease_at: number | null;
   object_key: string | null;
   attachment_status: string | null;
+  lease_token?: string | null;
 };
+
+function abortObjectKey(row: AbandonedUploadSessionRow): string | null {
+  return row.object_key ?? uploadLeaseObjectKey(row.lease_token);
+}
 
 type OrphanUploadingAttachmentRow = {
   id: string;
@@ -721,7 +730,7 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
   errors: number;
 }> {
   const cutoff = now - CHAT_UPLOAD_LEASE_MS;
-  const abandonedSelectSql = `SELECT s.attachment_id, s.upload_id, s.state, s.created_at, s.lease_at, a.object_key, a.status AS attachment_status
+  const abandonedSelectSql = `SELECT s.attachment_id, s.upload_id, s.state, s.created_at, s.lease_at, a.object_key, a.status AS attachment_status, s.lease_token
        FROM chat_upload_sessions s
        LEFT JOIN chat_attachments a ON a.id = s.attachment_id
        WHERE (a.id IS NULL OR (a.status = 'uploading' AND a.created_at < ?))
@@ -757,7 +766,9 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
       ).results;
     }
     sessionsDeleted += abandonedSessions.length;
-    sessionsAborted += abandonedSessions.filter((row) => Boolean(row.object_key)).length;
+    sessionsAborted += abandonedSessions.filter((row) =>
+      Boolean(abortObjectKey(row)),
+    ).length;
     attachmentsDeleted += abandonedSessions.filter((row) => row.attachment_status === "uploading").length;
     const remaining = Math.max(0, limits.chatUploadLimit - abandonedSessions.length);
     if (remaining > 0 && budget.tryConsume(1)) {
@@ -806,13 +817,14 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
       const failedRows: AbandonedUploadSessionRow[] = [];
       const objectKeysToDelete: string[] = [];
       for (const row of lockedRows) {
-        if (row.object_key && row.upload_id) {
+        const objectKey = abortObjectKey(row);
+        if (objectKey && row.upload_id) {
           if (!budget.tryConsume(1)) {
             failedRows.push(row);
             continue;
           }
           try {
-            await abortMultipartUploadIdempotent(bucket, row.object_key, row.upload_id);
+            await abortMultipartUploadIdempotent(bucket, objectKey, row.upload_id);
             sessionsAborted += 1;
           } catch (error) {
             errors += 1;
@@ -899,13 +911,29 @@ export async function sweepAbandonedChatUploads<S extends StudyPreparedStatement
           resultsOrder.push({ kind: "dependent", row });
         }
         for (const row of failedRows) {
-          statements.push(
-            db
-              .prepare(
-                "UPDATE chat_upload_sessions SET state = 'open', lease_token = NULL, lease_at = NULL WHERE attachment_id = ? AND lease_token = ?",
-              )
-              .bind(row.attachment_id, token),
-          );
+          const objectKey = abortObjectKey(row);
+          if (!row.object_key && objectKey) {
+            statements.push(
+              db
+                .prepare(
+                  "UPDATE chat_upload_sessions SET state = 'deleting', lease_token = ?, lease_at = ? WHERE attachment_id = ? AND lease_token = ?",
+                )
+                .bind(
+                  encodeUploadLeaseToken(token, objectKey),
+                  now,
+                  row.attachment_id,
+                  token,
+                ),
+            );
+          } else {
+            statements.push(
+              db
+                .prepare(
+                  "UPDATE chat_upload_sessions SET state = 'open', lease_token = NULL, lease_at = NULL WHERE attachment_id = ? AND lease_token = ?",
+                )
+                .bind(row.attachment_id, token),
+            );
+          }
           resultsOrder.push({ kind: "restore", row });
         }
         if (statements.length) {
@@ -1750,7 +1778,7 @@ export async function reconcileGuestStepsR2<S extends StudyPreparedStatement>(
   return { deleted, ...(errors ? { errors } : {}) };
 }
 
-export async function reconcileGuestChatR2<S extends StudyPreparedStatement>(
+export async function reconcileChatAttachmentsR2<S extends StudyPreparedStatement>(
   db: StorageGcDb<S>,
   bucket: StorageGcBucket,
   now: number,
@@ -1758,92 +1786,113 @@ export async function reconcileGuestChatR2<S extends StudyPreparedStatement>(
   limits: StorageGcLimits,
   budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
   logger?: StorageGcLogger,
+  graceMs = CHAT_UPLOAD_LEASE_MS,
 ): Promise<{ deleted: number; errors?: number }> {
   let deleted = 0;
   let errors = 0;
-  let cursor: string | undefined;
+  const cutoff = now - graceMs;
   const queryChunkSize = Math.max(
     1,
     Math.min(250, Math.floor(limits.r2ListPageSize) || 1),
   );
 
-  for (let pageIndex = 0; pageIndex < limits.maxR2ListPages && deleted < limits.maxR2Deletes; pageIndex++) {
-    if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
-    const listed = await bucket.list({
-      prefix: "guest-chat/",
-      limit: limits.r2ListPageSize,
-      ...(cursor ? { cursor } : {}),
-    });
+  for (let prefixIndex = 0; prefixIndex < CHAT_ATTACHMENT_R2_PREFIXES.length; prefixIndex++) {
+    const prefix = CHAT_ATTACHMENT_R2_PREFIXES[prefixIndex];
+    if (budget.remaining <= 0 || deleted >= limits.maxR2Deletes) break;
+    const remainingPrefixes = CHAT_ATTACHMENT_R2_PREFIXES.length - prefixIndex;
+    const prefixBudget =
+      remainingPrefixes > 1 && budget.remaining >= remainingPrefixes
+        ? budget.fork(Math.ceil(budget.remaining / remainingPrefixes))
+        : budget;
+    let cursor: string | undefined;
 
-    const candidates: string[] = [];
-    for (const object of listed.objects) {
-      if (!object.key.startsWith("guest-chat/")) continue;
-      if (
-        object.uploaded instanceof Date &&
-        Number.isFinite(object.uploaded.getTime()) &&
-        now - object.uploaded.getTime() < CHAT_UPLOAD_LEASE_MS
-      ) {
-        continue;
+    for (
+      let pageIndex = 0;
+      pageIndex < limits.maxR2ListPages && deleted < limits.maxR2Deletes;
+      pageIndex++
+    ) {
+      if (prefixBudget.remaining <= 0 || !prefixBudget.tryConsume(1)) break;
+      const listed = await bucket.list({
+        prefix,
+        limit: limits.r2ListPageSize,
+        ...(cursor ? { cursor } : {}),
+      });
+
+      const candidates: string[] = [];
+      for (const object of listed.objects) {
+        if (!object.key.startsWith(prefix)) continue;
+        if (!(object.uploaded instanceof Date)) continue;
+        const uploadedMs = object.uploaded.getTime();
+        if (!Number.isFinite(uploadedMs) || uploadedMs >= cutoff) continue;
+        candidates.push(object.key);
       }
-      candidates.push(object.key);
-    }
 
-    const activeReferenced = new Set<string>();
-    const checkedKeys = new Set<string>();
-    for (let i = 0; i < candidates.length; i += queryChunkSize) {
-      const slice = candidates.slice(i, i + queryChunkSize);
-      if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
-      try {
-        const placeholders = slice.map(() => "?").join(", ");
-        const [attachments, shards] = await db.batch<{ object_key: string | null }>([
-          db
-            .prepare(`SELECT object_key FROM chat_attachments WHERE object_key IN (${placeholders})`)
-            .bind(...slice),
-          db
-            .prepare(`SELECT object_key FROM chat_vector_shards WHERE object_key IN (${placeholders})`)
-            .bind(...slice),
-        ]);
-        for (const row of [...(attachments?.results ?? []), ...(shards?.results ?? [])]) {
-          if (row.object_key) activeReferenced.add(row.object_key);
+      const activeReferenced = new Set<string>();
+      const checkedKeys = new Set<string>();
+      for (let i = 0; i < candidates.length; i += queryChunkSize) {
+        const slice = candidates.slice(i, i + queryChunkSize);
+        if (prefixBudget.remaining <= 0 || !prefixBudget.tryConsume(1)) break;
+        try {
+          const placeholders = slice.map(() => "?").join(", ");
+          const [attachments, shards] = await db.batch<{ object_key: string | null }>([
+            db
+              .prepare(
+                `SELECT object_key FROM chat_attachments WHERE object_key IN (${placeholders})`,
+              )
+              .bind(...slice),
+            db
+              .prepare(
+                `SELECT object_key FROM chat_vector_shards WHERE object_key IN (${placeholders})`,
+              )
+              .bind(...slice),
+          ]);
+          for (const row of attachments?.results ?? []) {
+            if (row.object_key) activeReferenced.add(row.object_key);
+          }
+          for (const row of shards?.results ?? []) {
+            if (row.object_key) activeReferenced.add(row.object_key);
+          }
+          for (const key of slice) checkedKeys.add(key);
+        } catch (error) {
+          errors += 1;
+          logger?.warn("storage_gc_chat_attachments_r2_active_check_failed", {
+            prefix,
+            name: error instanceof Error ? error.name : "Unknown",
+          });
+          break;
         }
-        for (const key of slice) checkedKeys.add(key);
-      } catch (error) {
-        errors += 1;
-        logger?.warn("storage_gc_guest_chat_r2_active_check_failed", {
-          name: error instanceof Error ? error.name : "Unknown",
-        });
-        break;
       }
-    }
 
-    const remainingBudget = limits.maxR2Deletes - deleted;
-    const orphanKeys = candidates
-      .filter((key) => checkedKeys.has(key) && !activeReferenced.has(key))
-      .slice(0, remainingBudget);
+      const remainingDeletes = limits.maxR2Deletes - deleted;
+      const orphanKeys = candidates
+        .filter((key) => checkedKeys.has(key) && !activeReferenced.has(key))
+        .slice(0, remainingDeletes);
 
-    if (orphanKeys.length) {
-      if (dryRun) {
-        deleted += orphanKeys.length;
-      } else {
-        const outcome = await deleteR2KeysInChunks(
-          bucket,
-          orphanKeys,
-          limits.r2DeleteChunkSize,
-          budget,
-          (chunk, error) => {
-            logger?.warn("storage_gc_guest_chat_r2_delete_failed", {
-              keys: chunk,
-              name: error instanceof Error ? error.name : "Unknown",
-            });
-          },
-        );
-        deleted += outcome.deletedCount;
-        errors += outcome.errors;
+      if (orphanKeys.length) {
+        if (dryRun) {
+          deleted += orphanKeys.length;
+        } else {
+          const outcome = await deleteR2KeysInChunks(
+            bucket,
+            orphanKeys,
+            limits.r2DeleteChunkSize,
+            prefixBudget,
+            (chunk, error) => {
+              logger?.warn("storage_gc_chat_attachments_r2_delete_failed", {
+                prefix,
+                keys: chunk,
+                name: error instanceof Error ? error.name : "Unknown",
+              });
+            },
+          );
+          deleted += outcome.deletedCount;
+          errors += outcome.errors;
+        }
       }
-    }
 
-    if (!listed.truncated || !listed.cursor) break;
-    cursor = listed.cursor;
+      if (!listed.truncated || !listed.cursor) break;
+      cursor = listed.cursor;
+    }
   }
 
   return { deleted, ...(errors ? { errors } : {}) };
@@ -1878,7 +1927,7 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
     finalsR2ObjectsDeleted: 0,
     finalsR2SnapshotsDeleted: 0,
     guestStepR2OrphansDeleted: 0,
-    guestChatR2OrphansDeleted: 0,
+    chatAttachmentR2OrphansDeleted: 0,
   };
   const skipped: StorageGcSummary["skipped"] = {};
   let errors = 0;
@@ -2040,21 +2089,21 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
     }
 
     try {
-      const guestChatR2Result = await reconcileGuestChatR2(
+      const chatR2Result = await reconcileChatAttachmentsR2(
         deps.db,
         deps.bucket,
         startedAt,
         dryRun,
         limits,
-        rootBudget.fork(STEP_SUBREQUEST_CAPS.guestChatR2),
+        rootBudget.fork(STEP_SUBREQUEST_CAPS.chatR2),
         logger,
       );
-      counts.guestChatR2OrphansDeleted = guestChatR2Result.deleted;
-      errors += guestChatR2Result.errors ?? 0;
+      counts.chatAttachmentR2OrphansDeleted = chatR2Result.deleted;
+      errors += chatR2Result.errors ?? 0;
     } catch (error) {
       errors += 1;
       logger.error("storage_gc_step_error", {
-        step: "guest_chat_r2",
+        step: "chat_attachments_r2",
         name: error instanceof Error ? error.name : "Unknown",
       });
     }

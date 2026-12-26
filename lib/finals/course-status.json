@@ -1,0 +1,13 @@
+{
+  "courseIds": [
+    "pharmacy-practice-iii",
+    "pharmacokinetics",
+    "pharmaceutical-biotechnology",
+    "pharmaceutical-care-i-health-module",
+    "public-health-policy",
+    "principles-of-drug-action-ii"
+  ],
+  "inactiveCourseIds": [
+    "public-health-policy"
+  ]
+}
