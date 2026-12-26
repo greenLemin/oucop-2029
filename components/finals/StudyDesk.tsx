@@ -5,6 +5,7 @@ import type { StudyItem } from '@/lib/finals/study-items';
 import { parseCoursePdfHref } from '@/lib/finals/links';
 import { nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
 import { useCitationDrawer } from './citation-drawer-context';
+import { ConfirmDialog } from './ConfirmDialog';
 import { cleanSourceLabel, formatCitationLabel } from './Shared';
 import type { useStudy } from './useStudy';
 import { StatusAnnouncer } from '@/components/ui/status-announcer';
@@ -277,6 +278,8 @@ export function MistakeNoteDrawer({
   );
 }
 
+type DisclosureSection = 'plan' | 'cards' | 'saved';
+
 type Props = {
   course: string;
   coverage: Coverage[];
@@ -284,9 +287,18 @@ type Props = {
   study: StudyState;
   hasDrills?: boolean;
   customOnly?: boolean;
+  initialSection?: 'plan';
 };
 
-export default function StudyDesk({ course, coverage, misses, study, hasDrills = true, customOnly = false }: Props) {
+export default function StudyDesk({
+  course,
+  coverage,
+  misses,
+  study,
+  hasDrills = true,
+  customOnly = false,
+  initialSection,
+}: Props) {
   const { openCitation } = useCitationDrawer();
   const planStepIdPrefix = useId();
   const { items, save, remove } = study;
@@ -304,6 +316,13 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [printId, setPrintId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<StudyItem | null>(null);
+  const [openSections, setOpenSections] = useState<Record<DisclosureSection, boolean> | null>(() =>
+    initialSection === 'plan'
+      ? { plan: true, cards: false, saved: false }
+      : null,
+  );
+  const editButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const confidence = useMemo(() => confidenceFrom(items), [items]);
   const priorities = useMemo(
@@ -331,6 +350,48 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
   const future = cards.filter(i => i.dueAt && i.dueAt > clock).sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
   const suspended = items.filter(i => i.kind === 'card' && i.suspended);
   const saved = items.filter(i => i.kind === 'guide' || i.kind === 'quiz');
+  const activeOpenSections: Record<DisclosureSection, boolean> = openSections ?? (
+    initialSection === 'plan'
+      ? { plan: true, cards: false, saved: false }
+      : due.length > 0
+        ? { plan: false, cards: true, saved: false }
+        : { plan: true, cards: false, saved: false }
+  );
+  useEffect(() => {
+    if (openSections !== null || !study.ready || !clock) return;
+    const hasDue = due.length > 0;
+    const timer = window.setTimeout(() => {
+      setOpenSections(current =>
+        current ?? {
+          plan: initialSection === 'plan' || !hasDue,
+          cards: initialSection !== 'plan' && hasDue,
+          saved: false,
+        },
+      );
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [clock, due.length, initialSection, openSections, study.ready]);
+  useEffect(() => {
+    if (initialSection !== 'plan') return;
+    const timer = window.setTimeout(() => {
+      setOpenSections(current => (current?.plan ? current : { plan: true, cards: false, saved: false }));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [initialSection]);
+  const toggleSection = (section: DisclosureSection) => {
+    setOpenSections(current => {
+      const base = current ?? activeOpenSections;
+      return { ...base, [section]: !base[section] };
+    });
+  };
+  const cancelEdit = (cardId: string) => {
+    setEditing(null);
+    setDraft('');
+    window.requestAnimationFrame(() => {
+      editButtonRefs.current[cardId]?.focus();
+    });
+  };
+  const deleteItemType = deleteTarget?.kind === 'guide' ? 'study guide' : 'quiz';
   const examDays =
     plan?.examDate && clock
       ? Math.ceil((new Date(`${plan.examDate}T23:59:59`).getTime() - clock) / 86400000)
@@ -376,8 +437,14 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
     <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
       <h2 className={styles.deskHeading}>Study desk</h2>
       <div className={styles.disclosureGroup}>
-        <details className={styles.disclosure}>
-          <summary className={styles.disclosureSummary}>
+        <details className={styles.disclosure} open={activeOpenSections.plan}>
+          <summary
+            className={styles.disclosureSummary}
+            onClick={(event) => {
+              event.preventDefault();
+              toggleSection('plan');
+            }}
+          >
             <span>Make a study plan · {minutes} min</span>
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
@@ -444,8 +511,14 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
           </div>
         </details>
 
-        <details className={styles.disclosure}>
-          <summary className={styles.disclosureSummary}>
+        <details className={styles.disclosure} open={activeOpenSections.cards}>
+          <summary
+            className={styles.disclosureSummary}
+            onClick={(event) => {
+              event.preventDefault();
+              toggleSection('cards');
+            }}
+          >
             <span>Review cards · {due.length} due</span>
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
@@ -489,6 +562,10 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
                     </>
                   )}
                   <button
+                    ref={(node) => {
+                      if (node) editButtonRefs.current[card.id] = node;
+                      else delete editButtonRefs.current[card.id];
+                    }}
                     type="button"
                     onClick={() => {
                       setEditing(card.id);
@@ -497,27 +574,55 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
                   >
                     Edit
                   </button>
-                  <button type="button" onClick={() => update(card, { suspended: true })}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (editing === card.id) {
+                        setEditing(null);
+                        setDraft('');
+                      }
+                      update(card, { suspended: true });
+                    }}
+                  >
                     Suspend
                   </button>
                 </div>
                 {editing === card.id && (
-                  <>
+                  <div
+                    className={styles.cardEditor}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        cancelEdit(card.id);
+                      }
+                    }}
+                  >
                     <textarea
                       aria-label="Edit card answer"
+                      autoFocus
                       value={draft}
                       onChange={e => setDraft(e.target.value)}
                     />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        update(card, { body: draft });
-                        setEditing(null);
-                      }}
-                    >
-                      Save card
-                    </button>
-                  </>
+                    <div className={styles.actions}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          update(card, { body: draft });
+                          setEditing(null);
+                          setDraft('');
+                        }}
+                      >
+                        Save card
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => cancelEdit(card.id)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
                 )}
               </div>
             ))}
@@ -543,8 +648,14 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
           </div>
         </details>
 
-        <details className={styles.disclosure}>
-          <summary className={styles.disclosureSummary}>
+        <details className={styles.disclosure} open={activeOpenSections.saved}>
+          <summary
+            className={styles.disclosureSummary}
+            onClick={(event) => {
+              event.preventDefault();
+              toggleSection('saved');
+            }}
+          >
             <span>Saved guides and quizzes · {saved.length}</span>
             <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
           </summary>
@@ -564,13 +675,28 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
                   {i.kind === 'guide' && (
                     <button type="button" onClick={() => printGuide(i.id)}>Print guide</button>
                   )}
-                  <button type="button" onClick={() => remove(i.id)}>Delete</button>
+                  <button type="button" onClick={() => setDeleteTarget(i)}>Delete</button>
                 </div>
               </div>
             ))}
           </div>
         </details>
       </div>
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title={deleteTarget ? `Delete ${deleteItemType}?` : 'Delete saved item?'}
+        message={
+          deleteTarget
+            ? `Delete the ${deleteItemType} “${deleteTarget.title}”? This cannot be undone.`
+            : ''
+        }
+        confirmLabel="Delete"
+        onClose={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (!deleteTarget) return;
+          remove(deleteTarget.id);
+        }}
+      />
     </section>
   );
 }
