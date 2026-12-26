@@ -587,6 +587,16 @@ assert.match(desk, /activeAssistantIdRef\.current = d\.assistantId/);
 assert.match(desk, /const library = useMemo\(/);
 assert.match(desk, /ready: deskReady/);
 assert.match(desk, /retry: \(\) => deskRef\.current\.retry\(\)/);
+assert.match(
+  desk,
+  /review:\s*courseHref \+ "\?view=review&section=desk"/,
+  "Saved in Review link routes directly to the Review Study desk tab",
+);
+assert.match(
+  studyOptions,
+  /<a href=\{library\.review\}>Saved in Review<\/a>/,
+  "SaveResponse renders Saved in Review using library.review",
+);
 
 const escapeHandler = markdown.indexOf("const onEscape");
 const escapeHelper = markdown.indexOf("shouldCaptureCitationEscape", escapeHandler);
