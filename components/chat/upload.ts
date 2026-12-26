@@ -55,7 +55,8 @@ export async function uploadFile(
     try {
       state = await request(base + "/multipart", json({ attachmentId: id }));
     } catch (error) {
-      if ((error as Error & { status?: number }).status !== 404) throw error;
+      const status = (error as Error & { status?: number }).status;
+      if (status !== 404 && status !== 410) throw error;
       localStorage.removeItem(key);
       id = null;
     }

@@ -64,13 +64,13 @@ const answer = await post({ action: "save", id: mixed.id, revision: mixed.revisi
 assert.equal(answer.feedback[question].response, "A");
 assert.ok(answer.feedback[question].rationale);
 
-const chatId = crypto.randomUUID();
-const turnId = crypto.randomUUID();
-const turn = { action: "send", chatId, turnId, runId: crypto.randomUUID(), mode: "ask", text: "zzzzunmatchablex9" };
-assert.match(await post(turn), /No matching course material/);
-assert.match(await post({ ...turn, runId: crypto.randomUUID() }), /No matching course material/);
-assert.equal((await get(base + "?view=chat&id=" + chatId)).messages.length, 2);
-assert.equal((await fetch(base + "?view=chat&id=" + chatId, { headers: headersFor("different-user") })).status, 404);
+const chats = await get(base + "?view=chats");
+assert.deepEqual(chats.chats, []);
+assert.equal(typeof chats.available, "boolean");
+const missingChatId = crypto.randomUUID();
+assert.equal((await fetch(base + "?view=chat&id=" + missingChatId, { headers: headersFor(learner) })).status, 404);
+assert.equal((await fetch(base + "?view=chat&id=" + missingChatId, { headers: headersFor("different-user") })).status, 404);
+assert.deepEqual(await post({ action: "deleteChat", chatId: missingChatId }), { ok: true });
 const matches = await get(base + "?view=materials&q=steroid%20ointment");
 assert.ok(matches.matches.length);
 assert.ok(matches.matches.every(({ source }) => !source.documentId.startsWith("practice-v")));
@@ -94,5 +94,5 @@ if (originalFolder) {
   assert.equal(status.files.filter(({ available }) => available).length, 30);
   assert.equal((await get(base + "?view=review")).items.length, 5);
 }
-console.log("Worker checks passed for all five live-shaped exam flows, separate accounts, review, tutor replay" +
+console.log("Worker checks passed for all five live-shaped exam flows, separate accounts, review, chat archive" +
   (originalFolder ? " and all 30 PDF uploads/downloads." : "."));
