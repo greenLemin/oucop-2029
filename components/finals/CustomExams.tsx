@@ -655,7 +655,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             </div>
             <div className="saved-exam-actions">
               {row.status === "ready" && row.latestSubmittedAttemptId ? (
-                <a className="saved-exam-secondary-link" href={attemptLink(course, row.latestSubmittedAttemptId)}>
+                <a className="saved-exam-secondary-link" href={attemptLink(course, row.latestSubmittedAttemptId, { review: true })}>
                   View result
                 </a>
               ) : row.status !== "ready" && active?.id !== row.id && row.readyCount > 0 ? (
