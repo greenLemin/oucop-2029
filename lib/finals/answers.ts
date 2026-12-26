@@ -19,8 +19,10 @@ const algebraicUnitTokens = new Set([
   "min", "mins", "minute", "minutes",
   "s", "sec", "secs", "second", "seconds",
   "d", "day", "days",
+  "week", "weeks", "wk", "wks",
   "m", "cm", "mm",
   "meq", "mmol", "mol", "mosm", "osm", "kcal", "cal", "iu", "u",
+  "unit", "units", "dose", "doses", "application", "applications", "ftu",
 ]);
 
 const unitAliasMap: Record<string, string> = {
@@ -47,6 +49,12 @@ const unitAliasMap: Record<string, string> = {
   mins: "min",
   minute: "min",
   minutes: "min",
+  units: "unit",
+  doses: "dose",
+  weeks: "week",
+  wk: "week",
+  wks: "week",
+  applications: "application",
 };
 
 type UnitToken =
@@ -118,6 +126,11 @@ function tokenizeAlgebraicUnit(input: string): UnitToken[] | null {
     if (ch === "^") {
       i += 1;
       while (i < source.length && source[i] === " ") i += 1;
+      const parenthesized = i < source.length && source[i] === "(";
+      if (parenthesized) {
+        i += 1;
+        while (i < source.length && source[i] === " ") i += 1;
+      }
       const start = i;
       if (i < source.length && (source[i] === "-" || source[i] === "+")) {
         i += 1;
@@ -127,7 +140,13 @@ function tokenizeAlgebraicUnit(input: string): UnitToken[] | null {
         i += 1;
       }
       if (i === digitsStart) return null;
-      const exp = Number.parseInt(source.slice(start, i), 10);
+      const expStr = source.slice(start, i);
+      if (parenthesized) {
+        while (i < source.length && source[i] === " ") i += 1;
+        if (i >= source.length || source[i] !== ")") return null;
+        i += 1;
+      }
+      const exp = Number.parseInt(expStr, 10);
       if (!Number.isSafeInteger(exp) || Math.abs(exp) > MAX_EXPONENT) return null;
       tokens.push({ type: "exp", value: exp });
       continue;
@@ -303,6 +322,7 @@ function normalizeFallbackUnit(unit: string): string {
   let result = unit
     .replace(/\*\*/g, "^")
     .replace(/\s*\^\s*/g, "^")
+    .replace(/(?<![a-z0-9µμ])per(?![a-z0-9µμ])/g, "/")
     .replace(/\s*\/\s*/g, "/")
     .replace(/\s*[·⋅•×*]\s*/g, "*");
 
@@ -319,14 +339,14 @@ function normalizeFallbackUnit(unit: string): string {
     }
   }
 
-  result = result.replace(/(?<![a-z0-9])([a-z]+)(?![a-z0-9])/g, (token) => unitAliasMap[token] ?? token);
+  result = result.replace(/(?<![a-z0-9µμ])([a-zµμ]+)(?![a-z0-9µμ])/g, (token) => unitAliasMap[token] ?? token);
 
   if (result.startsWith("/")) {
     result = "1" + result;
   }
 
-  result = result.replace(/^([a-z]+)\^-1$/, "1/$1");
-  result = result.replace(/\*([a-z]+)\^-1(?=$|\*|\/)/g, "/$1");
+  result = result.replace(/^([a-zµμ]+)\^(?:-1|\(\s*-1\s*\))$/, "1/$1");
+  result = result.replace(/\*([a-zµμ]+)\^(?:-1|\(\s*-1\s*\))(?=$|\*|\/)/g, "/$1");
 
   return result;
 }
