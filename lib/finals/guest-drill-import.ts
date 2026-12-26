@@ -7,8 +7,6 @@ import { calculationImportItemSchema, isSameGuestDrill } from "./guest-drill-con
 import { reconstructCalculationQuestion } from "./calculation-templates";
 import { db, FinalsError, isFinalsError } from "./db";
 import { guestAttemptId } from "./guest-import-contract";
-import { dueDrillTitle } from "./review-constants";
-import { reviewSubmissionStatements } from "./review-state";
 import type { AttemptState, CourseData, Question } from "./types";
 
 const answerSchema = z.union([
@@ -115,6 +113,7 @@ async function prepareRecord(record: RecordInput, userId: string) {
     requiredFields: Object.fromEntries(corrected.questions.map(({ id, fields }) => [id, fields?.map(({ id: field }) => field) ?? []])),
     ...(record.kind !== "catalog" ? { snapshot: corrected.questions } : {}),
     ...(record.submittedAt !== null && Object.keys(corrected.revisions).length ? { gradingRevisions: corrected.revisions } : {}),
+    ...(record.dueDrill ? { dueDrill: true } : {}),
   };
   const targetId = await guestAttemptId(userId, record.id);
   return { targetId, record, catalog, questions: corrected.questions, state, score };
@@ -186,25 +185,14 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
   await database.batch(writes);
 
   const acknowledgedIds: string[] = [];
-  const pendingReview: Array<{ course: string; id: string; submittedAt: number; isDueDrill: boolean; state: AttemptState; questions: Question[] }> = [];
   for (const entry of prepared) {
-    const { targetId, record, catalog, state, questions } = entry;
+    const { targetId, record, catalog, state } = entry;
     if (conflictedLegacyIds.has(targetId)) continue;
     const stored = await database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,
       submitted_at,score,revision,state,review_synced FROM finals_attempts WHERE id=? AND user_id=?`)
       .bind(targetId, userId).first<StoredAttempt>();
     if (!stored || stored.user_id !== userId || !isSameGuestDrill(stored, { ...record, course: catalog.id }, state, targetId)) continue;
-    if (record.submittedAt !== null && stored!.review_synced !== 1) {
-      pendingReview.push({
-        course: catalog.id, id: targetId, submittedAt: record.submittedAt,
-        isDueDrill: record.dueDrill === true || record.title === dueDrillTitle, state, questions,
-      });
-    }
     acknowledgedIds.push(record.id);
   }
-  pendingReview.sort((a, b) => a.submittedAt - b.submittedAt || a.id.localeCompare(b.id));
-  const reviewWrites = pendingReview.flatMap(({ course, id, submittedAt, isDueDrill, state, questions }) =>
-    reviewSubmissionStatements({ user: userId, course }, { id, submittedAt, isDueDrill, state, questions }));
-  if (reviewWrites.length) await database.batch(reviewWrites);
   return { acknowledgedIds };
 }

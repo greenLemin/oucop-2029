@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-const migrationSql = await readFile(
+const migration0007Sql = await readFile(
   new URL("../supabase/migrations/202612180007_ai_admission_and_study_batch.sql", import.meta.url),
+  "utf8",
+);
+const migration0013Sql = await readFile(
+  new URL("../supabase/migrations/202612180013_admit_ai_call_scoped_counters.sql", import.meta.url),
   "utf8",
 );
 const overviewSource = await readFile(
@@ -195,6 +199,97 @@ for (const query of overviewQueries) {
 assert.match(overviewSource, /const metricsUnavailable = active === null \|\| minute === null;/);
 assert.match(overviewSource, /\{active\} active requests · \{minute\} requests this minute/);
 
+// Static migration 0013 contract checks.
+const studyBatch0013Start = migration0013Sql.indexOf("create or replace function public.study_batch");
+assert.ok(studyBatch0013Start > 0, "migration 0013 must redefine public.study_batch");
+const studyBatch0013Sql = migration0013Sql.slice(studyBatch0013Start);
+assert.match(
+  studyBatch0013Sql,
+  /if statements::text like '%INSERT INTO finals_ai_admissions%' then\s+perform pg_advisory_xact_lock\(290010\);/,
+  "migration 0013 public.study_batch must preserve the 0004 guest quota/report admission marker",
+);
+assert.ok(
+  studyBatch0013Sql.indexOf("pg_advisory_xact_lock(290010)") <
+    studyBatch0013Sql.indexOf("for item in select * from jsonb_array_elements(statements)"),
+  "migration 0013 admission marker lock must be acquired before executing any statement",
+);
+assert.ok(
+  !studyBatch0013Sql.includes("admit_ai_call:global"),
+  "migration 0013 public.study_batch must not acquire the global admission lock",
+);
+assert.match(
+  migration0013Sql,
+  /revoke all on table study\.finals_ai_rate_counters, study\.finals_ai_active_counters\s+from public, anon, authenticated;/,
+);
+assert.match(
+  migration0013Sql,
+  /grant select, insert, update, delete on table study\.finals_ai_rate_counters, study\.finals_ai_active_counters\s+to service_role;/,
+);
+const admit0013Start = migration0013Sql.indexOf("create or replace function public.admit_ai_call");
+const admit0013End = migration0013Sql.indexOf("revoke all on function public.admit_ai_call");
+assert.ok(admit0013Start >= 0 && admit0013End > admit0013Start, "migration 0013 must define public.admit_ai_call");
+const admit0013Sql = migration0013Sql.slice(admit0013Start, admit0013End);
+assert.ok(
+  !admit0013Sql.includes("admit_ai_call:global"),
+  "migration 0013 public.admit_ai_call must not acquire a global advisory lock",
+);
+assert.ok(
+  admit0013Sql.includes("pg_advisory_xact_lock(hashtextextended(v_lock_scope, 0))"),
+  "migration 0013 public.admit_ai_call must lock only caller user/ip scopes",
+);
+assert.ok(
+  admit0013Sql.includes("finals_ai_rate_counters") && admit0013Sql.includes("finals_ai_active_counters"),
+  "migration 0013 public.admit_ai_call must use atomic rate and active counter tables",
+);
+const periodicCleanupStart = admit0013Sql.indexOf("if v_bucket = 0 then");
+const periodicCleanupEnd = admit0013Sql.indexOf("-- Subtransaction ensures", periodicCleanupStart);
+assert.ok(
+  periodicCleanupStart > 0 && periodicCleanupEnd > periodicCleanupStart,
+  "migration 0013 must contain the periodic cleanup block before admission",
+);
+const periodicCleanupSql = admit0013Sql.slice(periodicCleanupStart, periodicCleanupEnd);
+assert.ok(
+  periodicCleanupSql.includes("delete from finals_ai_rate_counters"),
+  "periodic cleanup must prune expired rate counters",
+);
+assert.ok(
+  periodicCleanupSql.includes("scope_key <> 'global'"),
+  "periodic cleanup must prune expired non-counter active rows",
+);
+assert.ok(
+  !periodicCleanupSql.includes("finals_ai_active_counters"),
+  "periodic cleanup must not lock or recompute active counters",
+);
+assert.ok(
+  !periodicCleanupSql.includes("scope_key = 'global' or scope_key like 'global:%'") &&
+    !periodicCleanupSql.includes("scope_key = 'anon-global' or scope_key like 'anon-global:%'"),
+  "periodic cleanup must not partially delete counter-scoped active rows",
+);
+const release0013Start = migration0013Sql.indexOf("create or replace function public.release_ai_call");
+const release0013End = migration0013Sql.indexOf("revoke all on function public.release_ai_call");
+assert.ok(release0013Start >= 0 && release0013End > release0013Start, "migration 0013 must define public.release_ai_call");
+const release0013Sql = migration0013Sql.slice(release0013Start, release0013End);
+assert.match(
+  release0013Sql,
+  /order by c\.scope_key\s+for update;/,
+  "migration 0013 release_ai_call must lock affected counters in deterministic order",
+);
+const releaseLockPos = release0013Sql.indexOf("order by c.scope_key");
+const releaseCounterDeletePos = release0013Sql.indexOf("with deleted as (", releaseLockPos);
+assert.ok(
+  releaseLockPos > release0013Sql.indexOf("delete from finals_ai_active") &&
+    releaseCounterDeletePos > releaseLockPos,
+  "migration 0013 release_ai_call must lock counters before deleting global leases",
+);
+assert.match(
+  migration0013Sql,
+  /revoke all on function public\.release_ai_call\(text\) from public, anon, authenticated;/,
+);
+assert.match(
+  migration0013Sql,
+  /grant execute on function public\.release_ai_call\(text\) to service_role;/,
+);
+
 let PGlite;
 try {
   ({ PGlite } = await import("@electric-sql/pglite"));
@@ -222,12 +317,14 @@ if (!PGlite) {
         expires_at bigint not null,
         primary key (call_id, scope_key)
       );
+      create index finals_ai_admission_scope on study.finals_ai_admissions (scope_key, window_start, expires_at);
       create table study.finals_ai_active (
         call_id text not null,
         scope_key text not null,
         expires_at bigint not null,
         primary key (call_id, scope_key)
       );
+      create index finals_ai_active_scope on study.finals_ai_active (scope_key, expires_at);
       create table study.chat_runs (
         id text primary key,
         thread_id text not null,
@@ -238,9 +335,113 @@ if (!PGlite) {
       create table study.finals_probe (id bigint primary key, value text);
       insert into study.finals_probe(id, value) values (1, 'one'), (2, 'two');
     `);
-    await pg.exec(migrationSql);
-    await pg.exec(migrationSql);
+
+    // Baseline benchmark using migration 0004 style study_batch (global lock 290010 + COUNT(*) inserts).
+    const migration0004Sql = await readFile(
+      new URL("../supabase/migrations/202612180004_transactions.sql", import.meta.url),
+      "utf8",
+    );
+    await pg.exec(migration0004Sql);
     await pg.exec("set search_path = study");
+
+    const nowMs = Date.now();
+    const windowStartMs = Math.floor(nowMs / 60_000) * 60_000;
+    const admissionExpMs = windowStartMs + 120_000;
+    const activeExpMs = nowMs + 135_000;
+
+    function percentile(sorted, p) {
+      const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+      return sorted[idx];
+    }
+
+    // Warm up query plans before timing.
+    const baselineLatencies = [];
+    const baselineStart = performance.now();
+    await Promise.all(
+      Array.from({ length: 20 }, async (_, u) => {
+        const callId = `baseline-call-${u}`;
+        const userScope = `user:bench-${u}`;
+        const ipScope = `ip:bench-${u}`;
+        const t0 = performance.now();
+        await pg.query("select public.study_batch($1::jsonb)", [
+          JSON.stringify([
+            { query: "DELETE FROM finals_ai_admissions WHERE expires_at<=($1->>'0')::bigint", args: [nowMs] },
+            { query: "DELETE FROM finals_ai_active WHERE expires_at<=($1->>'0')::bigint", args: [nowMs] },
+          ]),
+        ]);
+        const scopes = [
+          [userScope, 180, 2],
+          [ipScope, 600, 48],
+          ["global", 1200, 96],
+        ];
+        const stmts = [];
+        for (const [scopeKey, perMin, conc] of scopes) {
+          stmts.push({
+            query: `INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
+              SELECT ($1->>'0'),($1->>'1'),($1->>'2')::bigint,($1->>'3')::bigint WHERE (
+                SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=($1->>'4') AND window_start=($1->>'5')::bigint AND expires_at>($1->>'6')::bigint
+              )<($1->>'7')::bigint`,
+            args: [callId, scopeKey, windowStartMs, admissionExpMs, scopeKey, windowStartMs, nowMs, perMin],
+          });
+          stmts.push({
+            query: `INSERT INTO finals_ai_active(call_id,scope_key,expires_at)
+              SELECT ($1->>'0'),($1->>'1'),($1->>'2')::bigint WHERE (
+                SELECT COUNT(*) FROM finals_ai_active WHERE scope_key=($1->>'3') AND expires_at>($1->>'4')::bigint
+              )<($1->>'5')::bigint`,
+            args: [callId, scopeKey, activeExpMs, scopeKey, nowMs, conc],
+          });
+        }
+        await pg.query("select public.study_batch($1::jsonb)", [JSON.stringify(stmts)]);
+        baselineLatencies.push(performance.now() - t0);
+      }),
+    );
+    const baselineTotalMs = performance.now() - baselineStart;
+    baselineLatencies.sort((a, b) => a - b);
+
+    // Clean baseline rows before applying 0007 and 0010 migrations (twice each for idempotency).
+    await pg.exec("truncate study.finals_ai_admissions, study.finals_ai_active");
+    await pg.exec(migration0007Sql);
+    await pg.exec(migration0013Sql);
+    await pg.exec(migration0013Sql);
+    await pg.exec("set search_path = study");
+
+    // Verify live function definitions and table privileges in Postgres.
+    const { rows: privilegeRows } = await pg.query(`
+      select
+        has_table_privilege('service_role', 'study.finals_ai_rate_counters', 'SELECT') as svc_rate_select,
+        has_table_privilege('service_role', 'study.finals_ai_rate_counters', 'INSERT,UPDATE,DELETE') as svc_rate_write,
+        has_table_privilege('service_role', 'study.finals_ai_active_counters', 'SELECT') as svc_active_select,
+        has_table_privilege('service_role', 'study.finals_ai_active_counters', 'INSERT,UPDATE,DELETE') as svc_active_write,
+        has_table_privilege('anon', 'study.finals_ai_rate_counters', 'SELECT') as anon_rate_select,
+        has_table_privilege('authenticated', 'study.finals_ai_rate_counters', 'SELECT') as auth_rate_select,
+        has_table_privilege('anon', 'study.finals_ai_active_counters', 'SELECT') as anon_active_select,
+        has_table_privilege('authenticated', 'study.finals_ai_active_counters', 'SELECT') as auth_active_select
+    `);
+    for (const [column, value] of Object.entries(privilegeRows[0])) {
+      assert.equal(
+        value,
+        column.startsWith("svc_"),
+        `unexpected table privilege ${column}=${value}`,
+      );
+    }
+    const { rows: batchDefRows } = await pg.query(
+      "select pg_get_functiondef('public.study_batch(jsonb)'::regprocedure) as def",
+    );
+    assert.ok(
+      batchDefRows[0].def.includes("pg_advisory_xact_lock(290010)"),
+      "live public.study_batch must preserve the 290010 admission marker lock",
+    );
+    assert.ok(
+      !batchDefRows[0].def.includes("admit_ai_call:global"),
+      "live public.study_batch must not contain the global admission lock",
+    );
+    const { rows: admitDefRows } = await pg.query(
+      "select pg_get_functiondef('public.admit_ai_call(text,text,integer,integer,text,integer,integer,integer,integer,bigint,bigint,bigint,bigint,text,integer,integer,integer,integer)'::regprocedure) as def",
+    );
+    assert.ok(
+      !admitDefRows[0].def.includes("admit_ai_call:global"),
+      "live public.admit_ai_call must not contain global advisory lock",
+    );
 
     async function runStudyBatch(query, args = []) {
       const result = await pg.query(
@@ -370,16 +571,352 @@ if (!PGlite) {
     );
     assertWrite(result, 0, "guestQuotaLock no-op marker");
 
+    // Verify the guest admission marker lock is acquired before executing statements.
+    await pg.exec("begin");
+    await pg.query("select public.study_batch($1::jsonb)", [
+      JSON.stringify([
+        {
+          query:
+            "INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) SELECT ($1->>'0'),($1->>'1'),($1->>'2')::bigint,($1->>'3')::bigint WHERE FALSE",
+          args: ["guest-quota-lock", "guest-quota-lock", 0, 0],
+        },
+      ]),
+    ]);
+    const { rows: batchLockRows } = await pg.query(
+      "select classid, objid from pg_locks where locktype = 'advisory' and granted",
+    );
+    await pg.exec("rollback");
+    assert.equal(batchLockRows.length, 1, "study_batch admission marker must hold one advisory lock");
+    assert.equal(Number(batchLockRows[0].objid), 290010, "study_batch admission marker must lock 290010");
+
+    // Functional tests for public.admit_ai_call and public.release_ai_call.
+    async function callAdmit(opts) {
+      const { rows } = await pg.query(
+        `select public.admit_ai_call(
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
+        ) as out`,
+        [
+          opts.callId,
+          opts.userScope,
+          opts.userPerMin ?? 180,
+          opts.userConc ?? 2,
+          opts.ipScope ?? null,
+          opts.ipScope ? (opts.ipPerMin ?? 600) : null,
+          opts.ipScope ? (opts.ipConc ?? 48) : null,
+          opts.globalPerMin ?? 1200,
+          opts.globalConc ?? 96,
+          opts.now ?? nowMs,
+          opts.windowStart ?? windowStartMs,
+          opts.admissionExp ?? admissionExpMs,
+          opts.activeExp ?? activeExpMs,
+          opts.anonIpScope ?? null,
+          opts.anonIpScope ? (opts.anonIpPerMin ?? 30) : null,
+          opts.anonIpScope ? (opts.anonIpConc ?? 2) : null,
+          opts.anonGlobalPerMin ?? null,
+          opts.anonGlobalConc ?? null,
+        ],
+      );
+      return rows[0].out;
+    }
+
+    // 1. Per-user concurrency cap & atomic rollback on denial
+    let out = await callAdmit({ callId: "u1-c1", userScope: "user:u1", ipScope: "ip:ip1", userConc: 1 });
+    assert.deepEqual(out, { admitted: true });
+    out = await callAdmit({ callId: "u1-c2", userScope: "user:u1", ipScope: "ip:ip1", userConc: 1 });
+    assert.deepEqual(out, { admitted: false, scope: "user", kind: "concurrency" });
+    const { rows: u1RateAfterDeny } = await pg.query(
+      "select count from study.finals_ai_rate_counters where scope_key = 'user:u1' and window_start = $1",
+      [windowStartMs],
+    );
+    assert.equal(Number(u1RateAfterDeny[0].count), 1, "denied concurrency must roll back rate increment");
+
+    // Release u1-c1 (and verify idempotent second release)
+    await pg.query("select public.release_ai_call($1)", ["u1-c1"]);
+    await pg.query("select public.release_ai_call($1)", ["u1-c1"]);
+    const { rows: globalActiveAfterRelease } = await pg.query(
+      "select active_count from study.finals_ai_active_counters where scope_key = 'global'",
+    );
+    assert.equal(Number(globalActiveAfterRelease[0].active_count), 0, "release_ai_call must decrement global active_count once");
+
+    // 2. Per-user rate cap
+    out = await callAdmit({ callId: "u1-c3", userScope: "user:u1", ipScope: "ip:ip1", userPerMin: 1, userConc: 2 });
+    assert.deepEqual(out, { admitted: false, scope: "user", kind: "rate" });
+
+    // 3. Per-IP concurrency cap & atomic rollback of user rate counter
+    out = await callAdmit({ callId: "ip-c1", userScope: "user:u2", ipScope: "ip:shared", ipConc: 1 });
+    assert.deepEqual(out, { admitted: true });
+    out = await callAdmit({ callId: "ip-c2", userScope: "user:u3", ipScope: "ip:shared", ipConc: 1 });
+    assert.deepEqual(out, { admitted: false, scope: "ip", kind: "concurrency" });
+    const { rows: u3RateAfterIpDeny } = await pg.query(
+      "select count from study.finals_ai_rate_counters where scope_key = 'user:u3' and window_start = $1",
+      [windowStartMs],
+    );
+    assert.equal(u3RateAfterIpDeny.length, 0, "IP denial must roll back user rate counter insert");
+    await pg.query("select public.release_ai_call($1)", ["ip-c1"]);
+
+    // 4. Global concurrency cap + self-healing expired-lease recovery
+    out = await callAdmit({
+      callId: "g-c1",
+      userScope: "user:g1",
+      ipScope: "ip:g1",
+      globalConc: 1,
+      activeExp: nowMs + 5_000,
+    });
+    assert.deepEqual(out, { admitted: true });
+    out = await callAdmit({
+      callId: "g-c2",
+      userScope: "user:g2",
+      ipScope: "ip:g2",
+      globalConc: 1,
+      now: nowMs + 1_000,
+    });
+    assert.deepEqual(out, { admitted: false, scope: "global", kind: "concurrency" });
+    // Advance clock past g-c1's expiry without calling release_ai_call; next call must self-heal and admit.
+    out = await callAdmit({
+      callId: "g-c3",
+      userScope: "user:g2",
+      ipScope: "ip:g2",
+      globalConc: 1,
+      now: nowMs + 10_000,
+      activeExp: nowMs + 145_000,
+    });
+    assert.deepEqual(out, { admitted: true }, "expired global lease must self-heal without explicit release");
+    await pg.query("select public.release_ai_call($1)", ["g-c3"]);
+
+    // 5. Global rate cap rollback
+    const { rows: beforeGlobalDeny } = await pg.query(
+      "select count from study.finals_ai_rate_counters where scope_key = 'global' and window_start = $1",
+      [windowStartMs],
+    );
+    const currentGlobalRate = Number(beforeGlobalDeny[0].count);
+    out = await callAdmit({
+      callId: "g-rate-deny",
+      userScope: "user:g-rate",
+      ipScope: "ip:g-rate",
+      globalPerMin: currentGlobalRate,
+    });
+    assert.deepEqual(out, { admitted: false, scope: "global", kind: "rate" });
+    const { rows: afterGlobalDeny } = await pg.query(
+      "select count from study.finals_ai_rate_counters where scope_key = 'user:g-rate' and window_start = $1",
+      [windowStartMs],
+    );
+    assert.equal(afterGlobalDeny.length, 0, "global rate denial must roll back user rate counter");
+
+    // 5b. Periodic cleanup must NOT partially delete counter-scoped leases or
+    // recompute counters while expired rows remain: >200 expired counter rows and
+    // subsequent release_ai_call must never undercount global/anon-global counters.
+    await pg.exec("truncate study.finals_ai_active, study.finals_ai_rate_counters, study.finals_ai_active_counters");
+    await pg.exec(`
+      insert into study.finals_ai_active(call_id, scope_key, expires_at)
+      select
+        'cleanup-expired-global-' || g,
+        case when g % 2 = 0 then 'global' else 'global:3' end,
+        ${nowMs - 1000}
+      from generate_series(1, 205) as g;
+      insert into study.finals_ai_active(call_id, scope_key, expires_at)
+      select
+        'cleanup-expired-anon-' || g,
+        case when g % 2 = 0 then 'anon-global' else 'anon-global:2' end,
+        ${nowMs - 500}
+      from generate_series(1, 202) as g;
+      insert into study.finals_ai_active(call_id, scope_key, expires_at) values
+        ('cleanup-live-global', 'global:1', ${nowMs + 60000}),
+        ('cleanup-live-anon', 'anon-global', ${nowMs + 60000}),
+        ('cleanup-expired-user', 'user:cleanup-stale', ${nowMs - 500});
+      insert into study.finals_ai_active_counters(scope_key, active_count, updated_at) values
+        ('anon-global', 203, ${nowMs}),
+        ('global', 206, ${nowMs});
+      insert into study.finals_ai_rate_counters(scope_key, window_start, count, expires_at) values
+        ('user:cleanup-stale', 1, 3, ${nowMs - 500});
+    `);
+    let cleanupCallId = null;
+    for (let i = 0; i < 1000 && cleanupCallId === null; i++) {
+      const candidate = `cleanup-call-${i}`;
+      const { rows: bucketRows } = await pg.query(
+        "select (hashtextextended($1, 0) & 15)::integer as bucket",
+        [candidate],
+      );
+      if (Number(bucketRows[0].bucket) === 0) cleanupCallId = candidate;
+    }
+    assert.ok(cleanupCallId, "must find a call id in the periodic cleanup bucket");
+    out = await callAdmit({
+      callId: cleanupCallId,
+      userScope: "user:cleanup-new",
+      ipScope: null,
+      now: nowMs,
+      globalConc: 1000,
+    });
+    assert.deepEqual(out, { admitted: true });
+    const { rows: cleanupPartialRows } = await pg.query(
+      `select
+        (select count(*)::integer from study.finals_ai_active
+          where expires_at <= $1
+            and (scope_key = 'global' or scope_key like 'global:%')) as expired_global,
+        (select count(*)::integer from study.finals_ai_active
+          where expires_at <= $1
+            and (scope_key = 'anon-global' or scope_key like 'anon-global:%')) as expired_anon,
+        (select count(*)::integer from study.finals_ai_active
+          where expires_at <= $1
+            and scope_key <> 'global' and scope_key not like 'global:%'
+            and scope_key <> 'anon-global' and scope_key not like 'anon-global:%') as expired_other,
+        (select count(*)::integer from study.finals_ai_rate_counters where expires_at <= $1) as rate_expired`,
+      [nowMs],
+    );
+    assert.equal(Number(cleanupPartialRows[0].expired_global), 205, "periodic cleanup must not partially delete expired global leases");
+    assert.equal(Number(cleanupPartialRows[0].expired_anon), 202, "periodic cleanup must not partially delete expired anon-global leases");
+    assert.equal(Number(cleanupPartialRows[0].expired_other), 0, "cleanup must delete expired non-counter active rows");
+    assert.equal(Number(cleanupPartialRows[0].rate_expired), 0, "cleanup must delete expired rate rows");
+    const { rows: cleanupCounterRows } = await pg.query(
+      "select scope_key, active_count from study.finals_ai_active_counters order by scope_key",
+    );
+    assert.deepEqual(
+      cleanupCounterRows.map((row) => [row.scope_key, Number(row.active_count)]),
+      [["anon-global", 203], ["global", 207]],
+      "periodic cleanup must leave active counters untouched before admitting",
+    );
+
+    const { rows: leftoverExpiredRows } = await pg.query(
+      `select call_id
+       from study.finals_ai_active
+       where (scope_key = 'global' or scope_key like 'global:%')
+         and expires_at <= $1
+       order by call_id
+       limit 1`,
+      [nowMs],
+    );
+    assert.equal(leftoverExpiredRows.length, 1, "must have a leftover expired global lease after partial cleanup window");
+    const leftoverExpiredCallId = leftoverExpiredRows[0].call_id;
+    await pg.query("select public.release_ai_call($1)", [leftoverExpiredCallId]);
+    const { rows: cleanupAfterRelease } = await pg.query(
+      `select
+        (select active_count::integer from study.finals_ai_active_counters where scope_key = 'global') as counter,
+        (select count(*)::integer from study.finals_ai_active
+          where (scope_key = 'global' or scope_key like 'global:%') and expires_at > $1) as live,
+        (select count(*)::integer from study.finals_ai_active
+          where (scope_key = 'global' or scope_key like 'global:%') and expires_at <= $1) as expired,
+        (select count(*)::integer from study.finals_ai_active
+          where scope_key = 'global' or scope_key like 'global:%') as total`,
+      [nowMs],
+    );
+    assert.equal(Number(cleanupAfterRelease[0].live), 2, "two global leases should be live after cleanup admission");
+    assert.equal(Number(cleanupAfterRelease[0].expired), 204, "releasing one leftover expired lease must delete only that lease");
+    assert.equal(Number(cleanupAfterRelease[0].counter), Number(cleanupAfterRelease[0].total), "global counter must stay consistent with remaining rows after expired release");
+    assert.ok(
+      Number(cleanupAfterRelease[0].counter) >= Number(cleanupAfterRelease[0].live),
+      "release of a leftover expired lease must never undercount below live rows",
+    );
+
+    // Self-heal deletes ALL >200 expired anon-global leases for the scope before
+    // recomputing active_count, so subsequent release/counter behavior stays exact.
+    out = await callAdmit({
+      callId: "cleanup-selfheal-anon",
+      userScope: "user:cleanup-selfheal",
+      ipScope: null,
+      anonIpScope: "anon-ip:cleanup-selfheal",
+      anonGlobalPerMin: 100,
+      anonGlobalConc: 3,
+      now: nowMs,
+      globalConc: 1000,
+    });
+    assert.deepEqual(out, { admitted: true });
+    const { rows: selfHealRows } = await pg.query(
+      `select
+        (select active_count::integer from study.finals_ai_active_counters where scope_key = 'anon-global') as counter,
+        (select count(*)::integer from study.finals_ai_active
+          where (scope_key = 'anon-global' or scope_key like 'anon-global:%') and expires_at > $1) as live,
+        (select count(*)::integer from study.finals_ai_active
+          where (scope_key = 'anon-global' or scope_key like 'anon-global:%') and expires_at <= $1) as expired`,
+      [nowMs],
+    );
+    assert.deepEqual(
+      [Number(selfHealRows[0].counter), Number(selfHealRows[0].live), Number(selfHealRows[0].expired)],
+      [2, 2, 0],
+      "self-heal must delete all expired anon-global leases and set counter to live+1",
+    );
+    await pg.query("select public.release_ai_call($1)", ["cleanup-selfheal-anon"]);
+    const { rows: selfHealReleaseRows } = await pg.query(
+      `select active_count::integer as counter
+       from study.finals_ai_active_counters where scope_key = 'anon-global'`,
+    );
+    assert.equal(Number(selfHealReleaseRows[0].counter), 1, "release after self-heal must decrement anon-global counter exactly once");
+
+    // 5c. release_ai_call decrements both global and anon-global counters once and deletes all leases.
+    await pg.exec("truncate study.finals_ai_active, study.finals_ai_rate_counters, study.finals_ai_active_counters");
+    out = await callAdmit({
+      callId: "anon-rel-1",
+      userScope: "user:anon-rel",
+      ipScope: "ip:anon-rel",
+      anonIpScope: "anon-ip:anon-rel",
+      anonGlobalPerMin: 10,
+      anonGlobalConc: 4,
+      userConc: 2,
+      globalConc: 10,
+    });
+    assert.deepEqual(out, { admitted: true });
+    await pg.query("select public.release_ai_call($1)", ["anon-rel-1"]);
+    await pg.query("select public.release_ai_call($1)", ["anon-rel-1"]);
+    const { rows: releasedBothRows } = await pg.query(
+      "select scope_key, active_count from study.finals_ai_active_counters where scope_key in ('anon-global', 'global') order by scope_key",
+    );
+    assert.deepEqual(
+      releasedBothRows.map((row) => [row.scope_key, Number(row.active_count)]),
+      [["anon-global", 0], ["global", 0]],
+      "release_ai_call must decrement both counters exactly once",
+    );
+    const { rows: activeAfterBoth } = await pg.query(
+      "select count(*)::integer as n from study.finals_ai_active where call_id = 'anon-rel-1'",
+    );
+    assert.equal(Number(activeAfterBoth[0].n), 0, "release_ai_call must delete all call leases");
+
+    // 6. Verify pg_locks inside a transaction holds ONLY user and ip scoped advisory locks (no global lock)
+    await pg.exec("begin");
+    await callAdmit({ callId: "lock-check-1", userScope: "user:lock-u1", ipScope: "ip:lock-ip1" });
+    const { rows: lockRows } = await pg.query(
+      "select classid, objid from pg_locks where locktype = 'advisory' and granted",
+    );
+    await pg.exec("rollback");
+    assert.equal(lockRows.length, 2, "admit_ai_call must hold exactly 2 scoped advisory locks (user + ip) and zero global locks");
+
+    // 7. 20-distinct-user concurrent admission benchmark (post-fix)
+    await pg.exec("truncate study.finals_ai_active, study.finals_ai_rate_counters, study.finals_ai_active_counters");
+    const postFixLatencies = [];
+    const postFixStart = performance.now();
+    const postFixPromises = Array.from({ length: 20 }, async (_, u) => {
+      const t0 = performance.now();
+      const res = await callAdmit({
+        callId: `postfix-call-${u}`,
+        userScope: `user:bench-${u}`,
+        ipScope: `ip:bench-${u}`,
+      });
+      postFixLatencies.push(performance.now() - t0);
+      assert.deepEqual(res, { admitted: true });
+    });
+    await Promise.all(postFixPromises);
+    const postFixTotalMs = performance.now() - postFixStart;
+    postFixLatencies.sort((a, b) => a - b);
+
+    // Verify exact global counts after 20 concurrent admissions
+    const { rows: benchGlobalCount } = await pg.query(
+      "select count from study.finals_ai_rate_counters where scope_key = 'global' and window_start = $1",
+      [windowStartMs],
+    );
+    assert.equal(Number(benchGlobalCount[0].count), 20, "20 distinct users must record exact global rate count of 20");
+    const { rows: benchGlobalActive } = await pg.query(
+      "select active_count from study.finals_ai_active_counters where scope_key = 'global'",
+    );
+    assert.equal(Number(benchGlobalActive[0].active_count), 20, "20 distinct users must record exact global active_count of 20");
+
+    // 8. AiOverview SQL verification against finals_ai_active and finals_ai_rate_counters
+    await pg.exec("truncate study.finals_ai_active, study.finals_ai_rate_counters, study.finals_ai_active_counters");
     await pg.exec(`
       insert into study.finals_ai_active(call_id, scope_key, expires_at) values
         ('active-global', 'global', (extract(epoch from clock_timestamp())*1000 + 60000)::bigint),
         ('active-stripe', 'global:7', (extract(epoch from clock_timestamp())*1000 + 60000)::bigint),
         ('active-user', 'user:u', (extract(epoch from clock_timestamp())*1000 + 60000)::bigint),
         ('active-expired', 'global:3', (extract(epoch from clock_timestamp())*1000 - 1000)::bigint);
-      insert into study.finals_ai_admissions(call_id, scope_key, window_start, expires_at) values
-        ('minute-global', 'global', (floor(extract(epoch from clock_timestamp())/60)*60000)::bigint, (extract(epoch from clock_timestamp())*1000 + 120000)::bigint),
-        ('minute-stripe', 'global:9', (floor(extract(epoch from clock_timestamp())/60)*60000)::bigint, (extract(epoch from clock_timestamp())*1000 + 120000)::bigint),
-        ('minute-user', 'user:u', (floor(extract(epoch from clock_timestamp())/60)*60000)::bigint, (extract(epoch from clock_timestamp())*1000 + 120000)::bigint);
+      insert into study.finals_ai_rate_counters(scope_key, window_start, count, expires_at) values
+        ('global', (floor(extract(epoch from clock_timestamp())/60)*60000)::bigint, 2, (extract(epoch from clock_timestamp())*1000 + 120000)::bigint),
+        ('user:u', (floor(extract(epoch from clock_timestamp())/60)*60000)::bigint, 5, (extract(epoch from clock_timestamp())*1000 + 120000)::bigint);
     `);
     for (const query of overviewQueries) {
       const { rows, fields } = await pg.query(query);
@@ -388,11 +925,16 @@ if (!PGlite) {
       assert.equal(
         Number(rows[0].count),
         2,
-        `unexpected AiOverview global/striped count (user/expired rows excluded) for ${query}`,
+        `unexpected AiOverview global count (user/expired rows excluded) for ${query}`,
       );
     }
+
     console.log(
-      `Verified ${classifierCases.length} study_batch scanner cases, guest marker, and AiOverview SQL against PGlite.`,
+      `Verified ${classifierCases.length} study_batch scanner cases, marker-locked study_batch, scoped admit_ai_call, release_ai_call, and AiOverview SQL against PGlite.`,
+    );
+    console.log(
+      `20-user burst benchmark (ms) — baseline study_batch: total=${baselineTotalMs.toFixed(2)} p50=${percentile(baselineLatencies, 50).toFixed(2)} p95=${percentile(baselineLatencies, 95).toFixed(2)} max=${percentile(baselineLatencies, 100).toFixed(2)} | ` +
+      `post-fix admit_ai_call: total=${postFixTotalMs.toFixed(2)} p50=${percentile(postFixLatencies, 50).toFixed(2)} p95=${percentile(postFixLatencies, 95).toFixed(2)} max=${percentile(postFixLatencies, 100).toFixed(2)}`,
     );
   } finally {
     await pg.close();

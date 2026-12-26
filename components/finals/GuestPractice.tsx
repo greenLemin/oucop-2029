@@ -147,9 +147,9 @@ export function GuestPractice({
   }, []);
 
   const openAttempt = useCallback((id: string, questionId?: string, reviewSectionParam?: "history" | "queue") => {
-    const url = courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(id) +
+    const url = courseLink(course) + "?view=" + (reviewSectionParam ? "review" : "practice") + "&attempt=" + encodeURIComponent(id) +
       (questionId ? "&question=" + encodeURIComponent(questionId) : "") +
-      (reviewSectionParam ? "&section=" + reviewSectionParam : "");
+      (reviewSectionParam ? "&section=" + reviewSectionParam + (reviewSectionParam === "history" ? "&result=all" : "") : "");
     location.assign(url);
   }, [course]);
 
@@ -542,7 +542,7 @@ export function GuestPractice({
         }}
         reviewAnswerHref={(row) =>
           courseLink(course) +
-          "?view=practice&attempt=" +
+          "?view=review&attempt=" +
           encodeURIComponent(row.attemptId) +
           "&question=" +
           encodeURIComponent(row.id) +
@@ -610,7 +610,7 @@ export function GuestPractice({
           </>
         )}
 
-        {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
+        {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=" + (entry.submittedAt ? "review" : "practice") + "&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
       </div>
     </>}
   </div>;

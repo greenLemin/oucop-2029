@@ -61,21 +61,25 @@ try {
  const newerUnflagged={id:crypto.randomUUID(),course:'pharmacokinetics',version:'V1',mode:'exam',createdAt:now-500,updatedAt:now-50,deadline:now+60*60*1000,submittedAt:now-50,answers:{[q2.id]:q2.answer},flags:[],checked:[],cursor:0};
  const newerTargetId=await guestAttemptId('alice',newerUnflagged.id);
  const newerRes=await request('/api/guest/import','alice',{version:1,records:[newerUnflagged]}); assert.equal(newerRes.status,200); assert.deepEqual((await newerRes.json()).acknowledgedIds,[newerUnflagged.id]);
+ assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(newerTargetId).first()).review_synced,2,'guest import stores submitted attempts as pending review sync');
+ await request('/api/finals/pharmacokinetics?view=review','alice');
  const stateBefore=await db.prepare("SELECT attempt_id,flagged,explicit_flag FROM finals_review_state WHERE user_id='alice' AND course='pharmacokinetics' AND question_id=?").bind(q2.id).first();
  assert.equal(stateBefore.attempt_id,newerTargetId); assert.equal(stateBefore.flagged,0);
  const olderFlagged={id:crypto.randomUUID(),course:'pharmacokinetics',version:'V1',mode:'exam',createdAt:now-9000,updatedAt:now-5000,deadline:now+60*60*1000,submittedAt:now-5000,answers:{[q2.id]:q2.answer},flags:[q2.id],checked:[],cursor:0};
  const olderTargetId=await guestAttemptId('alice',olderFlagged.id);
  const olderRes=await request('/api/guest/import','alice',{version:1,records:[olderFlagged]}); assert.equal(olderRes.status,200); assert.deepEqual((await olderRes.json()).acknowledgedIds,[olderFlagged.id]);
+ assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(olderTargetId).first()).review_synced,2);
+ const reviewAfter=await (await request('/api/finals/pharmacokinetics?view=review','alice')).json();
  const stateAfter=await db.prepare("SELECT attempt_id,flagged,explicit_flag FROM finals_review_state WHERE user_id='alice' AND course='pharmacokinetics' AND question_id=?").bind(q2.id).first();
  assert.equal(stateAfter.flagged,1); assert.equal(stateAfter.attempt_id,newerTargetId);
  const olderAttemptRow=await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(olderTargetId).first();
  assert.equal(olderAttemptRow.review_synced,1);
- const reviewAfter=await (await request('/api/finals/pharmacokinetics?view=review','alice')).json();
  assert.ok(reviewAfter.items.some(x=>x.id===q2.id && x.flagged && x.attemptId===newerTargetId));
  const repeatOlder=await request('/api/guest/import','alice',{version:1,records:[olderFlagged]}); assert.deepEqual((await repeatOlder.json()).acknowledgedIds,[olderFlagged.id]);
  const unflagRes=await request('/api/finals/pharmacokinetics','alice',{action:'review-flag',attemptId:newerTargetId,qid:q2.id,flagged:false}); assert.equal(unflagRes.status,200);
  const evenOlderFlagged={id:crypto.randomUUID(),course:'pharmacokinetics',version:'V1',mode:'exam',createdAt:now-15000,updatedAt:now-10000,deadline:now+60*60*1000,submittedAt:now-10000,answers:{[q2.id]:q2.answer},flags:[q2.id],checked:[],cursor:0};
  const evenOlderRes=await request('/api/guest/import','alice',{version:1,records:[evenOlderFlagged]}); assert.equal(evenOlderRes.status,200); assert.deepEqual((await evenOlderRes.json()).acknowledgedIds,[evenOlderFlagged.id]);
+ await request('/api/finals/pharmacokinetics?view=review','alice');
  const stateAfterUnflag=await db.prepare("SELECT attempt_id,flagged,explicit_flag FROM finals_review_state WHERE user_id='alice' AND course='pharmacokinetics' AND question_id=?").bind(q2.id).first();
  assert.equal(stateAfterUnflag.flagged,0); assert.equal(stateAfterUnflag.explicit_flag,1); assert.equal(stateAfterUnflag.attempt_id,newerTargetId);
 
@@ -101,7 +105,8 @@ try {
  const phpTargetId=await guestAttemptId('alice',phpRecord.id);
  const phpRes=await request('/api/guest/import','alice',{version:1,records:[phpRecord]});
  const phpBody=await phpRes.clone().json();
- if (phpRes.status===422 && phpBody.error==='A guest record refers to an unavailable exam.') {
+ const phpDataStripped=phpRes.status===422 && phpBody.error==='A guest record refers to an unavailable exam.';
+ if (phpDataStripped) {
   console.log('Guest import worker: public-health-policy built-in repair check skipped (course data stripped from default build); direct repair covered by verify-guest-import.ts.');
  } else {
   assert.equal(phpRes.status,200,JSON.stringify(phpBody)); assert.deepEqual(phpBody.acknowledgedIds,[phpRecord.id]);
@@ -110,10 +115,10 @@ try {
   assert.equal(JSON.parse(phpRow.state).gradingRevisions['php-v1-q11'],'php-v1-q11-key-c');
  }
  const phpPool = await worker.dispatchFetch('http://localhost/api/finals/public-health-policy/guest-bank?pool=drills');
- assert.equal(phpPool.status, 404, 'stripped inactive course guest bank stays unavailable');
+ assert.equal(phpPool.status, phpDataStripped ? 404 : 200, phpDataStripped ? 'stripped inactive course guest bank stays unavailable' : 'bundled inactive course guest bank stays available');
  const phpPage = await worker.dispatchFetch('http://localhost/courses/public-health-policy');
- assert.equal(phpPage.status, 200, 'stripped inactive course page renders stub');
- assert.equal(strippedPhpCatalogCalls, 0, 'stripped inactive course performs no catalog RPC');
+ assert.equal(phpPage.status, 200, 'inactive course page remains reachable');
+ if (phpDataStripped) assert.equal(strippedPhpCatalogCalls, 0, 'stripped inactive course performs no catalog RPC');
 
  // Legacy raw-ID row from an interrupted pre-rollout import is migrated and repaired instead of duplicated.
  const premadeState=(record)=>{
@@ -137,7 +142,9 @@ try {
  assert.equal(legacyPremadeRows.results.length,1,'legacy raw import row must migrate without a derived duplicate');
  assert.equal(legacyPremadeRows.results[0].id,legacyPremadeTarget);
  assert.equal(legacyPremadeRows.results[0].score,1,'legacy raw import score must be repaired');
- assert.equal(legacyPremadeRows.results[0].review_synced,1,'legacy raw import pending review must sync');
+ assert.equal(legacyPremadeRows.results[0].review_synced,2,'legacy raw import pending review stays deferred until syncReviewHistory');
+ await request('/api/finals/pharmacokinetics?view=review','alice');
+ assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(legacyPremadeTarget).first()).review_synced,1);
 
  // Another user's raw-ID row is preserved and never migrated for a different importer.
  const q5=data.exams.V1[4];
@@ -174,7 +181,9 @@ try {
  const dbCorrectionRow=await db.prepare("SELECT score,state,review_synced FROM finals_attempts WHERE id=?").bind(dbCorrectionTarget).first();
  assert.equal(dbCorrectionRow.score,1,'DB question correction must score before insert');
  assert.equal(JSON.parse(dbCorrectionRow.state).gradingRevisions[correctionQuestion.id],correctionId);
- assert.equal(dbCorrectionRow.review_synced,1);
+ assert.equal(dbCorrectionRow.review_synced,2);
+ await request('/api/finals/pharmacokinetics?view=review','alice');
+ assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(dbCorrectionTarget).first()).review_synced,1);
  const bobCorrectionTarget=await guestAttemptId('bob',dbCorrectionRecord.id);
  const bobCorrectionRes=await request('/api/guest/import','bob',{version:1,records:[dbCorrectionRecord]});
  assert.equal(bobCorrectionRes.status,200,await bobCorrectionRes.clone().text());
@@ -377,6 +386,11 @@ try {
  assert.ok(examBatchRun.maxStatements<=500,`study_batch statement count must stay <= 500, got ${examBatchRun.maxStatements}`);
  const importedExamId=examBatchBody.exam.id;
  const latestAttemptId=examBatchBody.attemptIdMap[twentyAttempts[0].id];
+ assert.equal((await db.prepare("SELECT review_synced FROM finals_attempts WHERE id=?").bind(latestAttemptId).first()).review_synced,2,
+  'generated exam attempts defer review replay until chronological sync');
+ let examQueue=await (await request('/api/finals/pharmacokinetics?view=review','alice')).json();
+ for (let page=0; page<5 && examQueue.importingHistory; page++) examQueue=await (await request('/api/finals/pharmacokinetics?view=review','alice')).json();
+ assert.equal(examQueue.importingHistory,false,'generated exam review history finishes syncing');
  const examReviewRow=await db.prepare("SELECT attempt_id,missed,flagged FROM finals_review_state WHERE user_id='alice' AND course='pharmacokinetics' AND question_id=?")
   .bind(q0.id).first();
  assert.equal(examReviewRow.attempt_id,latestAttemptId,'chronological review sync must end on the latest submission');

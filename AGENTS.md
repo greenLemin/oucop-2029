@@ -47,6 +47,7 @@ npm run verify:course-indexes
 npm run verify:migrations
 npm run verify:dual-fts
 npm run verify:corpus-snapshots
+npm run verify:narrow-corpus
 npm run verify:chat-subrequests
 npm run verify:unit
 npx tsx scripts/verify-provider-transport.ts
@@ -54,6 +55,7 @@ npm run verify:smoke-config
 npm run verify:office-extract
 npm run verify:review-batching
 npm run verify:chat-retrieval-concurrency
+npm run verify:hmac-secrets
 ```
 
 ### `build` job (production build & Worker checks — requires `dist/`)

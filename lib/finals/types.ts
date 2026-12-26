@@ -119,6 +119,7 @@ export type AttemptState = {
   requiredFields?: Record<string, string[]>;
   snapshot?: Question[];
   gradingRevisions?: Record<string, string>;
+  dueDrill?: boolean;
 };
 
 export type AttemptSummary = {

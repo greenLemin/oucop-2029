@@ -152,7 +152,8 @@ async function finalize(scope: Scope, row: AttemptRow, ctx?: QuestionContext) {
       WHERE id=? AND user_id=? AND course=? AND submitted_at IS NULL AND revision=?`)
       .bind(now, score, now, JSON.stringify(state), row.id, scope.user, scope.course, row.revision),
     ...reviewSubmissionStatements(scope, { id: row.id, submittedAt: now, state, questions,
-      isDueDrill: row.title === dueDrillTitle && row.version === null && row.custom_exam_id === null, allowReflag: true }),
+      isDueDrill: (state.dueDrill === true || row.title === dueDrillTitle) && row.version === null && row.custom_exam_id === null,
+      allowReflag: true }),
   ]);
   return required(scope, row.id);
 }
@@ -531,20 +532,50 @@ async function reviewRecords(scope: Scope, courseDataPromise?: Promise<CourseDat
   return summarizeSubmittedRecords(submittedRows, loader);
 }
 
+function isUnresolvedQuestionError(error: unknown) {
+  return error instanceof FinalsError
+    || (error instanceof Error && error.message === "A saved question is unavailable.");
+}
+
 async function importReviewHistory(
   scope: Scope,
   loader: ReviewLoader,
   preloaded: { pending: PendingAttempt[]; legacy: PendingAttempt[] },
 ) {
   if (!preloaded.pending.length && !preloaded.legacy.length) return false;
-  const remaining = Math.max(0, 17 - preloaded.pending.length);
-  const toSync = [...preloaded.pending, ...preloaded.legacy.slice(0, remaining)].slice(0, 16);
-  await loader.hydrateAttempts(toSync, { strictCustom: true });
-  return syncReviewHistory(scope, async (row) => {
-    const attempt = loader.attempts.get(row.id);
-    if (attempt) return attempt.questions;
-    await loader.hydrateAttempts([row], { strictCustom: true });
-    return loader.attempts.get(row.id)?.questions ?? [];
+  const toSync = [...preloaded.pending, ...preloaded.legacy]
+    .sort((a, b) => Number(a.submitted_at) - Number(b.submitted_at)
+      || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .slice(0, 17);
+  try {
+    await loader.hydrateAttempts(toSync, { strictCustom: true });
+  } catch (error) {
+    if (!isUnresolvedQuestionError(error)) throw error;
+  }
+  const retryLoaders = new Map<number, Promise<ReviewLoader>>();
+  const activeLoader = (generation: number) => {
+    if (generation === 0) return Promise.resolve(loader);
+    let pending = retryLoaders.get(generation);
+    if (!pending) {
+      pending = (async () => {
+        const corrections = await loadQuestionCorrections(scope);
+        return new ReviewLoader(scope, corrections);
+      })();
+      retryLoaders.set(generation, pending);
+    }
+    return pending;
+  };
+  return syncReviewHistory(scope, async (row, generation) => {
+    const active = await activeLoader(generation);
+    const loaded = active.attempts.get(row.id);
+    if (loaded) return loaded.questions;
+    try {
+      await active.hydrateAttempts([row], { strictCustom: true });
+    } catch (error) {
+      if (isUnresolvedQuestionError(error)) return [];
+      throw error;
+    }
+    return active.attempts.get(row.id)?.questions ?? [];
   }, preloaded);
 }
 

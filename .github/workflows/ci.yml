@@ -100,6 +100,9 @@ jobs:
       - name: Verify corpus snapshots
         run: npm run verify:corpus-snapshots
 
+      - name: Verify narrow corpus retrieval
+        run: npm run verify:narrow-corpus
+
       - name: Verify chat subrequests
         run: npm run verify:chat-subrequests
 
@@ -120,6 +123,9 @@ jobs:
 
       - name: Verify chat retrieval concurrency
         run: npm run verify:chat-retrieval-concurrency
+
+      - name: Verify HMAC secrets
+        run: npm run verify:hmac-secrets
 
   build:
     name: Build & Worker checks
