@@ -79,6 +79,12 @@ const OFFLINE_CHECKS = [
     args: ["scripts/verify-pda.ts", "data/principles-of-drug-action-ii.json"],
   },
   {
+    name: "verify:exam-builder",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-exam-builder-controls.ts"],
+  },
+  {
     name: "verify:guest-practice",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -118,7 +124,7 @@ const OFFLINE_CHECKS = [
     name: "verify:question-report-polling",
     phase: "Phase 1 (offline)",
     bin: "tsx",
-    args: ["scripts/verify-question-report-polling.ts"],
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-question-report-polling.ts"],
   },
   {
     name: "verify:guest-step-store",
@@ -169,6 +175,12 @@ const OFFLINE_CHECKS = [
     args: ["scripts/verify-ai-admission-sql.mjs"],
   },
   {
+    name: "verify:course-indexes",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["scripts/verify-course-scoped-indexes.mjs"],
+  },
+  {
     name: "verify:dual-fts",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -187,10 +199,28 @@ const OFFLINE_CHECKS = [
     args: ["scripts/verify-chat-subrequests.ts"],
   },
   {
+    name: "verify:answers",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-answers.ts"],
+  },
+  {
+    name: "verify:guest-import",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-guest-import.ts"],
+  },
+  {
+    name: "verify:finals-rag",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-finals-rag.ts"],
+  },
+  {
     name: "verify:quote-quality",
     phase: "Phase 1 (offline)",
     bin: "tsx",
-    args: ["scripts/verify-quote-quality.ts"],
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-quote-quality.ts"],
   },
   {
     name: "verify:provider-transport",

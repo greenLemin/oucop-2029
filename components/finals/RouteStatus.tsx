@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertCircle } from "lucide-react";
+import { CircleAlert } from "lucide-react";
 
 export type RouteErrorAction = {
   label: string;
@@ -105,7 +105,7 @@ export function RouteErrorCard({
     >
       {alertMessage && (
         <div className="route-error-alert">
-          <AlertCircle size={17} aria-hidden="true" className="route-error-alert-icon" />
+          <CircleAlert size={17} aria-hidden="true" className="route-error-alert-icon" />
           <p>{alertMessage}</p>
         </div>
       )}
@@ -190,7 +190,7 @@ export function AuthOutageNotice({
     >
       <div className="notice-layout">
         <span className="auth-outage-copy">
-          <AlertCircle size={17} aria-hidden="true" className="auth-outage-icon" />
+          <CircleAlert size={17} aria-hidden="true" className="auth-outage-icon" />
           <span>{message}</span>
         </span>
         <div className="notice-actions">

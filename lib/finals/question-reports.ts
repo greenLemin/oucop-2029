@@ -119,6 +119,10 @@ async function reportItem(scope: Scope, report: Report): Promise<Item> {
 }
 
 
+function isPrivateGuestSubject(subject: string) {
+  return subject.startsWith("ai:") || subject.startsWith("calc:");
+}
+
 function publicReport(report: Report) {
   return { id: report.id, status: report.status, detail: report.detail };
 }
@@ -315,8 +319,8 @@ async function processReport(report: Report, admission?: { user?: string; client
       SELECT id,?,? FROM finals_question_reports WHERE id=? AND lease=?
       ON CONFLICT(report_id) DO UPDATE SET proposal=excluded.proposal,created_at=excluded.created_at`)
       .bind(JSON.stringify(proposal), Date.now(), report.id, lease).run();
-    if (!report.subject || report.subject.startsWith("ai:") || config.FINALS_QUESTION_REPORT_AUTO !== "true")
-      return finish("needs_owner", report.subject.startsWith("ai:") ? "Private guest question: suggestion available for inspection only." : "A proposed correction awaits owner approval.");
+    if (!report.subject || isPrivateGuestSubject(report.subject) || config.FINALS_QUESTION_REPORT_AUTO !== "true")
+      return finish("needs_owner", isPrivateGuestSubject(report.subject) ? "Private guest question: suggestion available for inspection only." : "A proposed correction awaits owner approval.");
 
     const correctionId = crypto.randomUUID();
     const timestamp = Date.now();
@@ -391,10 +395,12 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
 export async function listQuestionReports() {
   const rows = await db().prepare(`SELECT id,course,question_id,category,status,detail,updated_at,
     CASE WHEN subject='' THEN 1 ELSE 0 END AS shared,
-    CASE WHEN subject LIKE 'ai:%' THEN 1 ELSE 0 END AS guest_ai
+    CASE WHEN subject LIKE 'ai:%' THEN 1 ELSE 0 END AS guest_ai,
+    CASE WHEN subject LIKE 'calc:%' THEN 1 ELSE 0 END AS guest_calc,
+    CASE WHEN subject LIKE 'ai:%' OR subject LIKE 'calc:%' THEN 1 ELSE 0 END AS private_guest
     FROM finals_question_reports
     ORDER BY status IN ('pending','needs_owner','reviewing') DESC,
-      CASE WHEN subject='' THEN 0 WHEN subject LIKE 'ai:%' THEN 2 ELSE 1 END ASC,
+      CASE WHEN subject='' THEN 0 WHEN subject LIKE 'ai:%' OR subject LIKE 'calc:%' THEN 2 ELSE 1 END ASC,
       updated_at DESC
     LIMIT 100`).all();
   return { autoPublish: config.FINALS_QUESTION_REPORT_AUTO === "true", reports: rows.results };
@@ -418,7 +424,13 @@ export async function decideQuestionReport(id: string, approve: boolean) {
     return publicReport(await findReport(id));
   }
   if (!row) throw new FinalsError("No correction proposal is available.", 409);
-  if (report.subject.startsWith("ai:")) throw new FinalsError("Guest AI questions cannot be published as shared corrections.", 409);
+  if (isPrivateGuestSubject(report.subject))
+    throw new FinalsError(
+      report.subject.startsWith("ai:")
+        ? "Guest AI questions cannot be published as shared corrections."
+        : "Guest calculation questions cannot be published as shared corrections.",
+      409,
+    );
   const proposal = JSON.parse(row.proposal) as Proposal;
   const correctionId = crypto.randomUUID(); const now = Date.now();
   await db().batch([
@@ -500,10 +512,10 @@ export async function probeQuestionReport(user: string) {
     if (decision?.correction?.answer !== question.answer) throw new FinalsError("The provider check did not reach the expected verified correction.", 503);
   } catch (cause) {
     if (isFinalsError(cause)) throw cause;
-    if (cause instanceof OuError) throw new FinalsError("LiteLLM provider check failed (" + cause.kind + ").", 503);
+    if (cause instanceof OuError) throw new FinalsError("AI service check failed (" + cause.kind + ").", 503);
     if (cause instanceof z.ZodError) {
       const fields = [...new Set(cause.issues.map((issue) => issue.path[0]).filter((value): value is string => typeof value === "string"))];
-      throw new FinalsError("LiteLLM returned an invalid review" + (fields.length ? " (" + fields.join(", ") + ")." : "."), 503);
+      throw new FinalsError("The AI service returned an invalid review" + (fields.length ? " (" + fields.join(", ") + ")." : "."), 503);
     }
     throw cause;
   }
@@ -528,6 +540,7 @@ export async function inspectQuestionReport(id: string) {
   const correction = await db().prepare("SELECT prior,revision,proofs FROM finals_question_corrections WHERE report_id=?")
     .bind(id).first<{ prior: string; revision: string; proofs: string }>();
   return { question, rationale: feedback.rationale, answer: feedback.answer, sources: feedback.sources,
+    fieldResults: feedback.fieldResults,
     proposal: proposalRow ? JSON.parse(proposalRow.proposal) as Proposal : undefined,
     proof: correction ? { prior: JSON.parse(correction.prior) as CorrectionValue, revision: JSON.parse(correction.revision) as CorrectionValue,
       sources: (JSON.parse(correction.proofs) as Proof[]).map(({ source }) => source) } : undefined };

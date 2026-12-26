@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.15.0"
   },
   "scripts": {
     "dev": "vite dev",
@@ -14,6 +14,7 @@
     "verify:final-sync": "tsx scripts/verify-final-exam-sync.ts",
     "verify:exam-queue": "tsx scripts/verify-exam-queue.ts",
     "verify:pda": "tsx scripts/verify-pda.ts data/principles-of-drug-action-ii.json",
+    "verify:exam-builder": "tsx scripts/verify-exam-builder-controls.ts",
     "verify:guest-practice": "tsx scripts/verify-guest-practice.ts",
     "verify:guest-token-security": "tsx scripts/verify-guest-token-security.ts",
     "verify:catalog-loaders": "tsx scripts/verify-catalog-loaders.ts",
@@ -30,11 +31,13 @@
     "verify:contrast": "node scripts/verify-contrast-tokens.mjs",
     "verify:citation-drawer": "tsx scripts/verify-citation-drawer.ts",
     "verify:dual-fts": "tsx scripts/verify-dual-fts.ts",
+    "verify:course-indexes": "node scripts/verify-course-scoped-indexes.mjs",
     "verify:corpus-snapshots": "tsx scripts/verify-corpus-snapshots.ts",
     "verify:chat-subrequests": "tsx scripts/verify-chat-subrequests.ts",
     "verify:chat-thread-detail": "tsx scripts/verify-chat-thread-detail.ts",
-    "verify:quote-quality": "tsx scripts/verify-quote-quality.ts",
+    "verify:quote-quality": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-quote-quality.ts",
     "verify:provider-transport": "tsx scripts/verify-provider-transport.ts",
+    "verify:unit": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-answers.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-question-report-polling.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-guest-import.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-finals-rag.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-quote-quality.ts",
     "verify:study": "tsx scripts/verify-pk-finals.ts && tsx scripts/verify-public-health.ts && tsx scripts/verify-guest-merge.ts && tsx scripts/verify-guest-review-remap.ts && tsx scripts/verify-question-report-polling.ts && tsx scripts/verify-guest-step-store.ts && tsx scripts/verify-chat-upload-deletion.ts",
     "verify:static": "node scripts/run-verify.mjs --stage=static",
     "verify:offline": "node scripts/run-verify.mjs --stage=offline",
@@ -78,8 +81,6 @@
     "drizzle-kit": "0.31.10",
     "eslint": "9.39.4",
     "eslint-config-next": "16.3.4",
-    "json-rpc-2.0": "1.7.1",
-    "raw-body": "3.0.2",
     "react-server-dom-webpack": "19.2.6",
     "tailwindcss": "4.2.1",
     "tsx": "^4.23.15",
