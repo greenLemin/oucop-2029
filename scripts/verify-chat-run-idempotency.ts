@@ -284,7 +284,7 @@ registerHooks({
   },
 });
 
-const { beginRun, getMessage, getRunReplay } = await import("@/lib/chat/store");
+const { beginRun, getMessage, getMessageQuizEligibility, getRunReplay, setMessageQuizEligible } = await import("@/lib/chat/store");
 const { isFinalsError } = await import("@/lib/finals/db");
 
 const OWNER = "owner-1";
@@ -357,6 +357,47 @@ assert.deepEqual(counts(), { runs: 1, users: 1, assistants: 1 });
 const completed = await getMessage(THREAD, first.assistantId);
 assert.equal(completed.status, "complete");
 assert.equal(completed.text, "Completed answer");
+
+// Background quiz eligibility resolves the pending null state without leaking
+// any answer key or changing the message payload shape.
+const pendingEligibility = await getMessageQuizEligibility(
+  OWNER,
+  THREAD,
+  first.assistantId,
+);
+assert.equal(pendingEligibility.pending, true);
+assert.equal(pendingEligibility.quizEligible, false);
+await setMessageQuizEligible(THREAD, first.assistantId, true);
+const confirmedEligibility = await getMessageQuizEligibility(
+  OWNER,
+  THREAD,
+  first.assistantId,
+);
+assert.equal(confirmedEligibility.pending, false);
+assert.equal(confirmedEligibility.quizEligible, true);
+assert.deepEqual(
+  Object.keys(confirmedEligibility).sort(),
+  ["id", "pending", "quizEligible", "status"],
+  "eligibility check returns only lightweight status fields",
+);
+await setMessageQuizEligible(THREAD, first.assistantId, false);
+const ineligible = await getMessageQuizEligibility(
+  OWNER,
+  THREAD,
+  first.assistantId,
+);
+assert.equal(ineligible.pending, false);
+assert.equal(ineligible.quizEligible, false);
+await assert.rejects(
+  () => getMessageQuizEligibility("other-owner", THREAD, first.assistantId),
+  (error: unknown) =>
+    Boolean(
+      error &&
+        typeof error === "object" &&
+        "status" in error &&
+        (error as { status?: number }).status === 404,
+    ),
+);
 
 // The HTTP run endpoint replays the stored completed response for the same
 // idempotency key without creating another user/assistant turn.
