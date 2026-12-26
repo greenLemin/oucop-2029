@@ -872,7 +872,7 @@ function resolveBuilderFailure(
       kind: "provider-throttled",
       retryAt: providerRetryAt(Math.max(1, state.providerFailure?.attempts ?? 1), error.retryAfterMs ?? 30_000),
     };
-    issue = "OU LiteLLM paused the build temporarily. Your verified questions and pending batch are saved.";
+    issue = "The AI service paused the build temporarily. Your verified questions and pending batch are saved.";
   } else if (hardPause && !providerKind && !issue) {
     issue = error.kind === "credentials" || error.kind === "budget"
       ? "The AI service configuration needs attention. Your verified questions and pending batch are saved."
@@ -890,9 +890,9 @@ export async function probeBuilderProfile(
   if (!sourceProfile) throw new FinalsError("That builder model profile is not configured.", 503);
   const courses = ["pharmaceutical-care-i-health-module", "pharmacy-practice-iii", "pharmacokinetics"];
   const course = findCourse(courses[(Math.max(1, Math.min(3, cycle)) - 1) % courses.length]);
-  if (!course || isInactiveCourseStub(course.data)) throw new FinalsError("The builder canary course is unavailable.", 503);
+  if (!course || isInactiveCourseStub(course.data)) throw new FinalsError("The builder test course is unavailable.", 503);
   const objective = course.data.objectives[0];
-  if (!objective) throw new FinalsError("The builder canary course is unavailable.", 503);
+  if (!objective) throw new FinalsError("The builder test course is unavailable.", 503);
   const sampleHash = canarySampleHash(cycle, course.id, objective.id);
   const scope: Scope = {
     user, course: course.id, courseTitle: course.title, data: course.data, customOnly: course.customOnly, clientIp,
@@ -904,7 +904,7 @@ export async function probeBuilderProfile(
     const evidence = (await retrieveEvidence(scope, objective.title, objective.id, {
       purpose: "generation", maxExcerptChars: 470, signal,
     })).slice(0, 3);
-    if (!evidence.length) throw new FinalsError("The builder canary found no course evidence.", 503);
+    if (!evidence.length) throw new FinalsError("The builder test found no course evidence.", 503);
     const plan = {
       attempt: 0, model: sourceProfile.model, reasoningOptions: sourceProfile.reasoningOptions,
       jsonOnly: false, label: profileName, strategy: "json-schema", itemLimit: 1,
@@ -994,11 +994,11 @@ export async function probeBuilderProfile(
     });
     if (isFinalsError(cause)) throw cause;
     if (cause instanceof OuError)
-      throw new FinalsError("Builder canary failed at " + stage + ": " + cause.kind +
+      throw new FinalsError("Builder test failed at " + stage + ": " + cause.kind +
         (cause.serviceCode ? " (" + publicServiceCode(cause.serviceCode) + ")" : "") + ".", 503);
     if (cause instanceof BuilderOutputError)
-      throw new FinalsError("Builder canary returned invalid output at " + stage + " (" + cause.code + ").", 503);
-    throw new FinalsError("Builder canary failed at " + stage + ".", 503);
+      throw new FinalsError("Builder test returned invalid output at " + stage + " (" + cause.code + ").", 503);
+    throw new FinalsError("Builder test failed at " + stage + ".", 503);
   }
 }
 

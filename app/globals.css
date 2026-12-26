@@ -568,6 +568,11 @@
     color: var(--accent-ink);
   }
 
+  .header-signout-form {
+    display: inline-flex;
+    margin: 0;
+  }
+
   .header-quiet-link {
     min-height: var(--target-min);
     min-width: var(--target-min);
@@ -575,10 +580,13 @@
     align-items: center;
     justify-content: center;
     padding: .28rem .55rem;
+    border: 0;
     border-radius: var(--radius-sm);
+    background: transparent;
     color: var(--muted);
     font-size: .84rem;
     font-weight: 500;
+    line-height: inherit;
     text-decoration: none;
     white-space: nowrap;
   }
@@ -3194,6 +3202,36 @@
     color: var(--danger);
   }
 
+  .save-pill-status {
+    display: inline-flex;
+    align-items: center;
+    gap: inherit;
+  }
+
+  .save-pill-retry {
+    display: inline-flex;
+    align-items: center;
+    min-height: 1.75rem;
+    padding: .1rem .45rem;
+    border: 1px solid currentColor;
+    border-radius: var(--radius-xs);
+    background: transparent;
+    color: inherit;
+    font-size: inherit;
+    font-weight: 600;
+    line-height: 1.2;
+    cursor: pointer;
+  }
+
+  .save-pill-retry:hover:not(:disabled) {
+    background: var(--danger-bg);
+  }
+
+  .save-pill-retry:disabled {
+    opacity: .6;
+    cursor: default;
+  }
+
   .save-dot {
     width: 7px;
     height: 7px;
@@ -3983,6 +4021,20 @@
     padding: 0;
     margin: .85rem 0;
     list-style: none;
+  }
+
+  .admin-disclosure-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .25rem .75rem;
+    font-weight: 600;
+  }
+
+  .admin-disclosure-meta {
+    color: var(--muted);
+    font-size: .86rem;
+    font-weight: 400;
   }
 }
 

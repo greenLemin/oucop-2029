@@ -394,73 +394,12 @@ async function startRunWithinBudget(
     if (delay === undefined) return;
     heartbeatTimer = setTimeout(runHeartbeat, delay);
   };
-  const runHeartbeat = () => {
-    heartbeatTimer = undefined;
-    if (heartbeatStopped || finalizing || finalized || signal.aborted) return;
-    if (heartbeatTask) {
-      scheduleHeartbeat();
-      return;
-    }
-    if (heartbeatDelay() === undefined) return;
-    const epoch = heartbeatEpoch;
-    const pollOnly =
-      remainingSubrequests(postStreamReserve + CANCELLATION_RESERVE) <= 0;
-    heartbeatTicks++;
-    let task: Promise<void> | undefined;
-    const guarded = (work: () => Promise<void>) =>
-      Promise.resolve()
-        .then(work)
-        .catch(() => {})
-        .finally(() => {
-          if (heartbeatTask === task) heartbeatTask = null;
-          if (!heartbeatStopped && !finalizing && !finalized && !signal.aborted)
-            scheduleHeartbeat();
-        });
-    if (pollOnly) {
-      task = guarded(async () => {
-        const stopped = await runCancelled(owner, threadId, options.id);
-        if (finalizing || finalized || epoch !== heartbeatEpoch) return;
-        if (stopped) {
-          cancelled = true;
-          stopper.abort();
-          stopHeartbeat();
-        }
-      });
-    } else {
-      task = guarded(async () => {
-        const result = await save("pending");
-        if (finalizing || finalized || epoch !== heartbeatEpoch) return;
-        if (result.completed) return;
-        if (result.rejected) {
-          heartbeatFailure = new FinalsError(
-            storageLimitMessage,
-            429,
-          );
-          finalized = true;
-          stopper.abort();
-          stopHeartbeat();
-          return;
-        }
-        if (!result.saved) return;
-        if (result.cancelled) {
-          cancelled = true;
-          stopper.abort();
-          stopHeartbeat();
-        }
-      });
-    }
-    heartbeatTask = task;
-  };
-  const drainHeartbeat = async () => {
-    pauseHeartbeat();
-    const task = heartbeatTask;
-    if (task) await task.catch(() => {});
-  };
-  const isStopped = () =>
-    cancelled || request.signal.aborted || stopper.signal.aborted;
   let text = "";
   let reasoning = "";
   let reasoningSummary = "";
+  let lastSavedText = "";
+  let lastSavedReasoning = "";
+  let lastSavedReasoningSummary = "";
   let usage: Usage | undefined;
   let candidateCitations: Citation[] = [];
   let citations: Citation[] = [];
@@ -502,6 +441,89 @@ async function startRunWithinBudget(
       },
       tier,
     );
+  const runHeartbeat = () => {
+    heartbeatTimer = undefined;
+    if (heartbeatStopped || finalizing || finalized || signal.aborted) return;
+    if (heartbeatTask) {
+      scheduleHeartbeat();
+      return;
+    }
+    if (heartbeatDelay() === undefined) return;
+    const epoch = heartbeatEpoch;
+    const pollOnly =
+      remainingSubrequests(postStreamReserve + CANCELLATION_RESERVE) <= 0;
+    const dirty =
+      text !== lastSavedText ||
+      reasoning !== lastSavedReasoning ||
+      reasoningSummary !== lastSavedReasoningSummary;
+    heartbeatTicks++;
+    let task: Promise<void> | undefined;
+    const guarded = (work: () => Promise<void>) =>
+      Promise.resolve()
+        .then(work)
+        .catch((error) => {
+          console.warn(
+            tutor ? "course_tutor_checkpoint" : "private_chat_checkpoint",
+            {
+              runId: options.id,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          );
+        })
+        .finally(() => {
+          if (heartbeatTask === task) heartbeatTask = null;
+          if (!heartbeatStopped && !finalizing && !finalized && !signal.aborted)
+            scheduleHeartbeat();
+        });
+    if (pollOnly || !dirty) {
+      task = guarded(async () => {
+        const stopped = await runCancelled(owner, threadId, options.id);
+        if (finalizing || finalized || epoch !== heartbeatEpoch) return;
+        if (stopped) {
+          cancelled = true;
+          stopper.abort();
+          stopHeartbeat();
+        }
+      });
+    } else {
+      const snapText = text;
+      const snapReasoning = reasoning;
+      const snapReasoningSummary = reasoningSummary;
+      task = guarded(async () => {
+        const result = await save("pending");
+        if (result.saved) {
+          lastSavedText = snapText;
+          lastSavedReasoning = snapReasoning;
+          lastSavedReasoningSummary = snapReasoningSummary;
+        }
+        if (finalizing || finalized || epoch !== heartbeatEpoch) return;
+        if (result.completed) return;
+        if (result.rejected) {
+          heartbeatFailure = new FinalsError(
+            storageLimitMessage,
+            429,
+          );
+          finalized = true;
+          stopper.abort();
+          stopHeartbeat();
+          return;
+        }
+        if (result.cancelled || !result.saved) {
+          cancelled = true;
+          stopper.abort();
+          stopHeartbeat();
+        }
+      });
+    }
+    heartbeatTask = task;
+  };
+  const drainHeartbeat = async () => {
+    pauseHeartbeat();
+    const task = heartbeatTask;
+    if (task) await task.catch(() => {});
+  };
+  const isStopped = () =>
+    cancelled || request.signal.aborted || stopper.signal.aborted;
   void writer.closed.catch(() => {
     cancelled = true;
     stopper.abort();
