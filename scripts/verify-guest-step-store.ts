@@ -87,18 +87,22 @@ type StubBatchLock = { readonly lockKey: string };
 type StubBatchItem = StubStatement | StubBatchLock;
 const observedLockKeys: string[][] = [];
 
+function isStubBatchLock(item: StubBatchItem): item is StubBatchLock {
+  return "lockKey" in item && typeof item.lockKey === "string";
+}
+
 const stubStudy = {
   prepare: (sql: string) => new StubStatement(sql),
   async batch<T = Record<string, unknown>>(items: StubBatchItem[]): Promise<QueryResult<T>[]> {
     if (!items.length) return [];
     const locks = items
-      .filter((item): item is StubBatchLock => "lockKey" in item && typeof item.lockKey === "string")
+      .filter(isStubBatchLock)
       .map((item) => item.lockKey);
     if (locks.length) observedLockKeys.push(locks);
     sqlite.exec("BEGIN");
     try {
       const out = items.map((item) =>
-        "lockKey" in item && typeof item.lockKey === "string"
+        isStubBatchLock(item)
           ? ({ results: [], meta: { changes: 0 }, success: true } as QueryResult<T>)
           : executeStatement<T>(item.sql, item.values),
       );
