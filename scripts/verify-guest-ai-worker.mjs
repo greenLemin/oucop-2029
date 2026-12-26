@@ -77,9 +77,11 @@ const origin = "http://localhost";
 const guestEndpoint = (id) => `${origin}/api/finals/${id}/guest-ai`;
 const authHeaders = (user) => ({ "oai-authenticated-user-id": user, "oai-authenticated-user-email": `${user}@sites.test` });
 const headers = (cookie, extra = {}) => ({ "Content-Type": "application/json", Origin: origin, ...(cookie ? { Cookie: cookie } : {}), ...extra });
-async function post(path, body, { cookie, user, originHeader = origin, status } = {}) {
+async function post(path, body, { cookie, user, originHeader = origin, fetchSite, status } = {}) {
   const response = await worker.dispatchFetch(path, {
-    method: "POST", headers: { "Content-Type": "application/json", ...(originHeader ? { Origin: originHeader } : {}),
+    method: "POST", headers: { "Content-Type": "application/json",
+      ...(originHeader !== null && originHeader !== undefined ? { Origin: originHeader } : {}),
+      ...(fetchSite !== undefined ? { "Sec-Fetch-Site": fetchSite } : {}),
       ...(cookie ? { Cookie: cookie } : {}), ...(user ? authHeaders(user) : {}) },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
@@ -249,6 +251,17 @@ try {
 
   const badOrigin = await post(guestEndpoint(course), { action: "tutor", mode: "ask", text: "test" }, { originHeader: "https://attacker.example", status: 403 });
   assert.equal(badOrigin.response.status, 403, "cross-origin POST is denied");
+  const emptyOrigin = await post(guestEndpoint(course), { action: "tutor", mode: "ask", text: "test" }, { originHeader: "", status: 403 });
+  assert.equal(emptyOrigin.response.status, 403, "empty Origin POST is denied");
+  const sameSitePost = await post(guestEndpoint(course), { action: "tutor", mode: "ask", text: "test" }, { originHeader: null, fetchSite: "same-site", status: 403 });
+  assert.equal(sameSitePost.response.status, 403, "same-site Sec-Fetch-Site POST is denied");
+  const missingHeadersPost = await post(guestEndpoint(course), { action: "tutor", mode: "ask", text: "test" }, { originHeader: null, status: 403 });
+  assert.equal(missingHeadersPost.response.status, 403, "POST omitting Origin and Sec-Fetch-Site is denied");
+  assert.equal((await worker.dispatchFetch(guestEndpoint(course), { headers: { Origin: "null" } })).status, 403, "opaque Origin: null GET is denied");
+  assert.equal((await worker.dispatchFetch(guestEndpoint(course), { headers: { Origin: "https://attacker.example" } })).status, 403, "cross-origin GET is denied");
+  assert.equal((await worker.dispatchFetch(guestEndpoint(course), { headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403, "cross-site GET is denied");
+  assert.equal((await worker.dispatchFetch(guestEndpoint(course))).status, 200, "direct GET omitting Origin and Sec-Fetch-Site succeeds");
+  assert.equal((await worker.dispatchFetch(guestEndpoint(course), { headers: headers() })).status, 200, "same-origin GET succeeds");
   const signedIn = await post(guestEndpoint(course), { action: "tutor", mode: "ask", text: "test" }, { user: "signed-in", status: 403 });
   assert.equal(signedIn.response.status, 403, "guest API rejects signed-in accounts");
 

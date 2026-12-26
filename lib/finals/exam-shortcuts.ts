@@ -9,6 +9,7 @@ export const EXAM_SHORTCUTS_CHANGE_EVENT = "p2-finals-exam-shortcuts-change";
 
 export const EXAM_SHORTCUT_BLOCK_SELECTOR = [
   "dialog[open]",
+  "[data-citation-drawer]",
   "input",
   "textarea",
   "select",

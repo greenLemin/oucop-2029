@@ -105,7 +105,8 @@ try {
  const phpTargetId=await guestAttemptId('alice',phpRecord.id);
  const phpRes=await request('/api/guest/import','alice',{version:1,records:[phpRecord]});
  const phpBody=await phpRes.clone().json();
- if (phpRes.status===422 && phpBody.error==='A guest record refers to an unavailable exam.') {
+ const phpDataStripped=phpRes.status===422 && phpBody.error==='A guest record refers to an unavailable exam.';
+ if (phpDataStripped) {
   console.log('Guest import worker: public-health-policy built-in repair check skipped (course data stripped from default build); direct repair covered by verify-guest-import.ts.');
  } else {
   assert.equal(phpRes.status,200,JSON.stringify(phpBody)); assert.deepEqual(phpBody.acknowledgedIds,[phpRecord.id]);
@@ -114,10 +115,10 @@ try {
   assert.equal(JSON.parse(phpRow.state).gradingRevisions['php-v1-q11'],'php-v1-q11-key-c');
  }
  const phpPool = await worker.dispatchFetch('http://localhost/api/finals/public-health-policy/guest-bank?pool=drills');
- assert.equal(phpPool.status, 404, 'stripped inactive course guest bank stays unavailable');
+ assert.equal(phpPool.status, phpDataStripped ? 404 : 200, phpDataStripped ? 'stripped inactive course guest bank stays unavailable' : 'bundled inactive course guest bank stays available');
  const phpPage = await worker.dispatchFetch('http://localhost/courses/public-health-policy');
- assert.equal(phpPage.status, 200, 'stripped inactive course page renders stub');
- assert.equal(strippedPhpCatalogCalls, 0, 'stripped inactive course performs no catalog RPC');
+ assert.equal(phpPage.status, 200, 'inactive course page remains reachable');
+ if (phpDataStripped) assert.equal(strippedPhpCatalogCalls, 0, 'stripped inactive course performs no catalog RPC');
 
  // Legacy raw-ID row from an interrupted pre-rollout import is migrated and repaired instead of duplicated.
  const premadeState=(record)=>{

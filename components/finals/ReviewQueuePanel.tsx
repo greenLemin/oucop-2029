@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { AlertCircle, Bookmark, Clock, MessageCircle } from "lucide-react";
+import { Bookmark, CircleAlert, Clock, MessageCircle } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
 import type { Objective } from "@/lib/finals/types";
 import type { ReviewFilter } from "./ReviewNavigation";
@@ -146,7 +146,30 @@ export function ReviewQueuePanel({
           )}
         </>
       ) : loading ? (
-        <Notice>Loading your review queue…</Notice>
+        <>
+          <div style={{ marginTop: ".75rem" }}>
+            <Notice>Loading saved review history…</Notice>
+          </div>
+          <div className="filter-chips" role="group" aria-label="Filter review questions">
+            {(
+              [
+                ["all", "All"],
+                ["missed", "Missed"],
+                ["flagged", "Flagged"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                type="button"
+                className="filter-chip"
+                key={value}
+                aria-pressed={filter === value}
+                disabled
+              >
+                {label} · —
+              </button>
+            ))}
+          </div>
+        </>
       ) : (
         <>
           {banner}
@@ -232,7 +255,7 @@ export function ReviewQueuePanel({
                           <div className="review-meta">
                             {item.missed && (
                               <span className="status-tag missed">
-                                <AlertCircle size={12} aria-hidden="true" />
+                                <CircleAlert size={12} aria-hidden="true" />
                                 Missed
                               </span>
                             )}
