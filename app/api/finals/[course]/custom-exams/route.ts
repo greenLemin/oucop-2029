@@ -2,7 +2,7 @@ import { CLIENT_TAB_ID_PATTERN } from "@/lib/finals/build-progress";
 import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
 import { findCourse } from "@/lib/finals/catalog";
-import { calculationObjectives } from "@/lib/finals/custom-capabilities";
+import { calculationObjectives, calculationTemplates } from "@/lib/finals/custom-capabilities";
 import { generationCorpusReady } from "@/lib/finals/corpus";
 import { advanceBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
 import { buildState, createSaved, deleteSaved, customSummary, findSaved, listSaved, renameSaved, setSavedStatus } from "@/lib/finals/custom-store";
@@ -90,6 +90,7 @@ export async function GET(request: Request, context: Context) {
       corpusReady(scope),
     ]);
     return json({ ...library, calculationObjectives: calculationObjectives(scope.course),
+      calculationTemplates: calculationTemplates(scope.course),
       generationReady: generationAvailable, corpusReady: indexed,
       generationMode: indexed ? "grounded" : "hybrid",
       generationIssue: !generationAvailable ? "AI exam generation is currently unavailable." : undefined,
@@ -117,8 +118,8 @@ export async function POST(request: Request, context: Context) {
         if(row.revision!==action.revision)
           throw new FinalsError("This exam changed. Refresh and try again.",409);
         const original=buildState(row);
-        if(action.action==="shorten" && (row.status!=="paused" || original.pause?.kind!=="evidence" || !original.questions.length))
-          throw new FinalsError("Only a source-limited draft with generated questions can be kept as a partial exam.",409);
+        if(action.action==="shorten" && (row.status==="ready" || original.questions.length>=original.settings.total || !original.questions.length))
+          throw new FinalsError("Only an unfinished draft with generated questions can be kept as a partial exam.",409);
         if(action.action==="replace" && row.status!=="ready")
           throw new FinalsError("Finish building this exam before replacing a question.",409);
         const state=copyExam(original.settings,original.questions,action.action==="replace"?action.number:undefined);

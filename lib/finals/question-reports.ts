@@ -119,6 +119,10 @@ async function reportItem(scope: Scope, report: Report): Promise<Item> {
 }
 
 
+function isPrivateGuestSubject(subject: string) {
+  return subject.startsWith("ai:") || subject.startsWith("calc:");
+}
+
 function publicReport(report: Report) {
   return { id: report.id, status: report.status, detail: report.detail };
 }
@@ -220,6 +224,12 @@ async function processReport(report: Report, admission?: { user?: string; client
     .bind(lease, now + 45_000, now, report.id, now).first();
   if (!claim) return publicReport(await findReport(report.id));
 
+  async function clearProposal() {
+    await db().prepare(`DELETE FROM finals_report_proposals
+      WHERE report_id=? AND EXISTS (SELECT 1 FROM finals_question_reports WHERE id=? AND lease=?)`)
+      .bind(report.id, report.id, lease).run();
+  }
+
   async function finish(status: Status, detail: string) {
     await db().prepare(`UPDATE finals_question_reports SET status=?,detail=?,lease=NULL,lease_until=0,updated_at=?
       WHERE id=? AND lease=?`).bind(status, detail, Date.now(), report.id, lease).run();
@@ -227,6 +237,7 @@ async function processReport(report: Report, admission?: { user?: string; client
   }
 
   try {
+    await clearProposal();
     let basedOn = report.based_on;
     const latest = await latestQuestionRevision(report);
     if (latest.id !== basedOn) {
@@ -260,7 +271,6 @@ async function processReport(report: Report, admission?: { user?: string; client
         return publicReport(await findReport(report.id));
       }
       basedOn = rebased.based_on;
-      await db().prepare("DELETE FROM finals_report_proposals WHERE report_id=?").bind(report.id).run();
     }
     const catalog = findCourse(report.course);
     if (!catalog || isInactiveCourseStub(catalog.data)) return finish("needs_owner", "Course material is unavailable.");
@@ -305,11 +315,12 @@ async function processReport(report: Report, admission?: { user?: string; client
     if (!decision.correction) return finish("no_change", "The AI review found course evidence supporting the current answer.");
     const prior: CorrectionValue = { answer: item.feedback.answer, rationale: item.feedback.rationale, sources: item.feedback.sources };
     const proposal: Proposal = { prior, revision: decision.correction, proofs: decision.proofs, basedOn };
-    await db().prepare(`INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)
+    await db().prepare(`INSERT INTO finals_report_proposals (report_id,proposal,created_at)
+      SELECT id,?,? FROM finals_question_reports WHERE id=? AND lease=?
       ON CONFLICT(report_id) DO UPDATE SET proposal=excluded.proposal,created_at=excluded.created_at`)
-      .bind(report.id, JSON.stringify(proposal), Date.now()).run();
-    if (!report.subject || report.subject.startsWith("ai:") || config.FINALS_QUESTION_REPORT_AUTO !== "true")
-      return finish("needs_owner", report.subject.startsWith("ai:") ? "Private guest question: suggestion available for inspection only." : "A proposed correction awaits owner approval.");
+      .bind(JSON.stringify(proposal), Date.now(), report.id, lease).run();
+    if (!report.subject || isPrivateGuestSubject(report.subject) || config.FINALS_QUESTION_REPORT_AUTO !== "true")
+      return finish("needs_owner", isPrivateGuestSubject(report.subject) ? "Private guest question: suggestion available for inspection only." : "A proposed correction awaits owner approval.");
 
     const correctionId = crypto.randomUUID();
     const timestamp = Date.now();
@@ -327,9 +338,11 @@ async function processReport(report: Report, admission?: { user?: string; client
         .bind("The answer or rationale was corrected from verified course pages.", timestamp, report.id, lease, correctionId),
     ]);
     const result = await findReport(report.id);
-    return result.lease === lease
-      ? finish("needs_owner", "The question changed while this report was being reviewed.")
-      : publicReport(result);
+    if (result.lease === lease) {
+      await clearProposal();
+      return finish("needs_owner", "The question changed while this report was being reviewed.");
+    }
+    return publicReport(result);
   } catch (cause) {
     console.warn("finals_question_report_failed", { course: report.course, type: cause instanceof Error ? cause.name : "unknown" });
     return finish("needs_owner", "Automatic review could not finish. The owner can retry.");
@@ -382,10 +395,12 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
 export async function listQuestionReports() {
   const rows = await db().prepare(`SELECT id,course,question_id,category,status,detail,updated_at,
     CASE WHEN subject='' THEN 1 ELSE 0 END AS shared,
-    CASE WHEN subject LIKE 'ai:%' THEN 1 ELSE 0 END AS guest_ai
+    CASE WHEN subject LIKE 'ai:%' THEN 1 ELSE 0 END AS guest_ai,
+    CASE WHEN subject LIKE 'calc:%' THEN 1 ELSE 0 END AS guest_calc,
+    CASE WHEN subject LIKE 'ai:%' OR subject LIKE 'calc:%' THEN 1 ELSE 0 END AS private_guest
     FROM finals_question_reports
     ORDER BY status IN ('pending','needs_owner','reviewing') DESC,
-      CASE WHEN subject='' THEN 0 WHEN subject LIKE 'ai:%' THEN 2 ELSE 1 END ASC,
+      CASE WHEN subject='' THEN 0 WHEN subject LIKE 'ai:%' OR subject LIKE 'calc:%' THEN 2 ELSE 1 END ASC,
       updated_at DESC
     LIMIT 100`).all();
   return { autoPublish: config.FINALS_QUESTION_REPORT_AUTO === "true", reports: rows.results };
@@ -409,7 +424,13 @@ export async function decideQuestionReport(id: string, approve: boolean) {
     return publicReport(await findReport(id));
   }
   if (!row) throw new FinalsError("No correction proposal is available.", 409);
-  if (report.subject.startsWith("ai:")) throw new FinalsError("Guest AI questions cannot be published as shared corrections.", 409);
+  if (isPrivateGuestSubject(report.subject))
+    throw new FinalsError(
+      report.subject.startsWith("ai:")
+        ? "Guest AI questions cannot be published as shared corrections."
+        : "Guest calculation questions cannot be published as shared corrections.",
+      409,
+    );
   const proposal = JSON.parse(row.proposal) as Proposal;
   const correctionId = crypto.randomUUID(); const now = Date.now();
   await db().batch([
@@ -519,6 +540,7 @@ export async function inspectQuestionReport(id: string) {
   const correction = await db().prepare("SELECT prior,revision,proofs FROM finals_question_corrections WHERE report_id=?")
     .bind(id).first<{ prior: string; revision: string; proofs: string }>();
   return { question, rationale: feedback.rationale, answer: feedback.answer, sources: feedback.sources,
+    fieldResults: feedback.fieldResults,
     proposal: proposalRow ? JSON.parse(proposalRow.proposal) as Proposal : undefined,
     proof: correction ? { prior: JSON.parse(correction.prior) as CorrectionValue, revision: JSON.parse(correction.revision) as CorrectionValue,
       sources: (JSON.parse(correction.proofs) as Proof[]).map(({ source }) => source) } : undefined };

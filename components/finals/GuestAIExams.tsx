@@ -7,8 +7,10 @@ import { AlertTriangle, CheckCircle2, ChevronDown, Clock, Info, Pause, Play, Spa
 import type { DocumentSummary, Objective, Question } from "@/lib/finals/types";
 import type { CustomFocus, CustomSettings, LeaseOwner, ProviderProgress } from "@/lib/finals/custom-types";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
+import { canCalculateForSelection, type CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import { courseApi } from "@/lib/finals/links";
+import { FEEDBACK_FIELD_LABEL, FEEDBACK_MODE_OPTIONS } from "@/lib/finals/feedback-mode";
 import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, type GuestAIRecord } from "@/lib/finals/guest-store";
 import { isObservableGuestDraft, observeGuestDraftOnce, runWithGuestBuildLock } from "./guest-ai-lock";
 import { isTransientRequestError, requestError } from "./client";
@@ -29,6 +31,7 @@ type ApiResult = { id?: string; continuation?: string; build: Build; artifact?: 
 type Availability = {
   available: boolean; generationReady: boolean; corpusReady: boolean;
   generationMode: "grounded" | "hybrid"; calculationObjectives?: string[];
+  calculationTemplates?: CalculationTemplateCapability[];
 };
 
 const endpoint = (course: string) => courseApi(course) + "/guest-ai";
@@ -122,14 +125,25 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const recentBuild = recent?.build as Build | undefined;
   const recentRetryAt = providerRetryDeadline(recentBuild?.pause);
   const stalledRow = useMemo(() => (stalled ? rows.find((row) => row.id === stalled.id) : undefined), [rows, stalled]);
-  const stalledRetryAt = providerRetryDeadline((stalledRow?.build as Build | undefined)?.pause);
+  const stalledBuild = stalledRow?.build as Build | undefined;
+  const stalledReadyCount = stalledBuild?.readyCount ?? 0;
+  const stalledCanShorten = Boolean(
+    stalledRow &&
+    !stalledRow.artifact &&
+    stalledRow.continuation &&
+    stalledBuild &&
+    stalledBuild.status !== "ready" &&
+    stalledReadyCount > 0,
+  );
+  const stalledRetryAt = providerRetryDeadline(stalledBuild?.pause);
   const stalledWaiting = stalledRetryAt !== undefined && stalledRetryAt > clock;
   const focus = useMemo<CustomFocus>(() => scope === "all" ? { kind: "all" } : { kind: scope, ids: focusIds }, [scope, focusIds]);
   const selected = useMemo(() => selectedObjectives(objectives, focus), [objectives, focus]);
   const { questionLimit } = buildLimits(selected, customOnly);
   const selectionValid = selected.length > 0 && (scope === "all" || focusIds.length > 0);
-  const calculationObjectives = availability?.calculationObjectives ?? [];
-  const canCalculate = !customOnly && selected.some(({ id }) => calculationObjectives.includes(id));
+  const selectedIds = useMemo(() => selected.map(({ id }) => id), [selected]);
+  const canCalculateWithoutDocuments = !customOnly && canCalculateForSelection(selectedIds, availability);
+  const canCalculate = !customOnly && canCalculateForSelection(selectedIds, availability, extras.documentIds);
   const boundedTotal = Math.max(1, Math.min(total, questionLimit));
   const effectiveCalculations = canCalculate ? Math.max(0, Math.min(calculations, boundedTotal)) : 0;
   const currentRef = useRef<GuestAIRecord | undefined>(undefined);
@@ -443,6 +457,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       const now = currentTimestamp();
       const copy: GuestAIRecord = { id: result.id, course, title: result.build.title, createdAt: now, updatedAt: now, status: result.build.status, settings: result.build.settings, build: result.build, continuation: result.continuation, artifact: result.artifact };
       await putGuestAI(copy); setRows((previous) => [copy, ...previous]); setRecentId(copy.id);
+      if (operation === "shorten") setStalled((before) => (before?.id === row.id ? null : before));
       if (copy.status === "building") { autoStarted.current.add(copy.id); setActiveId(copy.id); }
       return true;
     } catch (cause) {
@@ -542,6 +557,17 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
             setCalculations(nextCalc);
           }}
         />
+        {availability && !canCalculate && selected.length > 0 && (
+          extras.documentIds?.length && canCalculateWithoutDocuments ? (
+            <p className="muted" style={{ fontSize: ".86rem" }}>
+              Selected document filters exclude all calculation formulas. Clear filters or include calculation source documents to add calculations.
+            </p>
+          ) : calculations > 0 ? (
+            <p className="muted" style={{ fontSize: ".86rem" }}>
+              This focus has no calculation problems yet. Adjust your selection or mix.
+            </p>
+          ) : null
+        )}
         <details className="builder-options">
           <summary>
             <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
@@ -550,8 +576,8 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
           <div className="form-stack">
             <label className="field">Exam title<input maxLength={80} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="AI practice exam" /></label>
             <div className="form-pair">
-              <label className="field">Feedback<select value={mode} onChange={(event) => { markCustomPreset(); setMode(event.target.value === "study" ? "study" : "exam"); }}>
-                <option value="exam">After submission</option><option value="study">After each question</option>
+              <label className="field">{FEEDBACK_FIELD_LABEL}<select value={mode} onChange={(event) => { markCustomPreset(); setMode(event.target.value === "study" ? "study" : "exam"); }}>
+                {FEEDBACK_MODE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select></label>
               <label className="field">Timer<select value={minutes} onChange={(event) => { markCustomPreset(); setMinutes(event.target.value); }}>
                 <option value="">Untimed</option>{[15, 30, 45, 60, 75, 90, 100, 120, 180, 240].map((value) => <option key={value} value={value}>{value} minutes</option>)}
@@ -627,7 +653,12 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       </div>
       {stalled && (
         <Notice error>
-          <p>{stalled.message}</p>
+          <p>
+            {stalled.message}
+            {stalledCanShorten && stalledBuild
+              ? ` (${stalledReadyCount} of ${stalledBuild.settings.total} ${stalledReadyCount === 1 ? "question" : "questions"} saved.)`
+              : ""}
+          </p>
           <div className="notice-actions">
             {stalledRow && (
               <button
@@ -641,6 +672,18 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               >
                 <Play size={15} aria-hidden="true" />
                 {stalledWaiting ? "Waiting…" : "Retry"}
+              </button>
+            )}
+            {stalledRow && stalledCanShorten && (
+              <button
+                type="button"
+                className="button secondary"
+                disabled={Boolean(busy || activeId)}
+                onClick={() => {
+                  void copyAction(stalledRow, "shorten");
+                }}
+              >
+                Keep {stalledReadyCount} generated {stalledReadyCount === 1 ? "question" : "questions"}
               </button>
             )}
             {onPremade && (
@@ -672,7 +715,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
             disabled: Boolean(busy || activeId),
           });
         } else {
-          if (build?.status === "paused" && pause?.kind === "evidence" && count > 0 && row.continuation) {
+          if (build && build.status !== "ready" && count > 0 && row.continuation) {
             menuItems.push({
               key: "shorten",
               label: `Keep ${count} generated ${count === 1 ? "question" : "questions"}`,
@@ -694,7 +737,9 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
           disabled: Boolean(busy) || Boolean(launchingId),
         });
 
-        return <li className="saved-exam" key={row.id}>
+        const highlighted = row.id === recentId && build?.status === "ready";
+
+        return <li className={"saved-exam" + (highlighted ? " is-highlighted" : "")} key={row.id}>
           <div className="saved-exam-row">
             <div className="saved-exam-main">
               <div className="saved-exam-title">

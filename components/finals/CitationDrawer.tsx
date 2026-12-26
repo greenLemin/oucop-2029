@@ -14,6 +14,7 @@ import {
 } from "react";
 import {
   AlertCircle,
+  ArrowLeftRight,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -21,12 +22,20 @@ import {
   FileText,
   X,
 } from "lucide-react";
-import { Group as ResizablePanelGroup, Panel as ResizablePanel, Separator as ResizableSeparator } from "react-resizable-panels";
+import {
+  Group as ResizablePanelGroup,
+  Panel as ResizablePanel,
+  Separator as ResizableSeparator,
+  useGroupRef,
+} from "react-resizable-panels";
 import {
   clampPageNumber,
+  DEFAULT_DRAWER_WIDTH_PCT,
+  describeDrawerWidth,
   isDrawerEscapeFocus,
   mergeDocumentTotal,
   nextCitationTab,
+  nextDrawerWidthPreset,
   type CitationTab,
   type DocumentTotalState,
 } from "@/lib/finals/citation-navigation";
@@ -35,10 +44,8 @@ import {
   LruCache,
   shouldFetchPageText,
 } from "@/lib/finals/citation-cache";
-import {
-  getVisibleFocusableElements,
-  resolveNextTrapFocusIndex,
-} from "@/hooks/use-modal-focus-trap";
+import { wrapModalTabFocus } from "@/hooks/use-modal-focus-trap";
+import { useNativeDialog } from "@/hooks/use-native-dialog";
 import { courseApi, sourceLink } from "@/lib/finals/links";
 import {
   CitationDrawerContext,
@@ -95,19 +102,6 @@ function hasOpenTopLayer() {
   }
 }
 
-function outsideDialog(
-  event: { clientX: number; clientY: number },
-  dialog: HTMLDialogElement,
-) {
-  const rect = dialog.getBoundingClientRect();
-  return (
-    event.clientX < rect.left ||
-    event.clientX > rect.right ||
-    event.clientY < rect.top ||
-    event.clientY > rect.bottom
-  );
-}
-
 function MobileCitationDialog({
   onClose,
   initialFocusRef,
@@ -117,40 +111,17 @@ function MobileCitationDialog({
   initialFocusRef: RefObject<HTMLButtonElement | null>;
   children: ReactNode;
 }) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const pointerDownOutside = useRef(false);
+  const { dialogRef, dialogHandlers } = useNativeDialog({
+    open: true,
+    onClose,
+    preventCancel: true,
+  });
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (!dialog.open) dialog.showModal();
     const initial = initialFocusRef.current;
-    if (initial && dialog.contains(initial)) initial.focus();
-  }, [initialFocusRef]);
-
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
-    if (event.key !== "Tab" || event.defaultPrevented) return;
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const focusables = getVisibleFocusableElements(dialog);
-    if (focusables.length === 0) {
-      event.preventDefault();
-      dialog.focus();
-      return;
-    }
-    const activeElement = document.activeElement as HTMLElement | null;
-    const currentIndex =
-      activeElement && dialog.contains(activeElement) ? focusables.indexOf(activeElement) : -1;
-    const wrapIndex = resolveNextTrapFocusIndex(
-      currentIndex,
-      focusables.length,
-      event.shiftKey,
-    );
-    if (wrapIndex !== null) {
-      event.preventDefault();
-      focusables[wrapIndex]?.focus();
-    }
-  };
+    if (dialog && initial && dialog.contains(initial)) initial.focus();
+  }, [dialogRef, initialFocusRef]);
 
   return (
     <dialog
@@ -160,30 +131,10 @@ function MobileCitationDialog({
       aria-labelledby="citation-drawer-title"
       closedby="any"
       tabIndex={-1}
-      onKeyDown={handleKeyDown}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
+      onKeyDown={(event) => {
+        wrapModalTabFocus(event, dialogRef.current);
       }}
-      onClose={onClose}
-      onPointerDown={(event) => {
-        const dialog = dialogRef.current;
-        pointerDownOutside.current = Boolean(
-          dialog && dialog.open && outsideDialog(event, dialog),
-        );
-      }}
-      onClick={(event) => {
-        const dialog = dialogRef.current;
-        if (
-          dialog &&
-          dialog.open &&
-          pointerDownOutside.current &&
-          outsideDialog(event, dialog)
-        ) {
-          onClose();
-        }
-        pointerDownOutside.current = false;
-      }}
+      {...dialogHandlers}
     >
       {children}
     </dialog>
@@ -231,7 +182,8 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
   const [totalPagesState, setTotalPagesState] = useState<DocumentTotalState>(null);
   const [tab, setTab] = useState<CitationTab>("pdf");
   const [zoom, setZoom] = useState(100);
-  const [drawerWidthPct, setDrawerWidthPct] = useState(48);
+  const [drawerWidthPct, setDrawerWidthPct] = useState(DEFAULT_DRAWER_WIDTH_PCT);
+  const [widthAnnouncement, setWidthAnnouncement] = useState("");
   const [pdfUnavailable, setPdfUnavailable] = useState<{
     key: string;
     message: string;
@@ -248,6 +200,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
   const desktopCloseButtonRef = useRef<HTMLButtonElement | null>(null);
   const desktopAsideRef = useRef<HTMLElement | null>(null);
   const desktopResizeHandleRef = useRef<HTMLDivElement | null>(null);
+  const desktopGroupRef = useGroupRef();
   const pdfTabRef = useRef<HTMLButtonElement | null>(null);
   const textTabRef = useRef<HTMLButtonElement | null>(null);
 
@@ -269,6 +222,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     const trigger = triggerRef.current;
     triggerRef.current = null;
     if (trigger) pendingFocusRef.current = trigger;
+    setWidthAnnouncement("");
     setActiveCitation(null);
   }, []);
 
@@ -447,6 +401,27 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     (next === "pdf" ? pdfTabRef : textTabRef).current?.focus();
   };
 
+  const currentWidthLabel = describeDrawerWidth(drawerWidthPct);
+  const nextWidthPreset = nextDrawerWidthPreset(drawerWidthPct);
+
+  const handleCycleDrawerWidth = useCallback(() => {
+    const targetPreset = nextDrawerWidthPreset(drawerWidthPct);
+    const nextLayout = {
+      "citation-workspace-spacer": 100 - targetPreset.widthPct,
+      "citation-drawer-panel": targetPreset.widthPct,
+    };
+    const applied = desktopGroupRef.current?.setLayout(nextLayout);
+    const appliedWidth = applied?.["citation-drawer-panel"];
+    const finalWidth =
+      typeof appliedWidth === "number" && appliedWidth >= 25 && appliedWidth <= 75
+        ? appliedWidth
+        : targetPreset.widthPct;
+    setDrawerWidthPct(finalWidth);
+    setWidthAnnouncement(
+      `PDF drawer width set to ${targetPreset.label} (${targetPreset.widthPct}%).`,
+    );
+  }, [drawerWidthPct, desktopGroupRef]);
+
   const contextValue = useMemo<CitationDrawerContextValue>(
     () => ({
       activeCitation,
@@ -536,6 +511,17 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
 
           <div className={styles.headerButtons}>
             <div className={styles.divider} aria-hidden="true" />
+            {isDesktop && (
+              <button
+                type="button"
+                className={styles.iconAction}
+                aria-label={`Resize PDF drawer: current ${currentWidthLabel}, switch to ${nextWidthPreset.label} (${nextWidthPreset.widthPct}%)`}
+                title={`Drawer width: ${currentWidthLabel} — switch to ${nextWidthPreset.label} (${nextWidthPreset.widthPct}%)`}
+                onClick={handleCycleDrawerWidth}
+              >
+                <ArrowLeftRight size={16} aria-hidden="true" />
+              </button>
+            )}
             <a
               href={downloadUrl}
               download
@@ -675,6 +661,8 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
               pdfUrl={pdfBaseUrl}
               page={currentPage}
               zoom={zoom}
+              documentTitle={resolvedTitle}
+              totalPages={resolvedTotalPages}
               onTotalPages={handleTotalPages}
               onLoadError={handlePdfError}
             />
@@ -712,6 +700,11 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
           )}
         </div>
       </div>
+      {isDesktop && (
+        <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+          {widthAnnouncement}
+        </span>
+      )}
     </div>
   ) : null;
 
@@ -735,6 +728,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
       {isOpen && isDesktop && (
         <div className={styles.desktopOverlay}>
           <ResizablePanelGroup
+            groupRef={desktopGroupRef}
             orientation="horizontal"
             className={styles.desktopGroup}
             onLayoutChange={(layout) => {
@@ -746,7 +740,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
           >
             <ResizablePanel
               id="citation-workspace-spacer"
-              defaultSize="52%"
+              defaultSize={`${100 - drawerWidthPct}%`}
               minSize="32%"
               maxSize="72%"
               className={styles.spacerPanel}
@@ -764,7 +758,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
 
             <ResizablePanel
               id="citation-drawer-panel"
-              defaultSize="48%"
+              defaultSize={`${drawerWidthPct}%`}
               minSize="28%"
               maxSize="68%"
               className={styles.drawerPanel}

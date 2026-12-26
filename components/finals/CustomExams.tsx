@@ -3,7 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, CheckCircle2, ChevronDown, Clock, Info, Pause, Play, Sparkles } from "lucide-react";
 import { courseApi } from "@/lib/finals/links";
+import { FEEDBACK_FIELD_LABEL, FEEDBACK_MODE_OPTIONS } from "@/lib/finals/feedback-mode";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
+import { canCalculateForSelection, type CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import type { CustomFocus, CustomSettings, CustomSummary, LeaseOwner } from "@/lib/finals/custom-types";
 import type { Attempt, DocumentSummary, Objective } from "@/lib/finals/types";
@@ -15,7 +17,9 @@ import { ExamBuilderControls } from "./ExamBuilderControls";
 import { ReplaceQuestionDialog, SavedExamMenu, type SavedExamMenuItem } from "./SavedExamActions";
 
 type Library = {
-  exams: CustomSummary[]; more: boolean; calculationObjectives: string[]; generationReady: boolean;
+  exams: CustomSummary[]; more: boolean; calculationObjectives: string[];
+  calculationTemplates?: CalculationTemplateCapability[];
+  generationReady: boolean;
   corpusReady: boolean; generationMode: "grounded" | "hybrid"; generationIssue?: string;
 };
 type Form = { title: string; total: string; multipleChoice: string; calculations: string; scope: CustomFocus["kind"]; ids: string[]; mode: CustomSettings["mode"]; minutes: string };
@@ -80,11 +84,14 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const stalledWaiting = stalledRetryAt !== undefined && stalledRetryAt > now;
   const focus: CustomFocus = form.scope === "all" ? { kind: "all" } : { kind: form.scope, ids: form.ids };
   const selection = selectedObjectives(objectives, focus);
-  const canCalculate = selection.some(({ id }) => library?.calculationObjectives.includes(id));
+  const selectedIds = selection.map(({ id }) => id);
+  const canCalculateWithoutDocuments = !customOnly && canCalculateForSelection(selectedIds, library);
+  const canCalculate = !customOnly && canCalculateForSelection(selectedIds, library, extras.documentIds);
   const rawTotal = Math.max(1, Number(form.total) || 1);
   const { questionLimit: limit } = buildLimits(selection, customOnly);
   const total = Math.max(1, Math.min(rawTotal, limit));
-  const calculations = Math.min(Math.max(0, Number(form.calculations) || 0), total);
+  const requestedCalculations = Math.min(Math.max(0, Number(form.calculations) || 0), total);
+  const calculations = canCalculate ? requestedCalculations : 0;
   const multipleChoice = Math.max(0, total - calculations);
   const typesMatch = multipleChoice + calculations === total;
   const ready = created && library?.exams.find(({ id, status }) => id === created && status === "ready");
@@ -285,6 +292,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
     try {
       const copy = await action(course, { action: operation, id: row.id, revision: row.revision, ...(number ? { number } : {}) });
       record(copy); setCreated(copy.id);
+      if (operation === "shorten") setStalled((current) => (current?.id === row.id ? null : current));
       if (copy.status === "building") { autoStarted.current.add(copy.id); setActive({ id: copy.id, revision: copy.revision }); }
       return true;
     } catch (cause) {
@@ -355,7 +363,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           total={total}
           calculations={calculations}
           limit={limit}
-          showCalculations={!customOnly && (canCalculate || calculations > 0)}
+          showCalculations={!customOnly && canCalculate}
           onScopeChange={(nextScope) => {
             markCustomPreset();
             setForm((current) => ({ ...current, scope: nextScope, ids: [] }));
@@ -389,8 +397,17 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             formId.current = undefined;
           }}
         />
-        {library && calculations > 0 && !canCalculate && selection.length > 0 &&
-          <p className="muted" style={{ fontSize: ".86rem" }}>This focus has no calculation problems yet. Adjust your selection or mix.</p>}
+        {library && !canCalculate && selection.length > 0 && (
+          extras.documentIds?.length && canCalculateWithoutDocuments ? (
+            <p className="muted" style={{ fontSize: ".86rem" }}>
+              Selected document filters exclude all calculation formulas. Clear filters or include calculation source documents to add calculations.
+            </p>
+          ) : requestedCalculations > 0 ? (
+            <p className="muted" style={{ fontSize: ".86rem" }}>
+              This focus has no calculation problems yet. Adjust your selection or mix.
+            </p>
+          ) : null
+        )}
         <details className="builder-options">
           <summary>
             <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
@@ -399,8 +416,8 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           <div className="form-stack">
             <label className="field">Exam title <input maxLength={80} value={form.title} placeholder="Optional" onChange={(event) => change("title", event.target.value)} /></label>
             <div className="form-pair">
-              <label className="field">Feedback <select value={form.mode} onChange={(event) => { markCustomPreset(); change("mode", event.target.value === "study" ? "study" : "exam"); }}>
-                <option value="exam">After submission</option><option value="study">After each question</option>
+              <label className="field">{FEEDBACK_FIELD_LABEL} <select value={form.mode} onChange={(event) => { markCustomPreset(); change("mode", event.target.value === "study" ? "study" : "exam"); }}>
+                {FEEDBACK_MODE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
               </select></label>
               <label className="field">Timer <select value={form.minutes} onChange={(event) => { markCustomPreset(); change("minutes", event.target.value); }}>
                 <option value="">Untimed</option>{timeOptions.map((value) => <option value={value} key={value}>{value} minutes</option>)}
@@ -474,7 +491,12 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
       </div>
       {stalled && (
         <Notice error>
-          <p>{stalled.message}</p>
+          <p>
+            {stalled.message}
+            {stalledRow && stalledRow.status !== "ready" && stalledRow.readyCount > 0
+              ? ` (${stalledRow.readyCount} of ${stalledRow.settings.total} ${stalledRow.readyCount === 1 ? "question" : "questions"} saved.)`
+              : ""}
+          </p>
           <div className="notice-actions">
             {stalledRow && (
               <button
@@ -488,6 +510,18 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
               >
                 <Play size={15} aria-hidden="true" />
                 {stalledWaiting ? "Waiting…" : "Resume build"}
+              </button>
+            )}
+            {stalledRow && stalledRow.status !== "ready" && stalledRow.readyCount > 0 && (
+              <button
+                type="button"
+                className="button secondary"
+                disabled={Boolean(busy || active)}
+                onClick={() => {
+                  void copyAction(stalledRow, "shorten");
+                }}
+              >
+                Keep {stalledRow.readyCount} generated {stalledRow.readyCount === 1 ? "question" : "questions"}
               </button>
             )}
             {onPremade && (
@@ -520,7 +554,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             href: attemptLink(course, row.latestSubmittedAttemptId),
           });
         }
-        if (row.status === "paused" && row.pause?.kind === "evidence" && row.readyCount > 0) {
+        if (row.status !== "ready" && row.readyCount > 0) {
           menuItems.push({
             key: "shorten",
             label: `Keep ${row.readyCount} generated ${row.readyCount === 1 ? "question" : "questions"}`,
@@ -552,7 +586,9 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           disabled: Boolean(busy) || active?.id === row.id,
         });
 
-        return <li className="saved-exam" key={row.id}>
+        const highlighted = row.id === created && row.status === "ready";
+
+        return <li className={"saved-exam" + (highlighted ? " is-highlighted" : "")} key={row.id}>
           <div className="saved-exam-row">
             <div className="saved-exam-main">
               <div className="saved-exam-title">

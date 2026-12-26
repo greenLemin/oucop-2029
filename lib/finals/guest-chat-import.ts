@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { findCourse } from "./catalog";
 import { db, FinalsError } from "./db";
+import { canonicalJson, stableUuidV5 } from "./guest-import-utils";
 import { tutorModes } from "./types";
 
 const uuid = z.string().uuid();
@@ -32,18 +33,8 @@ const batchSchema = z.array(chatSchema).max(20);
 type Chat = z.infer<typeof chatSchema>;
 type ChatRow = { id: string; user_id: string; course: string; title: string; updated_at: number; messages: string };
 
-function canonical(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value);
-  if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
-  return "{" + Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))
-    .map(([key, child]) => JSON.stringify(key) + ":" + canonical(child)).join(",") + "}";
-}
-
 async function stableChatId(userId: string, sourceId: string) {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(userId + "\0guest-tutor-chat-v1\0" + sourceId)));
-  digest[6] = (digest[6] & 15) | 80; digest[8] = (digest[8] & 63) | 128;
-  const hex = [...digest.subarray(0, 16)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  return stableUuidV5(userId + "\0guest-tutor-chat-v1\0" + sourceId);
 }
 
 export async function importGuestTutorChats(userId: string, value: unknown) {
@@ -64,18 +55,29 @@ export async function importGuestTutorChats(userId: string, value: unknown) {
       throw new FinalsError("A guest conversation contains unavailable course context.", 422);
   }
 
-  const acknowledgedIds: string[] = [];
-  for (const chat of chats) {
-    const id = await stableChatId(userId, chat.id);
-    const messages = JSON.stringify(chat.messages);
-    await db().prepare(`INSERT INTO finals_chats(id,user_id,course,title,updated_at,messages,run_id,run_until)
+  if (!chats.length) return { acknowledgedIds: [] };
+  const prepared = await Promise.all(chats.map(async (chat) => ({
+    chat,
+    id: await stableChatId(userId, chat.id),
+    messages: JSON.stringify(chat.messages),
+  })));
+  const database = db();
+  await database.batch(prepared.map(({ chat, id, messages }) =>
+    database.prepare(`INSERT INTO finals_chats(id,user_id,course,title,updated_at,messages,run_id,run_until)
       VALUES(?,?,?,?,?,?,NULL,0) ON CONFLICT(id) DO UPDATE SET title=excluded.title,updated_at=excluded.updated_at,messages=excluded.messages
       WHERE finals_chats.user_id=excluded.user_id AND finals_chats.course=excluded.course AND finals_chats.updated_at<=excluded.updated_at`)
-      .bind(id, userId, chat.course, chat.title, chat.updatedAt, messages).run();
-    const stored = await db().prepare("SELECT id,user_id,course,title,updated_at,messages FROM finals_chats WHERE id=?")
-      .bind(id).first<ChatRow>();
+      .bind(id, userId, chat.course, chat.title, chat.updatedAt, messages)));
+
+  const ids = prepared.map(({ id }) => id);
+  const storedRows = await database.prepare(`SELECT id,user_id,course,title,updated_at,messages FROM finals_chats
+    WHERE id IN (${ids.map(() => "?").join(",")})`)
+    .bind(...ids).all<ChatRow>();
+  const storedById = new Map(storedRows.results.map((row) => [row.id, row]));
+  const acknowledgedIds: string[] = [];
+  for (const { chat, id } of prepared) {
+    const stored = storedById.get(id);
     if (stored && stored.user_id === userId && stored.course === chat.course && stored.title === chat.title &&
-        stored.updated_at === chat.updatedAt && canonical(JSON.parse(stored.messages)) === canonical(chat.messages))
+        stored.updated_at === chat.updatedAt && canonicalJson(JSON.parse(stored.messages)) === canonicalJson(chat.messages))
       acknowledgedIds.push(chat.id);
   }
   return { acknowledgedIds };
