@@ -425,6 +425,9 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     setPdfUnavailable(null);
     setRetryToken((token) => token + 1);
     setTab("pdf");
+    window.requestAnimationFrame(() => {
+      pdfTabRef.current?.focus();
+    });
   }, []);
 
   const handleRetryPageText = useCallback(() => {

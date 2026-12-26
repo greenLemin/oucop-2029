@@ -375,6 +375,11 @@ assert.equal(
   1,
   "single Retry PDF handler binding",
 );
+assert.match(
+  citationDrawerSource,
+  /const handleRetryPdf = useCallback\(\(\) => \{[\s\S]*?requestAnimationFrame\(\(\) => \{\s*pdfTabRef\.current\?\.focus\(\);/,
+  "Retry PDF restores focus to the PDF tab after the recovery notice unmounts",
+);
 assert.ok(
   citationDrawerSource.includes("onClick={handleSwitchToPageText}") &&
     citationDrawerSource.includes("View Page text"),
