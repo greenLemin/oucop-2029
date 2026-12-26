@@ -379,9 +379,8 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                             documentId: parsedPdf.documentId,
                             page: parsedPdf.page,
                             label: cleanSourceLabel(c.label) || label,
+                            excerpt: c.excerpt?.trim() || undefined,
                             highlightQuery: extractHighlightQuery(c.excerpt),
-                            // PR #220 adds CitationRequest.excerpt; include
-                            // excerpt: c.excerpt?.trim() || undefined once merged.
                           },
                           event.currentTarget,
                         )
@@ -430,9 +429,8 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                                   documentId: parsedPdf.documentId,
                                   page: parsedPdf.page,
                                   label: cleanSourceLabel(c.label) || label,
+                                  excerpt: c.excerpt?.trim() || undefined,
                                   highlightQuery: extractHighlightQuery(c.excerpt),
-                                  // PR #220 adds CitationRequest.excerpt; include
-                                  // excerpt: c.excerpt?.trim() || undefined once merged.
                                 },
                                 event.currentTarget,
                               )
@@ -568,11 +566,10 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                                       label:
                                         cleanSourceLabel(result.source!.label) ||
                                         label,
+                                      excerpt: result.source!.excerpt?.trim() || undefined,
                                       highlightQuery: extractHighlightQuery(
                                         result.source!.excerpt,
                                       ),
-                                      // PR #220 adds CitationRequest.excerpt; include
-                                      // excerpt: result.source!.excerpt?.trim() || undefined once merged.
                                     },
                                     event.currentTarget,
                                   )

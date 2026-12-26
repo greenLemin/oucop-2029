@@ -12,6 +12,7 @@ import {
   describeDrawerWidth,
   DRAWER_WIDTH_PRESETS,
   extractPdfLoadError,
+  extractHighlightQuery,
   isDrawerEscapeFocus,
   mergeDocumentTotal,
   nextCitationTab,
@@ -84,6 +85,36 @@ assert.equal(formatCitationLabel("Lecture 5 (#page=12)", null), "Lecture 5 · p.
 assert.equal(formatCitationLabel("#page=19", null), "p. 19");
 assert.equal(formatCitationLabel("", null), "Source");
 assert.equal(formatCitationLabel("Lecture 5", 0), "Lecture 5");
+
+// 1b. Highlight query extraction from cited excerpts
+assert.equal(extractHighlightQuery(undefined), undefined);
+assert.equal(extractHighlightQuery("   "), undefined);
+assert.equal(extractHighlightQuery("A"), undefined);
+assert.equal(
+  extractHighlightQuery("...Renal clearance depends on GFR and tubular secretion..."),
+  "Renal clearance depends on GFR and tubular secretion",
+);
+assert.equal(
+  extractHighlightQuery("Note: Half-life (t1/2) = 0.693 / ke. Doubling the dose does not change half-life."),
+  "Note: Half-life (t1/2) = 0.693 / ke",
+  "preserves decimal numbers while splitting on sentence boundaries",
+);
+assert.equal(
+  extractHighlightQuery("Step 1. Administer loading dose to reach target plasma concentration immediately."),
+  "Administer loading dose to reach target plasma concentration immediately",
+  "skips short lead-in clause and keeps clause up to 72 chars",
+);
+assert.equal(
+  extractHighlightQuery(
+    "“First-order elimination means a constant fraction of drug is eliminated per unit time, independent of plasma concentration.”",
+  ),
+  "First-order elimination means a constant fraction of drug is eliminated",
+  "trims >72 char clause cleanly on a word boundary",
+);
+assert.equal(
+  extractHighlightQuery("• Bioavailability (F) = AUC_po / AUC_iv; complete absorption gives F = 1."),
+  "Bioavailability (F) = AUC_po / AUC_iv",
+);
 
 // 2. Page clamping, stale totals, and roving tab navigation
 assert.equal(clampPageNumber(99, 5), 5, "pages above the known total clamp to the last page");

@@ -10,7 +10,8 @@ import { calculationDrill } from "@/lib/finals/calculation-templates";
 import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-capabilities";
 import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
-import { courseApi, courseLink, sourceLink } from "@/lib/finals/links";
+import { useCitationDrawer } from "./citation-drawer-context";
+import { courseApi, courseLink, parseCoursePdfHref, sourceLink } from "@/lib/finals/links";
 import {
   guestDashboard, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
   verifyGuestAttempt, guestQuestionReportSource,
@@ -87,6 +88,8 @@ export function GuestPractice({
   capabilities: CoursePracticeCapabilities; practicePdf?: string;
   initialAttempt?: string; initialQuestion?: string; initialSection: Section;
 }) {
+  const { openCitation } = useCitationDrawer();
+  const parsedPracticePdf = parseCoursePdfHref(practicePdf);
   const { hasPremade, hasCatalogDrills, hasDrills, calculationTopics } = capabilities;
   const versions = Object.keys(examDetails);
   const correctionsUnavailable = !bankUnavailable && !revisions;
@@ -456,6 +459,30 @@ export function GuestPractice({
 
   const selectedActivity = versionActivity.find(item => item.version === version);
 
+  const practicePdfAction = practicePdf ? (
+    <> · {parsedPracticePdf ? (
+      <button
+        type="button"
+        className="text-link"
+        onClick={(event) =>
+          openCitation(
+            {
+              course: parsedPracticePdf.course,
+              documentId: parsedPracticePdf.documentId,
+              page: parsedPracticePdf.page,
+              label: "Practice PDF",
+            },
+            event.currentTarget,
+          )
+        }
+      >
+        Open practice PDF
+      </button>
+    ) : (
+      <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a>
+    )}</>
+  ) : null;
+
   return <div className="workspace">
     {section !== "review" && <PracticeChoices selected={section} onSelect={chooseSection} hasPremade={hasPremade} hasDrills={hasDrills} />}
     {error && (
@@ -483,10 +510,10 @@ export function GuestPractice({
         <h2 id="guest-practice-title">Choose an exam</h2>
         {bankUnavailable ? <Notice error>The question bank is temporarily unavailable. Your saved work is still here.{" "}
           <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
-          {practicePdf && <> · <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a></>}
+          {practicePdfAction}
         </Notice> : correctionsUnavailable ? <Notice error>Exam corrections are temporarily unavailable. Your saved work is still here.{" "}
           <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
-          {practicePdf && <> · <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a></>}
+          {practicePdfAction}
         </Notice> : !versions.length ? <Notice>No premade exams are available for this course yet.</Notice> : <div className="form-stack">
           <PremadePicker activity={versionActivity} course={course} versions={versions} details={examDetails}
             minutes={suggestedMinutes} points={pointsPerQuestion}

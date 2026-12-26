@@ -17,6 +17,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Quote,
   RotateCw,
   X,
 } from "lucide-react";
@@ -186,6 +187,8 @@ export default function CitationDrawer({
   const [pageTextRetryState, setPageTextRetryState] = useState({ nonce: openNonce, token: 0 });
   const retryToken = retryState.nonce === openNonce ? retryState.token : 0;
   const pageTextRetryKey = pageTextRetryState.nonce === openNonce ? pageTextRetryState.token : 0;
+  const [excerptDismissedState, setExcerptDismissedState] = useState<{ nonce: number; page: number } | null>(null);
+  const excerptDismissed = excerptDismissedState?.nonce === openNonce && excerptDismissedState.page === currentPage;
   const [pdfUnavailable, setPdfUnavailable] = useState<{
     nonce: number;
     key: string;
@@ -449,6 +452,9 @@ export default function CitationDrawer({
     true,
   );
 
+  const activeExcerpt = activeCitation.excerpt?.trim() || "";
+  const showExcerptBanner = Boolean(activeExcerpt) && !excerptDismissed;
+
   const drawerContent = (
     <div className={styles.drawerSurface} data-citation-drawer="true">
       {/* Header */}
@@ -645,6 +651,33 @@ export default function CitationDrawer({
           </div>
         )}
       </div>
+
+      {/* Cited Passage Banner */}
+      {showExcerptBanner && (
+        <div
+          className={styles.excerptBanner}
+          role="region"
+          aria-label="Cited passage"
+        >
+          <Quote size={15} className={styles.excerptIcon} aria-hidden="true" />
+          <div className={styles.excerptContent}>
+            <span className={styles.excerptLabel}>Cited passage</span>
+            <p className={styles.excerptText}>{activeExcerpt}</p>
+          </div>
+          <button
+            type="button"
+            className={styles.excerptDismiss}
+            aria-label="Dismiss cited passage"
+            title="Dismiss cited passage"
+            onClick={() => {
+              setExcerptDismissedState({ nonce: openNonce, page: currentPage });
+              (tab === "pdf" ? pdfTabRef : textTabRef).current?.focus();
+            }}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Document Stage */}
       <div className={styles.stage}>

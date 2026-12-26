@@ -11,7 +11,7 @@ import {
 import type { CustomFocus, CustomSettings } from "@/lib/finals/custom-types";
 import type { DocumentSummary, Objective } from "@/lib/finals/types";
 import { FEEDBACK_FIELD_LABEL, FEEDBACK_MODE_OPTIONS, feedbackModeLabel } from "@/lib/finals/feedback-mode";
-import { sourceLink } from "@/lib/finals/links";
+import { useCitationDrawer } from "./citation-drawer-context";
 
 export function estimateBuildTime(total: number): string {
   const count = Math.max(1, Math.round(total || 1));
@@ -147,6 +147,7 @@ export function ExamBuilderControls({
   onCalculationsChange: (nextCalculations: number) => void;
   onDifficultyChange: (nextDifficulty: DifficultyOption) => void;
 }) {
+  const { openCitation } = useCitationDrawer();
   const [focusSearch, setFocusSearch] = useState("");
   const [docSearch, setDocSearch] = useState("");
   const [totalDraft, setTotalDraft] = useState<NumericDraft | null>(null);
@@ -369,18 +370,24 @@ export function ExamBuilderControls({
                             <small>{document.group}</small>
                           </span>
                         </label>
-                        <a
-                          href={sourceLink(course, {
-                            documentId: document.id,
-                            page: null,
-                            label: document.title,
-                          })}
-                          target="_blank"
-                          rel="noreferrer"
+                        <button
+                          type="button"
+                          className="material-scope-doc-open"
                           aria-label={`Open ${document.title}`}
+                          onClick={(event) =>
+                            openCitation(
+                              {
+                                course,
+                                documentId: document.id,
+                                page: null,
+                                label: document.title,
+                              },
+                              event.currentTarget,
+                            )
+                          }
                         >
                           Open
-                        </a>
+                        </button>
                       </div>
                     ))}
                     {!filteredDocuments.length && (

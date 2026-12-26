@@ -20,6 +20,7 @@ import rehypeHighlight from "rehype-highlight";
 import "katex/dist/katex.min.css";
 import "highlight.js/styles/github.css";
 import { ExternalLink, FileText } from "lucide-react";
+import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
 import { parseCoursePdfHref, type ParsedCoursePdfHref } from "@/lib/finals/links";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import { useCitationDrawer } from "../finals/citation-drawer-context";
@@ -415,6 +416,8 @@ function InlineCitationPopover({
                       documentId: parsedPdf.documentId,
                       page: parsedPdf.page,
                       label: cleanSourceLabel(citation.label) || label,
+                      excerpt: excerpt || undefined,
+                      highlightQuery: extractHighlightQuery(excerpt),
                     },
                     triggerRef.current ?? event.currentTarget,
                   );
