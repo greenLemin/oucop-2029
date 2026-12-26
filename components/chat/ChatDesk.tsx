@@ -67,6 +67,7 @@ import {
   shouldReconcileDirectLocally,
   shouldReconcileWithOpen,
   upsertBranches,
+  upsertThread,
 } from "./reconciliation";
 import {
   draftKey,
@@ -712,6 +713,7 @@ export function ChatDesk({
   const refresh = async () => {
     try {
       const d = await api<ThreadsResponse>("/threads?q=" + encodeURIComponent(searchRef.current));
+      if (!mountedRef.current) return;
       setThreads(d.threads);
       const existing = currentRef.current;
       if (existing) {
@@ -730,7 +732,7 @@ export function ChatDesk({
     } catch (e) {
       reportCaughtError(e, { tag: "refresh", run: () => void refresh() });
     } finally {
-      setLoadingThreads(false);
+      if (mountedRef.current) setLoadingThreads(false);
     }
   };
 
@@ -1025,11 +1027,15 @@ export function ChatDesk({
         });
         ensureActive();
         if (!d.thread?.id) throw Error("Could not create chat");
-        pending.threadId = d.thread.id;
-        currentRef.current = d.thread;
-        draftBaselineRef.current = d.thread.id;
+        const created = d.thread;
+        pending.threadId = created.id;
+        currentRef.current = created;
+        draftBaselineRef.current = created.id;
         draftDirtyRef.current = false;
-        setCurrent(d.thread);
+        setCurrent(created);
+        if (!searchRef.current.trim()) {
+          setThreads((prev) => upsertThread(prev, created));
+        }
       }
       const threadId = pending.threadId;
       if (!threadId) throw Error("Could not create chat");
@@ -1622,11 +1628,18 @@ export function ChatDesk({
     setLiveSummary("");
     setLiveUsage(null);
     abortRef.current?.abort();
-    if (threadId && runId)
+    if (threadId && runId) {
       void fetch(apiBase + "/threads/" + threadId + "/runs/" + runId, {
         method: "DELETE",
         headers: withChatAuthHeaders(),
-      }).catch(() => {});
+      })
+        .catch(() => {})
+        .finally(() => {
+          if (mountedRef.current) void refresh();
+        });
+    } else if (threadId && mountedRef.current) {
+      void refresh();
+    }
   };
 
   const togglePin = async (thread: Thread) => {
@@ -2163,16 +2176,10 @@ export function ChatDesk({
           editing={Boolean(editing)}
           onCancelEdit={() => {
             setPendingFollowPrompt(null);
-            draftDirtyRef.current = false;
-            clearDraftFor(draftKey(current?.id));
+            markDraftEdited();
             setEditing(null);
             setStudyContext(undefined);
             setText("");
-            setFiles([]);
-            setSelectedAttachments([]);
-            setSkillIds([]);
-            setSourceIds([]);
-            setEvidenceOnly(false);
           }}
           models={models}
           loadingModels={loadingModels}
