@@ -83,10 +83,21 @@ class StubStatement {
   }
 }
 
+let quotaLockBatches = 0;
+let quotaScanQueries = 0;
+
 const stubStudy = {
   prepare: (sql: string) => new StubStatement(sql),
   async batch<T = Record<string, unknown>>(items: StubStatement[]): Promise<QueryResult<T>[]> {
     if (!items.length) return [];
+    if (items.some((item) => /INSERT\s+INTO\s+finals_ai_admissions/i.test(item.sql))) {
+      quotaLockBatches += 1;
+    }
+    for (const item of items) {
+      if (/\bCOUNT\s*\(\s*\*\s*\)|\bSUM\s*\(\s*COALESCE\s*\(\s*result_bytes/i.test(item.sql)) {
+        quotaScanQueries += 1;
+      }
+    }
     sqlite.exec("BEGIN");
     try {
       const out = items.map((item) => executeStatement<T>(item.sql, item.values));
@@ -1148,6 +1159,107 @@ try {
     assert.equal(r2Objects.has(key), false, `rotated build R2 key ${key} was deleted`);
   }
   stubEnv.FINALS_GUEST_SIGNING_KEY = "test-guest-signing-key";
+
+  // 13. Lock-free fast path benchmark: 50 contended polls against an active guest step
+  //     execute 0 guestQuotaLock() batches and 0 COUNT(*)/SUM(result_bytes) scans.
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  deleteCalls.length = 0;
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "6";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS = "100";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES = "1000000";
+
+  quotaLockBatches = 0;
+  quotaScanQueries = 0;
+  const fastPathClaim = await claimGuestStep({
+    sessionId: "fast-path-session",
+    buildId: "fast-path-build",
+    stepId: "fast-path-step",
+    operation: "advance",
+    continuation: "fast-path-cont",
+    clientTabId: "tab-owner",
+  });
+  assert.equal(fastPathClaim.kind, "claimed");
+  assert.equal(quotaLockBatches, 1, "initial step claim still executes under guestQuotaLock()");
+
+  quotaLockBatches = 0;
+  quotaScanQueries = 0;
+  for (let i = 0; i < 50; i += 1) {
+    const poll = await claimGuestStep({
+      sessionId: "fast-path-session",
+      buildId: "fast-path-build",
+      stepId: "fast-path-step",
+      operation: "advance",
+      continuation: "fast-path-cont",
+      clientTabId: i % 2 === 0 ? "tab-observer" : "tab-owner",
+    });
+    assert.equal(poll.kind, "running", `contended poll ${i + 1} returns running`);
+    assert.equal(poll.leaseOwner, i % 2 === 0 ? "other" : "self");
+    assert.ok(poll.retryAfterMs >= 250);
+  }
+  assert.equal(
+    quotaLockBatches,
+    0,
+    "50 contended guest step polls execute 0 guestQuotaLock() batches (down from 50)",
+  );
+  assert.equal(
+    quotaScanQueries,
+    0,
+    "50 contended guest step polls execute 0 COUNT(*)/SUM(result_bytes) scans",
+  );
+  console.log("Guest step fast-path benchmark: 50 contended polls -> 0 guestQuotaLock() batches, 0 quota scans.");
+
+  // 14. Cached step lookup also executes 0 guestQuotaLock() batches and 0 quota scans,
+  //     while expired-lease takeover still falls through to guestQuotaLock().
+  assert.equal(
+    await completeGuestStep({
+      sessionId: "fast-path-session",
+      buildId: "fast-path-build",
+      stepId: "fast-path-step",
+      leaseToken: fastPathClaim.leaseToken,
+      resultKey: fastPathClaim.resultKey,
+      body: JSON.stringify({ fast: true }),
+    }),
+    true,
+  );
+  quotaLockBatches = 0;
+  quotaScanQueries = 0;
+  const fastCached = await claimGuestStep({
+    sessionId: "fast-path-session",
+    buildId: "fast-path-build",
+    stepId: "fast-path-step",
+    operation: "advance",
+    continuation: "fast-path-cont",
+  });
+  assert.equal(fastCached.kind, "cached");
+  assert.equal(fastCached.body, JSON.stringify({ fast: true }));
+  assert.equal(quotaLockBatches, 0, "cached guest step lookup executes 0 guestQuotaLock() batches");
+  assert.equal(quotaScanQueries, 0, "cached guest step lookup executes 0 quota scans");
+
+  // Expired lease takeover falls through to guestQuotaLock() and re-claims.
+  const expiredLeaseClaim = await claimGuestStep({
+    sessionId: "fast-path-session",
+    buildId: "fast-path-build",
+    stepId: "fast-path-expired-lease",
+    operation: "advance",
+    continuation: "fast-path-expired-cont",
+    clientTabId: "tab-1",
+  });
+  assert.equal(expiredLeaseClaim.kind, "claimed");
+  sqlite
+    .prepare("UPDATE finals_guest_steps SET lease_until = ? WHERE build_id = ? AND step_id = ?")
+    .run(clock - 1, "fast-path-build", "fast-path-expired-lease");
+  quotaLockBatches = 0;
+  const reclaimed = await claimGuestStep({
+    sessionId: "fast-path-session",
+    buildId: "fast-path-build",
+    stepId: "fast-path-expired-lease",
+    operation: "advance",
+    continuation: "fast-path-expired-cont",
+    clientTabId: "tab-2",
+  });
+  assert.equal(reclaimed.kind, "claimed", "expired lease is reclaimed via locked batch");
+  assert.equal(quotaLockBatches, 1, "expired lease reclaim executes guestQuotaLock() batch");
 
   delete stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION;
   delete stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS;

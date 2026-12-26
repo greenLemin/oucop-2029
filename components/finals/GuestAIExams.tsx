@@ -12,6 +12,7 @@ import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjec
 import { courseApi } from "@/lib/finals/links";
 import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, type GuestAIRecord } from "@/lib/finals/guest-store";
 import { isObservableGuestDraft, observeGuestDraftOnce, runWithGuestBuildLock } from "./guest-ai-lock";
+import { createLeasePoller } from "./lease-polling";
 import { isTransientRequestError, requestError } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
@@ -104,6 +105,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const [minutes, setMinutes] = useState("");
   const [error, setError] = useState("");
   const [leaseStatus, setLeaseStatus] = useState<LeaseOwner | null>(null);
+  const [leaseTimedOut, setLeaseTimedOut] = useState<{ id: string; owner: LeaseOwner } | null>(null);
   const [stalled, setStalled] = useState<{ id: string; message: string } | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [busy, setBusy] = useState("");
@@ -124,6 +126,13 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const recentBuild = recent?.build as Build | undefined;
   const recentRetryAt = providerRetryDeadline(recentBuild?.pause);
   const stalledRow = useMemo(() => (stalled ? rows.find((row) => row.id === stalled.id) : undefined), [rows, stalled]);
+  const leaseTimedOutRow = useMemo(
+    () =>
+      leaseTimedOut
+        ? rows.find((row) => row.id === leaseTimedOut.id && row.status !== "ready" && (row.build as Build | undefined)?.status !== "ready")
+        : undefined,
+    [rows, leaseTimedOut],
+  );
   const stalledBuild = stalledRow?.build as Build | undefined;
   const stalledReadyCount = stalledBuild?.readyCount ?? 0;
   const stalledCanShorten = Boolean(
@@ -201,7 +210,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const create = async () => {
     if (busy || activeId || availability?.available !== true || !selectionValid) return;
     pauseRequested.current = false;
-    setBusy("create"); setError(""); setStalled(null); setLeaseStatus(null);
+    setBusy("create"); setError(""); setStalled(null); setLeaseStatus(null); setLeaseTimedOut(null);
     let draft: GuestAIRecord | undefined;
     try {
       await refresh();
@@ -295,85 +304,97 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       let retries = 0;
       let progress = -1;
       let observingLocalLease = false;
-      while (isObservableGuestDraft(row) && !stopped && !owner.signal.aborted) {
-        try {
-          if (useLease) {
-            if (!(await guestAILease(row.id, leaseOwner))) {
-              observingLocalLease = true;
-              const observed = await observeGuestDraftOnce({ syncRow, setError, setLeaseStatus, wait });
-              if (!observed) break;
-              row = observed;
+      const leasePoller = createLeasePoller({ signal: owner.signal });
+      try {
+        while (isObservableGuestDraft(row) && !stopped && !owner.signal.aborted) {
+          try {
+            if (useLease) {
+              if (!(await guestAILease(row.id, leaseOwner))) {
+                observingLocalLease = true;
+                const observed = await observeGuestDraftOnce({ syncRow, setError, setLeaseStatus, wait });
+                if (!observed) break;
+                row = observed;
+                continue;
+              }
+              if (observingLocalLease) {
+                observingLocalLease = false;
+                setLeaseStatus(null);
+              }
+            }
+            const latest = await syncRow();
+            if (!isObservableGuestDraft(latest)) break;
+            row = latest;
+            if (!navigator.onLine) { await wait(3_000); continue; }
+            if (row.status === "paused") {
+              const pause = (row.build as Build | undefined)?.pause;
+              if (!isProviderRetryPause(pause)) break;
+              if (retries >= 3) {
+                setLeaseStatus(null);
+                setStalled({
+                  id: row.id,
+                  message: "Exam generation stalled after 3 automatic retries. Your saved questions are safe — retry the build or switch to premade exams.",
+                });
+                break;
+              }
+              await wait(Math.max(1_000 * 2 ** retries, (providerRetryDeadline(pause) ?? 0) - Date.now()));
+              if (owner.signal.aborted || (await getGuestAI(row.id))?.manualPause) break;
+              if (useLease && !await guestAILease(row.id, leaseOwner)) continue;
+              retries++;
+              row = await step(row, "resume");
+              leasePoller.reset();
+              setLeaseStatus(null);
+              setLeaseTimedOut((before) => (before?.id === row?.id ? null : before));
               continue;
             }
-            if (observingLocalLease) {
-              observingLocalLease = false;
-              setLeaseStatus(null);
+            if (row.status !== "building") break;
+            row = await step(row, "advance");
+            leasePoller.reset();
+            setError("");
+            setLeaseStatus(null);
+            setLeaseTimedOut((before) => (before?.id === row?.id ? null : before));
+            setStalled((before) => (before?.id === row?.id ? null : before));
+            const readyCount = (row.build as Build | undefined)?.readyCount ?? 0;
+            if (readyCount > progress) { progress = readyCount; retries = 0; }
+            if (row.status === "ready" || pauseRequested.current || row.manualPause) break;
+            if (row.status === "building") await wait(700);
+          } catch (cause) {
+            if (owner.signal.aborted) break;
+            if (cause && typeof cause === "object" && "status" in cause && cause.status === 202) {
+              const ownerKind: LeaseOwner = "leaseOwner" in cause && cause.leaseOwner === "self" ? "self" : "other";
+              setError("");
+              setLeaseStatus(ownerKind);
+              const waitResult = await leasePoller.waitForNextPoll();
+              if (waitResult === "aborted") break;
+              if (waitResult === "capped") {
+                setLeaseTimedOut({ id: row.id, owner: ownerKind });
+                break;
+              }
+              continue;
             }
-          }
-          const latest = await syncRow();
-          if (!isObservableGuestDraft(latest)) break;
-          row = latest;
-          if (!navigator.onLine) { await wait(3_000); continue; }
-          if (row.status === "paused") {
-            const pause = (row.build as Build | undefined)?.pause;
-            if (!isProviderRetryPause(pause)) break;
-            if (retries >= 3) {
+            if (isTransientRequestError(cause)) {
+              if (retries < 3) {
+                retries++;
+                setError("Checking saved progress…");
+                const retryAfter = cause && typeof cause === "object" && "retryAfterMs" in cause &&
+                  typeof cause.retryAfterMs === "number" ? cause.retryAfterMs : undefined;
+                await wait(retryAfter ?? 1_000 * 2 ** retries);
+                continue;
+              }
+              setError("");
               setLeaseStatus(null);
               setStalled({
                 id: row.id,
-                message: "Exam generation stalled after 3 automatic retries. Your saved questions are safe — retry the build or switch to premade exams.",
+                message: `Exam generation stalled after 3 automatic retries (${cause instanceof Error ? cause.message : "connection error"}). Your saved questions are safe — retry the build or switch to premade exams.`,
               });
               break;
             }
-            await wait(Math.max(1_000 * 2 ** retries, (providerRetryDeadline(pause) ?? 0) - Date.now()));
-            if (owner.signal.aborted || (await getGuestAI(row.id))?.manualPause) break;
-            if (useLease && !await guestAILease(row.id, leaseOwner)) continue;
-            retries++;
-            row = await step(row, "resume");
             setLeaseStatus(null);
-            continue;
-          }
-          if (row.status !== "building") break;
-          row = await step(row, "advance");
-          setError("");
-          setLeaseStatus(null);
-          setStalled((before) => (before?.id === row?.id ? null : before));
-          const readyCount = (row.build as Build | undefined)?.readyCount ?? 0;
-          if (readyCount > progress) { progress = readyCount; retries = 0; }
-          if (row.status === "ready" || pauseRequested.current || row.manualPause) break;
-          if (row.status === "building") await wait(700);
-        } catch (cause) {
-          if (owner.signal.aborted) break;
-          if (cause && typeof cause === "object" && "status" in cause && cause.status === 202) {
-            const ownerKind: LeaseOwner = "leaseOwner" in cause && cause.leaseOwner === "self" ? "self" : "other";
-            const retryAfter = "retryAfterMs" in cause && typeof cause.retryAfterMs === "number"
-              ? cause.retryAfterMs : 1_500;
-            setError("");
-            setLeaseStatus(ownerKind);
-            await wait(Math.max(1_000, Math.min(retryAfter, 2_500)));
-            continue;
-          }
-          if (isTransientRequestError(cause)) {
-            if (retries < 3) {
-              retries++;
-              setError("Checking saved progress…");
-              const retryAfter = cause && typeof cause === "object" && "retryAfterMs" in cause &&
-                typeof cause.retryAfterMs === "number" ? cause.retryAfterMs : undefined;
-              await wait(retryAfter ?? 1_000 * 2 ** retries);
-              continue;
-            }
-            setError("");
-            setLeaseStatus(null);
-            setStalled({
-              id: row.id,
-              message: `Exam generation stalled after 3 automatic retries (${cause instanceof Error ? cause.message : "connection error"}). Your saved questions are safe — retry the build or switch to premade exams.`,
-            });
+            setError(cause instanceof Error ? cause.message : "Could not advance AI exam generation.");
             break;
           }
-          setLeaseStatus(null);
-          setError(cause instanceof Error ? cause.message : "Could not advance AI exam generation.");
-          break;
         }
+      } finally {
+        leasePoller.dispose();
       }
     };
     const locked = async () => {
@@ -412,6 +433,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     if (busy || activeId || availability?.available !== true) return;
     setRecentId(row.id);
     setBusy(row.id); setError(""); setLeaseStatus(null);
+    setLeaseTimedOut((before) => (before?.id === row.id ? null : before));
     setStalled((before) => (before?.id === row.id ? null : before));
     try {
       const unpaused = await setGuestAIManualPause(row.id, false);
@@ -488,6 +510,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
 
   const remove = async (row: GuestAIRecord) => {
     if (activeId === row.id) setActiveId("");
+    setLeaseTimedOut((before) => (before?.id === row.id ? null : before));
     if (row.continuation) await post(course, { action: "delete", continuation: row.continuation }).catch(() => undefined);
     await deleteGuestAI(row.id);
     setRows((previous) => previous.filter(({ id }) => id !== row.id));
@@ -498,6 +521,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     setPausingId(row.id);
     setError("");
     setLeaseStatus(null);
+    setLeaseTimedOut((before) => (before?.id === row.id ? null : before));
     setStalled((before) => (before?.id === row.id ? null : before));
     try {
       const saved = await setGuestAIManualPause(row.id, true);
@@ -723,6 +747,32 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
                 Open premade exams
               </button>
             )}
+          </div>
+        </Notice>
+      )}
+      {leaseTimedOut && leaseTimedOutRow && (
+        <Notice>
+          <p>
+            {leaseTimedOut.owner === "self"
+              ? "Your build is still running in the background. Automatic progress checks paused to save resources."
+              : "Another tab is still updating this build. Automatic progress checks paused to save resources."}
+          </p>
+          <div className="notice-actions">
+            <button
+              type="button"
+              className="button primary"
+              disabled={Boolean(busy || activeId) || !availability?.available}
+              onClick={() => {
+                setLeaseTimedOut(null);
+                setError("");
+                setStalled(null);
+                pauseRequested.current = false;
+                autoStarted.current.add(leaseTimedOutRow.id);
+                setActiveId(leaseTimedOutRow.id);
+              }}
+            >
+              Check progress
+            </button>
           </div>
         </Notice>
       )}
