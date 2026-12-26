@@ -9,11 +9,14 @@ import {
 } from "../components/chat/ChatMarkdownFallback";
 import { chatMarkdownStubCode } from "../scripts/vite/chat-markdown-stub";
 import {
+  QUIZ_ELIGIBILITY_POLL_DELAYS_MS,
+  applyQuizEligibility,
   directSendTitle,
   isCompactionStatus,
   mergeAttachments,
   mergeFinalizedMessage,
   patchThreadAfterDirect,
+  shouldPollQuizEligibility,
   shouldReconcileDirectLocally,
   shouldReconcileWithOpen,
   upsertBranches,
@@ -122,6 +125,94 @@ assert.deepEqual(
 const appended = mergeFinalizedMessage([], finalized);
 assert.equal(appended.length, 1);
 assert.deepEqual(appended[0], finalized);
+
+// Preliminary false in done must not overwrite quiz eligibility already confirmed live.
+const confirmed = mergeFinalizedMessage(
+  [{ ...streamed[1], quizEligible: true }],
+  { ...finalized, quizEligible: false },
+);
+assert.equal(
+  confirmed[0].quizEligible,
+  true,
+  "preliminary done quizEligible=false preserves live confirmed true",
+);
+const generatedQuiz = mergeFinalizedMessage(
+  [{ ...streamed[1], quizEligible: true }],
+  {
+    ...finalized,
+    quizEligible: false,
+    quiz: { id: "quiz-1", title: "Quiz", questions: [] },
+  },
+);
+assert.equal(
+  generatedQuiz[0].quizEligible,
+  false,
+  "generated quiz turns are not quiz-eligible",
+);
+
+// 1b. Background quiz eligibility polling helpers.
+const longAnswer = "A".repeat(90);
+assert.equal(
+  shouldPollQuizEligibility({
+    role: "assistant",
+    status: "complete",
+    text: longAnswer,
+    quizEligible: false,
+  }),
+  true,
+  "normal completed long answer polls for background eligibility",
+);
+assert.equal(
+  shouldPollQuizEligibility({
+    role: "assistant",
+    status: "complete",
+    text: "Too short",
+    quizEligible: false,
+  }),
+  false,
+  "short answers skip eligibility polling",
+);
+assert.equal(
+  shouldPollQuizEligibility({
+    role: "assistant",
+    status: "complete",
+    text: longAnswer,
+    quizEligible: true,
+  }),
+  false,
+  "already eligible answers skip polling",
+);
+assert.equal(
+  shouldPollQuizEligibility({
+    role: "assistant",
+    status: "complete",
+    text: longAnswer,
+    quizEligible: false,
+    quiz: { id: "quiz-1", title: "Quiz", questions: [] },
+  }),
+  false,
+  "generated quiz answers skip eligibility polling",
+);
+assert.equal(
+  shouldPollQuizEligibility({
+    role: "assistant",
+    status: "cancelled",
+    text: longAnswer,
+    quizEligible: false,
+  }),
+  false,
+  "cancelled answers skip eligibility polling",
+);
+assert.ok(QUIZ_ELIGIBILITY_POLL_DELAYS_MS.length >= 4);
+assert.ok(QUIZ_ELIGIBILITY_POLL_DELAYS_MS.reduce((a, b) => a + b, 0) >= 9_000);
+const liveMessages: Message[] = [
+  { id: "u1", role: "user", text: "Explain" },
+  { id: "a1", role: "assistant", text: longAnswer, status: "complete", quizEligible: false },
+];
+const eligibleMessages = applyQuizEligibility(liveMessages, "a1", true);
+assert.equal(eligibleMessages[1].quizEligible, true);
+assert.equal(applyQuizEligibility(eligibleMessages, "a1", true), eligibleMessages);
+assert.equal(applyQuizEligibility(liveMessages, "missing", true), liveMessages);
 
 // 2. Title, reconciliation decision, branch and attachment metadata refresh.
 assert.equal(directSendTitle("  Explain pharmacokinetics  ", false), "Explain pharmacokinetics");
@@ -382,6 +473,13 @@ assert.ok(
   "synchronous flush before error/done events",
 );
 assert.match(desk, /const completed = d\.message as Message;\s*setMessages\(\(m\) =>\s*mergeFinalizedMessage\(m, completed, secs\)/);
+assert.match(desk, /if \(shouldPollQuizEligibility\(completed\)\) \{\s*void pollQuizEligibility\(threadId, completed\.id\);/);
+assert.match(
+  desk,
+  /"\/threads\/" \+ threadId \+ "\/messages\/" \+ messageId/,
+  "background quiz eligibility polling uses the lightweight message check",
+);
+assert.match(desk, /applyQuizEligibility\(list, messageId, true\)/);
 assert.match(desk, /mergeFinalizedMessage/);
 assert.match(desk, /patchThreadAfterDirect/);
 assert.match(desk, /upsertBranches/);
