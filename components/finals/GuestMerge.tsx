@@ -1,7 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { clearGuestTutorMarker, hasGuestTutorMarker, syncGuestTutor } from "@/components/chat/tutorSync";
+import {
+  clearGuestTutorMarker,
+  hasGuestTutorMarker,
+  registerGuestTutorSyncHost,
+  syncGuestTutor,
+} from "@/components/chat/tutorSync";
 import { useRouter } from "next/navigation";
 import type { GuestAIImportAttempt, GuestExportRecord, GuestTutorChat } from "@/lib/finals/guest-store";
 import { acknowledgeGuestAIArtifact, acknowledgeGuestAIImports, acknowledgeUnchangedGuestAIDrafts, acknowledgeUnchangedGuestAttempts,
@@ -440,6 +445,7 @@ export function GuestMerge() {
   }, [router]);
 
   useEffect(() => {
+    const unregisterSyncHost = registerGuestTutorSyncHost();
     const scheduler = createGuestMergeRetryScheduler(
       () => { void run(false); },
       { isRunning: () => running.current },
@@ -451,6 +457,7 @@ export function GuestMerge() {
     };
     window.addEventListener("online", handleOnline);
     return () => {
+      unregisterSyncHost();
       window.clearTimeout(timer);
       window.removeEventListener("online", handleOnline);
       scheduler.dispose();

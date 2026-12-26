@@ -24,8 +24,12 @@ import {
 import {
   clearGuestTutorMarker,
   hasGuestTutorMarker,
+  hasGuestTutorSyncHost,
   noteGuestTutorActivity,
+  registerGuestTutorSyncHost,
+  subscribeGuestTutorSync,
   syncGuestTutor,
+  type TutorSyncResult,
 } from "../components/chat/tutorSync";
 
 // 1. HTTP status classification
@@ -266,14 +270,70 @@ assert.equal(computeRetryDelayMs(0, undefined), c0, "missing Retry-After falls b
     assert.equal(hasGuestTutorMarker(), true, "marker must remain set after retryable 409");
     assert.equal(sessionMem.getItem("p2-tutor-sync-checked"), null, "session must remain unchecked after retryable 409");
 
-    // Once the active run ends, retry imports cleanly and clears marker
-    const imported = await syncGuestTutor();
-    assert.equal(imported.status, "imported");
-    assert.equal(imported.threads, 1);
-    assert.equal(imported.skills, 2);
-    assert.equal(imported.imported, 3);
-    assert.equal(hasGuestTutorMarker(), false, "marker clears after successful import");
-    assert.equal(sessionMem.getItem("p2-tutor-sync-checked"), "1", "session is marked checked after import");
+    // Once the active run ends, retry imports cleanly, clears marker, and notifies subscribers
+    const notified: TutorSyncResult[] = [];
+    const unsubscribe = subscribeGuestTutorSync((result) => {
+      notified.push(result);
+    });
+    try {
+      const imported = await syncGuestTutor();
+      assert.equal(imported.status, "imported");
+      assert.equal(imported.threads, 1);
+      assert.equal(imported.skills, 2);
+      assert.equal(imported.imported, 3);
+      assert.equal(hasGuestTutorMarker(), false, "marker clears after successful import");
+      assert.equal(sessionMem.getItem("p2-tutor-sync-checked"), "1", "session is marked checked after import");
+      assert.equal(notified.length, 1, "imported sync notifies subscribers once");
+      assert.deepEqual(notified[0], imported, "subscriber receives TutorSyncResult");
+
+      // Skipped/empty/missing_session syncs must not trigger imported notifications
+      const skipped = await syncGuestTutor();
+      assert.equal(skipped.status, "skipped");
+      assert.equal(notified.length, 1, "skipped sync does not emit imported notification");
+
+      noteGuestTutorActivity();
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ status: "missing_session" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })) as unknown as typeof fetch;
+      const expired = await syncGuestTutor({ force: true });
+      assert.equal(expired.status, "missing_session");
+      assert.equal(expired.expiredSession, true);
+      assert.equal(notified.length, 1, "missing_session does not emit imported notification");
+
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ status: "empty", threads: 0, skills: 0, imported: 0 }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        })) as unknown as typeof fetch;
+      const empty = await syncGuestTutor({ force: true });
+      assert.equal(empty.status, "empty");
+      assert.equal(notified.length, 1, "empty sync does not emit imported notification");
+    } finally {
+      unsubscribe();
+    }
+
+    // Unsubscribed listener no longer receives notifications
+    noteGuestTutorActivity();
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ status: "imported", threads: 1, skills: 0, imported: 1 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+    await syncGuestTutor({ force: true });
+    assert.equal(notified.length, 1, "unsubscribed listener does not receive further notifications");
+
+    // Host registration tracks active GuestMerge ownership idempotently
+    assert.equal(hasGuestTutorSyncHost(), false, "no sync host registered initially");
+    const unregisterA = registerGuestTutorSyncHost();
+    const unregisterB = registerGuestTutorSyncHost();
+    assert.equal(hasGuestTutorSyncHost(), true, "sync host active when registered");
+    unregisterA();
+    unregisterA();
+    assert.equal(hasGuestTutorSyncHost(), true, "duplicate unregister does not release another host");
+    unregisterB();
+    assert.equal(hasGuestTutorSyncHost(), false, "sync host inactive after all hosts unregister");
 
     // Non-retryable 409 (without Retry-After) still throws PermanentMergeError
     noteGuestTutorActivity();
@@ -418,5 +478,22 @@ const catchBlock = guestMergeSrc.slice(catchStart, finallyStart);
 assert.ok(!catchBlock.includes("writeBlockedFingerprint"), "GuestMerge must never persist blockedKey inside the transient catch block");
 
 assert.ok(!/reload/i.test(tutorSyncSrc), "tutorSync must not instruct students to reload on failure");
+
+// 12. Course Tutor GuestMerge mount and ChatDesk refresh coordination invariants
+const coursePageSrc = fs.readFileSync(path.join(process.cwd(), "app/courses/[course]/page.tsx"), "utf8");
+const chatDeskSrc = fs.readFileSync(path.join(process.cwd(), "components/chat/ChatDesk.tsx"), "utf8");
+const globalsCssSrc = fs.readFileSync(path.join(process.cwd(), "app/globals.css"), "utf8");
+
+const tutorBranchStart = coursePageSrc.indexOf("if (isTutor) {");
+const tutorBranchEnd = coursePageSrc.indexOf("const objectives = finalObjectives(", tutorBranchStart);
+assert.ok(tutorBranchStart !== -1 && tutorBranchEnd > tutorBranchStart, "CoursePage must have an isTutor branch");
+const tutorBranchSrc = coursePageSrc.slice(tutorBranchStart, tutorBranchEnd);
+assert.ok(tutorBranchSrc.includes("course-tutor-chrome"), "isTutor branch must render .course-tutor-chrome");
+assert.ok(tutorBranchSrc.includes("{user && <GuestMerge />}"), "isTutor branch must mount GuestMerge for signed-in users");
+
+assert.ok(guestMergeSrc.includes("registerGuestTutorSyncHost()"), "GuestMerge must register itself as the guest tutor sync host");
+assert.ok(chatDeskSrc.includes("hasGuestTutorSyncHost()"), "ChatDesk must defer sync error reporting when GuestMerge owns sync");
+assert.ok(chatDeskSrc.includes("subscribeGuestTutorSync("), "ChatDesk must subscribe to imported guest tutor sync completions");
+assert.ok(globalsCssSrc.includes(".course-tutor-chrome .import-status"), "globals.css must style .course-tutor-chrome .import-status");
 
 console.log("Guest merge error classification, retryable 409, timer retry, TTL fingerprint, draft expiration, retry backoff, and inline banner checks passed.");
