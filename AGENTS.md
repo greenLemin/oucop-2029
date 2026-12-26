@@ -110,3 +110,7 @@ npx wrangler deploy --dry-run
 
 - Runs on every `pull_request` and `push` to `main`. Executes `npm run verify:migrations`, `npm run verify:migrations:test`, and replays all migrations against `pgvector/pgvector:pg17`.
 - CI is an offline verification gate only. It does not apply migrations to production or deploy the Cloudflare Worker, and it requires no Supabase or Cloudflare deployment secrets. Applying production migrations and deploying the Worker remain manual operator steps.
+
+## Verify runner
+
+`npm run verify:ai-exam` runs `node scripts/run-verify.mjs`, executing static checks, offline verifiers, the production build, and dist-dependent checks in phases with bounded concurrency, per-check 15-minute timeout (`VERIFY_CHECK_TIMEOUT_MS` override), and stage flags (`--stage=static|offline|build|dist`). `verify:static`, `verify:offline`, and `verify:dist` wrap the corresponding stages; `verify:ci-parity` ensures every runner check is covered by `.github/workflows/ci.yml`.
