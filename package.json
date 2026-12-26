@@ -44,6 +44,7 @@
     "verify:offline": "node scripts/run-verify.mjs --stage=offline",
     "verify:dist": "node scripts/run-verify.mjs --stage=dist",
     "verify:ai-exam": "node scripts/run-verify.mjs",
+    "verify:ci-parity": "node scripts/verify-ci-parity.mjs",
     "verify:production": "node scripts/verify-classmate-ready.mjs --base-url=https://oucop-2029.app && node scripts/verify-live-banks.mjs https://oucop-2029.app",
     "verify:preview": "sh -c 'npm run verify:classmate -- \"$@\" && npm run verify:chat -- \"$@\" && node scripts/migration/guest.mjs \"$@\"' --",
     "verify:smoke-config": "node scripts/verify-smoke-config.mjs",

@@ -326,6 +326,13 @@ const DIST_CHECKS = [
   },
 ];
 
+export const ALL_VERIFY_CHECKS = [
+  ...STATIC_CHECKS,
+  ...OFFLINE_CHECKS,
+  ...BUILD_CHECKS,
+  ...DIST_CHECKS,
+];
+
 const VALID_STAGES = new Set(["all", "static", "offline", "build", "dist"]);
 const PHASE3_MAX_CONCURRENCY = 3;
 
@@ -716,4 +723,10 @@ async function main() {
   process.exitCode = hasFailure ? 1 : 0;
 }
 
-await main();
+const isMainModule =
+  process.argv[1] !== undefined &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainModule) {
+  await main();
+}
