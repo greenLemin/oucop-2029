@@ -192,14 +192,25 @@ async function executeRpc(name: string, args: Record<string, unknown>) {
 }
 
 function makeQueryBuilder(table: string) {
-  const filters: { col: string; op: "eq" | "in"; value: unknown }[] = [];
+  const filters: { col: string; op: "eq" | "in" | "not_in"; value: unknown }[] = [];
   const orders: string[] = [];
   let limitCount: number | null = null;
   let rangeSlice: [number, number] | null = null;
+  let headCount = false;
   const builder = {
-    select() { return builder; },
+    select(_columns?: string, options?: { count?: string; head?: boolean }) {
+      headCount = Boolean(options?.head && options?.count === "exact");
+      return builder;
+    },
     eq(col: string, value: unknown) { filters.push({ col, op: "eq", value }); return builder; },
     in(col: string, values: unknown[]) { filters.push({ col, op: "in", value: values }); return builder; },
+    not(col: string, op: string, value: string) {
+      if (op === "in") {
+        const items = value.replace(/^\(|\)$/g, "").split(",").filter(Boolean);
+        filters.push({ col, op: "not_in", value: items });
+      }
+      return builder;
+    },
     order(col: string) { orders.push(col); return builder; },
     limit(n: number) { limitCount = n; return builder; },
     range(from: number, to: number) {
@@ -212,7 +223,7 @@ function makeQueryBuilder(table: string) {
     },
     async maybeSingle() {
       const result = await run();
-      return { data: result.data[0] ?? null, error: null };
+      return { data: result.data?.[0] ?? null, error: null };
     },
     then(resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) {
       return run().then(resolve, reject);
@@ -226,12 +237,19 @@ function makeQueryBuilder(table: string) {
       if (f.op === "eq") {
         params.push(f.value);
         clauses.push(`${f.col} = $${params.length}`);
-      } else {
+      } else if (f.op === "in") {
         params.push(f.value);
         clauses.push(`${f.col} = any($${params.length})`);
+      } else {
+        params.push(f.value);
+        clauses.push(`not (${f.col} = any($${params.length}))`);
       }
     }
     const where = clauses.length ? ` where ${clauses.join(" and ")}` : "";
+    if (headCount) {
+      const res = await pg.query<{ count: number }>(`select count(*)::int as count from public.${table}${where}`, params);
+      return { data: null, count: res.rows[0]?.count ?? 0, error: null };
+    }
     const orderBy = orders.length ? ` order by ${orders.join(", ")}` : "";
     const slice = rangeSlice
       ? ` offset ${rangeSlice[0]} limit ${rangeSlice[1] - rangeSlice[0] + 1}`
@@ -276,6 +294,7 @@ const bundled = await build({
         verifyTeachingQuote,
         questionTeachingPages,
         verifiedPracticeKeySource,
+        fetchDocumentPages,
         lecturePages,
         retrieveEvidence,
         retrieveWorkspaceCourseEvidence,
@@ -556,11 +575,17 @@ try {
   });
   assert.equal(metrics.pageRowsReturned, 1, "verifiedPracticeKeySource must fetch only the key document pages");
 
-  // 5. lecturePages: scoped to teaching docs in objective topics, excludes noncontent/exam/key.
+  // 5. lecturePages: scoped to teaching docs in objective topics, excludes noncontent/exam/key in SQL, single revision lookup.
   resetMetrics();
   const lectures = await corpus.lecturePages(pk.scope, pk.scope.data.objectives, undefined, new AbortController().signal);
   assert.equal(lectures.revision, pk.revision);
   assert.ok(lectures.pages.length === 44, `expected 44 teaching pages in lec-1-renal, got ${lectures.pages.length}`);
+  assert.equal(metrics.pageRowsReturned, 44, "lecturePages must filter out noncontent page in SQL rather than transferring it");
+  assert.equal(
+    metrics.tableQueries.filter((table) => table === "courses").length,
+    1,
+    "lecturePages must check currentCorpusRevision once",
+  );
   assert.ok(lectures.pages.every((p: { source: { documentId: string } }) => p.source.documentId === "lec-1-renal"));
   assert.equal(metrics.r2Reads, 0);
 
