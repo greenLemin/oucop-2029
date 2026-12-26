@@ -1,10 +1,10 @@
 "use client";
 
+import type { CoursePracticeCapabilities } from "@/lib/finals/practice-capabilities";
 import type { VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat } from "@/lib/finals/types";
 import { Exam } from "./Exam";
 import { Practice, Review } from "./Practice";
 import { Materials } from "./Materials";
-import type { PracticeTool } from "./Shared";
 
 type Props = {
   customOnly?: boolean;
@@ -18,18 +18,17 @@ type Props = {
   open: AttemptSummary | null;
   expired: AttemptSummary | null;
   activityUnavailable: boolean;
-  calculationTopics: string[];
+  capabilities: CoursePracticeCapabilities;
   attempt?: string;
   question?: string;
-  practiceTool?: PracticeTool;
 };
 
-export function CourseWorkspace({ customOnly, course, format, view, documents, objectives, versions, versionActivity, open, expired, activityUnavailable, calculationTopics, attempt, question, practiceTool }: Props) {
+export function CourseWorkspace({ customOnly, course, format, view, documents, objectives, versions, versionActivity, open, expired, activityUnavailable, capabilities, attempt, question }: Props) {
   if (view === "materials") return <Materials course={course} documents={documents} />;
   if (attempt) {
     return <Exam customOnly={customOnly} course={course} id={attempt} initialQuestion={question} formulaPages={format.formulaPages} pointsPerQuestion={format.pointsPerQuestion} />;
   }
-  if (view === "review") return <Review customOnly={customOnly} hasPreset={versions.length > 0} hasDrills={versions.length > 0 || calculationTopics.length > 0} course={course} objectives={objectives} />;
+  if (view === "review") return <Review customOnly={customOnly} hasPreset={capabilities.hasPremade} hasDrills={capabilities.hasDrills} course={course} objectives={objectives} />;
   return <Practice customOnly={customOnly} documents={documents} course={course} objectives={objectives} versions={versions} versionActivity={versionActivity} open={open} expired={expired}
-      activityUnavailable={activityUnavailable} calculationTopics={calculationTopics} format={format} initialTool={practiceTool} />;
+      activityUnavailable={activityUnavailable} capabilities={capabilities} format={format} />;
 }

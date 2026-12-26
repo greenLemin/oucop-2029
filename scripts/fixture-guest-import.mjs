@@ -39,6 +39,7 @@ function executeStatement(query, args = []) {
 }
 
 function runStudyBatch(statements) {
+  if (statements.length > 500) throw new Error("Batch too large");
   const out = [];
   sqlite.exec("BEGIN");
   try {
