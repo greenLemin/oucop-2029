@@ -14,6 +14,7 @@ const VIRTUAL_PDFJS_ID = "\0ssr-stub:extraction-reader";
 const VIRTUAL_PDFJS_WORKER_URL_ID = "\0ssr-stub:extraction-worker-url";
 const VIRTUAL_PDFJS_SUBPATH_PREFIX = "\0ssr-stub:extraction-subpath:";
 const VIRTUAL_TESSERACT_ID = "\0ssr-stub:extraction-ocr";
+const VIRTUAL_OFFICE_WORKER_ID = "\0ssr-stub:extraction-office-worker";
 const VIRTUAL_REACT_MARKDOWN_ID = "\0ssr-stub:chat-react-markdown";
 const VIRTUAL_CHAT_MARKDOWN_MODULE_ID = "\0ssr-stub:chat-markdown-module";
 const VIRTUAL_CHAT_PLUGIN_NOOP_ID = "\0ssr-stub:chat-plugin-noop";
@@ -100,9 +101,17 @@ function ssrExtractionStubs(): Plugin {
     enforce: "pre",
     apply: "build",
     resolveId: {
-      filter: { id: /^(?:pdfjs-dist(?:\/.*)?|tesseract\.js(?:\/.*)?)$/ },
+      filter: {
+        id: /^(?:pdfjs-dist(?:\/.*)?|tesseract\.js(?:\/.*)?|\.{1,2}\/.*office-extract\.worker(?:\.ts)?\?worker)$/,
+      },
       handler(source) {
         if (!isServerBuildEnvironment(this.environment?.name)) return;
+        if (
+          source.endsWith("office-extract.worker?worker") ||
+          source.endsWith("office-extract.worker.ts?worker")
+        ) {
+          return VIRTUAL_OFFICE_WORKER_ID;
+        }
         if (source === "pdfjs-dist") return VIRTUAL_PDFJS_ID;
         if (
           source === "pdfjs-dist/build/pdf.worker.min.mjs?url" ||
@@ -122,6 +131,15 @@ function ssrExtractionStubs(): Plugin {
       filter: { id: /^\0ssr-stub:extraction-/ },
       handler(id) {
         if (!isServerBuildEnvironment(this.environment?.name)) return;
+        if (id === VIRTUAL_OFFICE_WORKER_ID) {
+          return {
+            code: `export default function OfficeExtractWorker() {
+  throw new Error("office-extract.worker is only available in the browser");
+}
+`,
+            map: null,
+          };
+        }
         if (id === VIRTUAL_PDFJS_ID) {
           return {
             code: `export const GlobalWorkerOptions = { workerSrc: "" };
