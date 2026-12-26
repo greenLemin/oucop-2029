@@ -218,8 +218,34 @@ assert.equal(
   '"ltb4" OR "ip3" OR "5-ht3" OR "ca2" OR "na" OR "atpase" OR "m2" OR "10-20μg" OR "ml" OR "13" OR "600" OR "μl" OR "15μg" OR "t1/2"',
 );
 
-// 10. Chat SQL reuses schema-qualified public.pharmacy_search_text and stays compatible
-// with the study_batch SQL guard (no statement delimiters/comments, private chat_* views).
+// 10. Chat FTS migration & SQL static checks: stored search columns, composite
+// btree_gin indexes, direct base-table queries, and study_batch SQL guard compatibility.
+const chatFtsMigration = readFileSync(
+  new URL("../supabase/migrations/202612180014_chat_fts_indexes.sql", import.meta.url),
+  "utf8",
+);
+assert.ok(chatFtsMigration.includes("create extension if not exists btree_gin with schema extensions;"));
+assert.ok(chatFtsMigration.includes("alter table study.chat_messages"));
+assert.ok(chatFtsMigration.includes("to_tsvector('english', public.pharmacy_search_text(text))"));
+assert.ok(chatFtsMigration.includes("to_tsvector('simple', public.pharmacy_search_text(text))"));
+assert.ok(chatFtsMigration.includes("alter table study.chat_messages alter column search set storage main;"));
+assert.ok(chatFtsMigration.includes("alter table study.chat_attachment_chunks"));
+assert.ok(chatFtsMigration.includes("to_tsvector('english', public.pharmacy_search_text(content))"));
+assert.ok(chatFtsMigration.includes("to_tsvector('simple', public.pharmacy_search_text(content))"));
+assert.ok(chatFtsMigration.includes("alter table study.chat_attachment_chunks alter column search set storage main;"));
+assert.ok(
+  chatFtsMigration.includes("create index if not exists chat_messages_thread_search_gin\n  on study.chat_messages using gin (thread_id, search);"),
+);
+assert.ok(
+  chatFtsMigration.includes(
+    "create index if not exists chat_attachment_chunks_attachment_search_gin\n  on study.chat_attachment_chunks using gin (attachment_id, search);",
+  ),
+);
+assert.ok(
+  !/^\s*(?:create|drop)\s+index\s+concurrently\b/im.test(chatFtsMigration),
+  "chat FTS migration must stay transaction-safe (no concurrent index builds)",
+);
+
 for (const relative of ["../lib/chat/store.ts", "../lib/chat/retrieval.ts"]) {
   const source = readFileSync(new URL(relative, import.meta.url), "utf8");
   const ftsLines = source.split("\n").filter((line) => line.includes("websearch_to_tsquery"));
@@ -227,16 +253,30 @@ for (const relative of ["../lib/chat/store.ts", "../lib/chat/retrieval.ts"]) {
   assert.match(source, /\bchat_[a-z_]+\b/, `${relative} should query private chat tables`);
   assert.ok(
     !source.includes("translate(replace("),
-    `${relative} should reuse public.pharmacy_search_text instead of inline translate(replace(...))`,
+    `${relative} should not use inline translate(replace(...))`,
+  );
+  assert.ok(
+    !source.includes("chat_search"),
+    `${relative} should query chat_messages / chat_attachment_chunks directly instead of chat_search`,
   );
   for (const line of ftsLines) {
     assert.ok(
-      line.includes("public.pharmacy_search_text("),
-      `${relative} FTS query must call schema-qualified public.pharmacy_search_text(...)`,
+      /\bsearch\s+@@\s+websearch_to_tsquery\('english'/.test(line) &&
+        /\bsearch\s+@@\s+websearch_to_tsquery\('simple'/.test(line),
+      `${relative} FTS query must use stored search column with dual english/simple websearch_to_tsquery`,
+    );
+    assert.ok(
+      !line.includes("to_tsvector("),
+      `${relative} FTS query must use stored search column instead of runtime to_tsvector(...)`,
     );
     assert.ok(!/(;|--|\/\*)/.test(line), `${relative} FTS query must not contain SQL guard delimiters`);
   }
 }
+const storeSource = readFileSync(new URL("../lib/chat/store.ts", import.meta.url), "utf8");
+assert.ok(
+  storeSource.includes("EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = chat_threads.id AND (m.search @@ websearch_to_tsquery('english',?) OR m.search @@ websearch_to_tsquery('simple',?)))"),
+  "listThreads must use correlated EXISTS scoped to chat_threads.id",
+);
 
 // 11. PGlite end-to-end verification of NFKC normalization across pages.search,
 // public.fts_websearch_query, and chat_search queries executed via public.study_batch.
@@ -379,10 +419,15 @@ try {
     }
   }
 
-  // Verify chat_search queries (listThreads, chunksAtStatement, historyLexicalIdx) through public.study_batch.
+  // Verify direct chat FTS queries (listThreads, chunksAtStatement, historyLexicalIdx) through public.study_batch.
+  // Seed chat rows BEFORE applying chatFtsMigration to confirm stored tsvector backfill and idempotency.
   await pg.exec(`
-    insert into study.chat_threads(id, owner_id, title, created_at, updated_at) values ('t1', 'u1', 'Pharmacology notes', 1, 1);
-    insert into study.chat_attachments(id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) values ('a1', 't1', 'u1', 'notes.pdf', 'application/pdf', 100, 'k1', 'ready', 1);
+    insert into study.chat_threads(id, owner_id, title, created_at, updated_at) values
+      ('t1', 'u1', 'Pharmacology notes', 1, 1),
+      ('t2', 'u2', 'Other student notes', 2, 2);
+    insert into study.chat_attachments(id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) values
+      ('a1', 't1', 'u1', 'notes.pdf', 'application/pdf', 100, 'k1', 'ready', 1),
+      ('a2', 't2', 'u2', 'other.pdf', 'application/pdf', 100, 'k2', 'ready', 2);
   `);
   for (const row of nfkcPages) {
     await pg.query(
@@ -394,6 +439,47 @@ try {
       [`c-${row.page}`, row.page, row.body],
     );
   }
+  await pg.query(
+    "insert into study.chat_messages(id, thread_id, role, created_at, text) values ('m-other', 't2', 'assistant', 99, 'Exclusive rifampin induction and t½ discussion for u2 only.')",
+  );
+
+  // Apply chat FTS migration twice to verify idempotency and backfill.
+  await pg.exec(chatFtsMigration);
+  await pg.exec(chatFtsMigration);
+
+  // Verify MAIN storage and composite btree_gin indexes on chat_messages and chat_attachment_chunks.
+  const chatStorage = await pg.query<{ tbl: string; attstorage: string }>(
+    `select attrelid::regclass::text as tbl, attstorage
+     from pg_attribute
+     where attrelid in ('study.chat_messages'::regclass, 'study.chat_attachment_chunks'::regclass)
+       and attname = 'search'
+     order by tbl`,
+  );
+  assert.deepEqual(chatStorage.rows, [
+    { tbl: "study.chat_attachment_chunks", attstorage: "m" },
+    { tbl: "study.chat_messages", attstorage: "m" },
+  ]);
+  const chatIndexes = await pg.query<{ indexname: string; indexdef: string }>(
+    `select indexname, indexdef
+     from pg_indexes
+     where schemaname = 'study'
+       and indexname in ('chat_messages_thread_search_gin', 'chat_attachment_chunks_attachment_search_gin')
+     order by indexname`,
+  );
+  assert.deepEqual(chatIndexes.rows, [
+    {
+      indexname: "chat_attachment_chunks_attachment_search_gin",
+      indexdef: "CREATE INDEX chat_attachment_chunks_attachment_search_gin ON study.chat_attachment_chunks USING gin (attachment_id, search)",
+    },
+    {
+      indexname: "chat_messages_thread_search_gin",
+      indexdef: "CREATE INDEX chat_messages_thread_search_gin ON study.chat_messages USING gin (thread_id, search)",
+    },
+  ]);
+
+  // Verify study.chat_search view remains available for backward compatibility.
+  const viewCheck = await pg.query<{ n: string }>("select count(*)::text as n from study.chat_search");
+  assert.equal(Number(viewCheck.rows[0].n), nfkcPages.length * 2 + 1, "study.chat_search view should remain intact");
 
   async function runStudyBatch(query: string, args: unknown[]) {
     const res = await pg.query<{ out: Array<{ results: Array<Record<string, unknown>> }> }>(
@@ -407,16 +493,20 @@ try {
     const match = row.chatMatch;
     assert.ok(match.length > 0, `chatMatch for ${row.rawQuery} should be non-empty`);
 
-    // 1) listThreads pattern
+    // 1) listThreads pattern (correlated EXISTS using stored m.search)
     const threads = await runStudyBatch(
-      "SELECT id FROM chat_threads WHERE owner_id=($1->>0) AND (title ILIKE ($1->>1) ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_search WHERE (to_tsvector('english',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('english',($1->>2)) OR to_tsvector('simple',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('simple',($1->>3))) AND kind='message'))",
+      "SELECT id FROM chat_threads WHERE owner_id=($1->>0) AND (title ILIKE ($1->>1) ESCAPE '\\' OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = chat_threads.id AND (m.search @@ websearch_to_tsquery('english',($1->>2)) OR m.search @@ websearch_to_tsquery('simple',($1->>3))))) ORDER BY pinned DESC,updated_at DESC LIMIT 200",
       ["u1", "%nomatch%", match, match],
     );
-    assert.equal(threads.length, 1, `listThreads via study_batch should match ${row.rawQuery}`);
+    assert.deepEqual(
+      threads.map((r) => r.id),
+      ["t1"],
+      `listThreads via study_batch should match only u1's thread for ${row.rawQuery}`,
+    );
 
-    // 2) chunksAtStatement pattern
+    // 2) chunksAtStatement pattern (direct join using stored c.search)
     const chunks = await runStudyBatch(
-      "SELECT c.id FROM chat_search s JOIN chat_attachment_chunks c ON s.item_id=c.id JOIN chat_attachments a ON a.id=c.attachment_id WHERE (to_tsvector('english',public.pharmacy_search_text(s.content)) @@ websearch_to_tsquery('english',($1->>0)) OR to_tsvector('simple',public.pharmacy_search_text(s.content)) @@ websearch_to_tsquery('simple',($1->>1))) AND s.kind='chunk' AND s.thread_id=($1->>2) AND a.user_id=($1->>3) AND a.id IN (($1->>4))",
+      "SELECT c.id FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE (c.search @@ websearch_to_tsquery('english',($1->>0)) OR c.search @@ websearch_to_tsquery('simple',($1->>1))) AND a.thread_id=($1->>2) AND a.user_id=($1->>3) AND c.attachment_id IN (($1->>4)) ORDER BY c.id LIMIT 36",
       [match, match, "t1", "u1", "a1"],
     );
     assert.ok(
@@ -424,16 +514,54 @@ try {
       `chunksAtStatement via study_batch should match chunk c-${row.page} for ${row.rawQuery}`,
     );
 
-    // 3) historyLexicalIdx pattern
+    // 3) historyLexicalIdx pattern (direct query using stored search)
     const history = await runStudyBatch(
-      "SELECT item_id AS id FROM chat_search WHERE (to_tsvector('english',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('english',($1->>0)) OR to_tsvector('simple',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('simple',($1->>1))) AND thread_id=($1->>2) AND kind='message'",
-      [match, match, "t1"],
+      "SELECT id FROM chat_messages WHERE thread_id=($1->>0) AND (search @@ websearch_to_tsquery('english',($1->>1)) OR search @@ websearch_to_tsquery('simple',($1->>2))) ORDER BY id LIMIT 30",
+      ["t1", match, match],
     );
     assert.ok(
       history.some((r) => r.id === `m-${row.page}`),
       `historyLexicalIdx via study_batch should match message m-${row.page} for ${row.rawQuery}`,
     );
   }
+
+  // Regression test: listThreads must scope by owner_id before scanning messages,
+  // never returning or scanning another owner's messages.
+  const otherOwnerMatch = fullTextQuery("rifampin");
+  const u1Rifampin = await runStudyBatch(
+    "SELECT id FROM chat_threads WHERE owner_id=($1->>0) AND (title ILIKE ($1->>1) ESCAPE '\\' OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = chat_threads.id AND (m.search @@ websearch_to_tsquery('english',($1->>2)) OR m.search @@ websearch_to_tsquery('simple',($1->>3))))) ORDER BY pinned DESC,updated_at DESC LIMIT 200",
+    ["u1", "%nomatch%", otherOwnerMatch, otherOwnerMatch],
+  );
+  assert.equal(u1Rifampin.length, 0, "listThreads for u1 must not match u2's messages");
+
+  const u3Explain = await pg.query<{ "QUERY PLAN": Array<{ Plan: Record<string, unknown> }> }>(
+    `EXPLAIN (ANALYZE, FORMAT JSON)
+     SELECT id FROM study.chat_threads
+     WHERE owner_id = 'u3'
+       AND (title ILIKE '%nomatch%' ESCAPE '\\'
+            OR EXISTS (
+              SELECT 1 FROM study.chat_messages m
+              WHERE m.thread_id = study.chat_threads.id
+                AND (m.search @@ websearch_to_tsquery('english', '"rifampin"')
+                     OR m.search @@ websearch_to_tsquery('simple', '"rifampin"'))
+            ))
+     ORDER BY pinned DESC, updated_at DESC LIMIT 200`,
+  );
+  const planNodes: Array<Record<string, unknown>> = [];
+  const collectNodes = (node: Record<string, unknown>) => {
+    planNodes.push(node);
+    if (Array.isArray(node.Plans)) {
+      for (const child of node.Plans) collectNodes(child as Record<string, unknown>);
+    }
+  };
+  collectNodes(u3Explain.rows[0]["QUERY PLAN"][0].Plan);
+  const msgScanNode = planNodes.find((n) => n["Relation Name"] === "chat_messages");
+  assert.ok(msgScanNode, "EXPLAIN plan should reference study.chat_messages");
+  assert.equal(
+    msgScanNode["Actual Loops"],
+    0,
+    "listThreads for owner u3 (0 threads) must not scan any rows in chat_messages from other owners",
+  );
 } finally {
   await pg.close();
 }
