@@ -139,7 +139,7 @@ async function finalize(scope: Scope, row: AttemptRow) {
       WHERE id=? AND user_id=? AND course=? AND submitted_at IS NULL AND revision=?`)
       .bind(now, score, now, JSON.stringify(state), row.id, scope.user, scope.course, row.revision),
     ...reviewSubmissionStatements(scope, { id: row.id, submittedAt: now, state, questions,
-      isDueDrill: row.title === dueDrillTitle && row.version === null && row.custom_exam_id === null }),
+      isDueDrill: row.title === dueDrillTitle && row.version === null && row.custom_exam_id === null, allowReflag: true }),
   ]);
   return required(scope, row.id);
 }
@@ -387,9 +387,18 @@ export async function reviewQueue(scope: Scope) {
       response:typeof response==="string"?response:response?Object.values(response).join(", "):"Unanswered",
       rationale:question.rationale,sourceLabel:question.sources[0]?.label,sourceHref:question.sources[0]?reviewSourceLink(scope.course,question.sources[0]):undefined }] : [];
   });
-  const objectivePerformance = objectiveScores(scope.data.objectives, records.map(({ question, state }) => reviewQuestion(question, state)));
-  const scores = new Map(objectiveScores(scope.data.objectives, answered.map(({ question, state }) =>
-    reviewQuestion(question, state))).map((score) => [score.id, score]));
+  const reviewCache = new Map<string, ReturnType<typeof reviewQuestion>>();
+  const cachedReview = (record: (typeof records)[number]) => {
+    const key = `${record.attemptId}:${record.question.id}`;
+    let reviewed = reviewCache.get(key);
+    if (!reviewed) {
+      reviewed = reviewQuestion(record.question, record.state);
+      reviewCache.set(key, reviewed);
+    }
+    return reviewed;
+  };
+  const objectivePerformance = objectiveScores(scope.data.objectives, records.map(cachedReview));
+  const scores = new Map(objectiveScores(scope.data.objectives, answered.map(cachedReview)).map((score) => [score.id, score]));
   const available = new Set((await loadDrillPool(scope.course, scope.data)).flatMap(({ objectiveIds }) => objectiveIds));
   const coverage = scope.data.objectives.map((objective) => {
     const score = scores.get(objective.id);
