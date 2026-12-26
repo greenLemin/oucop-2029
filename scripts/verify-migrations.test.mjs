@@ -55,6 +55,11 @@ begin
   execute format('revoke all on %I from public,anon,authenticated', t);
   execute format('grant select,insert,update,delete on %I to service_role', t);
 end $$;
+
+do $$
+begin
+  alter table public.chunks alter column purpose set not null;
+end $$;
 `,
   });
   assert.deepEqual(result.errors, []);

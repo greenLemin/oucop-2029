@@ -8,7 +8,7 @@ const DEFAULT_MIGRATIONS_DIR = fileURLToPath(
 );
 const RESTRICTED_ROLES = ["public", "anon", "authenticated"];
 const DYNAMIC_ROUTINE_DDL_RE =
-  /\b(?:create\s+(?:or\s+replace\s+)?(?:function|procedure)|alter\s+default\s+privileges|(?:grant|revoke)\b[^;]*\b(?:execute|functions?|routines?|procedures?)\b)/i;
+  /\b(?:(?:create\s+(?:or\s+replace\s+)?|alter\s+|drop\s+)(?:function|procedure|routine)|alter\s+default\s+privileges|(?:grant|revoke)\b[^;]*\b(?:execute|functions?|routines?|procedures?)\b)/i;
 const TYPE_ALIASES = new Map([
   ["int", "integer"],
   ["int2", "smallint"],
@@ -107,7 +107,7 @@ function analyzeDoBody(body, filename, errors, depth) {
     return;
   }
   const inner = sanitizeSql(body, filename, errors, depth + 1, true);
-  if (/\b(?:create|alter|drop|grant|revoke)\b/i.test(inner)) {
+  if (DYNAMIC_ROUTINE_DDL_RE.test(inner)) {
     errors.push(
       `${filename}: DO block contains top-level DDL/DCL; move CREATE/REVOKE/GRANT statements out of DO blocks so routine privilege checks can verify them`,
     );

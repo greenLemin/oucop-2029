@@ -1,7 +1,12 @@
 "use client";
 
-import { useEffect, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useState, type KeyboardEvent } from "react";
 import { Ellipsis } from "lucide-react";
+import { FormFieldError } from "@/components/ui/form-field-error";
+import {
+  NativeDialogFormActions,
+  useAsyncDialogAction,
+} from "@/components/ui/native-modal-dialog";
 import { ModalDialog } from "./ConfirmDialog";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 
@@ -154,33 +159,28 @@ function ReplaceQuestionForm({
   questionCount,
   onClose,
   onConfirm,
+  onBusyChange,
 }: {
   examTitle: string;
   questionCount: number;
   onClose: () => void;
   onConfirm: (questionNumber: number) => Promise<void>;
+  onBusyChange: (busy: boolean) => void;
 }) {
   const [questionNumber, setQuestionNumber] = useState(1);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const errorId = useId();
+  const { busy, error, run } = useAsyncDialogAction({
+    fallbackMessage: "Could not create a replacement copy.",
+    onBusyChange,
+  });
   const total = Math.max(1, questionCount);
 
   return (
     <form
       className="form-stack"
-      onSubmit={async (event) => {
+      onSubmit={(event) => {
         event.preventDefault();
-        if (busy) return;
-        setBusy(true);
-        setError("");
-        try {
-          await onConfirm(questionNumber);
-          onClose();
-        } catch (cause) {
-          setError(cause instanceof Error ? cause.message : "Could not create a replacement copy.");
-        } finally {
-          setBusy(false);
-        }
+        void run(() => onConfirm(questionNumber), { onSuccess: onClose });
       }}
     >
       <p className="app-dialog-copy">
@@ -191,8 +191,11 @@ function ReplaceQuestionForm({
         <span>Question number</span>
         <select
           autoFocus
+          data-autofocus=""
           value={questionNumber}
           disabled={busy}
+          aria-invalid={error ? "true" : undefined}
+          aria-describedby={error ? errorId : undefined}
           onChange={(event) => setQuestionNumber(Number(event.target.value))}
         >
           {Array.from({ length: total }, (_, index) => (
@@ -202,19 +205,14 @@ function ReplaceQuestionForm({
           ))}
         </select>
       </label>
-      {error && (
-        <p className="notice error" role="alert">
-          {error}
-        </p>
-      )}
-      <div className="app-dialog-actions">
-        <button type="button" className="button secondary" disabled={busy} onClick={onClose}>
-          Cancel
-        </button>
-        <button type="submit" className="button primary" disabled={busy}>
-          {busy ? "Creating copy…" : "Create replacement copy"}
-        </button>
-      </div>
+      <FormFieldError id={errorId} message={error} className="notice error" />
+      <NativeDialogFormActions
+        variant="app"
+        busy={busy}
+        submitLabel="Create replacement copy"
+        busyLabel="Creating copy…"
+        onCancel={onClose}
+      />
     </form>
   );
 }
@@ -234,8 +232,17 @@ export function ReplaceQuestionDialog({
   onClose: () => void;
   onConfirm: (questionNumber: number) => Promise<void>;
 }) {
+  const [busy, setBusy] = useState(false);
+
   return (
-    <ModalDialog open={open} title="Replace a question" onClose={onClose}>
+    <ModalDialog
+      open={open}
+      title="Replace a question"
+      locked={busy}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+    >
       {open ? (
         <ReplaceQuestionForm
           key={`${examId}-${questionCount}`}
@@ -243,6 +250,7 @@ export function ReplaceQuestionDialog({
           questionCount={questionCount}
           onClose={onClose}
           onConfirm={onConfirm}
+          onBusyChange={setBusy}
         />
       ) : null}
     </ModalDialog>
