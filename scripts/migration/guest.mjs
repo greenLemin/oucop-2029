@@ -1,13 +1,36 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
+import {
+  ALL_COURSE_IDS,
+  resolveSmokeCourses,
+  resolveTargetUrl,
+} from "../lib/smoke-config.mjs";
 import { verificationTarget } from "./verification-target.mjs";
-const base = verificationTarget(process.argv[2]);
-for (const file of readdirSync("data").filter(
-  (f) => !["edition-pages.json", "calculation-templates.json"].includes(f),
-)) {
-  const course = file.slice(0, -5);
-  if (process.argv[3] && course !== process.argv[3]) continue;
-  const data = JSON.parse(readFileSync("data/" + file));
+
+const rawArgs = process.argv.slice(2);
+const allCourseIds = new Set(ALL_COURSE_IDS);
+const courseFilter = rawArgs.find(
+  (arg) => !arg.startsWith("-") && allCourseIds.has(arg),
+);
+const urlArgs = rawArgs.filter((arg) => arg !== courseFilter);
+const base = verificationTarget(
+  resolveTargetUrl({ mode: "mutating", argv: urlArgs }),
+);
+const allowedCourses = resolveSmokeCourses();
+let courses = allowedCourses;
+if (courseFilter) {
+  if (!allowedCourses.includes(courseFilter)) {
+    throw new Error(
+      `Course "${courseFilter}" is inactive. Set INCLUDE_INACTIVE_COURSES=1 to run smoke checks for it.`,
+    );
+  }
+  courses = [courseFilter];
+}
+
+for (const course of courses) {
+  const data = JSON.parse(
+    readFileSync(new URL(`../../data/${course}.json`, import.meta.url), "utf8"),
+  );
   const topic =
     course === "pharmaceutical-care-i-health-module"
       ? "Mental Health Literacy"
