@@ -406,7 +406,12 @@ function roundEqual(a: string, b: string, decimals: number) {
 export function fieldCorrect(field: WrittenField, response: string): boolean {
   if (!response.trim()) return false;
   const accepted = [field.expected, ...(field.accepted ?? [])];
-  const comparable = (value: string) => normalized(value).replace(/[.!?]+$/g, "").replace(/[^\p{L}\p{N}.+%\-]/gu, "");
+  const comparable = (value: string) =>
+    normalized(value)
+      .replace(/[.!?]+$/g, "")
+      .replace(/(?<=[\p{L}\p{N}])-|-(?!\.?\d)/gu, "")
+      .replace(/(?<=\p{L})\.|\.(?!\d)/gu, "")
+      .replace(/[^\p{L}\p{N}.+%\-]/gu, "");
   const numericAlias = (value: string) => normalized(value).replace(/\s+/g, " ").replace(/(?<=\d) (?=[\p{L}%])/u, "");
   if (field.decimals !== undefined && field.accepted?.some((alias) => numericAlias(alias) === numericAlias(response))) return true;
   return accepted.some((expected) => {

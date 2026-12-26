@@ -139,6 +139,76 @@ assert.ok(fieldCorrect(numericField("mg", "500", 0, { accepted: ["500 mg/day"] }
 assert.ok(!fieldCorrect(clearanceField, "not a number"));
 assert.ok(!fieldCorrect(clearanceField, ""));
 
+// 6b. Non-numeric written text: compound terms, Unicode dashes, dotted acronyms, and numeric-sign/decimal edge cases
+function textField(expected: string, accepted?: string[]): WrittenField {
+  return { id: "text", label: "Text", unit: "", expected, accepted, decimals: undefined };
+}
+
+const firstPassField = textField("first-pass CYP3A4 extraction", [
+  "reduced first-pass CYP3A4 extraction",
+  "first-pass metabolism",
+  "reduced first-pass metabolism",
+]);
+for (const variant of [
+  "first pass CYP3A4 extraction",
+  "first-pass CYP3A4 extraction",
+  "first–pass CYP3A4 extraction",
+  "first—pass CYP3A4 extraction",
+  "first−pass CYP3A4 extraction",
+  "first pass metabolism",
+  "reduced first pass metabolism",
+  "reduced first–pass metabolism",
+]) {
+  assert.ok(fieldCorrect(firstPassField, variant), `Expected first-pass variant "${variant}" to pass`);
+}
+
+const comboDrugField = textField("Nirmatrelvir/ritonavir");
+for (const variant of ["Nirmatrelvir-ritonavir", "Nirmatrelvir ritonavir", "Nirmatrelvir–ritonavir", "nirmatrelvir/ritonavir"]) {
+  assert.ok(fieldCorrect(comboDrugField, variant), `Expected combo drug variant "${variant}" to pass`);
+}
+
+const receptorField = textField("beta-2");
+for (const variant of ["beta 2", "beta2", "beta–2", "beta—2"]) {
+  assert.ok(fieldCorrect(receptorField, variant), `Expected receptor variant "${variant}" to pass`);
+}
+
+const acronymField = textField("IBW", ["ideal body weight"]);
+for (const variant of ["I.B.W.", "I.B.W", "i.b.w.", "I. B. W.", "IBW"]) {
+  assert.ok(fieldCorrect(acronymField, variant), `Expected dotted acronym "${variant}" to pass for IBW`);
+}
+
+const negTextField = textField("-5");
+assert.ok(fieldCorrect(negTextField, "-5"));
+assert.ok(fieldCorrect(negTextField, "−5"));
+assert.ok(!fieldCorrect(negTextField, "5"), 'Expected "5" not to match "-5"');
+
+const negDecimalTextField = textField("-0.5");
+assert.ok(fieldCorrect(negDecimalTextField, "-0.5"));
+assert.ok(fieldCorrect(negDecimalTextField, "−0.5"));
+assert.ok(!fieldCorrect(negDecimalTextField, "0.5"), 'Expected "0.5" not to match "-0.5"');
+assert.ok(!fieldCorrect(negDecimalTextField, "-05"), 'Expected "-05" not to match "-0.5"');
+
+const leadingDecimalNegField = textField("-.5");
+assert.ok(fieldCorrect(leadingDecimalNegField, "-.5"));
+assert.ok(!fieldCorrect(leadingDecimalNegField, ".5"), 'Expected ".5" not to match "-.5"');
+assert.ok(!fieldCorrect(leadingDecimalNegField, "-5"), 'Expected "-5" not to match "-.5"');
+
+const decimalTextField = textField("1.5");
+assert.ok(fieldCorrect(decimalTextField, "1.5"));
+assert.ok(!fieldCorrect(decimalTextField, "15"), 'Expected "15" not to match "1.5"');
+
+const leadingDecimalField = textField(".5");
+assert.ok(fieldCorrect(leadingDecimalField, ".5"));
+assert.ok(!fieldCorrect(leadingDecimalField, "5"), 'Expected "5" not to match ".5"');
+
+const signedPhraseField = textField("change -5%");
+assert.ok(fieldCorrect(signedPhraseField, "change -5%"));
+assert.ok(!fieldCorrect(signedPhraseField, "change 5%"), 'Expected "change 5%" not to match "change -5%"');
+
+const phField = textField("pH 7.4");
+assert.ok(fieldCorrect(phField, "pH7.4"));
+assert.ok(!fieldCorrect(phField, "pH 74"), 'Expected "pH 74" not to match "pH 7.4"');
+
 // 7. Microgram and second aliases
 const mcgField = numericField("mcg", "50", 0);
 for (const variant of ["50 mcg", "50 ug", "50 µg", "50 μg", "50ug", "50µg", "50μg"]) {
