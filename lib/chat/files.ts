@@ -193,6 +193,122 @@ export async function listAttachments(thread: string, user: string) {
   const rows = await listAttachmentsStatement(thread, user).all<AttachmentSummaryRow>();
   return rows.results.map(presentAttachment);
 }
+export async function reserveAttachmentSlot({
+  thread,
+  user,
+  name,
+  mime,
+  size,
+  tier = "private-chat",
+  beforeWrite,
+  signedInLimitMessage,
+}: {
+  thread: string;
+  user: string;
+  name: string;
+  mime: string;
+  size: number;
+  tier?: ChatQuotaTier;
+  beforeWrite?: () => Promise<void>;
+  signedInLimitMessage: string;
+}) {
+  await beforeWrite?.();
+  const policy = quotaPolicyForTier(tier);
+  if (policy) await purgeExpiredUploads(policy.globalOwnerLike).catch(() => {});
+  const id = crypto.randomUUID(),
+    prefix = policy ? policy.r2Prefix : "private-chat",
+    key = `${prefix}/${crypto.randomUUID()}/${id}`;
+  const created = Date.now();
+  const cutoff = created - GUEST_UPLOAD_RESERVATION_TTL_MS;
+  const active = activeGuestAttachmentSql("a");
+  let reservation;
+  if (policy) {
+    const ownerMatch = ownerMatcherForTier(policy.tier, user, "a.user_id");
+    const globalFileClause =
+      policy.maxGlobalFiles !== null
+        ? ` AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active}) < ?`
+        : "";
+    const globalFileArgs =
+      policy.maxGlobalFiles !== null
+        ? [policy.globalOwnerLike, cutoff, cutoff, cutoff, policy.maxGlobalFiles]
+        : [];
+    reservation = (
+      await db().batch([
+        guestQuotaLock(),
+        db()
+          .prepare(
+            `INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at)
+             SELECT ?, ?, ?, ?, ?, ?, ?, 'uploading', NULL, ?
+             WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting')
+               AND (SELECT COUNT(*) FROM chat_attachments a WHERE ${ownerMatch.sql} AND ${active}) < ?
+               AND (SELECT COALESCE(SUM(a.size), 0) FROM chat_attachments a WHERE ${ownerMatch.sql} AND ${active}) + ? <= ?${globalFileClause}
+               AND (SELECT COALESCE(SUM(a.size), 0) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active}) + ? <= ?`,
+          )
+          .bind(
+            id,
+            thread,
+            user,
+            name,
+            mime,
+            size,
+            key,
+            created,
+            thread,
+            user,
+            ownerMatch.value,
+            cutoff,
+            cutoff,
+            cutoff,
+            policy.maxFiles,
+            ownerMatch.value,
+            cutoff,
+            cutoff,
+            cutoff,
+            size,
+            policy.maxOwnerBytes,
+            ...globalFileArgs,
+            policy.globalOwnerLike,
+            cutoff,
+            cutoff,
+            cutoff,
+            size,
+            policy.maxGlobalBytes,
+          ),
+      ])
+    )[1];
+  } else {
+    reservation = await db()
+      .prepare(
+        "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at) SELECT ?, ?, ?, ?, ?, ?, ?, 'uploading', NULL, ? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id = ? AND user_id = ?) < ?",
+      )
+      .bind(
+        id,
+        thread,
+        user,
+        name,
+        mime,
+        size,
+        key,
+        created,
+        thread,
+        user,
+        thread,
+        user,
+        MAX_FILES,
+      )
+      .run();
+  }
+  if (!reservation?.meta.changes)
+    throw new FinalsError(
+      tier === "guest"
+        ? "Guest file storage limit reached. Delete an existing file or sign in for more space."
+        : tier === "tutor-account"
+          ? "Tutor Chat file storage limit reached. Delete old threads or files to free space."
+          : signedInLimitMessage,
+      policy ? 429 : 400,
+    );
+  return { id, key, created };
+}
 export async function uploadAttachment(
   request: Request,
   thread: string,
@@ -241,100 +357,16 @@ export async function uploadAttachment(
           : "Files must be between 1 byte and 25 MiB.",
       413,
     );
-  await beforeWrite?.();
-  if (policy) await purgeExpiredUploads(policy.globalOwnerLike).catch(() => {});
-  const id = crypto.randomUUID(),
-    prefix = policy ? policy.r2Prefix : "private-chat",
-    key = `${prefix}/${crypto.randomUUID()}/${id}`;
-  const created = Date.now();
-  const cutoff = created - GUEST_UPLOAD_RESERVATION_TTL_MS;
-  const active = activeGuestAttachmentSql("a");
-  let reservation;
-  if (policy) {
-    const ownerMatch = ownerMatcherForTier(policy.tier, user, "a.user_id");
-    const globalFileClause =
-      policy.maxGlobalFiles !== null
-        ? ` AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active}) < ?`
-        : "";
-    const globalFileArgs =
-      policy.maxGlobalFiles !== null
-        ? [policy.globalOwnerLike, cutoff, cutoff, cutoff, policy.maxGlobalFiles]
-        : [];
-    reservation = (
-      await db().batch([
-        guestQuotaLock(),
-        db()
-          .prepare(
-            `INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at)
-             SELECT ?, ?, ?, ?, ?, ?, ?, 'uploading', NULL, ?
-             WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting')
-               AND (SELECT COUNT(*) FROM chat_attachments a WHERE ${ownerMatch.sql} AND ${active}) < ?
-               AND (SELECT COALESCE(SUM(a.size), 0) FROM chat_attachments a WHERE ${ownerMatch.sql} AND ${active}) + ? <= ?${globalFileClause}
-               AND (SELECT COALESCE(SUM(a.size), 0) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active}) + ? <= ?`,
-          )
-          .bind(
-            id,
-            thread,
-            user,
-            name,
-            mime,
-            length,
-            key,
-            created,
-            thread,
-            user,
-            ownerMatch.value,
-            cutoff,
-            cutoff,
-            cutoff,
-            policy.maxFiles,
-            ownerMatch.value,
-            cutoff,
-            cutoff,
-            cutoff,
-            length,
-            policy.maxOwnerBytes,
-            ...globalFileArgs,
-            policy.globalOwnerLike,
-            cutoff,
-            cutoff,
-            cutoff,
-            length,
-            policy.maxGlobalBytes,
-          ),
-      ])
-    )[1];
-  } else {
-    reservation = await db()
-      .prepare(
-        "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, extracted_text, created_at) SELECT ?, ?, ?, ?, ?, ?, ?, 'uploading', NULL, ? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id = ? AND owner_id = ? AND COALESCE(active_run_id, '') != 'deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id = ? AND user_id = ?) < ?",
-      )
-      .bind(
-        id,
-        thread,
-        user,
-        name,
-        mime,
-        length,
-        key,
-        created,
-        thread,
-        user,
-        thread,
-        user,
-        MAX_FILES,
-      )
-      .run();
-  }
-  if (!reservation?.meta.changes)
-    throw new FinalsError(
-      tier === "guest"
-        ? "Guest file storage limit reached. Delete an existing file or sign in for more space."
-        : tier === "tutor-account"
-          ? "Tutor Chat file storage limit reached. Delete old threads or files to free space."
-          : "A chat can have up to 50 files.",
-      policy ? 429 : 400,
-    );
+  const { id, key, created } = await reserveAttachmentSlot({
+    thread,
+    user,
+    name,
+    mime,
+    size: length,
+    tier,
+    beforeWrite,
+    signedInLimitMessage: "A chat can have up to 50 files.",
+  });
   try {
     if (length <= 8 * 1024 * 1024) {
       const fixed = new FixedLengthStream(length);
