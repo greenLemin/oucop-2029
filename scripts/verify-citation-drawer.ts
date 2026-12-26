@@ -450,8 +450,13 @@ const citationDrawerCss = readFileSync(
 
 // Page text fetch retries rerun the keyed effect after clearing stale error state.
 assert.ok(
-  citationDrawerSource.includes("const [pageTextRetryKey, setPageTextRetryKey] = useState(0);"),
-  "page text retry key state exists",
+  citationDrawerSource.includes("const [pageTextRetryState, setPageTextRetryState] = useState({ nonce: openNonce, token: 0 });") &&
+    citationDrawerSource.includes("const pageTextRetryKey = pageTextRetryState.nonce === openNonce ? pageTextRetryState.token : 0;"),
+  "page text retry key state is scoped to the open citation nonce",
+);
+assert.ok(
+  citationDrawerSource.includes("const retryToken = retryState.nonce === openNonce ? retryState.token : 0;"),
+  "PDF retry cache-bypass token resets when a different citation opens",
 );
 assert.ok(
   citationDrawerSource.includes(
@@ -461,7 +466,7 @@ assert.ok(
 );
 assert.ok(
   citationDrawerSource.includes("setPageTextState(null);") &&
-    /setPageTextRetryKey\(\(key\) => key \+ 1\);/.test(citationDrawerSource),
+    /setPageTextRetryState\(\(current\) => \(\{[\s\S]*?nonce: openNonce/.test(citationDrawerSource),
   "page text retry clears stale state and increments retry key",
 );
 assert.ok(

@@ -182,8 +182,10 @@ export default function CitationDrawer({
     nonce: number;
     message: string;
   } | null>(null);
-  const [retryToken, setRetryToken] = useState(0);
-  const [pageTextRetryKey, setPageTextRetryKey] = useState(0);
+  const [retryState, setRetryState] = useState({ nonce: openNonce, token: 0 });
+  const [pageTextRetryState, setPageTextRetryState] = useState({ nonce: openNonce, token: 0 });
+  const retryToken = retryState.nonce === openNonce ? retryState.token : 0;
+  const pageTextRetryKey = pageTextRetryState.nonce === openNonce ? pageTextRetryState.token : 0;
   const [pdfUnavailable, setPdfUnavailable] = useState<{
     nonce: number;
     key: string;
@@ -348,20 +350,26 @@ export default function CitationDrawer({
 
   const handleRetryPdf = useCallback(() => {
     setPdfUnavailable(null);
-    setRetryToken((token) => token + 1);
+    setRetryState((current) => ({
+      nonce: openNonce,
+      token: (current.nonce === openNonce ? current.token : 0) + 1,
+    }));
     setTab("pdf");
     window.requestAnimationFrame(() => {
       pdfTabRef.current?.focus();
     });
-  }, [setTab]);
+  }, [openNonce, setTab]);
 
   const handleRetryPageText = useCallback(() => {
     setPageTextState(null);
-    setPageTextRetryKey((key) => key + 1);
+    setPageTextRetryState((current) => ({
+      nonce: openNonce,
+      token: (current.nonce === openNonce ? current.token : 0) + 1,
+    }));
     window.requestAnimationFrame(() => {
       textTabRef.current?.focus();
     });
-  }, []);
+  }, [openNonce]);
 
   const handleSwitchToPageText = useCallback(() => {
     setTab("text");
