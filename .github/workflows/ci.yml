@@ -91,6 +91,9 @@ jobs:
       - name: Verify course-scoped indexes
         run: npm run verify:course-indexes
 
+      - name: Verify Supabase migrations
+        run: npm run verify:migrations
+
       - name: Verify dual FTS
         run: npm run verify:dual-fts
 

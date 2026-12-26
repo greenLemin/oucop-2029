@@ -45,13 +45,31 @@ Cloudflare binds `COURSE_PDFS` to the private bucket `course-pdfs`. Preserve das
 
 On first rollout from builds that fell back to `OU_LITELLM_API_KEY` for guest HMACs, set `FINALS_GUEST_SIGNING_KEY` to the new dedicated secret and temporarily set `FINALS_GUEST_SIGNING_KEY_PREVIOUS` to the prior effective key (`OU_LITELLM_API_KEY`) to preserve existing guest cookies, build continuations, exam artifacts, and guest AI step rows during the grace window. Existing step rows migrate to the new key when accessed; remove `FINALS_GUEST_SIGNING_KEY_PREVIOUS` after the grace window. Later rotations follow the same two-key sequence.
 
-The production sign-in redirect is `https://oucop-2029.app/signin`. Verify the active Cloudflare build triggers before publishing. At the parity review there was no automatic build on push. Run `npx wrangler versions upload --keep-vars` from the verified build and test the returned URL. Record the previous live version and traffic split. Use `npx wrangler versions deploy VERSION_ID@100% --yes` with the tested ID and confirm the custom domain and live version. For recovery, promote the previous compatible version and retain new study records. Version promotion leaves routes and schedules separate. Review storage cleanup in dry-run mode before enabling the two schedules in wrangler.jsonc.
+The production sign-in redirect is `https://oucop-2029.app/signin`. Verify the active Cloudflare build triggers before publishing. At the parity review there was no automatic build on push. Apply pending Supabase migrations before deploying Worker changes; CI lints and replays migrations, but applying production migrations and deploying the Worker remain manual operator steps. Run `npx wrangler versions upload --keep-vars` from the verified build and test the returned URL. Record the previous live version and traffic split. Use `npx wrangler versions deploy VERSION_ID@100% --yes` with the tested ID and confirm the custom domain and live version. For recovery, promote the previous compatible version and retain new study records. Version promotion leaves routes and schedules separate. Review storage cleanup in dry-run mode before enabling the two schedules in wrangler.jsonc.
 
 Guests keep progress in browser storage. Sign-in uses verified Supabase email accounts and secure HttpOnly cookies. To grant administration, verify the intended account UUID and set `app_metadata.oucop_admin` to boolean true via the trusted Supabase Admin API. User-editable metadata cannot grant access. Private Chat requires that role and the private Chat flag. Maintenance remains closed.
 
 ## Data operations
 
-The initial database is populated. Apply the SQL files in `supabase/migrations` in order only on a fresh project. The historical SQLite migrations are reference material. Keep the study schema private. The privileged study_batch RPC executes server-defined PostgreSQL statements with separate bound parameters. Never accept a SQL statement from client input or grant this function to public, anon or authenticated roles.
+Supabase schema changes are tracked as forward-only SQL files in `supabase/migrations/` (`YYYYMMDDNNNN_<slug>.sql`). Never rewrite historical migrations. Keep the `study` schema private. The privileged `study_batch` RPC executes server-defined PostgreSQL statements with separate bound parameters. Never accept a SQL statement from client input or grant this function (or any other RPC) to `public`, `anon`, or `authenticated` roles. The historical SQLite migrations are reference material.
+
+### Migration verification (local and CI)
+
+1. **Static migration lint (local and CI, no Docker required):**
+   ```sh
+   npm run verify:migrations
+   ```
+   Also runs inside `npm run verify:ai-exam`. Enforces `^\d{12}_[a-z0-9_]+\.sql$`, unique strictly increasing 12-digit prefixes, non-empty SQL, and `service_role`-only RPC boundaries per function overload; rejects broad `GRANT ... ON ALL FUNCTIONS`, `ALTER DEFAULT PRIVILEGES`, and hidden DDL/DCL inside DO or dollar-quoted blocks.
+   Run the offline linter self-tests with:
+   ```sh
+   npm run verify:migrations:test
+   ```
+2. **Sequential PostgreSQL 17 + `pgvector` replay (same script used by CI):**
+   ```sh
+   DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/postgres" npm run verify:migrations:replay
+   ```
+   Or directly via `DATABASE_URL=... bash scripts/replay-supabase-migrations.sh`. Bootstraps the `extensions` schema and `anon`, `authenticated`, and `service_role` roles, then replays every file in `supabase/migrations/` in `LC_ALL=C` sorted order and verifies privileges for every public routine.
+3. **CI (`.github/workflows/supabase-migrations-ci.yml`):** Runs on every pull request and push to `main`. Executes `npm run verify:migrations`, `npm run verify:migrations:test`, and replays all migrations against a `pgvector/pgvector:pg17` service container. CI is an offline verification gate only; it has no production deploy or migration-push jobs and requires no Supabase or Cloudflare deployment secrets.
 
 For a fresh import, set `P2_EXPORT` to the original outputs directory containing the upchecks and final-mock-release exports. Retain the sibling public/finals/editions directory. Run these from the checkout root with Wrangler authenticated. The OCR step requires PyMuPDF and Tesseract with English data.
 
