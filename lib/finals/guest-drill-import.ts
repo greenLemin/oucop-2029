@@ -1,7 +1,8 @@
 import { submittedQuestions } from "./attempts";
 import { z } from "zod";
 import { findCourse, loadDrillPool, runWithCatalogRequestScope } from "./catalog";
-import { applyQuestionCorrections } from "./question-grading";
+import { applyQuestionCorrections, correctionsMap, questionCorrectionsStatement } from "./question-grading";
+import type { ActiveCorrection, Corrections } from "./question-grading";
 import { gradeAnswer, sanitizeAnswer } from "./answers";
 import { calculationImportItemSchema, isSameGuestDrill } from "./guest-drill-contract";
 import { reconstructCalculationQuestion } from "./calculation-templates";
@@ -56,7 +57,7 @@ function parseBody(value: unknown): RecordInput[] {
   return records;
 }
 
-async function prepareRecord(record: RecordInput, userId: string) {
+async function validateRecord(record: RecordInput, userId: string) {
   const catalog = findCourse(record.course);
   if (!catalog) throw new FinalsError("A guest drill refers to an unavailable course.", 422);
   let questions: Question[];
@@ -97,7 +98,17 @@ async function prepareRecord(record: RecordInput, userId: string) {
       record.submittedAt !== null && (record.submittedAt < record.createdAt || record.submittedAt > record.updatedAt || record.submittedAt > Date.now() + 5 * 60_000) ||
       record.deadline !== null && record.deadline <= record.createdAt)
     throw new FinalsError("A guest drill contains an invalid timestamp.", 422);
-  const corrected = await applyQuestionCorrections({ user: userId, course: catalog.id }, questions);
+  const targetId = await guestAttemptId(userId, record.id);
+  return { targetId, record, catalog, questions, questionIds };
+}
+
+async function prepareRecord(
+  validated: Awaited<ReturnType<typeof validateRecord>>,
+  userId: string,
+  corrections: Corrections,
+) {
+  const { targetId, record, catalog, questions, questionIds } = validated;
+  const corrected = await applyQuestionCorrections({ user: userId, course: catalog.id }, questions, corrections);
   const answers: AttemptState["answers"] = {};
   for (const [id, supplied] of Object.entries(record.answers)) {
     const question = corrected.questions.find(({ id: qid }) => qid === id);
@@ -115,28 +126,46 @@ async function prepareRecord(record: RecordInput, userId: string) {
     ...(record.submittedAt !== null && Object.keys(corrected.revisions).length ? { gradingRevisions: corrected.revisions } : {}),
     ...(record.dueDrill ? { dueDrill: true } : {}),
   };
-  const targetId = await guestAttemptId(userId, record.id);
   return { targetId, record, catalog, questions: corrected.questions, state, score };
 }
 
 export async function importGuestDrillRecords(userId: string, value: unknown) {
   const records = parseBody(value);
-  const prepared = await runWithCatalogRequestScope(() => Promise.all(records.map((record) => prepareRecord(record, userId))));
+  const validated = await runWithCatalogRequestScope(() => Promise.all(records.map((record) => validateRecord(record, userId))));
   const database = db();
   const now = Date.now();
   if (records.some(({ createdAt, updatedAt }) => createdAt > now + 5 * 60_000 || updatedAt > now + 5 * 60_000))
     throw new FinalsError("A guest drill contains an invalid timestamp.", 422);
 
+  // Preload question corrections once per distinct course alongside the legacy row lookup in one RPC.
+  const distinctCourses = [...new Set(validated.map(({ catalog }) => catalog.id))];
+  const legacyIds = validated.filter(({ targetId, record }) => targetId !== record.id).map(({ record }) => record.id);
+  const readStatements = [
+    ...distinctCourses.map((course) => questionCorrectionsStatement({ user: userId, course })),
+    ...(legacyIds.length
+      ? [database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced
+          FROM finals_attempts WHERE user_id=? AND id IN (${legacyIds.map(() => "?").join(",")})`)
+          .bind(userId, ...legacyIds)]
+      : []),
+  ];
+  const readResults = await database.batch(readStatements);
+  const correctionsByCourse = new Map<string, Corrections>(
+    distinctCourses.map((course, index) => [
+      course,
+      correctionsMap(readResults[index].results as unknown as ActiveCorrection[]),
+    ]),
+  );
   // Legacy imports stored rows under the raw browser UUID. Only migrate rows owned by this user
   // that still match the incoming drill; guard every write with the selected row version so a
   // concurrent save, submit, or expiry finalization is never overwritten.
-  const legacyIds = prepared.filter(({ targetId, record }) => targetId !== record.id).map(({ record }) => record.id);
   const legacyRows = legacyIds.length
-    ? (await database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced
-        FROM finals_attempts WHERE user_id=? AND id IN (${legacyIds.map(() => "?").join(",")})`)
-        .bind(userId, ...legacyIds).all<StoredAttempt>()).results
+    ? (readResults[distinctCourses.length].results as unknown as StoredAttempt[])
     : [];
   const legacyById = new Map(legacyRows.map((row) => [row.id, row]));
+
+  const prepared = await Promise.all(
+    validated.map((entry) => prepareRecord(entry, userId, correctionsByCourse.get(entry.catalog.id) ?? new Map())),
+  );
 
   const writes: import("@/db").Statement[] = [];
   const conflictedLegacyIds = new Set<string>();
@@ -184,13 +213,21 @@ export async function importGuestDrillRecords(userId: string, value: unknown) {
   }
   await database.batch(writes);
 
+  const verifyIds = prepared
+    .filter(({ targetId }) => !conflictedLegacyIds.has(targetId))
+    .map(({ targetId }) => targetId);
+  const storedRows = verifyIds.length
+    ? (await database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,
+        submitted_at,score,revision,state,review_synced FROM finals_attempts WHERE user_id=? AND id IN (${verifyIds.map(() => "?").join(",")})`)
+        .bind(userId, ...verifyIds).all<StoredAttempt>()).results
+    : [];
+  const storedById = new Map(storedRows.map((row) => [row.id, row]));
+
   const acknowledgedIds: string[] = [];
   for (const entry of prepared) {
     const { targetId, record, catalog, state } = entry;
     if (conflictedLegacyIds.has(targetId)) continue;
-    const stored = await database.prepare(`SELECT id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,
-      submitted_at,score,revision,state,review_synced FROM finals_attempts WHERE id=? AND user_id=?`)
-      .bind(targetId, userId).first<StoredAttempt>();
+    const stored = storedById.get(targetId);
     if (!stored || stored.user_id !== userId || !isSameGuestDrill(stored, { ...record, course: catalog.id }, state, targetId)) continue;
     acknowledgedIds.push(record.id);
   }
