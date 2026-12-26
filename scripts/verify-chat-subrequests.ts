@@ -307,6 +307,20 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
   if (sql.startsWith("DELETE FROM finals_ai_admissions WHERE call_id=")) return ok([], 1);
   if (sql.startsWith("DELETE FROM finals_ai_admissions WHERE expires_at<=")) return ok([], 0);
   if (sql.startsWith("DELETE FROM finals_ai_active WHERE expires_at<=")) return ok([], 0);
+  if (sql.startsWith("INSERT INTO finals_ai_admissions"))
+    return ok([], sql.includes("WHERE FALSE") ? 0 : 1);
+  if (sql.startsWith("SELECT payload FROM chat_runs WHERE id=? AND owner_id=? AND thread_id=?")) {
+    const run = state.runs.get(String(args[0]));
+    if (!run || run.owner !== String(args[1]) || run.threadId !== String(args[2])) return ok([]);
+    return ok([{ payload: run.payload }]);
+  }
+  if (sql.startsWith("UPDATE chat_runs SET payload=? WHERE id=? AND owner_id=? AND thread_id=?")) {
+    const [payload, runId, ownerId, threadId] = args;
+    const run = state.runs.get(String(runId));
+    if (!run || run.owner !== String(ownerId) || run.threadId !== String(threadId)) return ok([], 0);
+    run.payload = String(payload);
+    return ok([], 1);
+  }
   if (sql.startsWith("SELECT id,title,pinned,head_id AS")) {
     const thread = state.threads.get(String(args[0]));
     if (!thread || thread.owner !== String(args[1])) return ok([]);
@@ -746,7 +760,7 @@ try {
     CANCELLATION_MAX_LATENCY_MS,
   } = chat as {
     startRun(request: Request, owner: string, threadId: string, options: Record<string, unknown>, tutor?: Record<string, unknown>): Promise<Response>;
-    beginRun(owner: string, threadId: string, input: Record<string, unknown>, existingThread?: unknown, guest?: boolean, beforeWrite?: () => Promise<void>): Promise<unknown>;
+    beginRun(owner: string, threadId: string, input: Record<string, unknown>, existingThread?: unknown, tier?: string, beforeWrite?: () => Promise<void>): Promise<unknown>;
     cancelRun(owner: string, threadId: string, runId: string): Promise<void>;
     getMessage(thread: string, id: string): Promise<{ id: string; text: string; status: string }>;
     manifestDigest(data: unknown): Promise<string>;
@@ -2207,13 +2221,13 @@ try {
         stmts.some((sql) => sql.startsWith("SELECT q.payload,a.payload AS attempt FROM chat_quizzes")),
       );
       assert.equal(quizReadBatches.length, 0, "no redundant chat_quizzes read inside saveRun");
-      // Pre-retrieval batches: 1 capability + 2 beginRun = 3 (plus at most 1 retrieval batch before streaming).
+      // Pre-retrieval batches: 1 capability + 1 tutor-account admission + beginRun = <=4.
       const preRetrievalBatches = state.batchLog.findIndex((stmts) =>
         stmts.some((sql) => sql.startsWith("UPDATE chat_threads SET title=")),
       ) + 1;
-      assert.ok(preRetrievalBatches <= 3, `expected <=3 study_batch calls before retrieveContext, got ${preRetrievalBatches}`);
+      assert.ok(preRetrievalBatches <= 4, `expected <=4 study_batch calls before retrieveContext, got ${preRetrievalBatches}`);
       assert.equal(postStreamBatchesBeforeDone, 1, `expected 1 study_batch write after streaming before done, got ${postStreamBatchesBeforeDone}`);
-      assert.ok(batchesBeforeDone <= 5, `bounded study_batch calls before done: ${batchesBeforeDone}`);
+      assert.ok(batchesBeforeDone <= 7, `bounded study_batch calls before done: ${batchesBeforeDone}`);
 
       // Verify exact done payload fields match messageView shape.
       assert.ok(doneMessage, "done message must exist");
@@ -2258,7 +2272,7 @@ try {
               effort: "low",
             },
             undefined,
-            false,
+            "private-chat",
             async () => {
               // Simulate another tab incrementing revision between read and write batches.
               thread.revision += 1;
