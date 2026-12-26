@@ -13,6 +13,7 @@ import {
   abortMultipartUploadIfExists,
   UPLOAD_LEASE_MS,
 } from "@/lib/chat/multipart";
+import { encodeUploadLeaseToken } from "./upload-lease";
 
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 50;
@@ -435,14 +436,141 @@ export async function uploadAttachment(
       created_at: created,
     });
   } catch (error) {
-    await bucket().delete(key);
-    await db()
-      .prepare("DELETE FROM chat_attachments WHERE id = ? AND user_id = ?")
-      .bind(id, user)
-      .run();
+    await db().batch([
+      db()
+        .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
+        .bind(id),
+      db()
+        .prepare("DELETE FROM chat_attachments WHERE id = ? AND user_id = ?")
+        .bind(id, user),
+    ]);
+    try {
+      await bucket().delete(key);
+    } catch (cleanupError) {
+      console.warn("chat_upload_r2_cleanup_failed", {
+        attachmentId: id,
+        objectKey: key,
+        error:
+          cleanupError instanceof Error
+            ? cleanupError.message
+            : String(cleanupError),
+      });
+    }
     throw error;
   }
 }
+
+const INLINE_SNIFFABLE_RE = /\.(pdf|png|jpe?g|gif|webp|mp4|mov|webm)$/i;
+
+function sniffSafeMimeType(name: string, prefix: Uint8Array): string {
+  const starts = (...values: number[]) =>
+    prefix.length >= values.length && values.every((v, i) => prefix[i] === v);
+  if (/\.pdf$/i.test(name) && starts(37, 80, 68, 70, 45))
+    return "application/pdf";
+  if (/\.png$/i.test(name) && starts(137, 80, 78, 71, 13, 10, 26, 10))
+    return "image/png";
+  if (/\.jpe?g$/i.test(name) && starts(255, 216, 255)) return "image/jpeg";
+  if (/\.gif$/i.test(name) && starts(71, 73, 70, 56)) return "image/gif";
+  if (
+    /\.webp$/i.test(name) &&
+    prefix.length >= 12 &&
+    starts(82, 73, 70, 70) &&
+    prefix[8] === 87 &&
+    prefix[9] === 69 &&
+    prefix[10] === 66 &&
+    prefix[11] === 80
+  )
+    return "image/webp";
+  if (
+    /\.(mp4|mov)$/i.test(name) &&
+    prefix.length >= 12 &&
+    prefix[4] === 102 &&
+    prefix[5] === 116 &&
+    prefix[6] === 121 &&
+    prefix[7] === 112
+  )
+    return /\.mov$/i.test(name) ? "video/quicktime" : "video/mp4";
+  if (/\.webm$/i.test(name) && starts(26, 69, 223, 163)) return "video/webm";
+  return "";
+}
+
+async function peekStreamPrefix(
+  body: ReadableStream<Uint8Array>,
+  maxBytes = 16,
+): Promise<{ prefix: Uint8Array; stream: ReadableStream<Uint8Array> }> {
+  const reader = body.getReader();
+  const buffered: Uint8Array[] = [];
+  let bufferedBytes = 0;
+  let readerDone = false;
+  try {
+    while (bufferedBytes < maxBytes) {
+      const { value, done } = await reader.read();
+      if (done) {
+        readerDone = true;
+        break;
+      }
+      if (value && value.byteLength > 0) {
+        buffered.push(value);
+        bufferedBytes += value.byteLength;
+      }
+    }
+  } catch (error) {
+    reader.releaseLock();
+    throw error;
+  }
+
+  const prefixLen = Math.min(maxBytes, bufferedBytes);
+  const prefix = new Uint8Array(prefixLen);
+  let copied = 0;
+  for (const chunk of buffered) {
+    if (copied >= prefixLen) break;
+    const take = Math.min(prefixLen - copied, chunk.byteLength);
+    prefix.set(chunk.subarray(0, take), copied);
+    copied += take;
+  }
+
+  if (readerDone) {
+    reader.releaseLock();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of buffered) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    return { prefix, stream };
+  }
+
+  let index = 0;
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (index < buffered.length) {
+        controller.enqueue(buffered[index++]);
+        return;
+      }
+      try {
+        const { value, done } = await reader.read();
+        if (done) {
+          reader.releaseLock();
+          controller.close();
+          return;
+        }
+        if (value && value.byteLength > 0) controller.enqueue(value);
+      } catch (error) {
+        reader.releaseLock();
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      try {
+        await reader.cancel(reason);
+      } finally {
+        reader.releaseLock();
+      }
+    },
+  });
+  return { prefix, stream };
+}
+
 export async function readAttachment(
   request: Request,
   thread: string,
@@ -488,44 +616,29 @@ export async function readAttachment(
     range ? { range: { offset, length: end - offset + 1 } } : undefined,
   );
   if (!object) throw new FinalsError("File not found.", 404);
-  const prefixObject = await bucket().get(row.object_key, {
-    range: { offset: 0, length: Math.min(16, row.size) },
-  });
-  const prefix = prefixObject
-    ? new Uint8Array(await prefixObject.arrayBuffer())
-    : new Uint8Array();
-  const starts = (...values: number[]) =>
-    values.every((v, i) => prefix[i] === v);
+  const forceDownload =
+    new URL(request.url).searchParams.get("download") === "1";
+  const shouldSniff = !forceDownload && INLINE_SNIFFABLE_RE.test(row.name);
   let safeType = "";
-  if (/\.pdf$/i.test(row.name) && starts(37, 80, 68, 70, 45))
-    safeType = "application/pdf";
-  else if (/\.png$/i.test(row.name) && starts(137, 80, 78, 71, 13, 10, 26, 10))
-    safeType = "image/png";
-  else if (/\.jpe?g$/i.test(row.name) && starts(255, 216, 255))
-    safeType = "image/jpeg";
-  else if (/\.gif$/i.test(row.name) && starts(71, 73, 70, 56))
-    safeType = "image/gif";
-  else if (
-    /\.webp$/i.test(row.name) &&
-    starts(82, 73, 70, 70) &&
-    prefix[8] === 87 &&
-    prefix[9] === 69 &&
-    prefix[10] === 66 &&
-    prefix[11] === 80
-  )
-    safeType = "image/webp";
-  else if (
-    /\.(mp4|mov)$/i.test(row.name) &&
-    prefix.length >= 12 &&
-    prefix[4] === 102 &&
-    prefix[5] === 116 &&
-    prefix[6] === 121 &&
-    prefix[7] === 112
-  )
-    safeType = /\.mov$/i.test(row.name) ? "video/quicktime" : "video/mp4";
-  else if (/\.webm$/i.test(row.name) && starts(26, 69, 223, 163))
-    safeType = "video/webm";
-  if (new URL(request.url).searchParams.get("download") === "1") safeType = "";
+  let body: BodyInit | null = object.body;
+  if (shouldSniff) {
+    const rangeLength = end - offset + 1;
+    if (offset === 0 && (!range || rangeLength >= 16)) {
+      if (object.body) {
+        const peeked = await peekStreamPrefix(object.body, 16);
+        safeType = sniffSafeMimeType(row.name, peeked.prefix);
+        body = peeked.stream;
+      }
+    } else {
+      const prefixObject = await bucket().get(row.object_key, {
+        range: { offset: 0, length: Math.min(16, row.size) },
+      });
+      const prefix = prefixObject
+        ? new Uint8Array(await prefixObject.arrayBuffer())
+        : new Uint8Array();
+      safeType = sniffSafeMimeType(row.name, prefix);
+    }
+  }
   const headers = new Headers({
     "Content-Type": safeType || "application/octet-stream",
     "Content-Length": String(end - offset + 1),
@@ -535,7 +648,7 @@ export async function readAttachment(
     "Accept-Ranges": "bytes",
   });
   if (range) headers.set("Content-Range", `bytes ${offset}-${end}/${row.size}`);
-  return new Response(object.body, { status: range ? 206 : 200, headers });
+  return new Response(body, { status: range ? 206 : 200, headers });
 }
 
 export async function deleteAttachment(
@@ -558,41 +671,44 @@ export async function deleteAttachment(
     .bind(id)
     .first<{ upload_id: string; state: string }>();
   const token = crypto.randomUUID();
+  const leaseToken = upload
+    ? encodeUploadLeaseToken(token, row.object_key)
+    : token;
   if (upload) {
     const now = Date.now();
     const lock = await db()
       .prepare(
         "UPDATE chat_upload_sessions SET state='deleting', lease_token=?, lease_at=? WHERE attachment_id=? AND (state IN ('open','complete') OR (state IN ('part','completing','deleting') AND lease_at < ?))",
       )
-      .bind(token, now, id, now - UPLOAD_LEASE_MS)
+      .bind(leaseToken, now, id, now - UPLOAD_LEASE_MS)
       .run();
     if (!lock.meta.changes)
       throw new FinalsError("Upload operation is in progress.", 409);
   }
+  const keepSession = Boolean(
+    upload && upload.state !== "complete" && upload.upload_id,
+  );
+  let r2Keys: string[] = [];
   try {
-    if (
-      upload &&
-      upload.state !== "complete" &&
-      !(await bucket().head(row.object_key))
-    )
-      await abortMultipartUploadIfExists(row.object_key, upload.upload_id);
     const shards = await db()
       .prepare(
         "SELECT object_key FROM chat_vector_shards WHERE attachment_id = ?",
       )
       .bind(id)
       .all<{ object_key: string }>();
-    for (const shard of shards.results) await bucket().delete(shard.object_key);
-    await bucket().delete(row.object_key);
-    await db().batch([
+    r2Keys = [
+      ...new Set(
+        [row.object_key, ...shards.results.map((shard) => shard.object_key)].filter(
+          Boolean,
+        ),
+      ),
+    ];
+    const statements = [
       db()
         .prepare("DELETE FROM chat_vector_shards WHERE attachment_id = ?")
         .bind(id),
       db()
         .prepare("DELETE FROM chat_upload_parts WHERE attachment_id = ?")
-        .bind(id),
-      db()
-        .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ?")
         .bind(id),
       db()
         .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id = ?")
@@ -602,16 +718,54 @@ export async function deleteAttachment(
           "DELETE FROM chat_attachments WHERE id = ? AND thread_id = ? AND user_id = ?",
         )
         .bind(id, thread, user),
-    ]);
+    ];
+    if (!keepSession)
+      statements.splice(
+        2,
+        0,
+        db()
+          .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id = ?")
+          .bind(id),
+      );
+    await db().batch(statements);
   } catch (error) {
     if (upload)
       await db()
         .prepare(
           "UPDATE chat_upload_sessions SET state='open', lease_token=NULL, lease_at=NULL WHERE attachment_id=? AND lease_token=?",
         )
-        .bind(id, token)
+        .bind(id, leaseToken)
         .run();
     throw error;
+  }
+  if (keepSession && upload) {
+    try {
+      await abortMultipartUploadIfExists(row.object_key, upload.upload_id);
+      await db()
+        .prepare(
+          "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
+        )
+        .bind(id, leaseToken)
+        .run();
+    } catch (error) {
+      console.warn("chat_attachment_multipart_abort_failed", {
+        attachmentId: id,
+        objectKey: row.object_key,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  for (let i = 0; i < r2Keys.length; i += 1000) {
+    const chunk = r2Keys.slice(i, i + 1000);
+    try {
+      await bucket().delete(chunk);
+    } catch (error) {
+      console.warn("chat_attachment_r2_delete_failed", {
+        attachmentId: id,
+        count: chunk.length,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 }
 
