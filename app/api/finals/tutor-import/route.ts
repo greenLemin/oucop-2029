@@ -1,10 +1,9 @@
 import { importTutorThreads } from "@/lib/chat/tutor";
 import { errorResponse, json, requireApiUser } from "@/lib/finals/db";
-import { guestQuotaId, readGuestSession, requireGuestSameOrigin } from "@/lib/finals/guest-ai";
+import { guestQuotaId, readGuestSession } from "@/lib/finals/guest-ai";
 
 export async function POST(request: Request) {
   try {
-    requireGuestSameOrigin(request);
     const user = await requireApiUser(request);
     const session = await readGuestSession(request);
     if (!session) {

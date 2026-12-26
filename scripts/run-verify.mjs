@@ -82,6 +82,12 @@ const OFFLINE_CHECKS = [
     name: "verify:exam-builder",
     phase: "Phase 1 (offline)",
     bin: "tsx",
+    args: ["scripts/verify-exam-builder.ts"],
+  },
+  {
+    name: "verify:exam-builder-controls",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
     args: ["scripts/verify-exam-builder-controls.ts"],
   },
   {
@@ -139,6 +145,18 @@ const OFFLINE_CHECKS = [
     args: ["scripts/verify-chat-upload-deletion.ts"],
   },
   {
+    name: "verify:study-sync",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-study-sync.ts"],
+  },
+  {
+    name: "verify:quiz-eligibility",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-quiz-eligibility.ts"],
+  },
+  {
     name: "verify:catalog-loaders",
     phase: "Phase 1 (offline)",
     bin: "tsx",
@@ -155,6 +173,12 @@ const OFFLINE_CHECKS = [
     phase: "Phase 1 (offline)",
     bin: "tsx",
     args: ["scripts/verify-chat-streaming-ui.ts"],
+  },
+  {
+    name: "verify:chat-memoization",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-chat-memoization.ts"],
   },
   {
     name: "verify:chat-security-headers",
@@ -228,6 +252,30 @@ const OFFLINE_CHECKS = [
     bin: "tsx",
     args: ["scripts/verify-provider-transport.ts"],
   },
+  {
+    name: "verify:smoke-config",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["scripts/verify-smoke-config.mjs"],
+  },
+  {
+    name: "verify:office-extract",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-office-extract.ts"],
+  },
+  {
+    name: "verify:review-batching",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-review-batching.ts"],
+  },
+  {
+    name: "verify:chat-retrieval-concurrency",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-chat-retrieval-concurrency.ts"],
+  },
 ];
 
 const BUILD_CHECKS = [
@@ -263,6 +311,12 @@ const DIST_CHECKS = [
     phase: "Phase 3 (dist)",
     bin: "node",
     args: ["scripts/verify-guest-chat-quotas.mjs"],
+  },
+  {
+    name: "verify:signout",
+    phase: "Phase 3 (dist)",
+    bin: "tsx",
+    args: ["scripts/verify-signout-revocation.ts"],
   },
   {
     name: "wrangler:dry-run",

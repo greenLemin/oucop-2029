@@ -9,17 +9,17 @@ Local verification instructions for developers and coding agents working in `ouc
 
 ## Full Release Verification
 
-Run the full 38-check verification gate before opening a pull request:
+Run the full 47-check verification gate before opening a pull request:
 
 ```sh
 npm run verify:ai-exam
 ```
 
-`npm run verify:ai-exam` invokes `node scripts/run-verify.mjs`, which runs all 38 checks across three phases using local package CLIs invoked through Node from `node_modules` (no shell):
+`npm run verify:ai-exam` invokes `node scripts/run-verify.mjs`, which runs all 47 checks across three phases using local package CLIs invoked through Node from `node_modules` (no shell):
 
-1. **Phase 1 (Static and offline)** — Runs `tsc --noEmit` first for fast feedback, then `eslint . --ignore-pattern dist --ignore-pattern .next --max-warnings=0` and all 30 `dist/`-independent verification suites in a bounded-concurrency worker pool.
+1. **Phase 1 (Static and offline)** — Runs `tsc --noEmit` first for fast feedback, then `eslint . --ignore-pattern dist --ignore-pattern .next --max-warnings=0` and all 38 `dist/`-independent verification suites in a bounded-concurrency worker pool.
 2. **Phase 2 (Build)** — Runs `vite build` once to produce `dist/server/` and `dist/client/`.
-3. **Phase 3 (Build-artifact checks)** — Runs the 5 `dist/`-dependent checks (`verify:worker-size`, `verify:body-caps`, `verify:waituntil-cleanup`, `verify:guest-chat-quotas`, and `wrangler deploy --dry-run`) in parallel with bounded concurrency. Phase 3 is skipped automatically if Phase 2 fails.
+3. **Phase 3 (Build-artifact checks)** — Runs the 6 `dist/`-dependent checks (`verify:worker-size`, `verify:body-caps`, `verify:waituntil-cleanup`, `verify:guest-chat-quotas`, `verify:signout`, and `wrangler deploy --dry-run`) in parallel with bounded concurrency. Phase 3 is skipped automatically if Phase 2 fails.
 
 Failures are isolated within each phase so all scheduled checks run to completion and a per-suite timing table plus buffered failure logs are printed at the end.
 
@@ -30,8 +30,8 @@ Re-run only the domain you are editing:
 | Command | Runner flag | What it runs |
 | --- | --- | --- |
 | `npm run verify:static` | `--stage=static` | `tsc --noEmit` and `eslint . --ignore-pattern dist --ignore-pattern .next --max-warnings=0` |
-| `npm run verify:offline` | `--stage=offline` | All 30 `dist/`-independent verification scripts |
-| `npm run verify:dist` | `--stage=dist` | All 5 `dist/`-dependent checks (requires an existing `dist/` build from `npm run build`) |
+| `npm run verify:offline` | `--stage=offline` | All 38 `dist/`-independent verification scripts |
+| `npm run verify:dist` | `--stage=dist` | All 6 `dist/`-dependent checks (requires an existing `dist/` build from `npm run build`) |
 
 You can also run the build stage directly via `npm run build` or `node scripts/run-verify.mjs --stage=build`.
 
@@ -62,10 +62,13 @@ All standalone verification scripts invoke `node` or local `tsx` directly (no `n
 - `npm run verify:exam-builder`
 - `npm run verify:guest-practice`
 - `npm run verify:guest-token-security`
-- `npm run verify:study` (runs `verify-pk-finals`, `verify-public-health`, `verify-guest-merge`, `verify-guest-review-remap`, `verify-question-report-polling`, `verify-guest-step-store`, and `verify-chat-upload-deletion`)
+- `npm run verify:study` (runs `verify-pk-finals`, `verify-public-health`, `verify-guest-merge`, `verify-guest-review-remap`, `verify-question-report-polling`, `verify-guest-step-store`, `verify-chat-upload-deletion`, `verify-study-sync`, and `verify-quiz-eligibility`)
+- `npm run verify:study-sync`
+- `npm run verify:quiz-eligibility`
 - `npm run verify:catalog-loaders`
 - `npm run verify:chat-runs`
 - `npm run verify:chat-ui`
+- `npm run verify:chat-memoization`
 - `npm run verify:chat-security-headers`
 - `npm run verify:storage-gc`
 - `npm run verify:ai-admission-sql`
@@ -77,12 +80,17 @@ All standalone verification scripts invoke `node` or local `tsx` directly (no `n
 - `npm run verify:unit` (runs `verify-answers`, `verify-question-report-polling`, `verify-guest-import`, `verify-finals-rag`, and `verify-quote-quality` with `scripts/cloudflare-workers-shim.mjs`)
 - `npm run verify:quote-quality`
 - `npm run verify:provider-transport`
+- `npm run verify:smoke-config`
+- `npm run verify:office-extract`
+- `npm run verify:review-batching`
+- `npm run verify:chat-retrieval-concurrency`
 
 ### Build-artifact (`dist/`-dependent; run `npm run build` first)
 - `npm run verify:worker-size`
 - `npm run verify:body-caps`
 - `npm run verify:waituntil-cleanup`
 - `npm run verify:guest-chat-quotas`
+- `npm run verify:signout`
 
 ### Live / Preview (networked; not part of `verify:ai-exam`)
 - `npm run verify:classmate`

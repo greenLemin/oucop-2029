@@ -393,6 +393,8 @@ for (const studyScript of [
   "verify-question-report-polling.ts",
   "verify-guest-step-store.ts",
   "verify-chat-upload-deletion.ts",
+  "verify-study-sync.ts",
+  "verify-quiz-eligibility.ts",
 ]) {
   assert.ok(
     verifyRunner.includes(`scripts/${studyScript}`),
@@ -684,12 +686,12 @@ assert.match(
 );
 assert.doesNotMatch(
   desk,
-  /onFollow=\{\(prompt\) => \{[\s\S]*?setPreferences\(initialPreferences\(\)\)/,
+  /onFollow(?::\s*|=\s*\{)\(prompt\) => \{[\s\S]*?setPreferences\(initialPreferences\(\)\)/,
   "onFollow preserves the student's current study preferences",
 );
 assert.match(
   desk,
-  /onFollow=\{\(prompt\) => \{[\s\S]*?resolveFollowUpAction\(text, prompt\)[\s\S]*?setFocusSignal\(\(n\) => n \+ 1\)/,
+  /onFollow(?::\s*|=\s*\{)\(prompt\) => \{[\s\S]*?resolveFollowUpAction\(text, prompt\)[\s\S]*?setFocusSignal\(\(n\) => n \+ 1\)/,
   "onFollow guards unsent drafts and focuses the composer",
 );
 assert.match(

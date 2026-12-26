@@ -130,13 +130,51 @@ const worker = {
           });
         }
         const access = cookie.match(/(?:^|;\s*)oucop_access=([^;]+)/)?.[1];
-        if (access) {
+        if (access || refresh) {
           try {
-            await auth().admin.signOut(access, "local");
+            const client = auth();
+            let revoked = false;
+            if (access) {
+              try {
+                const { error } = await client.admin.signOut(access, "local");
+                revoked = !error;
+              } catch (error) {
+                console.error("worker_signout_exception", {
+                  name: error instanceof Error ? error.name : "Unknown",
+                });
+                // Access-token sign-out threw; fall back to refreshSession below.
+              }
+            }
+            if (!revoked && refresh) {
+              try {
+                const { data } = await client.refreshSession({
+                  refresh_token: refresh,
+                });
+                if (data.session?.access_token) {
+                  try {
+                    await client.admin.signOut(
+                      data.session.access_token,
+                      "local",
+                    );
+                  } catch (error) {
+                    console.error("worker_signout_exception", {
+                      name: error instanceof Error ? error.name : "Unknown",
+                    });
+                    // Best-effort revocation of refreshed token.
+                  }
+                }
+              } catch (error) {
+                console.error("worker_signout_exception", {
+                  name: error instanceof Error ? error.name : "Unknown",
+                });
+                // Best-effort revocation; always clear local cookies below.
+              }
+            }
           } catch (error) {
             console.error("worker_signout_exception", {
               name: error instanceof Error ? error.name : "Unknown",
             });
+            // Best-effort revocation; always clear local cookies below.
           }
         }
         sessionCookies(headers);

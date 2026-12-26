@@ -49,7 +49,7 @@ export async function loadTutorContext(course: TutorCourse): Promise<TutorContex
   if (course.focus !== "plan") return undefined;
   let scores: { id: string; correct: number; total: number }[];
   if (course.signedIn) {
-    const review = await getData<{ coverage: { id: string; correct: number; answered: number }[] }>(course.id, { view: "review" });
+    const review = await getData<{ coverage: { id: string; correct: number; answered: number }[] }>(course.id, { view: "coverage" });
     scores = review.coverage.filter((o) => o.answered > 0).map((o) => ({ id: o.id, correct: o.correct, total: o.answered }));
   } else {
     const attempts = (await listGuestTutorAttemptContexts(course.id, course.objectives)).filter((a) => a.submittedAt !== null);
