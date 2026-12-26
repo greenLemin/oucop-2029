@@ -254,9 +254,16 @@ export function SiteHeader({
                     {signedIn ? "Signed in" : "On this device"}
                   </span>
                   {signedIn ? (
-                    <a className="header-quiet-link" href={accountSignOutPath("/")} target="_top">
-                      Sign out
-                    </a>
+                    <form
+                      className="header-signout-form"
+                      method="post"
+                      action={accountSignOutPath("/")}
+                      target="_top"
+                    >
+                      <button type="submit" className="header-quiet-link">
+                        Sign out
+                      </button>
+                    </form>
                   ) : (
                     <a className="button secondary small" href={accountSignInPath(returnTo)} target="_top">
                       Sign in
