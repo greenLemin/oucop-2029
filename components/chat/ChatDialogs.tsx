@@ -9,6 +9,7 @@ import {
   NativeModalDialog,
   useAsyncDialogAction,
 } from "@/components/ui/native-modal-dialog";
+import { ChatErrorBanner } from "./ChatComposer";
 import {
   skillSlug,
   type AttachmentItem,
@@ -605,6 +606,10 @@ export function FilesDialog({
   onToggleAttachment,
   onRetryExtraction,
   onDeleteAttachment,
+  busy,
+  error,
+  signInHref,
+  onDismissError,
 }: {
   open: boolean;
   onClose: () => void;
@@ -613,11 +618,17 @@ export function FilesDialog({
   onToggleAttachment: (id: string) => void;
   onRetryExtraction: (attachment: AttachmentItem) => Promise<void>;
   onDeleteAttachment: (attachment: AttachmentItem) => void;
+  busy?: boolean;
+  error?: string;
+  signInHref?: string;
+  onDismissError?: () => void;
 }) {
   const [retryingIds, setRetryingIds] = useState<string[]>([]);
   const retryingIdsRef = useRef<Set<string>>(new Set());
+  const retryDisabled = Boolean(busy) || retryingIds.length > 0;
 
   const handleRetry = async (attachment: AttachmentItem) => {
+    if (busy || retryingIdsRef.current.size > 0) return;
     if (retryingIdsRef.current.has(attachment.id)) return;
     retryingIdsRef.current.add(attachment.id);
     setRetryingIds((prev) =>
@@ -638,6 +649,13 @@ export function FilesDialog({
           Files uploaded to this chat are searchable automatically. Check any
           file below to explicitly attach it to your next message.
         </p>
+        {error && onDismissError && (
+          <ChatErrorBanner
+            error={error}
+            signInHref={signInHref}
+            onDismissError={onDismissError}
+          />
+        )}
         {attachments.length === 0 ? (
           <p className="chat-dialog-empty">No files uploaded to this chat yet.</p>
         ) : (
@@ -650,7 +668,9 @@ export function FilesDialog({
                   ? "Ready"
                   : a.status === "failed" || a.status === "error"
                     ? "Extraction failed"
-                    : "Processing…";
+                    : a.status === "uploaded"
+                      ? "Not extracted yet"
+                      : "Processing…";
               return (
                 <div className="chat-file-row" key={a.id}>
                   <label className="chat-file-check">
@@ -669,7 +689,7 @@ export function FilesDialog({
                       <button
                         type="button"
                         className="chat-btn-secondary"
-                        disabled={isRetrying}
+                        disabled={retryDisabled}
                         onClick={() => void handleRetry(a)}
                       >
                         <RefreshCw size={14} aria-hidden="true" />
@@ -762,6 +782,9 @@ export function ModelStatusDialog({
   embedding,
   probingKey,
   onProbe,
+  error,
+  signInHref,
+  onDismissError,
 }: {
   open: boolean;
   onClose: () => void;
@@ -769,6 +792,9 @@ export function ModelStatusDialog({
   embedding?: EmbeddingInfo;
   probingKey: string | null;
   onProbe: (key: string) => Promise<void>;
+  error?: string;
+  signInHref?: string;
+  onDismissError?: () => void;
 }) {
   return (
     <NativeModalDialog variant="chat" open={open} title="Model status" onClose={onClose} wide>
@@ -777,6 +803,13 @@ export function ModelStatusDialog({
           Owner check for AI models and smart search. Checks can take up to a
           minute per model.
         </p>
+        {error && onDismissError && (
+          <ChatErrorBanner
+            error={error}
+            signInHref={signInHref}
+            onDismissError={onDismissError}
+          />
+        )}
         <div className="chat-status-list">
           {models.map((m) => (
             <div className="chat-status-row" key={m.key}>
