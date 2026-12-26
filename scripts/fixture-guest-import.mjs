@@ -7,6 +7,7 @@ const sqlite = new DatabaseSync(":memory:");
 function translateSql(sql) {
   return sql
     .replace(/jsonb_array_elements_text\(\?::jsonb\)/g, "json_each(?)")
+    .replace(/jsonb_array_elements\(\?::jsonb\)/g, "json_each(?)")
     .replace(/::jsonb/g, "")
     .replace(/::bigint/g, "")
     .replace(/\bLEAST\(/gi, "min(")

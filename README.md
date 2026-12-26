@@ -28,8 +28,9 @@ Cloudflare binds `COURSE_PDFS` to the private bucket `course-pdfs`. Preserve das
 | SUPABASE_URL | https://yeixenfglbqgzbyxfsoe.supabase.co |
 | SUPABASE_PUBLISHABLE_KEY | Project publishable key |
 | SUPABASE_SECRET_KEY | Project secret key, server only |
-| FINALS_GUEST_SIGNING_KEY | Independent random secret, 32 bytes |
-| FINALS_RATE_LIMIT_KEY | Separate random secret, 32 bytes |
+| FINALS_GUEST_SIGNING_KEY | Required independent random secret, 32 bytes (no fallback; guest signing fails closed with HTTP 503 when unset) |
+| FINALS_GUEST_SIGNING_KEY_PREVIOUS | Optional previous 32-byte guest signing secret accepted during zero-downtime key rotation (verification only; new signatures always use `FINALS_GUEST_SIGNING_KEY`) |
+| FINALS_RATE_LIMIT_KEY | Required separate random secret, 32 bytes (no fallback to `OU_LITELLM_API_KEY`; rate limiting fails closed with HTTP 503 when unset) |
 | OU_LITELLM_API_KEY | OU secret |
 | OU_LITELLM_BASE_URL | https://litellm.lib.ou.edu/v1 |
 | FINALS_EMBEDDING_ENDPOINT | https://litellm.lib.ou.edu/v1/embeddings |
@@ -41,6 +42,8 @@ Cloudflare binds `COURSE_PDFS` to the private bucket `course-pdfs`. Preserve das
 | FINALS_PRIVATE_CHAT | true |
 | FINALS_QUESTION_REPORT_AUTO | true |
 | FINALS_STORAGE_GC_DRY_RUN | Optional; set `true` to log storage GC candidate counts without mutating R2 or Postgres |
+
+On first rollout from builds that fell back to `OU_LITELLM_API_KEY` for guest HMACs, set `FINALS_GUEST_SIGNING_KEY` to the new dedicated secret and temporarily set `FINALS_GUEST_SIGNING_KEY_PREVIOUS` to the prior effective key (`OU_LITELLM_API_KEY`) to preserve existing guest cookies, build continuations, exam artifacts, and guest AI step rows during the grace window. Existing step rows migrate to the new key when accessed; remove `FINALS_GUEST_SIGNING_KEY_PREVIOUS` after the grace window. Later rotations follow the same two-key sequence.
 
 The production sign-in redirect is `https://oucop-2029.app/signin`. Verify the active Cloudflare build triggers before publishing. At the parity review there was no automatic build on push. Run `npx wrangler versions upload --keep-vars` from the verified build and test the returned URL. Record the previous live version and traffic split. Use `npx wrangler versions deploy VERSION_ID@100% --yes` with the tested ID and confirm the custom domain and live version. For recovery, promote the previous compatible version and retain new study records. Version promotion leaves routes and schedules separate. Review storage cleanup in dry-run mode before enabling the two schedules in wrangler.jsonc.
 

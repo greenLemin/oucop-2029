@@ -370,7 +370,7 @@ try {
   assert.equal(savedAttempt.status, 404, "account imported attempt uses an account-scoped ID, not the browser ID");
   const internalAttempt = await db.prepare("SELECT id,score,review_synced FROM finals_attempts WHERE user_id='alice' AND custom_exam_id=?").bind(importedExamId).first();
   assert.equal(internalAttempt.score, 1, "imported generated attempt is regraded from artifact questions");
-  assert.equal(internalAttempt.review_synced, 1, "submitted generated attempt is synced into account review state");
+  assert.equal(internalAttempt.review_synced, 2, "submitted generated attempt is stored pending chronological review sync");
   const bobImport = await post(importUrl, { artifact }, { user: "bob", status: 201 });
   assert.notEqual(bobImport.body.exam.id, importedExamId, "artifact imports are isolated per account");
 

@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { chatErrorFromResponse } from "./chat-errors";
 import {
   extractOfficeXmlEntries,
   type OfficeKind,
@@ -10,7 +11,12 @@ type Page = {
   content: string;
   locator: { page?: number; slide?: number; section?: string };
 };
-export type ExtractionOptions = { ocr?: boolean; progress?: (message: string) => void; signal?: AbortSignal };
+export type ExtractionOptions = {
+  ocr?: boolean;
+  progress?: (message: string) => void;
+  signal?: AbortSignal;
+  headers?: Record<string, string>;
+};
 const LIMIT = 25 * 1024 * 1024;
 function xmlText(xml: string): string {
   const doc = new DOMParser().parseFromString(xml, "application/xml");
@@ -272,7 +278,7 @@ export async function uploadExtraction(
       `${apiBase}/threads/${threadId}/attachments/${id}/extract`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { ...options.headers, "Content-Type": "application/json" },
         body: JSON.stringify({
           pages: pages.slice(offset, offset + batch),
           offset,
@@ -282,8 +288,7 @@ export async function uploadExtraction(
       },
     );
     if (!res.ok) {
-      const body = (await res.json().catch(() => ({}))) as { error?: string };
-      throw new Error(body.error || "Extraction failed");
+      throw await chatErrorFromResponse(res, "Extraction failed");
     }
   }
 }
