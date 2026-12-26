@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { ALL_VERIFY_CHECKS } from "./run-verify.mjs";
+import { STAGE_VERIFY_CHECKS } from "./run-verify.mjs";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
@@ -36,8 +36,27 @@ function expandCommand(command, seen = new Set()) {
     return expandScript(match[1], seen);
   }
   const normalized = normalizeCommand(command);
-  if (normalized === "node scripts/run-verify.mjs") {
-    return ALL_VERIFY_CHECKS.map((check) =>
+  const tokens = normalized.split(" ");
+  if (tokens[0] === "node" && tokens[1] === "scripts/run-verify.mjs") {
+    let stage = "all";
+    for (let i = 2; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      if (token.startsWith("--stage=")) {
+        stage = token.slice("--stage=".length);
+      } else if (token === "--stage") {
+        const next = tokens[i + 1];
+        if (!next) {
+          throw new Error(`Missing value for --stage in command: ${normalized}`);
+        }
+        stage = next;
+        i += 1;
+      }
+    }
+    const checks = STAGE_VERIFY_CHECKS[stage];
+    if (!checks) {
+      throw new Error(`Unknown run-verify stage "${stage}" in command: ${normalized}`);
+    }
+    return checks.map((check) =>
       normalizeCommand([check.bin, ...check.args].join(" ")),
     );
   }
