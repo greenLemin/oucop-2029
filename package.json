@@ -89,7 +89,7 @@
     "@electric-sql/pglite": "^0.6.3",
     "@tailwindcss/postcss": "4.2.1",
     "@types/katex": "^0.16.8",
-    "@types/node": "22.19.19",
+    "@types/node": "26.6.12",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "6.0.2",
