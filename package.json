@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=22.15.0"
   },
   "scripts": {
     "dev": "vite dev",
@@ -31,11 +31,13 @@
     "verify:contrast": "node scripts/verify-contrast-tokens.mjs",
     "verify:citation-drawer": "npx tsx scripts/verify-citation-drawer.ts",
     "verify:dual-fts": "npx tsx scripts/verify-dual-fts.ts",
+    "verify:course-indexes": "node scripts/verify-course-scoped-indexes.mjs",
     "verify:corpus-snapshots": "npx tsx scripts/verify-corpus-snapshots.ts",
     "verify:narrow-corpus": "npx tsx scripts/verify-narrow-corpus-retrieval.ts",
     "verify:chat-subrequests": "npx tsx scripts/verify-chat-subrequests.ts",
     "verify:chat-thread-detail": "npx tsx scripts/verify-chat-thread-detail.ts",
-    "verify:ai-exam": "npm run build && npm run verify:contrast && npm run verify:citation-drawer && npm run verify:final-sync && npm run verify:exam-queue && npm run verify:pda && npm run verify:exam-builder && npm run verify:guest-practice && npm run verify:guest-token-security && npm run verify:study && npm run verify:catalog-loaders && npm run verify:chat-runs && npm run verify:chat-ui && npm run verify:chat-security-headers && npm run verify:storage-gc && npm run verify:waituntil-cleanup && npm run verify:worker-size && npm run verify:body-caps && npm run verify:guest-chat-quotas && npm run verify:ai-admission-sql && tsx scripts/verify-dual-fts.ts && tsx scripts/verify-corpus-snapshots.ts && tsx scripts/verify-narrow-corpus-retrieval.ts && tsx scripts/verify-chat-subrequests.ts && tsx scripts/verify-quote-quality.ts && tsx scripts/verify-provider-transport.ts && tsc --noEmit && npm run lint && wrangler deploy --dry-run",
+    "verify:unit": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-answers.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-question-report-polling.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-guest-import.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-finals-rag.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-quote-quality.ts",
+    "verify:ai-exam": "npm run build && npm run verify:contrast && npm run verify:citation-drawer && npm run verify:final-sync && npm run verify:exam-queue && npm run verify:pda && npm run verify:exam-builder && npm run verify:guest-practice && npm run verify:guest-token-security && npm run verify:study && npm run verify:catalog-loaders && npm run verify:chat-runs && npm run verify:chat-ui && npm run verify:chat-security-headers && npm run verify:storage-gc && npm run verify:waituntil-cleanup && npm run verify:worker-size && npm run verify:body-caps && npm run verify:guest-chat-quotas && npm run verify:ai-admission-sql && npm run verify:course-indexes && tsx scripts/verify-dual-fts.ts && tsx scripts/verify-corpus-snapshots.ts && tsx scripts/verify-narrow-corpus-retrieval.ts && tsx scripts/verify-chat-subrequests.ts && npm run verify:unit && tsx scripts/verify-provider-transport.ts && tsc --noEmit && npm run lint && wrangler deploy --dry-run",
     "verify:study": "tsx scripts/verify-pk-finals.ts && tsx scripts/verify-public-health.ts && tsx scripts/verify-guest-merge.ts && tsx scripts/verify-guest-review-remap.ts && tsx scripts/verify-question-report-polling.ts && tsx scripts/verify-guest-step-store.ts && tsx scripts/verify-chat-upload-deletion.ts",
     "verify:production": "node scripts/verify-classmate-ready.mjs --base-url=https://oucop-2029.app && node scripts/verify-live-banks.mjs https://oucop-2029.app",
     "verify:preview": "npm run verify:classmate && npm run verify:chat && node scripts/migration/guest.mjs https://migration-oucop-2029.jacobalmeida200211.workers.dev"
@@ -75,8 +77,6 @@
     "drizzle-kit": "0.31.10",
     "eslint": "9.39.4",
     "eslint-config-next": "16.3.4",
-    "json-rpc-2.0": "1.7.1",
-    "raw-body": "3.0.2",
     "react-server-dom-webpack": "19.2.6",
     "tailwindcss": "4.2.1",
     "tsx": "^4.23.15",

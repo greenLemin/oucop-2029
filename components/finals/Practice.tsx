@@ -1,18 +1,20 @@
 "use client";
-import StudyDesk, { MistakeNoteButton, MistakeNoteDrawer, NextFocusRibbon } from "./StudyDesk";
+import StudyDesk, { NextFocusRibbon } from "./StudyDesk";
 import { useStudy } from "./useStudy";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, Bookmark, Clock, MessageCircle, RotateCcw } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
+import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-capabilities";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
-import { Empty, Notice, PracticeChoices, type PracticeTool } from "./Shared";
+import { Notice, PracticeChoices } from "./Shared";
 import { CustomExams } from "./CustomExams";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 import { ObjectivesMatrix } from "./ObjectivesMatrix";
 import { ExamSettings, PremadePicker } from "./PremadePicker";
+import { QuickDrillsPanel } from "./QuickDrillsPanel";
+import { ReviewQueuePanel, type ReviewQueueRow } from "./ReviewQueuePanel";
 
 const currentTime = () => Date.now();
 
@@ -40,15 +42,13 @@ function useStart(course: string) {
   return { start, busy, error };
 }
 
-export function Practice({ customOnly, documents, course, versions, objectives, versionActivity, open, expired, activityUnavailable, calculationTopics, format, initialTool }: {
+export function Practice({ customOnly, documents, course, versions, objectives, versionActivity, open, expired, activityUnavailable, capabilities, format }: {
   customOnly?: boolean; documents: DocumentSummary[]; course: string; versions: string[]; objectives: Objective[];
   versionActivity: VersionActivity[];
-  open: AttemptSummary | null; expired: AttemptSummary | null; activityUnavailable: boolean; calculationTopics: string[]; format: PracticeFormat;
-  initialTool?: PracticeTool;
+  open: AttemptSummary | null; expired: AttemptSummary | null; activityUnavailable: boolean; capabilities: CoursePracticeCapabilities; format: PracticeFormat;
 }) {
-  const hasPreset = versions.length > 0;
-  const hasDrills = hasPreset || calculationTopics.length > 0;
-  const [tool, setTool] = useState<PracticeTool>(initialTool ?? (hasPreset ? "premade" : "ai"));
+  const { hasPremade: hasPreset, hasCatalogDrills, hasDrills, calculationTopics, initialTool } = capabilities;
+  const [tool, setTool] = useState<PracticeTool>(() => resolvePracticeTool(initialTool, capabilities));
   const [version, setVersion] = useState(versions[0]);
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
@@ -59,18 +59,19 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
 
   useEffect(() => {
     const restore = () => {
-      const tool = new URLSearchParams(location.search).get("tool");
-      setTool(tool === "drills" && hasDrills ? "drills" : tool === "ai" || !hasPreset ? "ai" : "premade");
+      const requested = new URLSearchParams(location.search).get("tool");
+      setTool(resolvePracticeTool(requested, { hasPremade: hasPreset, hasDrills }));
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
   }, [hasDrills, hasPreset]);
 
   function selectTool(next: PracticeTool) {
+    const resolved = resolvePracticeTool(next, { hasPremade: hasPreset, hasDrills });
     const url = new URL(location.href);
-    url.searchParams.set("tool", next);
+    url.searchParams.set("tool", resolved);
     window.history.pushState(window.history.state, "", url);
-    setTool(next);
+    setTool(resolved);
   }
 
   return <div className="workspace">
@@ -102,43 +103,20 @@ export function Practice({ customOnly, documents, course, versions, objectives, 
         </form>
       </section>}
 
-    {tool === "drills" && hasPreset &&
-      <section className="panel practice-panel" aria-labelledby="drill-launch-title">
-        <div className="panel-heading"><RotateCcw aria-hidden="true" size={20} /><h2 id="drill-launch-title">Quick drills</h2></div>
-        <p>Practice up to 10 questions with immediate feedback.</p>
-        <form className="form-stack" onSubmit={(event) => {
-          event.preventDefault();
-          void start({ mode: "study", focus });
-        }}>
-          <label className="field">What to practice
-            <select value={focus} onChange={(event) => setFocus(event.target.value)}>
-              <option value="mixed">Mixed practice</option>
-              {[...new Set(objectives.map(({ topic }) => topic))].map((topic) => <optgroup key={topic} label={topic}>
-                <option value={topic}>All {topic}</option>
-                {objectives.filter((item) => item.topic === topic).map((item) => <option key={item.id} value={item.id}>{item.id} · {item.title}</option>)}
-              </optgroup>)}
-            </select>
-          </label>
-          <button type="submit" className="button primary" disabled={busy}>Start drill</button>
-        </form>
-      </section>}
-
-    {tool === "drills" && calculationTopics.length > 0 && <section className="panel" aria-labelledby="calculation-drill">
-      <div className="panel-heading"><h2 id="calculation-drill">Practice calculations</h2></div>
-      <p>Three written problems with fresh values and immediate feedback.</p>
-      <form className="form-stack" onSubmit={(event) => {
-        event.preventDefault();
-        void start({ mode: "study", calculationFocus });
-      }}>
-        <label className="field narrow">Calculation topic
-          <select value={calculationFocus} onChange={(event) => setCalculationFocus(event.target.value)}>
-            <option value="mixed">Mixed calculations</option>
-            {calculationTopics.map((topic) => <option key={topic} value={topic}>{topic}</option>)}
-          </select>
-        </label>
-        <button type="submit" className="button secondary" disabled={busy}>Start calculation drill</button>
-      </form>
-    </section>}
+    {tool === "drills" && hasDrills && (
+      <QuickDrillsPanel
+        hasCatalogDrills={hasCatalogDrills}
+        objectives={objectives}
+        calculationTopics={calculationTopics}
+        focus={focus}
+        onFocusChange={setFocus}
+        calculationFocus={calculationFocus}
+        onCalculationFocusChange={setCalculationFocus}
+        busy={busy}
+        onStartQuickDrill={() => void start({ mode: "study", focus })}
+        onStartCalculationDrill={() => void start({ mode: "study", calculationFocus })}
+      />
+    )}
 
     <div className="ai-workspace" hidden={tool !== "ai"}>
       <CustomExams course={course} objectives={objectives} documents={documents} customOnly={customOnly}
@@ -163,7 +141,6 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
   const [review, setReview] = useState<ReviewData>();
   const [history, setHistory] = useState<AttemptsData>();
   const { section, filter, navigate } = useReviewNavigation();
-  const [visibleCount, setVisibleCount] = useState(10);
   const [reviewError, setReviewError] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [reviewRetry, setReviewRetry] = useState(0);
@@ -173,7 +150,6 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
   const flagLock = useRef(false);
   const [historyRetry, setHistoryRetry] = useState(0);
   const [paging, setPaging] = useState(false);
-  const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
   const [reviewClock, setReviewClock] = useState(0);
   const study = useStudy(course);
   const start = useStart(course);
@@ -214,7 +190,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     setReviewRetry((count) => count + 1);
   }
 
-  async function toggleFlag(item: ReviewItem) {
+  async function toggleFlag(item: ReviewQueueRow) {
     if (flagLock.current || reviewLoading) return;
     flagLock.current = true;
     setFlagError("");
@@ -261,8 +237,6 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     finally { setPaging(false); }
   }
 
-  const items = review?.items.filter((item) => filter === "all" || (filter === "missed" && item.missed) || (filter === "flagged" && item.flagged)) ?? [];
-  const visibleItems = items.slice(0, visibleCount);
   const coverage = useMemo(() => {
     const objectiveIds = new Set(objectives.map((objective) => objective.id));
     return (review?.coverage ?? []).filter((item) => objectiveIds.has(item.id));
@@ -272,107 +246,52 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
     <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} desk={dueCardsCount} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
-    {section === "queue" && <section className="panel" aria-labelledby="review-title">
-      <div className="panel-split">
-        <div>
-          <h2 id="review-title">Review queue</h2>
-          <p>Missed, flagged, and due questions from submitted practice.</p>
-        </div>
-        {review && (review.dueCount > 0 || review.items.length > 0) && (
-          <div className="button-row">
-            {review.dueCount > 0 ? (
-              <>
-                {items.length > 0 && (
-                  <button className="button secondary" type="button" disabled={start.busy}
-                    onClick={() => void start.start({ mode: "study", focus: "review", reviewFilter: filter })}>
-                    Practice queue ({Math.min(15, items.length)})
-                  </button>
-                )}
-                <button className="button primary" type="button" disabled={start.busy}
-                  onClick={() => void start.start({ mode: "study", focus: "due" })}>
-                  Spaced review ({review.dueCount > 5 ? `5 of ${review.dueCount}` : review.dueCount})
+    {section === "queue" && (
+      <ReviewQueuePanel
+        course={course}
+        customOnly={customOnly}
+        hasDrills={canDrill}
+        headingId="review-title"
+        description="Missed, flagged, and due questions from submitted practice."
+        items={review?.items ?? []}
+        dueCount={review?.dueCount ?? 0}
+        hasSubmissions={Boolean(review?.hasSubmissions)}
+        objectives={objectives}
+        filter={filter}
+        onFilterChange={(next) => navigate("queue", next)}
+        reviewClock={reviewClock}
+        busy={start.busy}
+        flagDisabled={reviewLoading || Boolean(flaggingId)}
+        onStartQueuedReview={() => void start.start({ mode: "study", focus: "review", reviewFilter: filter })}
+        onStartSpacedReview={() => void start.start({ mode: "study", focus: "due" })}
+        onToggleFlag={(item) => void toggleFlag(item)}
+        reviewAnswerHref={(item) =>
+          attemptLink(course, item.attemptId) + "&section=queue&filter=" + filter + "&question=" + encodeURIComponent(item.id)
+        }
+        study={study}
+        loading={!review && !reviewError}
+        error={reviewError}
+        onRetry={refreshReview}
+        banner={
+          <>
+            {flagError && <Notice error>{flagError}</Notice>}
+            {review?.importingHistory && (
+              <div className="panel-split" style={{ marginTop: ".65rem" }}>
+                <p className="muted">Earlier practice is still being added to this queue.</p>
+                <button
+                  className="button secondary small"
+                  type="button"
+                  onClick={refreshReview}
+                  disabled={reviewLoading || Boolean(flaggingId)}
+                >
+                  {reviewLoading ? "Importing…" : "Refresh queue"}
                 </button>
-              </>
-            ) : (
-              <button className="button primary" type="button" disabled={start.busy || items.length === 0}
-                onClick={() => void start.start({ mode: "study", focus: "review", reviewFilter: filter })}>
-                Start review drill ({Math.min(15, items.length)})
-              </button>
+              </div>
             )}
-          </div>
-        )}
-      </div>
-
-      {reviewError ? <><Notice error>{reviewError}</Notice><button className="button secondary small" style={{ marginTop: ".65rem" }} type="button" onClick={refreshReview}>Retry review queue</button></> : !review ? <Notice>Loading your review queue…</Notice> : <>
-        {flagError && <Notice error>{flagError}</Notice>}
-        {review.importingHistory && <div className="panel-split" style={{ marginTop: ".65rem" }}>
-          <p className="muted">Earlier practice is still being added to this queue.</p>
-          <button className="button secondary small" type="button" onClick={refreshReview} disabled={reviewLoading || Boolean(flaggingId)}>
-            {reviewLoading ? "Importing…" : "Refresh queue"}
-          </button>
-        </div>}
-        {review.items.length === 0 && review.dueCount === 0 ? <Empty title="No missed, flagged, or due questions">
-          {!review.hasSubmissions ? <><p>Submit a practice session to add questions to your queue.</p>
-            <a href={courseLink(course) + "?view=practice"} className="text-link">Go to practice</a></>
-            : <p>You’re caught up. <a className="text-link" href={courseLink(course) + (canDrill ? "?tool=drills" : "?tool=ai")}>{canDrill ? "Start a quick drill" : "Build an AI quiz"}</a></p>}
-        </Empty> : <>
-          <div className="filter-chips" role="group" aria-label="Filter review questions">
-            {([["all", "All"], ["missed", "Missed"], ["flagged", "Flagged"]] as const).map(([value, label]) => {
-              const count = value === "all" ? review.items.length : review.items.filter((item) => value === "missed" ? item.missed : item.flagged).length;
-              return <button type="button" className="filter-chip" key={value} aria-pressed={filter === value}
-                onClick={() => { navigate("queue", value); setVisibleCount(10); }}>{label} · {count}</button>;
-            })}
-          </div>
-          {!items.length && <Empty title="No questions match this filter">
-            <button type="button" className="button secondary" onClick={() => navigate("queue", "all")}>Show all questions</button>
-          </Empty>}
-          <ul className="content-list">
-            {visibleItems.map((item, index) => {
-              const canNote = item.missed || item.flagged;
-              const noteId = `mistake:${item.attemptId}:${item.id}`;
-              const noteItem = study.itemsById.get(noteId);
-              const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
-              const noteOpen = canNote && Boolean(openNotes[noteId]);
-              return <li className="review-row" key={item.id} data-review-index={index} tabIndex={-1}>
-                <div className="review-row-main">
-                  <div className="review-meta">
-                    {item.missed && <span className="status-tag missed"><AlertCircle size={12} aria-hidden="true" />Missed</span>}
-                    {item.flagged && <span className="status-tag flagged"><Bookmark size={12} aria-hidden="true" />Flagged</span>}
-                    {item.dueAt !== undefined && item.dueAt <= reviewClock && <span className="status-tag due"><Clock size={12} aria-hidden="true" />Due</span>}
-                    <span>{item.objectiveIds.map((id) => objectives.find((objective) => objective.id === id)?.topic ?? id).filter((topic, idx, list) => list.indexOf(topic) === idx).join(" · ")}</span>
-                  </div>
-                  <strong className="review-stem">{item.stem}</strong>
-                </div>
-                <div className="review-row-actions">
-                  <a className="button secondary small" href={attemptLink(course, item.attemptId) + "&section=queue&filter=" + filter + "&question=" + encodeURIComponent(item.id)}>
-                    Review answer
-                    <span className="sr-only"> for {item.stem.slice(0, 100)}</span>
-                  </a>
-                  {canNote && <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.stem}
-                    onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />}
-                  <button className="icon-button" type="button" aria-pressed={item.flagged} title={item.flagged ? "Remove review flag" : "Flag for review"}
-                    aria-label={(item.flagged ? "Remove flag from " : "Flag for review: ") + item.stem.slice(0, 100)}
-                    disabled={reviewLoading || Boolean(flaggingId)} onClick={() => void toggleFlag(item)}>
-                    <Bookmark size={16} aria-hidden="true" />
-                  </button>
-                  {item.missed && <a className="icon-button" title="Explain this miss"
-                    aria-label={"Explain this miss: " + item.stem.slice(0, 100)}
-                    href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.id)}>
-                    <MessageCircle size={16} aria-hidden="true" />
-                  </a>}
-                </div>
-                {canNote && noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.id} stem={item.stem} study={study} sourceHref={item.sourceHref} sourceLabel={item.sourceLabel} />}
-              </li>;
-            })}
-          </ul>
-          {items.length > visibleCount && <button className="button secondary small" style={{ marginTop: ".75rem" }} type="button" onClick={() => {
-            const next = visibleCount;
-            setVisibleCount((count) => Math.min(items.length, count + 10));
-            requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-review-index="' + next + '"]')?.focus());
-          }}>Show {Math.min(10, items.length - visibleCount)} more questions</button>}
-        </>}
-      </>}
-    </section>}
+          </>
+        }
+      />
+    )}
     {section === "desk" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry study desk</button></section> : <Notice>Loading study desk…</Notice>)}
     {section === "desk" && review && <>
       <NextFocusRibbon coverage={coverage} misses={review.items} study={study} clock={reviewClock} hasDrills={canDrill} customOnly={customOnly} />
@@ -384,7 +303,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
         <ObjectivesMatrix
           course={course}
           items={coverage}
-          canPracticeDrill={hasPreset}
+          canPracticeDrill={canDrill}
           busy={start.busy}
           customOnly={customOnly}
           showStudyPlan

@@ -4022,6 +4022,20 @@
     margin: .85rem 0;
     list-style: none;
   }
+
+  .admin-disclosure-summary {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .25rem .75rem;
+    font-weight: 600;
+  }
+
+  .admin-disclosure-meta {
+    color: var(--muted);
+    font-size: .86rem;
+    font-weight: 400;
+  }
 }
 
 @layer responsive {
