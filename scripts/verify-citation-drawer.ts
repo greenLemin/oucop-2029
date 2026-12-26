@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import module from "node:module";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import {
   isEligibleFocusable,
   resolveNextTrapFocusIndex,
@@ -32,7 +37,7 @@ import {
   isExamShortcutBlockedTarget,
 } from "../lib/finals/exam-shortcuts";
 import { mapPdfLoadError } from "../lib/finals/pdf-client-loader";
-import { parseCoursePdfHref } from "../lib/finals/links";
+import { parseCoursePdfHref, sourceLink } from "../lib/finals/links";
 import {
   importPdfWithBucket,
   listCourseObjectKeysWithBucket,
@@ -1242,6 +1247,276 @@ assert.deepEqual(
   "generic Error maps without an HTTP status",
 );
 
+// 9. Lazy citation drawer error boundary, synchronous loading/error shell, retry recovery, and bundle isolation.
+const styleStubHook = module.registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith(".css")) {
+      return {
+        format: "module",
+        source: "export default new Proxy({}, { get: (_target, key) => String(key) });",
+        shortCircuit: true,
+      };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const rootDir = process.cwd();
+const importFromRoot = (relPath: string) =>
+  import(pathToFileURL(path.join(rootDir, relPath)).href);
+
+let CitationDrawerErrorBoundary: typeof import("../components/finals/CitationDrawerErrorBoundary").CitationDrawerErrorBoundary;
+let deriveCitationDrawerErrorBoundaryState: typeof import("../components/finals/CitationDrawerErrorBoundary").deriveCitationDrawerErrorBoundaryState;
+let CitationDrawerShell: typeof import("../components/finals/CitationDrawerShell").CitationDrawerShell;
+
+try {
+  const [boundaryMod, shellMod] = await Promise.all([
+    importFromRoot("components/finals/CitationDrawerErrorBoundary.tsx"),
+    importFromRoot("components/finals/CitationDrawerShell.tsx"),
+  ]);
+  CitationDrawerErrorBoundary = boundaryMod.CitationDrawerErrorBoundary;
+  deriveCitationDrawerErrorBoundaryState = boundaryMod.deriveCitationDrawerErrorBoundaryState;
+  CitationDrawerShell = shellMod.CitationDrawerShell;
+} finally {
+  styleStubHook.deregister();
+}
+
+// 9a. Error boundary captures errors and resets automatically on openNonce or retryNonce changes.
+const chunkError = new Error("Failed to fetch dynamically imported module: CitationDrawer.js");
+assert.equal(
+  CitationDrawerErrorBoundary.getDerivedStateFromError(chunkError).error,
+  chunkError,
+  "getDerivedStateFromError preserves Error instances",
+);
+assert.equal(
+  CitationDrawerErrorBoundary.getDerivedStateFromError("ChunkLoadError").error?.message,
+  "ChunkLoadError",
+  "getDerivedStateFromError wraps non-Error throwables",
+);
+assert.deepEqual(
+  deriveCitationDrawerErrorBoundaryState(
+    { resetKey: "2:0" },
+    { error: chunkError, resetKey: "1:0" },
+  ),
+  { error: null, resetKey: "2:0" },
+  "error boundary resets automatically when openNonce changes",
+);
+assert.deepEqual(
+  deriveCitationDrawerErrorBoundaryState(
+    { resetKey: "1:1" },
+    { error: chunkError, resetKey: "1:0" },
+  ),
+  { error: null, resetKey: "1:1" },
+  "error boundary resets automatically when retryNonce increments",
+);
+assert.equal(
+  deriveCitationDrawerErrorBoundaryState(
+    { resetKey: "1:0" },
+    { error: chunkError, resetKey: "1:0" },
+  ),
+  null,
+  "error boundary keeps caught error while resetKey is unchanged",
+);
+
+let reportedBoundaryError: Error | null = null;
+const healthyChild = createElement("div", null, "loaded-drawer");
+const errorFallbackNode = createElement("div", null, "error-fallback");
+const boundaryInstance = new CitationDrawerErrorBoundary({
+  resetKey: "1:0",
+  fallback: errorFallbackNode,
+  onError: (err) => {
+    reportedBoundaryError = err;
+  },
+  children: healthyChild,
+});
+assert.equal(boundaryInstance.render(), healthyChild, "renders children when no error is caught");
+boundaryInstance.componentDidCatch(chunkError, { componentStack: "" });
+assert.equal(reportedBoundaryError, chunkError, "componentDidCatch notifies onError callback");
+boundaryInstance.state = { error: chunkError, resetKey: "1:0" };
+assert.equal(
+  boundaryInstance.render(),
+  errorFallbackNode,
+  "renders local fallback when error state is set",
+);
+
+// 9b. Synchronous loading and error shells on desktop and mobile with exact sourceLink URLs.
+const sampleCitation = {
+  course: "pharmacokinetics",
+  documentId: "formula-sheet",
+  page: 7,
+  label: "Formula sheet · p. 7",
+};
+const expectedPdfUrl = sourceLink(sampleCitation.course, {
+  documentId: sampleCitation.documentId,
+  page: 7,
+  label: sampleCitation.label,
+});
+assert.equal(expectedPdfUrl, "/api/finals/pharmacokinetics/file/formula-sheet#page=7");
+
+const desktopLoadingHtml = renderToStaticMarkup(
+  createElement(CitationDrawerShell, {
+    mode: "loading",
+    activeCitation: sampleCitation,
+    currentPage: 7,
+    openNonce: 1,
+    isDesktop: true,
+    drawerWidthPct: 48,
+    onClose: () => {},
+  }),
+);
+assert.ok(
+  desktopLoadingHtml.includes('class="desktopOverlay"') &&
+    desktopLoadingHtml.includes("--citation-drawer-width:48%") &&
+    desktopLoadingHtml.includes('class="desktopShellPane"'),
+  "desktop loading shell fills the reserved --citation-drawer-width pane",
+);
+assert.ok(
+  desktopLoadingHtml.includes('data-citation-drawer="true"') &&
+    desktopLoadingHtml.includes('data-citation-drawer-shell="loading"'),
+  "desktop loading shell marks itself with data-citation-drawer attributes",
+);
+assert.ok(
+  desktopLoadingHtml.includes("Formula sheet · p. 7") &&
+    desktopLoadingHtml.includes('role="status"') &&
+    desktopLoadingHtml.includes(`href="${expectedPdfUrl}"`) &&
+    desktopLoadingHtml.includes('aria-label="Close PDF drawer"'),
+  "desktop loading shell shows citation label, loading status, exact PDF link, and Close button",
+);
+
+const mobileLoadingHtml = renderToStaticMarkup(
+  createElement(CitationDrawerShell, {
+    mode: "loading",
+    activeCitation: sampleCitation,
+    currentPage: 7,
+    openNonce: 1,
+    isDesktop: false,
+    drawerWidthPct: 48,
+    onClose: () => {},
+  }),
+);
+assert.ok(
+  mobileLoadingHtml.includes("<dialog") &&
+    mobileLoadingHtml.includes('class="mobileDialog"') &&
+    mobileLoadingHtml.includes('aria-modal="true"') &&
+    mobileLoadingHtml.includes(`href="${expectedPdfUrl}"`) &&
+    mobileLoadingHtml.includes('aria-label="Close PDF drawer"'),
+  "mobile loading shell uses native modal dialog matching .mobileDialog with Close and PDF link",
+);
+
+const desktopErrorHtml = renderToStaticMarkup(
+  createElement(CitationDrawerShell, {
+    mode: "error",
+    activeCitation: sampleCitation,
+    currentPage: 7,
+    openNonce: 1,
+    isDesktop: true,
+    drawerWidthPct: 48,
+    onRetry: () => {},
+    onClose: () => {},
+  }),
+);
+assert.ok(
+  desktopErrorHtml.includes('data-citation-drawer-shell="error"') &&
+    desktopErrorHtml.includes('class="errorPanel"') &&
+    desktopErrorHtml.includes('role="alert"') &&
+    desktopErrorHtml.includes(">Retry<") &&
+    desktopErrorHtml.includes(">Open PDF in new tab<") &&
+    desktopErrorHtml.includes(">Close<") &&
+    desktopErrorHtml.includes(`href="${expectedPdfUrl}"`),
+  "error shell renders Retry, Open PDF in new tab (exact sourceLink URL), and Close controls",
+);
+const shellAlertIndex = desktopErrorHtml.indexOf('role="alert"');
+const shellAlertEndIndex = desktopErrorHtml.indexOf("</div>", shellAlertIndex);
+const shellRetryBtnIndex = desktopErrorHtml.indexOf(">Retry<");
+assert.ok(
+  shellAlertIndex >= 0 &&
+    shellAlertEndIndex > shellAlertIndex &&
+    shellRetryBtnIndex > shellAlertEndIndex,
+  "error shell action buttons live outside the role=alert live region",
+);
+
+const mobileErrorHtml = renderToStaticMarkup(
+  createElement(CitationDrawerShell, {
+    mode: "error",
+    activeCitation: sampleCitation,
+    currentPage: 7,
+    openNonce: 1,
+    isDesktop: false,
+    drawerWidthPct: 48,
+    onRetry: () => {},
+    onClose: () => {},
+  }),
+);
+assert.ok(
+  mobileErrorHtml.includes("<dialog") &&
+    mobileErrorHtml.includes('class="mobileDialog"') &&
+    mobileErrorHtml.includes('data-citation-drawer-shell="error"') &&
+    mobileErrorHtml.includes(">Retry<"),
+  "mobile error shell renders inside the native modal dialog with Retry control",
+);
+
+// 9c. Provider error isolation, retry recovery, focus restoration, and bundle hygiene invariants.
+const providerSource = readFileSync(
+  new URL("../components/finals/CitationDrawerProvider.tsx", import.meta.url),
+  "utf8",
+);
+const boundarySource = readFileSync(
+  new URL("../components/finals/CitationDrawerErrorBoundary.tsx", import.meta.url),
+  "utf8",
+);
+const shellSource = readFileSync(
+  new URL("../components/finals/CitationDrawerShell.tsx", import.meta.url),
+  "utf8",
+);
+assert.ok(
+  providerSource.includes("<CitationDrawerErrorBoundary") &&
+    providerSource.includes('resetKey={`${openNonce}:${retryNonce}`}') &&
+    providerSource.includes("<Suspense") &&
+    providerSource.includes('mode="loading"') &&
+    providerSource.includes('mode="error"') &&
+    providerSource.includes("onRetry={handleRetryDrawer}"),
+  "CitationDrawerProvider isolates lazy drawer with CitationDrawerErrorBoundary, Suspense loading shell, and retry handler",
+);
+assert.ok(
+  providerSource.includes("if (!latestDrawerPromiseRef.current || hasDrawerErrorRef.current)") &&
+    providerSource.includes("startDrawerLoad();") &&
+    providerSource.includes("nextPromise.catch(() => {"),
+  "CitationDrawerProvider clears failed import promises and triggers fresh import attempts on retry or subsequent opens",
+);
+assert.ok(
+  providerSource.includes("triggerRef.current") &&
+    providerSource.includes("pendingFocusRef.current") &&
+    providerSource.includes("if (trigger.isConnected) trigger.focus();"),
+  "CitationDrawerProvider preserves focus restoration when closing from loading, error, or loaded states",
+);
+assert.ok(
+  shellSource.includes("isDrawerEscapeFocus") &&
+    shellSource.includes("useNativeDialog") &&
+    shellSource.includes("wrapModalTabFocus"),
+  "CitationDrawerShell preserves desktop Escape containment and mobile dialog dismissal/focus trap",
+);
+assert.ok(
+  providerSource.includes("import.meta.env.SSR") &&
+    providerSource.includes('import("./CitationDrawer")'),
+  "CitationDrawerProvider keeps SSR guard and dynamic import for CitationDrawer",
+);
+for (const [fileName, source] of [
+  ["CitationDrawerProvider.tsx", providerSource],
+  ["CitationDrawerErrorBoundary.tsx", boundarySource],
+  ["CitationDrawerShell.tsx", shellSource],
+] as const) {
+  assert.doesNotMatch(
+    source,
+    /from\s+["'](?:pdfjs-dist|react-resizable-panels|\.\/PdfPageCanvas)["']/,
+    `${fileName} must not statically import pdfjs-dist, react-resizable-panels, or PdfPageCanvas`,
+  );
+  assert.doesNotMatch(
+    source,
+    /^import\s+(?!type\b)[^;]+from\s+["']\.\/CitationDrawer["']/m,
+    `${fileName} must not statically value-import ./CitationDrawer`,
+  );
+}
+
 console.log(
-  "Citation drawer checks passed: links, labels, page clamp/totals, tabs, focus trap, PDF conditional/range responses, streaming verification, prefix listing, streaming PDF import, LRU caching, lazy page-text gating, width presets, and page-input reset.",
+  "Citation drawer checks passed: links, labels, page clamp/totals, tabs, focus trap, PDF conditional/range responses, streaming verification, prefix listing, streaming PDF import, LRU caching, lazy page-text gating, width presets, page-input reset, error boundary isolation, retry recovery, and loading shell.",
 );
