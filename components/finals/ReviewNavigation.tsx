@@ -25,9 +25,9 @@ export function useReviewNavigation() {
   }
   return { section, filter, navigate };
 }
-export function ReviewNavigation({ section, navigate, queue, desk, historyCount, objectives }: {
-  section: ReviewSection; navigate: (section: ReviewSection) => void; queue: number; desk: number; historyCount: number | string; objectives: number;
+export function ReviewNavigation({ section, navigate, queue, desk, historyCount, objectives, loading = false }: {
+  section: ReviewSection; navigate: (section: ReviewSection) => void; queue: number | string; desk: number | string; historyCount: number | string; objectives: number | string; loading?: boolean;
 }) {
-  return <nav className={styles.nav} aria-label="Review sections">{([ ["queue", "Queue", queue], ["desk", "Study desk", desk], ["history", "History", historyCount], ["objectives", "Objectives", objectives] ] as const).map(([value, label, count]) =>
-    <button key={value} type="button" className={styles.item} aria-current={section === value ? "page" : undefined} onClick={() => navigate(value)}>{label}<span>{count}</span></button>)}</nav>;
+  return <nav className={styles.nav} aria-label="Review sections">{([ ["queue", "Queue", loading ? "—" : queue], ["desk", "Study desk", loading ? "—" : desk], ["history", "History", loading ? "—" : historyCount], ["objectives", "Objectives", objectives] ] as const).map(([value, label, count]) =>
+    <button key={value} type="button" className={styles.item} aria-current={section === value ? "page" : undefined} onClick={() => navigate(value)}>{label}<span aria-busy={loading && value !== "objectives" ? true : undefined}>{count}</span></button>)}</nav>;
 }
