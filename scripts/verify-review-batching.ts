@@ -39,6 +39,7 @@ type LoggedBatch = {
 };
 
 const rpcLog: LoggedBatch[] = [];
+let studyBatchFault: ((statements: { query: string; args: unknown[] }[]) => boolean) | null = null;
 const pg = new PGlite();
 
 const studyMigration = await readFile(
@@ -70,6 +71,12 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       url,
       queries: body.statements.map((s) => s.query),
     });
+    if (studyBatchFault?.(body.statements)) {
+      return new Response(JSON.stringify({ message: "Simulated transient study_batch error" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     const res = await pg.query<{ out: unknown }>(
       "select public.study_batch($1::jsonb) as out",
       [JSON.stringify(body.statements)],
@@ -111,8 +118,13 @@ const authState = { userId: "bench-user" };
 const bundled = await build({
   stdin: {
     contents: `
-      export { reviewQueue, startAttempt, objectiveCoverage, resultBrief, submitAttempt, setPersistentReviewFlag } from "./lib/finals/attempts";
+      export { launcherReadiness, reviewQueue, startAttempt, objectiveCoverage, resultBrief, submitAttempt, setPersistentReviewFlag } from "./lib/finals/attempts";
       export { readySets } from "./lib/finals/custom-store";
+      export { importGuestRecords } from "./lib/finals/guest-import";
+      export { importGuestDrillRecords } from "./lib/finals/guest-drill-import";
+      export { POST as importGuestExamPOST } from "./app/api/guest/import-exam/route";
+      export { signGuestExamArtifact } from "./lib/finals/guest-ai";
+      export { computeGuestCourseReadiness, guestReadinessProjection } from "./lib/finals/guest-store";
       export { runWithSubrequestBudget, subrequestCount } from "./lib/subrequest-budget";
       export { GET as finalsGET } from "./app/api/finals/[course]/route";
     `,
@@ -138,6 +150,7 @@ const bundled = await build({
               SUPABASE_URL: "https://fixture.supabase.co",
               SUPABASE_SECRET_KEY: "fixture-secret-key",
               SUPABASE_PUBLISHABLE_KEY: "fixture-publishable-key",
+              FINALS_GUEST_SIGNING_KEY: "fixture-guest-signing-key-0123456789abcdef",
             };
           `,
           loader: "js",
@@ -165,6 +178,58 @@ const bundlePath = path.join(tempDir, "bundle.mjs");
 await writeFile(bundlePath, bundled.outputFiles[0].text, "utf8");
 
 type BundleApi = {
+  launcherReadiness: (user: string) => Promise<Record<string, { due: number; latestPercent: number | null }>>;
+  importGuestRecords: (userId: string, value: unknown) => Promise<{ acknowledgedIds: string[] }>;
+  importGuestDrillRecords: (userId: string, value: unknown) => Promise<{ acknowledgedIds: string[] }>;
+  importGuestExamPOST: (request: Request) => Promise<Response>;
+  signGuestExamArtifact: (artifact: {
+    version: 1;
+    kind: "p2-finals-guest-exam";
+    id: string;
+    course: string;
+    createdAt: number;
+    title: string;
+    settings: { total: number; multipleChoice: number; calculations: number; mode: "exam" | "study"; minutes?: number; focus: { kind: "all" } | { kind: "lectures" | "objectives"; ids: string[] } };
+    questions: Question[];
+  }) => Promise<string>;
+  computeGuestCourseReadiness: (
+    records: Array<{
+      id: string;
+      course: string;
+      submittedAt: number | null;
+      updatedAt: number;
+      dueDrill: boolean;
+      flags: string[];
+      questions: { id: string; correct: boolean }[];
+    }>,
+    now?: number,
+  ) => { due: number; latestPercent: number | null } | undefined;
+  guestReadinessProjection: (item: {
+    id: string;
+    course: string;
+    kind?: "exam" | "drill" | "ai";
+    version?: string;
+    title: string;
+    mode: "exam" | "study";
+    createdAt: number;
+    updatedAt: number;
+    deadline: number | null;
+    submittedAt: number | null;
+    questions: Question[];
+    answers: Record<string, string>;
+    flags: string[];
+    checked: string[];
+    cursor: number;
+    dueDrill?: boolean;
+  }) => {
+    id: string;
+    course: string;
+    submittedAt: number | null;
+    updatedAt: number;
+    dueDrill: boolean;
+    flags: string[];
+    questions: { id: string; correct: boolean }[];
+  };
   reviewQueue: (scope: { user: string; course: string; data: CourseData }) => Promise<{
     items: { id: string; missed: boolean; flagged: boolean; attemptId: string; dueAt?: number }[];
     objectives: { id: string; correct: number; total: number }[];
@@ -657,6 +722,382 @@ try {
   assert.ok(!customExamsSrc.includes('view: "review"'), "CustomExams.tsx must not request view=review");
   assert.ok(tutorContextSrc.includes('view: "coverage"'), "tutorContext.ts must request view=coverage");
   assert.ok(!tutorContextSrc.includes('view: "review"'), "tutorContext.ts must not request view=review");
+
+  // =========================================================================
+  // 9. launcherReadiness: steady-state zero-pending executes zero replay writes
+  // =========================================================================
+  const steadyLauncherUser = "user-launcher-steady";
+  const steadyLauncherAttemptId = crypto.randomUUID();
+  await seedAttempt({
+    id: steadyLauncherAttemptId,
+    user: steadyLauncherUser,
+    version: "V1",
+    questions: v1.slice(0, 2),
+    answers: { [v1[0].id]: wrongChoice(v1[0]), [v1[1].id]: v1[1].answer! },
+    submittedAt: now - 2 * day,
+    reviewSynced: 1,
+  });
+  await seedReviewState({
+    user: steadyLauncherUser,
+    questionId: v1[0].id,
+    attemptId: steadyLauncherAttemptId,
+    missed: 1,
+    flagged: 0,
+    dueAt: now - day,
+    lastSubmissionAt: now - 2 * day,
+  });
+  // Unsubmitted draft (review_synced = 0, submitted_at IS NULL) must not trigger replay
+  await seedAttempt({
+    id: crypto.randomUUID(),
+    user: steadyLauncherUser,
+    version: "V2",
+    questions: v2.slice(0, 2),
+    answers: {},
+    submittedAt: null,
+    reviewSynced: 0,
+  });
+  const steadyLauncherRun = await measure(() => api.launcherReadiness(steadyLauncherUser));
+  assert.deepEqual(steadyLauncherRun.result[course], { due: 1, latestPercent: 50 });
+  assert.equal(steadyLauncherRun.studyBatches.length, 1, "Steady-state launcherReadiness should use 1 study_batch RPC");
+  assert.equal(steadyLauncherRun.postgrestReads.length, 0, "Steady-state launcherReadiness must not hydrate course banks");
+  assert.equal(
+    steadyLauncherRun.allQueries.some((q) => /^\s*(INSERT|UPDATE|DELETE)\b/i.test(q)),
+    false,
+    "Steady-state launcherReadiness must execute zero replay writes",
+  );
+
+  // =========================================================================
+  // 10. launcherReadiness: guest-import parity for premade, drill, and AI exams
+  // =========================================================================
+  const pkCourse = "pharmacokinetics";
+  const pkCourseData = JSON.parse(
+    await readFile(path.join(root, "data", `${pkCourse}.json`), "utf8"),
+  ) as CourseData;
+  const pkV6 = pkCourseData.exams.V6.filter((q) => q.answer && !q.fields?.length);
+
+  // 10a. Premade exam guest import -> launcherReadiness parity
+  {
+    const premadeUser = "user-launcher-premade";
+    const premadeQuestions = fullCourseData.exams.V1;
+    const mcV1 = premadeQuestions.filter((q) => q.answer && !q.fields?.length);
+    const missedQ = mcV1[0];
+    const flaggedCorrectQ = mcV1[1];
+    const submittedAt = now - 3 * 60_000;
+    const answers: Record<string, string> = Object.fromEntries(
+      premadeQuestions.map((q) => [
+        q.id,
+        q.id === missedQ.id ? wrongChoice(q) : (q.answer ?? "A"),
+      ]),
+    );
+    const flags = [flaggedCorrectQ.id];
+    const guestId = crypto.randomUUID();
+    const expectedGuest = api.computeGuestCourseReadiness([
+      api.guestReadinessProjection({
+        id: guestId,
+        course,
+        kind: "exam",
+        version: "V1",
+        title: "Practice Exam 1",
+        mode: "exam",
+        createdAt: submittedAt - 60_000,
+        updatedAt: submittedAt,
+        deadline: null,
+        submittedAt,
+        questions: premadeQuestions,
+        answers,
+        flags,
+        checked: [],
+        cursor: 0,
+      }),
+    ], now);
+    assert.ok(expectedGuest && expectedGuest.due >= 2, "Guest premade readiness must include missed and flagged questions");
+
+    const imported = await api.importGuestRecords(premadeUser, {
+      version: 1,
+      records: [{
+        id: guestId,
+        course,
+        version: "V1",
+        mode: "exam",
+        createdAt: submittedAt - 60_000,
+        updatedAt: submittedAt,
+        deadline: null,
+        submittedAt,
+        answers,
+        flags,
+        checked: [],
+        cursor: 0,
+      }],
+    });
+    assert.deepEqual(imported.acknowledgedIds, [guestId]);
+
+    const readiness = await api.launcherReadiness(premadeUser);
+    assert.deepEqual(
+      readiness[course],
+      expectedGuest,
+      "Premade guest import launcherReadiness must match guestCourseReadiness on first refresh",
+    );
+    const syncedCheck = await pg.query<{ review_synced: string | number }>(
+      "SELECT review_synced FROM study.finals_attempts WHERE user_id=$1 AND course=$2",
+      [premadeUser, course],
+    );
+    assert.equal(Number(syncedCheck.rows[0]?.review_synced), 1, "Premade attempt must be marked review_synced=1 after replay");
+  }
+
+  // 10b. Quick drill guest import -> launcherReadiness parity
+  {
+    const drillUser = "user-launcher-drill";
+    const drillQuestions = [pkV6[0], pkV6[1], pkV6[2]];
+    const submittedAt = now - 2 * 60_000;
+    const answers: Record<string, string> = {
+      [drillQuestions[0].id]: wrongChoice(drillQuestions[0]),
+      [drillQuestions[1].id]: drillQuestions[1].answer!,
+      [drillQuestions[2].id]: drillQuestions[2].answer!,
+    };
+    const flags = [drillQuestions[1].id];
+    const guestId = crypto.randomUUID();
+    const expectedGuest = api.computeGuestCourseReadiness([
+      api.guestReadinessProjection({
+        id: guestId,
+        course: pkCourse,
+        kind: "drill",
+        title: "Quick drill",
+        mode: "study",
+        createdAt: submittedAt - 30_000,
+        updatedAt: submittedAt,
+        deadline: null,
+        submittedAt,
+        questions: drillQuestions,
+        answers,
+        flags,
+        checked: drillQuestions.map((q) => q.id),
+        cursor: 2,
+      }),
+    ], now);
+    assert.deepEqual(expectedGuest, { due: 2, latestPercent: 67 });
+
+    const imported = await api.importGuestDrillRecords(drillUser, {
+      version: 1,
+      records: [{
+        id: guestId,
+        course: pkCourse,
+        kind: "catalog",
+        title: "Quick drill",
+        mode: "study",
+        createdAt: submittedAt - 30_000,
+        updatedAt: submittedAt,
+        deadline: null,
+        submittedAt,
+        questionIds: drillQuestions.map((q) => q.id),
+        answers,
+        flags,
+        checked: drillQuestions.map((q) => q.id),
+        cursor: 2,
+      }],
+    });
+    assert.deepEqual(imported.acknowledgedIds, [guestId]);
+
+    const readiness = await api.launcherReadiness(drillUser);
+    assert.deepEqual(
+      readiness[pkCourse],
+      expectedGuest,
+      "Quick drill guest import launcherReadiness must match guestCourseReadiness on first refresh",
+    );
+  }
+
+  // 10c. AI exam guest import -> launcherReadiness parity
+  {
+    const aiUser = "user-launcher-ai";
+    authState.userId = aiUser;
+    const validObjectiveId = pkCourseData.objectives[0].id;
+    const aiQuestions: Question[] = Array.from({ length: 10 }, (_, idx) => ({
+      ...pkV6[idx],
+      id: `custom-ai-q-${idx + 1}`,
+      number: idx + 1,
+      objectiveIds: [validObjectiveId],
+    }));
+    const artifactId = crypto.randomUUID();
+    const guestAttemptId = crypto.randomUUID();
+    const submittedAt = now - 60_000;
+    const answers: Record<string, string> = Object.fromEntries(
+      aiQuestions.map((q, idx) => [q.id, idx < 3 ? wrongChoice(q) : q.answer!]),
+    );
+    const flags = [aiQuestions[4].id];
+    const expectedGuest = api.computeGuestCourseReadiness([
+      api.guestReadinessProjection({
+        id: guestAttemptId,
+        course: pkCourse,
+        kind: "ai",
+        title: "Guest AI Final",
+        mode: "exam",
+        createdAt: submittedAt - 30_000,
+        updatedAt: submittedAt,
+        deadline: null,
+        submittedAt,
+        questions: aiQuestions,
+        answers,
+        flags,
+        checked: [],
+        cursor: 9,
+      }),
+    ], now);
+    assert.deepEqual(expectedGuest, { due: 4, latestPercent: 70 });
+
+    const signedArtifact = await api.signGuestExamArtifact({
+      version: 1,
+      kind: "p2-finals-guest-exam",
+      id: artifactId,
+      course: pkCourse,
+      createdAt: submittedAt - 45_000,
+      title: "Guest AI Final",
+      settings: { total: 10, multipleChoice: 10, calculations: 0, mode: "exam", minutes: 30, focus: { kind: "all" } },
+      questions: aiQuestions,
+    });
+    const req = new Request("http://localhost/api/guest/import-exam", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost",
+        "Sec-Fetch-Site": "same-origin",
+      },
+      body: JSON.stringify({
+        artifact: signedArtifact,
+        attempts: [{
+          id: guestAttemptId,
+          guestAIId: artifactId,
+          mode: "exam",
+          createdAt: submittedAt - 30_000,
+          updatedAt: submittedAt,
+          deadline: null,
+          submittedAt,
+          answers,
+          flags,
+          checked: [],
+          cursor: 9,
+        }],
+      }),
+    });
+    const res = await api.importGuestExamPOST(req);
+    assert.equal(res.status, 201, `Expected 201 from import-exam, got ${res.status}: ${await res.clone().text()}`);
+    authState.userId = "bench-user";
+
+    const readiness = await api.launcherReadiness(aiUser);
+    assert.deepEqual(
+      readiness[pkCourse],
+      expectedGuest,
+      "AI exam guest import launcherReadiness must match guestCourseReadiness on first refresh",
+    );
+  }
+
+  // =========================================================================
+  // 11. launcherReadiness: legacy review_synced=0 + pending review_synced=2 reconciliation
+  // =========================================================================
+  {
+    const crossDeviceUser = "user-launcher-cross-device";
+    await seedAttempt({
+      id: crypto.randomUUID(),
+      user: crossDeviceUser,
+      questions: [{ ...v1[0], id: "legacy-q-1" }],
+      answers: { "legacy-q-1": wrongChoice(v1[0]) },
+      submittedAt: now - 3 * day,
+      reviewSynced: 0,
+      snapshot: true,
+    });
+    await seedAttempt({
+      id: crypto.randomUUID(),
+      user: crossDeviceUser,
+      questions: [{ ...v1[1], id: "pending-q-2" }],
+      answers: { "pending-q-2": wrongChoice(v1[1]) },
+      submittedAt: now - 2 * day,
+      reviewSynced: 2,
+      snapshot: true,
+    });
+    const readiness = await api.launcherReadiness(crossDeviceUser);
+    assert.deepEqual(readiness[course], { due: 2, latestPercent: 0 });
+  }
+
+  // =========================================================================
+  // 12. launcherReadiness: transient replay failure in one course preserves unaffected courses & latest scores
+  // =========================================================================
+  {
+    const faultUser = "user-launcher-fault";
+    await seedAttempt({
+      id: crypto.randomUUID(),
+      user: faultUser,
+      questions: [v1[0], v1[1]],
+      answers: { [v1[0].id]: wrongChoice(v1[0]), [v1[1].id]: v1[1].answer! },
+      submittedAt: now - 2 * day,
+      reviewSynced: 2,
+      snapshot: true,
+    });
+    const pkAttemptId = crypto.randomUUID();
+    const pkState = {
+      questionIds: [pkV6[0].id, pkV6[1].id],
+      answers: { [pkV6[0].id]: wrongChoice(pkV6[0]), [pkV6[1].id]: pkV6[1].answer! },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      requiredFields: { [pkV6[0].id]: [], [pkV6[1].id]: [] },
+      snapshot: [pkV6[0], pkV6[1]],
+    };
+    await pg.query(
+      `INSERT INTO study.finals_attempts
+        (id, user_id, course, version, custom_exam_id, title, mode, created_at, updated_at, deadline, submitted_at, score, state, review_synced)
+       VALUES ($1,$2,$3,NULL,NULL,'PK Drill','study',$4,$4,NULL,$4,1,$5,2)`,
+      [pkAttemptId, faultUser, pkCourse, now - day, JSON.stringify(pkState)],
+    );
+
+    studyBatchFault = (statements) =>
+      statements.some((s) => s.query.includes("review_synced=2") && s.args.includes(pkCourse));
+    try {
+      const readiness = await api.launcherReadiness(faultUser);
+      assert.deepEqual(readiness[course], { due: 1, latestPercent: 50 }, "Unaffected course must still reconcile due count");
+      assert.deepEqual(readiness[pkCourse], { due: 0, latestPercent: 50 }, "Failed course must still return its latest score");
+    } finally {
+      studyBatchFault = null;
+    }
+    // Subsequent load recovers cleanly once the transient error clears
+    const recovered = await api.launcherReadiness(faultUser);
+    assert.deepEqual(recovered[pkCourse], { due: 1, latestPercent: 50 }, "Failed course must recover on next launcherReadiness");
+  }
+
+  // =========================================================================
+  // 13. launcherReadiness: backlog > historyPageSize (16) replays 1 bounded page per load
+  // =========================================================================
+  {
+    const backlogUser = "user-launcher-backlog";
+    for (let i = 0; i < 20; i++) {
+      const q = { ...v1[0], id: `backlog-q-${i}` };
+      await seedAttempt({
+        id: crypto.randomUUID(),
+        user: backlogUser,
+        questions: [q],
+        answers: { [q.id]: wrongChoice(q) },
+        submittedAt: now - (30 - i) * 60_000,
+        reviewSynced: 2,
+        snapshot: true,
+      });
+    }
+    const firstPass = await api.launcherReadiness(backlogUser);
+    assert.deepEqual(
+      firstPass[course],
+      { due: 16, latestPercent: 0 },
+      "First launcherReadiness pass must replay exactly one historyPageSize (16) page",
+    );
+    const remainingAfterFirst = await pg.query<{ pending: string | number }>(
+      "SELECT COUNT(*) AS pending FROM study.finals_attempts WHERE user_id=$1 AND course=$2 AND review_synced=2",
+      [backlogUser, course],
+    );
+    assert.equal(Number(remainingAfterFirst.rows[0]?.pending), 4, "4 attempts must remain pending after first bounded page");
+
+    const secondPass = await api.launcherReadiness(backlogUser);
+    assert.deepEqual(secondPass[course], { due: 20, latestPercent: 0 }, "Second launcherReadiness pass must finish remaining 4 attempts");
+    const remainingAfterSecond = await pg.query<{ pending: string | number }>(
+      "SELECT COUNT(*) AS pending FROM study.finals_attempts WHERE user_id=$1 AND course=$2 AND review_synced=2",
+      [backlogUser, course],
+    );
+    assert.equal(Number(remainingAfterSecond.rows[0]?.pending), 0, "Zero attempts should remain pending after second pass");
+  }
 
   // Print benchmark summary
   console.log("Review batching & coverage benchmark (steady-state PostgREST RPCs via subrequestCount()):");

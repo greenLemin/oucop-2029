@@ -1,6 +1,6 @@
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
-import { activeCourses, drillPool, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseBank, loadCourseExam, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, reviewQuestion, versionTitle } from "./catalog";
+import { activeCourses, drillPool, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseBank, loadCourseExam, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, reviewQuestion, runWithCatalogRequestScope, versionTitle } from "./catalog";
 import { calculationDrill, calculationDrillCapabilities } from "./calculation-templates";
 import { db, FinalsError } from "./db";
 import { readySet, readySets } from "./custom-store";
@@ -239,30 +239,82 @@ export async function latestLauncherPractice(user: string) {
   return course ? { course: course.id, courseTitle: course.title, attempt: await summary(row, course.id, course.data), serverTime: Date.now() } : null;
 }
 
+function dueReadinessStatement(user: string, ids: string[], now: number) {
+  const placeholders = ids.map(() => "?").join(", ");
+  return db().prepare(`SELECT course, COUNT(*) AS due FROM finals_review_state
+    WHERE user_id=? AND course IN (${placeholders}) AND due_at IS NOT NULL AND due_at<=?
+    GROUP BY course`)
+    .bind(user, ...ids, now);
+}
+
+async function reconcileLauncherReviewCourse(user: string, courseId: string): Promise<boolean> {
+  const course = findCourse(courseId);
+  if (!course) return false;
+  const scope: Scope = { user, course: course.id, data: course.data, customOnly: course.customOnly };
+  try {
+    const [correctionRows, pendingRows, legacyRows] = await db().batch([
+      questionCorrectionsStatement(scope),
+      pendingReviewAttemptsStatement(scope),
+      legacyReviewAttemptsStatement(scope),
+    ]);
+    const pending = pendingRows.results as unknown as PendingAttempt[];
+    const legacy = legacyRows.results as unknown as PendingAttempt[];
+    if (!pending.length && !legacy.length) return false;
+    const corrections = correctionsMap(correctionRows.results as unknown as ActiveCorrection[]);
+    const loader = new ReviewLoader(scope, corrections);
+    await importReviewHistory(scope, loader, { pending, legacy });
+    return true;
+  } catch (error) {
+    console.error("launcher_readiness_replay_error", {
+      course: courseId,
+      message: error instanceof Error ? error.message : String(error),
+    });
+    return false;
+  }
+}
+
 export async function launcherReadiness(user: string): Promise<Record<string, CourseReadiness>> {
   const ids = activeCourses.map(({ id }) => id);
   if (!ids.length) return {};
   const placeholders = ids.map(() => "?").join(", ");
-  const now = Date.now();
-  const [dueRows, latestRows] = await Promise.all([
-    db().prepare(`SELECT course, COUNT(*) AS due FROM finals_review_state
-      WHERE user_id=? AND course IN (${placeholders}) AND due_at IS NOT NULL AND due_at<=?
-      GROUP BY course`)
-      .bind(user, ...ids, now).all<{ course: string; due: number | string }>(),
+  const [initialDueRows, latestRows, pendingCourses] = await db().batch([
+    dueReadinessStatement(user, ids, Date.now()),
     db().prepare(`SELECT course, score, state FROM (
       SELECT course, score, state, ROW_NUMBER() OVER (
         PARTITION BY course ORDER BY submitted_at DESC, id DESC
       ) AS rank FROM finals_attempts
       WHERE user_id=? AND submitted_at IS NOT NULL AND score IS NOT NULL AND course IN (${placeholders})
     ) AS latest WHERE rank=1`)
-      .bind(user, ...ids).all<{ course: string; score: number | string; state: string }>(),
+      .bind(user, ...ids),
+    db().prepare(`SELECT DISTINCT course FROM finals_attempts
+      WHERE user_id=? AND course IN (${placeholders}) AND review_synced IN (0, 2) AND submitted_at IS NOT NULL`)
+      .bind(user, ...ids),
   ]);
+  let dueResults = initialDueRows.results as unknown as Array<{ course: string; due: number | string }>;
+  const latestResults = latestRows.results as unknown as Array<{ course: string; score: number | string; state: string }>;
+  const pendingCourseIds = (pendingCourses.results as unknown as Array<{ course: string }>).map(({ course }) => course);
+
+  if (pendingCourseIds.length) {
+    await runWithCatalogRequestScope(() =>
+      Promise.all(pendingCourseIds.map((courseId) => reconcileLauncherReviewCourse(user, courseId))),
+    );
+    const refreshedDue = await dueReadinessStatement(user, ids, Date.now())
+      .all<{ course: string; due: number | string }>()
+      .catch((error) => {
+        console.error("launcher_readiness_due_refresh_error", {
+          message: error instanceof Error ? error.message : String(error),
+        });
+        return null;
+      });
+    if (refreshedDue) dueResults = refreshedDue.results;
+  }
+
   const readiness: Record<string, CourseReadiness> = {};
-  for (const row of dueRows.results) {
+  for (const row of dueResults) {
     const due = Number(row.due) || 0;
     if (due > 0) readiness[row.course] = { due, latestPercent: null };
   }
-  for (const row of latestRows.results) {
+  for (const row of latestResults) {
     let total = 0;
     try {
       const state = JSON.parse(row.state) as Partial<AttemptState>;
