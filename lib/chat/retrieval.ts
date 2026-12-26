@@ -9,6 +9,10 @@ import { askTerms, excerpt, ftsTerms } from "@/lib/finals/evidence";
 import { sourceLink } from "@/lib/finals/links";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
+  MAIN_TURN_RESERVE,
+  remainingSubrequests,
+} from "@/lib/subrequest-budget";
+import {
   auxiliaryEffort,
   type ChatModel,
   type VerifiedEmbedding,
@@ -47,7 +51,8 @@ type Candidate = {
   text: string;
 };
 export type ContextSource = Citation & { text: string };
-const nativeBudget = 10 * 1024 * 1024;
+export const NATIVE_MEDIA_BUDGET = 4 * 1024 * 1024;
+const nativeBudget = NATIVE_MEDIA_BUDGET;
 const vectorWidth = 256;
 // Deterministic fair cap: SQL ranks shards per attachment and orders by
 // (shard_rank, ordinal, attachment_id, object_key); selectDeterministicVectorShards
@@ -200,21 +205,81 @@ function scoreTerms(text: string, terms: string[]) {
   );
 }
 
+async function readBoundedBytes(
+  stream: {
+    body?: ReadableStream<Uint8Array> | null;
+    bytes?: () => Promise<Uint8Array>;
+  },
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  if (stream.body && typeof stream.body.getReader === "function") {
+    const reader = stream.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          throw new FinalsError(
+            "This media exceeds the verified 4 MiB provider input size. Attach a smaller clip or image.",
+            413,
+          );
+        }
+        chunks.push(value);
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+    if (chunks.length === 1) return chunks[0];
+    const combined = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return combined;
+  }
+  if (typeof stream.bytes !== "function") {
+    throw new FinalsError("This attachment is unavailable.", 404);
+  }
+  const bytes = await stream.bytes();
+  signal.throwIfAborted();
+  if (bytes.byteLength > maxBytes) {
+    throw new FinalsError(
+      "This media exceeds the verified 4 MiB provider input size. Attach a smaller clip or image.",
+      413,
+    );
+  }
+  return bytes;
+}
+
 async function toMedia(
   attachment: Attachment,
   signal: AbortSignal,
+  maxBytes = nativeBudget,
 ): Promise<ChatContent> {
   const kind = mediaKind(attachment);
-  if (!kind || attachment.size > nativeBudget)
+  if (!kind || attachment.size > maxBytes)
     throw new FinalsError(
-      "This media exceeds the verified 10 MiB provider input size. Attach a smaller clip or image.",
+      "This media exceeds the verified 4 MiB provider input size. Attach a smaller clip or image.",
       413,
     );
   const stream = await bucket().get(attachment.object_key);
   signal.throwIfAborted();
-  if (!stream || stream.size > nativeBudget)
+  if (!stream)
     throw new FinalsError("This attachment is unavailable.", 404);
-  const bytes = await stream.bytes();
+  if (stream.size > maxBytes)
+    throw new FinalsError(
+      "This media exceeds the verified 4 MiB provider input size. Attach a smaller clip or image.",
+      413,
+    );
+  const bytes = await readBoundedBytes(stream, maxBytes, signal);
   signal.throwIfAborted();
   const mime = /\.(jpe?g)$/i.test(attachment.name)
     ? "image/jpeg"
@@ -227,15 +292,9 @@ async function toMedia(
           : /\.webm$/i.test(attachment.name)
             ? "video/webm"
             : "video/mp4";
-  const parts = [];
-  // Convert in aligned blocks to avoid one giant argument array and keep Base64 padding at the end.
-  for (let i = 0; i < bytes.length; i += 24_576) {
-    parts.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 24_576))));
-  }
-  const url = "data:" + mime + ";base64," + parts.join("");
   return kind === "image"
-    ? { type: "image_url", image_url: { url } }
-    : { type: "video_url", video_url: { url } };
+    ? { type: "image_url", image_url: { media: { mime, bytes } } }
+    : { type: "video_url", video_url: { media: { mime, bytes } } };
 }
 
 function vector(values: number[]) {
@@ -864,18 +923,50 @@ export async function retrieveContext(input: {
         input.onStatus(attachment.name + " is awaiting searchable text.");
       continue;
     }
-    if (attachment.size + mediaBytes > nativeBudget) {
+    const remainingMediaBytes = nativeBudget - mediaBytes;
+    if (attachment.size > remainingMediaBytes) {
       if (explicitlySelected)
         throw new FinalsError(
-          "Attached media exceeds the 10 MiB combined provider limit. Remove a file or upload a smaller clip.",
+          "Attached media exceeds the 4 MiB combined provider limit. Remove a file or upload a smaller clip.",
           413,
         );
       continue;
     }
+    const native = input.model.media.includes(kind);
+    const preprocessors = native
+      ? []
+      : (kind === "image"
+          ? ["qwen-flash", "qwen-small", "minimax", "deepseek"]
+          : ["qwen-flash", "qwen-small", "minimax"]
+        ).flatMap((key) =>
+          input.models.filter(
+            (model) =>
+              model.key === key &&
+              model.status === "verified" &&
+              model.media.includes(kind),
+          ),
+        );
+    if (!native && !preprocessors.length) {
+      if (explicitlySelected)
+        throw new FinalsError(
+          "Media processing is unavailable. Choose a verified compatible model or remove this media.",
+          503,
+        );
+      continue;
+    }
+    const requiredSubrequests = native ? 1 : 2;
+    if (remainingSubrequests(MAIN_TURN_RESERVE) < requiredSubrequests) {
+      if (explicitlySelected)
+        throw new FinalsError(
+          "Media processing is unavailable because this turn is low on request budget. Choose a verified compatible model or remove this media.",
+          503,
+        );
+      continue;
+    }
+    const part = await toMedia(attachment, signal, remainingMediaBytes);
     mediaBytes += attachment.size;
-    const part = await toMedia(attachment, signal);
     const { href } = fileLink(thread, attachment, undefined, input.course);
-    if (input.model.media.includes(kind)) {
+    if (native) {
       mediaParts.push(
         { type: "text", text: "Attached source: " + attachment.name },
         part,
@@ -889,21 +980,10 @@ export async function retrieveContext(input: {
       });
       continue;
     }
-    const order =
-      kind === "image"
-        ? ["qwen-flash", "qwen-small", "minimax", "deepseek"]
-        : ["qwen-flash", "qwen-small", "minimax"];
-    const preprocessors = order.flatMap((key) =>
-      input.models.filter(
-        (model) =>
-          model.key === key &&
-          model.status === "verified" &&
-          model.media.includes(kind),
-      ),
-    );
     let description = "";
     for (const [index, preprocessor] of preprocessors.entries()) {
       signal.throwIfAborted();
+      if (remainingSubrequests(MAIN_TURN_RESERVE) <= 0) break;
       const remaining = preprocessingDeadline - Date.now();
       if (remaining <= 0) break;
       const timeout = Math.min(27_000, Math.ceil(remaining / (preprocessors.length - index)));
@@ -915,6 +995,7 @@ export async function retrieveContext(input: {
             alias: preprocessor.alias,
             effort: auxiliaryEffort(preprocessor),
             includeUsage: preprocessor.includeUsage,
+            subrequestReserve: MAIN_TURN_RESERVE,
             signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]),
             maxTokens: 2300,
             messages: [

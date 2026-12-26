@@ -123,6 +123,7 @@ type FixtureState = {
   releaseIndexEmbedding?: () => void;
   failIndexEmbedding: boolean;
   lastIndexEmbeddingSignal?: AbortSignal | null;
+  savedCheckpoints: { id: string; messageId: string; summary: string; inputTokens: number; createdAt: number }[];
 };
 
 const state: FixtureState = {
@@ -158,6 +159,7 @@ const state: FixtureState = {
   indexEmbeddingStarted: 0,
   failIndexEmbedding: false,
   lastIndexEmbeddingSignal: null,
+  savedCheckpoints: [],
 };
 
 function makeR2Bucket() {
@@ -543,6 +545,18 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     });
     return ok([], 1);
   }
+  if (sql.startsWith("INSERT INTO chat_checkpoints")) {
+    const [id, , , messageId, payload, createdAt] = args;
+    const parsed = JSON.parse(String(payload)) as { summary: string; inputTokens: number };
+    state.savedCheckpoints.push({
+      id: String(id),
+      messageId: String(messageId),
+      summary: parsed.summary,
+      inputTokens: parsed.inputTokens,
+      createdAt: Number(createdAt),
+    });
+    return ok([], 1);
+  }
   if (sql.startsWith("INSERT INTO chat_quizzes")) return ok([], 1);
   if (sql.startsWith("INSERT INTO chat_history_vectors")) {
     state.historyIndexWrites++;
@@ -696,11 +710,20 @@ const bundled = await build({
       export { database } from './db/index';
       export { clearCapabilityCache } from './lib/chat/models';
       export { manifestDigest } from './lib/finals/corpus';
-      export { selectDeterministicVectorShards } from './lib/chat/retrieval';
+      export { selectDeterministicVectorShards, retrieveContext, NATIVE_MEDIA_BUDGET } from './lib/chat/retrieval';
+      export { fitContext } from './lib/chat/context';
+      export {
+        streamCompletion,
+        collectCompletion,
+        ProviderError,
+        createJsonBody,
+        encodeBase64Chunk,
+      } from './lib/chat/provider';
       export { admitProviderCall, releaseProviderCall } from './lib/finals/ai-admission';
       export {
         runWithSubrequestBudget,
         subrequestCount,
+        remainingSubrequests,
         trackSubrequest,
         heartbeatDelayMs,
         replayDelayMs,
@@ -712,6 +735,8 @@ const bundled = await build({
         TURN_TIMEOUT_MS,
         CANCELLATION_RESERVE,
         CANCELLATION_MAX_LATENCY_MS,
+        POST_STREAM_RESERVE,
+        MAIN_TURN_RESERVE,
       } from './lib/subrequest-budget';
     `,
     resolveDir: process.cwd(),
@@ -776,12 +801,21 @@ try {
     getMessage,
     manifestDigest,
     selectDeterministicVectorShards,
+    retrieveContext,
+    NATIVE_MEDIA_BUDGET,
+    fitContext,
+    streamCompletion,
+    collectCompletion,
+    ProviderError,
+    createJsonBody,
+    encodeBase64Chunk,
     admitProviderCall,
     releaseProviderCall,
     database,
     clearCapabilityCache,
     runWithSubrequestBudget,
     subrequestCount,
+    remainingSubrequests,
     trackSubrequest,
     heartbeatDelayMs,
     replayDelayMs,
@@ -793,6 +827,8 @@ try {
     TURN_TIMEOUT_MS,
     CANCELLATION_RESERVE,
     CANCELLATION_MAX_LATENCY_MS,
+    POST_STREAM_RESERVE,
+    MAIN_TURN_RESERVE,
   } = chat as {
     startRun(request: Request, owner: string, threadId: string, options: Record<string, unknown>, tutor?: Record<string, unknown>): Promise<Response>;
     beginRun(owner: string, threadId: string, input: Record<string, unknown>, existingThread?: unknown, tier?: string, beforeWrite?: () => Promise<void>): Promise<unknown>;
@@ -801,12 +837,21 @@ try {
     getMessage(thread: string, id: string): Promise<{ id: string; text: string; status: string }>;
     manifestDigest(data: unknown): Promise<string>;
     selectDeterministicVectorShards<T>(shards: readonly T[], limit?: number): T[];
+    retrieveContext(input: Record<string, unknown>): Promise<{ evidence: unknown[]; mediaParts: unknown[]; mediaBytes: number; history: string[]; semantic: boolean }>;
+    NATIVE_MEDIA_BUDGET: number;
+    fitContext(options: Record<string, unknown>): Promise<{ messages: unknown[]; estimatedInput: number; mediaTokens: number }>;
+    streamCompletion(input: Record<string, unknown>): Promise<{ finish: string; tokens: number; reasoningEvents: number }>;
+    collectCompletion(input: Record<string, unknown>, maximum?: number): Promise<string>;
+    ProviderError: new (code: string, status?: number) => Error & { code: string; status?: number };
+    createJsonBody(payload: unknown): { body: string | ReadableStream<Uint8Array>; duplex?: "half" };
+    encodeBase64Chunk(bytes: Uint8Array): Uint8Array;
     admitProviderCall(input: { user: string; pool: string; clientIp?: string }): Promise<string>;
     releaseProviderCall(callId: string): Promise<void>;
     database(): unknown;
     clearCapabilityCache(): void;
     runWithSubrequestBudget<T>(fn: () => T): T;
     subrequestCount(): number;
+    remainingSubrequests(reserve?: number): number;
     trackSubrequest(count?: number): void;
     heartbeatDelayMs(input: { elapsedMs: number; available: number; ticks: number }): number | undefined;
     replayDelayMs(input: { elapsedMs: number; available: number; polls: number }): number | undefined;
@@ -818,6 +863,8 @@ try {
     TURN_TIMEOUT_MS: number;
     CANCELLATION_RESERVE: number;
     CANCELLATION_MAX_LATENCY_MS: number;
+    POST_STREAM_RESERVE: number;
+    MAIN_TURN_RESERVE: number;
   };
 
   const encoder = new TextEncoder();
@@ -3083,6 +3130,588 @@ try {
           stmts.some((sql) => sql.startsWith("SELECT id,parent_id AS parentId,role,text,status,citations,usage,quiz_eligible,payload FROM chat_messages")),
         );
         assert.equal(quizGetMessageBatches.length, 0, "quiz turn must not call getMessage");
+      }
+
+      // 14. Provider fetchWithRetry: never retries 5xx, gates 429 & pre-connect retries on remainingSubrequests().
+      {
+        const retrySignal = new AbortController().signal;
+        for (const status of [500, 502, 503, 504]) {
+          let attempts = 0;
+          globalThis.fetch = (async () => {
+            attempts++;
+            return new Response(JSON.stringify({ error: "upstream" }), {
+              status,
+              headers: { "Content-Type": "application/json" },
+            });
+          }) as typeof fetch;
+          await runWithSubrequestBudget(async () => {
+            await assert.rejects(
+              () =>
+                streamCompletion({
+                  key: "fixture-key",
+                  alias: "DeepSeek V4 Flash 1017",
+                  effort: "low",
+                  signal: retrySignal,
+                  messages: [{ role: "user", content: "hi" }],
+                }),
+              (error: unknown) =>
+                error instanceof ProviderError && error.status === status,
+              `HTTP ${status} must fail with ProviderError`,
+            );
+            assert.equal(attempts, 1, `HTTP ${status} must never be retried`);
+            assert.equal(subrequestCount(), 1);
+          });
+        }
+
+        // 14b. HTTP 429 retries when budget allows, and stops when remainingSubrequests(reserve) reaches 0.
+        {
+          let attempts = 0;
+          globalThis.fetch = (async () => {
+            attempts++;
+            if (attempts === 1) {
+              return new Response("rate limited", {
+                status: 429,
+                headers: { "Retry-After": "0" },
+              });
+            }
+            return new Response(sse([{ content: "Recovered", finish: "stop" }]), {
+              status: 200,
+              headers: { "Content-Type": "text/event-stream" },
+            });
+          }) as typeof fetch;
+          await runWithSubrequestBudget(async () => {
+            const text = await collectCompletion({
+              key: "fixture-key",
+              alias: "DeepSeek V4 Flash 1017",
+              effort: "low",
+              signal: retrySignal,
+              messages: [{ role: "user", content: "hi" }],
+            });
+            assert.equal(text, "Recovered");
+            assert.equal(attempts, 2, "429 should retry once when subrequest budget allows");
+          });
+
+          // Exhaust budget so only 1 retry fits above POST_STREAM_RESERVE (48 - 5 = 43).
+          attempts = 0;
+          globalThis.fetch = (async () => {
+            attempts++;
+            return new Response("rate limited", {
+              status: 429,
+              headers: { "Retry-After": "0" },
+            });
+          }) as typeof fetch;
+          await runWithSubrequestBudget(async () => {
+            // Start at 41: initial attempt -> 42 (remaining(5) = 1 > 0 -> retry), retry -> 43 (remaining(5) = 0 -> stop).
+            trackSubrequest(SUBREQUEST_TARGET - POST_STREAM_RESERVE - 2);
+            await assert.rejects(
+              () =>
+                streamCompletion({
+                  key: "fixture-key",
+                  alias: "DeepSeek V4 Flash 1017",
+                  effort: "low",
+                  signal: retrySignal,
+                  messages: [{ role: "user", content: "hi" }],
+                }),
+              (error: unknown) =>
+                error instanceof ProviderError && error.status === 429,
+            );
+            assert.equal(attempts, 2, "429 retries must stop when remainingSubrequests(POST_STREAM_RESERVE) reaches 0");
+            assert.equal(remainingSubrequests(POST_STREAM_RESERVE), 0);
+            assert.ok(subrequestCount() <= SUBREQUEST_TARGET - POST_STREAM_RESERVE);
+          });
+        }
+
+        // 14c. Pre-connect transport errors retry within budget; post-dispatch errors never retry.
+        {
+          let attempts = 0;
+          globalThis.fetch = (async () => {
+            attempts++;
+            const err = Object.assign(new TypeError("fetch failed"), {
+              cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }),
+            });
+            throw err;
+          }) as typeof fetch;
+          await runWithSubrequestBudget(async () => {
+            // Only enough budget for 1 attempt (0 retries above POST_STREAM_RESERVE).
+            trackSubrequest(SUBREQUEST_TARGET - POST_STREAM_RESERVE - 1);
+            await assert.rejects(
+              () =>
+                streamCompletion({
+                  key: "fixture-key",
+                  alias: "DeepSeek V4 Flash 1017",
+                  effort: "low",
+                  signal: retrySignal,
+                  messages: [{ role: "user", content: "hi" }],
+                }),
+            );
+            assert.equal(attempts, 1, "pre-connect retry must stop when budget is exhausted");
+          });
+
+          attempts = 0;
+          globalThis.fetch = (async () => {
+            attempts++;
+            throw new Error("socket closed after request sent");
+          }) as typeof fetch;
+          await runWithSubrequestBudget(async () => {
+            await assert.rejects(
+              () =>
+                streamCompletion({
+                  key: "fixture-key",
+                  alias: "DeepSeek V4 Flash 1017",
+                  effort: "low",
+                  signal: retrySignal,
+                  messages: [{ role: "user", content: "hi" }],
+                }),
+            );
+            assert.equal(attempts, 1, "post-dispatch transport error must never be retried");
+          });
+        }
+      }
+
+      // 15. Media preprocessing guards halt before exhausting MAIN_TURN_RESERVE across attachments and fallback models.
+      {
+        const mediaThreadId = "thread-media-budget";
+        seedThread(owner, mediaThreadId);
+        const savedAttachments = state.attachments.slice();
+        const savedR2Gets = state.r2Gets.slice();
+        try {
+          const smallBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+          const mediaFiles: AttachmentState[] = [
+            {
+              id: "att-img-1",
+              thread_id: mediaThreadId,
+              user_id: owner,
+              name: "slide-1.png",
+              mime_type: "image/png",
+              object_key: "media/slide-1.png",
+              size: smallBytes.byteLength,
+              status: "ready",
+            },
+            {
+              id: "att-img-2",
+              thread_id: mediaThreadId,
+              user_id: owner,
+              name: "slide-2.png",
+              mime_type: "image/png",
+              object_key: "media/slide-2.png",
+              size: smallBytes.byteLength,
+              status: "ready",
+            },
+          ];
+          state.bucket.set("media/slide-1.png", {
+            size: smallBytes.byteLength,
+            async bytes() { return smallBytes; },
+          });
+          state.bucket.set("media/slide-2.png", {
+            size: smallBytes.byteLength,
+            async bytes() { return smallBytes; },
+          });
+          state.attachments = mediaFiles;
+
+          let preprocessorCalls = 0;
+          globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+            const urlString = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+            if (urlString.includes("/chat/completions")) {
+              preprocessorCalls++;
+              return new Response(JSON.stringify({ error: "busy" }), {
+                status: 503,
+                headers: { "Content-Type": "application/json" },
+              });
+            }
+            return baseFetch(input, init);
+          }) as typeof fetch;
+
+          const textOnlyModel = {
+            key: "glm",
+            alias: "GLM 5.3",
+            label: "GLM 5.3",
+            context: 1_048_576,
+            efforts: ["low", "high", "max"],
+            defaultEffort: "max",
+            media: [],
+            status: "verified",
+            includeUsage: true,
+          };
+          const fallbackModels = [
+            textOnlyModel,
+            { ...textOnlyModel, key: "qwen-flash", alias: "Qwen3.8 Flash Next", label: "Qwen3.8 Flash Next", media: ["image", "video"] },
+            { ...textOnlyModel, key: "qwen-small", alias: "Qwen3.8-27B (small)", label: "Qwen3.8 27B", media: ["image", "video"] },
+            { ...textOnlyModel, key: "minimax", alias: "Minimax M3.1", label: "MiniMax M3.1 Flash", media: ["image", "video"] },
+            { ...textOnlyModel, key: "deepseek", alias: "DeepSeek V4 Flash 1017", label: "DeepSeek V4.1 Flash 1017", media: ["image"] },
+          ];
+
+          // Pre-consume budget so only 3 subrequests remain above MAIN_TURN_RESERVE:
+          // Attachment 1 uses 1 R2 get + at most 2 fallback attempts (stopping before 3rd & 4th fallbacks and never starting attachment 2).
+          state.r2Gets = [];
+          await runWithSubrequestBudget(async () => {
+            trackSubrequest(SUBREQUEST_TARGET - MAIN_TURN_RESERVE - 3);
+            await assert.rejects(
+              () =>
+                retrieveContext({
+                  owner,
+                  thread: mediaThreadId,
+                  query: "What is on these slides?",
+                  history: [],
+                  attachments: ["att-img-1", "att-img-2"],
+                  preloadedAttachments: mediaFiles,
+                  sourceIds: [],
+                  evidenceOnly: true,
+                  credential: "fixture-key",
+                  embedding: undefined,
+                  model: textOnlyModel,
+                  models: fallbackModels,
+                  signal: new AbortController().signal,
+                  onStatus() {},
+                }),
+              (error: unknown) =>
+                Boolean(error && typeof error === "object" && "status" in error && (error as { status?: number }).status === 503),
+              "explicitly selected media with exhausted fallback budget must return 503",
+            );
+            assert.ok(
+              subrequestCount() <= SUBREQUEST_TARGET - MAIN_TURN_RESERVE,
+              `media preprocessing must preserve MAIN_TURN_RESERVE (count=${subrequestCount()})`,
+            );
+            assert.equal(state.r2Gets.length, 1, "second attachment must not be fetched once reserve is hit");
+            assert.ok(preprocessorCalls <= 2, `fallback loop must halt early on low budget (calls=${preprocessorCalls})`);
+          });
+        } finally {
+          state.attachments = savedAttachments;
+          state.r2Gets = savedR2Gets;
+          globalThis.fetch = baseFetch;
+        }
+      }
+
+      // 16. fitContext stops compacting when subrequest budget is low and preserves prior checkpoints.
+      {
+        const compactThreadId = "thread-compact-budget";
+        seedThread(owner, compactThreadId);
+        state.savedCheckpoints = [];
+        let compactionCalls = 0;
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const urlString = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+          if (urlString.includes("/chat/completions")) {
+            compactionCalls++;
+            const summaryJson = JSON.stringify({
+              facts: [`Compacted batch ${compactionCalls}`],
+              decisions: [],
+              openQuestions: [],
+              studyState: [],
+              activeSkills: [],
+              sourceReferences: [],
+            });
+            return new Response(sse([{ content: summaryJson, finish: "stop" }]), {
+              status: 200,
+              headers: { "Content-Type": "text/event-stream" },
+            });
+          }
+          return baseFetch(input, init);
+        }) as typeof fetch;
+
+        // Build history large enough to require 2+ compaction cycles (~130k tokens per chunk, threshold ~200k).
+        const bigText = "pharmacology mechanism ".repeat(20_000); // ~460KB -> ~131k tokens per turn
+        const longHistory = Array.from({ length: 10 }, (_, index) => ({
+          id: `turn-${index}`,
+          parentId: index === 0 ? null : `turn-${index - 1}`,
+          role: (index % 2 === 0 ? "user" : "assistant") as "user" | "assistant",
+          text: bigText,
+          status: "complete",
+        }));
+        const compactModel = {
+          key: "deepseek",
+          alias: "DeepSeek V4 Flash 1017",
+          label: "DeepSeek V4.1 Flash 1017",
+          context: 200_000,
+          efforts: ["low", "high"],
+          defaultEffort: "low",
+          media: ["image"],
+          status: "verified",
+          includeUsage: true,
+        };
+
+        // Allow exactly 1 compaction cycle (2 subrequests: 1 collectCompletion + 1 saveCheckpoint) above MAIN_TURN_RESERVE.
+        await runWithSubrequestBudget(async () => {
+          trackSubrequest(SUBREQUEST_TARGET - MAIN_TURN_RESERVE - 2);
+          await assert.rejects(
+            () =>
+              fitContext({
+                owner,
+                thread: compactThreadId,
+                history: longHistory,
+                preloadedCheckpoints: [],
+                system: "System prompt",
+                credential: "fixture-key",
+                model: compactModel,
+                mediaBytes: 0,
+                signal: new AbortController().signal,
+                onStatus() {},
+              }),
+            (error: unknown) =>
+              Boolean(
+                error &&
+                  typeof error === "object" &&
+                  "status" in error &&
+                  (error as { status?: number }).status === 503,
+              ),
+            "fitContext must pause with 503 when remaining subrequests cannot cover another compaction cycle + main reply",
+          );
+          assert.equal(compactionCalls, 1, "exactly one compaction cycle should run before budget guard stops");
+          assert.equal(state.savedCheckpoints.length, 1, "completed checkpoint from cycle 1 must be preserved");
+          assert.equal(
+            subrequestCount(),
+            SUBREQUEST_TARGET - MAIN_TURN_RESERVE,
+            "compaction must preserve MAIN_TURN_RESERVE",
+          );
+        });
+
+        // Resuming with the saved checkpoint must advance from the saved checkpoint rather than restarting from turn-0.
+        const firstCheckpointMsgId = state.savedCheckpoints[0].messageId;
+        await runWithSubrequestBudget(async () => {
+          trackSubrequest(SUBREQUEST_TARGET - MAIN_TURN_RESERVE - 2);
+          await assert.rejects(
+            () =>
+              fitContext({
+                owner,
+                thread: compactThreadId,
+                history: longHistory,
+                preloadedCheckpoints: state.savedCheckpoints.slice(),
+                system: "System prompt",
+                credential: "fixture-key",
+                model: compactModel,
+                mediaBytes: 0,
+                signal: new AbortController().signal,
+                onStatus() {},
+              }),
+            (error: unknown) =>
+              Boolean(error && typeof error === "object" && "status" in error && (error as { status?: number }).status === 503),
+          );
+          assert.equal(state.savedCheckpoints.length, 2, "resumed compaction should save the next checkpoint");
+          assert.notEqual(
+            state.savedCheckpoints[1].messageId,
+            firstCheckpointMsgId,
+            "resumed compaction must progress past the prior checkpoint",
+          );
+        });
+        globalThis.fetch = baseFetch;
+      }
+
+      // 17. verifyQuiz skips cleanly when remaining subrequests cannot cover verification + saveQuiz + POST_STREAM_RESERVE.
+      {
+        const lowBudgetQuizThread = "thread-quiz-low-budget";
+        seedThread(owner, lowBudgetQuizThread);
+        resetCounters();
+        const quizPayload = JSON.stringify({
+          title: "Low Budget Quiz",
+          questions: [
+            {
+              prompt: "Which organ is primarily responsible for first-pass metabolism of oral drugs?",
+              choices: ["Liver", "Kidney", "Lung", "Spleen"],
+              answer: 0,
+              rationale: "Oral drugs enter the portal circulation and pass through the liver before systemic distribution.",
+            },
+          ],
+        });
+        let quizGenCalls = 0;
+        let verifyQuizCalls = 0;
+        globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const urlString = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+          const bodyText = typeof init?.body === "string" ? init.body : "";
+          if (urlString.includes("/chat/completions")) {
+            const body = JSON.parse(bodyText || "{}") as { messages?: { content?: unknown }[] };
+            const combined = JSON.stringify(body.messages ?? []);
+            if (combined.includes("Independently solve each question")) {
+              verifyQuizCalls++;
+            } else {
+              quizGenCalls++;
+            }
+            return new Response(sse([{ content: quizPayload, finish: "stop" }]), {
+              status: 200,
+              headers: { "Content-Type": "text/event-stream" },
+            });
+          }
+          return baseFetch(input, init);
+        }) as typeof fetch;
+
+        const quizWaitUntil: Promise<unknown>[] = [];
+        let quizDoneMessage: Record<string, unknown> | undefined;
+        let finalBudgetCount = 0;
+        await runWithWaitUntil(
+          (promise) => {
+            quizWaitUntil.push(promise);
+          },
+          async () => {
+            await runWithSubrequestBudget(async () => {
+              // Pre-consume subrequests so after setup + retrieval + quiz generation, remainingSubrequests(POST_STREAM_RESERVE + 1) === 0.
+              // Warm tutor quiz setup + retrieval + quiz gen uses ~8 subrequests; leaving 14 total leaves <= 6 after quiz gen.
+              trackSubrequest(SUBREQUEST_TARGET - 14);
+              const response = await startRun(
+                new Request("https://example.test/api/chat/runs", { method: "POST" }),
+                owner,
+                lowBudgetQuizThread,
+                {
+                  id: crypto.randomUUID(),
+                  text: "Quiz me on the unique evidence marker",
+                  quiz: true,
+                  model: "deepseek",
+                  effort: "low",
+                },
+                { course: course.id, title: `Course ${course.id}`, user: "owner-budget", guest: false },
+              );
+              const body = await response.text();
+              const doneMatch = body.match(/event: done\ndata: ([^\n]+)/);
+              assert.ok(doneMatch, "low-budget quiz turn must still emit done event cleanly");
+              quizDoneMessage = (JSON.parse(doneMatch[1]) as { message: Record<string, unknown> }).message;
+              finalBudgetCount = subrequestCount();
+            });
+          },
+        );
+        await Promise.allSettled(quizWaitUntil);
+        assert.equal(quizGenCalls, 1, "quiz generation completion should run once");
+        assert.equal(verifyQuizCalls, 0, "verifyQuiz must be skipped when budget cannot cover verify + saveQuiz + reserve");
+        assert.ok(quizDoneMessage && quizDoneMessage.status === "complete", "quiz turn must complete cleanly without verifyQuiz");
+        assert.ok(finalBudgetCount <= SUBREQUEST_TARGET, `low-budget quiz turn must stay within SUBREQUEST_TARGET (got ${finalBudgetCount})`);
+        globalThis.fetch = baseFetch;
+      }
+
+      // 18. Native media cap (4 MiB) and streamed chunked JSON serialization without duplicate multi-MB string copies.
+      {
+        assert.equal(NATIVE_MEDIA_BUDGET, 4 * 1024 * 1024, "combined native media cap must be reduced to 4 MiB");
+
+        // 18a. Base64 chunk encoder matches Buffer.toString('base64') across all length mod 3 cases.
+        for (const len of [0, 1, 2, 3, 4, 5, 24_575, 24_576, 24_577, 50_000]) {
+          const sample = new Uint8Array(len);
+          for (let i = 0; i < len; i++) sample[i] = (i * 31 + 7) & 0xff;
+          const encoded = new TextDecoder().decode(encodeBase64Chunk(sample));
+          assert.equal(encoded, Buffer.from(sample).toString("base64"), `base64 mismatch for len=${len}`);
+        }
+
+        // 18b. Streamed JSON body emits bounded chunks (<= 64 KiB each) for a 3 MiB binary media attachment.
+        const mediaPayloadBytes = new Uint8Array(3 * 1024 * 1024 + 1);
+        for (let i = 0; i < mediaPayloadBytes.length; i++) mediaPayloadBytes[i] = i & 0xff;
+        const built = createJsonBody({
+          model: "Qwen3.8 Flash Next",
+          stream: true,
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "Describe this lecture slide." },
+                { type: "image_url", image_url: { media: { mime: "image/png", bytes: mediaPayloadBytes } } },
+              ],
+            },
+          ],
+        });
+        assert.equal(built.duplex, "half", "streamed media body must set duplex: 'half'");
+        assert.ok(built.body instanceof ReadableStream, "media payload must serialize as a ReadableStream");
+        const reader = (built.body as ReadableStream<Uint8Array>).getReader();
+        const streamedChunks: Uint8Array[] = [];
+        let maxChunkBytes = 0;
+        let totalStreamedBytes = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          maxChunkBytes = Math.max(maxChunkBytes, value.byteLength);
+          totalStreamedBytes += value.byteLength;
+          streamedChunks.push(value);
+        }
+        assert.ok(streamedChunks.length > 100, `expected chunked streaming for 3 MiB media (chunks=${streamedChunks.length})`);
+        assert.ok(maxChunkBytes <= 65_536, `no single streamed chunk may exceed 64 KiB (max=${maxChunkBytes})`);
+        const assembled = Buffer.concat(streamedChunks).toString("utf8");
+        assert.equal(Buffer.byteLength(assembled), totalStreamedBytes);
+        const parsedStreamed = JSON.parse(assembled) as {
+          model: string;
+          messages: { content: ({ type: string; image_url?: { url: string } })[] }[];
+        };
+        assert.equal(parsedStreamed.model, "Qwen3.8 Flash Next");
+        assert.equal(
+          parsedStreamed.messages[0].content[1].image_url?.url,
+          "data:image/png;base64," + Buffer.from(mediaPayloadBytes).toString("base64"),
+          "streamed JSON must reconstruct exact RFC 4648 data URL",
+        );
+
+        // 18c. Combined native media cap rejects attachments exceeding 4 MiB without fetching from R2.
+        const capThreadId = "thread-media-cap";
+        seedThread(owner, capThreadId);
+        const savedAttachments = state.attachments.slice();
+        const savedR2Gets = state.r2Gets.slice();
+        try {
+          const twoAndHalfMiB = 2.5 * 1024 * 1024;
+          const capFiles: AttachmentState[] = [
+            {
+              id: "att-cap-1",
+              thread_id: capThreadId,
+              user_id: owner,
+              name: "big-1.png",
+              mime_type: "image/png",
+              object_key: "media/big-1.png",
+              size: twoAndHalfMiB,
+              status: "ready",
+            },
+            {
+              id: "att-cap-2",
+              thread_id: capThreadId,
+              user_id: owner,
+              name: "big-2.png",
+              mime_type: "image/png",
+              object_key: "media/big-2.png",
+              size: twoAndHalfMiB,
+              status: "ready",
+            },
+          ];
+          state.bucket.set("media/big-1.png", {
+            size: twoAndHalfMiB,
+            async bytes() { return new Uint8Array(twoAndHalfMiB); },
+          });
+          state.bucket.set("media/big-2.png", {
+            size: twoAndHalfMiB,
+            async bytes() { return new Uint8Array(twoAndHalfMiB); },
+          });
+          state.attachments = capFiles;
+          state.r2Gets = [];
+          const multimodalModel = {
+            key: "qwen-flash",
+            alias: "Qwen3.8 Flash Next",
+            label: "Qwen3.8 Flash Next",
+            context: 1_000_000,
+            efforts: ["low", "medium"],
+            defaultEffort: "low",
+            media: ["image", "video"],
+            status: "verified",
+            includeUsage: true,
+          };
+          await runWithSubrequestBudget(async () => {
+            await assert.rejects(
+              () =>
+                retrieveContext({
+                  owner,
+                  thread: capThreadId,
+                  query: "Compare both images",
+                  history: [],
+                  attachments: ["att-cap-1", "att-cap-2"],
+                  preloadedAttachments: capFiles,
+                  sourceIds: [],
+                  evidenceOnly: true,
+                  credential: "fixture-key",
+                  embedding: undefined,
+                  model: multimodalModel,
+                  models: [multimodalModel],
+                  signal: new AbortController().signal,
+                  onStatus() {},
+                }),
+              (error: unknown) =>
+                Boolean(
+                  error &&
+                    typeof error === "object" &&
+                    "status" in error &&
+                    (error as { status?: number }).status === 413,
+                ),
+              "combined media > 4 MiB must be rejected with HTTP 413",
+            );
+            assert.equal(state.r2Gets.length, 1, "second attachment exceeding 4 MiB combined cap must not be fetched from R2");
+          });
+        } finally {
+          state.attachments = savedAttachments;
+          state.r2Gets = savedR2Gets;
+        }
       }
     } finally {
       globalThis.fetch = baseFetch;
