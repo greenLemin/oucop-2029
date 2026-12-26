@@ -149,7 +149,7 @@ export function NativeModalDialog({
       aria-labelledby={titleId}
       aria-describedby={ariaDescribedBy}
       aria-modal="true"
-      closedby="any"
+      closedby={locked ? "none" : "any"}
       onKeyDown={(event) => {
         wrapModalTabFocus(event, event.currentTarget);
       }}

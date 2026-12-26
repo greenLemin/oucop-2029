@@ -41,7 +41,7 @@ export function isOwner(user: { admin?: boolean }) { return user.admin === true;
 export async function requireOwner(request: Request) {
   const user = await requireApiUser(request);
   if (!isOwner(user))
-    throw new FinalsError("This action is only available to the Site owner.", 403);
+    throw new FinalsError("This action is only available to the owner.", 403);
   return user;
 }
 
