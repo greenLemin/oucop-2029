@@ -15,7 +15,7 @@ import { finalObjectives } from "@/lib/finals/final-scope";
 import { latestCoursePractice } from "@/lib/finals/attempts";
 import { resolvePracticeCapabilities } from "@/lib/finals/practice-capabilities";
 import { config, isOwner } from "@/lib/finals/db";
-import { guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
+import { guestAttemptSkipsBank, guestDrillPool, guestRevisions, healthExamsUnavailable } from "@/lib/finals/guest-bank";
 import { courseLink, sourceLink } from "@/lib/finals/links";
 
 
@@ -190,9 +190,16 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
       page: null,
     });
   const inactiveCourse = isInactiveCourseStub(catalog.data);
+  const guestResultView = guestAttemptSkipsBank({
+    attemptId,
+    section: get("section"),
+    result: get("result"),
+  });
   const guestPractice = !user && !inactiveCourse && (current === "practice" || current === "review");
-  const guestData = guestPractice ? await hydrateCourseData(course, catalog.data).catch(() => null) : null;
+  const needsGuestBank = guestPractice && !guestResultView;
+  const guestData = needsGuestBank ? await hydrateCourseData(course, catalog.data).catch(() => null) : null;
   const guestBankReady = Boolean(guestData && versions.every((version) => Boolean(guestData.exams[version]?.length)));
+  const guestBankUnavailable = needsGuestBank && !guestBankReady;
   const revisions = guestData && guestBankReady ? await guestRevisions(course, guestData, versions).catch(() => null) : null;
   const drillableIds = guestData && guestBankReady && !attemptId && revisions
     ? [...new Set(guestDrillPool(guestData, versions).flatMap(q => q.objectiveIds))] : [];
@@ -296,6 +303,7 @@ export default async function CoursePage({ params, searchParams }: PageProps) {
                 customOnly={catalog.customOnly}
                 examDetails={format.versions}
                 revisions={revisions}
+                bankUnavailable={guestBankUnavailable}
                 drillableIds={drillableIds}
                 calculationDocuments={catalog.data.documents.map(({ id, title }) => ({ id, title }))}
                 objectives={guestObjectives.filter(o => activeIds.has(o.id))}

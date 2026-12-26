@@ -13,7 +13,7 @@ import { Exam, type GuestExamTransport } from "./Exam";
 import { courseApi, courseLink, sourceLink } from "@/lib/finals/links";
 import {
   guestDashboard, startGuestReview, startGuestAttempt, startGuestDrill, startGuestAIExam, getGuestAttempt, updateGuestAttempt,
-  guestQuestionReportSource,
+  verifyGuestAttempt, guestQuestionReportSource,
 } from "@/lib/finals/guest-store";
 import { messageFrom, readData } from "./client";
 import { GuestAIExams } from "./GuestAIExams";
@@ -39,6 +39,23 @@ type RetryAction =
 
 type PracticeError = { message: string; retry: RetryAction };
 
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted", "AbortError");
+}
+
+function withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+      (cause) => { signal.removeEventListener("abort", onAbort); reject(cause); },
+    );
+  });
+}
+
 function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestBanks {
   // Only share concurrent reads. A later start should see newly published corrections.
   const pending = new Map<string, Promise<GuestBank>>();
@@ -61,10 +78,10 @@ function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestB
 }
 
 export function GuestPractice({
-  documents, course, examDetails, revisions, drillableIds, calculationDocuments = [], objectives, historicalObjectives = objectives, formulaPages, pointsPerQuestion, suggestedMinutes, customOnly,
+  documents, course, examDetails, revisions, bankUnavailable = false, drillableIds, calculationDocuments = [], objectives, historicalObjectives = objectives, formulaPages, pointsPerQuestion, suggestedMinutes, customOnly,
   capabilities, practicePdf, initialAttempt, initialQuestion, initialSection,
 }: {
-  documents: import("@/lib/finals/types").DocumentSummary[]; course: string; examDetails: PracticeFormat["versions"]; revisions: GuestBanks["revisions"]; drillableIds: string[];
+  documents: import("@/lib/finals/types").DocumentSummary[]; course: string; examDetails: PracticeFormat["versions"]; revisions: GuestBanks["revisions"]; bankUnavailable?: boolean; drillableIds: string[];
   calculationDocuments?: { id: string; title: string }[];
   objectives: Objective[]; historicalObjectives?: Objective[]; formulaPages: Record<string, number>; pointsPerQuestion?: number; suggestedMinutes?: number; customOnly?: boolean;
   capabilities: CoursePracticeCapabilities; practicePdf?: string;
@@ -72,7 +89,8 @@ export function GuestPractice({
 }) {
   const { hasPremade, hasCatalogDrills, hasDrills, calculationTopics } = capabilities;
   const versions = Object.keys(examDetails);
-  const correctionsUnavailable = !revisions;
+  const correctionsUnavailable = !bankUnavailable && !revisions;
+  const premadeUnavailable = bankUnavailable || correctionsUnavailable;
   const currentBanks = useMemo(() => courseBanks(course, revisions), [course, revisions]);
   const [version, setVersion] = useState(versions[0] ?? "");
   const [mode, setMode] = useState<"exam" | "study">("exam");
@@ -128,9 +146,10 @@ export function GuestPractice({
     window.history.pushState({}, "", url);
   }, []);
 
-  const openAttempt = useCallback((id: string, questionId?: string) => {
+  const openAttempt = useCallback((id: string, questionId?: string, reviewSectionParam?: "history" | "queue") => {
     const url = courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(id) +
-      (questionId ? "&question=" + encodeURIComponent(questionId) : "");
+      (questionId ? "&question=" + encodeURIComponent(questionId) : "") +
+      (reviewSectionParam ? "&section=" + reviewSectionParam : "");
     location.assign(url);
   }, [course]);
 
@@ -189,7 +208,7 @@ export function GuestPractice({
   }, [course, currentBanks, dashboardRetry, objectives, selectedId]);
 
   const openExam = async () => {
-    if (!version || busy || correctionsUnavailable) return;
+    if (!version || busy || premadeUnavailable) return;
     setBusy(true); setError(undefined);
     try {
       const bank = await currentBanks.load(version);
@@ -378,19 +397,32 @@ export function GuestPractice({
     const gradingState = { deferred: false };
     return {
       retryMissed: async () => {
-        if (gradingState.deferred) throw new Error("Refresh exam corrections before retrying.");
+        if (gradingState.deferred) throw new Error("Verify the current answer key before retrying missed questions.");
         const item = await startGuestReview(course, [{ attemptId: selectedId }], currentBanks);
         openAttempt(item.id);
       },
-      load: async () => {
-        const attempt = await getGuestAttempt(course, selectedId, historicalObjectives, currentBanks);
+      verify: async () => {
+        const attempt = await verifyGuestAttempt(course, selectedId, historicalObjectives, currentBanks);
         if (!attempt) throw new Error("This saved guest attempt is unavailable in this browser.");
         gradingState.deferred = Boolean(attempt.gradingDeferred);
         return attempt;
       },
-      mutate: async (body: Record<string, unknown>) => {
+      load: async () => {
+        let attempt = await getGuestAttempt(course, selectedId, historicalObjectives, currentBanks);
+        if (!attempt) throw new Error("This saved guest attempt is unavailable in this browser.");
+        if (attempt.gradingDeferred && attempt.submittedAt === null) {
+          try {
+            attempt = await verifyGuestAttempt(course, selectedId, historicalObjectives, currentBanks) ?? attempt;
+          } catch {
+            // Keep the saved snapshot available; the exam retry action can verify again later.
+          }
+        }
+        gradingState.deferred = Boolean(attempt.gradingDeferred);
+        return attempt;
+      },
+      mutate: async (body: Record<string, unknown>, signal?: AbortSignal) => {
         const qid = typeof body.qid === "string" ? body.qid : undefined;
-        const attempt = await updateGuestAttempt(course, selectedId, {
+        const attempt = await withAbortSignal(updateGuestAttempt(course, selectedId, {
           qid,
           ...(body.answer !== undefined ? { answer: body.answer as Attempt["answers"][string] } : {}),
           ...(typeof body.flagged === "boolean" ? { flagged: body.flagged } : {}),
@@ -398,7 +430,7 @@ export function GuestPractice({
           ...(body.check === true ? { check: true } : {}),
           ...(body.action === "submit" ? { submit: true } : {}),
           ...(body.finalSync === true ? { finalSync: true } : {}),
-        }, historicalObjectives, gradingState.deferred);
+        }, historicalObjectives, gradingState.deferred), signal);
         if (!attempt) throw new Error("This saved guest attempt is unavailable in this browser.");
         return attempt;
       },
@@ -449,7 +481,10 @@ export function GuestPractice({
     {section === "premade" &&
       <section className="panel practice-primary guest-primary" aria-labelledby="guest-practice-title">
         <h2 id="guest-practice-title">Choose an exam</h2>
-        {correctionsUnavailable ? <Notice error>Exam corrections are temporarily unavailable. Your saved work is still here.{" "}
+        {bankUnavailable ? <Notice error>The question bank is temporarily unavailable. Your saved work is still here.{" "}
+          <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
+          {practicePdf && <> · <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a></>}
+        </Notice> : correctionsUnavailable ? <Notice error>Exam corrections are temporarily unavailable. Your saved work is still here.{" "}
           <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
           {practicePdf && <> · <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a></>}
         </Notice> : !versions.length ? <Notice>No premade exams are available for this course yet.</Notice> : <div className="form-stack">
@@ -482,7 +517,7 @@ export function GuestPractice({
     )}
 
     {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={history.length} objectives={objectiveCoverage.length} />
+      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={loadingHistory ? "…" : history.length} objectives={objectiveCoverage.length} />
       {reviewSection === "queue" && <>
       <ReviewQueuePanel
         course={course}
@@ -545,19 +580,37 @@ export function GuestPractice({
       </>)}
       <div>
         {reviewSection === "objectives" && (
-          <ObjectivesMatrix
-            course={course}
-            items={objectiveCoverage}
-            canPracticeDrill={hasDrills}
-            busy={busy}
-            customOnly={customOnly}
-            showStudyPlan
-            headingId="guest-objectives-title"
-            onPractice={startQuickDrill}
-          />
+          <>
+            {bankUnavailable && !drillableIds.length && (
+              <div style={{ marginBottom: "1rem" }}>
+                <Notice error>
+                  <span className="notice-layout">
+                    <span>
+                      Objective drills are temporarily unavailable while the question bank cannot be reached. You can still build an AI exam or ask Tutor.
+                    </span>
+                    <span className="notice-actions">
+                      <button className="inline-action" type="button" onClick={() => location.reload()}>
+                        Retry
+                      </button>
+                    </span>
+                  </span>
+                </Notice>
+              </div>
+            )}
+            <ObjectivesMatrix
+              course={course}
+              items={objectiveCoverage}
+              canPracticeDrill={hasDrills}
+              busy={busy}
+              customOnly={customOnly}
+              showStudyPlan
+              headingId="guest-objectives-title"
+              onPractice={startQuickDrill}
+            />
+          </>
         )}
 
-        {reviewSection === "history" && <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + "&section=history&filter=" + filter)}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
+        {reviewSection === "history" && (loadingHistory ? <Notice>Loading attempt history…</Notice> : <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{entry.submittedAt ? "Results" : "Resume"}</button>} />)}
       </div>
     </>}
   </div>;
