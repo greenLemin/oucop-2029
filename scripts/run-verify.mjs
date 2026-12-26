@@ -271,6 +271,12 @@ const OFFLINE_CHECKS = [
     args: ["scripts/verify-review-batching.ts"],
   },
   {
+    name: "verify:study-rpc-coalescing",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-study-rpc-coalescing.ts"],
+  },
+  {
     name: "verify:chat-retrieval-concurrency",
     phase: "Phase 1 (offline)",
     bin: "tsx",
