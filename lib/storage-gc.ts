@@ -126,9 +126,29 @@ export type CatalogDocumentLoader = (
   courseIds: string[],
 ) => Promise<CatalogDocumentSnapshot | CatalogDocumentRecord[] | string[]>;
 
+export interface SweepExpiredAiAdmissionsParams {
+  now: number;
+  batchSize: number;
+  dryRun: boolean;
+  callsCutoffDay: string;
+}
+
+export interface SweepExpiredAiAdmissionsRpcResult {
+  finalsAiAdmissions: number;
+  finalsAiActive: number;
+  finalsAiRateCounters: number;
+  finalsAiCalls: number;
+  hasMore?: boolean;
+}
+
+export type SweepExpiredAiAdmissionsRpc = (
+  params: SweepExpiredAiAdmissionsParams,
+) => Promise<SweepExpiredAiAdmissionsRpcResult>;
+
 export interface StorageGcDeps<S extends StudyPreparedStatement = StudyPreparedStatement> {
   db: StorageGcDb<S>;
   bucket: StorageGcBucket;
+  sweepExpiredAiAdmissions: SweepExpiredAiAdmissionsRpc;
   loadCatalogDocumentKeys?: CatalogDocumentLoader;
 }
 
@@ -146,6 +166,8 @@ export interface StorageGcOptions {
 export interface StorageGcCounts {
   finalsAiAdmissions: number;
   finalsAiActive: number;
+  finalsAiRateCounters: number;
+  finalsAiCalls: number;
   finalsGuestStepsRows: number;
   finalsGuestStepsObjects: number;
   chatUploadSessionsAborted: number;
@@ -471,77 +493,91 @@ async function deleteR2KeysInChunks(
   return { deletedKeys, failedKeys, deletedCount: deletedKeys.size, errors };
 }
 
-export async function sweepExpiredAiAdmissions<S extends StudyPreparedStatement>(
-  db: StorageGcDb<S>,
+const AI_CALLS_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const aiCallsDayFormat = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Chicago",
+  dateStyle: "short",
+});
+
+export function aiCallsCutoffDay(now: number): string {
+  return aiCallsDayFormat.format(new Date(now - AI_CALLS_RETENTION_MS));
+}
+
+export async function sweepExpiredAiAdmissions(
+  sweepRpc: SweepExpiredAiAdmissionsRpc,
   now: number,
   dryRun: boolean,
   limits: StorageGcLimits,
   budget: StorageGcBudget = new StorageGcBudget(resolveSubrequestBudget(limits)),
-): Promise<{ finalsAiAdmissions: number; finalsAiActive: number }> {
-  const maxRows = limits.dbBatchSize * limits.maxDbBatches;
+): Promise<{
+  finalsAiAdmissions: number;
+  finalsAiActive: number;
+  finalsAiRateCounters: number;
+  finalsAiCalls: number;
+}> {
+  const callsCutoffDay = aiCallsCutoffDay(now);
   if (dryRun) {
-    if (!budget.tryConsume(1)) return { finalsAiAdmissions: 0, finalsAiActive: 0 };
-    const [admissions, active] = await db.batch<{ count: number | string }>([
-      db
-        .prepare(
-          "SELECT COUNT(*) AS count FROM (SELECT 1 FROM finals_ai_admissions WHERE expires_at <= ? LIMIT ?) AS limited",
-        )
-        .bind(now, maxRows),
-      db
-        .prepare(
-          "SELECT COUNT(*) AS count FROM (SELECT 1 FROM finals_ai_active WHERE expires_at <= ? LIMIT ?) AS limited",
-        )
-        .bind(now, maxRows),
-    ]);
+    if (!budget.tryConsume(1)) {
+      return {
+        finalsAiAdmissions: 0,
+        finalsAiActive: 0,
+        finalsAiRateCounters: 0,
+        finalsAiCalls: 0,
+      };
+    }
+    const maxRows = limits.dbBatchSize * limits.maxDbBatches;
+    const result = await sweepRpc({
+      now,
+      batchSize: maxRows,
+      dryRun: true,
+      callsCutoffDay,
+    });
     return {
-      finalsAiAdmissions: Number(admissions?.results[0]?.count ?? 0),
-      finalsAiActive: Number(active?.results[0]?.count ?? 0),
+      finalsAiAdmissions: Number(result.finalsAiAdmissions ?? 0),
+      finalsAiActive: Number(result.finalsAiActive ?? 0),
+      finalsAiRateCounters: Number(result.finalsAiRateCounters ?? 0),
+      finalsAiCalls: Number(result.finalsAiCalls ?? 0),
     };
   }
 
   let finalsAiAdmissions = 0;
   let finalsAiActive = 0;
-  let moreAdmissions = true;
-  let moreActive = true;
+  let finalsAiRateCounters = 0;
+  let finalsAiCalls = 0;
 
-  for (let batchIndex = 0; batchIndex < limits.maxDbBatches && (moreAdmissions || moreActive); batchIndex++) {
+  for (let batchIndex = 0; batchIndex < limits.maxDbBatches; batchIndex++) {
     if (budget.remaining <= 0 || !budget.tryConsume(1)) break;
-    const statements: S[] = [];
-    const order: Array<"admissions" | "active"> = [];
-    if (moreAdmissions) {
-      statements.push(
-        db
-          .prepare(
-            "DELETE FROM finals_ai_admissions WHERE (call_id, scope_key) IN (SELECT call_id, scope_key FROM finals_ai_admissions WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT ?)",
-          )
-          .bind(now, limits.dbBatchSize),
-      );
-      order.push("admissions");
-    }
-    if (moreActive) {
-      statements.push(
-        db
-          .prepare(
-            "DELETE FROM finals_ai_active WHERE (call_id, scope_key) IN (SELECT call_id, scope_key FROM finals_ai_active WHERE expires_at <= ? ORDER BY expires_at ASC LIMIT ?)",
-          )
-          .bind(now, limits.dbBatchSize),
-      );
-      order.push("active");
-    }
-    const results = await db.batch(statements);
-    for (let i = 0; i < order.length; i++) {
-      const changes = Number(results[i]?.meta.changes ?? 0);
-      if (order[i] === "admissions") {
-        finalsAiAdmissions += changes;
-        if (changes < limits.dbBatchSize) moreAdmissions = false;
-      } else {
-        finalsAiActive += changes;
-        if (changes < limits.dbBatchSize) moreActive = false;
-      }
-    }
+    const result = await sweepRpc({
+      now,
+      batchSize: limits.dbBatchSize,
+      dryRun: false,
+      callsCutoffDay,
+    });
+    const admissions = Number(result.finalsAiAdmissions ?? 0);
+    const active = Number(result.finalsAiActive ?? 0);
+    const rateCounters = Number(result.finalsAiRateCounters ?? 0);
+    const calls = Number(result.finalsAiCalls ?? 0);
+    finalsAiAdmissions += admissions;
+    finalsAiActive += active;
+    finalsAiRateCounters += rateCounters;
+    finalsAiCalls += calls;
+
+    const hasMore =
+      typeof result.hasMore === "boolean"
+        ? result.hasMore
+        : admissions >= limits.dbBatchSize ||
+          active >= limits.dbBatchSize ||
+          rateCounters >= limits.dbBatchSize ||
+          calls >= limits.dbBatchSize;
+    if (!hasMore) break;
   }
 
-  return { finalsAiAdmissions, finalsAiActive };
+  return {
+    finalsAiAdmissions,
+    finalsAiActive,
+    finalsAiRateCounters,
+    finalsAiCalls,
+  };
 }
 
 type ExpiredGuestStepRow = {
@@ -1486,6 +1522,8 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
   const counts: StorageGcCounts = {
     finalsAiAdmissions: 0,
     finalsAiActive: 0,
+    finalsAiRateCounters: 0,
+    finalsAiCalls: 0,
     finalsGuestStepsRows: 0,
     finalsGuestStepsObjects: 0,
     chatUploadSessionsAborted: 0,
@@ -1507,7 +1545,7 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
   if (runHourly) {
     try {
       const aiResult = await sweepExpiredAiAdmissions(
-        deps.db,
+        deps.sweepExpiredAiAdmissions,
         startedAt,
         dryRun,
         limits,
@@ -1515,6 +1553,8 @@ export async function runStorageGc<S extends StudyPreparedStatement>(
       );
       counts.finalsAiAdmissions = aiResult.finalsAiAdmissions;
       counts.finalsAiActive = aiResult.finalsAiActive;
+      counts.finalsAiRateCounters = aiResult.finalsAiRateCounters;
+      counts.finalsAiCalls = aiResult.finalsAiCalls;
     } catch (error) {
       errors += 1;
       logger.error("storage_gc_step_error", {
