@@ -85,6 +85,9 @@ jobs:
       - name: Verify AI admission SQL
         run: npm run verify:ai-admission-sql
 
+      - name: Verify course-scoped indexes
+        run: npm run verify:course-indexes
+
       - name: Verify dual FTS
         run: npm run verify:dual-fts
 
@@ -94,8 +97,8 @@ jobs:
       - name: Verify chat subrequests
         run: npm run verify:chat-subrequests
 
-      - name: Verify quote quality
-        run: npx tsx scripts/verify-quote-quality.ts
+      - name: Verify unit suites
+        run: npm run verify:unit
 
       - name: Verify provider transport
         run: npx tsx scripts/verify-provider-transport.ts

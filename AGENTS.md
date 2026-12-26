@@ -2,7 +2,7 @@
 
 ## Environment and Bootstrap
 
-- **Node.js**: Use Node 22 LTS (`.nvmrc` pins major `22`; CI reads `.nvmrc`). Verification scripts use `node:module`'s `registerHooks`, which requires newer Node 22 releases beyond `package.json`'s `>=22.13.0` floor.
+- **Node.js**: Use Node 22.15 or later (`.nvmrc` pins `22.15.0`, matching `package.json`'s `>=22.15.0`; CI reads `.nvmrc`). Verification scripts use `node:module`'s `registerHooks` / `register` hooks requiring Node 22.15+.
 - **Install dependencies**: Run `npm ci` to install exact lockfile versions before running any checks or builds.
 
 ## Local Verification Gate
@@ -42,10 +42,11 @@ npm run verify:chat-ui
 npm run verify:chat-security-headers
 npm run verify:storage-gc
 npm run verify:ai-admission-sql
+npm run verify:course-indexes
 npm run verify:dual-fts
 npm run verify:corpus-snapshots
 npm run verify:chat-subrequests
-npx tsx scripts/verify-quote-quality.ts
+npm run verify:unit
 npx tsx scripts/verify-provider-transport.ts
 ```
 
