@@ -53,7 +53,8 @@ import {
 } from "@/lib/finals/exam-shortcuts";
 import { GuestQuestionReport, QuestionReport } from "./QuestionReport";
 import { Notice, SourceLinks } from "./Shared";
-import { MistakeNoteButton, MistakeNoteDrawer } from "./StudyDesk";
+import { MistakeNoteButton, MistakeNoteDrawer, type StudyState } from "./StudyDesk";
+import { findMistakeNote, hasMistakeNoteContent, mistakeNoteId } from "@/lib/finals/mistake-notes";
 import styles from "./Exam.module.css";
 
 const resultFilters = ["all", "missed", "flagged", "correct", "incorrect", "unanswered"] as const;
@@ -172,6 +173,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
 }) {
   const { openCitation } = useCitationDrawer();
   const examFocus = useExamFocus();
+  const study = useStudy(course);
   const [attempt, setAttempt] = useState<Attempt>();
   const [index, setIndex] = useState(0);
   const [now, setNow] = useState(0);
@@ -1338,7 +1340,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
         {review && <Feedback guest={guest} course={course} review={review} question={current.id} stem={current.stem}
           attempt={attempt.id} tutor={tutor + "&question=" + encodeURIComponent(current.id)}
-          guestReport={guestTransport?.reportQuestion} />}
+          study={study} guestReport={guestTransport?.reportQuestion} />}
 
         <div className="question-controls" ref={questionControls}>
           <button className="button secondary" type="button" disabled={!canGoPrev || expired || submitting} onClick={() => jumpTo(-1)}>
@@ -1509,19 +1511,23 @@ function QuestionStem({ text }: { text: string }) {
   })}</div>;
 }
 
-function Feedback({ guest, course, review, question, stem, attempt, tutor, guestReport }: {
+function Feedback({ guest, course, review, question, stem, attempt, tutor, study, guestReport }: {
   guest?: boolean; course: string; review: QuestionReview; question: string; stem: string; attempt: string; tutor: string;
-  guestReport?: GuestExamTransport["reportQuestion"];
+  study: StudyState; guestReport?: GuestExamTransport["reportQuestion"];
 }) {
   const rationale = review.rationale.replace(/\s*\|\s*/g, "; ").replace(/([A-Za-z])(?:19|20)\d{2}(?=[-\s])/g, "$1");
-  const study = useStudy(course);
-  const { items, save, status } = study;
+  const { items, save, ready } = study;
   const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
   const confidenceId = "confidence:" + question;
-  const noteId = `mistake:${attempt}:${question}`;
-  const noteItem = items.find((entry) => entry.id === noteId);
-  const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
+  const noteId = mistakeNoteId(question);
+  const noteItem = findMistakeNote(items, question).item;
+  const hasNote = hasMistakeNoteContent(noteItem);
   const noteOpen = Boolean(openNotes[noteId]);
+  const noteSources = review.sources.map((source) => ({
+    label: source.label,
+    href: sourceLink(course, source),
+  }));
+  const noteHref = attemptLink(course, attempt, { review: true }) + "&question=" + encodeURIComponent(question);
   const tone = review.correct ? "good" : review.response ? "wrong" : "caution";
   const Icon = review.correct ? CircleCheck : review.response ? CircleX : CircleAlert;
 
@@ -1549,7 +1555,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, guest
         <a className="button secondary small" href={tutor + "&mode=cards"}>Make flashcards</a>
       </div>
       <div className="button-row" role="group" aria-label="Confidence"><span>Confidence</span>
-        {["Unsure", "Getting there", "Confident"].map((label, index) => <button key={label} className="filter-chip" disabled={status === "Loading…"} aria-pressed={items.some(i => i.id === confidenceId && i.confidence === index + 1)} onClick={() => save({ kind: "note", id: confidenceId, confidence: index + 1, title: label, body: "", objectiveIds: review.objectiveIds, updatedAt: Date.now() })}>{label}</button>)}
+        {["Unsure", "Getting there", "Confident"].map((label, index) => <button key={label} className="filter-chip" disabled={!ready} aria-pressed={items.some(i => i.id === confidenceId && i.confidence === index + 1)} onClick={() => save({ kind: "note", id: confidenceId, confidence: index + 1, title: label, body: "", objectiveIds: review.objectiveIds, updatedAt: Date.now() })}>{label}</button>)}
       </div>
     </details>
     <div className="feedback-footer">
@@ -1571,7 +1577,15 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, guest
     </div>
     {noteOpen && (
       <div className={styles.feedbackNote}>
-        <MistakeNoteDrawer key={noteId} attemptId={attempt} questionId={question} stem={stem} study={study} />
+        <MistakeNoteDrawer
+          key={noteId}
+          attemptId={attempt}
+          questionId={question}
+          stem={stem}
+          study={study}
+          href={noteHref}
+          sources={noteSources}
+        />
       </div>
     )}
   </div>;
