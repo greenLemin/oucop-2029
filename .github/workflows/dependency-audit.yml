@@ -1,0 +1,40 @@
+name: Dependency Audit
+
+on:
+  pull_request:
+    paths:
+      - "package.json"
+      - "package-lock.json"
+  push:
+    branches:
+      - main
+  schedule:
+    - cron: "0 13 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependency-audit-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Note: actions/dependency-review-action requires GitHub Advanced Security on
+  # private repositories, so npm-audit serves as the PR, push, and scheduled gate.
+  npm-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Audit dependencies
+        # Audits all dependencies including devDependencies bundled into the Worker.
+        # Tighten to --audit-level=high once the semver-major zod v3 -> v4 upgrade
+        # (GHSA-mrhx-c7xc-m3w5) is merged.
+        run: npm audit --audit-level=critical

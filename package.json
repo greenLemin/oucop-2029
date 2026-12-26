@@ -20,7 +20,7 @@
     "verify:catalog-loaders": "npx tsx scripts/verify-catalog-loaders.ts",
     "verify:chat-runs": "npx tsx scripts/verify-chat-run-idempotency.ts",
     "verify:chat-ui": "npx tsx scripts/verify-chat-streaming-ui.ts",
-    "verify:chat-memoization": "npx tsx scripts/verify-chat-memoization.ts",
+    "verify:chat-memoization": "tsx scripts/verify-chat-memoization.ts",
     "verify:chat-security-headers": "npx tsx scripts/verify-chat-security-headers.ts",
     "verify:guest-chat-quotas": "node scripts/verify-guest-chat-quotas.mjs",
     "verify:ai-admission-sql": "node scripts/verify-ai-admission-sql.mjs",
@@ -36,6 +36,7 @@
     "verify:corpus-snapshots": "npx tsx scripts/verify-corpus-snapshots.ts",
     "verify:chat-subrequests": "npx tsx scripts/verify-chat-subrequests.ts",
     "verify:chat-thread-detail": "npx tsx scripts/verify-chat-thread-detail.ts",
+    "verify:audit": "npm audit --audit-level=high",
     "verify:unit": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-answers.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-question-report-polling.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-guest-import.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-finals-rag.ts && tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-quote-quality.ts",
     "verify:ai-exam": "node scripts/run-verify.mjs",
     "verify:study": "tsx scripts/verify-pk-finals.ts && tsx scripts/verify-public-health.ts && tsx scripts/verify-guest-merge.ts && tsx scripts/verify-guest-review-remap.ts && tsx scripts/verify-question-report-polling.ts && tsx scripts/verify-guest-step-store.ts && tsx scripts/verify-chat-upload-deletion.ts && npm run verify:study-sync && npm run verify:quiz-eligibility && tsx scripts/verify-exam-navigation.ts",
@@ -69,10 +70,10 @@
     "fflate": "^0.8.4",
     "katex": "^0.19.1",
     "lucide-react": "^1.31.0",
-    "next": "16.3.4",
+    "next": "16.5.3",
     "pdfjs-dist": "6.5.438",
-    "react": "19.2.6",
-    "react-dom": "19.2.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "react-markdown": "^10.1.0",
     "react-resizable-panels": "^4.12.2",
     "rehype-highlight": "^7.0.2",
@@ -83,7 +84,7 @@
     "zod": "^3.25.76"
   },
   "devDependencies": {
-    "@cloudflare/vite-plugin": "1.37.1",
+    "@cloudflare/vite-plugin": "1.72.3",
     "@cloudflare/workers-types": "4.20260515.1",
     "@electric-sql/pglite": "^0.6.3",
     "@tailwindcss/postcss": "4.2.1",
@@ -92,22 +93,17 @@
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "6.0.2",
-    "@vitejs/plugin-rsc": "0.5.26",
+    "@vitejs/plugin-rsc": "0.5.41",
     "drizzle-kit": "0.31.10",
     "eslint": "9.39.4",
-    "eslint-config-next": "16.3.4",
-    "react-server-dom-webpack": "19.2.6",
+    "eslint-config-next": "16.5.3",
+    "react-server-dom-webpack": "19.3.1",
     "tailwindcss": "4.2.1",
     "tsx": "^4.23.15",
     "typescript": "5.9.3",
-    "vinext": "1.0.0-beta.5",
-    "vite": "8.0.13",
-    "wrangler": "4.92.0"
+    "vinext": "1.4.9",
+    "vite": "8.4.4",
+    "wrangler": "4.177.0"
   },
-  "type": "module",
-  "overrides": {
-    "miniflare": {
-      "sharp": "0.35.4"
-    }
-  }
+  "type": "module"
 }
