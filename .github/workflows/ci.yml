@@ -130,6 +130,9 @@ jobs:
       - name: Verify HMAC secrets
         run: npm run verify:hmac-secrets
 
+      - name: Verify auth outage helpers
+        run: npm run verify:auth-outage
+
   build:
     name: Build & Worker checks
     runs-on: ubuntu-latest
