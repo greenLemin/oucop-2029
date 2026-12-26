@@ -30,6 +30,14 @@ const FORBIDDEN_SSR_RENDERERS = [
     name: "react-resizable-panels",
     pattern: /react-resizable-panels|data-separator|data-panel/,
   },
+  {
+    name: "fflate",
+    pattern: /\bfflate\b|unexpected EOF|word\/document\.xml/,
+  },
+  {
+    name: "DOMParser",
+    pattern: /\bDOMParser\b/,
+  },
 ];
 const FORBIDDEN_CLIENT_CSS = [
   {
