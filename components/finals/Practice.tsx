@@ -4,6 +4,7 @@ import { useStudy } from "./useStudy";
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { courseLink } from "@/lib/finals/links";
+import { countStudyDeskBadge } from "@/lib/finals/study-items";
 import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-capabilities";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
@@ -241,11 +242,11 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     const objectiveIds = new Set(objectives.map((objective) => objective.id));
     return (review?.coverage ?? []).filter((item) => objectiveIds.has(item.id));
   }, [objectives, review?.coverage]);
-  const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
+  const studyDeskCount = countStudyDeskBadge(study.items, reviewClock);
 
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
-    <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} desk={dueCardsCount} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
+    <ReviewNavigation section={section} navigate={navigate} queue={review?.items.length ?? 0} desk={studyDeskCount} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
     {section === "queue" && (
       <ReviewQueuePanel
         course={course}

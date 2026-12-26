@@ -1391,7 +1391,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
         <summary>Performance by objective</summary>
         <div className="button-row">
           <a className="text-link" href={courseLink(course) + "?view=review&section=objectives"}>Practice by objective</a>
-          <a className="text-link" href={tutor + "&focus=plan"} rel="noreferrer">Study plan</a>
+          <a className="text-link" href={tutor + "&focus=plan"} rel="noreferrer">Ask Tutor for study plan</a>
         </div>
         <div className="topic-group-list">
           {topics.map((topic) => {
