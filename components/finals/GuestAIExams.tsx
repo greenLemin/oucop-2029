@@ -12,7 +12,7 @@ import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjec
 import { courseApi } from "@/lib/finals/links";
 import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, type GuestAIRecord } from "@/lib/finals/guest-store";
 import { isObservableGuestDraft, observeGuestDraftOnce, runWithGuestBuildLock } from "./guest-ai-lock";
-import { isTransientRequestError, requestError } from "./client";
+import { isTransientRequestError, readData, requestError } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
 import { ExamBlueprint } from "./ExamBlueprint";
@@ -160,9 +160,13 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   useEffect(() => {
     let alive = true;
     const ctrl = new AbortController();
-    void fetch(endpoint(course), { cache: "no-store", signal: ctrl.signal }).then(async (response) => {
-      const data = await response.json() as Availability & { error?: string };
-      if (!response.ok) throw new Error(data.error || "AI exam generation is unavailable.");
+    void fetch(endpoint(course), { cache: "no-store", signal: ctrl.signal }).then((response) =>
+      readData<Availability>(response, {
+        unreadable: "The AI service returned an unreadable response. Try again.",
+        nonJsonError: "Could not connect to the AI service. Reload and try again.",
+        fallback: "AI exam generation is unavailable.",
+      }),
+    ).then((data) => {
       if (alive) setAvailability(data);
     }).catch((cause) => { if (alive && !ctrl.signal.aborted) setError(cause instanceof Error ? cause.message : "AI exam generation is unavailable."); });
     void listGuestAI(course).then((items) => { if (alive) setRows(items); })
