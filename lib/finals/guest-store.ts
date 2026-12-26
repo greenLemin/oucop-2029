@@ -531,24 +531,66 @@ export async function getGuestAttempt(course: string, id: string, objectives: Ob
   const saved = await transact("readonly", (store) => store.get(id)) as GuestRecord | undefined;
   if (!saved || saved.course !== course) return;
   const current = await currentRecord(saved, banks);
-  if (!current && saved.submittedAt !== null)
-    throw new Error("Could not verify the current answer key. Your results are saved. Refresh to try again.");
   const item = current ?? saved;
   if (current && item.submittedAt === null && item.deadline !== null && item.deadline <= Date.now())
     return updateGuestAttempt(course, id, { submit: true }, objectives);
   return toAttempt(item, objectives, !current);
 }
 
+export async function verifyGuestAttempt(course: string, id: string, objectives: Objective[], banks: GuestBanks): Promise<Attempt | undefined> {
+  const saved = await transact("readonly", (store) => store.get(id)) as GuestRecord | undefined;
+  if (!saved || saved.course !== course) return;
+  if (!preset(saved) || !saved.version) return toAttempt(saved, objectives, false);
+  const bank = await banks.load(saved.version);
+  if (saved.bankRevision === bank.revision) return toAttempt(saved, objectives, false);
+  const updated = await persistBank(saved, bank.revision, bank.questions);
+  return toAttempt(updated ?? saved, objectives, !updated);
+}
+
 export async function guestQuestionReportSource(course: string, attemptId: string, questionId: string) {
-  const item = await transact("readonly", (store) => store.get(attemptId)) as GuestRecord | undefined;
-  if (!item || item.course !== course || !item.questions.some(({ id }) => id === questionId)) return;
-  if (item.kind === "ai") {
-    if (!item.guestAIId) return;
-    const generated = await getGuestAI(item.guestAIId);
-    if (!generated?.artifact) return;
-    return { kind: "ai" as const, artifact: generated.artifact, artifactId: item.guestAIId, qid: questionId };
+  let current = await transact("readonly", (store) => store.get(attemptId)) as GuestRecord | undefined;
+  if (!current || current.course !== course) return;
+  let questionIndex = current.questions.findIndex(({ id }) => id === questionId);
+  if (questionIndex === -1) return;
+
+  const visited = new Set<string>();
+  const maxHops = 20;
+  let hops = 0;
+  while (true) {
+    visited.add(current.id);
+    const nextId = current.reviewSources?.[questionIndex];
+    if (nextId && !visited.has(nextId) && hops < maxHops) {
+      const next = await transact("readonly", (store) => store.get(nextId)) as GuestRecord | undefined;
+      const nextIndex = next?.course === course ? next.questions.findIndex(({ id }) => id === questionId) : -1;
+      if (next && next.course === course && nextIndex !== -1) {
+        current = next;
+        questionIndex = nextIndex;
+        hops++;
+        continue;
+      }
+    }
+    break;
   }
-  if (item.version) return { kind: "premade" as const, version: item.version, qid: questionId };
+
+  if (current.kind === "ai") {
+    if (!current.guestAIId) return;
+    const generated = await getGuestAI(current.guestAIId);
+    if (!generated?.artifact) return;
+    return { kind: "ai" as const, artifact: generated.artifact, artifactId: current.guestAIId, qid: questionId };
+  }
+  if (current.version) return { kind: "premade" as const, version: current.version, qid: questionId };
+  const question = current.questions[questionIndex];
+  if (question?.calculationSource) {
+    return {
+      kind: "calculation" as const,
+      calculation: {
+        id: question.id,
+        templateId: question.calculationSource.templateId,
+        inputs: { ...question.calculationSource.inputs },
+        objectiveIds: [...question.objectiveIds],
+      } satisfies CalculationImportItem,
+    };
+  }
   return { kind: "drill" as const, qid: questionId };
 }
 export async function startGuestAttempt(course: string, version: string, questions: Question[], mode: "exam" | "study", minutes?: number, bankRevision?: string): Promise<AttemptSummary> {
@@ -632,14 +674,15 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
       const item = request.result as GuestRecord | undefined;
       if (!item || item.course !== course) return;
       if (item.submittedAt !== null) {
+        const gradingDeferred = correctionsUnavailable && preset(item);
         if (changes.qid && changes.flagged !== undefined && item.questions.some(({ id: qid }) => qid === changes.qid)) {
           const next: GuestRecord = { ...item, flags: [...item.flags], updatedAt: Date.now() };
           next.flags = changes.flagged ? [...new Set([...next.flags, changes.qid])] : next.flags.filter((qid) => qid !== changes.qid);
-          result = toAttempt(next, objectives);
+          result = toAttempt(next, objectives, gradingDeferred);
           store.put(next);
           syncReadiness(readinessStore, next);
           queueGlobalFlagSync(store, readinessStore, course, id, changes.qid, changes.flagged, next.updatedAt);
-        } else result = toAttempt(item, objectives);
+        } else result = toAttempt(item, objectives, gradingDeferred);
         return;
       }
       const now = Date.now();
