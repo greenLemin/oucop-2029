@@ -1,13 +1,18 @@
 "use client";
-import {useCallback,useEffect,useRef,useState} from "react";
+import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import type {StudyItem} from "@/lib/finals/study-items";
 import {courseApi} from "@/lib/finals/links";
 import {isPermanentHttpStatus, PermanentMergeError, TransientMergeError} from "@/lib/finals/guest-merge";
 type Entry={key:string;owner:string;course:string;item:StudyItem;pending:boolean};
 const key=(owner:string,course:string,id:string)=>JSON.stringify([owner,course,id]);
 const guest="guest";
-function store<T>(mode:IDBTransactionMode, fn:(s:IDBObjectStore)=>IDBRequest<T>){
-  return new Promise<T>((resolve,reject)=>{
+const MAX_STUDY_BATCH_ITEMS=20;
+const MAX_STUDY_BATCH_BYTES=500_000;
+const textEncoder=new TextEncoder();
+const studyPayloadBytes=(account:string,items:StudyItem[])=>textEncoder.encode(JSON.stringify({account,items})).byteLength;
+
+function openStudyDb():Promise<IDBDatabase>{
+  return new Promise((resolve,reject)=>{
     const open=indexedDB.open("finals-study-v1",1);
     open.onupgradeneeded=()=>{
       const db=open.result;
@@ -15,38 +20,84 @@ function store<T>(mode:IDBTransactionMode, fn:(s:IDBObjectStore)=>IDBRequest<T>)
         db.createObjectStore("items",{keyPath:"key"}).createIndex("scope",["owner","course"]);
     };
     open.onerror=()=>reject(open.error);
-    open.onsuccess=()=>{
-      const db=open.result,tx=db.transaction("items",mode),r=fn(tx.objectStore("items"));
-      tx.oncomplete=()=>{db.close();resolve(r.result)};
-      tx.onerror=()=>{db.close();reject(tx.error)};
-      tx.onabort=()=>{db.close();reject(tx.error)};
-    };
+    open.onsuccess=()=>resolve(open.result);
   });
 }
-function deleteGuestEntryIfUnchanged(entry:Entry):Promise<boolean>{
-  return new Promise<boolean>((resolve,reject)=>{
-    const open=indexedDB.open("finals-study-v1",1);
-    open.onupgradeneeded=()=>{
-      const db=open.result;
-      if(!db.objectStoreNames.contains("items"))
-        db.createObjectStore("items",{keyPath:"key"}).createIndex("scope",["owner","course"]);
-    };
-    open.onerror=()=>reject(open.error);
-    open.onsuccess=()=>{
-      const db=open.result,tx=db.transaction("items","readwrite"),itemsStore=tx.objectStore("items");
-      let deleted=false;
+async function store<T>(mode:IDBTransactionMode, fn:(s:IDBObjectStore)=>IDBRequest<T>):Promise<T>{
+  const db=await openStudyDb();
+  return new Promise<T>((resolve,reject)=>{
+    const tx=db.transaction("items",mode),r=fn(tx.objectStore("items"));
+    tx.oncomplete=()=>{db.close();resolve(r.result)};
+    tx.onerror=()=>{db.close();reject(tx.error)};
+    tx.onabort=()=>{db.close();reject(tx.error)};
+  });
+}
+async function listCourseScopes(owner:string,course:string):Promise<{local:Entry[];imports:Entry[]}>{
+  const db=await openStudyDb();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction("items","readonly"),scopeIndex=tx.objectStore("items").index("scope");
+    let local:Entry[]=[],imports:Entry[]=[];
+    const localReq=scopeIndex.getAll([owner,course]);
+    localReq.onsuccess=()=>{local=(localReq.result as Entry[]|undefined)??[]};
+    const importsReq=scopeIndex.getAll([guest,course]);
+    importsReq.onsuccess=()=>{imports=(importsReq.result as Entry[]|undefined)??[]};
+    tx.oncomplete=()=>{db.close();resolve({local,imports})};
+    tx.onerror=()=>{db.close();reject(tx.error)};
+    tx.onabort=()=>{db.close();reject(tx.error)};
+  });
+}
+async function putMany(entries:Entry[]):Promise<void>{
+  if(!entries.length)return;
+  const db=await openStudyDb();
+  return new Promise<void>((resolve,reject)=>{
+    const tx=db.transaction("items","readwrite"),itemsStore=tx.objectStore("items");
+    for(const entry of entries)itemsStore.put(entry);
+    tx.oncomplete=()=>{db.close();resolve()};
+    tx.onerror=()=>{db.close();reject(tx.error)};
+    tx.onabort=()=>{db.close();reject(tx.error)};
+  });
+}
+async function deleteGuestEntriesIfUnchanged(entries:Entry[]):Promise<number>{
+  if(!entries.length)return 0;
+  const db=await openStudyDb();
+  return new Promise<number>((resolve,reject)=>{
+    const tx=db.transaction("items","readwrite"),itemsStore=tx.objectStore("items");
+    let deleted=0;
+    for(const entry of entries){
       const r=itemsStore.get(entry.key);
       r.onsuccess=()=>{
         const current=r.result as Entry|undefined;
         if(current&&current.item.updatedAt===entry.item.updatedAt){
           itemsStore.delete(entry.key);
-          deleted=true;
+          deleted++;
         }
       };
-      tx.oncomplete=()=>{db.close();resolve(deleted)};
-      tx.onerror=()=>{db.close();reject(tx.error)};
-      tx.onabort=()=>{db.close();reject(tx.error)};
-    };
+    }
+    tx.oncomplete=()=>{db.close();resolve(deleted)};
+    tx.onerror=()=>{db.close();reject(tx.error)};
+    tx.onabort=()=>{db.close();reject(tx.error)};
+  });
+}
+async function commitSavedBatch(upserts:Entry[],guestDeletes:Entry[]):Promise<number>{
+  if(!upserts.length&&!guestDeletes.length)return 0;
+  const db=await openStudyDb();
+  return new Promise<number>((resolve,reject)=>{
+    const tx=db.transaction("items","readwrite"),itemsStore=tx.objectStore("items");
+    let deleted=0;
+    for(const entry of upserts)itemsStore.put(entry);
+    for(const entry of guestDeletes){
+      const r=itemsStore.get(entry.key);
+      r.onsuccess=()=>{
+        const current=r.result as Entry|undefined;
+        if(current&&current.item.updatedAt===entry.item.updatedAt){
+          itemsStore.delete(entry.key);
+          deleted++;
+        }
+      };
+    }
+    tx.oncomplete=()=>{db.close();resolve(deleted)};
+    tx.onerror=()=>{db.close();reject(tx.error)};
+    tx.onabort=()=>{db.close();reject(tx.error)};
   });
 }
 const list=(owner:string,course:string):Promise<Entry[]>=>store("readonly",s=>s.index("scope").getAll([owner,course]));
@@ -114,7 +165,7 @@ async function sync(
       throw new TransientMergeError("Study sync could not be confirmed. Remaining items are safe in this browser.");
     }
     if(!page.account){
-      ready?.(guest,visible(await list(guest,course)));
+      if(ready)ready(guest,visible(await list(guest,course)));
       return {status:"Saved on this device",account:null,imported:0,rejected:0,conflicts:0,errors:[],transientErrors:[]};
     }
     if(owner&&owner!==page.account)throw new PermanentMergeError("Account changed.");
@@ -123,15 +174,17 @@ async function sync(
     after=typeof page.next==="string"?page.next:"";
   }while(after);
 
-  const local=await list(owner,course),imports=await list(guest,course);
+  const {local,imports}=await listCourseScopes(owner,course);
   const guestById=new Map(imports.map(entry=>[entry.item.id,entry]));
 
+  const remoteUpserts:Entry[]=[];
   for(const item of remote.values()){
     if(!local.some(e=>e.item.id===item.id&&e.item.updatedAt>=item.updatedAt)){
-      await put(owner,course,item,false);
+      remoteUpserts.push({key:key(owner,course,item.id),owner,course,item,pending:false});
     }
   }
-  ready?.(owner,visible(await list(owner,course)));
+  if(remoteUpserts.length)await putMany(remoteUpserts);
+  if(ready)ready(owner,visible(await list(owner,course)));
 
   const pending=new Map<string,{item:StudyItem;fromGuest:boolean}>();
   for(const entry of local){
@@ -144,77 +197,150 @@ async function sync(
   const conflictMessage=(fromGuest:boolean,guestEntry:Entry|undefined)=>fromGuest||guestEntry
     ? "A guest study item conflicted with a newer saved copy. Its local copy remains in this browser."
     : "A study item conflicted with a newer saved copy. Its local copy remains on this device.";
+  const duplicateGuestEntries:Entry[]=[];
   for(const entry of imports){
     const remoteItem=remote.get(entry.item.id);
     const remoteUpdatedAt=remoteItem?.updatedAt??-1;
-    const localPendingUpdatedAt=pending.get(entry.item.id)?.item.updatedAt??-1;
+    const localPendingItem=pending.get(entry.item.id)?.item;
+    const localPendingUpdatedAt=localPendingItem?.updatedAt??-1;
     if(entry.item.updatedAt>Math.max(remoteUpdatedAt,localPendingUpdatedAt)){
       pending.set(entry.item.id,{item:entry.item,fromGuest:true});
-    }else if(remoteItem&&remoteUpdatedAt>=entry.item.updatedAt){
-      if(canonicalStudyItem(remoteItem)===canonicalStudyItem(entry.item)){
-        if(await deleteGuestEntryIfUnchanged(entry))onGuestItemRemoved?.(1);
-      }else{
-        hasFailure=true;
-        rejected++;
-        conflicts++;
-        errors.push(conflictMessage(true,entry));
+    }else{
+      const winner=localPendingItem&&localPendingUpdatedAt>remoteUpdatedAt?localPendingItem:remoteItem;
+      if(winner){
+        if(canonicalStudyItem(winner)===canonicalStudyItem(entry.item)){
+          duplicateGuestEntries.push(entry);
+        }else{
+          hasFailure=true;
+          rejected++;
+          conflicts++;
+          errors.push(conflictMessage(true,entry));
+        }
       }
     }
   }
+  if(duplicateGuestEntries.length){
+    const removed=await deleteGuestEntriesIfUnchanged(duplicateGuestEntries);
+    if(removed>0)onGuestItemRemoved?.(removed);
+  }
 
-  for(const [id,{item,fromGuest}] of pending){
-    const guestEntry=guestById.get(id);
+  type PendingUpload={id:string;item:StudyItem;fromGuest:boolean;guestEntry:Entry|undefined};
+  const pendingList:PendingUpload[]=[...pending.entries()].map(([id,{item,fromGuest}])=>({
+    id,
+    item,
+    fromGuest,
+    guestEntry:guestById.get(id),
+  }));
+
+  const recordPermanentFailure=(entry:PendingUpload)=>{
+    hasFailure=true;
+    if(entry.fromGuest||entry.guestEntry)rejected++;
+    errors.push(entry.fromGuest||entry.guestEntry
+      ? "A guest study item could not be saved. Its local copy remains in this browser."
+      : "A study item could not be saved. Its local copy remains on this device.");
+  };
+
+  const sendBatch=async(batch:PendingUpload[]):Promise<void>=>{
+    if(!batch.length)return;
+    const items=batch.map(entry=>entry.item);
+    const body=JSON.stringify({account:owner,items});
+    if(textEncoder.encode(body).byteLength>MAX_STUDY_BATCH_BYTES){
+      if(batch.length>1){
+        const mid=Math.floor(batch.length/2);
+        await sendBatch(batch.slice(0,mid));
+        await sendBatch(batch.slice(mid));
+        return;
+      }
+      recordPermanentFailure(batch[0]!);
+      return;
+    }
     let r:Response;
     try{
       r=await fetch(path,{
         method:"POST",
         headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({account:owner,items:[item]}),
+        body,
       });
     }catch{
       hasFailure=true;
       transientErrors.push(interruptedMessage);
-      continue;
+      return;
     }
     if(r.ok){
-      let saved:unknown;
+      let savedList:unknown[]|undefined;
       try{
         const payload=await r.json() as {saved?:unknown};
-        saved=payload&&typeof payload==="object"&&Array.isArray(payload.saved)?payload.saved[0]:undefined;
+        savedList=payload&&typeof payload==="object"&&Array.isArray(payload.saved)?payload.saved:undefined;
       }catch{
         hasFailure=true;
         transientErrors.push("Study sync could not be confirmed. Remaining items are safe in this browser.");
-        continue;
+        return;
       }
-      if(saved===1){
-        await put(owner,course,item,false);
-        if(guestEntry){
-          if(await deleteGuestEntryIfUnchanged(guestEntry))onGuestItemRemoved?.(1);
-        }
-        if(fromGuest)imported++;
-      }else if(saved===0){
-        hasFailure=true;
-        if(fromGuest||guestEntry)rejected++;
-        conflicts++;
-        errors.push(conflictMessage(fromGuest,guestEntry));
-      }else{
+      if(!savedList||savedList.length!==batch.length){
         hasFailure=true;
         transientErrors.push("Study sync returned an unexpected response. Remaining items are safe in this browser.");
+        return;
       }
+      const upserts:Entry[]=[];
+      const guestDeletes:Entry[]=[];
+      let batchImported=0;
+      for(let i=0;i<batch.length;i++){
+        const entry=batch[i]!;
+        const saved=savedList[i];
+        if(saved===1){
+          upserts.push({key:key(owner,course,entry.item.id),owner,course,item:entry.item,pending:false});
+          if(entry.guestEntry&&(entry.fromGuest||canonicalStudyItem(entry.item)===canonicalStudyItem(entry.guestEntry.item)))
+            guestDeletes.push(entry.guestEntry);
+          if(entry.fromGuest)batchImported++;
+        }else if(saved===0){
+          hasFailure=true;
+          if(entry.fromGuest||entry.guestEntry)rejected++;
+          conflicts++;
+          errors.push(conflictMessage(entry.fromGuest,entry.guestEntry));
+        }else{
+          hasFailure=true;
+          transientErrors.push("Study sync returned an unexpected response. Remaining items are safe in this browser.");
+        }
+      }
+      if(upserts.length||guestDeletes.length){
+        const removed=await commitSavedBatch(upserts,guestDeletes);
+        if(removed>0)onGuestItemRemoved?.(removed);
+      }
+      imported+=batchImported;
     }else if(isPermanentHttpStatus(r.status)){
-      hasFailure=true;
-      if(fromGuest||guestEntry)rejected++;
-      errors.push(fromGuest||guestEntry
-        ? "A guest study item could not be saved. Its local copy remains in this browser."
-        : "A study item could not be saved. Its local copy remains on this device.");
+      if(batch.length>1){
+        const mid=Math.floor(batch.length/2);
+        await sendBatch(batch.slice(0,mid));
+        await sendBatch(batch.slice(mid));
+        return;
+      }
+      recordPermanentFailure(batch[0]!);
     }else{
       hasFailure=true;
       transientErrors.push(interruptedMessage);
     }
+  };
+
+  for(let offset=0;offset<pendingList.length;){
+    const chunk:PendingUpload[]=[];
+    while(offset<pendingList.length&&chunk.length<MAX_STUDY_BATCH_ITEMS){
+      const candidate=pendingList[offset]!;
+      const nextItems=[...chunk.map(entry=>entry.item),candidate.item];
+      if(studyPayloadBytes(owner,nextItems)>MAX_STUDY_BATCH_BYTES){
+        if(chunk.length===0){
+          chunk.push(candidate);
+          offset++;
+        }
+        break;
+      }
+      chunk.push(candidate);
+      offset++;
+    }
+    if(chunk.length)await sendBatch(chunk);
   }
 
-  if(imported>0){
-    ready?.(owner,visible(await list(owner,course)));
+  if(imported>0&&ready){
+    ready(owner,visible(await list(owner,course)));
   }
 
   return {
@@ -232,17 +358,20 @@ function serialize<T>(course:string,fn:()=>Promise<T>){
   const job=(ongoing.get(course)??Promise.resolve()).catch(()=>{}).then(fn);
   ongoing.set(course,job);return job;
 }
+export function syncStudyCourse(course:string,onGuestItemRemoved?:(count:number)=>void):Promise<CourseSyncResult>{
+  return serialize(course,()=>sync(course,undefined,onGuestItemRemoved));
+}
 export async function importStudy(onGuestItemRemoved?:(count:number)=>void):Promise<StudyImportResult>{
   const rows=await store("readonly",s=>s.getAll()) as Entry[];
-  const courses=new Set(rows.filter(e=>e.owner===guest).map(e=>e.course));
+  const courses=[...new Set(rows.filter(e=>e.owner===guest).map(e=>e.course))];
   let imported=0,rejected=0,conflicts=0;
   const errors:string[]=[],transientErrors:string[]=[];
-  for(const course of courses){
+  await Promise.all(courses.map(async(course)=>{
     try{
       const result=await serialize(course,()=>sync(course,undefined,onGuestItemRemoved));
       if(!result.account&&result.rejected===0){
         errors.push("Sign in again to sync guest study items.");
-        continue;
+        return;
       }
       imported+=result.imported;
       rejected+=result.rejected;
@@ -254,7 +383,7 @@ export async function importStudy(onGuestItemRemoved?:(count:number)=>void):Prom
       if(cause instanceof PermanentMergeError)errors.push(message);
       else transientErrors.push(message);
     }
-  }
+  }));
   return {
     imported,
     rejected,
@@ -265,6 +394,7 @@ export async function importStudy(onGuestItemRemoved?:(count:number)=>void):Prom
 }
 export function useStudy(course:string){
   const [items,setItems]=useState<StudyItem[]>([]),[status,setStatus]=useState("Loading…"),[ready,setReady]=useState(false);
+  const itemsById=useMemo(()=>new Map(items.map(i=>[i.id,i])),[items]);
   const owner=useRef(""),dirty=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
   const queued=useRef(new Map<string,StudyItem>());
   const saveRef=useRef<(item:StudyItem)=>boolean>(()=>false);
@@ -293,7 +423,7 @@ export function useStudy(course:string){
     }
     queued.current.delete(item.id);
     const revision=++dirty.current,account=owner.current;
-    const next={...item,updatedAt:Math.max(Date.now(),(items.find(i=>i.id===item.id)?.updatedAt??0)+1)};
+    const next={...item,updatedAt:Math.max(Date.now(),(itemsById.get(item.id)?.updatedAt??0)+1)};
     setItems(prev=>[next,...prev.filter(i=>i.id!==item.id)].filter(i=>!i.deleted));
     setStatus("Saving…");
     void serialize(course,()=>put(account,course,next,true)).then(()=>{
@@ -311,6 +441,6 @@ export function useStudy(course:string){
     queued.current.clear();
     for(const item of pending)saveRef.current(item);
   },[ready]);
-  function remove(id:string){const item=items.find(i=>i.id===id);if(item)save({...item,deleted:true,title:"",body:"",sources:[],href:undefined})}
-  return {items,save,remove,status,ready,retry};
+  function remove(id:string){const item=itemsById.get(id);if(item)save({...item,deleted:true,title:"",body:"",sources:[],href:undefined})}
+  return {items,itemsById,save,remove,status,ready,retry};
 }

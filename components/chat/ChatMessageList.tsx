@@ -8,24 +8,24 @@ import {
   useRef,
   useState,
 } from "react";
-import ReactMarkdown, { type Components } from "react-markdown";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
 import {
   ArrowUpRight,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  CircleQuestionMark,
   Copy,
   FileText,
-  HelpCircle,
   Pencil,
   RotateCcw,
   X,
 } from "lucide-react";
 import { parseCoursePdfHref } from "@/lib/finals/links";
-import { filterReferencedCitations } from "@/lib/chat/citations";
+import {
+  extractHighlightQuery,
+  filterReferencedCitations,
+} from "@/lib/chat/citations";
 import { SaveResponse, cardLines, type Library } from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import {
@@ -33,7 +33,11 @@ import {
   type CitationRequest,
 } from "../finals/citation-drawer-context";
 import { cleanSourceLabel, formatCitationLabel } from "../finals/Shared";
-import { ChatMarkdown } from "./ChatMarkdown";
+import {
+  ChatMarkdown,
+  QuizText,
+  preloadChatMarkdown,
+} from "./LazyChatMarkdown";
 import {
   buildSiblingMap,
   findBranchLeaf,
@@ -58,7 +62,7 @@ type Props = {
   onAnswerChange: (questionId: string, choiceIndex: number) => void;
   onGradeQuiz: (quizId: string, questionIds: string[]) => Promise<void>;
   onDrillQuiz: (quizId: string) => void;
-  onLoadOlder: () => void;
+  onLoadOlder: () => void | Promise<void>;
   onStarterClick: (prompt: string) => void;
   onEdit: (message: Message) => void;
   onRegenerate: (messageId: string) => void;
@@ -67,30 +71,13 @@ type Props = {
   onOpenCheckpoint: (checkpoint: Checkpoint) => void;
 };
 
-const QUIZ_REMARK_PLUGINS = [remarkMath];
-const QUIZ_REHYPE_PLUGINS = [rehypeKatex];
-const QUIZ_MARKDOWN_COMPONENTS: Components = {
-  p: ({ children }) => <span>{children}</span>,
-};
-
-const QuizText = memo(function QuizText({ text }: { text: string }) {
-  return (
-    <ReactMarkdown
-      remarkPlugins={QUIZ_REMARK_PLUGINS}
-      rehypePlugins={QUIZ_REHYPE_PLUGINS}
-      components={QUIZ_MARKDOWN_COMPONENTS}
-    >
-      {text}
-    </ReactMarkdown>
-  );
-});
-
 function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const timerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       if (timerRef.current !== null) {
@@ -99,43 +86,66 @@ function CopyButton({ text }: { text: string }) {
     };
   }, []);
 
-  const handleCopy = async () => {
-    if (!navigator.clipboard?.writeText) return;
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      return;
-    }
+  const flashState = (next: "copied" | "failed") => {
     if (!mountedRef.current) return;
-    setCopied(true);
+    setCopyState(next);
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
     }
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
-      setCopied(false);
+      if (mountedRef.current) setCopyState("idle");
     }, 1600);
   };
+
+  const handleCopy = async () => {
+    if (!navigator.clipboard?.writeText) {
+      flashState("failed");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      flashState("copied");
+    } catch {
+      flashState("failed");
+    }
+  };
+
+  const label =
+    copyState === "copied"
+      ? "Copied"
+      : copyState === "failed"
+        ? "Copy failed"
+        : "Copy";
 
   return (
     <>
       <button
         type="button"
         className="chat-action-btn"
-        title={copied ? "Copied" : "Copy"}
+        title={label}
         onClick={() => {
           void handleCopy();
         }}
       >
-        {copied ? (
+        {copyState === "copied" ? (
           <Check size={14} aria-hidden="true" />
         ) : (
           <Copy size={14} aria-hidden="true" />
         )}
-        <span>{copied ? "Copied" : "Copy"}</span>
+        <span>{label}</span>
         <span className="sr-only"> message</span>
       </button>
-      <StatusAnnouncer srOnly message={copied ? "Message copied" : ""} />
+      <StatusAnnouncer
+        srOnly
+        message={
+          copyState === "copied"
+            ? "Message copied"
+            : copyState === "failed"
+              ? "Copy failed"
+              : ""
+        }
+      />
     </>
   );
 }
@@ -235,6 +245,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
   onOpenCheckpoint,
   onOpenCitation,
 }: TurnProps) {
+  const [grading, setGrading] = useState(false);
   const thinkingText = isStreamingThis
     ? liveReasoning || liveSummary || m.reasoning || ""
     : m.reasoning || m.reasoningSummary || "";
@@ -348,48 +359,109 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
         )}
         {displayedCitations.length ? (
           <div className="chat-citations" role="group" aria-label="Sources">
-            {displayedCitations.map((c) => {
-              const parsedPdf = parseCoursePdfHref(c.href);
-              const label = formatCitationLabel(
-                cleanSourceLabel(c.label) || "Source",
-                parsedPdf?.page,
-              );
-              if (parsedPdf) {
-                return (
-                  <button
-                    key={c.id}
-                    type="button"
-                    className="chat-citation-pill"
-                    onClick={(event) =>
-                      onOpenCitation(
-                        {
-                          course: parsedPdf.course,
-                          documentId: parsedPdf.documentId,
-                          page: parsedPdf.page,
-                          label: cleanSourceLabel(c.label) || label,
-                        },
-                        event.currentTarget,
-                      )
-                    }
-                  >
-                    <FileText size={13} aria-hidden="true" />
-                    <span>{label}</span>
-                  </button>
+            <div className="chat-citation-pills">
+              {displayedCitations.map((c) => {
+                const parsedPdf = parseCoursePdfHref(c.href);
+                const label = formatCitationLabel(
+                  cleanSourceLabel(c.label) || "Source",
+                  parsedPdf?.page,
                 );
-              }
-              return (
-                <a
-                  href={c.href}
-                  key={c.id}
-                  className="chat-citation-pill"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  <span>{label}</span>
-                  <ArrowUpRight size={13} aria-hidden="true" />
-                </a>
-              );
-            })}
+                if (parsedPdf) {
+                  return (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className="chat-citation-pill"
+                      onClick={(event) =>
+                        onOpenCitation(
+                          {
+                            course: parsedPdf.course,
+                            documentId: parsedPdf.documentId,
+                            page: parsedPdf.page,
+                            label: cleanSourceLabel(c.label) || label,
+                            highlightQuery: extractHighlightQuery(c.excerpt),
+                            // PR #220 adds CitationRequest.excerpt; include
+                            // excerpt: c.excerpt?.trim() || undefined once merged.
+                          },
+                          event.currentTarget,
+                        )
+                      }
+                    >
+                      <FileText size={13} aria-hidden="true" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                }
+                return (
+                  <a
+                    href={c.href}
+                    key={c.id}
+                    className="chat-citation-pill"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    <span>{label}</span>
+                    <ArrowUpRight size={13} aria-hidden="true" />
+                  </a>
+                );
+              })}
+            </div>
+            {displayedCitations.some((c) => c.excerpt) && (
+              <details className="chat-citation-passages">
+                <summary>Inspect cited passages</summary>
+                {displayedCitations
+                  .filter((c) => c.excerpt)
+                  .map((c) => {
+                    const parsedPdf = parseCoursePdfHref(c.href);
+                    const label = formatCitationLabel(
+                      cleanSourceLabel(c.label) || "Source",
+                      parsedPdf?.page,
+                    );
+                    return (
+                      <blockquote key={c.id} className="chat-citation-passage">
+                        {parsedPdf ? (
+                          <button
+                            type="button"
+                            className="chat-citation-passage-link"
+                            onClick={(event) =>
+                              onOpenCitation(
+                                {
+                                  course: parsedPdf.course,
+                                  documentId: parsedPdf.documentId,
+                                  page: parsedPdf.page,
+                                  label: cleanSourceLabel(c.label) || label,
+                                  highlightQuery: extractHighlightQuery(c.excerpt),
+                                  // PR #220 adds CitationRequest.excerpt; include
+                                  // excerpt: c.excerpt?.trim() || undefined once merged.
+                                },
+                                event.currentTarget,
+                              )
+                            }
+                          >
+                            <FileText size={13} aria-hidden="true" />
+                            <span>
+                              {c.id} · {label}
+                            </span>
+                          </button>
+                        ) : (
+                          <a
+                            className="chat-citation-passage-link"
+                            href={c.href}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            <span>
+                              {c.id} · {label}
+                            </span>
+                            <ArrowUpRight size={13} aria-hidden="true" />
+                          </a>
+                        )}
+                        <p>{c.excerpt}</p>
+                      </blockquote>
+                    );
+                  })}
+              </details>
+            )}
           </div>
         ) : null}
 
@@ -437,7 +509,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                             type="radio"
                             name={q.id}
                             checked={selected}
-                            disabled={Boolean(m.quiz?.attempt)}
+                            disabled={Boolean(m.quiz?.attempt) || grading}
                             onChange={() => onAnswerChange(q.id, i)}
                           />
                           <span className="chat-quiz-choice-body">
@@ -496,6 +568,11 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                                       label:
                                         cleanSourceLabel(result.source!.label) ||
                                         label,
+                                      highlightQuery: extractHighlightQuery(
+                                        result.source!.excerpt,
+                                      ),
+                                      // PR #220 adds CitationRequest.excerpt; include
+                                      // excerpt: result.source!.excerpt?.trim() || undefined once merged.
                                     },
                                     event.currentTarget,
                                   )
@@ -527,17 +604,26 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                 <button
                   type="button"
                   className="chat-quiz-submit"
-                  disabled={m.quiz.questions.some(
-                    ({ id }) => answers[id] === undefined,
-                  )}
-                  onClick={() =>
-                    void onGradeQuiz(
-                      m.quiz!.id,
-                      m.quiz!.questions.map(({ id }) => id),
+                  disabled={
+                    grading ||
+                    m.quiz.questions.some(
+                      ({ id }) => answers[id] === undefined,
                     )
                   }
+                  onClick={async () => {
+                    if (grading || !m.quiz) return;
+                    setGrading(true);
+                    try {
+                      await onGradeQuiz(
+                        m.quiz.id,
+                        m.quiz.questions.map(({ id }) => id),
+                      );
+                    } finally {
+                      setGrading(false);
+                    }
+                  }}
                 >
-                  Check answers
+                  {grading ? "Checking answers…" : "Check answers"}
                 </button>
               ) : m.quiz.attempt.score < m.quiz.attempt.total ? (
                 <button
@@ -589,7 +675,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                 onClick={() => onQuizFrom(m.id)}
                 disabled={busy}
               >
-                <HelpCircle size={14} aria-hidden="true" />
+                <CircleQuestionMark size={14} aria-hidden="true" />
                 <span>Quiz me</span>
               </button>
             )}
@@ -610,7 +696,13 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const { openCitation } = useCitationDrawer();
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const lastId = props.messages.at(-1)?.id;
+  useEffect(() => {
+    if (props.messages.length > 0 || props.busy) {
+      void preloadChatMarkdown();
+    }
+  }, [props.messages.length, props.busy]);
   useEffect(() => {
     following.current = true;
   }, [lastId]);
@@ -711,9 +803,18 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
             <button
               type="button"
               className="chat-older-btn"
-              onClick={props.onLoadOlder}
+              disabled={loadingOlder || props.busy}
+              onClick={async () => {
+                if (loadingOlder) return;
+                setLoadingOlder(true);
+                try {
+                  await props.onLoadOlder();
+                } finally {
+                  setLoadingOlder(false);
+                }
+              }}
             >
-              Load earlier messages
+              {loadingOlder ? "Loading earlier messages…" : "Load earlier messages"}
             </button>
           </div>
         )}

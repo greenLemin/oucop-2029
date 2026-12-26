@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { database } from "@/db";
 import { findCourse, findDocument, isInactiveCourseStub } from "@/lib/finals/catalog";
-import { getAttempt, listAttempts, reviewQueue, saveAttempt, setPersistentReviewFlag, startAttempt, submitAttempt } from "@/lib/finals/attempts";
+import { getAttempt, listAttempts, objectiveCoverage, reviewQueue, saveAttempt, setPersistentReviewFlag, startAttempt, submitAttempt } from "@/lib/finals/attempts";
 import { errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
 import { generationCorpusReady, retrieveEvidence } from "@/lib/finals/corpus";
@@ -119,6 +119,7 @@ export async function GET(request: Request, context: Context) {
         return json(await listAttempts(scope, offset));
       }
       case "review": return json(await reviewQueue(scope));
+      case "coverage": return json(await objectiveCoverage(scope));
       case "question-report": {
         const questionId = qid.safeParse(search.get("qid"));
         if (!questionId.success) throw new FinalsError("That question is unavailable.", 404);

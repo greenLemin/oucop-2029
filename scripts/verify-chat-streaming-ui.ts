@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  ChatMarkdownFallback,
+  QuizTextFallback,
+} from "../components/chat/ChatMarkdownFallback";
+import { chatMarkdownStubCode } from "../scripts/vite/chat-markdown-stub";
 import {
   directSendTitle,
   isCompactionStatus,
@@ -28,6 +35,11 @@ import {
   type Message,
 } from "../components/chat/types";
 import {
+  classifyStudySyncStatus,
+  resolveFollowUpAction,
+} from "../components/chat/tutor-status";
+import {
+  extractHighlightQuery,
   filterReferencedCitations,
   normalizeCitationMarkers,
 } from "../lib/chat/citations";
@@ -475,13 +487,212 @@ assert.match(
   /window\.clearTimeout\(timerRef\.current\)/,
   "CopyableCodeBlock clears reset timer on repeat clicks and unmount",
 );
+assert.match(
+  copyableBlock,
+  /useEffect\(\(\) => \{\s*mountedRef\.current = true;/,
+  "CopyableCodeBlock restores mountedRef in StrictMode effect setup",
+);
+const copyButtonStart = messageList.indexOf("function CopyButton");
+const copyButtonEnd = messageList.indexOf("function BranchSwitcher", copyButtonStart);
+assert.ok(copyButtonStart > 0 && copyButtonEnd > copyButtonStart);
+const copyButton = messageList.slice(copyButtonStart, copyButtonEnd);
+assert.match(
+  copyButton,
+  /useEffect\(\(\) => \{\s*mountedRef\.current = true;/,
+  "CopyButton restores mountedRef in StrictMode effect setup",
+);
+assert.match(copyButton, /Copy failed/, "CopyButton shows clipboard failure feedback");
+
+const chatDialogs = read("components/chat/ChatDialogs.tsx");
+const skillsStart = chatDialogs.indexOf("export function SkillsDialog");
+const skillsEnd = chatDialogs.indexOf("export function SourcesDialog", skillsStart);
+assert.ok(skillsStart > 0 && skillsEnd > skillsStart);
+const skillsDialog = chatDialogs.slice(skillsStart, skillsEnd);
+assert.match(skillsDialog, /value=\{name\}\s+disabled=\{saving\}/);
+assert.match(skillsDialog, /value=\{slug\}\s+disabled=\{saving\}/);
+assert.match(skillsDialog, /value=\{description\}\s+disabled=\{saving\}/);
+assert.match(skillsDialog, /value=\{instructions\}\s+disabled=\{saving\}/);
+assert.match(
+  skillsDialog,
+  /<NativeModalDialog[\s\S]*?open=\{open\}[\s\S]*?title="Skills"[\s\S]*?locked=\{saving\}/,
+  "SkillsDialog locks the modal while saving",
+);
+
+const filesStart = chatDialogs.indexOf("export function FilesDialog");
+const filesEnd = chatDialogs.indexOf("export function SummaryDialog", filesStart);
+assert.ok(filesStart > 0 && filesEnd > filesStart);
+const filesDialog = chatDialogs.slice(filesStart, filesEnd);
+assert.match(
+  filesDialog,
+  /retryingIdsRef = useRef<Set<string>>\(new Set\(\)\)/,
+  "FilesDialog tracks pending retries in a ref for same-tick clicks",
+);
+assert.match(
+  filesDialog,
+  /if \(retryingIdsRef\.current\.has\(attachment\.id\)\) return;[\s\S]*?retryingIdsRef\.current\.add\(attachment\.id\)/,
+  "FilesDialog claims the ref lock before awaiting onRetryExtraction",
+);
 assert.match(messageList, /memo\(function ChatMessageTurn/);
 assert.match(messageList, /const handleOpenCitation = useCallback/);
 assert.match(messageList, /const checkpointsByMessage = useMemo/);
 assert.match(studyOptions, /<ChatMarkdown text=\{title\} citations=\{citations\} inline \/>/);
 assert.match(studyOptions, /cardCitationSources\(c,\s*m\.citations\)/);
 
-// 7. Citation normalization, filtering, and early inline linkification.
+// 7. Tutor study sync banner, guarded follow-ups, and unified citations.
+assert.deepEqual(classifyStudySyncStatus(""), {
+  visible: false,
+  retryable: false,
+  tone: "idle",
+});
+assert.deepEqual(classifyStudySyncStatus("Loading…"), {
+  visible: false,
+  retryable: false,
+  tone: "idle",
+});
+assert.deepEqual(classifyStudySyncStatus("Synced"), {
+  visible: false,
+  retryable: false,
+  tone: "idle",
+});
+assert.deepEqual(classifyStudySyncStatus("Saved on this device"), {
+  visible: false,
+  retryable: false,
+  tone: "idle",
+});
+assert.deepEqual(classifyStudySyncStatus("Saving…"), {
+  visible: true,
+  retryable: false,
+  tone: "active",
+});
+assert.deepEqual(
+  classifyStudySyncStatus("Still loading. Your changes will save when ready."),
+  {
+    visible: true,
+    retryable: false,
+    tone: "active",
+  },
+);
+assert.deepEqual(classifyStudySyncStatus("Saved locally · retry when online"), {
+  visible: true,
+  retryable: true,
+  tone: "caution",
+});
+assert.deepEqual(
+  classifyStudySyncStatus("Could not save. Check device storage."),
+  {
+    visible: true,
+    retryable: false,
+    tone: "error",
+  },
+  "local IndexedDB save failures do not offer Retry sync",
+);
+assert.deepEqual(
+  classifyStudySyncStatus("Study storage unavailable. Reload to retry."),
+  {
+    visible: true,
+    retryable: false,
+    tone: "error",
+  },
+  "unavailable device storage tells the student to reload rather than Retry sync",
+);
+
+assert.equal(
+  resolveFollowUpAction("", "Show me a worked example using the same concept."),
+  "insert",
+);
+assert.equal(
+  resolveFollowUpAction("   ", "Show me a worked example using the same concept."),
+  "insert",
+);
+assert.equal(
+  resolveFollowUpAction(
+    "Show me a worked example using the same concept.",
+    "Show me a worked example using the same concept.",
+  ),
+  "insert",
+);
+assert.equal(
+  resolveFollowUpAction(
+    "My unsent pharmacology question",
+    "Show me a worked example using the same concept.",
+  ),
+  "confirm",
+);
+
+assert.doesNotMatch(
+  studyOptions,
+  /library\.status/,
+  "SaveResponse must not repeat course-level library.status under each assistant turn",
+);
+assert.doesNotMatch(
+  studyOptions,
+  /target="_blank"/,
+  "SaveResponse must not render duplicate target=_blank cited passages",
+);
+assert.match(
+  studyOptions,
+  /!m\.citations\?\.length&&!m\.quiz&&library/,
+  "SaveResponse keeps no-passage verification notice when an answer has no citations",
+);
+assert.match(
+  desk,
+  /chat-study-sync-banner[\s\S]*?role="status"[\s\S]*?onClick=\{desk\.retry\}[\s\S]*?Retry sync/,
+  "ChatDesk renders a single polite study sync status banner with Retry sync wired to desk.retry",
+);
+assert.doesNotMatch(
+  desk,
+  /onFollow(?::\s*|=\s*\{)\(prompt\) => \{[\s\S]*?setPreferences\(initialPreferences\(\)\)/,
+  "onFollow preserves the student's current study preferences",
+);
+assert.match(
+  desk,
+  /onFollow(?::\s*|=\s*\{)\(prompt\) => \{[\s\S]*?resolveFollowUpAction\(text, prompt\)[\s\S]*?setFocusSignal\(\(n\) => n \+ 1\)/,
+  "onFollow guards unsent drafts and focuses the composer",
+);
+assert.match(
+  messageList,
+  /chat-citation-passages[\s\S]*?Inspect cited passages[\s\S]*?parsedPdf \?[\s\S]*?onOpenCitation\(/,
+  "ChatMessageList unifies cited passages inside div.chat-citations and routes course PDFs through CitationDrawer",
+);
+assert.match(
+  messageList,
+  /const displayedCitations = useMemo\([\s\S]*?filterReferencedCitations\(m\.text, m\.citations\)/,
+  "streaming citations preserve 239's referenced-citation filtering",
+);
+const citationGroupStart = messageList.indexOf('<div className="chat-citations"');
+const citationGroupEnd = messageList.indexOf("{m.quiz &&", citationGroupStart);
+assert.ok(citationGroupStart > 0 && citationGroupEnd > citationGroupStart);
+const citationGroupSource = messageList.slice(
+  citationGroupStart,
+  citationGroupEnd,
+);
+assert.doesNotMatch(
+  citationGroupSource,
+  /m\.citations/,
+  "citation pills and passages render displayedCitations, not raw m.citations",
+);
+assert.match(
+  citationGroupSource,
+  /displayedCitations\.some\(\(c\) => c\.excerpt\)[\s\S]*?displayedCitations[\s\S]*?filter\(\(c\) => c\.excerpt\)/,
+  "passages are filtered from displayedCitations with excerpts",
+);
+assert.match(
+  citationGroupSource,
+  /chat-citation-passages[\s\S]*?onOpenCitation\([\s\S]*?highlightQuery: extractHighlightQuery\(c\.excerpt\)/,
+  "passage links pass an excerpt-derived highlightQuery to CitationDrawer",
+);
+assert.equal(
+  extractHighlightQuery("“Verbatim excerpt 1”"),
+  "Verbatim excerpt 1",
+  "excerpt quote punctuation is stripped for page-text highlighting",
+);
+assert.equal(
+  extractHighlightQuery("   "),
+  undefined,
+  "blank excerpts do not produce highlight queries",
+);
+
+// 8. Citation normalization, filtering, and early inline linkification.
 assert.equal(
   normalizeCitationMarkers("Dose per [S1, S2] and [s3,  S4]."),
   "Dose per [S1][S2] and [s3][S4].",
@@ -522,7 +733,7 @@ assert.equal(
   "/api/finals/pk/file/l1#page=2",
 );
 
-// 8. Stop flushes stream buffers locally without calling open(), and status badges render.
+// 9. Stop flushes stream buffers locally without calling open(), and status badges render.
 const stopStart = desk.indexOf("const stop = () => {");
 const stopEnd = desk.indexOf("const togglePin", stopStart);
 assert.ok(stopStart > 0 && stopEnd > stopStart);
@@ -546,6 +757,66 @@ assert.ok(
 assert.match(messageList, /m\.status === "cancelled" \? "Stopped" : "Interrupted"/);
 assert.match(messageList, /m\.quizEligible && !m\.quiz && m\.status === "complete"/);
 
+// 9. Lazy ChatMarkdown SSR stubs render the same fallback DOM as the client.
+const lazyMarkdown = read("components/chat/LazyChatMarkdown.tsx");
+const viteConfig = read("vite.config.ts");
+const fallbackModulePath = path.join(
+  root,
+  "components/chat/ChatMarkdownFallback.tsx",
+);
+const blockFallbackMarkup = renderToStaticMarkup(
+  createElement(ChatMarkdownFallback, {
+    text: "Line 1\nLine 2",
+    className: "chat-body",
+  }),
+);
+const inlineFallbackMarkup = renderToStaticMarkup(
+  createElement(ChatMarkdownFallback, {
+    text: "Inline answer",
+    inline: true,
+    className: "chat-inline",
+  }),
+);
+const quizFallbackMarkup = renderToStaticMarkup(
+  createElement(QuizTextFallback, { text: "Quiz prompt" }),
+);
+
+assert.equal(
+  blockFallbackMarkup,
+  '<div class="chat-body" style="white-space:pre-wrap">Line 1\nLine 2</div>',
+  "block fallback retains wrapper, class, pre-wrap style, and text",
+);
+assert.equal(
+  inlineFallbackMarkup,
+  '<span class="chat-inline">Inline answer</span>',
+  "inline fallback retains span wrapper, class, and text",
+);
+assert.equal(
+  quizFallbackMarkup,
+  "<span>Quiz prompt</span>",
+  "QuizText fallback retains span wrapper and text",
+);
+assert.match(
+  lazyMarkdown,
+  /<ChatMarkdownFallback[\s\S]*?text=\{props\.text\}[\s\S]*?inline=\{props\.inline\}[\s\S]*?className=\{props\.className\}/,
+  "client ChatMarkdown fallback uses the shared fallback component",
+);
+assert.match(
+  lazyMarkdown,
+  /<QuizTextFallback text=\{text\} \/>/,
+  "client QuizText fallback uses the shared fallback component",
+);
+const stubCode = chatMarkdownStubCode(fallbackModulePath);
+assert.equal(
+  stubCode,
+  `export { ChatMarkdownFallback as ChatMarkdown, QuizTextFallback as QuizText } from ${JSON.stringify(fallbackModulePath)};\n`,
+  "SSR ChatMarkdown stub re-exports the shared fallback components",
+);
+assert.match(
+  viteConfig,
+  /code:\s*chatMarkdownStubCode\(CHAT_MARKDOWN_FALLBACK_MODULE_PATH\)/,
+  "virtual ChatMarkdown SSR module uses the shared fallback stub code",
+);
 console.log(
-  "All chat streaming, reconciliation, citation popover, and flashcard assertions passed.",
+  "All chat streaming, reconciliation, citation popover, flashcard, and tutor status assertions passed.",
 );

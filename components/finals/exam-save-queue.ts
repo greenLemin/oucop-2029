@@ -24,16 +24,29 @@ type InFlightBatch = {
   sentRevision: number;
 };
 
+export const DEFAULT_SAVE_TIMEOUT_MS = 15_000;
+export const DEFAULT_FINAL_SYNC_TIMEOUT_MS = 10_000;
+
+export type ExamQueuePauseReason = "transient" | "conflict" | "expired" | "error" | null;
+
 export type ExamQueueSnapshot = {
   optimisticAnswers: Record<string, Answer>;
   optimisticFlags: Record<string, boolean>;
   saving: boolean;
   hasPending: boolean;
   paused: boolean;
+  pauseReason: ExamQueuePauseReason;
   checkingQid: string | null;
   saveStatus: "" | "Saving…" | "Saved" | "Not saved";
   error: string;
 };
+
+export function shouldAutoRetryTransientSave(
+  snapshot: Pick<ExamQueueSnapshot, "paused" | "pauseReason" | "hasPending">,
+  online: boolean,
+): boolean {
+  return online && snapshot.paused && snapshot.pauseReason === "transient" && snapshot.hasPending;
+}
 
 export type ExamQueueOptions = {
   attemptId: string;
@@ -41,6 +54,8 @@ export type ExamQueueOptions = {
   onAttempt: (next: Attempt) => void;
   onStateChange: (snapshot: ExamQueueSnapshot) => void;
   formatError: (cause: unknown) => string;
+  saveTimeoutMs?: number;
+  finalSyncTimeoutMs?: number;
 };
 
 function mergeQuestionMutation(existing: QuestionMutation | undefined, incoming: QuestionMutation): QuestionMutation {
@@ -76,6 +91,8 @@ export class ExamSaveQueue {
   private readonly onAttempt: ExamQueueOptions["onAttempt"];
   private readonly onStateChange: ExamQueueOptions["onStateChange"];
   private readonly formatError: ExamQueueOptions["formatError"];
+  private readonly saveTimeoutMs: number;
+  private readonly finalSyncTimeoutMs: number;
 
   private latestAttempt: Attempt | undefined;
   private pendingQuestions = new Map<string, QuestionMutation>();
@@ -84,6 +101,7 @@ export class ExamSaveQueue {
   private flushPromise: Promise<void> | null = null;
   private epoch = 0;
   private paused = false;
+  private pauseReason: ExamQueuePauseReason = null;
   private disposed = false;
 
   private optimisticAnswers: Record<string, Answer> = {};
@@ -97,6 +115,8 @@ export class ExamSaveQueue {
     this.onAttempt = options.onAttempt;
     this.onStateChange = options.onStateChange;
     this.formatError = options.formatError;
+    this.saveTimeoutMs = options.saveTimeoutMs ?? DEFAULT_SAVE_TIMEOUT_MS;
+    this.finalSyncTimeoutMs = options.finalSyncTimeoutMs ?? DEFAULT_FINAL_SYNC_TIMEOUT_MS;
   }
 
   syncAttempt(attempt: Attempt, options?: { reset?: boolean }) {
@@ -110,6 +130,7 @@ export class ExamSaveQueue {
       this.optimisticAnswers = {};
       this.optimisticFlags = {};
       this.paused = false;
+      this.pauseReason = null;
       this.error = "";
       this.saveStatus = "";
       this.emit();
@@ -136,6 +157,7 @@ export class ExamSaveQueue {
       saving: this.inFlight !== null,
       hasPending,
       paused: this.paused,
+      pauseReason: this.pauseReason,
       checkingQid,
       saveStatus: this.saveStatus,
       error: this.error,
@@ -167,6 +189,7 @@ export class ExamSaveQueue {
     }
 
     this.paused = false;
+    this.pauseReason = null;
     this.error = "";
     this.saveStatus = "Saving…";
     this.emit();
@@ -183,6 +206,7 @@ export class ExamSaveQueue {
     if (this.disposed || !this.latestAttempt) return true;
     if (this.latestAttempt.submittedAt !== null) return !this.error;
     this.paused = false;
+    this.pauseReason = null;
     this.error = "";
     if (this.pendingQuestions.size > 0 || this.pendingCursor !== undefined || this.inFlight !== null) {
       this.saveStatus = "Saving…";
@@ -194,6 +218,7 @@ export class ExamSaveQueue {
   async drain(): Promise<boolean> {
     if (this.disposed) return false;
     this.paused = false;
+    this.pauseReason = null;
     this.scheduleFlush();
     if (this.flushPromise) {
       await this.flushPromise;
@@ -337,10 +362,8 @@ export class ExamSaveQueue {
       };
 
       try {
-        const next = await this.mutate(
-          payload,
-          batch.mutation?.finalSync ? AbortSignal.timeout(10_000) : undefined,
-        );
+        const timeoutMs = batch.mutation?.finalSync ? this.finalSyncTimeoutMs : this.saveTimeoutMs;
+        const next = await this.mutate(payload, AbortSignal.timeout(timeoutMs));
         if (this.disposed || epoch !== this.epoch) return;
 
         this.latestAttempt = next;
@@ -377,6 +400,7 @@ export class ExamSaveQueue {
             this.optimisticAnswers = {};
             this.optimisticFlags = {};
             this.paused = true;
+            this.pauseReason = "expired";
             this.saveStatus = "Not saved";
             this.error = "Time ended before this change could be saved.";
             this.emit();
@@ -385,6 +409,7 @@ export class ExamSaveQueue {
           // Revision changed elsewhere or server rejected stale revision: restore batch so Retry save can replay on next.revision.
           this.restoreBatchToFront(batch);
           this.paused = true;
+          this.pauseReason = "conflict";
           this.saveStatus = "Not saved";
           this.error = "This attempt changed on another device. Your latest saved progress is shown. Retry save to apply your pending changes.";
           this.emit();
@@ -403,7 +428,11 @@ export class ExamSaveQueue {
         if (this.disposed || epoch !== this.epoch) return;
         this.inFlight = null;
         this.restoreBatchToFront(batch);
+        const nonRetryable = Boolean(
+          cause && typeof cause === "object" && "retryable" in cause && (cause as { retryable?: unknown }).retryable === false,
+        );
         this.paused = true;
+        this.pauseReason = nonRetryable ? "error" : "transient";
         this.saveStatus = "Not saved";
         this.error = this.formatError(cause);
         this.emit();
