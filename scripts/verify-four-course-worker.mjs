@@ -42,39 +42,7 @@ const worker = new Miniflare({
       const { kind, marker, objective } = expectedCall;
       ++calls;
       let content;
-      if (kind === "ask") {
-        assert.match(context.task, /^Answer only what the student asks/);
-        assert.ok(context.question.includes(marker));
-        assert.ok(context.evidence.length && context.evidence.every(({ text }) =>
-          text.includes(marker) && !text.includes("scope-only guide")));
-        content = { status: "grounded", blocks: [
-          { text: proof, citations: [{ id: context.evidence[0].id, quote: proof }] },
-        ] };
-      } else if (kind === "authored-explanation" || kind === "authored-unavailable") {
-        assert.match(context.task, /^Explain the reasoning/);
-        if (context.graded.rationale === undefined) assert.ok(context.graded.correctChoice);
-        else assert.equal(context.graded.rationale, expectedCall.rationale);
-        assert.notEqual(context.graded.learnerChoice, context.graded.correctChoice);
-        const sourceEvidence = context.evidence.find(({ text: sourceText }) => sourceText.includes(authoredProof));
-        assert.ok(sourceEvidence);
-        assert.ok(!sourceEvidence.text.includes(expectedCall.rationale));
-        if (kind === "authored-unavailable") {
-          return Response.json({ error: { code: "rate_limit", message: "Synthetic provider rate limit" } }, { status: 429 });
-        }
-        content = { status: "grounded", blocks: [
-          { text: "Patient context and treatment both matter.", citations: [{ id: sourceEvidence.id, quote: authoredProof }] },
-        ] };
-      } else if (kind === "explain" || kind === "explain-unavailable") {
-        assert.match(context.task, /^Explain the reasoning/);
-        assert.equal(context.graded.correctChoice, "ABCDE"[context.graded.options.indexOf(rightOption)]);
-        assert.ok(context.graded.learnerChoice && context.graded.learnerChoice !== context.graded.correctChoice);
-        const sourceEvidence = context.evidence.find(({ text }) => text.includes(proof));
-        assert.ok(sourceEvidence);
-        if (kind === "explain-unavailable") {
-          return Response.json({ error: { code: "rate_limit", message: "Synthetic provider rate limit" } }, { status: 429 });
-        }
-        content = { status: "grounded", blocks: [{ text: proof, citations: [{ id: sourceEvidence.id, quote: proof }] }] };
-      } else if (context.task?.startsWith("Write ") && !context.evidence) {
+      if (context.task?.startsWith("Write ") && !context.evidence) {
         assert.ok(kind === "wrong-quote" || kind === "knowledge-proposal", kind);
         assert.equal(context.objective, objective.title);
         content = { items: [{ stem: "A stable foundational example asks which classroom card is the marked reference.",
@@ -142,22 +110,6 @@ async function get(url, expected = 200, user = learner) {
   return (await status(url, expected, { user })).json();
 }
 
-function askTurn(text, overrides = {}) {
-  return { action: "send", chatId: crypto.randomUUID(), turnId: crypto.randomUUID(), runId: crypto.randomUUID(),
-    mode: "ask", text, ...overrides };
-}
-
-async function askResult(course, turn, user = learner) {
-  const response = await post(api(course), turn, 200, user);
-  return JSON.parse((await response.text()).trim().split("\n").at(-1));
-}
-
-async function ask(course, turn, user = learner) {
-  const { chat } = await askResult(course, turn, user);
-  assert.ok(chat);
-  return chat.messages.at(-1);
-}
-
 async function post(url, payload, expected = 200, user = learner) {
   return status(url, expected, { user, method: "POST", contentType: "application/json", body: JSON.stringify(payload) });
 }
@@ -208,7 +160,6 @@ async function importFixture(course, index, bucket, expectUnavailable = true) {
     assert.equal(staleBuilder.generationReady, true, course);
     assert.equal(staleBuilder.generationMode, "hybrid", course);
     assert.equal((await get(api(course) + "?view=chats")).corpusReady, false, course);
-    assert.equal((await ask(course, askTurn(marker))).title, "Course materials are being prepared", course);
   }
   await post(upload, { course, documents, pages: pages.slice(1) }, 400, owner);
   const result = await post(upload, { course, documents, pages }, 200, owner);
@@ -236,9 +187,6 @@ try {
     assert.equal(beforeIndex.generationReady, true, course);
     assert.equal(beforeIndex.generationMode, bundled ? "grounded" : "hybrid", course);
     assert.equal((await get(api(course) + "?view=chats")).corpusReady, bundled ? undefined : false, course);
-    if (!bundled) {
-      assert.equal((await ask(course, askTurn("Where is this course's teaching material?"))).title, "Course materials are being prepared");
-    }
     fixtures.push(await importFixture(course, index, bucket, !bundled));
     const afterIndex = await get(custom(course));
     assert.equal(afterIndex.generationReady, true, course);
@@ -251,31 +199,22 @@ try {
     const materials = await get(api(course) + "?view=materials&q=" + encodeURIComponent(marker));
     assert.ok(materials.matches.some((item) => item.source.documentId === source.documentId));
     assert.ok((await get(api(course) + "?view=materials&q=" + encodeURIComponent(adjacent.marker))).matches.every((item) => !item.text.includes(adjacent.marker)));
-    await get(api(course) + "?view=chat&id=" + crypto.randomUUID(), 404);
     assert.equal((await get(api(course) + "?view=chats")).corpusReady, course === "public-health-policy" ? undefined : true);
-    if (course !== "public-health-policy") {
-      for (const mode of ["hint", "summary", "flashcards", "case", "quiz", "plan", "explain"]) {
-        await post(api(course), askTurn(marker, { mode }), 404);
-      }
-      await post(api(course), askTurn(marker, { attemptId: crypto.randomUUID() }), 404);
-      await post(api(course), askTurn(marker, { qid: "attached-question" }), 404);
-    }
-    assert.equal((await ask(course, askTurn(adjacent.marker))).status, "unsupported");
-    const groundedTurn = askTurn(marker, { topic: objective.id });
-    expectedCall = { kind: "ask", marker, objective };
-    const tutorReply = await ask(course, groundedTurn);
-    expectedCall = undefined;
-    assert.equal(tutorReply.status, "grounded");
-    assert.equal(tutorReply.citations[0].quote, proof);
-    assert.deepEqual(tutorReply.citations[0].source, source);
-    const { chatId } = groundedTurn;
-    await get(api(course) + "?view=chat&id=" + chatId, 200);
-    await get(api(course) + "?view=chat&id=" + chatId, 404, outsider);
-    await get(api(adjacent.course) + "?view=chat&id=" + chatId, 404);
-    await post(api(course), { action: "stop", chatId, runId: crypto.randomUUID() }, 200);
-    await post(api(course), { action: "gradeTutor", chatId, messageId: crypto.randomUUID(), index: 0, choice: 0 }, 404);
-    await post(api(course), { action: "deleteChat", chatId }, 200);
-    await get(api(course) + "?view=chat&id=" + chatId, 404);
+    const archivedChatId = crypto.randomUUID();
+    const archivedMessages = [
+      { id: crypto.randomUUID(), role: "student", mode: "ask", text: marker },
+      { id: crypto.randomUUID(), role: "tutor", mode: "ask", text: proof },
+    ];
+    await database.prepare("INSERT INTO finals_chats (id,user_id,course,title,updated_at,messages) VALUES (?,?,?,?,?,?)")
+      .bind(archivedChatId, learner, course, "Archived fixture", Date.now(), JSON.stringify(archivedMessages)).run();
+    const archivedChat = await get(api(course) + "?view=chat&id=" + archivedChatId);
+    assert.equal(archivedChat.title, "Archived fixture");
+    assert.deepEqual(archivedChat.messages, archivedMessages);
+    assert.ok((await get(api(course) + "?view=chats")).chats.some(({ id }) => id === archivedChatId));
+    await get(api(course) + "?view=chat&id=" + archivedChatId, 404, outsider);
+    await get(api(adjacent.course) + "?view=chat&id=" + archivedChatId, 404);
+    await post(api(course), { action: "deleteChat", chatId: archivedChatId }, 200);
+    await get(api(course) + "?view=chat&id=" + archivedChatId, 404);
     const starter = await (await post(api(course), { action: "start", id: crypto.randomUUID(), mode: "exam", version: "V1" }, 200)).json();
     assert.equal(starter.title, "Practice exam V1");
     assert.equal(starter.total, fixture.starterItems.length);
@@ -296,41 +235,18 @@ try {
     if (course === "public-health-policy") {
       const onFixturePage = ({ documentId, page }) => documentId === source.documentId && page === source.page;
       const authored = fixture.starterItems.find((item) => item.sources.some(onFixturePage));
-      const withoutPage = fixture.starterItems.find((item) => !item.sources.some(onFixturePage));
-      assert.ok(authored && withoutPage);
+      assert.ok(authored);
       const student = "authored-learner";
       const id = crypto.randomUUID();
       const original = await (await post(api(course), { action: "start", id, mode: "exam", version: "V1" }, 200, student)).json();
       const wrong = [..."ABCD"].find((choice) => choice !== authored.answer);
       const savedAnswer = await (await post(api(course), { action: "save", id, revision: original.revision,
         qid: authored.id, answer: wrong }, 200, student)).json();
-      await post(api(course), { action: "submit", id, revision: savedAnswer.revision }, 200, student);
-
-      const explain = askTurn("", { mode: "explain", attemptId: id, qid: authored.id });
-      const context = { ...fixture, rationale: authored.rationale };
-      const unavailable = await withProvider("authored-unavailable", context, () => ask(course, explain, student));
-      assert.equal(unavailable.status, "unavailable");
-      assert.equal(unavailable.retryable, true);
-      assert.equal(unavailable.graded.feedback.rationale, authored.rationale);
-      const chat = await get(api(course) + "?view=chat&id=" + explain.chatId, 200, student);
-      await get(api(course) + "?view=chat&id=" + explain.chatId, 404, outsider);
-      const previous = chat.messages.at(-2);
-      assert.deepEqual(previous.explanation, { attemptId: id, qid: authored.id });
-      const retried = askTurn(previous.text, { chatId: chat.id, mode: previous.mode, ...previous.explanation });
-      const reply = await withProvider("authored-explanation", context, () => ask(course, retried, student));
-      assert.equal(reply.status, "grounded");
-      assert.equal(reply.blocks[0].text, "Patient context and treatment both matter.");
-      assert.equal(reply.citations[0].quote, authoredProof);
-      assert.ok(onFixturePage(reply.citations[0].source));
-
-      if (course !== "public-health-policy") {
-        const beforeUnsupported = calls;
-        const unsupported = await ask(course, askTurn("", { mode: "explain", attemptId: id, qid: withoutPage.id }), student);
-        assert.equal(unsupported.status, "unsupported");
-        assert.equal(unsupported.graded.feedback.rationale, withoutPage.rationale);
-        assert.deepEqual(unsupported.graded.feedback.sources, withoutPage.sources);
-        assert.equal(calls, beforeUnsupported);
-      }
+      const submitted = await (await post(api(course), { action: "submit", id, revision: savedAnswer.revision }, 200, student)).json();
+      assert.equal(submitted.feedback[authored.id].response, wrong);
+      assert.equal(submitted.feedback[authored.id].answer, authored.answer);
+      assert.equal(submitted.feedback[authored.id].rationale, authored.rationale);
+      assert.deepEqual(submitted.feedback[authored.id].sources, authored.sources);
     }
 
     const create = { action: "create", id: crypto.randomUUID(), title: "Fixture exercise",
@@ -383,12 +299,6 @@ try {
     assert.equal(attempt.deadline - attempt.createdAt, 20 * 60_000);
     assert.ok(!("answer" in question) && !("rationale" in question) && !("sources" in question));
     assert.deepEqual(attempt.feedback, {});
-    const explain = (attemptId = id, qid = question.id) => askTurn("", { mode: "explain", attemptId, qid });
-    const rejectedBefore = calls;
-    assert.match((await askResult(course, explain())).error, /Grade this question/);
-    assert.match((await askResult(course, explain(), outsider)).error, /attempt could not be found/);
-    assert.match((await askResult(adjacent.course, explain())).error, /attempt could not be found/);
-    assert.equal(calls, rejectedBefore, "Rejected requests must use zero upstream calls");
     await get(api(course) + "?view=attempt&id=" + id, 404, outsider);
     await get(api(adjacent.course) + "?view=attempt&id=" + id, 404);
     const answer = "ABCDE"[question.options.indexOf(rightOption)];
@@ -406,14 +316,6 @@ try {
     assert.deepEqual(retryAttempt.questions.map(({ id }) => id), [question.id]);
     assert.deepEqual(retryAttempt.feedback, {});
     const knowledgeQuestion = question.provenance === "general-knowledge";
-    const explained = knowledgeQuestion ? await ask(course, explain())
-      : await withProvider("explain", fixture, () => ask(course, explain()));
-    assert.equal(explained.status, knowledgeQuestion ? "unsupported" : "grounded");
-    assert.equal(explained.graded.feedback.response, wrongAnswer);
-    assert.equal(explained.graded.feedback.answer, answer);
-    if (knowledgeQuestion) assert.ok(!explained.citations?.length);
-    else assert.deepEqual(explained.citations[0].source, source);
-    assert.match((await askResult(course, explain(id, "unrelated-question"))).error, /Grade this question/);
     assert.equal(submitted.feedback[question.id].answer, answer);
     if (knowledgeQuestion) assert.match(submitted.feedback[question.id].rationale, /^General subject knowledge check:/);
     else assert.ok(submitted.feedback[question.id].rationale.includes("“"+proof+"”"));
@@ -440,15 +342,6 @@ try {
     else assert.match(marked.feedback[question.id].rationale,/Common pitfall/);
     assert.deepEqual(marked.feedback[question.id].sources, knowledgeQuestion ? [] : [source]);
     assert.equal(calls, beforeReviewCalls, "Review drill must not call AI");
-    const explainedStudy = knowledgeQuestion ? await ask(course, explain(drillId))
-      : await withProvider("explain", fixture, () => ask(course, explain(drillId)));
-    assert.equal(explainedStudy.graded.feedback.response, wrongAnswer);
-    assert.equal(explainedStudy.status, knowledgeQuestion ? "unsupported" : "grounded");
-    if (index === 0 && !knowledgeQuestion) {
-      const unavailable = await withProvider("explain-unavailable", fixture, () => ask(course, explain()));
-      assert.equal(unavailable.status, "unavailable");
-      assert.ok(unavailable.graded.feedback.rationale.includes(proof));
-    }
     const attempts = await get(api(course) + "?view=attempts");
     assert.ok(attempts.attempts.some((item) => item.id === id));
     assert.equal(attempts.attempts.find((item) => item.id === id).score, 0);
@@ -464,9 +357,9 @@ try {
       mode: "exam", version: "V1" })).json();
     assert.ok(attempt.total > 1, legacy);
   }
-  // Also cover the authored explanation, rate limit, failed quote retry, and both Health explanations.
-  assert.equal(calls, courses.length * 5 + 6);
-  console.log("Verified both existing courses retain Materials, Tutor history, and preset exam APIs.");
+  // Only custom-exam builder generation (including the rate-limit retry and failed-quote retry) calls the provider.
+  assert.equal(calls, courses.length * 2 + 3);
+  console.log("Verified both existing courses retain Materials, chat archive, and preset exam APIs.");
 } finally {
   await worker.dispose();
 }

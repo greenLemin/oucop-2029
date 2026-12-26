@@ -21,7 +21,7 @@ type CorpusScope = { user?:string; clientIp?:string; anonymous?:boolean; course:
 type PracticeReference = { version: string; question?: string; wantsKey?: boolean };
 type RetrievalOptions = {
   survey?: boolean;
-  purpose?: "tutor" | "generation" | "materials" | "hint" | "teaching" | "course-ask" | "owner-ask";
+  purpose?: "tutor" | "generation" | "materials" | "hint" | "teaching" | "course-ask";
   practiceReference?: PracticeReference;
   anchorSources?: Source[];
   maxExcerptChars?: number;
@@ -906,8 +906,7 @@ export async function retrieveEvidence(
     return evidence;
   }
   const inferReference = purpose === "materials" || purpose === undefined;
-  const ownerAsk = purpose === "owner-ask";
-  const courseAsk = purpose === "course-ask" || ownerAsk;
+  const courseAsk = purpose === "course-ask";
   const teachingOnly = purpose === "generation" || purpose === "teaching" || courseAsk;
   const activeTeaching = Boolean(scope.data.finalScope && !inferReference);
   const earlierExam = scope.course === "pharmacokinetics" ? /\bexam\s+[1-4]\b/i :
@@ -916,15 +915,14 @@ export async function retrieveEvidence(
   const explicitHealthKey = courseAsk && scope.course === "pharmaceutical-care-i-health-module" &&
     Boolean(opts.practiceReference?.question && opts.practiceReference.wantsKey);
   const explicitMock = opts.practiceReference && isMockVersion(opts.practiceReference.version);
-  const reference = teachingOnly && !explicitHealthKey && !ownerAsk && !explicitMock ? undefined : opts.practiceReference
+  const reference = teachingOnly && !explicitHealthKey && !explicitMock ? undefined : opts.practiceReference
     ? normalizePracticeReference(opts.practiceReference)
     : inferReference ? inferredPracticeReference(query) : undefined;
   const variant = reference?.version;
   const question = reference?.question;
   const isOrdinaryAsk = (courseAsk || purpose === "tutor") && !variant && !opts.survey;
   const words = isOrdinaryAsk ? askTerms(query) : tokens(query);
-  if (ownerAsk && /\bantibody[\s\p{Pd}]+drug[\s\p{Pd}]+conjugates?\b/iu.test(query) && !words.includes("adc")) words.push("adc");
-  const lectureNumbers = ownerAsk || activeTeaching ? namedLectures(query) : [];
+  const lectureNumbers = activeTeaching ? namedLectures(query) : [];
   const lectureDocs = lectureNumbers.length ? new Set(scope.data.documents.filter((doc) =>
     namedLectures(doc.title + " " + doc.id).some((number) => lectureNumbers.includes(number))).map(({ id }) => id)) : undefined;
   const requestedPage = lectureDocs ? Number(/\b(?:page\s+|p\.\s*)(\d+)\b/i.exec(query)?.[1]) : NaN;
@@ -964,7 +962,7 @@ export async function retrieveEvidence(
   if (variant && question) {
     const examQuestions = await waitForRead(loadCourseExam(scope.course, variant, scope.data), signal).catch(() => undefined);
     signal?.throwIfAborted();
-    if (!ownerAsk && scope.course === "pharmaceutical-care-i-health-module" && wantsKey) {
+    if (scope.course === "pharmaceutical-care-i-health-module" && wantsKey) {
       const item = examQuestions?.find(({ number }) => number === Number(question));
       const source = item?.sources.find(({ documentId }) => documentId === examDocumentId(variant, true));
       if (item && source) {
@@ -977,7 +975,7 @@ export async function retrieveEvidence(
         }]);
       }
     }
-    const exact = practiceQuestion(index, scope, variant, question, { includeKey: allowKey, wantsKey, maxExcerptChars, physicalOnly: ownerAsk, examQuestions });
+    const exact = practiceQuestion(index, scope, variant, question, { includeKey: allowKey, wantsKey, maxExcerptChars, physicalOnly: false, examQuestions });
     if (exact.length || !inferReference) return result("exact", exact);
   }
   const semantic = purpose === "materials" || variant || !words.length

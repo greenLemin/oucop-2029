@@ -129,14 +129,9 @@ const course = "pharmacokinetics";
 const courseData = JSON.parse(
   await readFile(new URL(`../data/${course}.json`, import.meta.url), "utf8"),
 );
-const allowedDocId =
-  Object.keys(courseData.finalScope?.teaching ?? {}).find(
-    (id) => courseData.finalScope.teaching[id] === true,
-  ) ?? courseData.documents[0].id;
-const source = { documentId: allowedDocId, page: 1 };
-const document =
-  courseData.documents.find((entry) => entry.id === source.documentId) ??
-  courseData.documents[0];
+const objective =
+  courseData.objectives.find((entry) => entry.topic === "Vancomycin") ??
+  courseData.objectives[0];
 const pageText =
   "The blue classroom card is the marked reference. " +
   "Beta-blocker pharmacology changes heart rate and blood pressure. " +
@@ -389,22 +384,34 @@ const server = createServer(async (req, res) => {
     res.end(JSON.stringify(body));
   };
   if (url.pathname === "/rest/v1/courses") {
-    const row = { manifest, revision: "fixture-revision" };
+    const row = { id: course, manifest, revision: "fixture-revision" };
     const single = (req.headers.accept ?? "").includes("vnd.pgrst.object");
     sendJson(200, single ? row : [row]);
     return;
   }
   if (url.pathname === "/rest/v1/documents") {
-    sendJson(200, [{ id: document.id, sha256: document.sha256, pages: 1 }]);
+    sendJson(200, courseData.documents.map(({ id, sha256, pages }) => ({ id, sha256, pages })));
     return;
   }
   if (url.pathname === "/rest/v1/pages") {
-    sendJson(200, [{
-      documentId: document.id,
-      page: source.page,
-      purpose: "teaching",
-      text: pageText,
-    }]);
+    const filter = url.searchParams.get("document_id") ?? "";
+    const ids = filter.startsWith("in.(")
+      ? filter.slice(4, -1).split(",").map((id) => id.replace(/^"|"$/g, ""))
+      : filter.startsWith("eq.") ? [filter.slice(3)] : courseData.documents.map(({ id }) => id);
+    const rows = ids.flatMap((id) => {
+      const doc = courseData.documents.find((entry) => entry.id === id);
+      if (!doc) return [];
+      return Array.from({ length: doc.pages }, (_, index) => ({
+        documentId: doc.id,
+        page: index + 1,
+        purpose: "teaching",
+        text: `${pageText} ${doc.id} page ${index + 1}.`,
+      }));
+    });
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+    const limitParam = url.searchParams.get("limit");
+    const limit = limitParam === null ? rows.length : Number(limitParam);
+    sendJson(200, rows.slice(offset, offset + limit));
     return;
   }
   if (url.pathname === "/rest/v1/rpc/hybrid_search" && req.method === "POST") {
@@ -455,18 +462,25 @@ const server = createServer(async (req, res) => {
     const request = JSON.parse(Buffer.concat(requestChunks).toString("utf8"));
     providerCalls++;
     const input = JSON.parse(request.messages[1].content);
-    const evidence = input.evidence?.[0];
-    assert.ok(evidence?.id && evidence?.text, "provider request must include evidence");
-    const quote = evidence.text.trim().slice(0, 80);
-    assert.ok(quote.length >= 15, "fixture quote must satisfy tutor citation length");
-    const content = JSON.stringify({
-      status: "grounded",
-      title: "Fixture answer",
-      blocks: [{
-        text: "The course material explains this concept.",
-        citations: [{ id: evidence.id, quote }],
-      }],
-    });
+    let content;
+    if (input.task?.startsWith("Read every")) {
+      assert.ok(Array.isArray(input.evidence) && input.evidence.length, "provider request must include lecture evidence");
+      content = JSON.stringify({ notes: "Fixture lecture outline." });
+    } else if (input.task?.startsWith("Write ")) {
+      const evidence = input.evidence?.[0];
+      const citation = Array.isArray(evidence) ? evidence[0] : evidence?.id;
+      assert.ok(citation, "provider request must include evidence");
+      content = JSON.stringify({
+        items: [{
+          stem: "Which synthetic classroom reference card is the marked study example?",
+          options: ["Blue classroom card", "Red classroom card", "Green classroom card", "Purple classroom card"],
+          answer: 0,
+          citation,
+        }],
+      });
+    } else {
+      assert.fail("Unexpected guest generation task: " + input.task);
+    }
     if (request.stream) {
       const payload =
         `data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: null }] })}\n\n` +
@@ -520,27 +534,33 @@ const headers = {
   "Sec-Fetch-Site": "same-origin",
   "CF-Connecting-IP": "203.0.113.10",
 };
-const body = JSON.stringify({
-  action: "tutor",
-  mode: "ask",
-  text: "Explain beta-blocker pharmacology",
-});
-const post = async (cookie) => {
+const post = async (payload, cookie) => {
   const response = await worker.dispatchFetch(endpoint, {
     method: "POST",
     headers: { ...headers, ...(cookie ? { Cookie: cookie } : {}) },
-    body,
+    body: JSON.stringify(payload),
   });
   const text = await response.text();
   return { response, text, body: text ? JSON.parse(text) : undefined };
 };
 
 try {
-  const allowed = await post("");
+  const created = await post({
+    action: "create", id: crypto.randomUUID(), title: "Admission fixture",
+    settings: {
+      total: 1, multipleChoice: 1, calculations: 0, mode: "study",
+      focus: { kind: "objectives", ids: [objective.id] },
+    },
+  }, "");
+  assert.equal(created.response.status, 201, created.text);
+  const guestCookie = created.response.headers.get("set-cookie")?.split(";")[0];
+  assert.ok(guestCookie, "guest AI draft must issue a session cookie");
+  assert.equal(providerCalls, 0);
+
+  const allowed = await post({ action: "advance", continuation: created.body.continuation }, guestCookie);
   assert.equal(allowed.response.status, 200, allowed.text);
-  assert.equal(allowed.body.reply.status, "grounded");
-  const guestCookie = allowed.response.headers.get("set-cookie")?.split(";")[0];
-  assert.ok(guestCookie, "guest tutor must issue a session cookie");
+  assert.equal(allowed.body.build.status, "building", allowed.text);
+  assert.ok(allowed.body.continuation, "guest draft continuation must persist");
   assert.equal(providerCalls, 1);
   assert.ok(admitRpcCalls >= 1, "provider admission must use admit_ai_call RPC");
   assert.ok(
@@ -585,7 +605,7 @@ try {
     .get().total;
   const adoptBefore = admitRpcCalls;
 
-  const denied = await post(guestCookie);
+  const denied = await post({ action: "advance", continuation: allowed.body.continuation }, guestCookie);
   assert.equal(denied.response.status, 429, denied.text);
   assert.match(denied.response.headers.get("retry-after") ?? "", /^\d+$/);
   assert.ok(admitRpcCalls > adoptBefore, "denied admission must still use admit_ai_call RPC");
