@@ -23,8 +23,31 @@ export function requestError(
   return error;
 }
 
+export const DEFAULT_POST_TIMEOUT_MS = 20_000;
+
+function errorName(error: unknown): string | undefined {
+  if (!error || typeof error !== "object" || !("name" in error)) return undefined;
+  const name = (error as { name?: unknown }).name;
+  return typeof name === "string" ? name : undefined;
+}
+
+export function isAbortError(error: unknown): boolean {
+  return errorName(error) === "AbortError";
+}
+
+function hasTimeoutReason(error: unknown, depth: number): boolean {
+  if (depth > 3 || !error || typeof error !== "object") return false;
+  if (errorName(error) === "TimeoutError") return true;
+  if (!("cause" in error)) return false;
+  return hasTimeoutReason((error as { cause?: unknown }).cause, depth + 1);
+}
+
+export function isTimeoutError(error: unknown): boolean {
+  return hasTimeoutReason(error, 0);
+}
+
 export function isTransientRequestError(error: unknown) {
-  return error instanceof TypeError || Boolean(error && typeof error === "object" &&
+  return error instanceof TypeError || isTimeoutError(error) || Boolean(error && typeof error === "object" &&
     "retryable" in error && (error as { retryable?: boolean }).retryable);
 }
 
@@ -35,7 +58,10 @@ export async function getData<T>(course: string, values: Record<string, string>,
 
 export async function postData<T>(course: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   const response = await fetch(courseApi(course), {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: signal ?? AbortSignal.timeout(DEFAULT_POST_TIMEOUT_MS),
   });
   return readData(response);
 }
@@ -58,6 +84,12 @@ export async function readData<T>(response: Response): Promise<T> {
 }
 
 export function messageFrom(error: unknown) {
+  if (isTimeoutError(error)) {
+    return "The request timed out. Check your connection and try again.";
+  }
+  if (isAbortError(error)) {
+    return "The request was cancelled.";
+  }
   return error instanceof Error ? error.message : "This request couldn’t be completed. Try again.";
 }
 
