@@ -1,25 +1,34 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { PGlite } from "@electric-sql/pglite";
 import { courses, findCourse } from "../lib/finals/catalog";
 import {
   activeFinalsSnapshotKey,
+  ALL_R2_GC_PREFIXES,
   buildActiveFinalsPdfAllowlist,
   CHAT_ATTACHMENT_R2_PREFIXES,
   CHAT_UPLOAD_LEASE_MS,
+  FINALS_R2_PREFIX,
+  GUEST_STEPS_R2_PREFIX,
   isCorpusSnapshotKey,
   DAILY_CRON,
   DEFAULT_STORAGE_GC_LIMITS,
   HOURLY_CRON,
   isDryRunEnabled,
+  isInvalidCursorError,
+  orderedChatPrefixes,
   SAFE_SUBREQUEST_BUDGET,
   reconcileChatAttachmentsR2,
   reconcileFinalsR2,
+  reconcileGuestStepsR2,
   REPORT_RETENTION_GRACE_MS,
   resolveGcMode,
   runStorageGc,
+  StorageGcBudget,
   sweepAbandonedChatUploads,
   type CatalogDocumentLoader,
   type StorageGcBucket,
+  type StorageGcCursorRow,
   type StorageGcDb,
   type StorageGcLogger,
   type StorageGcR2ListOptions,
@@ -115,6 +124,7 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
   finalsQuestionReports: QuestionReportRow[] = [];
   finalsReportSnapshots: ReportSnapshotRow[] = [];
   finalsReportProposals: ReportProposalRow[] = [];
+  storageGcCursors = new Map<string, StorageGcCursorRow>();
   finalsAttempts: Array<{ id: string }> = [{ id: "active-attempt-1" }];
   events: string[] = [];
   mutations = 0;
@@ -142,8 +152,8 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
     assert.ok(!/(;|--|\/\*)/.test(trimmed), `Forbidden token in study_batch SQL: ${trimmed}`);
     assert.match(
       trimmed,
-      /\b(finals_[a-z_]+|chat_[a-z_]+)\b/i,
-      `study_batch SQL must reference finals_* or chat_* table: ${trimmed}`,
+      /\b(finals_[a-z_]+|chat_[a-z_]+|storage_gc_[a-z_]+)\b/i,
+      `study_batch SQL must reference finals_*, chat_*, or storage_gc_* table: ${trimmed}`,
     );
     for (const table of PROTECTED_TABLES) {
       const pattern = new RegExp(`\\b${table.replace(".", "\\.")}\\b`, "i");
@@ -464,6 +474,54 @@ class FakeStudyDb implements StorageGcDb<FakeStatement> {
       return { results: [], meta: { changes }, success: true };
     }
 
+    // 6. storage_gc_cursors
+    if (sql.startsWith("SELECT prefix, cursor, updated_at, last_completed_at, pages_scanned FROM storage_gc_cursors WHERE prefix IN (")) {
+      const prefixes = new Set(args as string[]);
+      const rows = [...this.storageGcCursors.values()]
+        .filter((row) => prefixes.has(row.prefix))
+        .map((row) => ({ ...row }));
+      return { results: rows, meta: { changes: rows.length }, success: true };
+    }
+    if (sql.startsWith("INSERT INTO storage_gc_cursors (prefix, cursor, updated_at, last_completed_at, pages_scanned) VALUES (?, NULL, ?, ?, ?) ON CONFLICT (prefix) DO UPDATE SET cursor = NULL, updated_at = EXCLUDED.updated_at, last_completed_at = EXCLUDED.last_completed_at, pages_scanned = storage_gc_cursors.pages_scanned + EXCLUDED.pages_scanned")) {
+      const [prefix, updatedAt, lastCompletedAt, pagesDelta] = args as [string, number, number, number];
+      const existing = this.storageGcCursors.get(prefix);
+      this.storageGcCursors.set(prefix, {
+        prefix,
+        cursor: null,
+        updated_at: updatedAt,
+        last_completed_at: lastCompletedAt,
+        pages_scanned: (existing?.pages_scanned ?? 0) + pagesDelta,
+      });
+      this.mutations += 1;
+      return { results: [], meta: { changes: 1 }, success: true };
+    }
+    if (sql.startsWith("INSERT INTO storage_gc_cursors (prefix, cursor, updated_at, last_completed_at, pages_scanned) VALUES (?, ?, ?, NULL, ?) ON CONFLICT (prefix) DO UPDATE SET cursor = EXCLUDED.cursor, updated_at = EXCLUDED.updated_at, pages_scanned = storage_gc_cursors.pages_scanned + EXCLUDED.pages_scanned")) {
+      const [prefix, cursor, updatedAt, pagesDelta] = args as [string, string, number, number];
+      const existing = this.storageGcCursors.get(prefix);
+      this.storageGcCursors.set(prefix, {
+        prefix,
+        cursor,
+        updated_at: updatedAt,
+        last_completed_at: existing?.last_completed_at ?? null,
+        pages_scanned: (existing?.pages_scanned ?? 0) + pagesDelta,
+      });
+      this.mutations += 1;
+      return { results: [], meta: { changes: 1 }, success: true };
+    }
+    if (sql.startsWith("INSERT INTO storage_gc_cursors (prefix, cursor, updated_at, last_completed_at, pages_scanned) VALUES (?, NULL, ?, NULL, 0) ON CONFLICT (prefix) DO UPDATE SET cursor = NULL, updated_at = EXCLUDED.updated_at")) {
+      const [prefix, updatedAt] = args as [string, number];
+      const existing = this.storageGcCursors.get(prefix);
+      this.storageGcCursors.set(prefix, {
+        prefix,
+        cursor: null,
+        updated_at: updatedAt,
+        last_completed_at: existing?.last_completed_at ?? null,
+        pages_scanned: existing?.pages_scanned ?? 0,
+      });
+      this.mutations += 1;
+      return { results: [], meta: { changes: 1 }, success: true };
+    }
+
     throw new Error(`Unhandled SQL in FakeStudyDb: ${sql}`);
   }
 }
@@ -481,6 +539,8 @@ class FakeR2Bucket implements StorageGcBucket {
   deleteCalls: string[][] = [];
   failDeleteKeys = new Set<string>();
   abortErrors = new Map<string, unknown>();
+  invalidCursors = new Set<string>();
+  listedPrefixes: string[] = [];
   failList = false;
   requests = 0;
   events: string[];
@@ -497,6 +557,7 @@ class FakeR2Bucket implements StorageGcBucket {
     this.requests += 1;
     if (this.failList) throw new Error("Simulated R2 list failure");
     const prefix = options?.prefix ?? "";
+    this.listedPrefixes.push(prefix);
     const limit = options?.limit ?? 1000;
     const includeCustom = options?.include?.includes("customMetadata") ?? false;
     const matching = [...this.objects.values()]
@@ -504,6 +565,9 @@ class FakeR2Bucket implements StorageGcBucket {
       .sort((a, b) => a.key.localeCompare(b.key));
     let filtered = matching;
     if (options?.cursor) {
+      if (this.invalidCursors.has(options.cursor)) {
+        throw new Error(`R2 list failed: Invalid cursor token "${options.cursor}"`);
+      }
       assert.ok(options.cursor.startsWith("after:"), `unexpected fake cursor ${options.cursor}`);
       const afterKey = options.cursor.slice("after:".length);
       filtered = filtered.filter((entry) => entry.key > afterKey);
@@ -1851,6 +1915,485 @@ async function main() {
     assert.equal(retried.sessionsDeleted, 1);
     assert.deepEqual(bucket.abortedUploads, [{ key: objectKey, uploadId }]);
     assert.equal(db.chatUploadSessions.length, 0, "successful retry deletes session row");
+  }
+
+  // 16. Migration 202612180014_storage_gc_cursors.sql creates table, grants, indexes, and study_batch allowlist (verified in PGlite)
+  {
+    const cursorMigrationSql = readFileSync(
+      new URL("../supabase/migrations/202612180014_storage_gc_cursors.sql", import.meta.url),
+      "utf8",
+    );
+    assert.match(cursorMigrationSql, /create\s+table\s+if\s+not\s+exists\s+study\.storage_gc_cursors/i);
+    assert.match(cursorMigrationSql, /chat_attachments\s*\(\s*object_key\s*\)/i);
+    assert.match(cursorMigrationSql, /chat_vector_shards\s*\(\s*object_key\s*\)/i);
+    assert.match(cursorMigrationSql, /finals_guest_steps\s*\(\s*result_key\s*\)\s+where\s+result_key\s+is\s+not\s+null/i);
+
+    const studyMigrationSql = readFileSync(
+      new URL("../supabase/migrations/202612180002_study.sql", import.meta.url),
+      "utf8",
+    );
+    const pg = new PGlite();
+    try {
+      await pg.exec(`
+        do $$
+        begin
+          if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon; end if;
+          if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated; end if;
+          if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role; end if;
+        end
+        $$;
+      `);
+      await pg.exec(studyMigrationSql);
+      await pg.exec(cursorMigrationSql);
+
+      const { rows: privRows } = await pg.query<Record<string, boolean>>(`
+        select
+          has_table_privilege('service_role', 'study.storage_gc_cursors', 'SELECT') as svc_select,
+          has_table_privilege('service_role', 'study.storage_gc_cursors', 'INSERT') as svc_insert,
+          has_table_privilege('service_role', 'study.storage_gc_cursors', 'UPDATE') as svc_update,
+          has_table_privilege('service_role', 'study.storage_gc_cursors', 'DELETE') as svc_delete,
+          has_table_privilege('anon', 'study.storage_gc_cursors', 'SELECT') as anon_select,
+          has_table_privilege('authenticated', 'study.storage_gc_cursors', 'SELECT') as auth_select
+      `);
+      for (const [col, val] of Object.entries(privRows[0])) {
+        assert.equal(val, col.startsWith("svc_"), `unexpected privilege ${col}=${val}`);
+      }
+
+      const { rows: idxRows } = await pg.query<{ indexname: string; indexdef: string }>(`
+        select indexname, indexdef
+        from pg_indexes
+        where schemaname = 'study'
+          and indexname in (
+            'chat_attachments_object_key',
+            'chat_vector_shards_object_key',
+            'finals_guest_steps_result_key'
+          )
+        order by indexname
+      `);
+      assert.deepEqual(
+        idxRows.map((row) => row.indexname),
+        [
+          "chat_attachments_object_key",
+          "chat_vector_shards_object_key",
+          "finals_guest_steps_result_key",
+        ],
+        "all three R2 GC indexes exist in study schema",
+      );
+      const guestIdx = idxRows.find((r) => r.indexname === "finals_guest_steps_result_key");
+      assert.match(guestIdx?.indexdef ?? "", /WHERE\s*\(result_key IS NOT NULL\)/i, "finals_guest_steps_result_key is a partial index");
+
+      // Verify study_batch can upsert and read storage_gc_cursors
+      const batchWrite = await pg.query<{ out: Array<{ meta: { changes: number }; success: boolean }> }>(
+        "select public.study_batch($1::jsonb) as out",
+        [
+          JSON.stringify([
+            {
+              query:
+                "INSERT INTO storage_gc_cursors (prefix, cursor, updated_at, last_completed_at, pages_scanned) VALUES (($1->>0), ($1->>1), ($1->>2)::bigint, NULL, ($1->>3)::bigint) ON CONFLICT (prefix) DO UPDATE SET cursor = EXCLUDED.cursor, updated_at = EXCLUDED.updated_at, pages_scanned = storage_gc_cursors.pages_scanned + EXCLUDED.pages_scanned",
+              args: ["guest-chat/", "after:key-250", 1800000000000, 1],
+            },
+          ]),
+        ],
+      );
+      assert.equal(batchWrite.rows[0].out[0].success, true);
+      const batchRead = await pg.query<{ out: Array<{ results: StorageGcCursorRow[] }> }>(
+        "select public.study_batch($1::jsonb) as out",
+        [
+          JSON.stringify([
+            {
+              query:
+                "SELECT prefix, cursor, updated_at, last_completed_at, pages_scanned FROM storage_gc_cursors WHERE prefix IN (($1->>0))",
+              args: ["guest-chat/"],
+            },
+          ]),
+        ],
+      );
+      assert.equal(batchRead.rows[0].out[0].results.length, 1);
+      assert.equal(batchRead.rows[0].out[0].results[0].cursor, "after:key-250");
+      assert.equal(Number(batchRead.rows[0].out[0].results[0].pages_scanned), 1);
+    } finally {
+      await pg.close();
+    }
+  }
+
+  // 17. Persisted cursors resume beyond key 250 for chat, finals, and guest-steps R2 reconciliation
+  {
+    const cursorNow = 1_800_700_000_000;
+    const oldDate = new Date(cursorNow - CHAT_UPLOAD_LEASE_MS - 60_000);
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+
+    // 280 active objects + 5 orphans beyond key 250 in tutor-chat/
+    for (let i = 0; i < 280; i += 1) {
+      const key = `tutor-chat/u1/active-${String(i).padStart(4, "0")}`;
+      db.chatAttachments.push({
+        id: `att-c17-${i}`,
+        thread_id: "t-c17",
+        user_id: "u1",
+        object_key: key,
+        status: "ready",
+        created_at: oldDate.getTime(),
+      });
+      bucket.put(key, undefined, oldDate);
+    }
+    const chatOrphansBeyond250: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const key = `tutor-chat/u1/z-orphan-${String(i).padStart(3, "0")}`;
+      chatOrphansBeyond250.push(key);
+      bucket.put(key, undefined, oldDate);
+    }
+
+    // 260 active PDFs + 4 stale PDFs beyond key 250 in finals/
+    const finalsAllowlist = new Set<string>();
+    for (let i = 0; i < 260; i += 1) {
+      const key = `finals/c1/doc-${String(i).padStart(4, "0")}/${"a".repeat(64)}.pdf`;
+      finalsAllowlist.add(key);
+      bucket.put(key);
+    }
+    const finalsOrphansBeyond250: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const key = `finals/z-stale/old-${String(i).padStart(3, "0")}.pdf`;
+      finalsOrphansBeyond250.push(key);
+      bucket.put(key);
+    }
+
+    // 260 active guest steps + 4 expired orphan guest steps beyond key 250 in guest-ai-steps/
+    for (let i = 0; i < 260; i += 1) {
+      const key = `guest-ai-steps/a-active/b/step-${String(i).padStart(4, "0")}.json`;
+      db.finalsGuestSteps.push({
+        session_hash: "a-active",
+        build_id: "b",
+        step_id: `step-${i}`,
+        result_key: key,
+        expires_at: cursorNow + 7 * 86_400_000,
+      });
+      bucket.put(key, { expiresAt: String(cursorNow - 1_000) });
+    }
+    const guestOrphansBeyond250: string[] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const key = `guest-ai-steps/z-orphan/b/step-${String(i).padStart(3, "0")}.json`;
+      guestOrphansBeyond250.push(key);
+      bucket.put(key, { expiresAt: String(cursorNow - 5_000) });
+    }
+
+    const { logger } = makeSilentLogger();
+    // Run 1 with maxR2ListPages: 1 so each prefix scans ONLY page 0 (keys 0..249) and saves a cursor
+    const run1 = await runStorageGc(
+      { db, bucket },
+      {
+        cron: DAILY_CRON,
+        dryRun: false,
+        now: cursorNow,
+        finalsAllowlist,
+        limits: { maxR2ListPages: 1 },
+        logger,
+      },
+    );
+    assert.equal(run1.errors, 0);
+    assert.ok(run1.subrequests <= SAFE_SUBREQUEST_BUDGET);
+    assert.equal(run1.counts.finalsR2ObjectsDeleted, 0, "run 1 only scanned active keys 0..249 in finals/");
+    assert.equal(run1.counts.guestStepR2OrphansDeleted, 0, "run 1 only scanned active keys 0..249 in guest-ai-steps/");
+    assert.equal(run1.counts.chatAttachmentR2OrphansDeleted, 0, "run 1 only scanned active keys 0..249 in tutor-chat/");
+    assert.ok(db.storageGcCursors.get(FINALS_R2_PREFIX)?.cursor, "finals/ cursor persisted after page 0");
+    assert.ok(db.storageGcCursors.get(GUEST_STEPS_R2_PREFIX)?.cursor, "guest-ai-steps/ cursor persisted after page 0");
+    assert.ok(db.storageGcCursors.get("tutor-chat/")?.cursor, "tutor-chat/ cursor persisted after page 0");
+    assert.equal(db.storageGcCursors.get("tutor-chat/")?.last_completed_at, null);
+
+    // Run 2 resumes from saved cursors, deletes all orphans beyond key 250, resets cursors to NULL, and sets last_completed_at
+    const run2Now = cursorNow + 86_400_000;
+    const run2 = await runStorageGc(
+      { db, bucket },
+      {
+        cron: DAILY_CRON,
+        dryRun: false,
+        now: run2Now,
+        finalsAllowlist,
+        limits: { maxR2ListPages: 1 },
+        logger,
+      },
+    );
+    assert.equal(run2.errors, 0);
+    assert.ok(run2.subrequests <= SAFE_SUBREQUEST_BUDGET);
+    assert.equal(run2.counts.finalsR2ObjectsDeleted, 4, "run 2 deleted finals/ orphans beyond key 250");
+    assert.equal(run2.counts.guestStepR2OrphansDeleted, 4, "run 2 deleted guest-ai-steps/ orphans beyond key 250");
+    assert.equal(run2.counts.chatAttachmentR2OrphansDeleted, 5, "run 2 deleted tutor-chat/ orphans beyond key 250");
+    for (const key of [...finalsOrphansBeyond250, ...guestOrphansBeyond250, ...chatOrphansBeyond250]) {
+      assert.ok(!bucket.objects.has(key), `orphan beyond key 250 deleted: ${key}`);
+    }
+    for (const prefix of ALL_R2_GC_PREFIXES) {
+      const row = db.storageGcCursors.get(prefix);
+      assert.ok(row, `cursor row exists for ${prefix}`);
+      assert.equal(row.cursor, null, `${prefix} cursor reset to NULL on completion`);
+      assert.equal(row.last_completed_at, run2Now, `${prefix} last_completed_at recorded`);
+    }
+    assert.equal(db.storageGcCursors.get("tutor-chat/")?.pages_scanned, 2);
+  }
+
+  // 18. Unchecked page is NEVER skipped when budget runs out before active-reference query completes
+  {
+    const budgetNow = 1_800_800_000_000;
+    const oldDate = new Date(budgetNow - CHAT_UPLOAD_LEASE_MS - 60_000);
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    for (let i = 0; i < 6; i += 1) {
+      bucket.put(`guest-chat/u1/item-${String(i).padStart(2, "0")}`, undefined, oldDate);
+    }
+    const { logger } = makeSilentLogger();
+
+    // Budget of 2: 1 for cursor load, 1 for bucket.list (page 0 of size 3) -> 0 left for active-reference DB batch!
+    const tightBudget = new StorageGcBudget(2);
+    const first = await reconcileChatAttachmentsR2(
+      db,
+      bucket,
+      budgetNow,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS, r2ListPageSize: 3 },
+      tightBudget,
+      logger,
+    );
+    assert.equal(first.deleted, 0, "no deletes when active-reference check could not run");
+    assert.equal(
+      db.storageGcCursors.get("guest-chat/")?.cursor ?? null,
+      null,
+      "cursor must NOT advance past unchecked page 0",
+    );
+    assert.equal(bucket.objects.size, 6, "all 6 objects still present for next run");
+
+    // Next run with adequate budget scans page 0 from key zero and deletes all 6 orphans
+    const second = await reconcileChatAttachmentsR2(
+      db,
+      bucket,
+      budgetNow + 1_000,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS, r2ListPageSize: 3 },
+      new StorageGcBudget(20),
+      logger,
+    );
+    assert.equal(second.deleted, 6, "second run deletes page 0 and page 1 orphans without skipping page 0");
+    assert.equal(bucket.objects.size, 0);
+    assert.equal(db.storageGcCursors.get("guest-chat/")?.cursor, null);
+    assert.equal(db.storageGcCursors.get("guest-chat/")?.last_completed_at, budgetNow + 1_000);
+
+    // Same guarantee for reconcileGuestStepsR2
+    const db2 = new FakeStudyDb();
+    const bucket2 = new FakeR2Bucket(db2.events);
+    for (let i = 0; i < 4; i += 1) {
+      bucket2.put(`guest-ai-steps/s/b/step-${i}.json`, { expiresAt: String(budgetNow - 5_000) });
+    }
+    const tightGuest = await reconcileGuestStepsR2(
+      db2,
+      bucket2,
+      budgetNow,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS, r2ListPageSize: 2 },
+      new StorageGcBudget(2),
+      logger,
+    );
+    assert.equal(tightGuest.deleted, 0);
+    assert.equal(db2.storageGcCursors.get(GUEST_STEPS_R2_PREFIX)?.cursor ?? null, null, "guest cursor not advanced when active check skipped");
+    const nextGuest = await reconcileGuestStepsR2(
+      db2,
+      bucket2,
+      budgetNow + 1_000,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS, r2ListPageSize: 2 },
+      new StorageGcBudget(20),
+      logger,
+    );
+    assert.equal(nextGuest.deleted, 4, "all 4 guest step orphans deleted on next run");
+  }
+
+  // 19. Invalid R2 cursor error resets stored cursor, logs warning, resumes from key zero, and does not abort other prefixes
+  {
+    assert.equal(isInvalidCursorError(new Error("Invalid cursor token")), true);
+    assert.equal(isInvalidCursorError(new Error("Simulated R2 list failure")), false);
+
+    const errNow = 1_800_900_000_000;
+    const oldDate = new Date(errNow - CHAT_UPLOAD_LEASE_MS - 60_000);
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+
+    const badCursor = "after:expired-token-123";
+    bucket.invalidCursors.add(badCursor);
+    db.storageGcCursors.set("guest-chat/", {
+      prefix: "guest-chat/",
+      cursor: badCursor,
+      updated_at: errNow - 86_400_000,
+      last_completed_at: null,
+      pages_scanned: 3,
+    });
+    bucket.put("guest-chat/u1/orphan-a", undefined, oldDate);
+    bucket.put("private-chat/u2/orphan-b", undefined, oldDate);
+    bucket.put("tutor-chat/u3/orphan-c", undefined, oldDate);
+
+    const { logger, warnings } = makeSilentLogger();
+    const res = await reconcileChatAttachmentsR2(
+      db,
+      bucket,
+      errNow,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS },
+      new StorageGcBudget(20),
+      logger,
+    );
+    assert.equal(res.errors ?? 0, 0, "recovered invalid cursor does not fail the step");
+    assert.equal(res.deleted, 3, "resumed from key zero on guest-chat/ and processed all other prefixes");
+    assert.ok(
+      warnings.some(
+        (entry) =>
+          entry[0] === "storage_gc_r2_cursor_reset" &&
+          (entry[1] as { prefix?: string })?.prefix === "guest-chat/",
+      ),
+      "structured storage_gc_r2_cursor_reset warning logged",
+    );
+    assert.equal(db.storageGcCursors.get("guest-chat/")?.cursor, null, "invalid cursor cleared in Postgres");
+    assert.equal(bucket.objects.size, 0, "all three prefix orphans deleted");
+
+    // Also verify when budget runs out right after invalid cursor error: cursor is still reset to NULL in Postgres
+    const dbTight = new FakeStudyDb();
+    const bucketTight = new FakeR2Bucket(dbTight.events);
+    bucketTight.invalidCursors.add(badCursor);
+    dbTight.storageGcCursors.set(FINALS_R2_PREFIX, {
+      prefix: FINALS_R2_PREFIX,
+      cursor: badCursor,
+      updated_at: errNow - 86_400_000,
+      last_completed_at: null,
+      pages_scanned: 2,
+    });
+    const { logger: logger2, warnings: warnings2 } = makeSilentLogger();
+    // Budget 3: 1 load + 1 list (throws invalid cursor) + 1 reserved write to persist NULL reset
+    await reconcileFinalsR2(
+      bucketTight,
+      false,
+      { ...DEFAULT_STORAGE_GC_LIMITS },
+      logger2,
+      {
+        finalsAllowlist: new Set(["finals/c/doc/" + "a".repeat(64) + ".pdf"]),
+        db: dbTight,
+        now: errNow,
+      },
+      new StorageGcBudget(3),
+    );
+    assert.ok(
+      warnings2.some((entry) => entry[0] === "storage_gc_r2_cursor_reset"),
+      "finals/ invalid cursor warning logged",
+    );
+    assert.equal(
+      dbTight.storageGcCursors.get(FINALS_R2_PREFIX)?.cursor,
+      null,
+      "finals/ invalid cursor persisted as NULL even when retry cannot run",
+    );
+  }
+
+  // 20. Dry-run reads existing cursors to inspect upcoming pages without mutating storage_gc_cursors or R2
+  {
+    const dryNow = 1_801_000_000_000;
+    const oldDate = new Date(dryNow - CHAT_UPLOAD_LEASE_MS - 60_000);
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+
+    bucket.put("guest-chat/u1/a-page0", undefined, oldDate);
+    bucket.put("guest-chat/u1/b-page1", undefined, oldDate);
+    bucket.put("guest-chat/u1/c-page1", undefined, oldDate);
+    db.storageGcCursors.set("guest-chat/", {
+      prefix: "guest-chat/",
+      cursor: "after:guest-chat/u1/a-page0",
+      updated_at: dryNow - 10_000,
+      last_completed_at: null,
+      pages_scanned: 1,
+    });
+
+    const { logger } = makeSilentLogger();
+    const summary = await runStorageGc(
+      { db, bucket },
+      {
+        cron: DAILY_CRON,
+        dryRun: true,
+        now: dryNow,
+        finalsAllowlist: new Set(["finals/x/doc/" + "a".repeat(64) + ".pdf"]),
+        logger,
+      },
+    );
+    assert.equal(summary.errors, 0);
+    assert.equal(summary.counts.chatAttachmentR2OrphansDeleted, 2, "dry-run inspects upcoming page from saved cursor (2 keys after a-page0)");
+    assert.equal(db.mutations, 0, "dry-run performs zero DB mutations on storage_gc_cursors");
+    assert.equal(db.storageGcCursors.get("guest-chat/")?.cursor, "after:guest-chat/u1/a-page0", "saved cursor untouched in dry-run");
+    assert.equal(db.storageGcCursors.size, 1, "no new cursor rows inserted in dry-run");
+    assert.equal(bucket.objects.size, 3, "no R2 objects deleted in dry-run");
+  }
+
+  // 21. Daily-mode subrequest rebalancing uses >21 subrequests within 45 ceiling & rotates chat prefixes
+  {
+    const rotNow = 1_801_100_000_000;
+    const oldDate = new Date(rotNow - CHAT_UPLOAD_LEASE_MS - 60_000);
+
+    // Prefix rotation across consecutive days when updated_at is equal
+    const emptyCursors = new Map<string, StorageGcCursorRow>();
+    const day0Order = orderedChatPrefixes(emptyCursors, 0);
+    const day1Order = orderedChatPrefixes(emptyCursors, 86_400_000);
+    const day2Order = orderedChatPrefixes(emptyCursors, 2 * 86_400_000);
+    assert.equal(new Set([day0Order[0], day1Order[0], day2Order[0]]).size, 3, "starting chat prefix rotates across 3 consecutive days");
+
+    // Starved prefix (older updated_at) is prioritized first
+    const skewed = new Map<string, StorageGcCursorRow>([
+      ["guest-chat/", { prefix: "guest-chat/", cursor: null, updated_at: rotNow, last_completed_at: rotNow, pages_scanned: 1 }],
+      ["private-chat/", { prefix: "private-chat/", cursor: null, updated_at: rotNow, last_completed_at: rotNow, pages_scanned: 1 }],
+    ]);
+    assert.equal(orderedChatPrefixes(skewed, rotNow)[0], "tutor-chat/", "unscanned/oldest prefix prioritized first");
+
+    // Daily mode rebalances unused hourly budget to chatR2 (>21 subrequests total, <= SAFE_SUBREQUEST_BUDGET)
+    const db = new FakeStudyDb();
+    const bucket = new FakeR2Bucket(db.events);
+    for (const prefix of CHAT_ATTACHMENT_R2_PREFIXES) {
+      for (let i = 0; i < 1500; i += 1) {
+        const key = `${prefix}u1/active-${String(i).padStart(4, "0")}`;
+        db.chatAttachments.push({
+          id: `${prefix}-${i}`,
+          thread_id: "t-rot",
+          user_id: "u1",
+          object_key: key,
+          status: "ready",
+          created_at: oldDate.getTime(),
+        });
+        bucket.put(key, undefined, oldDate);
+      }
+    }
+    const { logger } = makeSilentLogger();
+    const dbBefore = db.requests;
+    const r2Before = bucket.requests;
+    const dailySummary = await runStorageGc(
+      { db, bucket },
+      {
+        cron: DAILY_CRON,
+        dryRun: false,
+        now: rotNow,
+        finalsAllowlist: new Set(["finals/x/doc/" + "a".repeat(64) + ".pdf"]),
+        logger,
+      },
+    );
+    const actualReqs = db.requests - dbBefore + (bucket.requests - r2Before);
+    assert.equal(dailySummary.errors, 0);
+    assert.equal(actualReqs, dailySummary.subrequests, "daily subrequests match actual DB+R2 requests");
+    assert.ok(dailySummary.subrequests > 21, `daily mode should use unused hourly budget (>21), used ${dailySummary.subrequests}`);
+    assert.ok(dailySummary.subrequests <= SAFE_SUBREQUEST_BUDGET, `daily mode must stay <= ${SAFE_SUBREQUEST_BUDGET}, used ${dailySummary.subrequests}`);
+    for (const prefix of CHAT_ATTACHMENT_R2_PREFIXES) {
+      const row = db.storageGcCursors.get(prefix);
+      assert.ok(row && row.pages_scanned >= 3, `${prefix} scanned >= 3 pages (>750 keys) in one rebalanced daily run, got ${row?.pages_scanned}`);
+    }
+
+    // Full mode also never exceeds SAFE_SUBREQUEST_BUDGET even with heavy backlog
+    const fullSummary = await runStorageGc(
+      { db, bucket },
+      {
+        cron: "",
+        dryRun: false,
+        now: rotNow + 86_400_000,
+        finalsAllowlist: new Set(["finals/x/doc/" + "a".repeat(64) + ".pdf"]),
+        logger,
+      },
+    );
+    assert.equal(fullSummary.errors, 0);
+    assert.ok(fullSummary.subrequests <= SAFE_SUBREQUEST_BUDGET, `full mode must stay <= ${SAFE_SUBREQUEST_BUDGET}, used ${fullSummary.subrequests}`);
   }
 
   console.log("Storage GC unit, integration, safety, dry-run, and idempotency checks passed.");
