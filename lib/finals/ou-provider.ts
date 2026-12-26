@@ -181,33 +181,60 @@ const maxRetries = 3;
 const minRetryBudgetMs = 150;
 const streamByteLimit = 1_000_000;
 
+// POST /chat/completions is not idempotent. A 5xx or a network failure after
+// the request was dispatched may already have generated (and billed) a
+// completion, so only 429s (rejected before dispatch) and transport failures
+// known to happen while connecting are retried automatically.
 function isRetryableStatus(status: number) {
-  return status === 429 || (status >= 500 && status <= 599);
+  return status === 429;
 }
 
-function isTransientNetworkError(cause: unknown, callerSignal?: AbortSignal, timeout?: AbortSignal) {
+const connectFailureCodes = new Set([
+  "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "ENETDOWN",
+  "EADDRNOTAVAIL", "UND_ERR_CONNECT_TIMEOUT",
+]);
+
+function connectFailureCode(cause: unknown, depth = 0): string | undefined {
+  if (!cause || typeof cause !== "object" || depth > 4) return undefined;
+  const record = cause as { code?: unknown; message?: unknown; errors?: unknown; cause?: unknown };
+  if (typeof record.code === "string")
+    return connectFailureCodes.has(record.code) ? record.code : undefined;
+  if (Array.isArray(record.errors) && record.errors.length > 0) {
+    let matched: string | undefined;
+    for (const nested of record.errors) {
+      const code = connectFailureCode(nested, depth + 1);
+      if (!code) return undefined;
+      matched = code;
+    }
+    return matched;
+  }
+  if (typeof record.message === "string") {
+    const match = /\b(ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|ENETDOWN|EADDRNOTAVAIL|UND_ERR_CONNECT_TIMEOUT)\b/
+      .exec(record.message);
+    if (match) return match[1];
+  }
+  return connectFailureCode(record.cause, depth + 1);
+}
+
+function isRetryableTransportError(cause: unknown, callerSignal?: AbortSignal, timeout?: AbortSignal) {
   if (callerSignal?.aborted || timeout?.aborted) return false;
   if (cause instanceof Error && cause.name === "TimeoutError") return false;
-  return cause instanceof TypeError || (cause instanceof Error && cause.name === "AbortError");
+  return connectFailureCode(cause) !== undefined;
 }
 
 function computeRetryDelay(attempt: number, response?: Response) {
+  // Honor Retry-After in full; canRetry rejects it when it does not fit the
+  // remaining request deadline instead of silently retrying early.
   const hinted = response ? retryDelay(response.headers.get("retry-after")) : undefined;
-  if (hinted !== undefined) {
-    return { delay: Math.min(retryMaxMs, Math.round(hinted)), hinted };
-  }
+  if (hinted !== undefined) return Math.round(hinted);
   const ceiling = Math.min(retryMaxMs, retryBaseMs * 2 ** attempt);
-  return { delay: Math.floor(ceiling * (0.5 + Math.random() * 0.5)), hinted: undefined };
+  return Math.floor(ceiling * (0.5 + Math.random() * 0.5));
 }
 
-function canRetry(
-  attempt: number, delay: number, hinted: number | undefined, deadline: number, signal: AbortSignal,
-) {
+function canRetry(attempt: number, delay: number, deadline: number, signal: AbortSignal) {
   if (attempt >= maxRetries || signal.aborted) return false;
   if (remainingSubrequests(1) <= 0) return false;
-  const remainingMs = deadline - Date.now();
-  if (hinted !== undefined && hinted > remainingMs - minRetryBudgetMs) return false;
-  return delay <= remainingMs - minRetryBudgetMs;
+  return delay <= deadline - Date.now() - minRetryBudgetMs;
 }
 
 function waitForRetry(ms: number, signal: AbortSignal) {
@@ -230,7 +257,7 @@ function createSseParser(status: number, headers: Headers, correlationId: string
   let id: string | undefined;
   let content = "";
   let refusal: string | undefined;
-  let finishReason: string | null | undefined;
+  let finishReason: string | undefined;
   let done = false;
   let eventLines: string[] = [];
   const consume = () => {
@@ -260,8 +287,8 @@ function createSseParser(status: number, headers: Headers, correlationId: string
     if (typeof piece === "string") content += piece;
     const rejected = delta?.refusal ?? message?.refusal;
     if (typeof rejected === "string" && rejected) refusal = rejected;
-    if (typeof value.finish_reason === "string" || value.finish_reason === null)
-      finishReason = value.finish_reason as string | null;
+    if (typeof value.finish_reason === "string" && value.finish_reason)
+      finishReason = value.finish_reason;
   };
   return {
     pushLine(rawLine: string) {
@@ -271,7 +298,7 @@ function createSseParser(status: number, headers: Headers, correlationId: string
       eventLines.push(rawLine.slice(5).replace(/^ /, ""));
     },
     isDone() {
-      return done;
+      return done || finishReason !== undefined;
     },
     finish() {
       consume();
@@ -394,9 +421,9 @@ export async function completeWithOu(
           body, signal,
         });
       } catch (cause) {
-        if (isTransientNetworkError(cause, options.signal, timeout)) {
-          const { delay, hinted } = computeRetryDelay(attempt);
-          if (canRetry(attempt, delay, hinted, deadline, signal)) {
+        if (isRetryableTransportError(cause, options.signal, timeout)) {
+          const delay = computeRetryDelay(attempt);
+          if (canRetry(attempt, delay, deadline, signal)) {
             await waitForRetry(delay, signal);
             continue;
           }
@@ -409,8 +436,8 @@ export async function completeWithOu(
       }
       if (response.ok) break;
       if (isRetryableStatus(response.status)) {
-        const { delay, hinted } = computeRetryDelay(attempt, response);
-        if (canRetry(attempt, delay, hinted, deadline, signal)) {
+        const delay = computeRetryDelay(attempt, response);
+        if (canRetry(attempt, delay, deadline, signal)) {
           await response.body?.cancel().catch(() => undefined);
           await waitForRetry(delay, signal);
           continue;
@@ -427,7 +454,7 @@ export async function completeWithOu(
         finishReason: streamed.finishReason, bytes: ouBytes(body), status: response.status, correlationId,
       } satisfies OuCompletion;
     }
-    const raw = await readLimited(response, 131072);
+    const raw = await readLimited(response, request.stream ? streamByteLimit : 131072);
     if (raw.truncated)
       throw new OuError("invalid_output", response.status, requestId, "response_truncated", undefined, undefined, correlationId);
     if (request.stream && raw.text.trimStart().startsWith("data:")) {

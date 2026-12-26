@@ -19,6 +19,11 @@ registerHooks({
               FINALS_GUEST_SIGNING_KEY: "fixture-guest-signing-key",
               FINALS_RATE_LIMIT_KEY: "fixture-rate-limit-key",
               FINALS_LIVE_AI: "true",
+              COURSE_PDFS: {
+                async put() { throw new Error("simulated R2 failure"); },
+                async get() { return null; },
+                async delete() {},
+              },
             };`,
           ),
         shortCircuit: true,
@@ -86,7 +91,7 @@ function trackedCancelBody(text: string, onCancel: () => void) {
   });
 }
 
-async function testRetry429And5xxWithCancelAndRetryAfter() {
+async function testRetry429HonorsRetryAfterAndCancelsBody() {
   let calls = 0;
   let canceledBodies = 0;
   const timestamps: number[] = [];
@@ -106,12 +111,12 @@ async function testRetry429And5xxWithCancelAndRetryAfter() {
     }
     if (calls === 2) {
       return new Response(
-        trackedCancelBody(JSON.stringify({ error: { message: "temporary 503" } }), () => {
+        trackedCancelBody(JSON.stringify({ error: { message: "rate limited again" } }), () => {
           canceledBodies++;
         }),
         {
-          status: 503,
-          headers: { "Content-Type": "application/json" },
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": "0" },
         },
       );
     }
@@ -119,7 +124,7 @@ async function testRetry429And5xxWithCancelAndRetryAfter() {
   };
 
   const result = await completeWithOu(baseRequest, "fixture-key", 10_000, { fetcher });
-  assert.equal(calls, 3, "should retry 429 and 503 then succeed on attempt 3");
+  assert.equal(calls, 3, "should retry 429 then succeed on attempt 3");
   assert.equal(canceledBodies, 2, "failed retryable response bodies must be canceled before retrying");
   assert.ok(timestamps[1] - timestamps[0] >= 45, "should honor Retry-After delay on 429");
   assert.equal(result.text, '{"ok":true}');
@@ -128,19 +133,93 @@ async function testRetry429And5xxWithCancelAndRetryAfter() {
   assert.ok(result.correlationId.length > 0);
 }
 
-async function testRetryTransientNetworkError() {
+async function testRetryAfterHonoredUpToDeadlineBudget() {
   let calls = 0;
+  const timestamps: number[] = [];
   const fetcher: typeof fetch = async () => {
     calls++;
+    timestamps.push(Date.now());
     if (calls === 1) {
-      throw new TypeError("network socket reset");
+      return new Response(JSON.stringify({ error: { message: "rate limited" } }), {
+        status: 429,
+        headers: { "Content-Type": "application/json", "Retry-After": "2.2" },
+      });
     }
-    return jsonCompletionResponse("recovered-after-network-error");
+    return jsonCompletionResponse("after-wait");
   };
 
-  const result = await completeWithOu(baseRequest, "fixture-key", 10_000, { fetcher });
-  assert.equal(calls, 2, "should retry transient TypeError network failure");
-  assert.equal(result.text, "recovered-after-network-error");
+  const result = await completeWithOu(baseRequest, "fixture-key", 4_000, { fetcher });
+  assert.equal(calls, 2, "should retry 429 when Retry-After fits the remaining budget");
+  assert.ok(
+    timestamps[1] - timestamps[0] >= 2_100,
+    `Retry-After 2.2s must be honored in full instead of clamping to 2s, waited ${timestamps[1] - timestamps[0]}ms`,
+  );
+  assert.equal(result.text, "after-wait");
+}
+
+async function testNoRetryOn5xxAfterDispatch() {
+  for (const status of [500, 502, 503, 504] as const) {
+    let calls = 0;
+    const fetcher: typeof fetch = async () => {
+      calls++;
+      return new Response(JSON.stringify({ error: { message: "upstream failed" } }), {
+        status,
+        headers: { "Content-Type": "application/json" },
+      });
+    };
+    await assert.rejects(
+      () => completeWithOu(baseRequest, "fixture-key", 5_000, { fetcher }),
+      (error: unknown) => {
+        assert.ok(error instanceof OuError);
+        assert.equal(error.kind, "unavailable");
+        assert.equal(error.status, status);
+        assert.ok(error.correlationId);
+        return true;
+      },
+    );
+    assert.equal(calls, 1, `HTTP ${status} must not be retried for non-idempotent POST /chat/completions`);
+  }
+}
+
+async function testRetryOnlyConnectBeforeDispatchNetworkErrors() {
+  // Connect refusal (before dispatch) is safe to retry.
+  let connectCalls = 0;
+  const connectFailure = Object.assign(new TypeError("fetch failed"), {
+    cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:443"), { code: "ECONNREFUSED" }),
+  });
+  const connectFetcher: typeof fetch = async () => {
+    connectCalls++;
+    if (connectCalls === 1) throw connectFailure;
+    return jsonCompletionResponse("recovered-after-connect-error");
+  };
+  const result = await completeWithOu(baseRequest, "fixture-key", 10_000, { fetcher: connectFetcher });
+  assert.equal(connectCalls, 2, "should retry connect-before-dispatch failure");
+  assert.equal(result.text, "recovered-after-connect-error");
+
+  // Post-dispatch resets and opaque worker errors must not be retried; final classification stays "connection".
+  for (const [label, error] of [
+    ["worker internal error", new Error("internal error; reference = fixture")],
+    ["generic network reset", new TypeError("network socket reset")],
+    ["post-dispatch ECONNRESET", Object.assign(new TypeError("fetch failed"), {
+      cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }),
+    })],
+  ] as const) {
+    let calls = 0;
+    const fetcher: typeof fetch = async () => {
+      calls++;
+      throw error;
+    };
+    await assert.rejects(
+      () => completeWithOu(baseRequest, "fixture-key", 10_000, { fetcher }),
+      (cause: unknown) => {
+        assert.ok(cause instanceof OuError);
+        assert.equal(cause.kind, "connection");
+        assert.ok(cause.correlationId);
+        return true;
+      },
+    );
+    assert.equal(calls, 1, `${label} must not be retried after dispatch`);
+  }
 }
 
 async function testNoRetryOnNonRetryableStatuses() {
@@ -237,9 +316,9 @@ async function testDefaultTrackedFetchAndSingleAdmission() {
     if (url === "https://litellm.test/v1/chat/completions") {
       litellmCalls++;
       if (litellmCalls === 1) {
-        return new Response(JSON.stringify({ error: { message: "transient 502" } }), {
-          status: 502,
-          headers: { "Content-Type": "application/json" },
+        return new Response(JSON.stringify({ error: { message: "rate limited" } }), {
+          status: 429,
+          headers: { "Content-Type": "application/json", "Retry-After": "0" },
         });
       }
       return jsonCompletionResponse("tracked-ok");
@@ -258,7 +337,7 @@ async function testDefaultTrackedFetchAndSingleAdmission() {
         },
       });
       assert.equal(result.text, "tracked-ok");
-      assert.equal(litellmCalls, 2, "default trackedFetch should retry transient 502");
+      assert.equal(litellmCalls, 2, "default trackedFetch should retry transient 429");
       assert.equal(admitCalls, 1, "admitProviderCall must be called only once across retries");
       assert.equal(onAdmittedCalls, 1, "onAdmitted must be called only once across retries");
       assert.equal(releaseCalls, 1, "releaseProviderCall must run once in finally");
@@ -272,13 +351,13 @@ async function testDefaultTrackedFetchAndSingleAdmission() {
 async function testIncrementalSseParsingAndJsonFallback() {
   const encoder = new TextEncoder();
 
-  // 1. Chunk-by-chunk SSE parsing with split lines, split UTF-8, comments, CRLF, and [DONE].
+  // 1. Chunk-by-chunk SSE parsing with split lines, split UTF-8, comments, CRLF, null finish_reason, and [DONE].
   const sseChunks = [
     encoder.encode(": keep-alive\r\n\r\ndata: {\"id\":\"cmpl_sse_1\",\"choices\":[{\"delta\":{\"content\":\"Alpha "),
     // Split multi-byte UTF-8 "β" (0xCE 0xB2) across two chunks
     new Uint8Array([...encoder.encode("part "), 0xce]),
     new Uint8Array([0xb2, ...encoder.encode("\"},\"finish_reason\":null}]}\r\n\r\n")]),
-    encoder.encode("data: {\"choices\":[{\"delta\":{\"content\":\" done\"},\"finish_reason\":\"stop\"}]}\n\n"),
+    encoder.encode("data: {\"choices\":[{\"delta\":{\"content\":\" done\"},\"finish_reason\":null}]}\n\n"),
     encoder.encode("data: [DONE]\n\n"),
   ];
   let chunksPulled = 0;
@@ -302,10 +381,37 @@ async function testIncrementalSseParsingAndJsonFallback() {
   const sseResult = await completeWithOu({ ...baseRequest, stream: true }, "fixture-key", 5_000, { fetcher: sseFetcher });
   assert.equal(sseResult.text, "Alpha part β done");
   assert.equal(sseResult.requestId, "cmpl_sse_1");
-  assert.equal(sseResult.finishReason, "stop");
+  assert.equal(sseResult.finishReason, "done");
   assert.equal(chunksPulled, sseChunks.length);
 
-  // 2. Oversized (> 1 MB) SSE stream cancels early and rejects with OuError("invalid_output", ..., "response_truncated").
+  // 2. finish_reason alone is terminal: stop and cancel without waiting for [DONE] or EOF.
+  let finishCanceled = false;
+  const finishFetcher: typeof fetch = async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(
+          'data: {"choices":[{"delta":{"content":"terminal content"},"finish_reason":"stop"}]}\n\n',
+        ));
+      },
+      cancel() {
+        finishCanceled = true;
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  };
+  const finishStartedAt = Date.now();
+  const finishResult = await completeWithOu({ ...baseRequest, stream: true }, "fixture-key", 5_000, {
+    fetcher: finishFetcher,
+  });
+  assert.equal(finishResult.text, "terminal content");
+  assert.equal(finishResult.finishReason, "stop");
+  assert.ok(Date.now() - finishStartedAt < 1_000, "must stop on finish_reason without waiting for socket timeout");
+  assert.equal(finishCanceled, true, "must cancel underlying stream after terminal finish_reason");
+
+  // 3. Oversized (> 1 MB) SSE stream cancels early and rejects with OuError("invalid_output", ..., "response_truncated").
   let oversizedCanceled = false;
   let emittedBytes = 0;
   const oversizedFetcher: typeof fetch = async () => {
@@ -337,7 +443,7 @@ async function testIncrementalSseParsingAndJsonFallback() {
   assert.equal(oversizedCanceled, true, "oversized SSE stream must cancel reader once 1 MB cap is exceeded");
   assert.ok(emittedBytes < 1_200_000, `must stop reading near 1 MB cap, emitted=${emittedBytes}`);
 
-  // 3. Truncated / incomplete SSE stream (EOF without finish_reason or [DONE]) rejects with OuError("invalid_output", ..., "stream_incomplete").
+  // 4. Truncated / incomplete SSE stream (EOF without finish_reason or [DONE]) rejects with OuError("invalid_output", ..., "stream_incomplete").
   const incompleteFetcher: typeof fetch = async () => {
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -359,7 +465,31 @@ async function testIncrementalSseParsingAndJsonFallback() {
       Boolean(error.correlationId),
   );
 
-  // 4. JSON fallback when request.stream is true and content-type is application/json.
+  // 5. null finish_reason chunks alone at EOF are not terminal.
+  const nullFinishFetcher: typeof fetch = async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(
+          'data: {"choices":[{"delta":{"content":"partial"},"finish_reason":null}]}\n\n',
+        ));
+        controller.close();
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "Content-Type": "text/event-stream" },
+    });
+  };
+  await assert.rejects(
+    () => completeWithOu({ ...baseRequest, stream: true }, "fixture-key", 5_000, { fetcher: nullFinishFetcher }),
+    (error: unknown) =>
+      error instanceof OuError &&
+      error.kind === "invalid_output" &&
+      error.serviceCode === "stream_incomplete" &&
+      Boolean(error.correlationId),
+  );
+
+  // 6. JSON fallback when request.stream is true and content-type is application/json.
   const jsonFallbackFetcher: typeof fetch = async () =>
     jsonCompletionResponse('{"fallback":true}', { "x-litellm-call-id": "call-json-fallback" });
   const fallbackResult = await completeWithOu({ ...baseRequest, stream: true }, "fixture-key", 5_000, {
@@ -368,6 +498,39 @@ async function testIncrementalSseParsingAndJsonFallback() {
   assert.equal(fallbackResult.text, '{"fallback":true}');
   assert.equal(fallbackResult.requestId, "call-json-fallback");
   assert.equal(fallbackResult.finishReason, "stop");
+
+  // 7. Non-SSE stream fallback keeps a 1 MB read limit (not the 128 KB non-stream cap).
+  const largeContent = "x".repeat(200_000);
+  const largeFallbackFetcher: typeof fetch = async () => jsonCompletionResponse(largeContent);
+  const largeFallback = await completeWithOu({ ...baseRequest, stream: true }, "fixture-key", 5_000, {
+    fetcher: largeFallbackFetcher,
+  });
+  assert.equal(largeFallback.text.length, largeContent.length);
+  assert.equal(largeFallback.text, largeContent);
+
+  const oversizedFallbackFetcher: typeof fetch = async () => jsonCompletionResponse("x".repeat(1_050_000));
+  await assert.rejects(
+    () => completeWithOu({ ...baseRequest, stream: true }, "fixture-key", 5_000, {
+      fetcher: oversizedFallbackFetcher,
+    }),
+    (error: unknown) =>
+      error instanceof OuError &&
+      error.kind === "invalid_output" &&
+      error.serviceCode === "response_truncated" &&
+      Boolean(error.correlationId),
+  );
+
+  // 8. Non-SSE content-type carrying SSE data still parses incrementally from text.
+  const textSseFetcher: typeof fetch = async () =>
+    new Response('data: {"choices":[{"delta":{"content":"fallback-sse"},"finish_reason":"stop"}]}\n\n', {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  const textSseResult = await completeWithOu({ ...baseRequest, stream: true }, "fixture-key", 5_000, {
+    fetcher: textSseFetcher,
+  });
+  assert.equal(textSseResult.text, "fallback-sse");
+  assert.equal(textSseResult.finishReason, "stop");
 }
 
 async function testWaitUntilAndSettleCleanupLeaseGuards() {
@@ -670,7 +833,7 @@ async function testWaitUntilAndSettleCleanupLeaseGuards() {
             if (sql.includes("SELECT operation,continuation_hash,lease_token,lease_until,result_key FROM finals_guest_steps")) {
               return { results: insertedRow ? [insertedRow] : [], meta: { changes: 0 }, success: true };
             }
-            if (sql.includes("UPDATE finals_guest_steps SET lease_token=NULL,lease_until=0")) {
+            if (sql.startsWith("DELETE FROM finals_guest_steps WHERE session_hash=") && sql.includes("lease_token=") && sql.includes("result_key IS NULL")) {
               releaseGuestStepCalled = true;
               return { results: [], meta: { changes: 1 }, success: true };
             }
@@ -697,7 +860,7 @@ async function testWaitUntilAndSettleCleanupLeaseGuards() {
           Cookie: sessionCookie,
         },
         body: JSON.stringify({
-          action: "resume",
+          action: "advance",
           continuation,
           stepId,
         }),
@@ -706,7 +869,7 @@ async function testWaitUntilAndSettleCleanupLeaseGuards() {
         (p) => waitUntilRegistered.push(p),
         () => guestAiRoute.POST(req, { params: Promise.resolve({ course: "pharmacy-practice-iii" }) }),
       );
-      assert.equal(response.status, 429, `expected 429 retryAt error, got ${response.status}`);
+      assert.equal(response.status, 503, `expected 503 from simulated save failure, got ${response.status}`);
       assert.equal(releaseGuestStepCalled, true, "guest-ai catch must call releaseGuestStep on error");
       assert.ok(waitUntilRegistered.length >= 1, "guest-ai catch must register releaseGuestStep via settleCleanup/waitUntil");
       await Promise.all(waitUntilRegistered);
@@ -716,12 +879,14 @@ async function testWaitUntilAndSettleCleanupLeaseGuards() {
   }
 }
 
-await testRetry429And5xxWithCancelAndRetryAfter();
-await testRetryTransientNetworkError();
+await testRetry429HonorsRetryAfterAndCancelsBody();
+await testRetryAfterHonoredUpToDeadlineBudget();
+await testNoRetryOn5xxAfterDispatch();
+await testRetryOnlyConnectBeforeDispatchNetworkErrors();
 await testNoRetryOnNonRetryableStatuses();
 await testStopOnCallerAbortAndTimeoutBudget();
 await testDefaultTrackedFetchAndSingleAdmission();
 await testIncrementalSseParsingAndJsonFallback();
 await testWaitUntilAndSettleCleanupLeaseGuards();
 
-console.log("Verified finals provider retries, trackedFetch accounting, incremental SSE parsing, and waitUntil/settleCleanup lease guards.");
+console.log("Verified finals provider retry policy, Retry-After budgeting, incremental SSE terminal handling, read caps, trackedFetch accounting, and waitUntil/settleCleanup lease guards.");
