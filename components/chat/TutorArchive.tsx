@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Archive, Trash2 } from "lucide-react";
 import { useCitationDrawer } from "@/components/finals/citation-drawer-context";
 import { getData, postData, messageFrom } from "@/components/finals/client";
-import { ModalDialog } from "@/components/finals/ConfirmDialog";
+import { ConfirmDialog, ModalDialog } from "@/components/finals/ConfirmDialog";
 import { cleanSourceLabel } from "@/components/finals/Shared";
 import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
 import { deleteGuestTutorChat, getGuestTutorChat, listGuestTutorChats } from "@/lib/finals/guest-store";
@@ -31,6 +31,7 @@ export function TutorArchive({ course, signedIn, onContinue }: { course: string;
   const [entries, setEntries] = useState<TutorSummary[]>([]);
   const [selected, setSelected] = useState<TutorState>();
   const [open, setOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<TutorSummary | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -55,7 +56,6 @@ export function TutorArchive({ course, signedIn, onContinue }: { course: string;
   }
 
   async function remove(chat: TutorSummary) {
-    if (!window.confirm(`Delete “${chat.title}” and its saved messages?`)) return;
     setBusy(true);
     setError("");
     try {
@@ -63,14 +63,22 @@ export function TutorArchive({ course, signedIn, onContinue }: { course: string;
       else await deleteGuestTutorChat(chat.id);
       setEntries((current) => current.filter((item) => item.id !== chat.id));
       if (entries.length === 1) setOpen(false);
-    } catch (cause) { setError(messageFrom(cause)); }
-    finally { setBusy(false); }
+    } catch (cause) {
+      throw new Error(messageFrom(cause));
+    } finally {
+      setBusy(false);
+    }
   }
 
   if (!entries.length && !error) return null;
   return <>
     <button ref={archiveTriggerRef} type="button" className="chat-status-btn" onClick={() => { setOpen(true); setSelected(undefined); }}><Archive size={16} /> Earlier tutor chats</button>
-    <ModalDialog open={open} title={selected?.title || "Earlier tutor chats"} onClose={() => setOpen(false)} wide>
+    <ModalDialog
+      open={open}
+      title={selected?.title || "Earlier tutor chats"}
+      onClose={() => { setOpen(false); setPendingDelete(null); }}
+      wide
+    >
       {error && <p role="alert">{error}</p>}
       {selected ? <>
         <button className="chat-btn-secondary" type="button" onClick={() => setSelected(undefined)}>All earlier chats</button>
@@ -106,8 +114,20 @@ export function TutorArchive({ course, signedIn, onContinue }: { course: string;
         <button type="button" className="chat-btn-primary" onClick={() => { onContinue(transcript(selected)); setOpen(false); }}>Continue in a new chat</button>
       </> : entries.map((chat) => <div className="chat-thread-row" key={chat.id}>
         <button type="button" disabled={busy} className="chat-thread-open" onClick={() => void read(chat.id)}>{chat.title}</button>
-        <button type="button" className="chat-icon-btn" aria-label={`Delete ${chat.title}`} disabled={busy} onClick={() => void remove(chat)}><Trash2 size={15} /></button>
+        <button type="button" className="chat-icon-btn" aria-label={`Delete ${chat.title}`} disabled={busy} onClick={() => setPendingDelete(chat)}><Trash2 size={15} /></button>
       </div>)}
     </ModalDialog>
+    <ConfirmDialog
+      open={Boolean(pendingDelete)}
+      title="Delete saved chat?"
+      message={pendingDelete ? `Delete “${pendingDelete.title}” and its saved messages?` : ""}
+      confirmLabel="Delete"
+      tone="danger"
+      onClose={() => setPendingDelete(null)}
+      onConfirm={async () => {
+        if (!pendingDelete) return;
+        await remove(pendingDelete);
+      }}
+    />
   </>;
 }

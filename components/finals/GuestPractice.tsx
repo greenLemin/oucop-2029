@@ -1,13 +1,13 @@
 "use client";
-import StudyDesk, { MistakeNoteButton, MistakeNoteDrawer, NextFocusRibbon } from "./StudyDesk";
+import StudyDesk, { NextFocusRibbon } from "./StudyDesk";
 import { useStudy } from "./useStudy";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, Bookmark, CheckCircle2, Clock, MessageCircle, RotateCcw } from "lucide-react";
 import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemptContext } from "@/lib/finals/guest-store";
-import { calculationDrill, eligibleTemplates } from "@/lib/finals/calculation-templates";
+import { calculationDrill } from "@/lib/finals/calculation-templates";
+import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-capabilities";
 import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
 import { useCitationDrawer } from "./citation-drawer-context";
@@ -19,10 +19,12 @@ import {
 import { messageFrom, readData } from "./client";
 import { GuestAIExams } from "./GuestAIExams";
 import { ExamSettings, PremadePicker } from "./PremadePicker";
-import { Notice, PracticeChoices, type PracticeTool } from "./Shared";
+import { Notice, PracticeChoices } from "./Shared";
 import { ReviewNavigation, useReviewNavigation } from "./ReviewNavigation";
 import { ReviewHistory } from "./ReviewHistory";
 import { ObjectivesMatrix } from "./ObjectivesMatrix";
+import { QuickDrillsPanel } from "./QuickDrillsPanel";
+import { ReviewQueuePanel, type ReviewQueueRow } from "./ReviewQueuePanel";
 
 type Section = PracticeTool | "review";
 
@@ -37,6 +39,23 @@ type RetryAction =
   | { kind: "flag"; item: GuestReviewItem; flagged: boolean };
 
 type PracticeError = { message: string; retry: RetryAction };
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted", "AbortError");
+}
+
+function withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReason(signal));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+      (cause) => { signal.removeEventListener("abort", onAbort); reject(cause); },
+    );
+  });
+}
 
 function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestBanks {
   // Only share concurrent reads. A later start should see newly published corrections.
@@ -61,24 +80,21 @@ function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestB
 
 export function GuestPractice({
   documents, course, examDetails, revisions, bankUnavailable = false, drillableIds, calculationDocuments = [], objectives, historicalObjectives = objectives, formulaPages, pointsPerQuestion, suggestedMinutes, customOnly,
-  hasPremade, practicePdf, initialAttempt, initialQuestion, initialSection,
+  capabilities, practicePdf, initialAttempt, initialQuestion, initialSection,
 }: {
   documents: import("@/lib/finals/types").DocumentSummary[]; course: string; examDetails: PracticeFormat["versions"]; revisions: GuestBanks["revisions"]; bankUnavailable?: boolean; drillableIds: string[];
   calculationDocuments?: { id: string; title: string }[];
   objectives: Objective[]; historicalObjectives?: Objective[]; formulaPages: Record<string, number>; pointsPerQuestion?: number; suggestedMinutes?: number; customOnly?: boolean;
-  hasPremade: boolean; practicePdf?: string;
+  capabilities: CoursePracticeCapabilities; practicePdf?: string;
   initialAttempt?: string; initialQuestion?: string; initialSection: Section;
 }) {
   const { openCitation } = useCitationDrawer();
   const parsedPracticePdf = parseCoursePdfHref(practicePdf);
+  const { hasPremade, hasCatalogDrills, hasDrills, calculationTopics } = capabilities;
   const versions = Object.keys(examDetails);
   const correctionsUnavailable = !bankUnavailable && !revisions;
   const premadeUnavailable = bankUnavailable || correctionsUnavailable;
   const currentBanks = useMemo(() => courseBanks(course, revisions), [course, revisions]);
-  const objectiveTopicById = useMemo(
-    () => new Map(historicalObjectives.map((objective) => [objective.id, objective.topic])),
-    [historicalObjectives],
-  );
   const [version, setVersion] = useState(versions[0] ?? "");
   const [mode, setMode] = useState<"exam" | "study">("exam");
   const [minutes, setMinutes] = useState("");
@@ -86,8 +102,9 @@ export function GuestPractice({
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some(o => o.id === id)) setFocus(id); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
   const [calculationFocus, setCalculationFocus] = useState("mixed");
   const { section: reviewSection, filter, navigate } = useReviewNavigation();
-  const [visibleReviewCount, setVisibleReviewCount] = useState(10);
-  const [section, setSection] = useState<Section>(initialSection);
+  const [section, setSection] = useState<Section>(() =>
+    initialSection === "review" ? "review" : resolvePracticeTool(initialSection, capabilities),
+  );
   const [selectedId, setSelectedId] = useState(initialAttempt ?? "");
   const [selectedQuestion, setSelectedQuestion] = useState(initialQuestion ?? "");
   const [unfinished, setUnfinished] = useState<GuestAttemptSummary>();
@@ -102,7 +119,6 @@ export function GuestPractice({
   const flagLock = useRef(false);
   const [error, setError] = useState<PracticeError>();
   const [busy, setBusy] = useState(false);
-  const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
   const study = useStudy(section === "review" ? course : "");
 
   const refreshDashboard = useCallback(() => {
@@ -141,24 +157,27 @@ export function GuestPractice({
   }, [course]);
 
   const chooseSection = useCallback((next: Section) => {
+    const resolved: Section = next === "review" ? "review" : resolvePracticeTool(next, { hasPremade, hasDrills });
     setSelectedQuestion("");
     setSelectedId("");
-    setSection(next);
-    updateLocation(next);
-  }, [updateLocation]);
+    setSection(resolved);
+    updateLocation(resolved);
+  }, [hasDrills, hasPremade, updateLocation]);
 
   useEffect(() => {
     const restore = () => {
       const params = new URLSearchParams(window.location.search);
       setSelectedId(params.get("attempt") ?? "");
       setSelectedQuestion(params.get("question") ?? "");
-      const tool = params.get("tool");
-      setSection(params.get("view") === "review" ? "review" :
-        tool === "ai" || tool === "drills" || tool === "premade" ? tool : !hasPremade ? "ai" : "premade");
+      setSection(
+        params.get("view") === "review"
+          ? "review"
+          : resolvePracticeTool(params.get("tool"), { hasPremade, hasDrills }),
+      );
     };
     window.addEventListener("popstate", restore);
     return () => window.removeEventListener("popstate", restore);
-  }, [hasPremade]);
+  }, [hasDrills, hasPremade]);
 
   // The exam owns its current attempt. Loading history here would regrade the
   // entire course in the background on every answer and cursor change.
@@ -247,10 +266,25 @@ export function GuestPractice({
       "calculation", () => calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []),
       { kind: "calculation-drill" });
   };
-  const hasCalculationDrills = eligibleTemplates(course, objectives).length > 0;
-  const hasDrills = hasPremade || hasCalculationDrills;
   const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));
-  const visibleReview = filteredReview.slice(0, visibleReviewCount);
+  const reviewQueueRows = useMemo<ReviewQueueRow[]>(
+    () =>
+      reviewItems.map((item) => {
+        const primarySource = item.question.sources?.[0];
+        return {
+          id: item.question.id,
+          attemptId: item.attemptId,
+          stem: item.question.stem,
+          missed: item.missed,
+          flagged: item.flagged,
+          dueAt: item.dueAt,
+          objectiveIds: item.question.objectiveIds,
+          sourceHref: primarySource ? sourceLink(course, primarySource) : undefined,
+          sourceLabel: primarySource?.label,
+        };
+      }),
+    [course, reviewItems],
+  );
   const objectiveCoverage = useMemo(() => {
     const totals = new Map<string, { answered: number; correct: number }>();
     for (const ctx of contexts) {
@@ -389,9 +423,9 @@ export function GuestPractice({
         gradingState.deferred = Boolean(attempt.gradingDeferred);
         return attempt;
       },
-      mutate: async (body: Record<string, unknown>) => {
+      mutate: async (body: Record<string, unknown>, signal?: AbortSignal) => {
         const qid = typeof body.qid === "string" ? body.qid : undefined;
-        const attempt = await updateGuestAttempt(course, selectedId, {
+        const attempt = await withAbortSignal(updateGuestAttempt(course, selectedId, {
           qid,
           ...(body.answer !== undefined ? { answer: body.answer as Attempt["answers"][string] } : {}),
           ...(typeof body.flagged === "boolean" ? { flagged: body.flagged } : {}),
@@ -399,7 +433,7 @@ export function GuestPractice({
           ...(body.check === true ? { check: true } : {}),
           ...(body.action === "submit" ? { submit: true } : {}),
           ...(body.finalSync === true ? { finalSync: true } : {}),
-        }, historicalObjectives, gradingState.deferred);
+        }, historicalObjectives, gradingState.deferred), signal);
         if (!attempt) throw new Error("This saved guest attempt is unavailable in this browser.");
         return attempt;
       },
@@ -425,8 +459,32 @@ export function GuestPractice({
 
   const selectedActivity = versionActivity.find(item => item.version === version);
 
+  const practicePdfAction = practicePdf ? (
+    <> · {parsedPracticePdf ? (
+      <button
+        type="button"
+        className="text-link"
+        onClick={(event) =>
+          openCitation(
+            {
+              course: parsedPracticePdf.course,
+              documentId: parsedPracticePdf.documentId,
+              page: parsedPracticePdf.page,
+              label: "Practice PDF",
+            },
+            event.currentTarget,
+          )
+        }
+      >
+        Open practice PDF
+      </button>
+    ) : (
+      <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a>
+    )}</>
+  ) : null;
+
   return <div className="workspace">
-    {section !== "review" && <PracticeChoices selected={section} onSelect={chooseSection} hasPremade={hasPremade} hasDrills />}
+    {section !== "review" && <PracticeChoices selected={section} onSelect={chooseSection} hasPremade={hasPremade} hasDrills={hasDrills} />}
     {error && (
       <Notice error>
         <span className="notice-layout">
@@ -434,7 +492,7 @@ export function GuestPractice({
           <span className="notice-actions">
             <button className="inline-action" type="button"
               disabled={loadingHistory || busy || Boolean(flaggingId)} onClick={retryFailedAction}>
-              {loadingHistory || busy || Boolean(flaggingId) ? "Retrying…" : "Retry"}
+              {loadingHistory || busy || Boolean(flaggingId) ? "Retrying…" : "Try again"}
             </button>
             <button className="inline-action notice-dismiss" type="button" onClick={() => setError(undefined)}>
               Dismiss
@@ -452,30 +510,10 @@ export function GuestPractice({
         <h2 id="guest-practice-title">Choose an exam</h2>
         {bankUnavailable ? <Notice error>The question bank is temporarily unavailable. Your saved work is still here.{" "}
           <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
-          {practicePdf && <> · <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a></>}
+          {practicePdfAction}
         </Notice> : correctionsUnavailable ? <Notice error>Exam corrections are temporarily unavailable. Your saved work is still here.{" "}
           <button className="inline-action" type="button" onClick={() => location.reload()}>Try again</button>
-          {practicePdf && <> · {parsedPracticePdf ? (
-            <button
-              type="button"
-              className="text-link"
-              onClick={(event) =>
-                openCitation(
-                  {
-                    course: parsedPracticePdf.course,
-                    documentId: parsedPracticePdf.documentId,
-                    page: parsedPracticePdf.page,
-                    label: "Practice PDF",
-                  },
-                  event.currentTarget,
-                )
-              }
-            >
-              Open practice PDF
-            </button>
-          ) : (
-            <a href={practicePdf} className="text-link" target="_blank" rel="noreferrer">Open practice PDF</a>
-          )}</>}
+          {practicePdfAction}
         </Notice> : !versions.length ? <Notice>No premade exams are available for this course yet.</Notice> : <div className="form-stack">
           <PremadePicker activity={versionActivity} course={course} versions={versions} details={examDetails}
             minutes={suggestedMinutes} points={pointsPerQuestion}
@@ -490,149 +528,78 @@ export function GuestPractice({
         onPremade={hasPremade ? () => chooseSection("premade") : undefined} />
     </div>}
 
-    {(section === "premade" || section === "ai") &&
-      <AttemptHistory course={course} loading={loadingHistory} attempts={history} open={openAttempt} />
-    }
-
-    {section === "drills" && <>
-      <section className="panel" aria-labelledby="guest-drill-title">
-        <div className="panel-heading"><RotateCcw size={20} aria-hidden="true" /><h2 id="guest-drill-title">Quick drills</h2></div>
-        <p>Practice up to 10 questions with immediate feedback. Recently missed questions appear first.</p>
-        <div className="form-stack">
-          <label className="field">What to practice<select value={focus} onChange={(event) => setFocus(event.target.value)}>
-            <option value="mixed">Mixed practice</option>
-            {[...new Set(objectives.map(({ topic }) => topic))].map((topic) => <optgroup key={topic} label={topic}>
-              <option value={topic}>All {topic}</option>
-              {objectives.filter((item) => item.topic === topic).map((item) => <option key={item.id} value={item.id}>{item.id} · {item.title}</option>)}
-            </optgroup>)}
-          </select></label>
-          <button className="button primary" type="button" disabled={busy} onClick={() => startQuickDrill(focus)}>{busy ? "Starting…" : "Start quick drill"}</button>
-        </div>
-        {hasCalculationDrills && <section className="calculation-drill" aria-labelledby="guest-calculation-title">
-          <h3 id="guest-calculation-title">Practice calculations</h3>
-          <p>Three written problems with fresh values and immediate feedback.</p>
-          <label className="field narrow">Calculation topic<select value={calculationFocus} onChange={(event) => setCalculationFocus(event.target.value)}>
-            <option value="mixed">Mixed calculations</option>
-            {[...new Set(objectives.map(({ topic }) => topic))].filter((topic) => eligibleTemplates(course, objectives.filter((item) => item.topic === topic)).length > 0)
-              .map((topic) => <option key={topic} value={topic}>{topic}</option>)}
-          </select></label>
-          <button className="button secondary" type="button" disabled={busy} onClick={startCalculationDrill}>{busy ? "Starting…" : "Start calculation drill"}</button>
-        </section>}
-      </section>
-      <AttemptHistory course={course} loading={loadingHistory} attempts={history.filter(({ kind }) => kind === "drill")} open={openAttempt} />
-    </>}
+    {section === "drills" && hasDrills && (
+      <QuickDrillsPanel
+        hasCatalogDrills={hasCatalogDrills}
+        objectives={objectives}
+        calculationTopics={calculationTopics}
+        focus={focus}
+        onFocusChange={setFocus}
+        calculationFocus={calculationFocus}
+        onCalculationFocusChange={setCalculationFocus}
+        busy={busy}
+        onStartQuickDrill={() => startQuickDrill(focus)}
+        onStartCalculationDrill={startCalculationDrill}
+      />
+    )}
 
     {section === "review" && <>
-      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={loadingHistory ? "…" : history.length} objectives={objectiveCoverage.length} />
+      <ReviewNavigation section={reviewSection} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={history.length} objectives={objectiveCoverage.length} loading={loadingHistory} />
       {reviewSection === "queue" && <>
-      <section className="panel" aria-labelledby="guest-review-title">
-        <div className="panel-split">
-          <div>
-            <h2 id="guest-review-title">Review queue</h2>
-            <p>Missed, flagged, and due questions from your completed attempts stay in this browser.</p>
-          </div>
-          {(dueItems.length > 0 || filteredReview.length > 0) && (
-            <div className="button-row">
-              {dueItems.length > 0 ? (
-                <>
-                  {filteredReview.length > 0 && (
-                    <button className="button secondary" type="button" disabled={busy}
-                      onClick={() => void startQueuedReview()}>
-                      {busy ? "Starting…" : `Practice queue (${Math.min(15, filteredReview.length)})`}
+      <ReviewQueuePanel
+        course={course}
+        customOnly={customOnly}
+        hasDrills={hasDrills}
+        headingId="guest-review-title"
+        description="Missed, flagged, and due questions from your completed attempts stay in this browser."
+        items={reviewQueueRows}
+        dueCount={dueItems.length}
+        hasSubmissions={history.some((entry) => Boolean(entry.submittedAt))}
+        objectives={historicalObjectives}
+        filter={filter}
+        onFilterChange={(next) => navigate("queue", next)}
+        reviewClock={reviewClock}
+        busy={busy}
+        flagDisabled={loadingHistory || Boolean(flaggingId)}
+        onStartQueuedReview={() => void startQueuedReview()}
+        onStartSpacedReview={() => void startSpacedReview()}
+        onToggleFlag={(row) => {
+          const match = reviewItems.find((entry) => entry.attemptId === row.attemptId && entry.question.id === row.id);
+          if (match) void toggleGuestFlag(match);
+        }}
+        reviewAnswerHref={(row) =>
+          courseLink(course) +
+          "?view=practice&attempt=" +
+          encodeURIComponent(row.attemptId) +
+          "&question=" +
+          encodeURIComponent(row.id) +
+          "&section=queue&filter=" +
+          filter
+        }
+        study={study}
+        loading={loadingHistory}
+        banner={
+          staleReviewCount > 0 && !staleDismissed ? (
+            <div style={{ marginTop: ".75rem" }}>
+              <Notice>
+                <span className="notice-layout">
+                  <span>
+                    {staleReviewCount} saved attempt{staleReviewCount === 1 ? " is" : "s are"} awaiting answer key verification.
+                  </span>
+                  <span className="notice-actions">
+                    <button className="inline-action" type="button" disabled={loadingHistory} onClick={refreshDashboard}>
+                      {loadingHistory ? "Retrying…" : "Try again"}
                     </button>
-                  )}
-                  <button className="button primary" type="button" disabled={busy}
-                    onClick={() => void startSpacedReview()}>
-                    {busy ? "Starting…" : `Spaced review (${dueItems.length > dueBatch.length ? `${dueBatch.length} of ${dueItems.length}` : dueBatch.length})`}
-                  </button>
-                </>
-              ) : (
-                <button className="button primary" type="button" disabled={busy}
-                  onClick={() => void startQueuedReview()}>
-                  {busy ? "Starting…" : `Start review drill (${Math.min(15, filteredReview.length)})`}
-                </button>
-              )}
+                    <button className="inline-action notice-dismiss" type="button" onClick={() => setStaleDismissed(true)}>
+                      Dismiss
+                    </button>
+                  </span>
+                </span>
+              </Notice>
             </div>
-          )}
-        </div>
-        {staleReviewCount > 0 && !staleDismissed && (
-          <div style={{ marginTop: ".75rem" }}>
-            <Notice>
-              <span className="notice-layout">
-                <span>
-                  {staleReviewCount} saved attempt{staleReviewCount === 1 ? " is" : "s are"} awaiting answer key verification.
-                </span>
-                <span className="notice-actions">
-                  <button className="inline-action" type="button" disabled={loadingHistory} onClick={refreshDashboard}>
-                    {loadingHistory ? "Retrying…" : "Retry"}
-                  </button>
-                  <button className="inline-action notice-dismiss" type="button" onClick={() => setStaleDismissed(true)}>
-                    Dismiss
-                  </button>
-                </span>
-              </span>
-            </Notice>
-          </div>
-        )}
-        {loadingHistory ? <Notice>Loading your review queue…</Notice> : <>
-        <div className="filter-chips" role="group" aria-label="Filter guest review questions">
-          {([["all", "All"], ["missed", "Missed"], ["flagged", "Flagged"]] as const).map(([value, label]) =>
-            <button type="button" className="filter-chip" key={value} aria-pressed={filter === value} onClick={() => { navigate("queue", value); setVisibleReviewCount(10); }}>
-              {label} · {value === "all" ? reviewItems.length : reviewItems.filter((item) => value === "missed" ? item.missed : item.flagged).length}
-            </button>)}
-        </div>
-        {visibleReview.length ? <>
-          <ul className="content-list">{visibleReview.map((item, index) => {
-            const canNote = item.missed || item.flagged;
-            const noteId = `mistake:${item.attemptId}:${item.question.id}`;
-            const noteItem = study.itemsById.get(noteId);
-            const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
-            const noteOpen = canNote && Boolean(openNotes[noteId]);
-            const topicLabel = item.question.objectiveIds
-              .map((id) => objectiveTopicById.get(id) ?? id)
-              .filter((topic, idx, list) => list.indexOf(topic) === idx)
-              .join(" · ");
-            const primarySource = item.question.sources?.[0];
-            const sourceHref = primarySource ? sourceLink(course, primarySource) : undefined;
-            const sourceLabel = primarySource?.label;
-            return <li className="review-row" key={item.question.id} data-review-index={index} tabIndex={-1}>
-              <div className="review-row-main">
-                <div className="review-meta">
-                  {item.missed
-                    ? <span className="status-tag missed"><AlertCircle size={12} aria-hidden="true" />Missed</span>
-                    : <span className="status-tag correct"><CheckCircle2 size={12} aria-hidden="true" />Correct</span>}
-                  {item.flagged && <span className="status-tag flagged"><Bookmark size={12} aria-hidden="true" />Flagged</span>}
-                  {item.dueAt !== undefined && item.dueAt <= reviewClock && <span className="status-tag due"><Clock size={12} aria-hidden="true" />Due</span>}
-                  <span>{topicLabel || `Question ${item.question.number}`}</span>
-                </div>
-                <strong className="review-stem">{item.question.stem}</strong>
-              </div>
-              <div className="review-row-actions">
-                <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id) + "&section=queue&filter=" + filter)}>Review answer</button>
-                {canNote && <MistakeNoteButton open={noteOpen} hasNote={hasNote} stem={item.question.stem}
-                  onClick={() => setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))} />}
-                <button className="icon-button" type="button" aria-pressed={item.flagged} title={item.flagged ? "Remove review flag" : "Flag for review"}
-                  aria-label={(item.flagged ? "Remove flag from " : "Flag for review: ") + item.question.stem.slice(0, 100)}
-                  disabled={loadingHistory || Boolean(flaggingId)} onClick={() => void toggleGuestFlag(item)}>
-                  <Bookmark size={16} aria-hidden="true" fill={item.flagged ? "currentColor" : "none"} />
-                </button>
-                {item.missed && <a className="icon-button" title="Explain this miss"
-                  aria-label={"Explain this miss: " + item.question.stem.slice(0, 100)}
-                  href={courseLink(course) + "?view=" + (customOnly ? "ask" : "tutor") + "&attempt=" + encodeURIComponent(item.attemptId) + "&question=" + encodeURIComponent(item.question.id)}>
-                  <MessageCircle size={16} aria-hidden="true" />
-                </a>}
-              </div>
-              {canNote && noteOpen && <MistakeNoteDrawer attemptId={item.attemptId} questionId={item.question.id} stem={item.question.stem} study={study} sourceHref={sourceHref} sourceLabel={sourceLabel} />}
-            </li>;
-          })}</ul>
-          {filteredReview.length > visibleReviewCount && <button className="button secondary small" style={{ marginTop: ".75rem" }} type="button" onClick={() => {
-            const next = visibleReviewCount;
-            setVisibleReviewCount((count) => Math.min(filteredReview.length, count + 10));
-            requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-review-index="' + next + '"]')?.focus());
-          }}>Show {Math.min(10, filteredReview.length - visibleReviewCount)} more questions</button>}
-        </> : <div className="empty"><h3>{reviewItems.length ? "No questions match this filter" : "Nothing waiting for review"}</h3><p>{reviewItems.length ? "Choose another filter to see your queue." : "Complete an exam or flag a question to build your review queue."}</p>{reviewItems.length ? <button type="button" className="button secondary small" onClick={() => navigate("queue", "all")}>Show all questions</button> : <a className="text-link" href={courseLink(course) + "?view=practice"}>Start practice</a>}</div>}
-        </>}
-      </section>
+          ) : undefined
+        }
+      />
       </>}
       {reviewSection === "desk" && (loadingHistory ? <Notice>Loading study desk…</Notice> : <>
         <NextFocusRibbon coverage={objectiveCoverage} misses={reviewSignals} study={study} clock={reviewClock} hasDrills={hasDrills} customOnly={customOnly} />
@@ -660,7 +627,7 @@ export function GuestPractice({
             <ObjectivesMatrix
               course={course}
               items={objectiveCoverage}
-              canPracticeDrill={hasPremade}
+              canPracticeDrill={hasDrills}
               busy={busy}
               customOnly={customOnly}
               showStudyPlan
@@ -670,39 +637,8 @@ export function GuestPractice({
           </>
         )}
 
-        {reviewSection === "history" && (loadingHistory ? <Notice>Loading attempt history…</Notice> : <ReviewHistory local attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{entry.submittedAt ? "Results" : "Resume"}</button>} />)}
+        {reviewSection === "history" && <ReviewHistory local loading={loadingHistory} attempts={history} action={(entry) => <button type="button" className="button secondary small" onClick={() => location.assign(courseLink(course) + "?view=practice&attempt=" + encodeURIComponent(entry.id) + (entry.submittedAt ? "&section=history&result=all&filter=" + filter : ""))}>{entry.needsRefresh && entry.submittedAt ? "Retry" : entry.submittedAt ? "Results" : "Resume"}</button>} />}
       </div>
     </>}
   </div>;
-}
-
-function AttemptHistory({ attempts, open, course, loading }: {
-  attempts: GuestAttemptSummary[]; open: (id: string, questionId?: string, reviewSectionParam?: "history" | "queue") => void; course: string; loading: boolean;
-}) {
-  if (loading) return <p role="status" className="muted">Checking for saved attempts…</p>;
-  if (!attempts.length) return null;
-  return <section className="ledger-section" aria-labelledby="guest-history-title">
-    <div className="ledger-heading">
-      <div className="ledger-heading-title">
-        <h2 id="guest-history-title">Recent attempts</h2>
-      </div>
-      <a className="text-link history-link" href={courseLink(course) + "?view=review&section=history"}>View all history</a>
-    </div>
-    <ul className="content-list">{attempts.slice(0, 3).map((item) => {
-      const pct = item.submittedAt && item.total ? Math.round(((item.score ?? 0) / item.total) * 100) : null;
-      const tone = pct === null ? "" : pct >= 80 ? "correct" : pct >= 60 ? "missed" : "danger";
-      return <li className="content-row" key={item.id}>
-        <div>
-          <strong>{item.title}</strong>
-          <p>{item.needsRefresh ? "Could not verify the answer key. Your progress is saved." : item.submittedAt ? `${item.score ?? 0}/${item.total} correct` : `${item.answered}/${item.total} answered`}</p>
-        </div>
-        <div className="button-row" style={{ flex: "none" }}>
-          {pct !== null && !item.needsRefresh && <span className={"status-tag " + tone}>{pct}%</span>}
-          <button className="button secondary small" type="button" onClick={() => open(item.id, undefined, item.submittedAt ? "history" : undefined)}>
-            {item.submittedAt ? "Results" : "Resume"}
-          </button>
-        </div>
-      </li>;
-    })}</ul>
-  </section>;
 }
