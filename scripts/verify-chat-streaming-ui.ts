@@ -7,6 +7,13 @@ import {
   ChatMarkdownFallback,
   QuizTextFallback,
 } from "../components/chat/ChatMarkdownFallback";
+import {
+  __setChatMarkdownLoaderForTests,
+  ChatMarkdown as LazyChatMarkdown,
+  MarkdownErrorBoundary,
+  preloadChatMarkdown,
+  QuizText as LazyQuizText,
+} from "../components/chat/LazyChatMarkdown";
 import { chatMarkdownStubCode } from "../scripts/vite/chat-markdown-stub";
 import {
   QUIZ_ELIGIBILITY_POLL_DELAYS_MS,
@@ -1321,6 +1328,157 @@ assert.match(
   /code:\s*chatMarkdownStubCode\(CHAT_MARKDOWN_FALLBACK_MODULE_PATH\)/,
   "virtual ChatMarkdown SSR module uses the shared fallback stub code",
 );
+
+// 10. Local markdown error boundary, inline fallback guardrails, preload rejection safety, and retry recovery.
+assert.match(
+  lazyMarkdown,
+  /import\("\.\/ChatMarkdown"\)/,
+  "LazyChatMarkdown must keep dynamic import('./ChatMarkdown') for the Vite SSR stub plugin",
+);
+assert.match(
+  lazyMarkdown,
+  /<MarkdownErrorBoundary fallback=\{fallback\} allowRetry=\{!props\.inline\}>/,
+  "ChatMarkdown wraps Suspense in MarkdownErrorBoundary with retry disabled for inline contexts",
+);
+assert.match(
+  lazyMarkdown,
+  /<MarkdownErrorBoundary fallback=\{fallback\} allowRetry=\{false\}>/,
+  "QuizText wraps Suspense in MarkdownErrorBoundary with retry disabled",
+);
+assert.match(
+  messageList,
+  /void preloadChatMarkdown\(\)\.catch\(\(\) => \{\}\);/,
+  "ChatMessageList guards background preloadChatMarkdown against unhandled rejections",
+);
+
+// Verify error boundary degraded markup for block vs inline contexts.
+const blockBoundary = new MarkdownErrorBoundary({
+  fallback: createElement(ChatMarkdownFallback, {
+    text: "Line 1\nLine 2",
+    inline: false,
+    className: "chat-markdown",
+  }),
+  allowRetry: true,
+  children: createElement("div", null, "rich"),
+});
+Object.assign(blockBoundary.state, MarkdownErrorBoundary.getDerivedStateFromError());
+const blockDegradedHtml = renderToStaticMarkup(
+  blockBoundary.render() as React.ReactElement,
+);
+assert.match(
+  blockDegradedHtml,
+  /<div class="chat-markdown" style="white-space:pre-wrap">Line 1\nLine 2<\/div>/,
+  "block error fallback preserves plain-text pre-wrap layout",
+);
+assert.match(
+  blockDegradedHtml,
+  /<button[^>]*class="chat-markdown-retry-btn"[^>]*>Retry formatting<\/button>/,
+  "block error fallback renders an accessible inline Retry formatting button",
+);
+assert.match(
+  blockDegradedHtml,
+  /role="status"[^>]*aria-live="polite"/,
+  "block error fallback includes a polite status announcer",
+);
+
+const inlineBoundary = new MarkdownErrorBoundary({
+  fallback: createElement(ChatMarkdownFallback, {
+    text: "Flashcard front",
+    inline: true,
+    className: "chat-inline",
+  }),
+  allowRetry: false,
+  children: createElement("span", null, "rich"),
+});
+Object.assign(inlineBoundary.state, MarkdownErrorBoundary.getDerivedStateFromError());
+const inlineDegradedHtml = renderToStaticMarkup(
+  inlineBoundary.render() as React.ReactElement,
+);
+assert.equal(
+  inlineDegradedHtml,
+  '<span class="chat-inline">Flashcard front</span>',
+  "inline error fallback renders plain span without nested buttons",
+);
+assert.doesNotMatch(
+  inlineDegradedHtml,
+  /<button\b/i,
+  "inline error fallback must never render interactive buttons inside summary/legend/label",
+);
+
+// Verify preloadChatMarkdown suppresses unhandled rejections and allows subsequent retry recovery.
+async function verifyLazyMarkdownRetryRecovery() {
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    let attempts = 0;
+    const mockRichModule = {
+      ChatMarkdown: ({ text }: { text: string }) =>
+        createElement("div", { className: "rich-md-recovered" }, `RICH:${text}`),
+      QuizText: ({ text }: { text: string }) =>
+        createElement("span", { className: "rich-quiz-recovered" }, `QUIZ:${text}`),
+    } as unknown as typeof import("../components/chat/ChatMarkdown");
+
+    __setChatMarkdownLoaderForTests(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("Simulated chunk network failure");
+      }
+      return mockRichModule;
+    });
+
+    const firstAttempt = await preloadChatMarkdown();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(
+      firstAttempt,
+      null,
+      "preloadChatMarkdown returns null instead of rejecting on chunk failure",
+    );
+    assert.equal(
+      unhandled.length,
+      0,
+      "preloadChatMarkdown produces zero unhandled promise rejections on chunk failure",
+    );
+
+    const secondAttempt = await preloadChatMarkdown();
+    assert.equal(
+      attempts,
+      2,
+      "subsequent load after chunk failure re-attempts the dynamic import",
+    );
+    assert.equal(
+      secondAttempt,
+      mockRichModule,
+      "subsequent load resolves the recovered markdown module",
+    );
+
+    const recoveredBlockHtml = renderToStaticMarkup(
+      createElement(LazyChatMarkdown, { text: "**Recovered**" }),
+    );
+    assert.equal(
+      recoveredBlockHtml,
+      '<div class="rich-md-recovered">RICH:**Recovered**</div>',
+      "ChatMarkdown renders rich markdown after recovery",
+    );
+
+    const recoveredQuizHtml = renderToStaticMarkup(
+      createElement(LazyQuizText, { text: "$t_{1/2}$" }),
+    );
+    assert.equal(
+      recoveredQuizHtml,
+      '<span class="rich-quiz-recovered">QUIZ:$t_{1/2}$</span>',
+      "QuizText renders rich math after recovery",
+    );
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    __setChatMarkdownLoaderForTests(null);
+  }
+}
+
+await verifyLazyMarkdownRetryRecovery();
+
 console.log(
-  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, and auth recovery assertions passed.",
+  "All chat streaming, reconciliation, citation popover, flashcard, tutor status, auth recovery, and markdown error boundary assertions passed.",
 );
