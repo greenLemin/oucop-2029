@@ -171,7 +171,7 @@ as $$
     select l.document_id, l.page, row_number() over (order by weight desc) as pos
     from lex l
   ),
-  hits as (
+  ranked_top as (
     select r.document_id, r.page, sum(1.0 / (60 + r.pos))::float8 as score
     from ranks r
     group by 1, 2
@@ -233,9 +233,9 @@ as $$
     limit (select lim from params)
   ),
   combined as (
-    select document_id, page, max(score) as score
+    select document_id, page, max(score)::float8 as score
     from (
-      select document_id, page, score from hits
+      select document_id, page, score from ranked_top
       union all
       select document_id, page, score from explicit
       union all
@@ -352,9 +352,11 @@ grant execute on function public.survey_course_pages(text, text[], text[], int, 
 -- Multi-course workspace hybrid search returning bounded top candidate pages
 -- directly from PostgreSQL using the existing chunks.embedding HNSW index and
 -- pages.search dual-FTS GIN index. Final-scope pages, excluded document kinds,
--- allowed purposes, and the optional requested page are filtered inside the
--- semantic/lexical channels BEFORE their per-channel limits and the global
--- ranking limit, so an excluded course/document cannot starve allowed results.
+-- and allowed purposes are filtered inside the semantic/lexical channels BEFORE
+-- their per-channel limits and the global ranking limit, so an excluded
+-- course/document cannot starve allowed results. Requested-page matches are
+-- deduped against ranked rows and appended after the ranked top limit so they
+-- cannot be dropped by a full ranked result set.
 drop function if exists public.workspace_hybrid_search(text[], text, halfvec, text[], int, text[]);
 create or replace function public.workspace_hybrid_search(
   course_ids text[],
@@ -459,19 +461,23 @@ as $$
       and coalesce(d.metadata->>'kind', '') not in ('exam', 'exam-key', 'assignment-key', 'scope-guide')
       and public.corpus_final_scope_allows(co.final_scope, p.document_id, p.page)
   ),
-  top as (
+  ranked_top as (
+    select r.course, r.document_id, r.page, r.score
+    from ranked r
+    order by r.score desc, r.course asc, r.document_id asc, r.page asc
+    limit (select lim from params)
+  ),
+  combined as (
     select u.course, u.document_id, u.page, max(u.score)::float8 as score
     from (
-      select course, document_id, page, score from ranked
+      select course, document_id, page, score from ranked_top
       union all
       select course, document_id, page, score from page_match
     ) u
     group by 1, 2, 3
-    order by 4 desc, 1 asc, 2 asc, 3 asc
-    limit (select lim from params)
   )
   select t.course, t.document_id, t.page, p.purpose, p.body, t.score
-  from top t
+  from combined t
   join public.pages p
     on p.course = t.course
    and p.document_id = t.document_id

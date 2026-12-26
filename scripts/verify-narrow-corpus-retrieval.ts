@@ -795,6 +795,85 @@ try {
   const workspaceArgs = metrics.rpcArgs.find(({ name }) => name === "workspace_hybrid_search")?.args;
   assert.equal(workspaceArgs?.requested_page, 2, "multi-course workspace RPC must receive requested_page");
 
+  // 12. Regression: workspace_hybrid_search and search_course_pages must keep
+  // the requested page even when positive ranked hits already fill limit_count.
+  const requestedDocPages = Array.from({ length: 12 }, (_, idx) => ({
+    page: idx + 1,
+    purpose: "teaching",
+    text: idx < 11
+      ? `Vancomycin renal clearance slide ${idx + 1}: vancomycin renal clearance dosing review.`
+      : "Requested page twelve contains unique target material with no keyword overlap.",
+  }));
+  await seedCourse(
+    "requested-page-regression",
+    [{
+      id: "requested-doc",
+      title: "Requested Lecture",
+      group: "renal",
+      kind: "slide",
+      pages: requestedDocPages,
+    }],
+    { teaching: { "requested-doc": true }, excludedObjectiveIds: [], topics: ["renal"] },
+  );
+
+  resetMetrics();
+  const requestedWorkspace = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["requested-page-regression"],
+    keywords: "vancomycin renal",
+    query_vector: null,
+    doc_ids: ["requested-doc"],
+    limit_count: 5,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 12,
+  })).data as { course: string; document_id: string; page: number; score: number }[];
+  assert.equal(requestedWorkspace.filter((row) => row.score > 0).length, 5, "fixture must fill workspace ranked limit with positive hits");
+  assert.ok(requestedWorkspace.some((row) => row.course === "requested-page-regression" && row.document_id === "requested-doc" && row.page === 12),
+    "workspace_hybrid_search must include requested_page after the ranked top limit");
+  assert.equal(new Set(requestedWorkspace.map((row) => `${row.course}:${row.document_id}:${row.page}`)).size, requestedWorkspace.length,
+    "workspace_hybrid_search must dedupe ranked and requested rows");
+
+  resetMetrics();
+  const requestedCourse = (await executeRpc("search_course_pages", {
+    course_id: "requested-page-regression",
+    keywords: "vancomycin renal",
+    query_vector: null,
+    doc_ids: ["requested-doc"],
+    limit_count: 5,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    extra_pages: [],
+    requested_page: 12,
+    include_scoped_fallback: false,
+    respect_final_scope: true,
+  })).data as { document_id: string; page: number; score: number }[];
+  assert.equal(requestedCourse.filter((row) => row.score > 0).length, 5, "fixture must fill course ranked limit with positive hits");
+  assert.ok(requestedCourse.some((row) => row.document_id === "requested-doc" && row.page === 12),
+    "search_course_pages must include requested_page after the ranked top limit");
+  assert.equal(new Set(requestedCourse.map((row) => `${row.document_id}:${row.page}`)).size, requestedCourse.length,
+    "search_course_pages must dedupe ranked and requested rows");
+
+  // Requested page still obeys allowed purposes and final scope.
+  const excludedPurpose = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["pharmacokinetics"],
+    keywords: "vancomycin renal",
+    query_vector: null,
+    doc_ids: ["lec-1-renal"],
+    limit_count: 5,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 5,
+  })).data as { page: number }[];
+  assert.ok(!excludedPurpose.some((row) => row.page === 5), "requested_page must not bypass noncontent/purpose filters");
+
+  const excludedScope = (await executeRpc("workspace_hybrid_search", {
+    course_ids: ["scope-starvation"],
+    keywords: "vancomycin renal",
+    query_vector: null,
+    doc_ids: ["starvation-doc"],
+    limit_count: 5,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    requested_page: 2,
+  })).data as { page: number }[];
+  assert.ok(!excludedScope.some((row) => row.page === 2), "requested_page must not bypass final_scope filters");
+
   console.log(
     `Narrow Postgres corpus retrieval checks passed (8 courses, 1 multi-course RPC returning ${metrics.pageRowsReturned} rows, 0 R2 reads, 0 .range() scans).`,
   );
