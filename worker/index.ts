@@ -9,6 +9,57 @@ import { runWithCatalogRequestScope } from "../lib/finals/catalog";
 import { runWithSubrequestBudget, trackedFetch } from "../lib/subrequest-budget";
 
 const MAX_SIGNIN_BODY_BYTES = 8_192;
+const AUTH_OUTAGE_HEADER = "x-oucop-auth-outage";
+
+function isTransientAuthError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return true;
+  const candidate = error as { status?: unknown; name?: unknown };
+  if (candidate.name === "AuthRetryableFetchError") return true;
+  if (typeof candidate.status !== "number") return true;
+  return (
+    candidate.status === 0 ||
+    candidate.status === 408 ||
+    candidate.status === 429 ||
+    candidate.status >= 500
+  );
+}
+
+const APP_CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "media-src 'self' blob:",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+function withSecurityHeaders(response: Response): Response {
+  if (response.status === 101) return response;
+  const headers = new Headers(response.headers);
+  if (!headers.has("Content-Security-Policy")) {
+    headers.set("Content-Security-Policy", APP_CONTENT_SECURITY_POLICY);
+  }
+  if (!headers.has("X-Content-Type-Options")) {
+    headers.set("X-Content-Type-Options", "nosniff");
+  }
+  if (!headers.has("X-Frame-Options")) {
+    headers.set("X-Frame-Options", "DENY");
+  }
+  if (!headers.has("Referrer-Policy")) {
+    headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
 
 function sessionCookies(headers: Headers, session?: Session) {
   for (const [key, value, ttl] of [
@@ -40,7 +91,7 @@ function loginForm(message = "", status = 200) {
 
 const worker = {
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
-    return runWithCatalogRequestScope(() => runWithExecutionContext(ctx, () => runWithSubrequestBudget(async () => {
+    return runWithCatalogRequestScope(() => runWithExecutionContext(ctx, () => runWithSubrequestBudget(async () => withSecurityHeaders(await (async () => {
     const url = new URL(request.url);
     const cookie = request.headers.get("cookie") || "";
     const refresh = cookie.match(/(?:^|;\s*)oucop_refresh=([^;]+)/)?.[1];
@@ -63,20 +114,31 @@ const worker = {
         "Cache-Control": "no-store",
       });
       if (url.pathname === "/signout") {
-        const method = request.method.toUpperCase();
-        const origin = request.headers.get("origin");
-        const fetchSite = request.headers.get("sec-fetch-site");
-        if (
-          (method !== "GET" && method !== "POST") ||
-          (origin !== null && origin !== url.origin) ||
-          (fetchSite !== null &&
-            fetchSite !== "same-origin" &&
-            fetchSite !== "none") ||
-          (method === "POST" && origin === null && fetchSite === null)
-        )
-          return new Response(null, { status: 403 });
+        if (request.method.toUpperCase() !== "POST") {
+          return new Response(null, {
+            status: 405,
+            headers: {
+              Allow: "POST",
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+        if (request.headers.get("origin") !== url.origin) {
+          return new Response(null, {
+            status: 403,
+            headers: { "Cache-Control": "no-store" },
+          });
+        }
         const access = cookie.match(/(?:^|;\s*)oucop_access=([^;]+)/)?.[1];
-        if (access) await auth().admin.signOut(access, "local");
+        if (access) {
+          try {
+            await auth().admin.signOut(access, "local");
+          } catch (error) {
+            console.error("worker_signout_exception", {
+              name: error instanceof Error ? error.name : "Unknown",
+            });
+          }
+        }
         sessionCookies(headers);
       } else {
         if (request.method === "GET") return loginForm();
@@ -99,19 +161,35 @@ const worker = {
           password: form.get("password") ?? "",
         };
         const client = auth();
-        const { data, error } =
-          form.get("action") === "create"
-            ? await client.signUp({
-                ...credentials,
-                options: { emailRedirectTo: url.origin + "/signin" },
-              })
-            : await client.signInWithPassword(credentials);
+        let data: { session: Session | null } = { session: null };
+        let error: { status?: number } | null = null;
+        try {
+          const authResult =
+            form.get("action") === "create"
+              ? await client.signUp({
+                  ...credentials,
+                  options: { emailRedirectTo: url.origin + "/signin" },
+                })
+              : await client.signInWithPassword(credentials);
+          data = authResult.data;
+          error = authResult.error;
+        } catch (authError) {
+          console.error("worker_signin_exception", {
+            name: authError instanceof Error ? authError.name : "Unknown",
+          });
+          return loginForm(
+            "Sign-in is temporarily unavailable. Try again in a moment or continue as guest.",
+            503,
+          );
+        }
         if (error)
           return loginForm(
             error.status === 429
               ? "Too many attempts. Try again later."
-              : "Check your email and password, then try again.",
-            400,
+              : isTransientAuthError(error)
+                ? "Sign-in is temporarily unavailable. Try again in a moment or continue as guest."
+                : "Check your email and password, then try again.",
+            isTransientAuthError(error) ? 503 : 400,
           );
         if (!data.session)
           return loginForm(
@@ -121,16 +199,43 @@ const worker = {
       }
       return new Response(null, { status: 303, headers });
     }
+    if (request.headers.has(AUTH_OUTAGE_HEADER)) {
+      const sanitized = new Headers(request.headers);
+      sanitized.delete(AUTH_OUTAGE_HEADER);
+      request = new Request(request, { headers: sanitized });
+    }
     let session: Session | null = null;
     if (refresh && !cookie.includes("oucop_access=")) {
-      const result = await auth().refreshSession({ refresh_token: refresh });
-      session = result.data.session;
-      if (session) {
+      try {
+        const result = await auth().refreshSession({ refresh_token: refresh });
+        if (result.error) {
+          const outage = isTransientAuthError(result.error);
+          console.error("worker_refresh_error", {
+            code: result.error.code ?? result.error.status ?? "unknown",
+            outage,
+          });
+          if (outage) {
+            const headers = new Headers(request.headers);
+            headers.set(AUTH_OUTAGE_HEADER, "1");
+            request = new Request(request, { headers });
+          }
+        } else {
+          session = result.data.session;
+          if (session) {
+            const headers = new Headers(request.headers);
+            headers.set(
+              "cookie",
+              cookie + "; oucop_access=" + session.access_token,
+            );
+            request = new Request(request, { headers });
+          }
+        }
+      } catch (error) {
+        console.error("worker_refresh_exception", {
+          name: error instanceof Error ? error.name : "Unknown",
+        });
         const headers = new Headers(request.headers);
-        headers.set(
-          "cookie",
-          cookie + "; oucop_access=" + session.access_token,
-        );
+        headers.set(AUTH_OUTAGE_HEADER, "1");
         request = new Request(request, { headers });
       }
     }
@@ -139,7 +244,7 @@ const worker = {
     const updated = new Response(response.body, response);
     sessionCookies(updated.headers, session);
     return updated;
-    })));
+    })()))));
   },
   async scheduled(
     controller: ScheduledController,
