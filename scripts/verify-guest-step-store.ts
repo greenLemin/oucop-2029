@@ -26,10 +26,17 @@ sqlite.exec(`
   );
   CREATE UNIQUE INDEX finals_guest_step_continuation
     ON finals_guest_steps (session_hash, build_id, continuation_hash);
+  CREATE TABLE finals_ai_admissions (
+    call_id TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    window_start INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY(call_id, scope_key)
+  );
 `);
 
 function toSqliteSql(sql: string) {
-  return sql.replace(/\bOFFSET\s+(\d+)\b/gi, "LIMIT -1 OFFSET $1");
+  return sql.replace(/\bOFFSET\s+(\d+|\?)/gi, "LIMIT -1 OFFSET $1");
 }
 
 function executeStatement<T = Record<string, unknown>>(
@@ -118,7 +125,14 @@ const stubBucket = {
   },
 };
 
-const stubEnv = {
+const stubEnv: {
+  FINALS_GUEST_SIGNING_KEY: string;
+  FINALS_GUEST_SIGNING_KEY_PREVIOUS?: string;
+  COURSE_PDFS: typeof stubBucket;
+  FINALS_GUEST_STEPS_MAX_PER_SESSION?: string;
+  FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS?: string;
+  FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES?: string;
+} = {
   FINALS_GUEST_SIGNING_KEY: "test-guest-signing-key",
   COURSE_PDFS: stubBucket,
 };
@@ -167,12 +181,28 @@ const {
   claimGuestStep,
   completeGuestStep,
   deleteGuestStepResults,
+  releaseGuestStep,
 } = await import("../lib/finals/guest-step-store");
+const { isFinalsError } = await import("../lib/finals/db");
 
 function rowCount(buildId: string) {
   const row = sqlite
     .prepare("SELECT COUNT(*) AS count FROM finals_guest_steps WHERE build_id = ?")
     .get(buildId) as { count: number };
+  return row.count;
+}
+
+function totalRowCount() {
+  const row = sqlite
+    .prepare("SELECT COUNT(*) AS count FROM finals_guest_steps")
+    .get() as { count: number };
+  return row.count;
+}
+
+function sessionRowCount(sessionHash: string) {
+  const row = sqlite
+    .prepare("SELECT COUNT(*) AS count FROM finals_guest_steps WHERE session_hash = ?")
+    .get(sessionHash) as { count: number };
   return row.count;
 }
 
@@ -357,6 +387,771 @@ try {
   assert.equal(rowCount(backlogBuildId), 0, "deleteGuestStepResults removes all rows for build");
   assert.equal(deleteCalls.length, 1, "deleteGuestStepResults issues a single batched R2 delete call");
   assert.equal(deleteCalls[0].length, 2, "deleteGuestStepResults deletes both remaining keys in one batch");
+
+  // 5. releaseGuestStep deletes uncommitted rows and leaves committed rows intact.
+  const releaseSession = "guest-session-release";
+  const releaseBuild = "build-release";
+  const failedClaim = await claimGuestStep({
+    sessionId: releaseSession,
+    buildId: releaseBuild,
+    stepId: "failed-step",
+    operation: "advance",
+    continuation: "cont-failed",
+  });
+  assert.equal(failedClaim.kind, "claimed");
+  assert.equal(rowCount(releaseBuild), 1, "uncommitted claim inserts 1 row");
+  await releaseGuestStep({
+    sessionId: releaseSession,
+    buildId: releaseBuild,
+    stepId: "failed-step",
+    leaseToken: failedClaim.leaseToken,
+  });
+  assert.equal(rowCount(releaseBuild), 0, "releaseGuestStep deletes uncommitted row instead of leaving a 24h tombstone");
+
+  const committedClaim = await claimGuestStep({
+    sessionId: releaseSession,
+    buildId: releaseBuild,
+    stepId: "committed-step",
+    operation: "advance",
+    continuation: "cont-committed",
+  });
+  assert.equal(committedClaim.kind, "claimed");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: releaseSession,
+      buildId: releaseBuild,
+      stepId: "committed-step",
+      leaseToken: committedClaim.leaseToken,
+      resultKey: committedClaim.resultKey,
+      body: JSON.stringify({ ok: true }),
+    }),
+    true,
+  );
+  await releaseGuestStep({
+    sessionId: releaseSession,
+    buildId: releaseBuild,
+    stepId: "committed-step",
+    leaseToken: committedClaim.leaseToken,
+  });
+  assert.equal(rowCount(releaseBuild), 1, "releaseGuestStep keeps committed rows intact");
+  await deleteGuestStepResults(releaseSession, releaseBuild);
+
+  // 6. Per-session eviction across distinct build_id values deletes oldest rows and R2 keys
+  //    (and still deletes DB rows even if R2 delete fails).
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  deleteCalls.length = 0;
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "4";
+  const multiBuildSession = "guest-session-multi-build";
+  const multiKeys: string[] = [];
+  for (let b = 1; b <= 10; b += 1) {
+    if (b === 8) failNextDelete = true;
+    const bId = `distinct-build-${String(b).padStart(2, "0")}`;
+    const c = await claimGuestStep({
+      sessionId: multiBuildSession,
+      buildId: bId,
+      stepId: `step-${b}`,
+      operation: "advance",
+      continuation: `cont-distinct-${b}`,
+    });
+    assert.equal(c.kind, "claimed");
+    multiKeys.push(c.resultKey);
+    assert.equal(
+      await completeGuestStep({
+        sessionId: multiBuildSession,
+        buildId: bId,
+        stepId: `step-${b}`,
+        leaseToken: c.leaseToken,
+        resultKey: c.resultKey,
+        body: JSON.stringify({ build: b }),
+      }),
+      true,
+    );
+  }
+  const multiHash = (sqlite
+    .prepare("SELECT session_hash FROM finals_guest_steps LIMIT 1")
+    .get() as { session_hash: string }).session_hash;
+  assert.equal(
+    sessionRowCount(multiHash),
+    4,
+    "per-session cap evicts oldest rows across distinct build_ids down to cap",
+  );
+  assert.equal(
+    r2Objects.has(multiKeys[0]),
+    false,
+    "oldest build R2 object was evicted by per-session cap",
+  );
+  for (const key of multiKeys.slice(6)) {
+    assert.equal(r2Objects.has(key), true, "newest 4 build R2 objects remain");
+  }
+
+  // 7. Global active row cap rejects new rows with 429 while allowing retries of existing
+  //    cached/running steps and reclaiming expired rows first.
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "6";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS = "2";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES = "1000000";
+
+  const capClaim1 = await claimGuestStep({
+    sessionId: "global-sess-1",
+    buildId: "global-build-1",
+    stepId: "step-1",
+    operation: "advance",
+    continuation: "global-cont-1",
+  });
+  assert.equal(capClaim1.kind, "claimed");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: "global-sess-1",
+      buildId: "global-build-1",
+      stepId: "step-1",
+      leaseToken: capClaim1.leaseToken,
+      resultKey: capClaim1.resultKey,
+      body: JSON.stringify({ n: 1 }),
+    }),
+    true,
+  );
+
+  const capClaim2 = await claimGuestStep({
+    sessionId: "global-sess-2",
+    buildId: "global-build-2",
+    stepId: "step-2",
+    operation: "advance",
+    continuation: "global-cont-2",
+    clientTabId: "tab-a",
+  });
+  assert.equal(capClaim2.kind, "claimed");
+
+  // Retry of existing cached step still returns cached at global row cap.
+  const cachedRetry = await claimGuestStep({
+    sessionId: "global-sess-1",
+    buildId: "global-build-1",
+    stepId: "step-1",
+    operation: "advance",
+    continuation: "global-cont-1",
+  });
+  assert.equal(cachedRetry.kind, "cached");
+
+  // Retry of active running step still returns running (HTTP 202 path) at global row cap.
+  const runningRetry = await claimGuestStep({
+    sessionId: "global-sess-2",
+    buildId: "global-build-2",
+    stepId: "step-2",
+    operation: "advance",
+    continuation: "global-cont-2",
+    clientTabId: "tab-b",
+  });
+  assert.equal(runningRetry.kind, "running");
+
+  // New step from a third session is rejected with 429 FinalsError.
+  await assert.rejects(
+    () =>
+      claimGuestStep({
+        sessionId: "global-sess-3",
+        buildId: "global-build-3",
+        stepId: "step-3",
+        operation: "advance",
+        continuation: "global-cont-3",
+      }),
+    (error: unknown) => isFinalsError(error) && error.status === 429,
+    "claimGuestStep throws 429 FinalsError when global row cap is reached",
+  );
+
+  // If one of the active rows expires, cleanup frees a slot and the new claim succeeds.
+  sqlite
+    .prepare("UPDATE finals_guest_steps SET expires_at = ? WHERE build_id = ?")
+    .run(clock - 1, "global-build-1");
+  const capClaim3 = await claimGuestStep({
+    sessionId: "global-sess-3",
+    buildId: "global-build-3",
+    stepId: "step-3",
+    operation: "advance",
+    continuation: "global-cont-3",
+  });
+  assert.equal(capClaim3.kind, "claimed", "expired row is cleaned up before enforcing global row cap");
+  assert.equal(r2Objects.has(capClaim1.resultKey), false, "expired row R2 object is deleted during global cap cleanup");
+
+  // 8. Global result_bytes cap rejects oversized commits and claims with 429 and cleans up R2.
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS = "100";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES = "100";
+
+  const bytesClaim1 = await claimGuestStep({
+    sessionId: "bytes-sess-1",
+    buildId: "bytes-build-1",
+    stepId: "step-1",
+    operation: "advance",
+    continuation: "bytes-cont-1",
+  });
+  assert.equal(bytesClaim1.kind, "claimed");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: "bytes-sess-1",
+      buildId: "bytes-build-1",
+      stepId: "step-1",
+      leaseToken: bytesClaim1.leaseToken,
+      resultKey: bytesClaim1.resultKey,
+      body: "a".repeat(60),
+    }),
+    true,
+  );
+
+  const bytesClaim2 = await claimGuestStep({
+    sessionId: "bytes-sess-2",
+    buildId: "bytes-build-2",
+    stepId: "step-2",
+    operation: "advance",
+    continuation: "bytes-cont-2",
+  });
+  assert.equal(bytesClaim2.kind, "claimed");
+
+  // Committing 50 more bytes (60 + 50 = 110 > 100) throws 429 and deletes the R2 object.
+  await assert.rejects(
+    () =>
+      completeGuestStep({
+        sessionId: "bytes-sess-2",
+        buildId: "bytes-build-2",
+        stepId: "step-2",
+        leaseToken: bytesClaim2.leaseToken,
+        resultKey: bytesClaim2.resultKey,
+        body: "b".repeat(50),
+      }),
+    (error: unknown) => isFinalsError(error) && error.status === 429,
+    "completeGuestStep throws 429 FinalsError when global result_bytes cap would be exceeded",
+  );
+  assert.equal(r2Objects.has(bytesClaim2.resultKey), false, "rejected commit deletes its R2 object");
+
+  // Committing 40 bytes (60 + 40 = 100 <= 100) succeeds.
+  assert.equal(
+    await completeGuestStep({
+      sessionId: "bytes-sess-2",
+      buildId: "bytes-build-2",
+      stepId: "step-2",
+      leaseToken: bytesClaim2.leaseToken,
+      resultKey: bytesClaim2.resultKey,
+      body: "b".repeat(40),
+    }),
+    true,
+  );
+
+  // Now at 100/100 bytes, claiming a new step fails with 429.
+  await assert.rejects(
+    () =>
+      claimGuestStep({
+        sessionId: "bytes-sess-3",
+        buildId: "bytes-build-3",
+        stepId: "step-3",
+        operation: "advance",
+        continuation: "bytes-cont-3",
+      }),
+    (error: unknown) => isFinalsError(error) && error.status === 429,
+    "claimGuestStep throws 429 FinalsError when global result_bytes cap is full",
+  );
+  assert.equal(totalRowCount(), 2, "rejected claim inserts zero rows");
+
+  // 9. Active/unexpired leases are never evicted by per-build or per-session pruning.
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  deleteCalls.length = 0;
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "6";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS = "100";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES = "1000000";
+  const activeBuildSession = "guest-session-active-build-lease";
+  const activeBuildId = "active-build";
+  const activeBuildClaim = await claimGuestStep({
+    sessionId: activeBuildSession,
+    buildId: activeBuildId,
+    stepId: "step-active",
+    operation: "advance",
+    continuation: "cont-active-build",
+    clientTabId: "tab-active",
+  });
+  assert.equal(activeBuildClaim.kind, "claimed");
+  sqlite
+    .prepare("UPDATE finals_guest_steps SET updated_at = ? WHERE build_id = ? AND step_id = ?")
+    .run(clock - 50_000, activeBuildId, "step-active");
+  for (const n of [2, 3]) {
+    const c = await claimGuestStep({
+      sessionId: activeBuildSession,
+      buildId: activeBuildId,
+      stepId: `step-${n}`,
+      operation: "advance",
+      continuation: `cont-active-build-${n}`,
+    });
+    assert.equal(c.kind, "claimed");
+    assert.equal(
+      await completeGuestStep({
+        sessionId: activeBuildSession,
+        buildId: activeBuildId,
+        stepId: `step-${n}`,
+        leaseToken: c.leaseToken,
+        resultKey: c.resultKey,
+        body: JSON.stringify({ n }),
+      }),
+      true,
+    );
+  }
+  assert.equal(rowCount(activeBuildId), 3, "per-build prune preserves active lease row beyond cap");
+  const activeBuildRetry = await claimGuestStep({
+    sessionId: activeBuildSession,
+    buildId: activeBuildId,
+    stepId: "step-active",
+    operation: "advance",
+    continuation: "cont-active-build",
+    clientTabId: "tab-active-2",
+  });
+  assert.equal(activeBuildRetry.kind, "running", "long-running per-build lease row still reports running");
+
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  deleteCalls.length = 0;
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "2";
+  const activeSessionSession = "guest-session-active-session-lease";
+  const activeSessionBuild = "active-session-build";
+  const activeSessionClaim = await claimGuestStep({
+    sessionId: activeSessionSession,
+    buildId: activeSessionBuild,
+    stepId: "step-active",
+    operation: "advance",
+    continuation: "cont-active-session",
+    clientTabId: "tab-active",
+  });
+  assert.equal(activeSessionClaim.kind, "claimed");
+  sqlite
+    .prepare("UPDATE finals_guest_steps SET updated_at = ? WHERE build_id = ?")
+    .run(clock - 50_000, activeSessionBuild);
+  for (const n of [2, 3]) {
+    const build = `active-session-other-${n}`;
+    const c = await claimGuestStep({
+      sessionId: activeSessionSession,
+      buildId: build,
+      stepId: `step-${n}`,
+      operation: "advance",
+      continuation: `cont-active-session-${n}`,
+    });
+    assert.equal(c.kind, "claimed");
+    assert.equal(
+      await completeGuestStep({
+        sessionId: activeSessionSession,
+        buildId: build,
+        stepId: `step-${n}`,
+        leaseToken: c.leaseToken,
+        resultKey: c.resultKey,
+        body: JSON.stringify({ n }),
+      }),
+      true,
+    );
+  }
+  const activeSessionRow = sqlite
+    .prepare("SELECT lease_token FROM finals_guest_steps WHERE build_id = ?")
+    .get(activeSessionBuild) as { lease_token: string | null } | undefined;
+  assert.ok(activeSessionRow?.lease_token, "per-session prune preserves active lease row beyond cap");
+  const activeSessionRetry = await claimGuestStep({
+    sessionId: activeSessionSession,
+    buildId: activeSessionBuild,
+    stepId: "step-active",
+    operation: "advance",
+    continuation: "cont-active-session",
+    clientTabId: "tab-active-2",
+  });
+  assert.equal(activeSessionRetry.kind, "running", "long-running per-session lease row still reports running");
+
+  // 10. Requested cached step is not evicted by pruning before cached lookup.
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  deleteCalls.length = 0;
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "6";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS = "100";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES = "1000000";
+  const cachedSession = "guest-session-cached-preserve";
+  const cachedKeys: string[] = [];
+  for (let i = 1; i <= 3; i += 1) {
+    const build = `preserve-build-${i}`;
+    const step = `preserve-step-${i}`;
+    const c = await claimGuestStep({
+      sessionId: cachedSession,
+      buildId: build,
+      stepId: step,
+      operation: "advance",
+      continuation: `preserve-cont-${i}`,
+    });
+    assert.equal(c.kind, "claimed");
+    cachedKeys.push(c.resultKey);
+    assert.equal(
+      await completeGuestStep({
+        sessionId: cachedSession,
+        buildId: build,
+        stepId: step,
+        leaseToken: c.leaseToken,
+        resultKey: c.resultKey,
+        body: JSON.stringify({ preserve: i }),
+      }),
+      true,
+    );
+  }
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "2";
+  const preservedCached = await claimGuestStep({
+    sessionId: cachedSession,
+    buildId: "preserve-build-1",
+    stepId: "preserve-step-1",
+    operation: "advance",
+    continuation: "preserve-cont-1",
+  });
+  assert.equal(preservedCached.kind, "cached", "requested oldest cached step is preserved and served");
+  assert.equal(preservedCached.body, JSON.stringify({ preserve: 1 }));
+  assert.equal(r2Objects.has(cachedKeys[0]), true, "requested cached R2 object is not pruned before lookup");
+  const preservedRow = sqlite
+    .prepare("SELECT result_key FROM finals_guest_steps WHERE build_id = ? AND step_id = ?")
+    .get("preserve-build-1", "preserve-step-1") as { result_key: string | null } | undefined;
+  assert.equal(preservedRow?.result_key, cachedKeys[0], "requested cached DB row is not pruned before lookup");
+
+  // 11. Per-session cap is enforced during the claim window (including the in-flight row).
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  deleteCalls.length = 0;
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "2";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS = "100";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES = "1000000";
+  const capWindowSession = "guest-session-cap-window";
+  const capWindowKeys: string[] = [];
+  for (let i = 1; i <= 2; i += 1) {
+    const build = `cap-window-build-${i}`;
+    const step = `cap-window-step-${i}`;
+    const c = await claimGuestStep({
+      sessionId: capWindowSession,
+      buildId: build,
+      stepId: step,
+      operation: "advance",
+      continuation: `cap-window-cont-${i}`,
+    });
+    assert.equal(c.kind, "claimed");
+    capWindowKeys.push(c.resultKey);
+    assert.equal(
+      await completeGuestStep({
+        sessionId: capWindowSession,
+        buildId: build,
+        stepId: step,
+        leaseToken: c.leaseToken,
+        resultKey: c.resultKey,
+        body: JSON.stringify({ cap: i }),
+      }),
+      true,
+    );
+  }
+  const capWindowHash = (sqlite
+    .prepare("SELECT session_hash FROM finals_guest_steps LIMIT 1")
+    .get() as { session_hash: string }).session_hash;
+  assert.equal(sessionRowCount(capWindowHash), 2);
+  const capWindowThird = await claimGuestStep({
+    sessionId: capWindowSession,
+    buildId: "cap-window-build-3",
+    stepId: "cap-window-step-3",
+    operation: "advance",
+    continuation: "cap-window-cont-3",
+  });
+  assert.equal(capWindowThird.kind, "claimed");
+  assert.equal(
+    sessionRowCount(capWindowHash),
+    2,
+    "per-session cap includes the newly claimed in-flight row",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT 1 FROM finals_guest_steps WHERE build_id = ?").get("cap-window-build-1"),
+    undefined,
+    "oldest cached row is evicted during claim window",
+  );
+  assert.equal(r2Objects.has(capWindowKeys[0]), false, "oldest cached R2 object is evicted during claim window");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: capWindowSession,
+      buildId: "cap-window-build-3",
+      stepId: "cap-window-step-3",
+      leaseToken: capWindowThird.leaseToken,
+      resultKey: capWindowThird.resultKey,
+      body: JSON.stringify({ cap: 3 }),
+    }),
+    true,
+  );
+  assert.equal(sessionRowCount(capWindowHash), 2, "per-session cap remains enforced after completing claimed step");
+
+  // 12. Key rotation: populated step rows hashed with the previous key stay cached, completable,
+  //     releasable, deletable, and migrate to the primary key during the rotation grace window.
+  sqlite.exec("DELETE FROM finals_guest_steps");
+  r2Objects.clear();
+  deleteCalls.length = 0;
+  stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION = "20";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS = "100";
+  stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES = "1000000";
+  stubEnv.FINALS_GUEST_SIGNING_KEY = "rotation-signing-key-a";
+  delete stubEnv.FINALS_GUEST_SIGNING_KEY_PREVIOUS;
+
+  const rotationSession = "guest-session-rotation";
+  const rotationBuild = "build-rotation";
+  const rotationBuildStep2 = "build-rotation-step-2";
+  const rotationBuildRunning = "build-rotation-running";
+  const rotationBuildRelease = "build-rotation-release";
+  const rotationBuildMismatch = "build-rotation-mismatch";
+  const rotationBuildNew = "build-rotation-new";
+  const rotationStep1 = await claimGuestStep({
+    sessionId: rotationSession,
+    buildId: rotationBuild,
+    stepId: "step-1",
+    operation: "advance",
+    continuation: "rotation-cont-1",
+  });
+  assert.equal(rotationStep1.kind, "claimed");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: rotationSession,
+      buildId: rotationBuild,
+      stepId: "step-1",
+      leaseToken: rotationStep1.leaseToken,
+      resultKey: rotationStep1.resultKey,
+      body: JSON.stringify({ rotation: 1 }),
+    }),
+    true,
+  );
+  const rotationStep2 = await claimGuestStep({
+    sessionId: rotationSession,
+    buildId: rotationBuildStep2,
+    stepId: "step-2",
+    operation: "advance",
+    continuation: "rotation-cont-2",
+  });
+  assert.equal(rotationStep2.kind, "claimed");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: rotationSession,
+      buildId: rotationBuildStep2,
+      stepId: "step-2",
+      leaseToken: rotationStep2.leaseToken,
+      resultKey: rotationStep2.resultKey,
+      body: JSON.stringify({ rotation: 2 }),
+    }),
+    true,
+  );
+  const rotationRunning = await claimGuestStep({
+    sessionId: rotationSession,
+    buildId: rotationBuildRunning,
+    stepId: "step-running",
+    operation: "advance",
+    continuation: "rotation-cont-running",
+    clientTabId: "rotation-tab",
+  });
+  assert.equal(rotationRunning.kind, "claimed");
+  const rotationRelease = await claimGuestStep({
+    sessionId: rotationSession,
+    buildId: rotationBuildRelease,
+    stepId: "step-release",
+    operation: "advance",
+    continuation: "rotation-cont-release",
+  });
+  assert.equal(rotationRelease.kind, "claimed");
+  const rotationMismatch = await claimGuestStep({
+    sessionId: rotationSession,
+    buildId: rotationBuildMismatch,
+    stepId: "step-mismatch",
+    operation: "advance",
+    continuation: "rotation-cont-mismatch",
+  });
+  assert.equal(rotationMismatch.kind, "claimed");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: rotationSession,
+      buildId: rotationBuildMismatch,
+      stepId: "step-mismatch",
+      leaseToken: rotationMismatch.leaseToken,
+      resultKey: rotationMismatch.resultKey,
+      body: JSON.stringify({ rotation: "mismatch" }),
+    }),
+    true,
+  );
+  const oldRotationHash = (sqlite
+    .prepare("SELECT session_hash FROM finals_guest_steps WHERE build_id = ? LIMIT 1")
+    .get(rotationBuild) as { session_hash: string }).session_hash;
+
+  const deleteRotationSession = "guest-session-rotation-delete";
+  const deleteRotationBuild = "build-rotation-delete";
+  const deleteOldClaim = await claimGuestStep({
+    sessionId: deleteRotationSession,
+    buildId: deleteRotationBuild,
+    stepId: "step-old",
+    operation: "advance",
+    continuation: "rotation-delete-old",
+  });
+  assert.equal(deleteOldClaim.kind, "claimed");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: deleteRotationSession,
+      buildId: deleteRotationBuild,
+      stepId: "step-old",
+      leaseToken: deleteOldClaim.leaseToken,
+      resultKey: deleteOldClaim.resultKey,
+      body: JSON.stringify({ rotation: "delete-old" }),
+    }),
+    true,
+  );
+
+  stubEnv.FINALS_GUEST_SIGNING_KEY = "rotation-signing-key-b";
+  stubEnv.FINALS_GUEST_SIGNING_KEY_PREVIOUS = "rotation-signing-key-a";
+
+  const rotatedCachedStep1 = await claimGuestStep({
+    sessionId: rotationSession,
+    buildId: rotationBuild,
+    stepId: "step-1",
+    operation: "advance",
+    continuation: "rotation-cont-1",
+  });
+  assert.equal(rotatedCachedStep1.kind, "cached");
+  assert.equal(rotatedCachedStep1.body, JSON.stringify({ rotation: 1 }));
+  const migratedStep1Hash = (sqlite
+    .prepare("SELECT session_hash FROM finals_guest_steps WHERE build_id = ? AND step_id = ?")
+    .get(rotationBuild, "step-1") as { session_hash: string }).session_hash;
+  assert.notEqual(migratedStep1Hash, oldRotationHash, "cached step row migrates to primary session hash");
+  assert.equal(sessionRowCount(oldRotationHash) > 0, true, "unaccessed rows remain under previous hash until accessed");
+
+  const rotatedCachedStep2 = await claimGuestStep({
+    sessionId: rotationSession,
+    buildId: rotationBuildStep2,
+    stepId: "step-2",
+    operation: "advance",
+    continuation: "rotation-cont-2",
+  });
+  assert.equal(rotatedCachedStep2.kind, "cached");
+  assert.equal(rotatedCachedStep2.body, JSON.stringify({ rotation: 2 }));
+
+  await releaseGuestStep({
+    sessionId: rotationSession,
+    buildId: rotationBuildRelease,
+    stepId: "step-release",
+    leaseToken: rotationRelease.leaseToken,
+  });
+  assert.equal(
+    (sqlite.prepare("SELECT COUNT(*) AS count FROM finals_guest_steps WHERE build_id = ? AND step_id = ?")
+      .get(rotationBuildRelease, "step-release") as { count: number }).count,
+    0,
+    "releaseGuestStep deletes a previous-key row during rotation",
+  );
+
+  const rotatedMismatch = await claimGuestStep({
+    sessionId: rotationSession,
+    buildId: rotationBuildMismatch,
+    stepId: "step-mismatch",
+    operation: "advance",
+    continuation: "rotation-cont-mismatch-new",
+  });
+  assert.equal(rotatedMismatch.kind, "conflict", "different continuation still conflicts across hashes");
+  assert.equal(
+    (sqlite.prepare("SELECT COUNT(*) AS count FROM finals_guest_steps WHERE build_id = ? AND step_id = ?")
+      .get(rotationBuildMismatch, "step-mismatch") as { count: number }).count,
+    1,
+    "conflicting retry does not create a duplicate primary-hash row",
+  );
+
+  assert.equal(
+    await completeGuestStep({
+      sessionId: rotationSession,
+      buildId: rotationBuildRunning,
+      stepId: "step-running",
+      leaseToken: rotationRunning.leaseToken,
+      resultKey: rotationRunning.resultKey,
+      body: JSON.stringify({ rotation: "running" }),
+    }),
+    true,
+    "completeGuestStep updates a lease claimed before rotation",
+  );
+  const rotatedRunningCached = await claimGuestStep({
+    sessionId: rotationSession,
+    buildId: rotationBuildRunning,
+    stepId: "step-running",
+    operation: "advance",
+    continuation: "rotation-cont-running",
+    clientTabId: "rotation-tab",
+  });
+  assert.equal(rotatedRunningCached.kind, "cached");
+  assert.equal(rotatedRunningCached.body, JSON.stringify({ rotation: "running" }));
+
+  const rotatedNewClaim = await claimGuestStep({
+    sessionId: rotationSession,
+    buildId: rotationBuildNew,
+    stepId: "step-new",
+    operation: "advance",
+    continuation: "rotation-cont-new",
+  });
+  assert.equal(rotatedNewClaim.kind, "claimed");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: rotationSession,
+      buildId: rotationBuildNew,
+      stepId: "step-new",
+      leaseToken: rotatedNewClaim.leaseToken,
+      resultKey: rotatedNewClaim.resultKey,
+      body: JSON.stringify({ rotation: "new" }),
+    }),
+    true,
+  );
+
+  // Delete mixed old-hash and new-hash rows/objects for one build during rotation.
+  const deleteNewClaim = await claimGuestStep({
+    sessionId: deleteRotationSession,
+    buildId: deleteRotationBuild,
+    stepId: "step-new",
+    operation: "advance",
+    continuation: "rotation-delete-new",
+  });
+  assert.equal(deleteNewClaim.kind, "claimed");
+  assert.equal(
+    await completeGuestStep({
+      sessionId: deleteRotationSession,
+      buildId: deleteRotationBuild,
+      stepId: "step-new",
+      leaseToken: deleteNewClaim.leaseToken,
+      resultKey: deleteNewClaim.resultKey,
+      body: JSON.stringify({ rotation: "delete-new" }),
+    }),
+    true,
+  );
+  assert.equal(rowCount(deleteRotationBuild), 2, "mixed-hash build has both previous-key and primary-key rows");
+  await deleteGuestStepResults(deleteRotationSession, deleteRotationBuild);
+  assert.equal(rowCount(deleteRotationBuild), 0, "deleteGuestStepResults removes rows under both hashes");
+  assert.equal(r2Objects.has(deleteOldClaim.resultKey), false, "delete removes old-hash R2 object");
+  assert.equal(r2Objects.has(deleteNewClaim.resultKey), false, "delete removes new-hash R2 object");
+
+  // Rotation complete: previous key removed; migrated steps stay cached under the primary key.
+  delete stubEnv.FINALS_GUEST_SIGNING_KEY_PREVIOUS;
+  const postRotationStep1 = await claimGuestStep({
+    sessionId: rotationSession,
+    buildId: rotationBuild,
+    stepId: "step-1",
+    operation: "advance",
+    continuation: "rotation-cont-1",
+  });
+  assert.equal(postRotationStep1.kind, "cached", "migrated step remains cached after previous key removal");
+  assert.equal(postRotationStep1.body, JSON.stringify({ rotation: 1 }));
+  for (const build of [
+    rotationBuild,
+    rotationBuildStep2,
+    rotationBuildRunning,
+    rotationBuildNew,
+  ]) {
+    await deleteGuestStepResults(rotationSession, build);
+    assert.equal(rowCount(build), 0, `deleteGuestStepResults removes migrated build ${build}`);
+  }
+  for (const key of [
+    rotationStep1.resultKey,
+    rotationStep2.resultKey,
+    rotationRunning.resultKey,
+    rotatedNewClaim.resultKey,
+  ]) {
+    assert.equal(r2Objects.has(key), false, `rotated build R2 key ${key} was deleted`);
+  }
+  stubEnv.FINALS_GUEST_SIGNING_KEY = "test-guest-signing-key";
+
+  delete stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION;
+  delete stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS;
+  delete stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES;
 } finally {
   Date.now = realDateNow;
 }

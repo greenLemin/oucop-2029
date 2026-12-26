@@ -1,14 +1,11 @@
 import { z } from "zod";
-import type { TutorScope } from "./tutor";
+import { tutorQuotaTier, type TutorScope } from "./tutor";
 import {directions} from "./study";
 import {verifyQuiz} from "./quiz-check";
 import { FinalsError, isFinalsError } from "@/lib/finals/db";
-import { admitGuestChatWrite } from "@/lib/finals/ai-admission";
+import { admitGuestChatWrite, admitTutorAccountWrite } from "@/lib/finals/ai-admission";
 import { settleCleanup, waitUntil } from "@/lib/worker-context";
-import {
-  GUEST_MAX_ANSWER_CHARS,
-  GUEST_MAX_REASONING_CHARS,
-} from "./guest-limits";
+import { quotaPolicyForTier } from "./guest-limits";
 import { fitContext, jsonOutput } from "./context";
 import { auxiliaryEffort, chatConfiguration, type ChatModel } from "./models";
 import {
@@ -19,9 +16,15 @@ import {
 } from "./provider";
 import { indexHistory, retrieveContext } from "./retrieval";
 import {
+  filterReferencedCitations,
+  normalizeCitationMarkers,
+} from "./citations";
+import {
   CANCELLATION_RESERVE,
   heartbeatDelayMs,
   remainingSubrequests,
+  replayDelayMs,
+  TURN_TIMEOUT_MS,
   withOrCreateSubrequestBudget,
 } from "@/lib/subrequest-budget";
 import {
@@ -204,9 +207,10 @@ async function replayRun(request: Request, run: RunReplay) {
     () => disconnect.abort(),
   );
   const timeoutController = new AbortController();
+  const startedAt = Date.now();
   const timeoutTimer = setTimeout(
     () => timeoutController.abort(),
-    120_000,
+    TURN_TIMEOUT_MS,
   );
   const signal = AbortSignal.any([
     request.signal,
@@ -227,8 +231,12 @@ async function replayRun(request: Request, run: RunReplay) {
         assistantId: run.assistantId,
       });
       let lastText = "";
+      let polls = 0;
       for (;;) {
         signal.throwIfAborted();
+        if (remainingSubrequests() <= 0) {
+          throw new DOMException("The response timed out.", "TimeoutError");
+        }
         const message = await getMessage(run.threadId, run.assistantId);
         if (
           message.text.length > lastText.length &&
@@ -255,15 +263,31 @@ async function replayRun(request: Request, run: RunReplay) {
             message.status === "cancelled" ? 409 : 502,
           );
         }
-        await replayDelay(250, signal);
+        const delay = replayDelayMs({
+          elapsedMs: Date.now() - startedAt,
+          available: remainingSubrequests(),
+          polls,
+        });
+        if (delay === undefined) {
+          throw new DOMException("The response timed out.", "TimeoutError");
+        }
+        polls++;
+        await replayDelay(delay, signal);
       }
     } catch (error) {
-      if (!signal.aborted) {
+      const timedOut =
+        timeoutController.signal.aborted &&
+        !request.signal.aborted &&
+        !disconnect.signal.aborted;
+      if (timedOut || !signal.aborted) {
+        const displayed = timedOut
+          ? shownError(new DOMException("The response timed out.", "TimeoutError"))
+          : shownError(error);
         await writer
           .write(
             encoder.encode(
               "event: error\ndata: " +
-                JSON.stringify({ error: shownError(error) }) +
+                JSON.stringify({ error: displayed }) +
                 "\n\n",
             ),
           )
@@ -320,25 +344,38 @@ async function startRunWithinBudget(
   const timingStartedAt = Date.now();
   const stopper = new AbortController();
   const signal = AbortSignal.any([request.signal, timing, stopper.signal]);
-  const guest = Boolean(tutor?.guest);
-  const answerLimit = guest ? GUEST_MAX_ANSWER_CHARS : defaultAnswerLimit;
-  const reasoningLimit = guest
-    ? GUEST_MAX_REASONING_CHARS
+  const tier = tutorQuotaTier(tutor);
+  const policy = quotaPolicyForTier(tier);
+  const capped = policy !== null;
+  const storageLimitMessage =
+    tier === "guest"
+      ? "Guest chat storage limit reached. Delete an old chat or sign in for more space."
+      : "Tutor Chat storage limit reached. Delete old threads to free space.";
+  const answerLimit = policy ? policy.maxAnswerChars : defaultAnswerLimit;
+  const reasoningLimit = policy
+    ? policy.maxReasoningChars
     : defaultReasoningLimit;
   const run = await beginRun(
     owner,
     threadId,
     options,
     undefined,
-    guest,
-    guest
+    tier,
+    tier === "guest"
       ? async () => {
           await admitGuestChatWrite({
             user: tutor!.user,
             clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
           });
         }
-      : undefined,
+      : tier === "tutor-account"
+        ? async () => {
+            await admitTutorAccountWrite({
+              user: tutor!.user,
+              clientIp: request.headers.get("cf-connecting-ip") ?? undefined,
+            });
+          }
+        : undefined,
     true,
   );
   if (run.replay) return replayRun(request, run);
@@ -357,7 +394,7 @@ async function startRunWithinBudget(
   let finalizing = false;
   let heartbeatTask: Promise<void> | null = null;
   let heartbeatFailure: FinalsError | undefined;
-  const postStreamReserve = guest ? 6 : 4;
+  const postStreamReserve = capped ? 6 : 4;
   const clearHeartbeatTimer = () => {
     if (heartbeatTimer !== undefined) {
       clearTimeout(heartbeatTimer);
@@ -384,75 +421,20 @@ async function startRunWithinBudget(
     if (delay === undefined) return;
     heartbeatTimer = setTimeout(runHeartbeat, delay);
   };
-  const runHeartbeat = () => {
-    heartbeatTimer = undefined;
-    if (heartbeatStopped || finalizing || finalized || signal.aborted) return;
-    if (heartbeatTask) {
-      scheduleHeartbeat();
-      return;
-    }
-    if (heartbeatDelay() === undefined) return;
-    const epoch = heartbeatEpoch;
-    const pollOnly =
-      remainingSubrequests(postStreamReserve + CANCELLATION_RESERVE) <= 0;
-    heartbeatTicks++;
-    let task: Promise<void> | undefined;
-    const guarded = (work: () => Promise<void>) =>
-      Promise.resolve()
-        .then(work)
-        .catch(() => {})
-        .finally(() => {
-          if (heartbeatTask === task) heartbeatTask = null;
-          if (!heartbeatStopped && !finalizing && !finalized && !signal.aborted)
-            scheduleHeartbeat();
-        });
-    if (pollOnly) {
-      task = guarded(async () => {
-        const stopped = await runCancelled(owner, threadId, options.id);
-        if (finalizing || finalized || epoch !== heartbeatEpoch) return;
-        if (stopped) {
-          cancelled = true;
-          stopper.abort();
-          stopHeartbeat();
-        }
-      });
-    } else {
-      task = guarded(async () => {
-        const result = await save("pending");
-        if (finalizing || finalized || epoch !== heartbeatEpoch) return;
-        if (result.completed) return;
-        if (result.rejected) {
-          heartbeatFailure = new FinalsError(
-            "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
-            429,
-          );
-          finalized = true;
-          stopper.abort();
-          stopHeartbeat();
-          return;
-        }
-        if (!result.saved) return;
-        if (result.cancelled) {
-          cancelled = true;
-          stopper.abort();
-          stopHeartbeat();
-        }
-      });
-    }
-    heartbeatTask = task;
-  };
-  const drainHeartbeat = async () => {
-    pauseHeartbeat();
-    const task = heartbeatTask;
-    if (task) await task.catch(() => {});
-  };
-  const isStopped = () =>
-    cancelled || request.signal.aborted || stopper.signal.aborted;
   let text = "";
   let reasoning = "";
   let reasoningSummary = "";
+  let lastSavedText = "";
+  let lastSavedReasoning = "";
+  let lastSavedReasoningSummary = "";
   let usage: Usage | undefined;
+  let candidateCitations: Citation[] = [];
   let citations: Citation[] = [];
+  const finalizePartialCitations = () => {
+    if (!text || !candidateCitations.length) return;
+    text = normalizeCitationMarkers(text);
+    citations = filterReferencedCitations(text, candidateCitations);
+  };
   const statusEvents: string[] = [];
   const emit = async (event: string, data: unknown) => {
     signal.throwIfAborted();
@@ -484,8 +466,91 @@ async function startRunWithinBudget(
         citations,
         quizEligible,
       },
-      guest,
+      tier,
     );
+  const runHeartbeat = () => {
+    heartbeatTimer = undefined;
+    if (heartbeatStopped || finalizing || finalized || signal.aborted) return;
+    if (heartbeatTask) {
+      scheduleHeartbeat();
+      return;
+    }
+    if (heartbeatDelay() === undefined) return;
+    const epoch = heartbeatEpoch;
+    const pollOnly =
+      remainingSubrequests(postStreamReserve + CANCELLATION_RESERVE) <= 0;
+    const dirty =
+      text !== lastSavedText ||
+      reasoning !== lastSavedReasoning ||
+      reasoningSummary !== lastSavedReasoningSummary;
+    heartbeatTicks++;
+    let task: Promise<void> | undefined;
+    const guarded = (work: () => Promise<void>) =>
+      Promise.resolve()
+        .then(work)
+        .catch((error) => {
+          console.warn(
+            tutor ? "course_tutor_checkpoint" : "private_chat_checkpoint",
+            {
+              runId: options.id,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          );
+        })
+        .finally(() => {
+          if (heartbeatTask === task) heartbeatTask = null;
+          if (!heartbeatStopped && !finalizing && !finalized && !signal.aborted)
+            scheduleHeartbeat();
+        });
+    if (pollOnly || !dirty) {
+      task = guarded(async () => {
+        const stopped = await runCancelled(owner, threadId, options.id);
+        if (finalizing || finalized || epoch !== heartbeatEpoch) return;
+        if (stopped) {
+          cancelled = true;
+          stopper.abort();
+          stopHeartbeat();
+        }
+      });
+    } else {
+      const snapText = text;
+      const snapReasoning = reasoning;
+      const snapReasoningSummary = reasoningSummary;
+      task = guarded(async () => {
+        const result = await save("pending");
+        if (result.saved) {
+          lastSavedText = snapText;
+          lastSavedReasoning = snapReasoning;
+          lastSavedReasoningSummary = snapReasoningSummary;
+        }
+        if (finalizing || finalized || epoch !== heartbeatEpoch) return;
+        if (result.completed) return;
+        if (result.rejected) {
+          heartbeatFailure = new FinalsError(
+            storageLimitMessage,
+            429,
+          );
+          finalized = true;
+          stopper.abort();
+          stopHeartbeat();
+          return;
+        }
+        if (result.cancelled || !result.saved) {
+          cancelled = true;
+          stopper.abort();
+          stopHeartbeat();
+        }
+      });
+    }
+    heartbeatTask = task;
+  };
+  const drainHeartbeat = async () => {
+    pauseHeartbeat();
+    const task = heartbeatTask;
+    if (task) await task.catch(() => {});
+  };
+  const isStopped = () =>
+    cancelled || request.signal.aborted || stopper.signal.aborted;
   void writer.closed.catch(() => {
     cancelled = true;
     stopper.abort();
@@ -555,19 +620,25 @@ async function startRunWithinBudget(
             void emitStatus().catch(() => {});
           },
         }),
-        guest
+        capped && skillSnapshot.length > 0
           ? snapshotRunSkills(
               owner,
               threadId,
               options.id,
               skillSnapshot,
               run.assistantId,
-              guest,
+              tier,
             )
           : Promise.resolve(true),
       ]);
       await emitStatus();
       const evidence = context.evidence;
+      candidateCitations = evidence.map(({ id, label, href, text }) => ({
+        id,
+        label,
+        href,
+        excerpt: text.slice(0, 1250),
+      }));
       const preference=run.input.preferences;
       const contextText = systemPrompt({
         tutor,
@@ -680,11 +751,13 @@ async function startRunWithinBudget(
             questions,
             citations: [],
           },
-          guest,
+          tier,
         );
         text = parsed.data.title;
         await emit("delta", { text });
       } else {
+        if (candidateCitations.length)
+          await emit("citations", { citations: candidateCitations });
         const result = await streamCompletion({
           key: registry.key,
           alias: model.alias,
@@ -713,21 +786,20 @@ async function startRunWithinBudget(
           },
         });
         if (!text.trim()) throw new ProviderError("empty_answer");
-        text = text.replace(/\[S\d+(?:,\s*S\d+)+\]/gi, (group) => group.replace(/,\s*/g, "]["));
+        text = normalizeCitationMarkers(text);
         {
           const available = new Set(evidence.map(({ id }) => id));
           text = text.replace(/\[(S\d+)\]/gi, (marker, id: string) =>
             available.has(id.toUpperCase()) ? marker : "(source unverified)",
           );
         }
-        citations = evidence
-          .filter(({ id }) => new RegExp("\\[" + id + "\\]", "i").test(text))
-          .map(({ id, label, href,text }) => ({ id, label, href,excerpt:text.slice(0,1250) }));
+        citations = filterReferencedCitations(text, candidateCitations);
         if (tutor&&preference?.mode==="cards"){
           const cards=text.split("\n").filter(line=>line.includes("::")&&citations.some(c=>line.includes("["+c.id+"]")));
           text=cards.length?cards.slice(0,preference.count).join("\n"):"No flashcards had linked evidence. Select a different page or try a narrower topic.";
+          citations = filterReferencedCitations(text, candidateCitations);
         }
-        if (citations.length) await emit("citations", { citations });
+        if (candidateCitations.length) await emit("citations", { citations });
         if (usage) await emit("usage", usage);
         if (result.finish !== "stop")
           throw new FinalsError(
@@ -750,11 +822,11 @@ async function startRunWithinBudget(
       clearHeartbeatTimer();
       const completed = await save("complete", quizEligible);
       finalized =
-        completed.saved || completed.completed || completed.rejected || !guest;
+        completed.saved || completed.completed || completed.rejected || !capped;
       stopHeartbeat();
-      if (!completed.saved && !completed.completed && guest) {
+      if (!completed.saved && !completed.completed && capped) {
         throw new FinalsError(
-          "Guest chat storage limit reached. Delete an old chat or sign in for more space.",
+          storageLimitMessage,
           429,
         );
       }
@@ -781,6 +853,7 @@ async function startRunWithinBudget(
       const stopped = isStopped() && !heartbeatFailure;
       if (!finalized && !cleanupAttempted) {
         cleanupAttempted = true;
+        finalizePartialCitations();
         const saved = await settleCleanup(
           save(stopped ? "cancelled" : "interrupted"),
         );
@@ -808,6 +881,7 @@ async function startRunWithinBudget(
       const stopped = isStopped() && !heartbeatFailure;
       if (!finalized && !cleanupAttempted) {
         cleanupAttempted = true;
+        finalizePartialCitations();
         const saved = await settleCleanup(
           save(stopped ? "cancelled" : "interrupted"),
         );

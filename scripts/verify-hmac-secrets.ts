@@ -125,6 +125,30 @@ const keyB = "guest-signing-key-b-fedcba9876543210";
 const rateLimitKey = "rate-limit-key-0123456789abcdef";
 const litellmKey = "ou-litellm-bearer-secret-never-reuse";
 
+const legacyEncoder = new TextEncoder();
+function legacyCanonical(value: unknown): string {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
+  if (typeof value === "number" && Number.isFinite(value)) return JSON.stringify(value);
+  if (Array.isArray(value)) return "[" + value.map(legacyCanonical).join(",") + "]";
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return "{" + Object.keys(record).filter((key) => record[key] !== undefined).sort()
+      .map((key) => JSON.stringify(key) + ":" + legacyCanonical(record[key])).join(",") + "}";
+  }
+  throw new Error("unsupported legacy canonical value");
+}
+async function legacyMac(domain: string, value: string, secret: string) {
+  const digest = await crypto.subtle.digest("SHA-256", legacyEncoder.encode("P2 Finals HMAC v1\0" + domain + "\0" + secret));
+  const key = await crypto.subtle.importKey("raw", digest, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", key, legacyEncoder.encode(value)));
+}
+async function legacyPayloadToken(domain: string, payload: object, secret: string) {
+  const text = legacyCanonical(payload);
+  const signature = await legacyMac(domain, text, secret);
+  return Buffer.from(legacyEncoder.encode(text)).toString("base64url") +
+    "." + Buffer.from(signature).toString("base64url");
+}
+
 // 1. Seed valid artifacts under keyA so we can test both fail-closed and rotation.
 setEnv({
   OU_LITELLM_API_KEY: litellmKey,
@@ -334,5 +358,63 @@ await expectFinalsError(
 
 const rateDigest = await rateLimitDigest("user", "user-1");
 assert.match(rateDigest, /^[0-9a-f]{64}$/, "rateLimitDigest must succeed when FINALS_RATE_LIMIT_KEY is set");
+
+// 7. First-rollout migration grace: legacy OU_LITELLM_API_KEY-derived tokens/cookies are accepted
+//    when PREVIOUS is set to the prior effective key, then rejected once PREVIOUS is removed.
+const legacyNonce = "L".repeat(43);
+const legacyIssued = String(Date.now());
+const legacySessionBody = `p2-finals-guest-session-v2:${legacyIssued}.${legacyNonce}`;
+const legacyCookieSig = Buffer.from(await legacyMac("guest-session-v2", legacySessionBody, litellmKey)).toString("base64url");
+const legacyCookie = `p2_finals_guest=v2.${legacyIssued}.${legacyNonce}.${legacyCookieSig}`;
+const legacySession = { id: legacyNonce, expiresAt: Date.now() + 60_000 };
+const legacyBuild = {
+  version: 1 as const,
+  id: crypto.randomUUID(),
+  course: "pharmacokinetics",
+  session: legacyNonce,
+  expiresAt: Date.now() + 60_000,
+  title: "Legacy OU Key Build",
+  state: sampleBuildState,
+};
+const legacyBuildToken = await legacyPayloadToken("guest-continuation-v1", legacyBuild, litellmKey);
+const legacyArtifactId = crypto.randomUUID();
+const legacyArtifactToken = await legacyPayloadToken(
+  "guest-durable-exam-artifact-v1",
+  guestExamArtifact(legacyArtifactId, "pharmacokinetics", "Legacy OU Key Exam", sampleBuildState),
+  litellmKey,
+);
+
+setEnv({
+  OU_LITELLM_API_KEY: litellmKey,
+  FINALS_LIVE_AI: "true",
+  FINALS_GUEST_SIGNING_KEY: keyB,
+  FINALS_GUEST_SIGNING_KEY_PREVIOUS: litellmKey,
+  FINALS_RATE_LIMIT_KEY: rateLimitKey,
+});
+const readLegacySession = await readGuestSession(makeRequest(legacyCookie));
+assert.ok(readLegacySession, "legacy OU_LITELLM_API_KEY cookie accepted when PREVIOUS holds prior effective key");
+assert.equal(readLegacySession.id, legacyNonce);
+const verifiedLegacyBuild = await verifyGuestBuild(legacyBuildToken, "pharmacokinetics", legacySession);
+assert.equal(verifiedLegacyBuild.id, legacyBuild.id, "legacy OU_LITELLM_API_KEY continuation accepted during migration grace");
+const verifiedLegacyArtifact = await verifyGuestExamArtifact(legacyArtifactToken, "pharmacokinetics");
+assert.equal(verifiedLegacyArtifact.id, legacyArtifactId, "legacy OU_LITELLM_API_KEY artifact accepted during migration grace");
+
+setEnv({
+  OU_LITELLM_API_KEY: litellmKey,
+  FINALS_LIVE_AI: "true",
+  FINALS_GUEST_SIGNING_KEY: keyB,
+  FINALS_RATE_LIMIT_KEY: rateLimitKey,
+});
+assert.equal(await readGuestSession(makeRequest(legacyCookie)), null, "legacy cookie rejected after migration grace ends");
+await expectFinalsError(
+  () => verifyGuestBuildForImport(legacyBuildToken, "pharmacokinetics"),
+  403,
+  "legacy continuation rejected after migration grace ends",
+);
+await expectFinalsError(
+  () => verifyGuestExamArtifact(legacyArtifactToken, "pharmacokinetics"),
+  403,
+  "legacy artifact rejected after migration grace ends",
+);
 
 console.log("HMAC secret fail-closed and zero-downtime key rotation checks passed.");
