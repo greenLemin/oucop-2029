@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { ALL_VERIFY_CHECKS } from "./run-verify.mjs";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
@@ -34,7 +35,13 @@ function expandCommand(command, seen = new Set()) {
   if (match) {
     return expandScript(match[1], seen);
   }
-  return [normalizeCommand(command)];
+  const normalized = normalizeCommand(command);
+  if (normalized === "node scripts/run-verify.mjs") {
+    return ALL_VERIFY_CHECKS.map((check) =>
+      normalizeCommand([check.bin, ...check.args].join(" ")),
+    );
+  }
+  return [normalized];
 }
 
 const expected = (packageJson.scripts?.["verify:ai-exam"] ?? "")

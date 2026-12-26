@@ -19,12 +19,18 @@ const lazyMarkdown = read("components/chat/LazyChatMarkdown.tsx");
 // 1. The verifier must be wired into the release suite.
 assert.equal(
   pkg.scripts["verify:chat-memoization"],
-  "npx tsx scripts/verify-chat-memoization.ts",
+  "tsx scripts/verify-chat-memoization.ts",
   "package.json must define verify:chat-memoization",
 );
+const verifyRunner = read("scripts/run-verify.mjs");
 assert.match(
   pkg.scripts["verify:ai-exam"],
-  /npm run verify:chat-memoization/,
+  /node scripts\/run-verify\.mjs/,
+  "verify:ai-exam must run scripts/run-verify.mjs",
+);
+assert.match(
+  verifyRunner,
+  /verify:chat-memoization[\s\S]*scripts\/verify-chat-memoization\.ts/,
   "verify:ai-exam must run verify:chat-memoization",
 );
 

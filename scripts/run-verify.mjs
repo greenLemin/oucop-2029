@@ -1,0 +1,762 @@
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+const DEFAULT_CHECK_TIMEOUT_MS = 15 * 60 * 1000;
+
+// Invoke local package CLIs through Node so spawning works on Windows without a
+// shell (and without Node's .cmd-without-shell deprecation/EINVAL behavior).
+const LOCAL_JS_BINS = new Map([
+  ["tsc", ["node_modules", "typescript", "bin", "tsc"]],
+  ["eslint", ["node_modules", "eslint", "bin", "eslint.js"]],
+  ["tsx", ["node_modules", "tsx", "dist", "cli.mjs"]],
+  ["vite", ["node_modules", "vite", "bin", "vite.js"]],
+  ["wrangler", ["node_modules", "wrangler", "bin", "wrangler.js"]],
+]);
+
+function resolveCommand(check) {
+  if (check.bin === "node") {
+    return { command: process.execPath, args: check.args, probePath: null };
+  }
+  const entryParts = LOCAL_JS_BINS.get(check.bin);
+  if (!entryParts) {
+    throw new Error(
+      `Unsupported verification binary "${check.bin}". Add its Node entry point to LOCAL_JS_BINS.`,
+    );
+  }
+  const entryPath = path.join(repoRoot, ...entryParts);
+  return { command: process.execPath, args: [entryPath, ...check.args], probePath: entryPath };
+}
+
+const STATIC_CHECKS = [
+  {
+    name: "typecheck",
+    phase: "Phase 1 (static)",
+    bin: "tsc",
+    args: ["--noEmit"],
+  },
+  {
+    name: "lint",
+    phase: "Phase 1 (static)",
+    bin: "eslint",
+    args: [".", "--ignore-pattern", "dist", "--ignore-pattern", ".next", "--max-warnings=0"],
+  },
+];
+
+const OFFLINE_CHECKS = [
+  {
+    name: "verify:contrast",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["scripts/verify-contrast-tokens.mjs"],
+  },
+  {
+    name: "verify:citation-drawer",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-citation-drawer.ts"],
+  },
+  {
+    name: "verify:final-sync",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-final-exam-sync.ts"],
+  },
+  {
+    name: "verify:exam-queue",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-exam-queue.ts"],
+  },
+  {
+    name: "verify:pda",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-pda.ts", "data/principles-of-drug-action-ii.json"],
+  },
+  {
+    name: "verify:exam-builder",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-exam-builder.ts"],
+  },
+  {
+    name: "verify:exam-builder-controls",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-exam-builder-controls.ts"],
+  },
+  {
+    name: "verify:guest-practice",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-guest-practice.ts"],
+  },
+  {
+    name: "verify:guest-token-security",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-guest-token-security.ts"],
+  },
+  {
+    name: "verify:pk-finals",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-pk-finals.ts"],
+  },
+  {
+    name: "verify:public-health",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-public-health.ts"],
+  },
+  {
+    name: "verify:guest-merge",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-guest-merge.ts"],
+  },
+  {
+    name: "verify:guest-review-remap",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-guest-review-remap.ts"],
+  },
+  {
+    name: "verify:question-report-polling",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-question-report-polling.ts"],
+  },
+  {
+    name: "verify:guest-step-store",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-guest-step-store.ts"],
+  },
+  {
+    name: "verify:chat-upload-deletion",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-chat-upload-deletion.ts"],
+  },
+  {
+    name: "verify:study-sync",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-study-sync.ts"],
+  },
+  {
+    name: "verify:quiz-eligibility",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-quiz-eligibility.ts"],
+  },
+  {
+    name: "verify:catalog-loaders",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-catalog-loaders.ts"],
+  },
+  {
+    name: "verify:chat-runs",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-chat-run-idempotency.ts"],
+  },
+  {
+    name: "verify:chat-ui",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-chat-streaming-ui.ts"],
+  },
+  {
+    name: "verify:chat-memoization",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-chat-memoization.ts"],
+  },
+  {
+    name: "verify:chat-security-headers",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-chat-security-headers.ts"],
+  },
+  {
+    name: "verify:storage-gc",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-storage-gc.ts"],
+  },
+  {
+    name: "verify:ai-admission-sql",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["scripts/verify-ai-admission-sql.mjs"],
+  },
+  {
+    name: "verify:course-indexes",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["scripts/verify-course-scoped-indexes.mjs"],
+  },
+  {
+    name: "verify:dual-fts",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-dual-fts.ts"],
+  },
+  {
+    name: "verify:corpus-snapshots",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-corpus-snapshots.ts"],
+  },
+  {
+    name: "verify:chat-subrequests",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-chat-subrequests.ts"],
+  },
+  {
+    name: "verify:answers",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-answers.ts"],
+  },
+  {
+    name: "verify:guest-import",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-guest-import.ts"],
+  },
+  {
+    name: "verify:finals-rag",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-finals-rag.ts"],
+  },
+  {
+    name: "verify:quote-quality",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-quote-quality.ts"],
+  },
+  {
+    name: "verify:provider-transport",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-provider-transport.ts"],
+  },
+  {
+    name: "verify:smoke-config",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["scripts/verify-smoke-config.mjs"],
+  },
+  {
+    name: "verify:office-extract",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-office-extract.ts"],
+  },
+  {
+    name: "verify:review-batching",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-review-batching.ts"],
+  },
+  {
+    name: "verify:chat-retrieval-concurrency",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-chat-retrieval-concurrency.ts"],
+  },
+  {
+    name: "verify:finals-provider-hardening",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-finals-provider-hardening.ts"],
+  },
+  {
+    name: "verify:exam-navigation",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-exam-navigation.ts"],
+  },
+  {
+    name: "verify:hmac-secrets",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-hmac-secrets.ts"],
+  },
+  {
+    name: "verify:narrow-corpus-retrieval",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-narrow-corpus-retrieval.ts"],
+  },
+  {
+    name: "verify:migrations",
+    phase: "Phase 1 (offline)",
+    bin: "node",
+    args: ["scripts/verify-migrations.mjs"],
+  },
+];
+
+const BUILD_CHECKS = [
+  {
+    name: "build",
+    phase: "Phase 2 (build)",
+    bin: "vite",
+    args: ["build"],
+  },
+];
+
+const DIST_CHECKS = [
+  {
+    name: "verify:worker-size",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-worker-size.mjs"],
+  },
+  {
+    name: "verify:body-caps",
+    phase: "Phase 3 (dist)",
+    bin: "tsx",
+    args: ["scripts/verify-body-caps.ts"],
+  },
+  {
+    name: "verify:waituntil-cleanup",
+    phase: "Phase 3 (dist)",
+    bin: "tsx",
+    args: ["scripts/verify-waituntil-cleanup.ts"],
+  },
+  {
+    name: "verify:guest-chat-quotas",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-guest-chat-quotas.mjs"],
+  },
+  {
+    name: "verify:signout",
+    phase: "Phase 3 (dist)",
+    bin: "tsx",
+    args: ["scripts/verify-signout-revocation.ts"],
+  },
+  {
+    name: "wrangler:dry-run",
+    phase: "Phase 3 (dist)",
+    bin: "wrangler",
+    args: ["deploy", "--dry-run"],
+  },
+];
+
+export const ALL_VERIFY_CHECKS = [
+  ...STATIC_CHECKS,
+  ...OFFLINE_CHECKS,
+  ...BUILD_CHECKS,
+  ...DIST_CHECKS,
+];
+
+const VALID_STAGES = new Set(["all", "static", "offline", "build", "dist"]);
+const PHASE3_MAX_CONCURRENCY = 3;
+
+function printUsage() {
+  console.log(`Usage: node scripts/run-verify.mjs [options]
+
+Options:
+  --stage=<name>        Stage to run: all, static, offline, build, dist (default: all)
+  --concurrency=<n>     Max concurrent suites (default: min(availableParallelism, 4))
+  -h, --help            Show this help message
+
+Environment:
+  VERIFY_CONCURRENCY        Default concurrency override (set to 1 for serial debugging)
+  VERIFY_CHECK_TIMEOUT_MS   Per-check timeout in ms (default: ${DEFAULT_CHECK_TIMEOUT_MS})`);
+}
+
+function parsePositiveInt(raw, label) {
+  if (!/^[1-9]\d*$/.test(String(raw))) {
+    throw new Error(`${label} must be a positive integer, received "${raw}".`);
+  }
+  return Number.parseInt(String(raw), 10);
+}
+
+function parseArgs(argv) {
+  let stage = "all";
+  let concurrencyOverride = null;
+  let timeoutOverride = null;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "-h" || arg === "--help") {
+      printUsage();
+      return null;
+    } else if (arg.startsWith("--stage=")) {
+      stage = arg.slice("--stage=".length);
+    } else if (arg === "--stage") {
+      const next = argv[i + 1];
+      if (!next) {
+        throw new Error("Missing value for --stage.");
+      }
+      stage = next;
+      i += 1;
+    } else if (arg.startsWith("--concurrency=")) {
+      concurrencyOverride = parsePositiveInt(
+        arg.slice("--concurrency=".length),
+        "--concurrency",
+      );
+    } else if (arg === "--concurrency") {
+      const next = argv[i + 1];
+      if (!next) {
+        throw new Error("Missing value for --concurrency.");
+      }
+      concurrencyOverride = parsePositiveInt(next, "--concurrency");
+      i += 1;
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+
+  if (!VALID_STAGES.has(stage)) {
+    throw new Error(
+      `Invalid stage "${stage}". Expected one of: ${Array.from(VALID_STAGES).join(", ")}.`,
+    );
+  }
+
+  const defaultConcurrency = Math.max(1, Math.min(os.availableParallelism(), 4));
+  let concurrency = defaultConcurrency;
+  if (concurrencyOverride !== null) {
+    concurrency = concurrencyOverride;
+  } else if (process.env.VERIFY_CONCURRENCY !== undefined && process.env.VERIFY_CONCURRENCY !== "") {
+    concurrency = parsePositiveInt(process.env.VERIFY_CONCURRENCY, "VERIFY_CONCURRENCY");
+  }
+
+  let timeoutMs = DEFAULT_CHECK_TIMEOUT_MS;
+  if (timeoutOverride !== null) {
+    timeoutMs = timeoutOverride;
+  } else if (
+    process.env.VERIFY_CHECK_TIMEOUT_MS !== undefined &&
+    process.env.VERIFY_CHECK_TIMEOUT_MS !== ""
+  ) {
+    timeoutMs = parsePositiveInt(process.env.VERIFY_CHECK_TIMEOUT_MS, "VERIFY_CHECK_TIMEOUT_MS");
+  }
+
+  return { stage, concurrency, timeoutMs };
+}
+
+function formatSeconds(ms) {
+  return `${(ms / 1000).toFixed(2)}s`;
+}
+
+function runCheck(check, runStartMs, timeoutMs) {
+  return new Promise((resolve) => {
+    const startOffsetMs = performance.now() - runStartMs;
+    const startedAt = performance.now();
+    let commandInfo;
+    try {
+      commandInfo = resolveCommand(check);
+    } catch (error) {
+      const durationMs = performance.now() - startedAt;
+      console.log(
+        `[FAIL] ${check.name} (${check.phase}) in ${formatSeconds(durationMs)} — ${error.message}`,
+      );
+      resolve({
+        ...check,
+        status: "FAIL",
+        exitCode: 127,
+        signal: null,
+        timedOut: false,
+        timeoutMs,
+        startOffsetMs,
+        durationMs,
+        stdout: "",
+        stderr: error.message,
+      });
+      return;
+    }
+
+    if (commandInfo.probePath && !existsSync(commandInfo.probePath)) {
+      const durationMs = performance.now() - startedAt;
+      const stderr = `Missing local binary: ${commandInfo.probePath}. Run "npm ci" first.`;
+      console.log(
+        `[FAIL] ${check.name} (${check.phase}) in ${formatSeconds(durationMs)} — binary not found`,
+      );
+      resolve({
+        ...check,
+        status: "FAIL",
+        exitCode: 127,
+        signal: null,
+        timedOut: false,
+        timeoutMs,
+        startOffsetMs,
+        durationMs,
+        stdout: "",
+        stderr,
+      });
+      return;
+    }
+
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let settled = false;
+    let timedOut = false;
+    let timeoutTimer = null;
+
+    const child = spawn(commandInfo.command, commandInfo.args, {
+      cwd: repoRoot,
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    child.stdout.on("data", (chunk) => {
+      stdoutChunks.push(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      stderrChunks.push(chunk);
+    });
+
+    const finalize = (exitCode, signal, spawnError) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+      }
+      const durationMs = performance.now() - startedAt;
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      let stderr = Buffer.concat(stderrChunks).toString("utf8");
+      if (spawnError) {
+        stderr = stderr ? `${stderr}\n${spawnError.message}` : spawnError.message;
+      }
+      if (timedOut) {
+        const timeoutMessage = `Timed out after ${formatSeconds(timeoutMs)}.`;
+        stderr = stderr ? `${stderr}\n${timeoutMessage}` : timeoutMessage;
+      }
+      const passed = !timedOut && exitCode === 0 && signal === null && !spawnError;
+      const status = passed ? "PASS" : "FAIL";
+      const suffix = passed
+        ? ""
+        : timedOut
+          ? ` (timed out after ${formatSeconds(timeoutMs)})`
+          : signal
+            ? ` (signal ${signal})`
+            : ` (exit ${exitCode ?? 1})`;
+      console.log(
+        `[${status}] ${check.name} (${check.phase}) in ${formatSeconds(durationMs)}${suffix}`,
+      );
+      resolve({
+        ...check,
+        status,
+        exitCode: passed ? 0 : timedOut ? 124 : (exitCode ?? 1),
+        signal,
+        timedOut,
+        timeoutMs,
+        startOffsetMs,
+        durationMs,
+        stdout,
+        stderr,
+      });
+    };
+
+    if (timeoutMs > 0) {
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        child.kill("SIGKILL");
+      }, timeoutMs);
+    }
+
+    child.on("error", (error) => {
+      finalize(1, null, error);
+    });
+    child.on("close", (code, signal) => {
+      finalize(code, signal, null);
+    });
+  });
+}
+
+async function runPool(checks, concurrency, runStartMs, timeoutMs) {
+  const results = new Array(checks.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(concurrency, checks.length);
+
+  async function worker() {
+    while (true) {
+      const current = nextIndex;
+      if (current >= checks.length) {
+        return;
+      }
+      nextIndex += 1;
+      results[current] = await runCheck(checks[current], runStartMs, timeoutMs);
+    }
+  }
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}
+
+function makeSkippedResults(checks, reason) {
+  return checks.map((check) => {
+    console.log(`[SKIP] ${check.name} (${check.phase}) — ${reason}`);
+    return {
+      ...check,
+      status: "SKIP",
+      exitCode: null,
+      signal: null,
+      timedOut: false,
+      timeoutMs: 0,
+      startOffsetMs: null,
+      durationMs: 0,
+      stdout: "",
+      stderr: reason,
+    };
+  });
+}
+
+function printSummary(results, totalDurationMs) {
+  const nameWidth = Math.max("Suite".length, ...results.map((r) => r.name.length));
+  const phaseWidth = Math.max("Phase".length, ...results.map((r) => r.phase.length));
+
+  console.log("\n=== Verification Summary ===");
+  const header = [
+    "Suite".padEnd(nameWidth),
+    "Phase".padEnd(phaseWidth),
+    "Status".padEnd(6),
+    "Start".padStart(8),
+    "Duration".padStart(9),
+  ].join("  ");
+  console.log(header);
+  console.log("-".repeat(header.length));
+
+  for (const result of results) {
+    const startStr = result.startOffsetMs === null ? "-" : formatSeconds(result.startOffsetMs);
+    const durStr = result.status === "SKIP" ? "-" : formatSeconds(result.durationMs);
+    console.log(
+      [
+        result.name.padEnd(nameWidth),
+        result.phase.padEnd(phaseWidth),
+        result.status.padEnd(6),
+        startStr.padStart(8),
+        durStr.padStart(9),
+      ].join("  "),
+    );
+  }
+
+  const passed = results.filter((r) => r.status === "PASS").length;
+  const failed = results.filter((r) => r.status === "FAIL");
+  const skipped = results.filter((r) => r.status === "SKIP").length;
+
+  console.log("-".repeat(header.length));
+  console.log(
+    `Total: ${results.length} checks | ${passed} passed | ${failed.length} failed | ${skipped} skipped | Wall time: ${formatSeconds(totalDurationMs)}`,
+  );
+
+  if (failed.length > 0) {
+    console.error(`\n=== Failures (${failed.length}) ===`);
+    for (const failure of failed) {
+      const reason = failure.timedOut
+        ? `timed out after ${formatSeconds(failure.timeoutMs)}`
+        : failure.signal
+          ? `signal ${failure.signal}`
+          : `exit code ${failure.exitCode}`;
+      console.error(`\n--- ${failure.name} (${failure.phase}, ${reason}) ---`);
+      const stdout = failure.stdout.trim();
+      const stderr = failure.stderr.trim();
+      if (stderr) {
+        console.error("[stderr]");
+        console.error(stderr);
+      }
+      if (stdout) {
+        console.error("[stdout]");
+        console.error(stdout);
+      }
+      if (!stdout && !stderr) {
+        console.error("(no output captured)");
+      }
+    }
+  }
+}
+
+async function main() {
+  let options;
+  try {
+    options = parseArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(`Error: ${error.message}`);
+    printUsage();
+    process.exitCode = 2;
+    return;
+  }
+  if (options === null) {
+    return;
+  }
+
+  const { stage, concurrency, timeoutMs } = options;
+  const phase3Concurrency = Math.min(concurrency, PHASE3_MAX_CONCURRENCY);
+  const runStartMs = performance.now();
+  const allResults = [];
+
+  console.log(
+    `Running verification stage "${stage}" (concurrency=${concurrency}, dist concurrency=${phase3Concurrency}, check timeout=${formatSeconds(timeoutMs)})`,
+  );
+
+  if (stage === "static") {
+    const [typecheck, ...restStatic] = STATIC_CHECKS;
+    allResults.push(await runCheck(typecheck, runStartMs, timeoutMs));
+    if (restStatic.length > 0) {
+      allResults.push(...(await runPool(restStatic, concurrency, runStartMs, timeoutMs)));
+    }
+  } else if (stage === "offline") {
+    allResults.push(...(await runPool(OFFLINE_CHECKS, concurrency, runStartMs, timeoutMs)));
+  } else if (stage === "build") {
+    allResults.push(...(await runPool(BUILD_CHECKS, 1, runStartMs, timeoutMs)));
+  } else if (stage === "dist") {
+    allResults.push(
+      ...(await runPool(DIST_CHECKS, phase3Concurrency, runStartMs, timeoutMs)),
+    );
+  } else {
+    // Phase 1: Run tsc --noEmit first at t=0 for ~7s feedback, then lint + all offline suites in parallel
+    console.log("\n-- Phase 1: Static & offline checks --");
+    const [typecheck, ...restStatic] = STATIC_CHECKS;
+    allResults.push(await runCheck(typecheck, runStartMs, timeoutMs));
+    const phase1PoolChecks = [...restStatic, ...OFFLINE_CHECKS];
+    allResults.push(...(await runPool(phase1PoolChecks, concurrency, runStartMs, timeoutMs)));
+
+    // Phase 2: Build dist/server and dist/client
+    console.log("\n-- Phase 2: Build --");
+    const phase2Results = await runPool(BUILD_CHECKS, 1, runStartMs, timeoutMs);
+    allResults.push(...phase2Results);
+
+    // Phase 3: Build-artifact checks (only when Phase 2 succeeded)
+    console.log("\n-- Phase 3: Build-artifact (dist/) checks --");
+    const buildPassed = phase2Results.every((r) => r.status === "PASS");
+    if (buildPassed) {
+      allResults.push(
+        ...(await runPool(DIST_CHECKS, phase3Concurrency, runStartMs, timeoutMs)),
+      );
+    } else {
+      allResults.push(
+        ...makeSkippedResults(DIST_CHECKS, "Skipped because Phase 2 (build) failed"),
+      );
+    }
+  }
+
+  const totalDurationMs = performance.now() - runStartMs;
+  printSummary(allResults, totalDurationMs);
+
+  const hasFailure = allResults.some((r) => r.status === "FAIL");
+  process.exitCode = hasFailure ? 1 : 0;
+}
+
+const isMainModule =
+  process.argv[1] !== undefined &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isMainModule) {
+  await main();
+}
