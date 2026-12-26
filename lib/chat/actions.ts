@@ -18,6 +18,7 @@ import {
   createThread,
   deleteSkill,
   deleteThread,
+  getMessageQuizEligibility,
   getThread,
   gradeQuiz,
   listSkills,
@@ -251,6 +252,14 @@ async function dispatchChat(request: Request, path: string[], owner: string, tut
           await deleteThread(owner, item);
           return new Response(null, { status: 204 });
         }
+      }
+      if (
+        action === "messages" &&
+        !subaction &&
+        id.safeParse(target).success &&
+        method === "GET"
+      ) {
+        return json(await getMessageQuizEligibility(owner, item, target));
       }
       if (action === "attachments")
         return attachmentAction(

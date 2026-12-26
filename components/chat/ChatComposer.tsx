@@ -18,6 +18,7 @@ type Props = {
   status: string;
   error: string;
   retryAvailable?: boolean;
+  signInHref?: string;
   onRetryError: () => void;
   onDismissError: () => void;
   canSend: boolean;
@@ -143,15 +144,25 @@ export function ChatComposer(props: Props) {
         <div role="alert" className="chat-error-banner">
           <span className="chat-error-text">{props.error}</span>
           <div className="chat-error-actions">
-            {props.retryAvailable !== false && (
-              <button
-                type="button"
-                className="chat-error-retry"
-                disabled={props.busy}
-                onClick={props.onRetryError}
+            {props.signInHref ? (
+              <a
+                className="chat-error-retry chat-error-signin"
+                href={props.signInHref}
+                target="_top"
               >
-                Retry
-              </button>
+                Sign in
+              </a>
+            ) : (
+              props.retryAvailable !== false && (
+                <button
+                  type="button"
+                  className="chat-error-retry"
+                  disabled={props.busy}
+                  onClick={props.onRetryError}
+                >
+                  Retry
+                </button>
+              )
             )}
             <button
               type="button"
