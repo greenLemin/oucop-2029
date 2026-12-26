@@ -31,6 +31,7 @@
     "verify:body-caps": "npx tsx scripts/verify-body-caps.ts",
     "verify:contrast": "node scripts/verify-contrast-tokens.mjs",
     "verify:citation-drawer": "npx tsx scripts/verify-citation-drawer.ts",
+    "verify:finals-a11y": "npx tsx scripts/verify-finals-a11y.ts",
     "verify:dual-fts": "npx tsx scripts/verify-dual-fts.ts",
     "verify:course-indexes": "node scripts/verify-course-scoped-indexes.mjs",
     "verify:corpus-snapshots": "npx tsx scripts/verify-corpus-snapshots.ts",

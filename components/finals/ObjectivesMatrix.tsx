@@ -232,7 +232,7 @@ export function ObjectivesMatrix({
                   type="button"
                   className={styles.topicTrigger}
                   aria-expanded={isOpen}
-                  aria-controls={contentId}
+                  aria-controls={isOpen ? contentId : undefined}
                   onClick={() => toggleTopic(group.topic, isOpen)}
                 >
                   <span className={styles.topicTitleWrap}>
