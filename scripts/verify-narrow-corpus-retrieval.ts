@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { PGlite } from "@electric-sql/pglite";
+import { btree_gin } from "@electric-sql/pglite/contrib/btree_gin";
 
-const pg = new PGlite();
+const pg = new PGlite({ extensions: { btree_gin } });
 
 await pg.exec(`
   create schema if not exists extensions;
@@ -68,13 +69,17 @@ await pg.exec(`
 const adaptForPglite = (sql: string) =>
   sql
     .replace(/\bhalfvec(?:\(\d+\))?/gi, "extensions.halfvec")
-    .replace(/set\s+hnsw\.iterative_scan\s*=\s*'[^']*'/gi, "");
+    .replace(/set\s+hnsw\.iterative_scan\s*=\s*'[^']*'/gi, "")
+    .replace(/create index if not exists chunks_embedding_[\s\S]*?;/gi, "");
 
 const migrationFiles = [
   "supabase/migrations/202612180006_dual_fts_purpose_filter.sql",
   "supabase/migrations/202612180010_narrow_corpus_retrieval.sql",
-  // Run 0010 a second time to verify idempotency.
-  "supabase/migrations/202612180010_narrow_corpus_retrieval.sql",
+  "supabase/migrations/202612180011_course_scoped_indexes.sql",
+  "supabase/migrations/202612180012_nfkc_fts_normalization.sql",
+  "supabase/migrations/202612180014_search_course_pages_plpgsql.sql",
+  // Run 0014 a second time to verify idempotency.
+  "supabase/migrations/202612180014_search_course_pages_plpgsql.sql",
 ];
 for (const file of migrationFiles) {
   const sql = await readFile(new URL(`../${file}`, import.meta.url), "utf8");
@@ -873,6 +878,61 @@ try {
     requested_page: 2,
   })).data as { page: number }[];
   assert.ok(!excludedScope.some((row) => row.page === 2), "requested_page must not bypass final_scope filters");
+
+  // 13. Migration 0014 invariants: pages_search dropped, pages_course_purpose_search_gin
+  // and MAIN storage retained, invalid course_id rejected, and empty-channel fallbacks work.
+  const pageIndexes = await pg.query<{ indexname: string }>(
+    `select indexname from pg_indexes where schemaname = 'public' and tablename = 'pages' order by indexname`,
+  );
+  const pageIndexNames = pageIndexes.rows.map((r) => r.indexname);
+  assert.ok(pageIndexNames.includes("pages_course_purpose_search_gin"), "pages_course_purpose_search_gin must exist after migration 0014");
+  assert.ok(!pageIndexNames.includes("pages_search"), "duplicate public.pages_search GIN index must be dropped by migration 0014");
+
+  const searchStorage = await pg.query<{ attstorage: string }>(
+    `select attstorage from pg_attribute where attrelid = 'public.pages'::regclass and attname = 'search'`,
+  );
+  assert.equal(searchStorage.rows[0]?.attstorage, "m", "public.pages.search storage must remain MAIN ('m')");
+
+  for (const badCourse of [null, "", "nonexistent-course", "pharmacokinetics' OR 1=1 --", "pharmacokinetics'; drop table public.courses; --"]) {
+    await assert.rejects(
+      pg.query("select * from public.search_course_pages($1, 'vancomycin')", [badCourse]),
+      (err: { code?: string; message?: string }) => err.code === "22023" && /Invalid course_id/.test(err.message ?? ""),
+      `search_course_pages must reject invalid course_id: ${String(badCourse)}`,
+    );
+  }
+
+  // Blank keywords + null vector still returns explicit extra_pages and scoped fallbacks.
+  const extraOnly = (await executeRpc("search_course_pages", {
+    course_id: "pharmacokinetics",
+    keywords: "   ",
+    query_vector: null,
+    doc_ids: null,
+    limit_count: 10,
+    allowed_purposes: ["teaching", "reference", "formula"],
+    extra_pages: [{ documentId: "lec-1-renal", page: 2 }],
+    requested_page: null,
+    include_scoped_fallback: false,
+    respect_final_scope: true,
+  })).data as { document_id: string; page: number; score: number }[];
+  assert.equal(extraOnly.length, 1);
+  assert.equal(extraOnly[0].document_id, "lec-1-renal");
+  assert.equal(extraOnly[0].page, 2);
+  assert.equal(extraOnly[0].score, 0);
+
+  const fallbackOnly = (await executeRpc("search_course_pages", {
+    course_id: "pharmacokinetics",
+    keywords: "",
+    query_vector: null,
+    doc_ids: ["lec-1-renal"],
+    limit_count: 5,
+    allowed_purposes: ["teaching"],
+    extra_pages: [],
+    requested_page: null,
+    include_scoped_fallback: true,
+    respect_final_scope: true,
+  })).data as { document_id: string; page: number; score: number }[];
+  assert.equal(fallbackOnly.length, 5, "scoped fallback must return bounded pages even when keywords and vector are empty");
+  assert.ok(fallbackOnly.every((row) => row.document_id === "lec-1-renal" && row.score === 0));
 
   console.log(
     `Narrow Postgres corpus retrieval checks passed (8 courses, 1 multi-course RPC returning ${metrics.pageRowsReturned} rows, 0 R2 reads, 0 .range() scans).`,
