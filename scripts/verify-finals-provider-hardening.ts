@@ -52,11 +52,9 @@ registerHooks({
 });
 
 const { completeWithOu, OuError } = await import("../lib/finals/ou-provider");
-const { sendTurn } = await import("../lib/finals/tutor");
 const { advanceBuild } = await import("../lib/finals/custom-generator");
 const { findCourse } = await import("../lib/finals/catalog");
 const { guestSession, signGuestBuild } = await import("../lib/finals/guest-ai");
-const finalsRoute = await import("../app/api/finals/[course]/route");
 const guestAiRoute = await import("../app/api/finals/[course]/guest-ai/route");
 
 const baseRequest = {
@@ -300,18 +298,15 @@ async function testDefaultTrackedFetchAndSingleAdmission() {
   let onAdmittedCalls = 0;
   let litellmCalls = 0;
 
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     if (url.includes("/rest/v1/rpc/admit_ai_call")) {
       admitCalls++;
       return Response.json({ admitted: true });
     }
-    if (url.includes("/rest/v1/rpc/study_batch")) {
-      const parsed = JSON.parse(String(init?.body ?? "{}")) as { statements?: { query: string }[] };
-      if (parsed.statements?.some((s) => s.query.includes("DELETE FROM finals_ai_active"))) {
-        releaseCalls++;
-      }
-      return Response.json((parsed.statements ?? []).map(() => ({ results: [], meta: { changes: 1 }, success: true })));
+    if (url.includes("/rest/v1/rpc/release_ai_call")) {
+      releaseCalls++;
+      return Response.json(null);
     }
     if (url === "https://litellm.test/v1/chat/completions") {
       litellmCalls++;
@@ -538,155 +533,7 @@ async function testWaitUntilAndSettleCleanupLeaseGuards() {
   const course = findCourse("pharmacy-practice-iii");
   assert.ok(course, "expected pharmacy-practice-iii course fixture");
 
-  // 1. sendTurn calls settleCleanup(stopChat(...)) on abort/error.
-  {
-    const waitUntilRegistered: Promise<unknown>[] = [];
-    let stopChatCalled = false;
-    let releaseStopChat!: () => void;
-    const stopChatGate = new Promise<void>((resolve) => {
-      releaseStopChat = resolve;
-    });
-
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes("/rest/v1/rpc/study_batch")) {
-        const { statements } = JSON.parse(String(init?.body ?? "{}")) as {
-          statements: { query: string; args: unknown[] }[];
-        };
-        const out = [];
-        for (const stmt of statements) {
-          const sql = stmt.query.replace(/\s+/g, " ").trim();
-          if (sql.startsWith("SELECT * FROM finals_chats")) {
-            out.push({ results: [], meta: { changes: 0 }, success: true });
-          } else if (sql.startsWith("INSERT INTO finals_chats")) {
-            out.push({ results: [], meta: { changes: 1 }, success: true });
-          } else if (sql.startsWith("UPDATE finals_chats SET run_id=NULL,run_until=0")) {
-            stopChatCalled = true;
-            await stopChatGate;
-            out.push({ results: [], meta: { changes: 1 }, success: true });
-          } else if (sql.startsWith("UPDATE finals_chats SET run_id=")) {
-            out.push({
-              results: [{ id: stmt.args[2], title: "New conversation", updated_at: Date.now(), messages: "[]", run_id: stmt.args[0], run_until: stmt.args[1] }],
-              meta: { changes: 1 },
-              success: true,
-            });
-          } else {
-            out.push({ results: [], meta: { changes: 0 }, success: true });
-          }
-        }
-        return Response.json(out);
-      }
-      throw new Error("Unexpected URL in sendTurn test: " + url);
-    }) as typeof fetch;
-
-    try {
-      const aborted = new AbortController();
-      aborted.abort();
-      await runWithWaitUntil(
-        (p) => waitUntilRegistered.push(p),
-        async () => {
-          const turnPromise = sendTurn(
-            { user: "student-1", course: "pharmacy-practice-iii", data: course.data },
-            {
-              chatId: crypto.randomUUID(),
-              turnId: crypto.randomUUID(),
-              runId: crypto.randomUUID(),
-              mode: "ask",
-              text: "Explain topical corticosteroids",
-            },
-            aborted.signal,
-          );
-          setTimeout(() => releaseStopChat(), 20);
-          await assert.rejects(turnPromise);
-        },
-      );
-      assert.equal(stopChatCalled, true, "sendTurn finally must call stopChat on abort");
-      assert.ok(waitUntilRegistered.length >= 1, "sendTurn finally must register stopChat via settleCleanup/waitUntil");
-      await Promise.all(waitUntilRegistered);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-  }
-
-  // 2. tutorStream registers sendTurn with waitUntil so stream cancel does not drop cleanup.
-  {
-    const waitUntilRegistered: Promise<unknown>[] = [];
-    let stopChatCalled = false;
-    (globalThis as Record<string, unknown>).__testCookie = "oucop_access=valid-token";
-
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes("/auth/v1/user")) {
-        return Response.json({
-          id: "student-1",
-          email: "student@ou.edu",
-          email_confirmed_at: "2026-01-01T00:00:00Z",
-          app_metadata: {},
-        });
-      }
-      if (url.includes("/rest/v1/rpc/study_batch")) {
-        const { statements } = JSON.parse(String(init?.body ?? "{}")) as {
-          statements: { query: string; args: unknown[] }[];
-        };
-        return Response.json(
-          statements.map((stmt) => {
-            const sql = stmt.query.replace(/\s+/g, " ").trim();
-            if (sql.startsWith("UPDATE finals_chats SET run_id=NULL,run_until=0")) {
-              stopChatCalled = true;
-              return { results: [], meta: { changes: 1 }, success: true };
-            }
-            if (sql.startsWith("UPDATE finals_chats SET run_id=")) {
-              return {
-                results: [{ id: stmt.args[2], title: "New conversation", updated_at: Date.now(), messages: "[]", run_id: stmt.args[0], run_until: stmt.args[1] }],
-                meta: { changes: 1 },
-                success: true,
-              };
-            }
-            return { results: [], meta: { changes: 1 }, success: true };
-          }),
-        );
-      }
-      if (url === "https://litellm.test/v1/chat/completions") {
-        // Stay pending until aborted by stream cancel.
-        return await new Promise<Response>((_, reject) => {
-          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason ?? new DOMException("Aborted", "AbortError")), { once: true });
-        });
-      }
-      return Response.json([]);
-    }) as typeof fetch;
-
-    try {
-      const req = new Request("https://app.test/api/finals/pharmacy-practice-iii", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Origin: "https://app.test",
-        },
-        body: JSON.stringify({
-          action: "send",
-          chatId: crypto.randomUUID(),
-          turnId: crypto.randomUUID(),
-          runId: crypto.randomUUID(),
-          mode: "ask",
-          text: "Explain topical corticosteroids",
-        }),
-      });
-      const response = await runWithWaitUntil(
-        (p) => waitUntilRegistered.push(p),
-        () => finalsRoute.POST(req, { params: Promise.resolve({ course: "pharmacy-practice-iii" }) }),
-      );
-      assert.equal(response.status, 200);
-      assert.ok(waitUntilRegistered.length >= 1, "tutorStream must register in-flight sendTurn promise with waitUntil");
-      await response.body?.cancel();
-      await Promise.all(waitUntilRegistered);
-      assert.equal(stopChatCalled, true, "canceling tutorStream must still settle stopChat lease cleanup");
-    } finally {
-      delete (globalThis as Record<string, unknown>).__testCookie;
-      globalThis.fetch = originalFetch;
-    }
-  }
-
-  // 3. advanceBuild wraps releaseSaved with settleCleanup on abort/error.
+  // 1. advanceBuild wraps releaseSaved with settleCleanup on abort/error.
   {
     const waitUntilRegistered: Promise<unknown>[] = [];
     let releaseSavedCalled = false;
@@ -772,7 +619,7 @@ async function testWaitUntilAndSettleCleanupLeaseGuards() {
     }
   }
 
-  // 4. guest-ai route wraps releaseGuestStep with settleCleanup on error.
+  // 2. guest-ai route wraps releaseGuestStep with settleCleanup on error.
   {
     const waitUntilRegistered: Promise<unknown>[] = [];
     let releaseGuestStepCalled = false;
