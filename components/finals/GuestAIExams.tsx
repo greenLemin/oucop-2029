@@ -3,7 +3,7 @@
 const currentTimestamp = () => Date.now();
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, ChevronDown, Clock, Info, Pause, Play, Sparkles } from "lucide-react";
+import { ChevronDown, CircleCheck, Clock, Info, Pause, Play, Sparkles, TriangleAlert } from "lucide-react";
 import type { DocumentSummary, Objective, Question } from "@/lib/finals/types";
 import type { CustomFocus, CustomSettings, LeaseOwner, ProviderProgress } from "@/lib/finals/custom-types";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
@@ -591,7 +591,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
       </div>}
       <div role="status" aria-live="polite" aria-atomic="true">
         {!current && recent && recentBuild && <p className="ai-progress">
-          {recentBuild.status === "ready" && <CheckCircle2 size={15} aria-hidden="true" />}
+          {recentBuild.status === "ready" && <CircleCheck size={15} aria-hidden="true" />}
           {recentBuild.readyCount} of {recentBuild.settings.total} questions ready ·{" "}
           {recentBuild.status === "ready" ? "Ready to start." : recentBuild.status === "paused"
             ? recentRetryAt !== undefined && recentRetryAt > clock ? "Retry will unlock shortly." : "Saved. Retry from the draft below."
@@ -643,7 +643,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               )}
               {leaseStatus === "other" && (
                 <div className="ai-lease-notice other">
-                  <AlertTriangle size={16} aria-hidden="true" />
+                  <TriangleAlert size={16} aria-hidden="true" />
                   <span>Another tab is updating this build. Checking saved progress…</span>
                 </div>
               )}
@@ -745,7 +745,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               <div className="saved-exam-title">
                 <strong>{row.title}</strong>
                 {build?.status === "ready" ? (
-                  <span className="status-tag correct"><CheckCircle2 size={12} aria-hidden="true" />Ready</span>
+                  <span className="status-tag correct"><CircleCheck size={12} aria-hidden="true" />Ready</span>
                 ) : build ? (
                   running ? (
                     <span className="status-tag building"><span className="status-dot" aria-hidden="true" />Building</span>

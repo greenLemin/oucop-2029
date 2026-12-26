@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { AlertCircle, Bookmark, Clock, MessageCircle } from "lucide-react";
+import { Bookmark, CircleAlert, Clock, MessageCircle } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
 import type { Objective } from "@/lib/finals/types";
 import type { ReviewFilter } from "./ReviewNavigation";
@@ -232,7 +232,7 @@ export function ReviewQueuePanel({
                           <div className="review-meta">
                             {item.missed && (
                               <span className="status-tag missed">
-                                <AlertCircle size={12} aria-hidden="true" />
+                                <CircleAlert size={12} aria-hidden="true" />
                                 Missed
                               </span>
                             )}
