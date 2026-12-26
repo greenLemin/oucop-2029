@@ -1963,6 +1963,7 @@ export function ChatDesk({
           setOcr={setOcr}
         />
         <ChatComposer
+          owner={owner}
           courseTitle={tutor?.title}
           text={text}
           onTextChange={(value) => {

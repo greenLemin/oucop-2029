@@ -774,7 +774,7 @@ export function ModelStatusDialog({
     <NativeModalDialog variant="chat" open={open} title="Model status" onClose={onClose} wide>
       <div className="chat-dialog-stack">
         <p className="chat-dialog-copy">
-          Owner check for OU LiteLLM availability. Checks can take up to a
+          Owner check for AI models and smart search. Checks can take up to a
           minute per model.
         </p>
         <div className="chat-status-list">
@@ -807,14 +807,14 @@ export function ModelStatusDialog({
           <div className="chat-status-row">
             <div className="chat-status-info">
               <div className="chat-status-title">
-                <strong>Semantic search (Embeddings)</strong>
+                <strong>Smart search</strong>
                 <span
                   className={
                     "chat-status-pill " +
                     (embedding?.alias ? "is-verified" : "is-unavailable")
                   }
                 >
-                  {embedding?.alias ? embedding.alias : "Keyword fallback"}
+                  {embedding?.alias ? "Available" : "Keyword fallback"}
                 </span>
               </div>
               {embedding?.reason && (
