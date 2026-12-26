@@ -109,6 +109,9 @@ jobs:
       - name: Verify unit suites
         run: npm run verify:unit
 
+      - name: Verify async question reports
+        run: npm run verify:question-report-async
+
       - name: Verify finals provider hardening
         run: npx tsx scripts/verify-finals-provider-hardening.ts
 

@@ -60,7 +60,8 @@
     "verify:offline": "node scripts/run-verify.mjs --stage=offline",
     "verify:dist": "node scripts/run-verify.mjs --stage=dist",
     "verify:quote-quality": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-quote-quality.ts",
-    "verify:provider-transport": "tsx scripts/verify-provider-transport.ts"
+    "verify:provider-transport": "tsx scripts/verify-provider-transport.ts",
+    "verify:question-report-async": "npx tsx scripts/verify-question-report-async.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",

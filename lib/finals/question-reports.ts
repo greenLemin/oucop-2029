@@ -13,6 +13,7 @@ import { quoteMatchesSource } from "./source-quote";
 import { modelProfiles, providerAvailable, recordCall } from "./tutor-ai";
 import { choices } from "./types";
 import type { CourseData, Question, QuestionReview, QuestionView, Source } from "./types";
+import { waitUntil } from "../worker-context";
 
 export const reportCategories = ["answer_key", "rationale", "wording", "citation"] as const;
 type Category = typeof reportCategories[number];
@@ -349,6 +350,16 @@ async function processReport(report: Report, admission?: { user?: string; client
   }
 }
 
+function scheduleReportReview(report: Report, admission?: { user?: string; clientIp?: string }) {
+  const task = processReport(report, admission).catch((cause) => {
+    console.warn("finals_question_report_background_failed", {
+      course: report.course,
+      type: cause instanceof Error ? cause.name : "unknown",
+    });
+  });
+  waitUntil(task);
+}
+
 export async function reportQuestion(scope: Scope, input: { attemptId: string; qid: string; category: Category }) {
   await gradedQuestion(scope, input.attemptId, input.qid);
   const [drills, examBank] = await runWithCatalogRequestScope(() => Promise.all([
@@ -367,7 +378,10 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
     .bind(crypto.randomUUID(), scope.course, subject, input.qid, scope.user, input.attemptId, basedOn, input.category, now, now,
       scope.user, now - 86_400_000)
     .first<Report>();
-  if (inserted) return processReport(inserted, { user: scope.user, clientIp: scope.clientIp });
+  if (inserted) {
+    scheduleReportReview(inserted, { user: scope.user, clientIp: scope.clientIp });
+    return publicReport(inserted);
+  }
   const prior = await db().prepare(`SELECT * FROM finals_question_reports
     WHERE course=? AND subject=? AND question_id=? AND based_on=?`).bind(scope.course, subject, input.qid, basedOn).first<Report>();
   if (!prior) throw new FinalsError("You’ve reached the question report limit. Try again tomorrow.", 429);
@@ -380,7 +394,10 @@ export async function reportQuestion(scope: Scope, input: { attemptId: string; q
       RETURNING *`)
       .bind(scope.user, input.attemptId, input.category, now, now, prior.id, scope.user, now - 86_400_000)
       .first<Report>();
-    if (promoted) return processReport(promoted, { user: scope.user, clientIp: scope.clientIp });
+    if (promoted) {
+      scheduleReportReview(promoted, { user: scope.user, clientIp: scope.clientIp });
+      return publicReport(promoted);
+    }
     const latest = await findReport(prior.id);
     if (latest.subject === "" && latest.reporter_id.startsWith("p2guest:") && latest.status === "needs_owner") {
       const proposal = await db().prepare("SELECT 1 AS present FROM finals_report_proposals WHERE report_id=?")
@@ -407,7 +424,19 @@ export async function listQuestionReports() {
 }
 
 export async function retryQuestionReport(id: string) {
-  return processReport(await findReport(id));
+  const report = await findReport(id);
+  const now = Date.now();
+  const queued = await db().prepare(`UPDATE finals_question_reports
+    SET status='pending',detail=NULL,lease=NULL,lease_until=0,updated_at=?
+    WHERE id=? AND (status IN ('pending','needs_owner') OR (status='reviewing' AND lease_until<?))
+    RETURNING *`)
+    .bind(now, report.id, now)
+    .first<Report>();
+  if (queued) {
+    scheduleReportReview(queued);
+    return publicReport(queued);
+  }
+  return publicReport(await findReport(report.id));
 }
 
 

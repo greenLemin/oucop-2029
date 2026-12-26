@@ -1,10 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { findCourseSummary } from "@/lib/finals/course-meta";
 import { messageFrom, readData } from "./client";
 import type { QuestionView, Source, WrittenFieldResult } from "@/lib/finals/types";
 import { ConfirmDialog } from "./ConfirmDialog";
+import {
+  isAbortError,
+  isPendingReportStatus,
+  nextPollDelayMs,
+  shouldStopPollingOnError,
+} from "./question-report-polling";
 import { Notice, SourceLinks } from "./Shared";
 
 const reportStatusLabels: Record<string, string> = {
@@ -34,6 +40,12 @@ export function QuestionReportAdmin() {
   const [queue, setQueue] = useState<{ autoPublish: boolean; reports: Report[] }>();
   const [openReport, setOpenReport] = useState<{ id: string; detail: ReportDetail }>();
   const [rollbackId, setRollbackId] = useState<string | null>(null);
+  const [pollEpoch, setPollEpoch] = useState(0);
+  const pollControllerRef = useRef<AbortController | null>(null);
+
+  const hasPendingReports = Boolean(
+    queue?.reports.some((report) => isPendingReportStatus(report.status)),
+  );
 
   const load = useCallback(async () => {
     try {
@@ -47,6 +59,118 @@ export function QuestionReportAdmin() {
     return () => window.clearTimeout(timer);
   }, [load]);
 
+  useEffect(() => {
+    if (!hasPendingReports) return;
+
+    let cancelled = false;
+    let stopped = false;
+    let attempts = 0;
+    let timer: number | null = null;
+    let visibleElapsedMs = 0;
+    let visibleSince: number | null = document.visibilityState === "hidden" ? null : Date.now();
+    let effectController: AbortController | null = null;
+
+    function currentElapsedMs() {
+      return visibleElapsedMs + (visibleSince === null ? 0 : Date.now() - visibleSince);
+    }
+
+    function clearPendingTimer() {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    }
+
+    function scheduleNext() {
+      if (cancelled || stopped || timer !== null || document.visibilityState === "hidden") {
+        return;
+      }
+      const delay = nextPollDelayMs(attempts, currentElapsedMs());
+      if (delay === null) {
+        stopped = true;
+        return;
+      }
+      timer = window.setTimeout(() => {
+        timer = null;
+        void runPoll();
+      }, delay);
+    }
+
+    async function runPoll() {
+      if (cancelled || stopped || document.visibilityState === "hidden") return;
+      if (pollControllerRef.current) return;
+
+      const controller = new AbortController();
+      effectController = controller;
+      pollControllerRef.current = controller;
+      attempts += 1;
+
+      try {
+        const next = await readData<{ autoPublish: boolean; reports: Report[] }>(
+          await fetch("/api/finals-admin?view=question-reports", {
+            cache: "no-store",
+            signal: controller.signal,
+          }),
+        );
+        if (cancelled) return;
+        setQueue(next);
+        if (!next.reports.some((report) => isPendingReportStatus(report.status))) {
+          stopped = true;
+          return;
+        }
+      } catch (cause) {
+        if (cancelled || isAbortError(cause)) return;
+        if (shouldStopPollingOnError(cause)) {
+          stopped = true;
+          setError(messageFrom(cause));
+          return;
+        }
+      } finally {
+        if (pollControllerRef.current === controller) {
+          pollControllerRef.current = null;
+        }
+        if (effectController === controller) {
+          effectController = null;
+        }
+      }
+
+      scheduleNext();
+    }
+
+    function onVisibilityChange() {
+      if (cancelled || stopped) return;
+      if (document.visibilityState === "hidden") {
+        if (visibleSince !== null) {
+          visibleElapsedMs += Date.now() - visibleSince;
+          visibleSince = null;
+        }
+        clearPendingTimer();
+      } else {
+        if (visibleSince === null) {
+          visibleSince = Date.now();
+        }
+        if (!pollControllerRef.current) {
+          scheduleNext();
+        }
+      }
+    }
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      clearPendingTimer();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      if (effectController) {
+        effectController.abort();
+        if (pollControllerRef.current === effectController) {
+          pollControllerRef.current = null;
+        }
+      }
+    };
+  }, [hasPendingReports, pollEpoch]);
+
   async function reportAction(action: string, id?: string) {
     setBusy(true);
     setError("");
@@ -54,10 +178,21 @@ export function QuestionReportAdmin() {
     try {
       const params = new URLSearchParams({ action });
       if (id) params.set("id", id);
-      const result = await readData<{ detail?: string }>(await fetch("/api/finals-admin?" + params, { method: "POST" }));
-      setMessage(result.detail ?? (action === "question-report-probe"
-        ? "The AI service selected the expected answer and verified its citations."
-        : "Report status refreshed."));
+      const result = await readData<{ status?: string; detail?: string | null }>(
+        await fetch("/api/finals-admin?" + params, { method: "POST" }),
+      );
+      if (action === "retry-question-report" && isPendingReportStatus(result.status)) {
+        setMessage(
+          result.status === "reviewing"
+            ? "AI review is already in progress. The queue will refresh automatically."
+            : "AI review queued in the background. The queue will refresh automatically.",
+        );
+        setPollEpoch((value) => value + 1);
+      } else {
+        setMessage(result.detail ?? (action === "question-report-probe"
+          ? "The AI service selected the expected answer and verified its citations."
+          : "Report status refreshed."));
+      }
       setOpenReport(undefined);
       await load();
     } catch (cause) {
@@ -85,7 +220,7 @@ export function QuestionReportAdmin() {
           <p>{queue?.autoPublish ? "Shared corrections require approval; eligible private corrections may publish automatically." : "Corrections require owner approval."}</p>
         </div>
         <div className="button-row">
-          <button type="button" className="button secondary small" disabled={busy} onClick={() => void load()}>Refresh reports</button>
+          <button type="button" className="button secondary small" disabled={busy} onClick={() => { setPollEpoch((value) => value + 1); void load(); }}>Refresh reports</button>
           <button type="button" className="button secondary" disabled={busy} onClick={() => void reportAction("question-report-probe")}>Run AI review check</button>
         </div>
       </div>

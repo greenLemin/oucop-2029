@@ -1,0 +1,683 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { registerHooks } from "node:module";
+import { performance } from "node:perf_hooks";
+import { DatabaseSync } from "node:sqlite";
+import { runWithWaitUntil } from "../lib/worker-context";
+
+const BENCHMARK_DELAY_MS = Number.parseInt(process.env.BENCHMARK_DELAY_MS ?? "300", 10);
+const BENCHMARK_ONLY = process.argv.includes("--benchmark-only");
+
+type OuStubConfig = {
+  delayMs: number;
+  expectedChoice: string;
+  resolveChoice?: (stem: string) => string | undefined;
+  existingRationaleSupported: boolean;
+  calls: number;
+  inFlight: number;
+  maxLatencyMs: number;
+};
+
+const ouStub: OuStubConfig = {
+  delayMs: BENCHMARK_DELAY_MS,
+  expectedChoice: "B",
+  existingRationaleSupported: true,
+  calls: 0,
+  inFlight: 0,
+  maxLatencyMs: 0,
+};
+
+let failNextLeaseClaim = false;
+const warnings: Array<{ tag: string; payload: unknown }> = [];
+
+const supabaseUrl = "https://supabase.test.local";
+const pp3Raw = JSON.parse(
+  await readFile(new URL("../data/pharmacy-practice-iii.json", import.meta.url), "utf8"),
+) as {
+  documents: Array<{ id: string; title: string; kind: string; pages: number }>;
+  exams: Record<string, Array<{ id: string; stem: string; options: string[]; answer?: string; rationale: string; objectiveIds: string[]; sources: Array<{ documentId: string; page?: number; label: string }> }>>;
+  drills?: Array<{ id: string; stem: string; options: string[]; answer?: string; rationale: string; objectiveIds: string[]; sources: Array<{ documentId: string; page?: number; label: string }> }>;
+};
+
+const teachingDoc = pp3Raw.documents.find(
+  (doc) => !["exam", "exam-key", "assignment-key", "scope-guide"].includes(doc.kind),
+);
+assert.ok(teachingDoc, "pharmacy-practice-iii must have a teaching document");
+
+const samplePassage =
+  "Verified course passage from Pharmacy Practice III: careful therapeutic assessment confirms the single supported multiple-choice answer.";
+
+const globalHookState = globalThis as typeof globalThis & {
+  __ouStub?: OuStubConfig;
+  __corpusStub?: {
+    source: { documentId: string; page: number; label: string };
+    text: string;
+  };
+};
+globalHookState.__ouStub = ouStub;
+globalHookState.__corpusStub = {
+  source: { documentId: teachingDoc.id, page: 1, label: `${teachingDoc.title} · p. 1` },
+  text: samplePassage,
+};
+
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "cloudflare:workers") {
+      return {
+        url:
+          "data:text/javascript," +
+          encodeURIComponent(
+            `export const env = {
+              SUPABASE_URL: ${JSON.stringify(supabaseUrl)},
+              SUPABASE_PUBLISHABLE_KEY: "pub-key",
+              SUPABASE_SECRET_KEY: "secret-key",
+              OU_LITELLM_BASE_URL: "https://litellm.test/v1",
+              OU_LITELLM_API_KEY: "fixture-api-key",
+              FINALS_GUEST_SIGNING_KEY: "fixture-guest-signing-key",
+              FINALS_RATE_LIMIT_KEY: "fixture-rate-limit-key",
+              FINALS_LIVE_AI: "true",
+              FINALS_QUESTION_REPORT_AUTO: "true",
+            };`,
+          ),
+        shortCircuit: true,
+      };
+    }
+    if (specifier === "next/headers") {
+      return {
+        url:
+          "data:text/javascript," +
+          encodeURIComponent(
+            `export async function headers() {
+              return new Headers({ cookie: globalThis.__testCookie ?? "" });
+            }`,
+          ),
+        shortCircuit: true,
+      };
+    }
+    if (specifier === "next/navigation") {
+      return {
+        url: "data:text/javascript,export function redirect(url) { throw new Error('redirect:' + url); }",
+        shortCircuit: true,
+      };
+    }
+    if (specifier === "./ou-provider" && context.parentURL?.includes("/lib/finals/question-reports")) {
+      return {
+        url:
+          "data:text/javascript," +
+          encodeURIComponent(`
+            export class OuError extends Error {
+              constructor(kind, message, parameter) {
+                super(message);
+                this.name = "OuError";
+                this.kind = kind;
+                this.parameter = parameter;
+              }
+            }
+            export function parseOuJson(text) {
+              return JSON.parse(text);
+            }
+            export async function completeWithOu(request) {
+              const stub = globalThis.__ouStub;
+              stub.calls += 1;
+              stub.inFlight += 1;
+              const start = performance.now();
+              try {
+                if (stub.delayMs > 0) {
+                  await new Promise((resolve) => setTimeout(resolve, stub.delayMs));
+                }
+                const pack = JSON.parse(request.content);
+                const passage = pack.coursePassages[0];
+                const quote = passage.text.slice(0, 96);
+                const choice = stub.resolveChoice ? (stub.resolveChoice(pack.stem) ?? stub.expectedChoice) : stub.expectedChoice;
+                const payload = {
+                  verdict: "supported",
+                  choice,
+                  rationale: "Verified against the supplied course passage.",
+                  existingRationaleSupported: stub.existingRationaleSupported,
+                  citations: [{ id: passage.id, quote }],
+                };
+                return { text: JSON.stringify(payload), finishReason: "stop" };
+              } finally {
+                stub.inFlight -= 1;
+                stub.maxLatencyMs = Math.max(stub.maxLatencyMs, performance.now() - start);
+              }
+            }
+          `),
+        shortCircuit: true,
+      };
+    }
+    if (specifier === "./corpus" && context.parentURL?.includes("/lib/finals/question-reports")) {
+      return {
+        url:
+          "data:text/javascript," +
+          encodeURIComponent(`
+            export async function questionTeachingPages() {
+              return [{ source: globalThis.__corpusStub.source, text: globalThis.__corpusStub.text }];
+            }
+            export async function retrieveEvidence() {
+              return [{ source: globalThis.__corpusStub.source, text: globalThis.__corpusStub.text }];
+            }
+            export async function verifyTeachingQuote() {
+              return true;
+            }
+          `),
+        shortCircuit: true,
+      };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+
+const sqlite = new DatabaseSync(":memory:");
+sqlite.exec(`
+  CREATE TABLE finals_attempts (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL,
+    course TEXT NOT NULL,
+    version TEXT,
+    custom_exam_id TEXT,
+    title TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    deadline INTEGER,
+    submitted_at INTEGER,
+    score INTEGER,
+    revision INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL
+  );
+  CREATE TABLE finals_question_corrections (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    course TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    question_id TEXT NOT NULL,
+    previous_revision TEXT NOT NULL,
+    report_id TEXT,
+    prior TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    proofs TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX finals_question_correction_revision
+    ON finals_question_corrections (course, subject, question_id, previous_revision);
+  CREATE TABLE finals_question_reports (
+    id TEXT PRIMARY KEY NOT NULL,
+    course TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    question_id TEXT NOT NULL,
+    reporter_id TEXT NOT NULL,
+    attempt_id TEXT NOT NULL,
+    based_on TEXT NOT NULL,
+    category TEXT NOT NULL,
+    status TEXT NOT NULL,
+    lease TEXT,
+    lease_until INTEGER NOT NULL DEFAULT 0,
+    detail TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE UNIQUE INDEX finals_question_report_revision
+    ON finals_question_reports (course, subject, question_id, based_on);
+  CREATE TABLE finals_report_snapshots (
+    report_id TEXT PRIMARY KEY NOT NULL,
+    item TEXT NOT NULL
+  );
+  CREATE TABLE finals_report_proposals (
+    report_id TEXT PRIMARY KEY NOT NULL,
+    proposal TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE finals_ai_calls (
+    id TEXT PRIMARY KEY NOT NULL,
+    user_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    pool TEXT NOT NULL
+  );
+  CREATE TABLE finals_review_state (
+    user_id TEXT NOT NULL,
+    course TEXT NOT NULL,
+    question_id TEXT NOT NULL,
+    attempt_id TEXT NOT NULL,
+    flagged INTEGER NOT NULL DEFAULT 0,
+    explicit_flag INTEGER NOT NULL DEFAULT 0,
+    missed INTEGER NOT NULL DEFAULT 0,
+    due_at INTEGER,
+    due_from_flag INTEGER NOT NULL DEFAULT 0,
+    streak INTEGER NOT NULL DEFAULT 0,
+    last_submission_at INTEGER NOT NULL DEFAULT 0,
+    last_submission_id TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (user_id, course, question_id)
+  );
+`);
+
+function runStudyBatch(statements: Array<{ query: string; args: unknown[] }>) {
+  const out: Array<{ results: unknown[]; meta: { changes: number }; success: boolean }> = [];
+  sqlite.exec("BEGIN");
+  try {
+    for (const { query, args } of statements) {
+      if (failNextLeaseClaim && /UPDATE finals_question_reports SET lease=/i.test(query)) {
+        failNextLeaseClaim = false;
+        throw new Error("simulated lease claim database failure");
+      }
+      const bound: Array<string | number | null | Uint8Array> = [];
+      const sql = query
+        .replace(/jsonb_array_elements_text\(/g, "json_each(")
+        .replace(
+          /\(\$1->>(\d+)\)(?:::(?:bigint|jsonb))?|\(\$1->(\d+)\)/g,
+          (_, textIndex, jsonIndex) => {
+            const raw = args[Number(textIndex ?? jsonIndex)];
+            const normalized =
+              raw === undefined
+                ? null
+                : Array.isArray(raw)
+                  ? JSON.stringify(raw)
+                  : (raw as string | number | null | Uint8Array);
+            bound.push(normalized);
+            return "?";
+          },
+        );
+      const trimmed = sql.trim();
+      const stmt = sqlite.prepare(trimmed);
+      if (/^(select|with)\b/i.test(trimmed) || /\breturning\b/i.test(trimmed)) {
+        const rows = stmt.all(...bound);
+        out.push({ results: rows, meta: { changes: rows.length }, success: true });
+      } else {
+        const info = stmt.run(...bound);
+        out.push({ results: [], meta: { changes: Number(info.changes ?? 0) }, success: true });
+      }
+    }
+    sqlite.exec("COMMIT");
+    return out;
+  } catch (error) {
+    sqlite.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+const originalFetch = globalThis.fetch;
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+  if (url.origin !== supabaseUrl) {
+    return originalFetch(input, init);
+  }
+  const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+  if (url.pathname === "/auth/v1/user") {
+    const auth = headers.get("authorization") ?? "";
+    const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+    if (!token) return Response.json({ error: "unauthorized" }, { status: 401 });
+    return Response.json({
+      id: token,
+      email: `${token}@oucop.test`,
+      email_confirmed_at: "2026-01-01T00:00:00Z",
+      app_metadata: token === "owner" ? { oucop_admin: true } : {},
+    });
+  }
+  if (url.pathname === "/rest/v1/rpc/study_batch") {
+    const bodyText =
+      init?.body !== undefined
+        ? await new Response(init.body).text()
+        : input instanceof Request
+          ? await input.text()
+          : "";
+    const { statements } = JSON.parse(bodyText) as { statements: Array<{ query: string; args: unknown[] }> };
+    try {
+      return Response.json(runStudyBatch(statements));
+    } catch (cause) {
+      if (!(cause instanceof Error && cause.message.includes("simulated lease claim"))) {
+        console.error("mock study_batch error:", cause, statements);
+      }
+      return Response.json(
+        { message: cause instanceof Error ? cause.message : "study_batch failed" },
+        { status: 500 },
+      );
+    }
+  }
+  if (url.pathname === "/rest/v1/rpc/course_question_bank") {
+    return Response.json({ exams: pp3Raw.exams, drills: pp3Raw.drills ?? [] });
+  }
+  return Response.json([]);
+}) as typeof fetch;
+
+const originalWarn = console.warn;
+console.warn = (...args: unknown[]) => {
+  if (typeof args[0] === "string" && args[0].startsWith("finals_question_report")) {
+    warnings.push({ tag: args[0], payload: args[1] });
+    return;
+  }
+  originalWarn(...args);
+};
+
+const unhandledRejections: unknown[] = [];
+const onUnhandledRejection = (reason: unknown) => {
+  unhandledRejections.push(reason);
+};
+process.on("unhandledRejection", onUnhandledRejection);
+
+const courseRoute = await import("../app/api/finals/[course]/route");
+const adminRoute = await import("../app/api/finals-admin/route");
+const { probeQuestionReport } = await import("../lib/finals/question-reports");
+
+const allMcq = Object.values(pp3Raw.exams)
+  .flat()
+  .filter((q) => q.options.length >= 2 && typeof q.answer === "string");
+assert.ok(allMcq.length >= 4, "Need at least 4 MCQ fixtures in pharmacy-practice-iii");
+const [sharedQ1, sharedQ2, sharedQ3, sharedQ4] = allMcq;
+
+function seedAttempt(user: string, question: (typeof allMcq)[number]) {
+  const id = crypto.randomUUID();
+  const state = {
+    questionIds: [question.id],
+    answers: { [question.id]: question.answer ?? "A" },
+    flags: [],
+    checked: [],
+    cursor: 0,
+    requiredFields: { [question.id]: [] },
+    snapshot: [question],
+  };
+  sqlite
+    .prepare(
+      `INSERT INTO finals_attempts
+       (id,user_id,course,title,mode,created_at,updated_at,submitted_at,score,state)
+       VALUES (?,?,'pharmacy-practice-iii','Fixture','exam',1,2,2,1,?)`,
+    )
+    .run(id, user, JSON.stringify(state));
+  return id;
+}
+
+function makeCoursePost(user: string, body: unknown) {
+  (globalThis as { __testCookie?: string }).__testCookie = `oucop_access=${user}`;
+  return new Request("http://localhost/api/finals/pharmacy-practice-iii", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: "http://localhost",
+      "Sec-Fetch-Site": "same-origin",
+      Cookie: `oucop_access=${user}`,
+    },
+    body: JSON.stringify(body),
+  });
+}
+
+function makeAdminPost(action: string, id?: string) {
+  (globalThis as { __testCookie?: string }).__testCookie = "oucop_access=owner";
+  const params = new URLSearchParams({ action });
+  if (id) params.set("id", id);
+  return new Request(`http://localhost/api/finals-admin?${params.toString()}`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Origin: "http://localhost",
+      "Sec-Fetch-Site": "same-origin",
+      Cookie: "oucop_access=owner",
+    },
+    body: "{}",
+  });
+}
+
+async function runBenchmark() {
+  const waitUntilTasks: Promise<unknown>[] = [];
+  const privateQuestion = { ...sharedQ1, id: `custom-bench-${crypto.randomUUID()}` };
+  const attemptId = seedAttempt("bench-user", privateQuestion);
+  ouStub.expectedChoice = privateQuestion.answer === "A" ? "B" : "A";
+  ouStub.existingRationaleSupported = false;
+  ouStub.calls = 0;
+
+  const startReport = performance.now();
+  const reportRes = await runWithWaitUntil(
+    (p) => waitUntilTasks.push(p),
+    () =>
+      courseRoute.POST(
+        makeCoursePost("bench-user", {
+          action: "report-question",
+          attemptId,
+          qid: privateQuestion.id,
+          category: "answer_key",
+        }),
+        { params: Promise.resolve({ course: "pharmacy-practice-iii" }) },
+      ),
+  );
+  const reportElapsedMs = performance.now() - startReport;
+  const reportBody = (await reportRes.json()) as { id: string; status: string; detail: string | null };
+  assert.equal(reportRes.status, 200);
+
+  if (BENCHMARK_ONLY) {
+    await Promise.all(waitUntilTasks);
+    sqlite
+      .prepare("UPDATE finals_question_reports SET status='needs_owner',detail='Seeded for retry benchmark.' WHERE id=?")
+      .run(reportBody.id);
+    const retryTasks: Promise<unknown>[] = [];
+    const startRetry = performance.now();
+    const retryRes = await runWithWaitUntil(
+      (p) => retryTasks.push(p),
+      () => adminRoute.POST(makeAdminPost("retry-question-report", reportBody.id)),
+    );
+    const retryElapsedMs = performance.now() - startRetry;
+    assert.equal(retryRes.status, 200);
+    await Promise.all(retryTasks);
+    console.log(
+      `BENCHMARK (delay=${BENCHMARK_DELAY_MS}ms): report-question POST=${reportElapsedMs.toFixed(1)}ms (status=${reportBody.status}), retry-question-report POST=${retryElapsedMs.toFixed(1)}ms`,
+    );
+    return;
+  }
+
+  // Regression assertions: POST must return pending immediately before completeWithOu completes.
+  assert.equal(reportBody.status, "pending", "report-question POST must return pending immediately");
+  assert.equal(reportBody.detail, null, "report-question POST must return null detail while pending");
+  assert.ok(
+    reportElapsedMs < Math.min(100, BENCHMARK_DELAY_MS / 2),
+    `report-question POST took ${reportElapsedMs.toFixed(1)}ms (expected < ${Math.min(100, BENCHMARK_DELAY_MS / 2)}ms with ${BENCHMARK_DELAY_MS}ms LLM delay)`,
+  );
+  assert.equal(waitUntilTasks.length, 1, "report-question must register processReport with waitUntil");
+
+  // Wait for background waitUntil promise to settle and verify DB row updated to corrected.
+  await Promise.all(waitUntilTasks);
+  assert.equal(ouStub.calls, 2, "background processReport must run both LLM judges");
+  const settledReport = sqlite
+    .prepare("SELECT status, detail, lease FROM finals_question_reports WHERE id=?")
+    .get(reportBody.id) as { status: string; detail: string | null; lease: string | null };
+  assert.equal(settledReport.status, "corrected", "private report settles to corrected via waitUntil");
+  assert.equal(settledReport.lease, null, "lease is released after background review");
+
+  // Test retry-question-report on a needs_owner row.
+  const sharedAttempt = seedAttempt("learner-1", sharedQ2);
+  ouStub.expectedChoice = sharedQ2.answer === "A" ? "B" : "A";
+  ouStub.calls = 0;
+  const sharedTasks: Promise<unknown>[] = [];
+  const sharedRes = await runWithWaitUntil(
+    (p) => sharedTasks.push(p),
+    () =>
+      courseRoute.POST(
+        makeCoursePost("learner-1", {
+          action: "report-question",
+          attemptId: sharedAttempt,
+          qid: sharedQ2.id,
+          category: "answer_key",
+        }),
+        { params: Promise.resolve({ course: "pharmacy-practice-iii" }) },
+      ),
+  );
+  const sharedBody = (await sharedRes.json()) as { id: string; status: string; detail: string | null };
+  assert.equal(sharedRes.status, 200);
+  assert.equal(sharedBody.status, "pending");
+  await Promise.all(sharedTasks);
+  const afterInitial = sqlite
+    .prepare("SELECT status FROM finals_question_reports WHERE id=?")
+    .get(sharedBody.id) as { status: string };
+  assert.equal(afterInitial.status, "needs_owner", "shared report settles to needs_owner");
+
+  // Now retry the needs_owner row and verify immediate pending response + waitUntil settlement.
+  ouStub.expectedChoice = sharedQ2.answer ?? "A";
+  ouStub.existingRationaleSupported = true;
+  ouStub.calls = 0;
+  const retryTasks: Promise<unknown>[] = [];
+  const startRetry = performance.now();
+  const retryRes = await runWithWaitUntil(
+    (p) => retryTasks.push(p),
+    () => adminRoute.POST(makeAdminPost("retry-question-report", sharedBody.id)),
+  );
+  const retryElapsedMs = performance.now() - startRetry;
+  const retryBody = (await retryRes.json()) as { id: string; status: string; detail: string | null };
+  assert.equal(retryRes.status, 200);
+  assert.equal(retryBody.id, sharedBody.id);
+  assert.equal(retryBody.status, "pending", "retry-question-report must reset needs_owner row to pending");
+  assert.equal(retryBody.detail, null, "retry-question-report must clear prior detail");
+  assert.ok(
+    retryElapsedMs < Math.min(100, BENCHMARK_DELAY_MS / 2),
+    `retry-question-report POST took ${retryElapsedMs.toFixed(1)}ms (expected < ${Math.min(100, BENCHMARK_DELAY_MS / 2)}ms)`,
+  );
+  assert.equal(retryTasks.length, 1, "retry-question-report must register processReport via waitUntil");
+  await Promise.all(retryTasks);
+  assert.equal(ouStub.calls, 2, "background retry must run both LLM judges");
+  const afterRetry = sqlite
+    .prepare("SELECT status FROM finals_question_reports WHERE id=?")
+    .get(sharedBody.id) as { status: string };
+  assert.equal(afterRetry.status, "no_change", "background retry settles row to no_change");
+
+  // Test retry-question-report on a live-lease reviewing row (must return active row, no waitUntil).
+  const liveLeaseId = crypto.randomUUID();
+  sqlite
+    .prepare(
+      `INSERT INTO finals_question_reports
+       (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
+       VALUES (?,'pharmacy-practice-iii','',?,'learner-1',?,'orig-live','answer_key','reviewing','active-lease',?,NULL,1,1)`,
+    )
+    .run(liveLeaseId, sharedQ3.id, sharedAttempt, Date.now() + 45_000);
+  ouStub.calls = 0;
+  const liveLeaseTasks: Promise<unknown>[] = [];
+  const liveLeaseRes = await runWithWaitUntil(
+    (p) => liveLeaseTasks.push(p),
+    () => adminRoute.POST(makeAdminPost("retry-question-report", liveLeaseId)),
+  );
+  const liveLeaseBody = (await liveLeaseRes.json()) as { id: string; status: string; detail: string | null };
+  assert.equal(liveLeaseRes.status, 200);
+  assert.equal(liveLeaseBody.status, "reviewing", "live-lease retry returns active reviewing row");
+  assert.equal(liveLeaseTasks.length, 0, "live-lease retry must not schedule duplicate processReport");
+  assert.equal(ouStub.calls, 0, "live-lease retry must not invoke completeWithOu");
+
+  // Test retry-question-report on an expired-lease reviewing row (must reset to pending and schedule).
+  const expiredLeaseId = crypto.randomUUID();
+  const expiredAttempt = seedAttempt("learner-1", sharedQ3);
+  sqlite
+    .prepare(
+      `INSERT INTO finals_question_reports
+       (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
+       VALUES (?,'pharmacy-practice-iii','',?,'learner-1',?,'orig-expired','answer_key','reviewing','stale-lease',?,NULL,1,1)`,
+    )
+    .run(expiredLeaseId, sharedQ3.id, expiredAttempt, Date.now() - 10_000);
+  ouStub.expectedChoice = sharedQ3.answer ?? "A";
+  ouStub.existingRationaleSupported = true;
+  ouStub.calls = 0;
+  const expiredTasks: Promise<unknown>[] = [];
+  const expiredRes = await runWithWaitUntil(
+    (p) => expiredTasks.push(p),
+    () => adminRoute.POST(makeAdminPost("retry-question-report", expiredLeaseId)),
+  );
+  const expiredBody = (await expiredRes.json()) as { id: string; status: string; detail: string | null };
+  assert.equal(expiredRes.status, 200);
+  assert.equal(expiredBody.status, "pending", "expired-lease retry resets row to pending");
+  assert.equal(expiredTasks.length, 1, "expired-lease retry schedules processReport via waitUntil");
+  await Promise.all(expiredTasks);
+  const afterExpired = sqlite
+    .prepare("SELECT status FROM finals_question_reports WHERE id=?")
+    .get(expiredLeaseId) as { status: string };
+  assert.equal(afterExpired.status, "no_change", "expired-lease background retry settles cleanly");
+
+  // Test guest shared-bank promotion returns pending immediately and runs processReport via waitUntil.
+  const guestReportId = crypto.randomUUID();
+  const promoAttempt = seedAttempt("learner-2", sharedQ4);
+  sqlite
+    .prepare(
+      `INSERT INTO finals_question_reports
+       (id,course,subject,question_id,reporter_id,attempt_id,based_on,category,status,lease,lease_until,detail,created_at,updated_at)
+       VALUES (?,'pharmacy-practice-iii','',?,'p2guest:abc',?,'original','wording','needs_owner',NULL,0,'Guest report',1,1)`,
+    )
+    .run(guestReportId, sharedQ4.id, crypto.randomUUID());
+  ouStub.expectedChoice = sharedQ4.answer ?? "A";
+  ouStub.existingRationaleSupported = true;
+  ouStub.calls = 0;
+  const promoTasks: Promise<unknown>[] = [];
+  const startPromo = performance.now();
+  const promoRes = await runWithWaitUntil(
+    (p) => promoTasks.push(p),
+    () =>
+      courseRoute.POST(
+        makeCoursePost("learner-2", {
+          action: "report-question",
+          attemptId: promoAttempt,
+          qid: sharedQ4.id,
+          category: "answer_key",
+        }),
+        { params: Promise.resolve({ course: "pharmacy-practice-iii" }) },
+      ),
+  );
+  const promoElapsedMs = performance.now() - startPromo;
+  const promoBody = (await promoRes.json()) as { id: string; status: string; detail: string | null };
+  assert.equal(promoRes.status, 200);
+  assert.equal(promoBody.id, guestReportId);
+  assert.equal(promoBody.status, "pending", "promoted guest report returns pending immediately");
+  assert.equal(promoBody.detail, null);
+  assert.ok(promoElapsedMs < Math.min(100, BENCHMARK_DELAY_MS / 2));
+  assert.equal(promoTasks.length, 1, "promoted guest report schedules processReport via waitUntil");
+  await Promise.all(promoTasks);
+  const afterPromo = sqlite
+    .prepare("SELECT status, reporter_id FROM finals_question_reports WHERE id=?")
+    .get(guestReportId) as { status: string; reporter_id: string };
+  assert.equal(afterPromo.reporter_id, "learner-2");
+  assert.equal(afterPromo.status, "no_change");
+
+  // Test unexpected rejection in processReport is caught & logged without unhandledRejection.
+  failNextLeaseClaim = true;
+  const errQuestion = { ...sharedQ1, id: `custom-err-${crypto.randomUUID()}` };
+  const errAttempt = seedAttempt("learner-err", errQuestion);
+  const errTasks: Promise<unknown>[] = [];
+  const errRes = await runWithWaitUntil(
+    (p) => errTasks.push(p),
+    () =>
+      courseRoute.POST(
+        makeCoursePost("learner-err", {
+          action: "report-question",
+          attemptId: errAttempt,
+          qid: errQuestion.id,
+          category: "answer_key",
+        }),
+        { params: Promise.resolve({ course: "pharmacy-practice-iii" }) },
+      ),
+  );
+  assert.equal(errRes.status, 200);
+  assert.equal(errTasks.length, 1);
+  await Promise.all(errTasks);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(unhandledRejections.length, 0, "background failures must never produce unhandledRejection");
+  assert.ok(
+    warnings.some((entry) => entry.tag === "finals_question_report_background_failed"),
+    "background failures must be logged via console.warn",
+  );
+
+  // Test probeQuestionReport remains synchronous.
+  const allQuestions = [...(pp3Raw.drills ?? []), ...Object.values(pp3Raw.exams).flat()];
+  ouStub.resolveChoice = (stem) => allQuestions.find((q) => q.stem === stem)?.answer;
+  ouStub.existingRationaleSupported = false;
+  const probeStart = performance.now();
+  const probeResult = await probeQuestionReport("owner");
+  const probeElapsedMs = performance.now() - probeStart;
+  ouStub.resolveChoice = undefined;
+  assert.deepEqual(probeResult, { verified: true });
+  assert.ok(
+    probeElapsedMs >= BENCHMARK_DELAY_MS - 25,
+    `probeQuestionReport must remain synchronous (elapsed=${probeElapsedMs.toFixed(1)}ms, delay=${BENCHMARK_DELAY_MS}ms)`,
+  );
+
+  console.log(
+    `Verified async question reports via waitUntil (delay=${BENCHMARK_DELAY_MS}ms): report-question POST=${reportElapsedMs.toFixed(1)}ms, retry-question-report POST=${retryElapsedMs.toFixed(1)}ms, probe=${probeElapsedMs.toFixed(1)}ms.`,
+  );
+}
+
+try {
+  await runBenchmark();
+} finally {
+  process.off("unhandledRejection", onUnhandledRejection);
+  console.warn = originalWarn;
+  globalThis.fetch = originalFetch;
+  sqlite.close();
+}
