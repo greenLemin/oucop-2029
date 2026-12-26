@@ -106,6 +106,9 @@ jobs:
       - name: Verify unit suites
         run: npm run verify:unit
 
+      - name: Verify finals provider hardening
+        run: npx tsx scripts/verify-finals-provider-hardening.ts
+
       - name: Verify provider transport
         run: npx tsx scripts/verify-provider-transport.ts
 
