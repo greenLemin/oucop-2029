@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, ChevronDown, Clock, Info, Pause, Play, Sparkles } from "lucide-react";
+import { CircleCheck, Clock, Info, Pause, Play, Sparkles, TriangleAlert } from "lucide-react";
 import { courseApi } from "@/lib/finals/links";
-import { FEEDBACK_FIELD_LABEL, FEEDBACK_MODE_OPTIONS } from "@/lib/finals/feedback-mode";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
+import { canCalculateForSelection, type CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import type { CustomFocus, CustomSettings, CustomSummary, LeaseOwner } from "@/lib/finals/custom-types";
 import type { Attempt, DocumentSummary, Objective } from "@/lib/finals/types";
@@ -12,16 +12,17 @@ import { attemptLink, dateLabel, getData, isTransientRequestError, messageFrom, 
 import { ConfirmDialog, RenameDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
 import { ExamBlueprint } from "./ExamBlueprint";
-import { ExamBuilderControls } from "./ExamBuilderControls";
+import { ExamBuilderControls, ExamSettingsDisclosure } from "./ExamBuilderControls";
 import { ReplaceQuestionDialog, SavedExamMenu, type SavedExamMenuItem } from "./SavedExamActions";
 
 type Library = {
-  exams: CustomSummary[]; more: boolean; calculationObjectives: string[]; generationReady: boolean;
+  exams: CustomSummary[]; more: boolean; calculationObjectives: string[];
+  calculationTemplates?: CalculationTemplateCapability[];
+  generationReady: boolean;
   corpusReady: boolean; generationMode: "grounded" | "hybrid"; generationIssue?: string;
 };
 type Form = { title: string; total: string; multipleChoice: string; calculations: string; scope: CustomFocus["kind"]; ids: string[]; mode: CustomSettings["mode"]; minutes: string };
 const blank: Form = { title: "", total: "5", multipleChoice: "5", calculations: "0", scope: "all", ids: [], mode: "study", minutes: "" };
-const timeOptions = [15, 30, 45, 60, 75, 90, 100, 120, 180, 240];
 const resumeTime = new Intl.DateTimeFormat(undefined, {
   month: "short", day: "numeric", hour: "numeric", minute: "numeric",
 });
@@ -56,7 +57,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const [extras, setExtras] = useState<Pick<CustomSettings, "difficulty" | "documentIds" | "preset">>({});
   const [coverage, setCoverage] = useState<{ id: string; answered: number; correct: number }[]>([]);
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some((item) => item.id === id)) setForm((current) => ({ ...current, scope: "objectives", ids: [id] })); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
-  useEffect(() => { void getData<{ coverage: { id: string; answered: number; correct: number }[] }>(course, { view: "review" }).then((result) => setCoverage(result.coverage)).catch(() => {}); }, [course]);
+  useEffect(() => { void getData<{ coverage: { id: string; answered: number; correct: number }[] }>(course, { view: "coverage" }).then((result) => setCoverage(result.coverage)).catch(() => {}); }, [course]);
   const [active, setActive] = useState<{ id: string; revision: number }>();
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState<string>();
@@ -81,11 +82,14 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const stalledWaiting = stalledRetryAt !== undefined && stalledRetryAt > now;
   const focus: CustomFocus = form.scope === "all" ? { kind: "all" } : { kind: form.scope, ids: form.ids };
   const selection = selectedObjectives(objectives, focus);
-  const canCalculate = selection.some(({ id }) => library?.calculationObjectives.includes(id));
+  const selectedIds = selection.map(({ id }) => id);
+  const canCalculateWithoutDocuments = !customOnly && canCalculateForSelection(selectedIds, library);
+  const canCalculate = !customOnly && canCalculateForSelection(selectedIds, library, extras.documentIds);
   const rawTotal = Math.max(1, Number(form.total) || 1);
   const { questionLimit: limit } = buildLimits(selection, customOnly);
   const total = Math.max(1, Math.min(rawTotal, limit));
-  const calculations = Math.min(Math.max(0, Number(form.calculations) || 0), total);
+  const requestedCalculations = Math.min(Math.max(0, Number(form.calculations) || 0), total);
+  const calculations = canCalculate ? requestedCalculations : 0;
   const multipleChoice = Math.max(0, total - calculations);
   const typesMatch = multipleChoice + calculations === total;
   const ready = created && library?.exams.find(({ id, status }) => id === created && status === "ready");
@@ -349,21 +353,59 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
         {onPremade && <button type="button" className="inline-action" onClick={onPremade}>Open premade exams</button>}
       </Notice>}
       {library?.generationReady !== false && <form className="form-stack ai-form" onSubmit={(event) => { event.preventDefault(); void create(); }}>
-        <ExamBlueprint course={course} documents={documents} coverage={coverage} objectives={objectives} total={total} calculations={calculations} settings={{ ...extras, total, multipleChoice, calculations, focus, mode: form.mode, ...(form.minutes ? { minutes: Number(form.minutes) } : {}) }} onChange={(next) => { setExtras({ preset: next.preset, difficulty: next.difficulty, documentIds: next.documentIds }); setForm((current) => ({ ...current, total: String(next.total), multipleChoice: String(next.multipleChoice), calculations: String(next.calculations), scope: next.focus.kind, ids: next.focus.kind === "all" ? [] : next.focus.ids, mode: next.mode, minutes: next.minutes ? String(next.minutes) : "" })); formId.current = undefined; }} />
-        <ExamBuilderControls
+        <ExamBlueprint
+          course={course}
+          coverage={coverage}
           objectives={objectives}
+          settings={{ ...extras, total, multipleChoice, calculations, focus, mode: form.mode, ...(form.minutes ? { minutes: Number(form.minutes) } : {}) }}
+          onChange={(next) => {
+            setExtras({ preset: next.preset, difficulty: next.difficulty, documentIds: next.documentIds });
+            setForm((current) => ({
+              ...current,
+              total: String(next.total),
+              multipleChoice: String(next.multipleChoice),
+              calculations: String(next.calculations),
+              scope: next.focus.kind,
+              ids: next.focus.kind === "all" ? [] : next.focus.ids,
+              mode: next.mode,
+              minutes: next.minutes ? String(next.minutes) : "",
+            }));
+            formId.current = undefined;
+          }}
+        />
+        <ExamBuilderControls
+          course={course}
+          objectives={objectives}
+          documents={documents}
           scope={form.scope}
           ids={form.ids}
+          documentIds={extras.documentIds ?? []}
           total={total}
           calculations={calculations}
+          difficulty={extras.difficulty ?? "mixed"}
           limit={limit}
-          showCalculations={!customOnly && (canCalculate || calculations > 0)}
+          showCalculations={!customOnly && canCalculate}
           onScopeChange={(nextScope) => {
             markCustomPreset();
             setForm((current) => ({ ...current, scope: nextScope, ids: [] }));
             formId.current = undefined;
           }}
           onToggleId={toggle}
+          onToggleDocument={(docId) => {
+            setExtras((current) => {
+              const before = current.documentIds ?? [];
+              const nextDocs = before.includes(docId)
+                ? before.filter((id) => id !== docId)
+                : [...before, docId];
+              return { ...current, preset: "custom", documentIds: nextDocs.length ? nextDocs : undefined };
+            });
+            formId.current = undefined;
+          }}
+          onClearFilters={() => {
+            setExtras((current) => ({ ...current, preset: "custom", documentIds: undefined }));
+            setForm((current) => ({ ...current, scope: "all", ids: [] }));
+            formId.current = undefined;
+          }}
           onTotalChange={(nextTotal) => {
             markCustomPreset();
             setForm((current) => {
@@ -390,26 +432,36 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             });
             formId.current = undefined;
           }}
+          onDifficultyChange={(nextDifficulty) => {
+            setExtras((current) => ({ ...current, preset: "custom", difficulty: nextDifficulty }));
+            formId.current = undefined;
+          }}
         />
-        {library && calculations > 0 && !canCalculate && selection.length > 0 &&
-          <p className="muted" style={{ fontSize: ".86rem" }}>This focus has no calculation problems yet. Adjust your selection or mix.</p>}
-        <details className="builder-options">
-          <summary>
-            <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
-            Exam settings
-          </summary>
-          <div className="form-stack">
-            <label className="field">Exam title <input maxLength={80} value={form.title} placeholder="Optional" onChange={(event) => change("title", event.target.value)} /></label>
-            <div className="form-pair">
-              <label className="field">{FEEDBACK_FIELD_LABEL} <select value={form.mode} onChange={(event) => { markCustomPreset(); change("mode", event.target.value === "study" ? "study" : "exam"); }}>
-                {FEEDBACK_MODE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-              </select></label>
-              <label className="field">Timer <select value={form.minutes} onChange={(event) => { markCustomPreset(); change("minutes", event.target.value); }}>
-                <option value="">Untimed</option>{timeOptions.map((value) => <option value={value} key={value}>{value} minutes</option>)}
-              </select></label>
-            </div>
-          </div>
-        </details>
+        {library && !canCalculate && selection.length > 0 && (
+          extras.documentIds?.length && canCalculateWithoutDocuments ? (
+            <p className="muted" style={{ fontSize: ".86rem" }}>
+              Selected document filters exclude all calculation formulas. Clear filters or include calculation source documents to add calculations.
+            </p>
+          ) : requestedCalculations > 0 ? (
+            <p className="muted" style={{ fontSize: ".86rem" }}>
+              This focus has no calculation problems yet. Adjust your selection or mix.
+            </p>
+          ) : null
+        )}
+        <ExamSettingsDisclosure
+          title={form.title}
+          mode={form.mode}
+          minutes={form.minutes}
+          onTitleChange={(nextTitle) => change("title", nextTitle)}
+          onModeChange={(nextMode) => {
+            markCustomPreset();
+            change("mode", nextMode);
+          }}
+          onMinutesChange={(nextMinutes) => {
+            markCustomPreset();
+            change("minutes", nextMinutes);
+          }}
+        />
         {invalid && !typesMatch && <Notice error>Set the question counts so they add up to your total.</Notice>}
         {invalid && !selection.length && <Notice error>Choose at least one lecture or objective.</Notice>}
         <div className="custom-actions">
@@ -461,7 +513,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
               )}
               {leaseStatus === "other" && (
                 <div className="ai-lease-notice other">
-                  <AlertTriangle size={16} aria-hidden="true" />
+                  <TriangleAlert size={16} aria-hidden="true" />
                   <span>Another tab is updating this exam. Checking saved progress…</span>
                 </div>
               )}
@@ -469,7 +521,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           );
         })() : ready ? (
           <p className="ai-progress" style={{ color: "var(--good)" }}>
-            <CheckCircle2 size={15} aria-hidden="true" />
+            <CircleCheck size={15} aria-hidden="true" />
             {ready.title} is ready to start.
           </p>
         ) : null}
@@ -532,20 +584,6 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             disabled: Boolean(busy),
           });
         }
-        if (row.latestSubmittedAttemptId) {
-          menuItems.push({
-            key: "result",
-            label: "View result",
-            href: attemptLink(course, row.latestSubmittedAttemptId),
-          });
-        }
-        if (row.status !== "ready" && row.readyCount > 0) {
-          menuItems.push({
-            key: "shorten",
-            label: `Keep ${row.readyCount} generated ${row.readyCount === 1 ? "question" : "questions"}`,
-            disabled: Boolean(busy || active),
-          });
-        }
         if (library.generationReady) {
           menuItems.push({
             key: "copy",
@@ -555,7 +593,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
         if (row.status === "ready" && library.generationReady) {
           menuItems.push({
             key: "replace",
-            label: "Replace a question",
+            label: "Replace a question…",
             disabled: Boolean(busy || active),
           });
         }
@@ -592,7 +630,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
                   )
                 ) : (
                   <span className="status-tag correct">
-                    <CheckCircle2 size={12} aria-hidden="true" />
+                    <CircleCheck size={12} aria-hidden="true" />
                     Ready
                   </span>
                 )}
@@ -616,6 +654,20 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
               {waiting && <p className="muted">{active?.id === row.id ? "Retrying automatically around " : "Retry available around "} <time dateTime={new Date(retryAt).toISOString()}>{resumeTime.format(retryAt)}</time>.</p>}
             </div>
             <div className="saved-exam-actions">
+              {row.status === "ready" && row.latestSubmittedAttemptId ? (
+                <a className="saved-exam-secondary-link" href={attemptLink(course, row.latestSubmittedAttemptId)}>
+                  View result
+                </a>
+              ) : row.status !== "ready" && active?.id !== row.id && row.readyCount > 0 ? (
+                <button
+                  className="button secondary small"
+                  type="button"
+                  disabled={Boolean(busy || active)}
+                  onClick={() => void copyAction(row, "shorten")}
+                >
+                  Keep {row.readyCount} generated {row.readyCount === 1 ? "question" : "questions"}
+                </button>
+              ) : null}
               {row.status === "ready" ? (
                 row.openAttemptId ? (
                   <a className="button primary small" href={attemptLink(course, row.openAttemptId)}>Resume</a>
@@ -626,7 +678,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
                   </button>
                 )
               ) : active?.id === row.id ? (
-                <button className="button secondary" type="button" disabled={Boolean(busy)} onClick={() => void manage(row, "pause")}>
+                <button className="button secondary small" type="button" disabled={Boolean(busy)} onClick={() => void manage(row, "pause")}>
                   <Pause size={14} aria-hidden="true" />
                   Pause
                 </button>
@@ -641,7 +693,6 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
                 items={menuItems}
                 onSelect={(key) => {
                   if (key === "retake") void manage(row, "start");
-                  else if (key === "shorten") void copyAction(row, "shorten");
                   else if (key === "copy") prepareCopy(row);
                   else if (key === "replace") setReplacing(row);
                   else if (key === "rename") setRename({ id: row.id, title: row.title });

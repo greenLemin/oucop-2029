@@ -3,20 +3,20 @@
 const currentTimestamp = () => Date.now();
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, ChevronDown, Clock, Info, Pause, Play, Sparkles } from "lucide-react";
+import { CircleCheck, Clock, Info, Pause, Play, Sparkles, TriangleAlert } from "lucide-react";
 import type { DocumentSummary, Objective, Question } from "@/lib/finals/types";
 import type { CustomFocus, CustomSettings, LeaseOwner, ProviderProgress } from "@/lib/finals/custom-types";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
+import { canCalculateForSelection, type CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import { courseApi } from "@/lib/finals/links";
-import { FEEDBACK_FIELD_LABEL, FEEDBACK_MODE_OPTIONS } from "@/lib/finals/feedback-mode";
 import { listGuestAI, getGuestAI, putGuestAI, deleteGuestAI, saveGuestAIResponse, setGuestAIManualPause, guestAILease, type GuestAIRecord } from "@/lib/finals/guest-store";
 import { isObservableGuestDraft, observeGuestDraftOnce, runWithGuestBuildLock } from "./guest-ai-lock";
 import { isTransientRequestError, requestError } from "./client";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Notice } from "./Shared";
 import { ExamBlueprint } from "./ExamBlueprint";
-import { ExamBuilderControls } from "./ExamBuilderControls";
+import { ExamBuilderControls, ExamSettingsDisclosure } from "./ExamBuilderControls";
 import { ReplaceQuestionDialog, SavedExamMenu, type SavedExamMenuItem } from "./SavedExamActions";
 
 type Build = {
@@ -30,6 +30,7 @@ type ApiResult = { id?: string; continuation?: string; build: Build; artifact?: 
 type Availability = {
   available: boolean; generationReady: boolean; corpusReady: boolean;
   generationMode: "grounded" | "hybrid"; calculationObjectives?: string[];
+  calculationTemplates?: CalculationTemplateCapability[];
 };
 
 const endpoint = (course: string) => courseApi(course) + "/guest-ai";
@@ -139,8 +140,9 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
   const selected = useMemo(() => selectedObjectives(objectives, focus), [objectives, focus]);
   const { questionLimit } = buildLimits(selected, customOnly);
   const selectionValid = selected.length > 0 && (scope === "all" || focusIds.length > 0);
-  const calculationObjectives = availability?.calculationObjectives ?? [];
-  const canCalculate = !customOnly && selected.some(({ id }) => calculationObjectives.includes(id));
+  const selectedIds = useMemo(() => selected.map(({ id }) => id), [selected]);
+  const canCalculateWithoutDocuments = !customOnly && canCalculateForSelection(selectedIds, availability);
+  const canCalculate = !customOnly && canCalculateForSelection(selectedIds, availability, extras.documentIds);
   const boundedTotal = Math.max(1, Math.min(total, questionLimit));
   const effectiveCalculations = canCalculate ? Math.max(0, Math.min(calculations, boundedTotal)) : 0;
   const currentRef = useRef<GuestAIRecord | undefined>(undefined);
@@ -469,7 +471,8 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
     setScope(settings.focus.kind); setFocusIds(settings.focus.kind === "all" ? [] : settings.focus.ids);
     setMode(settings.mode); setMinutes(settings.minutes ? String(settings.minutes) : "");
     setExtras({ preset: settings.preset, difficulty: settings.difficulty, documentIds: settings.documentIds });
-    document.getElementById("guest-ai-title")?.scrollIntoView({ behavior: "smooth" });
+    const reducedMotion = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    document.getElementById("guest-ai-title")?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth" });
   };
 
   const launch = async (row: GuestAIRecord) => {
@@ -529,13 +532,31 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
         Some course materials are unavailable. New exams use verified course sources only and may pause if evidence is missing. You can continue saved work.
       </Notice>}
       {availability?.available && <div className="form-stack ai-form">
-        <ExamBlueprint course={course} documents={documents} coverage={coverage} objectives={objectives} total={boundedTotal} calculations={effectiveCalculations} settings={{ ...extras, total: boundedTotal, multipleChoice: boundedTotal - effectiveCalculations, calculations: effectiveCalculations, focus, mode, ...(minutes ? { minutes: Number(minutes) } : {}) }} onChange={(next) => { setExtras({ preset: next.preset, difficulty: next.difficulty, documentIds: next.documentIds }); setTotal(next.total); setCalculations(next.calculations); setScope(next.focus.kind); setFocusIds(next.focus.kind === "all" ? [] : next.focus.ids); setMode(next.mode); setMinutes(next.minutes ? String(next.minutes) : ""); }} />
-        <ExamBuilderControls
+        <ExamBlueprint
+          course={course}
+          coverage={coverage}
           objectives={objectives}
+          settings={{ ...extras, total: boundedTotal, multipleChoice: boundedTotal - effectiveCalculations, calculations: effectiveCalculations, focus, mode, ...(minutes ? { minutes: Number(minutes) } : {}) }}
+          onChange={(next) => {
+            setExtras({ preset: next.preset, difficulty: next.difficulty, documentIds: next.documentIds });
+            setTotal(next.total);
+            setCalculations(next.calculations);
+            setScope(next.focus.kind);
+            setFocusIds(next.focus.kind === "all" ? [] : next.focus.ids);
+            setMode(next.mode);
+            setMinutes(next.minutes ? String(next.minutes) : "");
+          }}
+        />
+        <ExamBuilderControls
+          course={course}
+          objectives={objectives}
+          documents={documents}
           scope={scope}
           ids={focusIds}
+          documentIds={extras.documentIds ?? []}
           total={boundedTotal}
           calculations={effectiveCalculations}
+          difficulty={extras.difficulty ?? "mixed"}
           limit={questionLimit}
           showCalculations={canCalculate}
           onScopeChange={(nextScope) => {
@@ -544,6 +565,20 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
             setFocusIds([]);
           }}
           onToggleId={toggleFocus}
+          onToggleDocument={(docId) => {
+            setExtras((current) => {
+              const before = current.documentIds ?? [];
+              const nextDocs = before.includes(docId)
+                ? before.filter((id) => id !== docId)
+                : [...before, docId];
+              return { ...current, preset: "custom", documentIds: nextDocs.length ? nextDocs : undefined };
+            });
+          }}
+          onClearFilters={() => {
+            setExtras((current) => ({ ...current, preset: "custom", documentIds: undefined }));
+            setScope("all");
+            setFocusIds([]);
+          }}
           onTotalChange={(nextTotal) => {
             markCustomPreset();
             setTotal(nextTotal);
@@ -553,31 +588,42 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
             markCustomPreset();
             setCalculations(nextCalc);
           }}
+          onDifficultyChange={(nextDifficulty) => {
+            setExtras((current) => ({ ...current, preset: "custom", difficulty: nextDifficulty }));
+          }}
         />
-        <details className="builder-options">
-          <summary>
-            <ChevronDown size={15} className="accordion-chevron" aria-hidden="true" />
-            Exam settings
-          </summary>
-          <div className="form-stack">
-            <label className="field">Exam title<input maxLength={80} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="AI practice exam" /></label>
-            <div className="form-pair">
-              <label className="field">{FEEDBACK_FIELD_LABEL}<select value={mode} onChange={(event) => { markCustomPreset(); setMode(event.target.value === "study" ? "study" : "exam"); }}>
-                {FEEDBACK_MODE_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-              </select></label>
-              <label className="field">Timer<select value={minutes} onChange={(event) => { markCustomPreset(); setMinutes(event.target.value); }}>
-                <option value="">Untimed</option>{[15, 30, 45, 60, 75, 90, 100, 120, 180, 240].map((value) => <option key={value} value={value}>{value} minutes</option>)}
-              </select></label>
-            </div>
-          </div>
-        </details>
+        {availability && !canCalculate && selected.length > 0 && (
+          extras.documentIds?.length && canCalculateWithoutDocuments ? (
+            <p className="muted" style={{ fontSize: ".86rem" }}>
+              Selected document filters exclude all calculation formulas. Clear filters or include calculation source documents to add calculations.
+            </p>
+          ) : calculations > 0 ? (
+            <p className="muted" style={{ fontSize: ".86rem" }}>
+              This focus has no calculation problems yet. Adjust your selection or mix.
+            </p>
+          ) : null
+        )}
+        <ExamSettingsDisclosure
+          title={title}
+          mode={mode}
+          minutes={minutes}
+          onTitleChange={setTitle}
+          onModeChange={(nextMode) => {
+            markCustomPreset();
+            setMode(nextMode);
+          }}
+          onMinutesChange={(nextMinutes) => {
+            markCustomPreset();
+            setMinutes(nextMinutes);
+          }}
+        />
         <div className="custom-actions">
           <button className="button primary" type="button" disabled={Boolean(busy) || Boolean(activeId) || !selectionValid} onClick={() => void create()}>{busy === "create" ? "Starting…" : "Generate exam"}</button>
         </div>
       </div>}
       <div role="status" aria-live="polite" aria-atomic="true">
         {!current && recent && recentBuild && <p className="ai-progress">
-          {recentBuild.status === "ready" && <CheckCircle2 size={15} aria-hidden="true" />}
+          {recentBuild.status === "ready" && <CircleCheck size={15} aria-hidden="true" />}
           {recentBuild.readyCount} of {recentBuild.settings.total} questions ready ·{" "}
           {recentBuild.status === "ready" ? "Ready to start." : recentBuild.status === "paused"
             ? recentRetryAt !== undefined && recentRetryAt > clock ? "Retry will unlock shortly." : "Saved. Retry from the draft below."
@@ -629,7 +675,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               )}
               {leaseStatus === "other" && (
                 <div className="ai-lease-notice other">
-                  <AlertTriangle size={16} aria-hidden="true" />
+                  <TriangleAlert size={16} aria-hidden="true" />
                   <span>Another tab is updating this build. Checking saved progress…</span>
                 </div>
               )}
@@ -697,23 +743,14 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
           });
           menuItems.push({
             key: "replace",
-            label: "Replace a question",
+            label: "Replace a question…",
             disabled: Boolean(busy || activeId),
           });
-        } else {
-          if (build && build.status !== "ready" && count > 0 && row.continuation) {
-            menuItems.push({
-              key: "shorten",
-              label: `Keep ${count} generated ${count === 1 ? "question" : "questions"}`,
-              disabled: Boolean(busy || activeId),
-            });
-          }
-          if (rowSettings) {
-            menuItems.push({
-              key: "copy",
-              label: "Copy settings",
-            });
-          }
+        } else if (rowSettings) {
+          menuItems.push({
+            key: "copy",
+            label: "Copy settings",
+          });
         }
         menuItems.push({
           key: "delete",
@@ -731,7 +768,7 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               <div className="saved-exam-title">
                 <strong>{row.title}</strong>
                 {build?.status === "ready" ? (
-                  <span className="status-tag correct"><CheckCircle2 size={12} aria-hidden="true" />Ready</span>
+                  <span className="status-tag correct"><CircleCheck size={12} aria-hidden="true" />Ready</span>
                 ) : build ? (
                   running ? (
                     <span className="status-tag building"><span className="status-dot" aria-hidden="true" />Building</span>
@@ -764,6 +801,16 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
               </> : <p className="muted">Saved draft · {row.lastError || row.status}</p>}
             </div>
             <div className="saved-exam-actions">
+              {build && build.status !== "ready" && !running && count > 0 && row.continuation ? (
+                <button
+                  className="button secondary small"
+                  type="button"
+                  disabled={Boolean(busy || activeId)}
+                  onClick={() => void copyAction(row, "shorten")}
+                >
+                  Keep {count} generated {count === 1 ? "question" : "questions"}
+                </button>
+              ) : null}
               {row.artifact ? (
                 <button className="button primary small" type="button" disabled={Boolean(launchingId)} onClick={() => void launch(row)}>
                   <Play size={14} aria-hidden="true" />
@@ -771,24 +818,26 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
                 </button>
               ) : build?.status === "building" ? (
                 running ? (
-                  <button className="button secondary" type="button" disabled={pausingId === row.id} onClick={() => void pauseBuild(row)}>
+                  <button className="button secondary small" type="button" disabled={pausingId === row.id} onClick={() => void pauseBuild(row)}>
                     <Pause size={14} aria-hidden="true" />
                     {pausingId === row.id ? "Pausing…" : "Pause"}
                   </button>
                 ) : (
                   <button className="button primary small" type="button" disabled={Boolean(busy || activeId) || waiting || !availability?.available} onClick={() => void resume(row)}>
-                    {waiting ? "Waiting…" : "Continue"}
+                    {!waiting && <Play size={14} aria-hidden="true" />}
+                    {waiting ? "Waiting…" : "Resume build"}
                   </button>
                 )
               ) : build?.status === "paused" ? (
                 running ? (
-                  <button className="button secondary" type="button" onClick={() => void pauseBuild(row)}>
+                  <button className="button secondary small" type="button" onClick={() => void pauseBuild(row)}>
                     <Pause size={14} aria-hidden="true" />
                     Pause
                   </button>
                 ) : (
                   <button className="button primary small" type="button" disabled={Boolean(busy || activeId) || waiting || !availability?.available} onClick={() => void resume(row)}>
-                    {waiting ? "Waiting…" : "Retry"}
+                    {!waiting && <Play size={14} aria-hidden="true" />}
+                    {waiting ? "Waiting…" : "Resume build"}
                   </button>
                 )
               ) : !row.continuation && Boolean(row.settings) ? (
@@ -802,7 +851,6 @@ export function GuestAIExams({ course, objectives, documents = [], coverage = []
                 onSelect={(key) => {
                   if (key === "fresh" || key === "copy") prepareCopy(row);
                   else if (key === "replace") setReplaceTarget(row);
-                  else if (key === "shorten") void copyAction(row, "shorten");
                   else if (key === "delete") setDeleteTarget(row);
                 }}
               />

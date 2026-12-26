@@ -24,6 +24,43 @@ function isTransientAuthError(error: unknown): boolean {
   );
 }
 
+const APP_CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "media-src 'self' blob:",
+  "worker-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
+function withSecurityHeaders(response: Response): Response {
+  if (response.status === 101) return response;
+  const headers = new Headers(response.headers);
+  if (!headers.has("Content-Security-Policy")) {
+    headers.set("Content-Security-Policy", APP_CONTENT_SECURITY_POLICY);
+  }
+  if (!headers.has("X-Content-Type-Options")) {
+    headers.set("X-Content-Type-Options", "nosniff");
+  }
+  if (!headers.has("X-Frame-Options")) {
+    headers.set("X-Frame-Options", "DENY");
+  }
+  if (!headers.has("Referrer-Policy")) {
+    headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 function sessionCookies(headers: Headers, session?: Session) {
   for (const [key, value, ttl] of [
     ["access", session?.access_token, session?.expires_in],
@@ -54,7 +91,7 @@ function loginForm(message = "", status = 200) {
 
 const worker = {
   async fetch(request: Request, env: Cloudflare.Env, ctx: ExecutionContext) {
-    return runWithCatalogRequestScope(() => runWithExecutionContext(ctx, () => runWithSubrequestBudget(async () => {
+    return runWithCatalogRequestScope(() => runWithExecutionContext(ctx, () => runWithSubrequestBudget(async () => withSecurityHeaders(await (async () => {
     const url = new URL(request.url);
     const cookie = request.headers.get("cookie") || "";
     const refresh = cookie.match(/(?:^|;\s*)oucop_refresh=([^;]+)/)?.[1];
@@ -77,26 +114,67 @@ const worker = {
         "Cache-Control": "no-store",
       });
       if (url.pathname === "/signout") {
-        const method = request.method.toUpperCase();
-        const origin = request.headers.get("origin");
-        const fetchSite = request.headers.get("sec-fetch-site");
-        if (
-          (method !== "GET" && method !== "POST") ||
-          (origin !== null && origin !== url.origin) ||
-          (fetchSite !== null &&
-            fetchSite !== "same-origin" &&
-            fetchSite !== "none") ||
-          (method === "POST" && origin === null && fetchSite === null)
-        )
-          return new Response(null, { status: 403 });
+        if (request.method.toUpperCase() !== "POST") {
+          return new Response(null, {
+            status: 405,
+            headers: {
+              Allow: "POST",
+              "Cache-Control": "no-store",
+            },
+          });
+        }
+        if (request.headers.get("origin") !== url.origin) {
+          return new Response(null, {
+            status: 403,
+            headers: { "Cache-Control": "no-store" },
+          });
+        }
         const access = cookie.match(/(?:^|;\s*)oucop_access=([^;]+)/)?.[1];
-        if (access) {
+        if (access || refresh) {
           try {
-            await auth().admin.signOut(access, "local");
+            const client = auth();
+            let revoked = false;
+            if (access) {
+              try {
+                const { error } = await client.admin.signOut(access, "local");
+                revoked = !error;
+              } catch (error) {
+                console.error("worker_signout_exception", {
+                  name: error instanceof Error ? error.name : "Unknown",
+                });
+                // Access-token sign-out threw; fall back to refreshSession below.
+              }
+            }
+            if (!revoked && refresh) {
+              try {
+                const { data } = await client.refreshSession({
+                  refresh_token: refresh,
+                });
+                if (data.session?.access_token) {
+                  try {
+                    await client.admin.signOut(
+                      data.session.access_token,
+                      "local",
+                    );
+                  } catch (error) {
+                    console.error("worker_signout_exception", {
+                      name: error instanceof Error ? error.name : "Unknown",
+                    });
+                    // Best-effort revocation of refreshed token.
+                  }
+                }
+              } catch (error) {
+                console.error("worker_signout_exception", {
+                  name: error instanceof Error ? error.name : "Unknown",
+                });
+                // Best-effort revocation; always clear local cookies below.
+              }
+            }
           } catch (error) {
             console.error("worker_signout_exception", {
               name: error instanceof Error ? error.name : "Unknown",
             });
+            // Best-effort revocation; always clear local cookies below.
           }
         }
         sessionCookies(headers);
@@ -204,7 +282,7 @@ const worker = {
     const updated = new Response(response.body, response);
     sessionCookies(updated.headers, session);
     return updated;
-    })));
+    })()))));
   },
   async scheduled(
     controller: ScheduledController,

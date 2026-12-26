@@ -13,13 +13,14 @@ import {
   type RefObject,
 } from "react";
 import {
-  AlertCircle,
   ArrowLeftRight,
   ChevronLeft,
   ChevronRight,
+  CircleAlert,
   Download,
   ExternalLink,
   FileText,
+  RotateCw,
   X,
 } from "lucide-react";
 import {
@@ -39,10 +40,8 @@ import {
   type CitationTab,
   type DocumentTotalState,
 } from "@/lib/finals/citation-navigation";
-import {
-  getVisibleFocusableElements,
-  resolveNextTrapFocusIndex,
-} from "@/hooks/use-modal-focus-trap";
+import { wrapModalTabFocus } from "@/hooks/use-modal-focus-trap";
+import { useNativeDialog } from "@/hooks/use-native-dialog";
 import { courseApi, sourceLink } from "@/lib/finals/links";
 import {
   CitationDrawerContext,
@@ -99,19 +98,6 @@ function hasOpenTopLayer() {
   }
 }
 
-function outsideDialog(
-  event: { clientX: number; clientY: number },
-  dialog: HTMLDialogElement,
-) {
-  const rect = dialog.getBoundingClientRect();
-  return (
-    event.clientX < rect.left ||
-    event.clientX > rect.right ||
-    event.clientY < rect.top ||
-    event.clientY > rect.bottom
-  );
-}
-
 function MobileCitationDialog({
   onClose,
   initialFocusRef,
@@ -121,40 +107,17 @@ function MobileCitationDialog({
   initialFocusRef: RefObject<HTMLButtonElement | null>;
   children: ReactNode;
 }) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const pointerDownOutside = useRef(false);
+  const { dialogRef, dialogHandlers } = useNativeDialog({
+    open: true,
+    onClose,
+    preventCancel: true,
+  });
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (!dialog.open) dialog.showModal();
     const initial = initialFocusRef.current;
-    if (initial && dialog.contains(initial)) initial.focus();
-  }, [initialFocusRef]);
-
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
-    if (event.key !== "Tab" || event.defaultPrevented) return;
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const focusables = getVisibleFocusableElements(dialog);
-    if (focusables.length === 0) {
-      event.preventDefault();
-      dialog.focus();
-      return;
-    }
-    const activeElement = document.activeElement as HTMLElement | null;
-    const currentIndex =
-      activeElement && dialog.contains(activeElement) ? focusables.indexOf(activeElement) : -1;
-    const wrapIndex = resolveNextTrapFocusIndex(
-      currentIndex,
-      focusables.length,
-      event.shiftKey,
-    );
-    if (wrapIndex !== null) {
-      event.preventDefault();
-      focusables[wrapIndex]?.focus();
-    }
-  };
+    if (dialog && initial && dialog.contains(initial)) initial.focus();
+  }, [dialogRef, initialFocusRef]);
 
   return (
     <dialog
@@ -164,30 +127,10 @@ function MobileCitationDialog({
       aria-labelledby="citation-drawer-title"
       closedby="any"
       tabIndex={-1}
-      onKeyDown={handleKeyDown}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
+      onKeyDown={(event) => {
+        wrapModalTabFocus(event, dialogRef.current);
       }}
-      onClose={onClose}
-      onPointerDown={(event) => {
-        const dialog = dialogRef.current;
-        pointerDownOutside.current = Boolean(
-          dialog && dialog.open && outsideDialog(event, dialog),
-        );
-      }}
-      onClick={(event) => {
-        const dialog = dialogRef.current;
-        if (
-          dialog &&
-          dialog.open &&
-          pointerDownOutside.current &&
-          outsideDialog(event, dialog)
-        ) {
-          onClose();
-        }
-        pointerDownOutside.current = false;
-      }}
+      {...dialogHandlers}
     >
       {children}
     </dialog>
@@ -235,6 +178,8 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
   const [zoom, setZoom] = useState(100);
   const [drawerWidthPct, setDrawerWidthPct] = useState(DEFAULT_DRAWER_WIDTH_PCT);
   const [widthAnnouncement, setWidthAnnouncement] = useState("");
+  const [retryToken, setRetryToken] = useState(0);
+  const [pageTextRetryKey, setPageTextRetryKey] = useState(0);
   const [pdfUnavailable, setPdfUnavailable] = useState<{
     key: string;
     message: string;
@@ -340,6 +285,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
 
   // Fetch indexed CoursePage text for Page text tab and 404 fallback
   useEffect(() => {
+    void pageTextRetryKey;
     if (!activeCitation) return;
     const controller = new AbortController();
     const requestDocKey = `${activeCitation.course}::${activeCitation.documentId}`;
@@ -391,7 +337,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
       });
 
     return () => controller.abort();
-  }, [activeCitation, currentPage]);
+  }, [activeCitation, currentPage, pageTextRetryKey]);
 
   const goToPage = useCallback(
     (next: number) => {
@@ -416,6 +362,30 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
     },
     [docKey],
   );
+
+  const handleRetryPdf = useCallback(() => {
+    setPdfUnavailable(null);
+    setRetryToken((token) => token + 1);
+    setTab("pdf");
+    window.requestAnimationFrame(() => {
+      pdfTabRef.current?.focus();
+    });
+  }, []);
+
+  const handleRetryPageText = useCallback(() => {
+    setPageTextState(null);
+    setPageTextRetryKey((key) => key + 1);
+    window.requestAnimationFrame(() => {
+      textTabRef.current?.focus();
+    });
+  }, []);
+
+  const handleSwitchToPageText = useCallback(() => {
+    setTab("text");
+    window.requestAnimationFrame(() => {
+      textTabRef.current?.focus();
+    });
+  }, []);
 
   const handleTotalPages = useCallback(
     (total: number) => {
@@ -568,7 +538,18 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
               download
               className={styles.iconAction}
               aria-label={`Download ${resolvedTitle}`}
-              title="Download PDF"
+              aria-disabled={activePdfUnavailable ? true : undefined}
+              aria-describedby={
+                activePdfUnavailable ? "citation-pdf-recovery-notice" : undefined
+              }
+              title={
+                activePdfUnavailable
+                  ? "Download unavailable — PDF file is unavailable"
+                  : "Download PDF"
+              }
+              onClick={(event) => {
+                if (activePdfUnavailable) event.preventDefault();
+              }}
             >
               <Download size={16} aria-hidden="true" />
             </a>
@@ -578,7 +559,18 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
               rel="noreferrer"
               className={styles.iconAction}
               aria-label={`Open ${resolvedTitle} in new tab`}
-              title="Open in new tab"
+              aria-disabled={activePdfUnavailable ? true : undefined}
+              aria-describedby={
+                activePdfUnavailable ? "citation-pdf-recovery-notice" : undefined
+              }
+              title={
+                activePdfUnavailable
+                  ? "Open in new tab unavailable — PDF file is unavailable"
+                  : "Open in new tab"
+              }
+              onClick={(event) => {
+                if (activePdfUnavailable) event.preventDefault();
+              }}
             >
               <ExternalLink size={16} aria-hidden="true" />
             </a>
@@ -680,9 +672,25 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
       {/* Document Stage */}
       <div className={styles.stage}>
         {activePdfUnavailable && (
-          <div className={styles.recoveryNotice} role="status">
-            <AlertCircle size={16} className={styles.recoveryIcon} aria-hidden="true" />
-            <span>{activePdfUnavailable.message}</span>
+          <div className={styles.recoveryNotice}>
+            <div
+              id="citation-pdf-recovery-notice"
+              className={styles.recoveryContent}
+              role="status"
+            >
+              <CircleAlert size={16} className={styles.recoveryIcon} aria-hidden="true" />
+              <span className={styles.recoveryMessage}>{activePdfUnavailable.message}</span>
+            </div>
+            <div className={styles.recoveryActions}>
+              <button
+                type="button"
+                className={styles.retryBtn}
+                onClick={handleRetryPdf}
+              >
+                <RotateCw size={14} aria-hidden="true" />
+                <span>Retry PDF</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -694,18 +702,31 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
           className={styles.pdfPanel}
         >
           {activePdfUnavailable ? (
-            <div className={styles.loadingState}>
-              Switch to <strong>Page text</strong> to read the indexed lecture slide.
+            <div className={styles.errorPanel}>
+              <p>
+                Switch to <strong>Page text</strong> to read the indexed lecture slide.
+              </p>
+              <div className={styles.errorPanelActions}>
+                <button
+                  type="button"
+                  className={styles.retryBtn}
+                  onClick={handleSwitchToPageText}
+                >
+                  View Page text
+                </button>
+              </div>
             </div>
           ) : (
             <PdfPageCanvas
               pdfUrl={pdfBaseUrl}
               page={currentPage}
               zoom={zoom}
+              retryToken={retryToken}
               documentTitle={resolvedTitle}
               totalPages={resolvedTotalPages}
               onTotalPages={handleTotalPages}
               onLoadError={handlePdfError}
+              onSwitchToPageText={handleSwitchToPageText}
             />
           )}
         </div>
@@ -726,7 +747,19 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
           {!activePageText ? (
             <p className={styles.textBody}>Loading indexed page text…</p>
           ) : activePageText.error ? (
-            <p className={styles.textBody}>{activePageText.error}</p>
+            <div className={styles.textErrorState}>
+              <p className={styles.textBody} role="alert">
+                {activePageText.error}
+              </p>
+              <button
+                type="button"
+                className={styles.retryBtn}
+                onClick={handleRetryPageText}
+              >
+                <RotateCw size={14} aria-hidden="true" />
+                <span>Retry</span>
+              </button>
+            </div>
           ) : activePageText.data?.text?.trim() ? (
             <pre className={styles.textBody}>
               <HighlightedPageText
@@ -808,6 +841,7 @@ export function CitationDrawerProvider({ children }: { children: ReactNode }) {
                 ref={desktopAsideRef}
                 tabIndex={-1}
                 aria-label="PDF verification drawer"
+                data-citation-drawer="true"
                 style={{ height: "100%", width: "100%" }}
               >
                 {drawerContent}
