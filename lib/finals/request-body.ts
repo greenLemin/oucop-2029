@@ -1,4 +1,5 @@
 import type { ZodType, ZodTypeDef } from "zod";
+import { readBoundedText } from "../bounded-body";
 import { FinalsError, isFinalsError } from "./errors";
 
 export interface ReadBoundedJsonOptions<T = unknown> {
@@ -32,33 +33,18 @@ export async function readBoundedJson<T>(
     invalidMessage = DEFAULT_INVALID_MESSAGE,
     schema,
   } = options;
-  const reader = request.body.getReader();
-  const decoder = new TextDecoder();
-  let body = "";
-  let size = 0;
+  const result = await readBoundedText(request, maxBytes);
+  if (!result.ok) {
+    if (result.status === 413) {
+      throw new FinalsError(tooLargeMessage, 413);
+    }
+    throw new FinalsError("This action needs a JSON request.", 415);
+  }
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > maxBytes) {
-        try {
-          await reader.cancel();
-        } catch {
-          // A failed cancel must not mask the 413 payload-too-large response.
-        }
-        throw new FinalsError(tooLargeMessage, 413);
-      }
-      body += decoder.decode(value, { stream: true });
-    }
-    try {
-      const parsed: unknown = JSON.parse(body + decoder.decode());
-      return schema ? schema.parse(parsed) : parsed;
-    } catch (error) {
-      if (isFinalsError(error)) throw error;
-      throw new FinalsError(invalidMessage, 400);
-    }
-  } finally {
-    reader.releaseLock();
+    const parsed: unknown = JSON.parse(result.text);
+    return schema ? schema.parse(parsed) : parsed;
+  } catch (error) {
+    if (isFinalsError(error)) throw error;
+    throw new FinalsError(invalidMessage, 400);
   }
 }
