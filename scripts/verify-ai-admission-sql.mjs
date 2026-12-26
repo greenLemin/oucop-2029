@@ -241,17 +241,29 @@ assert.ok(
   admit0013Sql.includes("finals_ai_rate_counters") && admit0013Sql.includes("finals_ai_active_counters"),
   "migration 0013 public.admit_ai_call must use atomic rate and active counter tables",
 );
-const cleanupLockPos = admit0013Sql.indexOf(
-  "from finals_ai_active_counters\n    where scope_key in ('anon-global', 'global')\n    order by scope_key\n    for update;",
+const periodicCleanupStart = admit0013Sql.indexOf("if v_bucket = 0 then");
+const periodicCleanupEnd = admit0013Sql.indexOf("-- Subtransaction ensures", periodicCleanupStart);
+assert.ok(
+  periodicCleanupStart > 0 && periodicCleanupEnd > periodicCleanupStart,
+  "migration 0013 must contain the periodic cleanup block before admission",
 );
-assert.ok(cleanupLockPos > 0, "migration 0013 cleanup must lock both active counter rows in deterministic order");
-const cleanupCounterDeletePos = admit0013Sql.indexOf(
-  "scope_key = 'global' or scope_key like 'global:%'",
-  cleanupLockPos,
+const periodicCleanupSql = admit0013Sql.slice(periodicCleanupStart, periodicCleanupEnd);
+assert.ok(
+  periodicCleanupSql.includes("delete from finals_ai_rate_counters"),
+  "periodic cleanup must prune expired rate counters",
 );
 assert.ok(
-  cleanupCounterDeletePos > cleanupLockPos,
-  "migration 0013 cleanup must lock counters before deleting counter-scoped active rows",
+  periodicCleanupSql.includes("scope_key <> 'global'"),
+  "periodic cleanup must prune expired non-counter active rows",
+);
+assert.ok(
+  !periodicCleanupSql.includes("finals_ai_active_counters"),
+  "periodic cleanup must not lock or recompute active counters",
+);
+assert.ok(
+  !periodicCleanupSql.includes("scope_key = 'global' or scope_key like 'global:%'") &&
+    !periodicCleanupSql.includes("scope_key = 'anon-global' or scope_key like 'anon-global:%'"),
+  "periodic cleanup must not partially delete counter-scoped active rows",
 );
 const release0013Start = migration0013Sql.indexOf("create or replace function public.release_ai_call");
 const release0013End = migration0013Sql.indexOf("revoke all on function public.release_ai_call");
@@ -690,20 +702,30 @@ if (!PGlite) {
     );
     assert.equal(afterGlobalDeny.length, 0, "global rate denial must roll back user rate counter");
 
-    // 5b. Periodic cleanup locks counters before deleting counter-scoped leases and
-    // reconciles both counters from live rows under locks (no undercount/double decrement).
+    // 5b. Periodic cleanup must NOT partially delete counter-scoped leases or
+    // recompute counters while expired rows remain: >200 expired counter rows and
+    // subsequent release_ai_call must never undercount global/anon-global counters.
     await pg.exec("truncate study.finals_ai_active, study.finals_ai_rate_counters, study.finals_ai_active_counters");
     await pg.exec(`
+      insert into study.finals_ai_active(call_id, scope_key, expires_at)
+      select
+        'cleanup-expired-global-' || g,
+        case when g % 2 = 0 then 'global' else 'global:3' end,
+        ${nowMs - 1000}
+      from generate_series(1, 205) as g;
+      insert into study.finals_ai_active(call_id, scope_key, expires_at)
+      select
+        'cleanup-expired-anon-' || g,
+        case when g % 2 = 0 then 'anon-global' else 'anon-global:2' end,
+        ${nowMs - 500}
+      from generate_series(1, 202) as g;
       insert into study.finals_ai_active(call_id, scope_key, expires_at) values
-        ('cleanup-expired-global', 'global', ${nowMs - 1000}),
-        ('cleanup-expired-stripe', 'global:3', ${nowMs - 500}),
-        ('cleanup-expired-anon', 'anon-global:2', ${nowMs - 500}),
         ('cleanup-live-global', 'global:1', ${nowMs + 60000}),
         ('cleanup-live-anon', 'anon-global', ${nowMs + 60000}),
         ('cleanup-expired-user', 'user:cleanup-stale', ${nowMs - 500});
       insert into study.finals_ai_active_counters(scope_key, active_count, updated_at) values
-        ('anon-global', 7, ${nowMs}),
-        ('global', 9, ${nowMs});
+        ('anon-global', 203, ${nowMs}),
+        ('global', 206, ${nowMs});
       insert into study.finals_ai_rate_counters(scope_key, window_start, count, expires_at) values
         ('user:cleanup-stale', 1, 3, ${nowMs - 500});
     `);
@@ -722,36 +744,101 @@ if (!PGlite) {
       userScope: "user:cleanup-new",
       ipScope: null,
       now: nowMs,
-      globalConc: 10,
+      globalConc: 1000,
     });
     assert.deepEqual(out, { admitted: true });
+    const { rows: cleanupPartialRows } = await pg.query(
+      `select
+        (select count(*)::integer from study.finals_ai_active
+          where expires_at <= $1
+            and (scope_key = 'global' or scope_key like 'global:%')) as expired_global,
+        (select count(*)::integer from study.finals_ai_active
+          where expires_at <= $1
+            and (scope_key = 'anon-global' or scope_key like 'anon-global:%')) as expired_anon,
+        (select count(*)::integer from study.finals_ai_active
+          where expires_at <= $1
+            and scope_key <> 'global' and scope_key not like 'global:%'
+            and scope_key <> 'anon-global' and scope_key not like 'anon-global:%') as expired_other,
+        (select count(*)::integer from study.finals_ai_rate_counters where expires_at <= $1) as rate_expired`,
+      [nowMs],
+    );
+    assert.equal(Number(cleanupPartialRows[0].expired_global), 205, "periodic cleanup must not partially delete expired global leases");
+    assert.equal(Number(cleanupPartialRows[0].expired_anon), 202, "periodic cleanup must not partially delete expired anon-global leases");
+    assert.equal(Number(cleanupPartialRows[0].expired_other), 0, "cleanup must delete expired non-counter active rows");
+    assert.equal(Number(cleanupPartialRows[0].rate_expired), 0, "cleanup must delete expired rate rows");
     const { rows: cleanupCounterRows } = await pg.query(
       "select scope_key, active_count from study.finals_ai_active_counters order by scope_key",
     );
     assert.deepEqual(
       cleanupCounterRows.map((row) => [row.scope_key, Number(row.active_count)]),
-      [["anon-global", 1], ["global", 2]],
-      "cleanup must reconcile both active counters from live rows before admitting",
+      [["anon-global", 203], ["global", 207]],
+      "periodic cleanup must leave active counters untouched before admitting",
     );
-    const { rows: cleanupLiveRows } = await pg.query(
+
+    const { rows: leftoverExpiredRows } = await pg.query(
+      `select call_id
+       from study.finals_ai_active
+       where (scope_key = 'global' or scope_key like 'global:%')
+         and expires_at <= $1
+       order by call_id
+       limit 1`,
+      [nowMs],
+    );
+    assert.equal(leftoverExpiredRows.length, 1, "must have a leftover expired global lease after partial cleanup window");
+    const leftoverExpiredCallId = leftoverExpiredRows[0].call_id;
+    await pg.query("select public.release_ai_call($1)", [leftoverExpiredCallId]);
+    const { rows: cleanupAfterRelease } = await pg.query(
       `select
-        (select count(*)::integer from study.finals_ai_active where (scope_key = 'global' or scope_key like 'global:%') and expires_at > $1) as global_live,
-        (select count(*)::integer from study.finals_ai_active where (scope_key = 'anon-global' or scope_key like 'anon-global:%') and expires_at > $1) as anon_live`,
+        (select active_count::integer from study.finals_ai_active_counters where scope_key = 'global') as counter,
+        (select count(*)::integer from study.finals_ai_active
+          where (scope_key = 'global' or scope_key like 'global:%') and expires_at > $1) as live,
+        (select count(*)::integer from study.finals_ai_active
+          where (scope_key = 'global' or scope_key like 'global:%') and expires_at <= $1) as expired,
+        (select count(*)::integer from study.finals_ai_active
+          where scope_key = 'global' or scope_key like 'global:%') as total`,
+      [nowMs],
+    );
+    assert.equal(Number(cleanupAfterRelease[0].live), 2, "two global leases should be live after cleanup admission");
+    assert.equal(Number(cleanupAfterRelease[0].expired), 204, "releasing one leftover expired lease must delete only that lease");
+    assert.equal(Number(cleanupAfterRelease[0].counter), Number(cleanupAfterRelease[0].total), "global counter must stay consistent with remaining rows after expired release");
+    assert.ok(
+      Number(cleanupAfterRelease[0].counter) >= Number(cleanupAfterRelease[0].live),
+      "release of a leftover expired lease must never undercount below live rows",
+    );
+
+    // Self-heal deletes ALL >200 expired anon-global leases for the scope before
+    // recomputing active_count, so subsequent release/counter behavior stays exact.
+    out = await callAdmit({
+      callId: "cleanup-selfheal-anon",
+      userScope: "user:cleanup-selfheal",
+      ipScope: null,
+      anonIpScope: "anon-ip:cleanup-selfheal",
+      anonGlobalPerMin: 100,
+      anonGlobalConc: 3,
+      now: nowMs,
+      globalConc: 1000,
+    });
+    assert.deepEqual(out, { admitted: true });
+    const { rows: selfHealRows } = await pg.query(
+      `select
+        (select active_count::integer from study.finals_ai_active_counters where scope_key = 'anon-global') as counter,
+        (select count(*)::integer from study.finals_ai_active
+          where (scope_key = 'anon-global' or scope_key like 'anon-global:%') and expires_at > $1) as live,
+        (select count(*)::integer from study.finals_ai_active
+          where (scope_key = 'anon-global' or scope_key like 'anon-global:%') and expires_at <= $1) as expired`,
       [nowMs],
     );
     assert.deepEqual(
-      [Number(cleanupLiveRows[0].anon_live), Number(cleanupLiveRows[0].global_live)],
-      cleanupCounterRows.map((row) => Number(row.active_count)),
-      "active counters must match live lease rows after cleanup",
+      [Number(selfHealRows[0].counter), Number(selfHealRows[0].live), Number(selfHealRows[0].expired)],
+      [2, 2, 0],
+      "self-heal must delete all expired anon-global leases and set counter to live+1",
     );
-    const { rows: cleanupExpiredRows } = await pg.query(
-      `select
-        (select count(*)::integer from study.finals_ai_active where expires_at <= $1) as active_expired,
-        (select count(*)::integer from study.finals_ai_rate_counters where expires_at <= $1) as rate_expired`,
-      [nowMs],
+    await pg.query("select public.release_ai_call($1)", ["cleanup-selfheal-anon"]);
+    const { rows: selfHealReleaseRows } = await pg.query(
+      `select active_count::integer as counter
+       from study.finals_ai_active_counters where scope_key = 'anon-global'`,
     );
-    assert.equal(Number(cleanupExpiredRows[0].active_expired), 0, "cleanup must delete expired active rows");
-    assert.equal(Number(cleanupExpiredRows[0].rate_expired), 0, "cleanup must delete expired rate rows");
+    assert.equal(Number(selfHealReleaseRows[0].counter), 1, "release after self-heal must decrement anon-global counter exactly once");
 
     // 5c. release_ai_call decrements both global and anon-global counters once and deletes all leases.
     await pg.exec("truncate study.finals_ai_active, study.finals_ai_rate_counters, study.finals_ai_active_counters");

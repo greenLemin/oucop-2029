@@ -133,12 +133,13 @@ begin
     and scope_key <> 'global' and scope_key not like 'global:%'
     and scope_key <> 'anon-global' and scope_key not like 'anon-global:%';
 
-  -- Bounded incremental cleanup of stale expired rows across all scopes (~1 in 16 calls).
-  -- Lock order matches admission/release: non-counter active rows, rate rows, then
-  -- active counter rows sorted (anon-global before global), then counter-scoped active
-  -- rows. Counter-scoped active rows are never deleted before their counter row lock,
-  -- and both counters are reconciled from live rows under those locks to avoid
-  -- deadlocks, double-decrements, or undercounts.
+  -- Bounded incremental cleanup of stale expired rows (~1 in 16 calls). Only
+  -- non-counter active rows and rate rows are pruned here. Counter-scoped active
+  -- rows are excluded: a partial delete plus live-row recompute would leave
+  -- expired rows uncounted while release_ai_call could still delete and decrement
+  -- them, causing an undercount and over-cap admission. Counter-scoped expired
+  -- rows are instead deleted in full under the counter row lock by self-heal
+  -- reconciliation (or decremented exactly once by release_ai_call).
   v_bucket := (hashtextextended(p_call_id, 0) & 15)::integer;
   if v_bucket = 0 then
     delete from finals_ai_active
@@ -162,43 +163,6 @@ begin
       limit 200
       for update skip locked
     );
-
-    perform active_count
-    from finals_ai_active_counters
-    where scope_key in ('anon-global', 'global')
-    order by scope_key
-    for update;
-
-    delete from finals_ai_active
-    where ctid in (
-      select ctid
-      from finals_ai_active
-      where expires_at <= p_now
-        and (scope_key = 'global' or scope_key like 'global:%'
-             or scope_key = 'anon-global' or scope_key like 'anon-global:%')
-      order by expires_at
-      limit 200
-      for update skip locked
-    );
-
-    update finals_ai_active_counters c
-    set active_count = case c.scope_key
-          when 'global' then (
-            select count(*)::integer
-            from finals_ai_active a
-            where (a.scope_key = 'global' or a.scope_key like 'global:%')
-              and a.expires_at > p_now
-          )
-          when 'anon-global' then (
-            select count(*)::integer
-            from finals_ai_active a
-            where (a.scope_key = 'anon-global' or a.scope_key like 'anon-global:%')
-              and a.expires_at > p_now
-          )
-          else c.active_count
-        end,
-        updated_at = p_now
-    where c.scope_key in ('anon-global', 'global');
   end if;
 
   -- Subtransaction ensures any limit denial atomically rolls back all counter increments

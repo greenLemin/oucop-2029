@@ -169,6 +169,21 @@ sqlite.exec(`
     expires_at INTEGER NOT NULL,
     PRIMARY KEY (call_id, scope_key)
   );
+  CREATE TABLE finals_ai_rate_counters (
+    scope_key TEXT NOT NULL,
+    window_start INTEGER NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (scope_key, window_start)
+  );
+  CREATE TABLE finals_ai_active_counters (
+    scope_key TEXT PRIMARY KEY,
+    active_count INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL DEFAULT 0
+  );
+  INSERT INTO finals_ai_active_counters(scope_key, active_count, updated_at) VALUES
+    ('anon-global', 0, 0),
+    ('global', 0, 0);
 `);
 
 let providerCalls = 0;
@@ -213,84 +228,156 @@ function runStudyBatch(statements) {
   return out;
 }
 
+function isCounterScope(scopeKey) {
+  return scopeKey === "global" || scopeKey === "anon-global";
+}
+
+function releaseAiCall(callId) {
+  const rows = sqlite
+    .prepare("SELECT scope_key FROM finals_ai_active WHERE call_id=?")
+    .all(callId);
+  if (rows.length === 0) return;
+  const decrements = new Map();
+  for (const row of rows) {
+    if (!isCounterScope(row.scope_key)) continue;
+    decrements.set(row.scope_key, (decrements.get(row.scope_key) ?? 0) + 1);
+  }
+  sqlite.prepare("DELETE FROM finals_ai_active WHERE call_id=?").run(callId);
+  for (const [scopeKey, count] of decrements) {
+    sqlite
+      .prepare(
+        "UPDATE finals_ai_active_counters SET active_count = MAX(0, active_count - ?) WHERE scope_key=?",
+      )
+      .run(count, scopeKey);
+  }
+}
+
 function admitAiCall(params) {
   const now = Number(params.p_now);
   const windowStart = Number(params.p_window_start);
   const callId = String(params.p_call_id);
   const admissionExpires = Number(params.p_admission_expires_at);
   const activeExpires = Number(params.p_active_expires_at);
-  let hash = 0;
-  for (const ch of callId) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
-  const stripe = hash & 15;
   const checks = [];
-  const addExact = (scopeKey, perMinute, concurrent, deniedScope) => {
+  const addRow = (scopeKey, perMinute, concurrent, deniedScope) => {
     if (scopeKey == null) return;
-    const key = String(scopeKey);
     checks.push({
-      scopeKey: key,
-      legacy: key,
-      exact: true,
+      kind: "row",
+      scopeKey: String(scopeKey),
       perMinute: Number(perMinute),
       concurrent: Number(concurrent),
       deniedScope,
     });
   };
-  addExact(params.p_user_scope, params.p_user_per_minute, params.p_user_concurrent, "user");
-  addExact(params.p_anon_ip_scope, params.p_anon_ip_per_minute, params.p_anon_ip_concurrent, "anon-ip");
-  addExact(params.p_ip_scope, params.p_ip_per_minute, params.p_ip_concurrent, "ip");
-  if (params.p_anon_global_per_minute != null) {
+  const addCounter = (scopeKey, perMinute, concurrent, deniedScope) => {
+    if (perMinute == null) return;
     checks.push({
-      scopeKey: `anon-global:${stripe}`,
-      legacy: "anon-global",
-      exact: false,
-      perMinute: Number(params.p_anon_global_per_minute),
-      concurrent: Number(params.p_anon_global_concurrent),
-      deniedScope: "anon-global",
+      kind: "counter",
+      scopeKey,
+      perMinute: Number(perMinute),
+      concurrent: Number(concurrent),
+      deniedScope,
     });
-  }
-  checks.push({
-    scopeKey: `global:${stripe}`,
-    legacy: "global",
-    exact: false,
-    perMinute: Number(params.p_global_per_minute),
-    concurrent: Number(params.p_global_concurrent),
-    deniedScope: "global",
-  });
+  };
+  addRow(params.p_user_scope, params.p_user_per_minute, params.p_user_concurrent, "user");
+  addRow(params.p_anon_ip_scope, params.p_anon_ip_per_minute, params.p_anon_ip_concurrent, "anon-ip");
+  addRow(params.p_ip_scope, params.p_ip_per_minute, params.p_ip_concurrent, "ip");
+  addCounter(
+    "anon-global",
+    params.p_anon_global_per_minute,
+    params.p_anon_global_concurrent,
+    "anon-global",
+  );
+  addCounter("global", params.p_global_per_minute, params.p_global_concurrent, "global");
 
-  sqlite.prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").run(now);
-  sqlite.prepare("DELETE FROM finals_ai_active WHERE expires_at<=?").run(now);
-  const rateCount = (check) =>
-    check.exact
-      ? sqlite.prepare(
-          "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?",
-        ).get(check.scopeKey, windowStart, now).c
-      : sqlite.prepare(
-          "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE (scope_key=? OR scope_key LIKE ?) AND window_start=? AND expires_at>?",
-        ).get(check.legacy, check.legacy + ":%", windowStart, now).c;
-  const concurrentCount = (check) =>
-    check.exact
-      ? sqlite.prepare(
-          "SELECT COUNT(*) AS c FROM finals_ai_active WHERE scope_key=? AND expires_at>?",
-        ).get(check.scopeKey, now).c
-      : sqlite.prepare(
-          "SELECT COUNT(*) AS c FROM finals_ai_active WHERE (scope_key=? OR scope_key LIKE ?) AND expires_at>?",
-        ).get(check.legacy, check.legacy + ":%", now).c;
+  sqlite.prepare("DELETE FROM finals_ai_rate_counters WHERE expires_at<=?").run(now);
+  sqlite
+    .prepare(
+      `DELETE FROM finals_ai_active
+       WHERE expires_at<=?
+         AND scope_key NOT IN ('global', 'anon-global')
+         AND scope_key NOT LIKE 'global:%'
+         AND scope_key NOT LIKE 'anon-global:%'`,
+    )
+    .run(now);
+
+  const rateCount = (check) => {
+    const row = sqlite
+      .prepare(
+        "SELECT count FROM finals_ai_rate_counters WHERE scope_key=? AND window_start=? AND expires_at>?",
+      )
+      .get(check.scopeKey, windowStart, now);
+    return Number(row?.count ?? 0);
+  };
+  const rowConcurrentCount = (check) =>
+    Number(
+      sqlite
+        .prepare("SELECT COUNT(*) AS c FROM finals_ai_active WHERE scope_key=? AND expires_at>?")
+        .get(check.scopeKey, now).c,
+    );
+  const counterActive = (scopeKey) =>
+    Number(
+      sqlite
+        .prepare("SELECT active_count FROM finals_ai_active_counters WHERE scope_key=?")
+        .get(scopeKey).active_count,
+    );
 
   for (const check of checks) {
-    if (Number(rateCount(check)) >= check.perMinute) {
+    if (rateCount(check) >= check.perMinute) {
       return { admitted: false, scope: check.deniedScope, kind: "rate" };
     }
-    if (Number(concurrentCount(check)) >= check.concurrent) {
+    if (check.kind === "row") {
+      if (rowConcurrentCount(check) >= check.concurrent) {
+        return { admitted: false, scope: check.deniedScope, kind: "concurrency" };
+      }
+      continue;
+    }
+    if (counterActive(check.scopeKey) < check.concurrent) continue;
+    // Self-heal expired leases for this counter scope in full, then recheck live rows.
+    sqlite
+      .prepare(
+        `DELETE FROM finals_ai_active
+         WHERE (scope_key=? OR scope_key LIKE ?) AND expires_at<=?`,
+      )
+      .run(check.scopeKey, `${check.scopeKey}:%`, now);
+    const live = Number(
+      sqlite
+        .prepare(
+          `SELECT COUNT(*) AS c FROM finals_ai_active
+           WHERE (scope_key=? OR scope_key LIKE ?) AND expires_at>?`,
+        )
+        .get(check.scopeKey, `${check.scopeKey}:%`, now).c,
+    );
+    if (live >= check.concurrent) {
       return { admitted: false, scope: check.deniedScope, kind: "concurrency" };
     }
+    sqlite
+      .prepare("UPDATE finals_ai_active_counters SET active_count=?, updated_at=? WHERE scope_key=?")
+      .run(live, now, check.scopeKey);
   }
+
   for (const check of checks) {
-    sqlite.prepare(
-      "INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at) VALUES (?,?,?,?)",
-    ).run(callId, check.scopeKey, windowStart, admissionExpires);
-    sqlite.prepare(
-      "INSERT INTO finals_ai_active(call_id,scope_key,expires_at) VALUES (?,?,?)",
-    ).run(callId, check.scopeKey, activeExpires);
+    sqlite
+      .prepare(
+        `INSERT INTO finals_ai_rate_counters(scope_key, window_start, count, expires_at)
+         VALUES (?,?,?,?)
+         ON CONFLICT(scope_key, window_start) DO UPDATE SET
+           count = finals_ai_rate_counters.count + 1,
+           expires_at = MAX(finals_ai_rate_counters.expires_at, excluded.expires_at)`,
+      )
+      .run(check.scopeKey, windowStart, 1, admissionExpires);
+    if (check.kind === "counter") {
+      sqlite
+        .prepare(
+          `UPDATE finals_ai_active_counters
+           SET active_count = active_count + 1, updated_at = ?
+           WHERE scope_key=?`,
+        )
+        .run(now, check.scopeKey);
+    }
+    sqlite
+      .prepare("INSERT INTO finals_ai_active(call_id, scope_key, expires_at) VALUES (?,?,?)")
+      .run(callId, check.scopeKey, activeExpires);
   }
   return { admitted: true };
 }
@@ -347,9 +434,7 @@ const server = createServer(async (req, res) => {
     const requestChunks = [];
     for await (const chunk of req) requestChunks.push(chunk);
     const body = JSON.parse(Buffer.concat(requestChunks).toString("utf8"));
-    if (body.p_call_id) {
-      sqlite.prepare("DELETE FROM finals_ai_active WHERE call_id=?").run(String(body.p_call_id));
-    }
+    if (body.p_call_id) releaseAiCall(String(body.p_call_id));
     sendJson(200, null);
     return;
   }
@@ -465,36 +550,38 @@ try {
     "provider admission must not emulate admission through study_batch inserts",
   );
   const admitted = sqlite
-    .prepare("SELECT COUNT(*) AS total FROM finals_ai_admissions")
+    .prepare("SELECT COUNT(*) AS total FROM finals_ai_rate_counters")
     .get();
   assert.ok(admitted.total >= 1, "an allowed provider call must persist its admission window");
   const userScope = sqlite
-    .prepare(`SELECT scope_key,window_start,expires_at FROM finals_ai_admissions
+    .prepare(`SELECT scope_key,window_start,expires_at FROM finals_ai_rate_counters
       WHERE scope_key LIKE 'user:%' LIMIT 1`)
     .get();
   assert.ok(userScope, "the admitted provider call must include a per-user scope");
   const globalScope = sqlite
-    .prepare(`SELECT scope_key FROM finals_ai_admissions
-      WHERE scope_key LIKE 'global:%' LIMIT 1`)
+    .prepare(`SELECT scope_key FROM finals_ai_rate_counters
+      WHERE scope_key = 'global' LIMIT 1`)
     .get();
-  assert.ok(globalScope, "the admitted provider call must include a striped global scope");
-
-  const fill = sqlite.prepare(
-    `INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
-     VALUES (?,?,?,?)`,
+  assert.ok(globalScope, "the admitted provider call must include the unstriped global counter scope");
+  const globalActive = sqlite
+    .prepare(`SELECT active_count FROM finals_ai_active_counters WHERE scope_key = 'global'`)
+    .get();
+  assert.ok(
+    globalActive && Number(globalActive.active_count) >= 0 && Number(globalActive.active_count) <= 1,
+    "the admitted provider call must track and release the global active counter",
   );
-  sqlite.exec("BEGIN");
-  for (let i = 0; i < 200; i++) {
-    fill.run(
-      crypto.randomUUID(),
-      userScope.scope_key,
-      userScope.window_start,
-      userScope.expires_at,
-    );
-  }
-  sqlite.exec("COMMIT");
-  const admissionsBefore = sqlite
-    .prepare("SELECT COUNT(*) AS total FROM finals_ai_admissions")
+
+  sqlite
+    .prepare(
+      `UPDATE finals_ai_rate_counters SET count = 200
+       WHERE scope_key=? AND window_start=?`,
+    )
+    .run(userScope.scope_key, userScope.window_start);
+  const rateRowsBefore = sqlite
+    .prepare("SELECT COUNT(*) AS total FROM finals_ai_rate_counters")
+    .get().total;
+  const activeRowsBefore = sqlite
+    .prepare("SELECT COUNT(*) AS total FROM finals_ai_active")
     .get().total;
   const adoptBefore = admitRpcCalls;
 
@@ -504,9 +591,14 @@ try {
   assert.ok(admitRpcCalls > adoptBefore, "denied admission must still use admit_ai_call RPC");
   assert.equal(providerCalls, 1, "Denied admission must happen before the provider request");
   assert.equal(
-    sqlite.prepare("SELECT COUNT(*) AS total FROM finals_ai_admissions").get().total,
-    admissionsBefore,
-    "Denied admission must not leave orphan admission rows",
+    sqlite.prepare("SELECT COUNT(*) AS total FROM finals_ai_rate_counters").get().total,
+    rateRowsBefore,
+    "Denied admission must not leave orphan rate counter rows",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS total FROM finals_ai_active").get().total,
+    activeRowsBefore,
+    "Denied admission must not leave orphan active leases",
   );
   const audit = sqlite
     .prepare("SELECT COUNT(*) AS total FROM finals_ai_calls")
