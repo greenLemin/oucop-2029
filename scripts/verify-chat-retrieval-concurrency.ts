@@ -1,0 +1,973 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { build } from "esbuild";
+
+const HYBRID_SEARCH_MEAN_MS = 387; // Matches 386.65 ms pg_stat_statements mean.
+
+type CourseFixture = {
+  id: string;
+  title: string;
+  manifest: string;
+  revision: string;
+  data: {
+    documents: {
+      id: string;
+      title: string;
+      file: string;
+      bytes: number;
+      sha256: string;
+      pages: number;
+      group: string;
+      kind: string;
+      relativePath: string;
+    }[];
+    pages: { documentId: string; page: number; text: string }[];
+    objectives: unknown[];
+    finalScope: { teaching: Record<string, boolean> };
+  };
+};
+
+type AttachmentFixture = {
+  id: string;
+  thread_id: string;
+  user_id: string;
+  name: string;
+  mime_type: string;
+  object_key: string;
+  size: number;
+  status: string;
+};
+
+type ChunkFixture = {
+  id: string;
+  attachment_id: string;
+  content: string;
+  locator: string | null;
+};
+
+type FixtureState = {
+  courses: CourseFixture[];
+  attachments: AttachmentFixture[];
+  chunks: ChunkFixture[];
+  historyLexicalIds: string[];
+  bucket: Map<string, unknown>;
+  r2Gets: string[];
+  sqlStatements: string[];
+  delays: {
+    attachmentsMs: number;
+    embedMs: number;
+    studyBatchMs: number;
+    r2GetMs: (key: string) => number;
+    hybridSearchMs: (courseId: string) => number;
+  };
+  failEmbed: boolean;
+  failCourses: Set<string>;
+  hybridSearchScores: Map<string, { document_id: string; page: number; score: number }[]>;
+  events: { kind: string; id: string; at: number }[];
+  activeHybridSearches: number;
+  maxActiveHybridSearches: number;
+};
+
+const state: FixtureState = {
+  courses: [],
+  attachments: [],
+  chunks: [],
+  historyLexicalIds: [],
+  bucket: new Map(),
+  r2Gets: [],
+  sqlStatements: [],
+  delays: {
+    attachmentsMs: 0,
+    embedMs: 0,
+    studyBatchMs: 0,
+    r2GetMs: () => 0,
+    hybridSearchMs: () => 0,
+  },
+  failEmbed: false,
+  failCourses: new Set(),
+  hybridSearchScores: new Map(),
+  events: [],
+  activeHybridSearches: 0,
+  maxActiveHybridSearches: 0,
+};
+
+const globalFixture = globalThis as typeof globalThis & {
+  __retrievalConcurrencyFixture: FixtureState;
+};
+globalFixture.__retrievalConcurrencyFixture = state;
+
+function makeCourse(id: string, text: string): CourseFixture {
+  const docId = `${id}-doc`;
+  return {
+    id,
+    title: `Course ${id}`,
+    manifest: "",
+    revision: "",
+    data: {
+      documents: [
+        {
+          id: docId,
+          title: `Lecture ${id}`,
+          file: `${docId}.pdf`,
+          bytes: 120,
+          sha256: createHash("sha256").update(docId).digest("hex"),
+          pages: 1,
+          group: "unit-1",
+          kind: "slide",
+          relativePath: `${docId}.pdf`,
+        },
+      ],
+      pages: [{ documentId: docId, page: 1, text }],
+      objectives: [],
+      finalScope: { teaching: { [docId]: true } },
+    },
+  };
+}
+
+function makeSnapshot(course: CourseFixture) {
+  const body = {
+    course: course.id,
+    manifest: course.manifest,
+    documents: course.data.documents.map(({ id, sha256, pages }) => ({ id, sha256, pages })),
+    pages: course.data.pages.map(({ documentId, page, text }) => ({
+      documentId,
+      page,
+      text,
+      purpose: "teaching",
+    })),
+  };
+  const serialized = JSON.stringify(body);
+  return {
+    size: Buffer.byteLength(serialized),
+    customMetadata: {
+      course: course.id,
+      manifest: course.manifest,
+      revision: course.revision,
+    },
+    async json() {
+      return JSON.parse(serialized);
+    },
+  };
+}
+
+const bundled = await build({
+  stdin: {
+    contents: `
+      export { retrieveContext } from './lib/chat/retrieval';
+      export { manifestDigest, retrieveWorkspaceCourseEvidence } from './lib/finals/corpus';
+      export { FinalsError } from './lib/finals/db';
+    `,
+    resolveDir: process.cwd(),
+    loader: "ts",
+  },
+  bundle: true,
+  write: false,
+  format: "esm",
+  platform: "node",
+  plugins: [
+    {
+      name: "retrieval-concurrency-fixture",
+      setup(builder) {
+        builder.onResolve({ filter: /^cloudflare:workers$/ }, () => ({
+          path: "workers-env",
+          namespace: "fixture",
+        }));
+        builder.onResolve({ filter: /^@\/lib\/finals\/catalog$/ }, () => ({
+          path: "catalog",
+          namespace: "fixture",
+        }));
+        builder.onResolve({ filter: /^\.\/catalog$/ }, (args) => {
+          if (args.importer.endsWith("/lib/finals/evidence.ts") || args.importer.endsWith("/lib/finals/corpus.ts")) {
+            return { path: "catalog", namespace: "fixture" };
+          }
+          return undefined;
+        });
+        builder.onResolve({ filter: /^(?:@\/lib\/finals\/db|\.\/lib\/finals\/db|\.\.?\/(?:finals\/)?db)$/ }, () => ({
+          path: "finals-db",
+          namespace: "fixture",
+        }));
+        builder.onResolve({ filter: /^@\/db$/ }, () => ({
+          path: "database",
+          namespace: "fixture",
+        }));
+        builder.onResolve({ filter: /^\.\/ai-admission$/ }, () => ({
+          path: "admission",
+          namespace: "fixture",
+        }));
+        builder.onResolve({ filter: /^\.\/provider$/ }, (args) => {
+          if (args.importer.endsWith("/lib/chat/retrieval.ts")) {
+            return { path: "provider", namespace: "fixture" };
+          }
+          return undefined;
+        });
+
+        builder.onLoad({ filter: /^workers-env$/, namespace: "fixture" }, () => ({
+          contents: `export const env = {};`,
+          loader: "js",
+        }));
+
+        builder.onLoad({ filter: /^catalog$/, namespace: "fixture" }, () => ({
+          contents: `
+            const fixture = () => globalThis.__retrievalConcurrencyFixture;
+            export const courses = fixture().courses;
+            export const findCourse = (id) => {
+              const course = fixture().courses.find((entry) => entry.id === id);
+              return course ? { id: course.id, title: course.title, data: course.data } : undefined;
+            };
+            export const findDocument = (data, id) => data.documents.find((document) => document.id === id);
+            export const loadCourseExam = async () => undefined;
+          `,
+          loader: "js",
+        }));
+
+        builder.onLoad({ filter: /^finals-db$/, namespace: "fixture" }, () => ({
+          contents: `
+            const fixture = () => globalThis.__retrievalConcurrencyFixture;
+            const wait = (ms) => ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+            export const config = {
+              FINALS_EMBEDDING_MODEL: "Qwen3 VL Embedding 8B",
+              FINALS_EMBEDDING_DIMENSIONS: "256",
+            };
+            export class FinalsError extends Error {
+              constructor(message, status = 400, headers) {
+                super(message);
+                this.status = status;
+                this.headers = headers;
+                this.isFinalsError = true;
+              }
+            }
+            export const isFinalsError = (error) => Boolean(error && error.isFinalsError);
+            export const bucket = () => ({
+              async get(key) {
+                const f = fixture();
+                f.r2Gets.push(key);
+                f.events.push({ kind: "r2_get_start", id: key, at: performance.now() });
+                await wait(f.delays.r2GetMs(key));
+                f.events.push({ kind: "r2_get_end", id: key, at: performance.now() });
+                return f.bucket.get(key) ?? null;
+              },
+              async head(key) {
+                return fixture().bucket.get(key) ?? null;
+              },
+              async put(key, value) {
+                fixture().bucket.set(key, value);
+              },
+              async delete(key) {
+                fixture().bucket.delete(key);
+              },
+            });
+            function execSql(sql, args) {
+              const f = fixture();
+              const normalized = sql.trim().replace(/\\s+/g, " ");
+              f.sqlStatements.push(normalized);
+              if (normalized.startsWith("SELECT id,name,mime_type,object_key,size,status FROM chat_attachments")) {
+                const [threadId, owner] = args;
+                return {
+                  results: f.attachments.filter((row) => row.thread_id === threadId && row.user_id === owner),
+                  meta: { changes: 0 },
+                  success: true,
+                };
+              }
+              if (normalized.startsWith("SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_search s")) {
+                return { results: f.chunks, meta: { changes: 0 }, success: true };
+              }
+              if (normalized.startsWith("SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c")) {
+                return { results: f.chunks, meta: { changes: 0 }, success: true };
+              }
+              if (normalized.startsWith("SELECT attachment_id AS attachmentId,ordinal,object_key,shard_rank AS shardRank FROM")) {
+                return { results: [], meta: { changes: 0 }, success: true };
+              }
+              if (normalized.startsWith("SELECT item_id AS id FROM chat_search WHERE")) {
+                return {
+                  results: f.historyLexicalIds.map((id) => ({ id })),
+                  meta: { changes: 0 },
+                  success: true,
+                };
+              }
+              if (normalized.startsWith("SELECT v.message_id AS id,v.\\"values\\" AS data FROM chat_history_vectors")) {
+                return { results: [], meta: { changes: 0 }, success: true };
+              }
+              return { results: [], meta: { changes: 0 }, success: true };
+            }
+            export const db = () => ({
+              prepare(sql) {
+                let bound = [];
+                const stmt = {
+                  sql,
+                  get args() { return bound; },
+                  bind(...args) { bound = args; return stmt; },
+                  async all() {
+                    const f = fixture();
+                    f.events.push({ kind: "attachments_start", id: "attachments", at: performance.now() });
+                    await wait(f.delays.attachmentsMs);
+                    f.events.push({ kind: "attachments_end", id: "attachments", at: performance.now() });
+                    return execSql(sql, bound);
+                  },
+                  async first() {
+                    const res = await stmt.all();
+                    return res.results[0] ?? null;
+                  },
+                  async run() {
+                    return execSql(sql, bound);
+                  },
+                };
+                return stmt;
+              },
+              async batch(statements) {
+                const f = fixture();
+                f.events.push({ kind: "study_batch_start", id: "batch", at: performance.now() });
+                await wait(f.delays.studyBatchMs);
+                f.events.push({ kind: "study_batch_end", id: "batch", at: performance.now() });
+                return statements.map((stmt) => execSql(stmt.sql, stmt.args));
+              },
+            });
+          `,
+          loader: "js",
+        }));
+
+        builder.onLoad({ filter: /^database$/, namespace: "fixture" }, () => ({
+          contents: `
+            const fixture = () => globalThis.__retrievalConcurrencyFixture;
+            const wait = (ms) => ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+            function query(table) {
+              const spec = { table, equals: [], inValues: null };
+              const builder = {
+                select() { return builder; },
+                eq(col, val) { spec.equals.push([col, val]); return builder; },
+                in(col, vals) { spec.inValues = [col, vals]; return builder; },
+                order() { return builder; },
+                range() { return builder; },
+                async maybeSingle() {
+                  const res = resolve();
+                  return { data: res.data?.[0] ?? null, error: null };
+                },
+                then(res, rej) {
+                  return Promise.resolve(resolve()).then(res, rej);
+                },
+              };
+              function resolve() {
+                const f = fixture();
+                if (spec.table === "courses") {
+                  let rows = f.courses
+                    .filter((c) => !f.failCourses.has(c.id))
+                    .map(({ id, manifest, revision }) => ({ id, manifest, revision }));
+                  if (spec.inValues) rows = rows.filter((r) => spec.inValues[1].includes(r.id));
+                  for (const [col, val] of spec.equals) {
+                    if (col === "id") rows = rows.filter((r) => r.id === val);
+                  }
+                  return { data: rows, error: null };
+                }
+                if (spec.table === "documents") {
+                  const courseId = spec.equals.find(([col]) => col === "course")?.[1];
+                  if (f.failCourses.has(String(courseId))) return { data: null, error: { message: "unavailable" } };
+                  const course = f.courses.find((c) => c.id === courseId);
+                  return { data: course?.data.documents.map(({ id, sha256, pages }) => ({ id, sha256, pages })) ?? [], error: null };
+                }
+                if (spec.table === "pages") {
+                  const courseId = spec.equals.find(([col]) => col === "course")?.[1];
+                  if (f.failCourses.has(String(courseId))) return { data: null, error: { message: "unavailable" } };
+                  const course = f.courses.find((c) => c.id === courseId);
+                  return {
+                    data: course?.data.pages.map(({ documentId, page, text }) => ({ documentId, page, purpose: "teaching", text })) ?? [],
+                    error: null,
+                  };
+                }
+                return { data: [], error: null };
+              }
+              return builder;
+            }
+            export function database() {
+              return {
+                from(table) { return query(table); },
+                async rpc(name, args) {
+                  const f = fixture();
+                  if (name === "hybrid_search") {
+                    const courseId = String(args.course_id);
+                    f.activeHybridSearches++;
+                    f.maxActiveHybridSearches = Math.max(f.maxActiveHybridSearches, f.activeHybridSearches);
+                    f.events.push({ kind: "hybrid_start", id: courseId, at: performance.now() });
+                    try {
+                      await wait(f.delays.hybridSearchMs(courseId));
+                    } finally {
+                      f.activeHybridSearches--;
+                      f.events.push({ kind: "hybrid_end", id: courseId, at: performance.now() });
+                    }
+                    const hits = f.hybridSearchScores.get(courseId) ?? [];
+                    return { data: hits, error: null };
+                  }
+                  return { data: null, error: null };
+                },
+              };
+            }
+          `,
+          loader: "js",
+        }));
+
+        builder.onLoad({ filter: /^admission$/, namespace: "fixture" }, () => ({
+          contents: `
+            export async function admitProviderCall() { return "call"; }
+            export async function releaseProviderCall() {}
+          `,
+          loader: "js",
+        }));
+
+        builder.onLoad({ filter: /^provider$/, namespace: "fixture" }, () => ({
+          contents: `
+            const fixture = () => globalThis.__retrievalConcurrencyFixture;
+            export async function embedContent(_credential, _alias, inputs, signal) {
+              const f = fixture();
+              f.events.push({ kind: "embed_start", id: "embed", at: performance.now() });
+              if (f.delays.embedMs > 0) {
+                await new Promise((resolve, reject) => {
+                  const timer = setTimeout(resolve, f.delays.embedMs);
+                  signal?.addEventListener("abort", () => {
+                    clearTimeout(timer);
+                    reject(signal.reason);
+                  }, { once: true });
+                });
+              }
+              f.events.push({ kind: "embed_end", id: "embed", at: performance.now() });
+              if (f.failEmbed) throw new Error("Embedding service unavailable");
+              return inputs.map(() => Array.from({ length: 256 }, () => 0.0625));
+            }
+            export async function collectCompletion() { return ""; }
+          `,
+          loader: "js",
+        }));
+      },
+    },
+  ],
+});
+
+const dir = await mkdtemp(join(tmpdir(), "verify-chat-retrieval-concurrency-"));
+try {
+  const modPath = join(dir, "bundle.mjs");
+  await writeFile(modPath, bundled.outputFiles[0].text);
+  const mod = await import(modPath);
+  const { retrieveContext, manifestDigest, retrieveWorkspaceCourseEvidence, FinalsError } = mod as {
+    retrieveContext: (input: Record<string, unknown>) => Promise<{
+      evidence: { id: string; label: string; href: string; text: string }[];
+      mediaParts: unknown[];
+      mediaBytes: number;
+      history: string[];
+      semantic: boolean;
+    }>;
+    manifestDigest: (data: unknown) => Promise<string>;
+    retrieveWorkspaceCourseEvidence: (
+      scope: { course: string; data: unknown },
+      query: string,
+      selected: ReadonlySet<string> | undefined,
+      embedding: { alias: string; values: number[] } | undefined,
+      signal: AbortSignal,
+      tutorPrompt?: string,
+      knownRevision?: string | null,
+    ) => Promise<{ score: number; text: string; source: { documentId: string; page: number; label: string } }[]>;
+    FinalsError: new (message: string, status?: number) => Error & { status: number };
+  };
+
+  async function seedCourses(prefix: string, count: number, textFor?: (index: number, id: string) => string) {
+    state.courses.length = 0;
+    state.hybridSearchScores.clear();
+    state.failCourses.clear();
+    for (let i = 0; i < count; i++) {
+      const id = `${prefix}-${i}`;
+      const text = textFor
+        ? textFor(i, id)
+        : `Vancomycin renal pharmacokinetics dosing protocol marker in ${id}.`;
+      const course = makeCourse(id, text);
+      course.manifest = await manifestDigest(course.data);
+      const body = {
+        course: course.id,
+        manifest: course.manifest,
+        documents: course.data.documents.map(({ id: docId, sha256, pages }) => ({ id: docId, sha256, pages })),
+        pages: course.data.pages.map(({ documentId, page, text: pageText }) => ({
+          documentId,
+          page,
+          text: pageText,
+          purpose: "teaching",
+        })),
+      };
+      course.revision = createHash("sha256").update(JSON.stringify(body)).digest("hex");
+      state.courses.push(course);
+      state.bucket.set(`finals/${course.id}/corpus-${course.revision}.json`, makeSnapshot(course));
+      state.hybridSearchScores.set(course.id, [
+        { document_id: `${course.id}-doc`, page: 1, score: 0.5 },
+      ]);
+    }
+  }
+
+  function resetRunState() {
+    state.r2Gets.length = 0;
+    state.sqlStatements.length = 0;
+    state.events.length = 0;
+    state.activeHybridSearches = 0;
+    state.maxActiveHybridSearches = 0;
+    state.failEmbed = false;
+    state.failCourses.clear();
+    state.delays = {
+      attachmentsMs: 0,
+      embedMs: 0,
+      studyBatchMs: 0,
+      r2GetMs: () => 0,
+      hybridSearchMs: () => 0,
+    };
+  }
+
+  const baseModel = {
+    key: "deepseek",
+    label: "DeepSeek",
+    alias: "DeepSeek",
+    status: "verified",
+    media: ["image"],
+    efforts: ["low"],
+    includeUsage: true,
+  };
+  const baseEmbedding = { alias: "Qwen3 VL Embedding 8B", media: [] };
+
+  // 1. attachmentRows and embedContent execute concurrently; missing attachment throws 404; embed failure falls back.
+  {
+    await seedCourses("stage1", 2);
+    resetRunState();
+    state.attachments = [
+      {
+        id: "att-1",
+        thread_id: "thread-1",
+        user_id: "owner-1",
+        name: "notes.pdf",
+        mime_type: "application/pdf",
+        object_key: "notes-key",
+        size: 100,
+        status: "complete",
+      },
+    ];
+    state.chunks = [
+      {
+        id: "chunk-1",
+        attachment_id: "att-1",
+        content: "Vancomycin renal pharmacokinetics dosing notes from uploaded PDF.",
+        locator: JSON.stringify({ page: 2 }),
+      },
+    ];
+    state.delays.attachmentsMs = 120;
+    state.delays.embedMs = 120;
+    const statuses: string[] = [];
+    const t0 = performance.now();
+    await retrieveContext({
+      owner: "owner-1",
+      thread: "thread-1",
+      query: "vancomycin renal pharmacokinetics",
+      history: [],
+      attachments: ["att-1"],
+      sourceIds: [],
+      evidenceOnly: false,
+      credential: "cred",
+      embedding: baseEmbedding,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: (s: string) => statuses.push(s),
+    });
+    const elapsed = performance.now() - t0;
+    assert.ok(
+      elapsed < 200,
+      `attachmentRows (120ms) and embedContent (120ms) must run concurrently, took ${elapsed.toFixed(1)}ms`,
+    );
+
+    // Missing selected attachment throws 404 FinalsError.
+    await assert.rejects(
+      () =>
+        retrieveContext({
+          owner: "owner-1",
+          thread: "thread-1",
+          query: "vancomycin renal pharmacokinetics",
+          history: [],
+          attachments: ["att-missing"],
+          sourceIds: [],
+          evidenceOnly: false,
+          credential: "cred",
+          embedding: baseEmbedding,
+          model: baseModel,
+          models: [baseModel],
+          signal: new AbortController().signal,
+          onStatus: () => {},
+        }),
+      (err: unknown) => err instanceof FinalsError && err.status === 404,
+      "missing attachment must throw 404 FinalsError",
+    );
+
+    // Embed failure emits "Full-text retrieval" fallback.
+    resetRunState();
+    state.failEmbed = true;
+    const fallbackStatuses: string[] = [];
+    const fallbackRes = await retrieveContext({
+      owner: "owner-1",
+      thread: "thread-1",
+      query: "vancomycin renal pharmacokinetics",
+      history: [],
+      attachments: ["att-1"],
+      sourceIds: [],
+      evidenceOnly: false,
+      credential: "cred",
+      embedding: baseEmbedding,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: (s: string) => fallbackStatuses.push(s),
+    });
+    assert.equal(fallbackRes.semantic, false);
+    assert.ok(fallbackStatuses.includes("Full-text retrieval"), "embed failure must emit Full-text retrieval");
+  }
+
+  // 2. 6-course benchmark at 387ms hybrid_search mean + 120ms R2 load + 120ms private/history batch.
+  //    Verifies >=60% wall-clock latency drop vs serial baseline, hybrid_search <-> R2 overlap, and 6-course cache retention.
+  {
+    await seedCourses("bench", 6);
+    resetRunState();
+    state.attachments = [
+      {
+        id: "att-bench",
+        thread_id: "thread-bench",
+        user_id: "owner-bench",
+        name: "slides.pdf",
+        mime_type: "application/pdf",
+        object_key: "slides-key",
+        size: 100,
+        status: "complete",
+      },
+    ];
+    state.chunks = [
+      {
+        id: "chunk-bench-1",
+        attachment_id: "att-bench",
+        content: "Vancomycin renal pharmacokinetics dosing marker in attachment.",
+        locator: JSON.stringify({ page: 1 }),
+      },
+    ];
+    state.historyLexicalIds = ["msg-1"];
+    const historyTurns = [
+      { id: "msg-1", role: "user", text: "Earlier discussion of vancomycin renal pharmacokinetics." },
+    ];
+    state.delays.r2GetMs = () => 120;
+    state.delays.hybridSearchMs = () => HYBRID_SEARCH_MEAN_MS;
+    state.delays.studyBatchMs = 120;
+
+    // Serial baseline for 6 courses (each doing 120ms R2 + 387ms hybrid_search) + 120ms private/history SQL:
+    const serialBaselineMs = 6 * (120 + HYBRID_SEARCH_MEAN_MS) + 120;
+
+    const start = performance.now();
+    const res = await retrieveContext({
+      owner: "owner-bench",
+      thread: "thread-bench",
+      query: "vancomycin renal pharmacokinetics",
+      history: historyTurns,
+      attachments: ["att-bench"],
+      sourceIds: [],
+      evidenceOnly: false,
+      credential: "cred",
+      embedding: baseEmbedding,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    });
+    const concurrentMs = performance.now() - start;
+    const reductionPct = ((serialBaselineMs - concurrentMs) / serialBaselineMs) * 100;
+
+    console.log(
+      `6-course benchmark: serial=${serialBaselineMs}ms, concurrent=${concurrentMs.toFixed(1)}ms, reduction=${reductionPct.toFixed(1)}%`,
+    );
+    assert.ok(
+      reductionPct >= 60,
+      `expected >=60% wall-clock latency reduction vs serial (${serialBaselineMs}ms), got ${concurrentMs.toFixed(1)}ms (${reductionPct.toFixed(1)}%)`,
+    );
+    assert.ok(
+      concurrentMs < HYBRID_SEARCH_MEAN_MS * 2,
+      `concurrent 6-course retrieval should scale with slowest branch (${HYBRID_SEARCH_MEAN_MS}ms), took ${concurrentMs.toFixed(1)}ms`,
+    );
+    assert.equal(state.r2Gets.length, 6, "cold turn reads 6 course snapshots");
+    assert.equal(res.history.length, 1, "history search returned matching turn");
+    assert.ok(res.evidence.length >= 6, "returned evidence from courses and attachment");
+
+    // Verify hybrid_search overlapped with R2 corpus snapshot loading.
+    const firstR2End = Math.min(
+      ...state.events.filter((e) => e.kind === "r2_get_end").map((e) => e.at),
+    );
+    const hybridStartsBeforeR2End = state.events.filter(
+      (e) => e.kind === "hybrid_start" && e.at < firstR2End,
+    );
+    assert.equal(
+      hybridStartsBeforeR2End.length,
+      6,
+      `all 6 hybrid_search calls must start before first R2 load finishes (got ${hybridStartsBeforeR2End.length})`,
+    );
+
+    // Verify private/history SQL batch ran concurrently with courses.
+    const batchStart = state.events.find((e) => e.kind === "study_batch_start")?.at ?? Infinity;
+    const firstHybridEnd = Math.min(
+      ...state.events.filter((e) => e.kind === "hybrid_end").map((e) => e.at),
+    );
+    assert.ok(
+      batchStart < firstHybridEnd,
+      "private attachment and history batch must start concurrently with course searches",
+    );
+
+    // Warm second turn across the same 6 courses: zero R2 snapshot reads (no mid-turn cache eviction!).
+    state.r2Gets.length = 0;
+    state.delays.hybridSearchMs = () => 10;
+    state.delays.studyBatchMs = 0;
+    await retrieveContext({
+      owner: "owner-bench",
+      thread: "thread-bench",
+      query: "vancomycin renal pharmacokinetics",
+      history: historyTurns,
+      attachments: ["att-bench"],
+      sourceIds: [],
+      evidenceOnly: false,
+      credential: "cred",
+      embedding: baseEmbedding,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    });
+    assert.equal(
+      state.r2Gets.length,
+      0,
+      `all 6 course indexes must stay cached without mid-turn eviction (got ${state.r2Gets.length} R2 reads)`,
+    );
+  }
+
+  // 3. Deterministic tie-breaking by course order regardless of parallel completion order.
+  {
+    await seedCourses(
+      "tie",
+      6,
+      () => "Identical vancomycin renal pharmacokinetics dosing protocol text for tie breaking.",
+    );
+    state.attachments = [];
+    state.chunks = [];
+    state.historyLexicalIds = [];
+
+    // Forward delays: tie-0 finishes first (5ms), tie-5 finishes last (55ms).
+    resetRunState();
+    state.delays.hybridSearchMs = (id) => (Number(id.split("-").at(-1)) + 1) * 10;
+    const forward = await retrieveContext({
+      owner: "owner-tie",
+      thread: "thread-tie",
+      query: "vancomycin renal pharmacokinetics",
+      history: [],
+      attachments: [],
+      sourceIds: [],
+      evidenceOnly: true,
+      credential: "cred",
+      embedding: baseEmbedding,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    });
+
+    // Reversed delays: tie-5 finishes first (10ms), tie-0 finishes last (60ms).
+    resetRunState();
+    state.delays.hybridSearchMs = (id) => (6 - Number(id.split("-").at(-1))) * 10;
+    const reversed = await retrieveContext({
+      owner: "owner-tie",
+      thread: "thread-tie",
+      query: "vancomycin renal pharmacokinetics",
+      history: [],
+      attachments: [],
+      sourceIds: [],
+      evidenceOnly: true,
+      credential: "cred",
+      embedding: baseEmbedding,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    });
+
+    assert.deepEqual(
+      reversed.evidence,
+      forward.evidence,
+      "equal-scoring citations must be identical regardless of parallel completion order",
+    );
+    assert.deepEqual(
+      forward.evidence.map((e) => e.label),
+      Array.from({ length: 6 }, (_, i) => `Lecture tie-${i} · p. 1`),
+      "equal-scoring citations must follow deterministic catalog course order",
+    );
+    assert.deepEqual(
+      forward.evidence.map((e) => e.id),
+      ["S1", "S2", "S3", "S4", "S5", "S6"],
+    );
+
+    // Also verify evidenceOnly: true skipped history SQL queries.
+    assert.ok(
+      !state.sqlStatements.some((sql) => sql.includes("kind='message'") || sql.includes("chat_history_vectors")),
+      "evidenceOnly: true must skip history queries",
+    );
+  }
+
+  // 4. Partial course failure returns healthy courses, attachments, and history, and emits unavailability status ONCE.
+  {
+    await seedCourses("partial", 6);
+    resetRunState();
+    state.failCourses.add("partial-1");
+    state.failCourses.add("partial-4");
+    state.attachments = [
+      {
+        id: "att-p",
+        thread_id: "thread-p",
+        user_id: "owner-p",
+        name: "study.pdf",
+        mime_type: "application/pdf",
+        object_key: "study-key",
+        size: 100,
+        status: "complete",
+      },
+    ];
+    state.chunks = [
+      {
+        id: "chunk-p",
+        attachment_id: "att-p",
+        content: "Vancomycin renal pharmacokinetics attachment excerpt.",
+        locator: JSON.stringify({ page: 1 }),
+      },
+    ];
+    state.historyLexicalIds = ["hist-p"];
+    const statuses: string[] = [];
+    const partialRes = await retrieveContext({
+      owner: "owner-p",
+      thread: "thread-p",
+      query: "vancomycin renal pharmacokinetics",
+      history: [{ id: "hist-p", role: "user", text: "Previous vancomycin renal question." }],
+      attachments: ["att-p"],
+      sourceIds: [],
+      evidenceOnly: false,
+      credential: "cred",
+      embedding: baseEmbedding,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: (s: string) => statuses.push(s),
+    });
+    const unavailableCount = statuses.filter(
+      (s) => s === "Some course materials are temporarily unavailable.",
+    ).length;
+    assert.equal(
+      unavailableCount,
+      1,
+      `expected unavailable status once across 2 failed courses, got ${unavailableCount}`,
+    );
+    assert.equal(partialRes.history.length, 1, "history still returned when courses partially fail");
+    assert.ok(
+      partialRes.evidence.some((e) => e.label.includes("study.pdf")),
+      "attachments still returned when courses partially fail",
+    );
+    assert.ok(
+      partialRes.evidence.filter((e) => e.label.startsWith("Lecture partial-")).length === 4,
+      "all 4 healthy courses still returned evidence",
+    );
+  }
+
+  // 5. AbortSignal propagation rethrows abort immediately instead of treating abort as partial course failure.
+  {
+    await seedCourses("abort", 6);
+    resetRunState();
+    state.attachments = [];
+    state.chunks = [];
+    state.delays.hybridSearchMs = () => 500;
+    const controller = new AbortController();
+    const statuses: string[] = [];
+    const abortStart = performance.now();
+    setTimeout(() => controller.abort(new DOMException("Cancelled by user", "AbortError")), 40);
+    await assert.rejects(
+      () =>
+        retrieveContext({
+          owner: "owner-abort",
+          thread: "thread-abort",
+          query: "vancomycin renal pharmacokinetics",
+          history: [],
+          attachments: [],
+          sourceIds: [],
+          evidenceOnly: true,
+          credential: "cred",
+          embedding: baseEmbedding,
+          model: baseModel,
+          models: [baseModel],
+          signal: controller.signal,
+          onStatus: (s: string) => statuses.push(s),
+        }),
+      (err: unknown) => err instanceof Error && err.name === "AbortError",
+      "aborted retrieveContext must reject with AbortError",
+    );
+    const abortElapsed = performance.now() - abortStart;
+    assert.ok(
+      abortElapsed < 250,
+      `abort must reject immediately instead of waiting for 500ms hybrid_search (took ${abortElapsed.toFixed(1)}ms)`,
+    );
+    assert.equal(
+      statuses.filter((s) => s === "Some course materials are temporarily unavailable.").length,
+      0,
+      "abort must not be treated as a partial course failure",
+    );
+  }
+
+  // 6. Bounded course concurrency caps active in-flight course lookups when course count exceeds cap.
+  {
+    await seedCourses("cap", 10);
+    resetRunState();
+    state.attachments = [];
+    state.chunks = [];
+    state.delays.hybridSearchMs = () => 60;
+    await retrieveContext({
+      owner: "owner-cap",
+      thread: "thread-cap",
+      query: "vancomycin renal pharmacokinetics",
+      history: [],
+      attachments: [],
+      sourceIds: [],
+      evidenceOnly: true,
+      credential: "cred",
+      embedding: baseEmbedding,
+      model: baseModel,
+      models: [baseModel],
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    });
+    assert.ok(
+      state.maxActiveHybridSearches <= 6 && state.maxActiveHybridSearches >= 2,
+      `expected bounded course concurrency in [2, 6] across 10 courses, got peak=${state.maxActiveHybridSearches}`,
+    );
+  }
+
+  // 7. Direct retrieveWorkspaceCourseEvidence overlap test (when revision is fetched inside the call).
+  {
+    await seedCourses("direct", 1);
+    resetRunState();
+    state.delays.r2GetMs = () => 120;
+    state.delays.hybridSearchMs = () => 120;
+    const course = state.courses[0];
+    const t0 = performance.now();
+    const matches = await retrieveWorkspaceCourseEvidence(
+      { course: course.id, data: course.data },
+      "vancomycin renal pharmacokinetics",
+      undefined,
+      undefined,
+      new AbortController().signal,
+    );
+    const elapsed = performance.now() - t0;
+    assert.ok(matches.length > 0, "direct retrieveWorkspaceCourseEvidence returned matches");
+    assert.ok(
+      elapsed < 200,
+      `retrieveWorkspaceCourseEvidence must overlap hybrid_search (120ms) with corpus loading (120ms), took ${elapsed.toFixed(1)}ms`,
+    );
+  }
+
+  console.log("Chat retrieval concurrency, benchmark, determinism, cache, partial-failure, and abort checks passed.");
+} finally {
+  await rm(dir, { recursive: true, force: true });
+}
