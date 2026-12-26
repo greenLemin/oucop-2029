@@ -1,6 +1,11 @@
 import { encodeLeaseToken } from "./build-progress";
+import {
+  applyUserPause,
+  buildSummaryCore,
+  isRetryBlocked,
+  resetPausedBuildState,
+} from "./custom-exam-shared";
 import { db, FinalsError } from "./db";
-import { providerAttemptLimit } from "./custom-types";
 import type { BuildPause, CustomSettings, CustomStatus, CustomSummary } from "./custom-types";
 import type { Evidence } from "./evidence";
 import type { Question } from "./types";
@@ -121,18 +126,12 @@ export function buildState(row: SavedRow): BuildState {
 
 export function customSummary(row: SavedRow): CustomSummary {
   const state = buildState(row);
-  const calculationsReady = state.questions.filter((item) => item.fields?.length).length;
-  const failed = state.providerFailure;
   return {
-    stage: row.status==="ready"?"ready":state.pending?"verifying":"drafting",
-    id: row.id, title: row.title, status: row.status, updatedAt: row.updated_at,
-    settings: state.settings, issue: state.issue, pause: state.pause, revision: row.revision, readyCount: state.questions.length,
-    calculationsReady, multipleChoiceReady: state.questions.length - calculationsReady,
-    ...(failed ? { providerProgress: {
-      kind: failed.kind, stage: failed.stage ?? "builder", attempts: failed.attempts, limit: providerAttemptLimit,
-      lastKind: failed.lastKind,
-      ...(failed.serviceCode === "output_limit" ? { serviceCode: "output_limit" } : {}),
-    } } : {}),
+    ...buildSummaryCore(row.title, state, row.status === "ready"),
+    id: row.id,
+    status: row.status,
+    updatedAt: row.updated_at,
+    revision: row.revision,
     openAttemptId: row.open_attempt_id ?? null,
     latestSubmittedAttemptId: row.latest_submitted_attempt_id ?? null,
     hasAttempts: Boolean(row.has_attempts),
@@ -185,27 +184,14 @@ export async function setSavedStatus(
       expectedRevision = row.revision;
       continue;
     }
-    const state = buildState(row);
+    let state = buildState(row);
     if (status === "paused") {
-      state.pause = { kind: "user" };
-      state.issue = null;
+      state = applyUserPause(state);
     } else {
       if (automatic && (!state.pause || !["provider-throttled", "provider-output", "provider-access", "provider-timeout"].includes(state.pause.kind))) return row;
       if (automatic && (state.pause?.kind === "user" || state.pause?.kind === "focus-changed")) return row;
-      const now = Date.now();
-      if (state.pause && "retryAt" in state.pause && state.pause.kind !== "daily-limit" && state.pause.retryAt && state.pause.retryAt > now) return row;
-      if (!state.pause || state.pause.kind === "evidence") state.stalls = 0;
-      if (state.pause?.kind === "evidence") {
-        delete state.objectiveFailures;
-        delete state.objectiveCooldowns;
-        delete state.unavailableProposalObjectives;
-        delete state.failedProposalObjective;
-      }
-      if (state.pause?.kind === "provider-output" || state.pause?.kind === "provider-access" || state.pause?.kind === "provider-timeout") {
-        if (state.providerFailure) state.providerFailure.attempts = 0;
-      }
-      state.issue = null;
-      delete state.pause;
+      if (isRetryBlocked(state.pause)) return row;
+      state = resetPausedBuildState(state);
     }
     const result = status === "paused"
       ? await db().prepare(`UPDATE finals_custom_exams SET status='paused',state=?,updated_at=?,revision=revision+1
