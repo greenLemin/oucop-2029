@@ -1,6 +1,44 @@
 export const BLOCKED_STORAGE_KEY = "p2-finals-guest-import-blocked-v1";
 export const BLOCKED_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_AUTO_RETRIES = 3;
+export const GUEST_MERGE_COMPLETE_EVENT = "p2-finals-guest-merge-complete";
+
+export type GuestMergeCategory = "attempts" | "study" | "ai";
+
+export type GuestMergeEventDetail = {
+  courses?: string[];
+  categories: GuestMergeCategory[];
+};
+
+export function dispatchGuestMergeComplete(
+  detail: GuestMergeEventDetail,
+  target: Pick<EventTarget, "dispatchEvent"> | null = typeof window !== "undefined" ? window : null,
+): boolean {
+  if (!target) return false;
+  const categories = [...new Set(detail.categories)];
+  const normalized: GuestMergeEventDetail = {
+    ...(detail.courses !== undefined
+      ? { courses: [...new Set(detail.courses.filter((course) => typeof course === "string" && course.length > 0))] }
+      : {}),
+    categories,
+  };
+  return target.dispatchEvent(new CustomEvent<GuestMergeEventDetail>(GUEST_MERGE_COMPLETE_EVENT, { detail: normalized }));
+}
+
+export function shouldRefreshForGuestMerge(
+  event: Event,
+  course: string,
+  relevantCategories: readonly GuestMergeCategory[],
+): boolean {
+  if (!course) return false;
+  const detail = (event as CustomEvent<Partial<GuestMergeEventDetail> | undefined>).detail;
+  if (!detail || typeof detail !== "object") return true;
+  if (Array.isArray(detail.courses) && !detail.courses.includes(course)) return false;
+  if (Array.isArray(detail.categories) && !detail.categories.some((category) => relevantCategories.includes(category))) {
+    return false;
+  }
+  return true;
+}
 
 const PERMANENT_HTTP_STATUSES = new Set([400, 403, 404, 409, 413, 422]);
 const RETRY_COOLDOWNS_MS = [1_000, 4_000, 16_000];

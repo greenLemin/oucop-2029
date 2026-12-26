@@ -3,6 +3,7 @@ import StudyDesk, { NextFocusRibbon } from "./StudyDesk";
 import { useStudy } from "./useStudy";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { GUEST_MERGE_COMPLETE_EVENT, shouldRefreshForGuestMerge } from "@/lib/finals/guest-merge";
 import { courseLink } from "@/lib/finals/links";
 import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-capabilities";
 import type { Attempt, VersionActivity, AttemptSummary, DocumentSummary, Objective, PracticeFormat, ReviewItem } from "@/lib/finals/types";
@@ -161,7 +162,9 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
   }, []);
   useEffect(() => {
     const controller = new AbortController();
-    void getData<AttemptsData>(course, { view: "attempts" }, controller.signal).then(setHistory).catch((cause) => {
+    void getData<AttemptsData>(course, { view: "attempts" }, controller.signal).then((data) => {
+      if (!controller.signal.aborted) setHistory(data);
+    }).catch((cause) => {
       if (!controller.signal.aborted) setHistoryError(messageFrom(cause));
     });
     return () => controller.abort();
@@ -177,6 +180,19 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     });
     return () => controller.abort();
   }, [course, reviewRetry]);
+
+  useEffect(() => {
+    const onGuestMerge = (event: Event) => {
+      if (!shouldRefreshForGuestMerge(event, course, ["attempts"])) return;
+      setHistoryError("");
+      setReviewError("");
+      setReviewLoading(true);
+      setHistoryRetry((count) => count + 1);
+      setReviewRetry((count) => count + 1);
+    };
+    window.addEventListener(GUEST_MERGE_COMPLETE_EVENT, onGuestMerge);
+    return () => window.removeEventListener(GUEST_MERGE_COMPLETE_EVENT, onGuestMerge);
+  }, [course]);
 
   useEffect(() => {
     if (!review?.importingHistory || reviewLoading || reviewError) return;

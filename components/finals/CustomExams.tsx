@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { CircleCheck, Clock, Info, Pause, Play, Sparkles, TriangleAlert } from "lucide-react";
 import { courseApi } from "@/lib/finals/links";
+import { GUEST_MERGE_COMPLETE_EVENT, shouldRefreshForGuestMerge } from "@/lib/finals/guest-merge";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
 import { canCalculateForSelection, type CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
@@ -57,7 +58,6 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const [extras, setExtras] = useState<Pick<CustomSettings, "difficulty" | "documentIds" | "preset">>({});
   const [coverage, setCoverage] = useState<{ id: string; answered: number; correct: number }[]>([]);
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some((item) => item.id === id)) setForm((current) => ({ ...current, scope: "objectives", ids: [id] })); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
-  useEffect(() => { void getData<{ coverage: { id: string; answered: number; correct: number }[] }>(course, { view: "coverage" }).then((result) => setCoverage(result.coverage)).catch(() => {}); }, [course]);
   const [active, setActive] = useState<{ id: string; revision: number }>();
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState<string>();
@@ -98,8 +98,18 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
 
   useEffect(() => {
     const controller = new AbortController();
+    void getData<{ coverage: { id: string; answered: number; correct: number }[] }>(course, { view: "coverage" }, controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) setCoverage(result.coverage);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [course, reload]);
+
+  useEffect(() => {
+    const controller = new AbortController();
     void fetch(endpoint(course), { signal: controller.signal, cache: "no-store" }).then(readData<Library>).then((data) => {
-      setLibrary(data);
+      if (!controller.signal.aborted) setLibrary(data);
     })
       .catch((cause) => { if (!controller.signal.aborted) setError(messageFrom(cause)); });
     return () => controller.abort();
@@ -110,6 +120,16 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
     window.addEventListener("online", online);
     return () => window.removeEventListener("online", online);
   }, []);
+
+  useEffect(() => {
+    const onGuestMerge = (event: Event) => {
+      if (!shouldRefreshForGuestMerge(event, course, ["ai", "attempts"])) return;
+      setError("");
+      setReload((value) => value + 1);
+    };
+    window.addEventListener(GUEST_MERGE_COMPLETE_EVENT, onGuestMerge);
+    return () => window.removeEventListener(GUEST_MERGE_COMPLETE_EVENT, onGuestMerge);
+  }, [course]);
 
   function record(row: CustomSummary) {
     setNow(Date.now());
