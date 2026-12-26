@@ -452,14 +452,32 @@ export async function completeMultipart(
       await bucket()
         .resumeMultipartUpload(r.object_key, r.upload_id)
         .complete(ps);
-    const status = await indexTextAttachment(
-      id,
-      r.object_key,
-      r.name,
-      policy
-        ? { owner: user, tier: policy.tier, skipStatusUpdate: true }
-        : undefined,
-    );
+    let status: Awaited<ReturnType<typeof indexTextAttachment>>;
+    try {
+      status = await indexTextAttachment(
+        id,
+        r.object_key,
+        r.name,
+        policy
+          ? { owner: user, tier: policy.tier, skipStatusUpdate: true }
+          : undefined,
+      );
+    } catch (error) {
+      if (
+        policy?.tier === "guest" &&
+        error instanceof FinalsError &&
+        error.status === 429
+      ) {
+        await cleanupRejectedGuestCompletion(
+          id,
+          user,
+          r.object_key,
+          r.upload_id,
+          token,
+        );
+      }
+      throw error;
+    }
     if (policy) {
       const transitioned = await transitionAttachmentStatus(
         policy.tier,
