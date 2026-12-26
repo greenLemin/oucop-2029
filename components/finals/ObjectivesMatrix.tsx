@@ -2,6 +2,10 @@
 
 import { useId, useMemo, useState } from "react";
 import { ChevronRight, Search, X } from "lucide-react";
+import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import { courseLink } from "@/lib/finals/links";
 import {
   accuracyTone,
@@ -72,6 +76,19 @@ export function ObjectivesMatrix({
     () => buildTopicGroups(items, activeFilter, query),
     [items, activeFilter, query],
   );
+  const matchCount = useMemo(
+    () => groups.reduce((sum, group) => sum + group.visibleItems.length, 0),
+    [groups],
+  );
+  const filterStatus = useFilterStatusAnnouncement({
+    count: matchCount,
+    singular: "objective",
+    plural: "objectives",
+    emptyMessage: "No matching objectives.",
+    filterKey: activeFilter,
+    searchQuery: query,
+    enabled: items.length > 0,
+  });
 
   const hasSearch = query.trim().length > 0;
   const hasActiveFilters = activeFilter !== "all" || hasSearch;
@@ -189,6 +206,8 @@ export function ObjectivesMatrix({
           )}
         </div>
       </div>
+
+      <FilterStatusRegion message={filterStatus} />
 
       {!items.length ? (
         <div className={styles.emptyState}>

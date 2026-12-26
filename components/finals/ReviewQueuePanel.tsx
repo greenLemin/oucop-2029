@@ -2,6 +2,10 @@
 
 import { useState, type ReactNode } from "react";
 import { Bookmark, CircleAlert, Clock, MessageCircle } from "lucide-react";
+import {
+  FilterStatusRegion,
+  useFilterStatusAnnouncement,
+} from "@/components/ui/status-announcer";
 import { courseLink } from "@/lib/finals/links";
 import type { Objective } from "@/lib/finals/types";
 import type { ReviewFilter } from "./ReviewNavigation";
@@ -82,11 +86,21 @@ export function ReviewQueuePanel({
       (filter === "flagged" && item.flagged),
   );
   const visibleItems = filteredItems.slice(0, visibleCount);
+  const filterStatus = useFilterStatusAnnouncement({
+    count: filteredItems.length,
+    singular: "question",
+    plural: "questions",
+    emptyMessage: "No questions match this filter.",
+    filterKey: filter,
+    loading,
+    enabled: !error,
+  });
   const tutorView = customOnly ? "ask" : "tutor";
   const coursePath = courseLink(course);
 
   return (
     <section className="panel" aria-labelledby={headingId}>
+      <FilterStatusRegion message={filterStatus} />
       <div className="panel-split">
         <div>
           <h2 id={headingId}>Review queue</h2>
