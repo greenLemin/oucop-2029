@@ -132,6 +132,8 @@ const stubEnv: {
   FINALS_GUEST_STEPS_MAX_PER_SESSION?: string;
   FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS?: string;
   FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES?: string;
+  FINALS_GUEST_STEPS_IP_PER_MINUTE?: string;
+  FINALS_GUEST_STEPS_IP_PER_DAY?: string;
 } = {
   FINALS_GUEST_SIGNING_KEY: "test-guest-signing-key",
   COURSE_PDFS: stubBucket,
@@ -183,6 +185,7 @@ const {
   deleteGuestStepResults,
   releaseGuestStep,
 } = await import("../lib/finals/guest-step-store");
+const { admitGuestStepClaim } = await import("../lib/finals/ai-admission");
 const { isFinalsError } = await import("../lib/finals/db");
 
 function rowCount(buildId: string) {
@@ -1152,6 +1155,92 @@ try {
   delete stubEnv.FINALS_GUEST_STEPS_MAX_PER_SESSION;
   delete stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_ROWS;
   delete stubEnv.FINALS_GUEST_STEPS_MAX_GLOBAL_BYTES;
+
+  // 13. admitGuestStepClaim enforces per-IP minute, daily, and missing-IP caps with 429 + Retry-After.
+  sqlite.exec("DELETE FROM finals_ai_admissions");
+  clock = Math.floor(clock / 60_000) * 60_000 + 60_000;
+  stubEnv.FINALS_GUEST_STEPS_IP_PER_MINUTE = "3";
+  stubEnv.FINALS_GUEST_STEPS_IP_PER_DAY = "5";
+
+  const ipA = "203.0.113.10";
+  const ipB = "198.51.100.20";
+  for (let i = 0; i < 3; i += 1) {
+    await admitGuestStepClaim({ clientIp: ipA });
+  }
+  const rowsBeforeMinuteDeny = (sqlite
+    .prepare("SELECT COUNT(*) AS count FROM finals_ai_admissions")
+    .get() as { count: number }).count;
+  assert.equal(rowsBeforeMinuteDeny, 6, "3 admitted claims insert 6 rows (minute + day)");
+
+  await assert.rejects(
+    () => admitGuestStepClaim({ clientIp: ipA }),
+    (error: unknown) => {
+      if (!isFinalsError(error) || error.status !== 429) return false;
+      const retryAfter = Number(error.headers?.["Retry-After"]);
+      return Number.isFinite(retryAfter) && retryAfter >= 1 && retryAfter <= 60;
+    },
+    "admitGuestStepClaim rejects 4th claim in same minute with HTTP 429 and minute Retry-After",
+  );
+  const rowsAfterMinuteDeny = (sqlite
+    .prepare("SELECT COUNT(*) AS count FROM finals_ai_admissions")
+    .get() as { count: number }).count;
+  assert.equal(rowsAfterMinuteDeny, 6, "minute denial inserts zero partial rows");
+
+  // A different IP has an independent bucket.
+  await admitGuestStepClaim({ clientIp: ipB });
+
+  // Advance past the 1-minute window; ipA can use its remaining 2 daily claims (total 5), then hits daily cap.
+  clock += 61_000;
+  await admitGuestStepClaim({ clientIp: ipA });
+  await admitGuestStepClaim({ clientIp: ipA });
+  await assert.rejects(
+    () => admitGuestStepClaim({ clientIp: ipA }),
+    (error: unknown) => {
+      if (!isFinalsError(error) || error.status !== 429) return false;
+      const retryAfter = Number(error.headers?.["Retry-After"]);
+      return Number.isFinite(retryAfter) && retryAfter > 60 && retryAfter <= 86_400;
+    },
+    "admitGuestStepClaim rejects 6th claim in 24h with HTTP 429 and daily Retry-After",
+  );
+
+  // Advance past the 24-hour window; expired daily rows are purged and ipA is admitted again.
+  clock += 24 * 60 * 60 * 1000 + 1_000;
+  await admitGuestStepClaim({ clientIp: ipA });
+
+  // Missing/blank IP uses stricter shared caps (10/min, 20/day) under default env limits.
+  sqlite.exec("DELETE FROM finals_ai_admissions");
+  delete stubEnv.FINALS_GUEST_STEPS_IP_PER_MINUTE;
+  delete stubEnv.FINALS_GUEST_STEPS_IP_PER_DAY;
+  clock = Math.floor(clock / 60_000) * 60_000 + 60_000;
+
+  for (let i = 0; i < 10; i += 1) {
+    await admitGuestStepClaim({ clientIp: i % 2 === 0 ? undefined : "   " });
+  }
+  await assert.rejects(
+    () => admitGuestStepClaim({}),
+    (error: unknown) => {
+      if (!isFinalsError(error) || error.status !== 429) return false;
+      const retryAfter = Number(error.headers?.["Retry-After"]);
+      return Number.isFinite(retryAfter) && retryAfter >= 1 && retryAfter <= 60;
+    },
+    "missing-IP bucket enforces 10/min cap with HTTP 429 and Retry-After",
+  );
+
+  // Next minute: 10 more succeed (20 total in 24h), then 21st hits the 20/day missing-IP cap.
+  clock += 61_000;
+  for (let i = 0; i < 10; i += 1) {
+    await admitGuestStepClaim({});
+  }
+  await assert.rejects(
+    () => admitGuestStepClaim({}),
+    (error: unknown) => {
+      if (!isFinalsError(error) || error.status !== 429) return false;
+      const retryAfter = Number(error.headers?.["Retry-After"]);
+      return Number.isFinite(retryAfter) && retryAfter > 60 && retryAfter <= 86_400;
+    },
+    "missing-IP bucket enforces 20/day cap with HTTP 429 and daily Retry-After",
+  );
+  sqlite.exec("DELETE FROM finals_ai_admissions");
 } finally {
   Date.now = realDateNow;
 }

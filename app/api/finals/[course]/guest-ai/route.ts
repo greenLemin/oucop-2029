@@ -7,7 +7,8 @@ import { applyQuestionCorrections, originalRevision } from "@/lib/finals/questio
 import { findCourse, isInactiveCourseStub, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
 import { GuestReportSourceError, guestReportSourceSchema, resolveGuestReportSource } from "@/lib/finals/guest-report-source";
 import { calculationObjectives, calculationTemplates } from "@/lib/finals/custom-capabilities";
-import { advanceGuestBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
+import { admitGuestStepClaim } from "@/lib/finals/ai-admission";
+import { advanceGuestBuild, focusIssue, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
 import { providerAttemptLimit } from "@/lib/finals/custom-types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
@@ -255,7 +256,35 @@ export async function POST(request: Request, context: Context) {
     }
     if (!providerAvailable()) throw new FinalsError("AI exam generation is unavailable.", 503);
 
+    if (build.state.questions.length === build.state.settings.total) {
+      const buildSummary = summary(build.title, build.state);
+      const artifact = guestExamArtifact(build.id, course, build.title, build.state);
+      return withCookie(
+        json({ build: buildSummary, artifact: await signGuestExamArtifact(artifact) }),
+        session.setCookie,
+      );
+    }
+    if (build.state.pause) {
+      return withCookie(
+        json({ continuation: await signGuestBuild(build), build: summary(build.title, build.state) }),
+        session.setCookie,
+      );
+    }
+    const savedFocusIssue = focusIssue(scope, build.state.settings);
+    if (savedFocusIssue) {
+      const state: BuildState = {
+        ...build.state,
+        issue: savedFocusIssue,
+        pause: { kind: "focus-changed" },
+      };
+      return withCookie(
+        json({ continuation: await signGuestBuild({ ...build, state }), build: summary(build.title, state) }),
+        session.setCookie,
+      );
+    }
+
     if (action.stepId) {
+      await admitGuestStepClaim({ clientIp: scope.clientIp });
       const claim = await claimGuestStep({
         sessionId: session.id, buildId: build.id, stepId: action.stepId,
         operation: action.action, continuation: canonicalToken,

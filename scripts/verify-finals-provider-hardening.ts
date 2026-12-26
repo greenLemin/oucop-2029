@@ -653,8 +653,7 @@ async function testWaitUntilAndSettleCleanupLeaseGuards() {
         },
         questions: [],
         stalls: 0,
-        issue: "Rate limited",
-        pause: { kind: "provider-throttled", retryAt: Date.now() + 60_000 },
+        issue: null,
       },
     });
 
@@ -667,6 +666,9 @@ async function testWaitUntilAndSettleCleanupLeaseGuards() {
         return Response.json(
           statements.map((stmt) => {
             const sql = stmt.query.replace(/\s+/g, " ").trim();
+            if (sql.includes("INSERT INTO finals_ai_admissions")) {
+              return { results: [], meta: { changes: 2 }, success: true };
+            }
             if (sql.includes("INSERT INTO finals_guest_steps")) {
               insertedRow = {
                 operation: String(stmt.args[3]),
@@ -724,6 +726,170 @@ async function testWaitUntilAndSettleCleanupLeaseGuards() {
       assert.equal(releaseGuestStepCalled, true, "guest-ai catch must call releaseGuestStep on error");
       assert.ok(waitUntilRegistered.length >= 1, "guest-ai catch must register releaseGuestStep via settleCleanup/waitUntil");
       await Promise.all(waitUntilRegistered);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  }
+
+  // 3. guest-ai route short-circuits paused, focusIssue, and ready advance calls without touching finals_guest_steps.
+  {
+    let stepWrites = 0;
+    let admissionWrites = 0;
+    const session = await guestSession(new Request("https://app.test/api/finals/pharmacy-practice-iii/guest-ai"));
+    const sessionCookie = session.setCookie?.split(";")[0] ?? "";
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/rest/v1/rpc/study_batch")) {
+        const { statements } = JSON.parse(String(init?.body ?? "{}")) as {
+          statements: { query: string; args: unknown[] }[];
+        };
+        for (const stmt of statements) {
+          if (stmt.query.includes("finals_guest_steps")) stepWrites++;
+          if (stmt.query.includes("finals_ai_admissions")) admissionWrites++;
+        }
+        return Response.json(statements.map(() => ({ results: [], meta: { changes: 0 }, success: true })));
+      }
+      throw new Error("Unexpected fetch during short-circuit guest-ai advance: " + url);
+    }) as typeof fetch;
+
+    try {
+      const postAdvance = (continuation: string) =>
+        guestAiRoute.POST(
+          new Request("https://app.test/api/finals/pharmacy-practice-iii/guest-ai", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Origin: "https://app.test",
+              Cookie: sessionCookie,
+              "cf-connecting-ip": "203.0.113.42",
+            },
+            body: JSON.stringify({
+              action: "advance",
+              continuation,
+              stepId: crypto.randomUUID(),
+            }),
+          }),
+          { params: Promise.resolve({ course: "pharmacy-practice-iii" }) },
+        );
+
+      // 3a. Paused build short-circuits without writing finals_guest_steps or finals_ai_admissions.
+      const pausedContinuation = await signGuestBuild({
+        version: 1,
+        id: crypto.randomUUID(),
+        course: "pharmacy-practice-iii",
+        session: session.id,
+        expiresAt: session.expiresAt,
+        title: "Paused Guest Exam",
+        state: {
+          settings: {
+            total: 5,
+            multipleChoice: 5,
+            calculations: 0,
+            mode: "study",
+            difficulty: "mixed",
+            grounded: true,
+            focus: { kind: "objectives", ids: [course.data.objectives[0].id] },
+          },
+          questions: [],
+          stalls: 0,
+          issue: "Rate limited",
+          pause: { kind: "provider-throttled", retryAt: Date.now() + 60_000 },
+        },
+      });
+      const pausedResponse = await postAdvance(pausedContinuation);
+      assert.equal(pausedResponse.status, 200, `expected 200 for paused advance, got ${pausedResponse.status}`);
+      const pausedBody = (await pausedResponse.json()) as {
+        continuation?: string;
+        build?: { status: string; pause?: { kind: string } };
+      };
+      assert.equal(pausedBody.build?.status, "paused");
+      assert.equal(pausedBody.build?.pause?.kind, "provider-throttled");
+      assert.ok(pausedBody.continuation, "paused advance returns re-signed continuation");
+      assert.equal(stepWrites, 0, "paused advance must create zero finals_guest_steps rows");
+      assert.equal(admissionWrites, 0, "paused advance must create zero finals_ai_admissions rows");
+
+      // 3b. focusIssue build short-circuits as focus-changed without writing finals_guest_steps.
+      const focusIssueContinuation = await signGuestBuild({
+        version: 1,
+        id: crypto.randomUUID(),
+        course: "pharmacy-practice-iii",
+        session: session.id,
+        expiresAt: session.expiresAt,
+        title: "Stale Focus Guest Exam",
+        state: {
+          settings: {
+            total: 5,
+            multipleChoice: 5,
+            calculations: 0,
+            mode: "study",
+            difficulty: "mixed",
+            grounded: true,
+            focus: { kind: "objectives", ids: ["nonexistent-objective-id"] },
+          },
+          questions: [],
+          stalls: 0,
+          issue: null,
+        },
+      });
+      const focusResponse = await postAdvance(focusIssueContinuation);
+      assert.equal(focusResponse.status, 200, `expected 200 for focusIssue advance, got ${focusResponse.status}`);
+      const focusBody = (await focusResponse.json()) as {
+        continuation?: string;
+        build?: { status: string; issue: string | null; pause?: { kind: string } };
+      };
+      assert.equal(focusBody.build?.status, "paused");
+      assert.equal(focusBody.build?.pause?.kind, "focus-changed");
+      assert.ok(focusBody.build?.issue, "focusIssue advance sets issue message");
+      assert.ok(focusBody.continuation, "focusIssue advance returns re-signed continuation");
+      assert.equal(stepWrites, 0, "focusIssue advance must create zero finals_guest_steps rows");
+      assert.equal(admissionWrites, 0, "focusIssue advance must create zero finals_ai_admissions rows");
+
+      // 3c. Already-ready build short-circuits with signed artifact without writing finals_guest_steps.
+      const readyContinuation = await signGuestBuild({
+        version: 1,
+        id: crypto.randomUUID(),
+        course: "pharmacy-practice-iii",
+        session: session.id,
+        expiresAt: session.expiresAt,
+        title: "Ready Guest Exam",
+        state: {
+          settings: {
+            total: 1,
+            multipleChoice: 1,
+            calculations: 0,
+            mode: "study",
+            difficulty: "mixed",
+            grounded: true,
+            focus: { kind: "objectives", ids: [course.data.objectives[0].id] },
+          },
+          questions: [
+            {
+              id: "q-ready-1",
+              number: 1,
+              stem: "Which option is verified?",
+              options: ["A", "B", "C", "D"],
+              answer: "A",
+              rationale: "Verified rationale.",
+              objectiveIds: [course.data.objectives[0].id],
+              sources: [{ documentId: course.data.documents[0].id, page: 1, label: "Doc 1" }],
+              provenance: "course-evidence",
+            },
+          ],
+          stalls: 0,
+          issue: null,
+        },
+      });
+      const readyResponse = await postAdvance(readyContinuation);
+      assert.equal(readyResponse.status, 200, `expected 200 for ready advance, got ${readyResponse.status}`);
+      const readyBody = (await readyResponse.json()) as {
+        artifact?: string;
+        build?: { status: string };
+      };
+      assert.equal(readyBody.build?.status, "ready");
+      assert.ok(readyBody.artifact, "ready advance returns signed guestExamArtifact");
+      assert.equal(stepWrites, 0, "ready advance must create zero finals_guest_steps rows");
+      assert.equal(admissionWrites, 0, "ready advance must create zero finals_ai_admissions rows");
     } finally {
       globalThis.fetch = originalFetch;
     }

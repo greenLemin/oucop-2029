@@ -211,3 +211,61 @@ export async function admitTutorAccountWrite(input: { user: string; clientIp?: s
     deniedMessage: "Too many Tutor Chat write requests. Try again in a moment.",
   });
 }
+
+const guestStepDayWindowMs = 24 * 60 * 60 * 1000;
+
+export async function admitGuestStepClaim(input: { clientIp?: string }) {
+  const now = Date.now();
+  const callId = crypto.randomUUID();
+  const minuteWindowStart = Math.floor(now / windowMs) * windowMs;
+  const minuteExpiresAt = minuteWindowStart + windowMs * 2;
+  const dayExpiresAt = now + guestStepDayWindowMs;
+  const ipPerMinute = positiveLimit(config.FINALS_GUEST_STEPS_IP_PER_MINUTE, 30);
+  const ipPerDay = positiveLimit(config.FINALS_GUEST_STEPS_IP_PER_DAY, 120);
+  const trimmedIp = input.clientIp?.trim();
+  const ipKey = trimmedIp ? await rateLimitDigest("guest-step-ip", trimmedIp, true) : undefined;
+  const minuteKey = ipKey ? `guest-step-min:ip:${ipKey}` : "guest-step-min:ip:missing";
+  const dayKey = ipKey ? `guest-step-day:ip:${ipKey}` : "guest-step-day:ip:missing";
+  const minuteLimit = ipKey ? ipPerMinute : Math.min(10, ipPerMinute);
+  const dayLimit = ipKey ? ipPerDay : Math.min(20, ipPerDay);
+
+  const results = await db().batch([
+    db().prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(now),
+    db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
+      SELECT ?,scope_key,window_start,expires_at FROM (
+        SELECT ? AS scope_key, ? AS window_start, ? AS expires_at
+        UNION ALL
+        SELECT ?, ?, ?
+      ) AS scopes
+      WHERE (SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?)<?
+        AND (SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=0 AND expires_at>?)<?`)
+      .bind(
+        callId,
+        minuteKey, minuteWindowStart, minuteExpiresAt,
+        dayKey, 0, dayExpiresAt,
+        minuteKey, minuteWindowStart, now, minuteLimit,
+        dayKey, now, dayLimit,
+      ),
+  ]);
+  if (Number(results[1]?.meta.changes ?? 0) !== 2) {
+    const dayStatus = await db()
+      .prepare("SELECT COUNT(*) AS count, MIN(expires_at) AS oldest FROM finals_ai_admissions WHERE scope_key=? AND window_start=0 AND expires_at>?")
+      .bind(dayKey, now)
+      .first<{ count: number; oldest: number | null }>();
+    const hitDay = Number(dayStatus?.count ?? 0) >= dayLimit;
+    const retryAfter = hitDay
+      ? Math.max(1, Math.ceil(((dayStatus?.oldest ?? now + guestStepDayWindowMs) - now) / 1000))
+      : Math.max(1, Math.ceil((minuteWindowStart + windowMs - now) / 1000));
+    console.warn("finals_guest_step_claim_denied", {
+      scope: ipKey ? "ip" : "ip-missing",
+      window: hitDay ? "day" : "minute",
+    });
+    throw new FinalsError(
+      hitDay
+        ? "Daily guest AI exam step limit reached for this network. Try again tomorrow or sign in."
+        : "Too many guest AI exam step requests. Try again in a moment.",
+      429,
+      { "Retry-After": String(retryAfter) },
+    );
+  }
+}
