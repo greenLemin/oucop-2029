@@ -10,10 +10,10 @@ import {
   type RefObject,
 } from "react";
 import {
-  AlertCircle,
   ArrowLeftRight,
   ChevronLeft,
   ChevronRight,
+  CircleAlert,
   Download,
   ExternalLink,
   FileText,
@@ -41,10 +41,8 @@ import {
   type CitationTab,
   type DocumentTotalState,
 } from "@/lib/finals/citation-navigation";
-import {
-  getVisibleFocusableElements,
-  resolveNextTrapFocusIndex,
-} from "@/hooks/use-modal-focus-trap";
+import { wrapModalTabFocus } from "@/hooks/use-modal-focus-trap";
+import { useNativeDialog } from "@/hooks/use-native-dialog";
 import { courseApi, sourceLink } from "@/lib/finals/links";
 import { type CitationRequest } from "./citation-drawer-context";
 import { PdfPageCanvas } from "./PdfPageCanvas";
@@ -75,19 +73,6 @@ function hasOpenTopLayer() {
   }
 }
 
-function outsideDialog(
-  event: { clientX: number; clientY: number },
-  dialog: HTMLDialogElement,
-) {
-  const rect = dialog.getBoundingClientRect();
-  return (
-    event.clientX < rect.left ||
-    event.clientX > rect.right ||
-    event.clientY < rect.top ||
-    event.clientY > rect.bottom
-  );
-}
-
 function MobileCitationDialog({
   onClose,
   initialFocusRef,
@@ -97,40 +82,17 @@ function MobileCitationDialog({
   initialFocusRef: RefObject<HTMLButtonElement | null>;
   children: ReactNode;
 }) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const pointerDownOutside = useRef(false);
+  const { dialogRef, dialogHandlers } = useNativeDialog({
+    open: true,
+    onClose,
+    preventCancel: true,
+  });
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (!dialog.open) dialog.showModal();
     const initial = initialFocusRef.current;
-    if (initial && dialog.contains(initial)) initial.focus();
-  }, [initialFocusRef]);
-
-  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDialogElement>) => {
-    if (event.key !== "Tab" || event.defaultPrevented) return;
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    const focusables = getVisibleFocusableElements(dialog);
-    if (focusables.length === 0) {
-      event.preventDefault();
-      dialog.focus();
-      return;
-    }
-    const activeElement = document.activeElement as HTMLElement | null;
-    const currentIndex =
-      activeElement && dialog.contains(activeElement) ? focusables.indexOf(activeElement) : -1;
-    const wrapIndex = resolveNextTrapFocusIndex(
-      currentIndex,
-      focusables.length,
-      event.shiftKey,
-    );
-    if (wrapIndex !== null) {
-      event.preventDefault();
-      focusables[wrapIndex]?.focus();
-    }
-  };
+    if (dialog && initial && dialog.contains(initial)) initial.focus();
+  }, [dialogRef, initialFocusRef]);
 
   return (
     <dialog
@@ -140,30 +102,10 @@ function MobileCitationDialog({
       aria-labelledby="citation-drawer-title"
       closedby="any"
       tabIndex={-1}
-      onKeyDown={handleKeyDown}
-      onCancel={(event) => {
-        event.preventDefault();
-        onClose();
+      onKeyDown={(event) => {
+        wrapModalTabFocus(event, dialogRef.current);
       }}
-      onClose={onClose}
-      onPointerDown={(event) => {
-        const dialog = dialogRef.current;
-        pointerDownOutside.current = Boolean(
-          dialog && dialog.open && outsideDialog(event, dialog),
-        );
-      }}
-      onClick={(event) => {
-        const dialog = dialogRef.current;
-        if (
-          dialog &&
-          dialog.open &&
-          pointerDownOutside.current &&
-          outsideDialog(event, dialog)
-        ) {
-          onClose();
-        }
-        pointerDownOutside.current = false;
-      }}
+      {...dialogHandlers}
     >
       {children}
     </dialog>
@@ -651,7 +593,7 @@ export default function CitationDrawer({
       <div className={styles.stage}>
         {activePdfUnavailable && (
           <div className={styles.recoveryNotice} role="status">
-            <AlertCircle size={16} className={styles.recoveryIcon} aria-hidden="true" />
+            <CircleAlert size={16} className={styles.recoveryIcon} aria-hidden="true" />
             <span>{activePdfUnavailable.message}</span>
           </div>
         )}

@@ -6,13 +6,17 @@ import {
   normalizeCitationMarkers,
 } from "@/lib/chat/citations";
 import {StudyOptions} from "./StudyOptions";
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Menu, PanelLeftOpen, SquarePen, X } from "lucide-react";
 import { accountSignInPath } from "@/lib/account-links";
 import { courseApi, courseLink } from "@/lib/finals/links";
 import { TutorArchive } from "./TutorArchive";
 import { loadTutorContext, type TutorCourse } from "./tutorContext";
 import { noteGuestTutorActivity, syncGuestTutor } from "./tutorSync";
+import {
+  classifyStudySyncStatus,
+  resolveFollowUpAction,
+} from "./tutor-status";
 import { useIsMobile } from "@/hooks/use-mobile";
 import { AppearanceControl } from "@/components/finals/Appearance";
 import { uploadExtraction, videoDuration } from "./extract";
@@ -52,8 +56,9 @@ import {
   upsertBranches,
 } from "./reconciliation";
 import "./chat.css";
-import "katex/dist/katex.min.css";
-import "highlight.js/styles/github.css";
+
+const useIsomorphicLayoutEffect =
+  typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 type ThreadDraft = {
   text: string;
@@ -261,6 +266,9 @@ export function ChatDesk({
   const [model, setModel] = useState("");
   const [effort, setEffort] = useState("");
   const [text, setText] = useState("");
+  const [pendingFollowPrompt, setPendingFollowPrompt] = useState<string | null>(
+    null,
+  );
   const [search, setSearch] = useState("");
   const [errorState, setErrorState] = useState<ErrorState | null>(null);
   const error = errorState?.message ?? "";
@@ -506,6 +514,7 @@ export function ChatDesk({
   ) => {
     draftBaselineRef.current = forKey;
     draftDirtyRef.current = false;
+    setPendingFollowPrompt(null);
     if (draft) {
       setText(draft.text);
       setFiles(draft.files);
@@ -1604,14 +1613,19 @@ export function ChatDesk({
 
   const hasVerifiedModel = models.some((m) => m.status === "verified");
   const mobileOpen = isMobile && mobileHistoryOpen;
+  const currentId = current?.id;
   const deskItems = desk.items;
+  const deskItemsById = desk.itemsById;
   const deskStatus = desk.status;
   const deskReady = desk.ready;
+  const studySyncStatus = classifyStudySyncStatus(deskStatus);
+  const showStudySyncBanner = Boolean(tutor) && studySyncStatus.visible;
   const library = useMemo(
     () =>
-      tutor && current && courseHref
+      tutor && currentId && courseHref
         ? {
             items: deskItems,
+            itemsById: deskItemsById,
             status: deskStatus,
             ready: deskReady,
             save: (item: Parameters<typeof deskRef.current.save>[0]) =>
@@ -1619,11 +1633,185 @@ export function ChatDesk({
             remove: (id: string) => deskRef.current.remove(id),
             retry: () => deskRef.current.retry(),
             href:
-              courseHref + "?view=tutor&thread=" + encodeURIComponent(current.id),
+              courseHref + "?view=tutor&thread=" + encodeURIComponent(currentId),
             review: courseHref + "?view=review",
           }
         : undefined,
-    [tutor, current, courseHref, deskItems, deskStatus, deskReady],
+    [tutor, currentId, courseHref, deskItems, deskItemsById, deskStatus, deskReady],
+  );
+
+  const messageListActionsRef = useRef<{
+    onFollow: (prompt: string) => void;
+    onAnswerChange: (questionId: string, choice: number) => void;
+    onGradeQuiz: (quizId: string, questionIds: string[]) => Promise<void>;
+    onDrillQuiz: (quizId: string) => void;
+    onLoadOlder: () => Promise<void>;
+    onStarterClick: (prompt: string) => void;
+    onEdit: (m: Message) => void;
+    onRegenerate: (messageId: string) => void;
+    onQuizFrom: (messageId: string) => void;
+    onSwitchBranch: (headId: string) => Promise<void>;
+    onOpenCheckpoint: (cp: Checkpoint) => void;
+  }>({
+    onFollow: () => {},
+    onAnswerChange: () => {},
+    onGradeQuiz: async () => {},
+    onDrillQuiz: () => {},
+    onLoadOlder: async () => {},
+    onStarterClick: () => {},
+    onEdit: () => {},
+    onRegenerate: () => {},
+    onQuizFrom: () => {},
+    onSwitchBranch: async () => {},
+    onOpenCheckpoint: () => {},
+  });
+  useIsomorphicLayoutEffect(() => {
+    messageListActionsRef.current = {
+      onFollow: (prompt) => {
+        if (resolveFollowUpAction(text, prompt) === "confirm") {
+          setPendingFollowPrompt(prompt);
+          return;
+        }
+        setPendingFollowPrompt(null);
+        markDraftEdited();
+        setText(prompt);
+        setFocusSignal((n) => n + 1);
+      },
+      onAnswerChange: (questionId, choice) =>
+        setAnswers((prev) => {
+          const next = { ...prev, [questionId]: choice };
+          try {
+            const threadId = currentRef.current?.id;
+            if (threadId) {
+              localStorage.setItem("p2.quiz." + threadId, JSON.stringify(next));
+            }
+          } catch {}
+          return next;
+        }),
+      onGradeQuiz: async (quizId, questionIds) => {
+        const thread = currentRef.current;
+        if (!thread) return;
+        try {
+          await api(
+            "/threads/" + thread.id + "/quizzes/" + quizId + "/attempts",
+            jsonReq({
+              answers: Object.fromEntries(
+                questionIds
+                  .filter((id) => answers[id] !== undefined)
+                  .map((id) => [id, answers[id]]),
+              ),
+            }),
+          );
+          clearErrorFor("grade");
+          await openRef.current(thread.id);
+        } catch (e) {
+          reportError((e as Error).message, undefined, "grade");
+        }
+      },
+      onDrillQuiz: (quizId) => void sendRef.current({ drillQuizId: quizId }),
+      onLoadOlder: async () => {
+        const thread = currentRef.current;
+        if (!thread || !messages.length) return;
+        try {
+          const d = await api<ThreadMessagesResponse>(
+            "/threads/" +
+              thread.id +
+              "?before=" +
+              encodeURIComponent(messages[0].id),
+          );
+          setMessages((existing) => [
+            ...applyThinkingSeconds(d.messages),
+            ...existing,
+          ]);
+          setOlder(Boolean(d.older));
+          clearErrorFor("load-older");
+        } catch (e) {
+          reportError((e as Error).message, undefined, "load-older");
+        }
+      },
+      onStarterClick: (prompt) => {
+        setPendingFollowPrompt(null);
+        markDraftEdited();
+        setText(prompt);
+        setFocusSignal((n) => n + 1);
+      },
+      onEdit: (m) => {
+        setPendingFollowPrompt(null);
+        markDraftEdited();
+        setStudyContext(m.studyContext);
+        setText(m.text);
+        setEditing(m.id);
+        setFocusSignal((n) => n + 1);
+      },
+      onRegenerate: (messageId) =>
+        void sendRef.current({ regenerateId: messageId }),
+      onQuizFrom: (messageId) =>
+        void sendRef.current({ quizFromId: messageId }),
+      onSwitchBranch: async (headId) => {
+        const thread = currentRef.current;
+        if (!thread) return;
+        try {
+          await api("/threads/" + thread.id, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ headId }),
+          });
+          clearErrorFor("branch");
+          await openRef.current(thread.id);
+        } catch (e) {
+          reportError((e as Error).message, undefined, "branch");
+        }
+      },
+      onOpenCheckpoint: (cp) => setSummaryCheckpoint(cp),
+    };
+  });
+
+  const handleFollow = useCallback(
+    (prompt: string) => messageListActionsRef.current.onFollow(prompt),
+    [],
+  );
+  const handleAnswerChange = useCallback(
+    (questionId: string, choice: number) =>
+      messageListActionsRef.current.onAnswerChange(questionId, choice),
+    [],
+  );
+  const handleGradeQuiz = useCallback(
+    (quizId: string, questionIds: string[]) =>
+      messageListActionsRef.current.onGradeQuiz(quizId, questionIds),
+    [],
+  );
+  const handleDrillQuiz = useCallback(
+    (quizId: string) => messageListActionsRef.current.onDrillQuiz(quizId),
+    [],
+  );
+  const handleLoadOlder = useCallback(
+    () => messageListActionsRef.current.onLoadOlder(),
+    [],
+  );
+  const handleStarterClick = useCallback(
+    (prompt: string) => messageListActionsRef.current.onStarterClick(prompt),
+    [],
+  );
+  const handleEdit = useCallback(
+    (m: Message) => messageListActionsRef.current.onEdit(m),
+    [],
+  );
+  const handleRegenerate = useCallback(
+    (messageId: string) =>
+      messageListActionsRef.current.onRegenerate(messageId),
+    [],
+  );
+  const handleQuizFrom = useCallback(
+    (messageId: string) => messageListActionsRef.current.onQuizFrom(messageId),
+    [],
+  );
+  const handleSwitchBranch = useCallback(
+    (headId: string) => messageListActionsRef.current.onSwitchBranch(headId),
+    [],
+  );
+  const handleOpenCheckpoint = useCallback(
+    (cp: Checkpoint) => messageListActionsRef.current.onOpenCheckpoint(cp),
+    [],
   );
   const showTopbar = !embedded || isMobile || desktopHistoryCollapsed || Boolean(current);
   const ShellTag = embedded ? "div" : "main";
@@ -1773,11 +1961,7 @@ export function ChatDesk({
 
         <ChatMessageList
           library={library}
-          onFollow={(prompt) => {
-            markDraftEdited();
-            setPreferences(initialPreferences());
-            setText(prompt);
-          }}
+          onFollow={handleFollow}
           tutor={tutor}
           contextLabel={studyContext?.label}
           messages={messages}
@@ -1788,81 +1972,16 @@ export function ChatDesk({
           liveReasoning={liveReasoning}
           liveSummary={liveSummary}
           answers={answers}
-          onAnswerChange={(questionId, choice) =>
-            setAnswers(prev=>{
-              const next={...prev,[questionId]:choice};
-              try {if(current)localStorage.setItem("p2.quiz."+current.id,JSON.stringify(next))}catch{}
-              return next;
-            })
-          }
-          onGradeQuiz={async (quizId, questionIds) => {
-            if (!current) return;
-            try {
-              await api(
-                "/threads/" + current.id + "/quizzes/" + quizId + "/attempts",
-                jsonReq({
-                  answers: Object.fromEntries(
-                    questionIds
-                      .filter((id) => answers[id] !== undefined)
-                      .map((id) => [id, answers[id]]),
-                  ),
-                }),
-              );
-              clearErrorFor("grade");
-              await open(current.id);
-            } catch (e) {
-              reportError((e as Error).message, undefined, "grade");
-            }
-          }}
-          onDrillQuiz={(quizId) => void send({ drillQuizId: quizId })}
-          onLoadOlder={async () => {
-            if (!current || !messages.length) return;
-            try {
-              const d = await api<ThreadMessagesResponse>(
-                "/threads/" +
-                  current.id +
-                  "?before=" +
-                  encodeURIComponent(messages[0].id),
-              );
-              setMessages((existing) => [
-                ...applyThinkingSeconds(d.messages),
-                ...existing,
-              ]);
-              setOlder(Boolean(d.older));
-              clearErrorFor("load-older");
-            } catch (e) {
-              reportError((e as Error).message, undefined, "load-older");
-            }
-          }}
-          onStarterClick={(prompt) => {
-            markDraftEdited();
-            setText(prompt);
-            setFocusSignal((n) => n + 1);
-          }}
-          onEdit={(m) => {
-            markDraftEdited();
-            setStudyContext(m.studyContext);
-            setText(m.text);
-            setEditing(m.id);
-            setFocusSignal((n) => n + 1);
-          }}
-          onRegenerate={(messageId) => void send({ regenerateId: messageId })}
-          onQuizFrom={(messageId) => void send({ quizFromId: messageId })}
-          onSwitchBranch={async (headId) => {
-            if (!current) return;
-            try {
-              await api("/threads/" + current.id, {
-                method: "PATCH",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ headId }),
-              });
-              clearErrorFor("branch");
-              await open(current.id);
-            } catch (e) {
-              reportError((e as Error).message, undefined, "branch");
-            }
-          }}
-          onOpenCheckpoint={(cp) => setSummaryCheckpoint(cp)}
+          onAnswerChange={handleAnswerChange}
+          onGradeQuiz={handleGradeQuiz}
+          onDrillQuiz={handleDrillQuiz}
+          onLoadOlder={handleLoadOlder}
+          onStarterClick={handleStarterClick}
+          onEdit={handleEdit}
+          onRegenerate={handleRegenerate}
+          onQuizFrom={handleQuizFrom}
+          onSwitchBranch={handleSwitchBranch}
+          onOpenCheckpoint={handleOpenCheckpoint}
         />
 
         {loadingContext && <div className="chat-study-context" role="status">Loading study session…</div>}
@@ -1879,6 +1998,62 @@ export function ChatDesk({
               }}><X size={16} /></button>
           </div>
         )}
+        {showStudySyncBanner && (
+          <div
+            className={
+              "chat-study-sync-banner" +
+              (studySyncStatus.tone === "caution"
+                ? " is-caution"
+                : studySyncStatus.tone === "error"
+                  ? " is-error"
+                  : "")
+            }
+            role="status"
+          >
+            <span className="chat-study-sync-text">{deskStatus}</span>
+            {studySyncStatus.retryable && (
+              <button
+                type="button"
+                className="chat-btn-secondary chat-study-sync-retry"
+                onClick={desk.retry}
+              >
+                Retry sync
+              </button>
+            )}
+          </div>
+        )}
+        {pendingFollowPrompt && text.trim() && (
+          <div className="chat-follow-confirm" role="status">
+            <span className="chat-follow-confirm-text">
+              Replace your unsent draft with &ldquo;{pendingFollowPrompt}&rdquo;?
+            </span>
+            <div className="chat-follow-confirm-actions">
+              <button
+                type="button"
+                className="chat-btn-primary"
+                onClick={() => {
+                  const nextPrompt = pendingFollowPrompt;
+                  setPendingFollowPrompt(null);
+                  markDraftEdited();
+                  setText(nextPrompt);
+                  setFocusSignal((n) => n + 1);
+                }}
+              >
+                Replace draft
+              </button>
+              <button
+                type="button"
+                className="chat-btn-secondary"
+                onClick={() => {
+                  setPendingFollowPrompt(null);
+                  setFocusSignal((n) => n + 1);
+                }}
+              >
+                Keep editing
+              </button>
+            </div>
+          </div>
+        )}
         <StudyOptions
           value={preferences}
           set={(value) => {
@@ -1890,13 +2065,18 @@ export function ChatDesk({
           setOcr={setOcr}
         />
         <ChatComposer
+          owner={owner}
           courseTitle={tutor?.title}
           text={text}
           onTextChange={(value) => {
+            if (!value.trim()) setPendingFollowPrompt(null);
             setText(value);
             markDraftEdited();
           }}
-          onSend={() => void send(editing ? { editId: editing } : {})}
+          onSend={() => {
+            setPendingFollowPrompt(null);
+            void send(editing ? { editId: editing } : {});
+          }}
           onStop={stop}
           busy={busy}
           status={status}
@@ -1913,6 +2093,7 @@ export function ChatDesk({
           canSend={canSend}
           editing={Boolean(editing)}
           onCancelEdit={() => {
+            setPendingFollowPrompt(null);
             draftDirtyRef.current = false;
             clearDraftFor(draftKey(current?.id));
             setEditing(null);
@@ -2146,6 +2327,11 @@ export function ChatDesk({
               mountedRef.current &&
               (e as Error).name !== "AbortError"
             ) {
+              setAttachments((prev) =>
+                prev.map((item) =>
+                  item.id === a.id ? { ...item, status: "failed" } : item,
+                ),
+              );
               reportError((e as Error).message, undefined, "extract");
             }
           } finally {

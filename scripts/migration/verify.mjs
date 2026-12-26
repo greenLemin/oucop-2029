@@ -1,7 +1,9 @@
 import { createClient } from "@supabase/supabase-js";
 import assert from "node:assert/strict";
+import { resolveTargetUrl } from "../lib/smoke-config.mjs";
 import { verificationTarget } from "./verification-target.mjs";
-const base = verificationTarget(process.argv[2]);
+
+const base = verificationTarget(resolveTargetUrl({ mode: "mutating" }));
 const {
   SUPABASE_URL: url,
   SUPABASE_SECRET_KEY: key,
@@ -229,9 +231,38 @@ try {
     );
     console.log(JSON.stringify(output).slice(0, 480));
   }
-  const signedOut=await fetch(base+"/signout",{headers:{cookie},redirect:"manual"});
-  assert.equal(signedOut.status,303);
-  assert.equal(signedOut.headers.getSetCookie().filter(c=>c.includes("Max-Age=0")).length,2);
+  const getSignOut = await fetch(base + "/signout", {
+    headers: { cookie },
+    redirect: "manual",
+  });
+  assert.equal(getSignOut.status, 405);
+  assert.equal(getSignOut.headers.get("allow"), "POST");
+  assert.equal(getSignOut.headers.getSetCookie().length, 0);
+  const missingOriginSignOut = await fetch(base + "/signout", {
+    method: "POST",
+    headers: { cookie },
+    redirect: "manual",
+  });
+  assert.equal(missingOriginSignOut.status, 403);
+  assert.equal(missingOriginSignOut.headers.getSetCookie().length, 0);
+  const crossOriginSignOut = await fetch(base + "/signout", {
+    method: "POST",
+    headers: { cookie, origin: "https://evil.example" },
+    redirect: "manual",
+  });
+  assert.equal(crossOriginSignOut.status, 403);
+  assert.equal(crossOriginSignOut.headers.getSetCookie().length, 0);
+  const signedOut = await fetch(base + "/signout", {
+    method: "POST",
+    headers: { cookie, origin: new URL(base).origin },
+    redirect: "manual",
+  });
+  assert.equal(signedOut.status, 303);
+  assert.equal(
+    signedOut.headers.getSetCookie().filter((c) => c.includes("Max-Age=0"))
+      .length,
+    2,
+  );
 } finally {
   const statements = [
     "finals_review_state",

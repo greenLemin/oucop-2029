@@ -1,14 +1,22 @@
 import "./scripts/prepare-study-ocr.mjs";
+import { fileURLToPath } from "node:url";
 import { courseData } from "./scripts/vite/course-data";
+import { chatMarkdownStubCode } from "./scripts/vite/chat-markdown-stub";
 import vinext from "vinext";
 import { defineConfig, type Plugin } from "vite";
 import { cloudflare } from "@cloudflare/vite-plugin";
+
+const CHAT_MARKDOWN_FALLBACK_MODULE_PATH = fileURLToPath(
+  new URL("./components/chat/ChatMarkdownFallback.tsx", import.meta.url),
+);
 
 const VIRTUAL_PDFJS_ID = "\0ssr-stub:extraction-reader";
 const VIRTUAL_PDFJS_WORKER_URL_ID = "\0ssr-stub:extraction-worker-url";
 const VIRTUAL_PDFJS_SUBPATH_PREFIX = "\0ssr-stub:extraction-subpath:";
 const VIRTUAL_TESSERACT_ID = "\0ssr-stub:extraction-ocr";
+const VIRTUAL_OFFICE_WORKER_ID = "\0ssr-stub:extraction-office-worker";
 const VIRTUAL_REACT_MARKDOWN_ID = "\0ssr-stub:chat-react-markdown";
+const VIRTUAL_CHAT_MARKDOWN_MODULE_ID = "\0ssr-stub:chat-markdown-module";
 const VIRTUAL_CHAT_PLUGIN_NOOP_ID = "\0ssr-stub:chat-plugin-noop";
 const VIRTUAL_CHAT_CSS_NOOP_ID = "\0ssr-stub:chat-css-noop";
 
@@ -35,10 +43,16 @@ function ssrChatRendererStubs(): Plugin {
     apply: "build",
     resolveId: {
       filter: {
-        id: /^(?:react-markdown|remark-gfm|remark-math|rehype-katex|rehype-highlight|katex\/dist\/katex\.min\.css|highlight\.js\/styles\/github\.css)$/,
+        id: /^(?:\.\/ChatMarkdown|react-markdown|remark-gfm|remark-math|rehype-katex|rehype-highlight|katex\/dist\/katex\.min\.css|highlight\.js\/styles\/github\.css)$/,
       },
-      handler(source) {
+      handler(source, importer) {
         if (!isServerBuildEnvironment(this.environment?.name)) return;
+        if (
+          source === "./ChatMarkdown" &&
+          importer?.replace(/\\/g, "/").endsWith("/components/chat/LazyChatMarkdown.tsx")
+        ) {
+          return VIRTUAL_CHAT_MARKDOWN_MODULE_ID;
+        }
         if (source === "react-markdown") return VIRTUAL_REACT_MARKDOWN_ID;
         if (CHAT_PLUGIN_STUB_IDS.has(source)) return VIRTUAL_CHAT_PLUGIN_NOOP_ID;
         if (CHAT_CSS_STUB_IDS.has(source)) return VIRTUAL_CHAT_CSS_NOOP_ID;
@@ -48,6 +62,12 @@ function ssrChatRendererStubs(): Plugin {
       filter: { id: /^\0ssr-stub:chat-/ },
       handler(id) {
         if (!isServerBuildEnvironment(this.environment?.name)) return;
+        if (id === VIRTUAL_CHAT_MARKDOWN_MODULE_ID) {
+          return {
+            code: chatMarkdownStubCode(CHAT_MARKDOWN_FALLBACK_MODULE_PATH),
+            map: null,
+          };
+        }
         if (id === VIRTUAL_REACT_MARKDOWN_ID) {
           return {
             code: `export default function ReactMarkdown({ children }) {
@@ -81,9 +101,17 @@ function ssrExtractionStubs(): Plugin {
     enforce: "pre",
     apply: "build",
     resolveId: {
-      filter: { id: /^(?:pdfjs-dist(?:\/.*)?|tesseract\.js(?:\/.*)?)$/ },
+      filter: {
+        id: /^(?:pdfjs-dist(?:\/.*)?|tesseract\.js(?:\/.*)?|\.{1,2}\/.*office-extract\.worker(?:\.ts)?\?worker)$/,
+      },
       handler(source) {
         if (!isServerBuildEnvironment(this.environment?.name)) return;
+        if (
+          source.endsWith("office-extract.worker?worker") ||
+          source.endsWith("office-extract.worker.ts?worker")
+        ) {
+          return VIRTUAL_OFFICE_WORKER_ID;
+        }
         if (source === "pdfjs-dist") return VIRTUAL_PDFJS_ID;
         if (
           source === "pdfjs-dist/build/pdf.worker.min.mjs?url" ||
@@ -103,6 +131,15 @@ function ssrExtractionStubs(): Plugin {
       filter: { id: /^\0ssr-stub:extraction-/ },
       handler(id) {
         if (!isServerBuildEnvironment(this.environment?.name)) return;
+        if (id === VIRTUAL_OFFICE_WORKER_ID) {
+          return {
+            code: `export default function OfficeExtractWorker() {
+  throw new Error("office-extract.worker is only available in the browser");
+}
+`,
+            map: null,
+          };
+        }
         if (id === VIRTUAL_PDFJS_ID) {
           return {
             code: `export const GlobalWorkerOptions = { workerSrc: "" };

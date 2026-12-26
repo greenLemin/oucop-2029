@@ -12,6 +12,7 @@ type Submission = {
   isDueDrill: boolean;
   state: AttemptState;
   questions: Question[];
+  allowReflag?: boolean;
 };
 
 export type ReviewStateRow = {
@@ -23,7 +24,7 @@ export type ReviewStateRow = {
   streak: number;
 };
 
-type PendingAttempt = {
+export type PendingAttempt = {
   id: string;
   title: string;
   version: string | null;
@@ -43,7 +44,8 @@ const advanceCondition = `(
 
 export function reviewSubmissionStatements(scope: Scope, submission: Submission) {
   const database = db();
-  const { id, submittedAt, isDueDrill, questions, state } = submission;
+  const { id, submittedAt, isDueDrill, questions, state, allowReflag = false } = submission;
+  const allowReflagFlag = Number(allowReflag);
   const flagged = new Set(state.flags);
   const statements: import("@/db").Statement[] = [];
 
@@ -75,19 +77,25 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
       ON CONFLICT(user_id, course, question_id) DO UPDATE SET
         attempt_id=excluded.attempt_id,
         flagged=CASE
+          WHEN ?=1 AND excluded.flagged=1 THEN 1
           WHEN finals_review_state.explicit_flag=1 THEN finals_review_state.flagged
           ELSE GREATEST(finals_review_state.flagged, excluded.flagged)
+        END,
+        explicit_flag=CASE
+          WHEN ?=1 AND excluded.flagged=1 THEN 0
+          ELSE finals_review_state.explicit_flag
         END,
         missed=excluded.missed,
         due_at=CASE
           WHEN excluded.missed=1 THEN excluded.due_at
           WHEN ${advanceCondition} THEN excluded.last_submission_at + CASE WHEN finals_review_state.streak=0 THEN ? ELSE ? END
-          WHEN finals_review_state.flagged=0 AND finals_review_state.explicit_flag=1 THEN finals_review_state.due_at
+          WHEN finals_review_state.flagged=0 AND finals_review_state.explicit_flag=1 AND (?=0 OR excluded.flagged=0) THEN finals_review_state.due_at
           ELSE COALESCE(finals_review_state.due_at, excluded.due_at)
         END,
         due_from_flag=CASE
           WHEN excluded.missed=1 OR ${advanceCondition} THEN 0
-          WHEN finals_review_state.due_at IS NOT NULL OR finals_review_state.explicit_flag=1 THEN finals_review_state.due_from_flag
+          WHEN finals_review_state.due_at IS NOT NULL
+            OR (finals_review_state.explicit_flag=1 AND (?=0 OR excluded.flagged=0)) THEN finals_review_state.due_from_flag
           ELSE excluded.due_from_flag
         END,
         streak=CASE
@@ -100,7 +108,7 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
       WHERE (finals_review_state.last_submission_at, finals_review_state.last_submission_id)
         < (excluded.last_submission_at, excluded.last_submission_id)
     `).bind(...values, id, scope.user, scope.course, submittedAt, isDueDrill ? day : 0, Number(isDueDrill), 3 * day,
-      Number(isDueDrill), Number(isDueDrill), 3 * day, 7 * day));
+      Number(isDueDrill), Number(isDueDrill), allowReflagFlag, allowReflagFlag, 3 * day, 7 * day, allowReflagFlag, allowReflagFlag));
 
     // A newer answer owns the grading state. Backfill flags from legacy (0) and pending (2) unsynced attempts independently.
     if (legacyFlags.length) statements.push(database.prepare(`
@@ -123,24 +131,40 @@ export function reviewSubmissionStatements(scope: Scope, submission: Submission)
   return statements;
 }
 
-export async function recordReviewSubmission(scope: Scope, submission: Submission) {
-  await db().batch(reviewSubmissionStatements(scope, submission));
-}
-
-export async function syncReviewHistory(scope: Scope, loadQuestions: (attemptId: string) => Promise<Question[]>) {
-  const database = db();
-  const pending = await database.prepare(`
+export function pendingReviewAttemptsStatement(scope: Scope) {
+  return db().prepare(`
     SELECT id, title, version, custom_exam_id, state, submitted_at FROM finals_attempts
     WHERE user_id=? AND course=? AND review_synced=2 AND submitted_at IS NOT NULL
     ORDER BY submitted_at, id LIMIT ?
-  `).bind(scope.user, scope.course, historyPageSize + 1).all<PendingAttempt>();
-  const remaining = Math.max(0, historyPageSize + 1 - pending.results.length);
-  const legacy = remaining ? (await database.prepare(`
+  `).bind(scope.user, scope.course, historyPageSize + 1);
+}
+
+export function legacyReviewAttemptsStatement(scope: Scope, limit = historyPageSize + 1) {
+  return db().prepare(`
     SELECT id, title, version, custom_exam_id, state, submitted_at FROM finals_attempts
     WHERE user_id=? AND course=? AND review_synced=0 AND submitted_at IS NOT NULL
     ORDER BY submitted_at DESC, id DESC LIMIT ?
-  `).bind(scope.user, scope.course, remaining).all<PendingAttempt>()).results : [];
-  const rows = [...pending.results, ...legacy];
+  `).bind(scope.user, scope.course, limit);
+}
+
+export async function syncReviewHistory(
+  scope: Scope,
+  loadQuestions: (attempt: PendingAttempt) => Promise<Question[]>,
+  preloaded?: { pending: PendingAttempt[]; legacy: PendingAttempt[] },
+) {
+  const database = db();
+  let rows: PendingAttempt[];
+  if (preloaded) {
+    const remaining = Math.max(0, historyPageSize + 1 - preloaded.pending.length);
+    rows = [...preloaded.pending, ...preloaded.legacy.slice(0, remaining)];
+  } else {
+    const [pending, legacy] = await database.batch<PendingAttempt>([
+      pendingReviewAttemptsStatement(scope),
+      legacyReviewAttemptsStatement(scope),
+    ]);
+    const remaining = Math.max(0, historyPageSize + 1 - pending.results.length);
+    rows = [...pending.results, ...legacy.results.slice(0, remaining)];
+  }
 
   for (let offset = 0; offset < Math.min(historyPageSize, rows.length); offset += historyBatchSize) {
     const group = rows.slice(offset, Math.min(offset + historyBatchSize, historyPageSize));
@@ -151,7 +175,7 @@ export async function syncReviewHistory(scope: Scope, loadQuestions: (attemptId:
         submittedAt: row.submitted_at,
         isDueDrill: row.title === dueDrillTitle && !row.version && !row.custom_exam_id,
         state,
-        questions: await loadQuestions(row.id),
+        questions: await loadQuestions(row),
       };
     }));
     await database.batch(submissions.flatMap((submission) => reviewSubmissionStatements(scope, submission)));
@@ -159,8 +183,8 @@ export async function syncReviewHistory(scope: Scope, loadQuestions: (attemptId:
   return rows.length > historyPageSize;
 }
 
-export async function reconcileStaleReviewState(scope: Scope) {
-  await db().prepare(`
+export function reconcileStaleReviewStateStatement(scope: Scope) {
+  return db().prepare(`
     UPDATE finals_review_state SET
       due_at=CASE
         WHEN due_from_flag=1 THEN NULL
@@ -173,27 +197,39 @@ export async function reconcileStaleReviewState(scope: Scope) {
       END
     WHERE user_id=? AND course=? AND missed=0 AND flagged=0
       AND due_at IS NOT NULL AND due_at<=last_submission_at
-  `).bind(3 * day, 7 * day, scope.user, scope.course).run();
+  `).bind(3 * day, 7 * day, scope.user, scope.course);
 }
 
-export async function listReviewState(scope: Scope, now = Date.now()) {
-  const { results } = await db().prepare(`
+export async function reconcileStaleReviewState(scope: Scope) {
+  await reconcileStaleReviewStateStatement(scope).run();
+}
+
+export function listReviewStateStatement(scope: Scope, now = Date.now()) {
+  return db().prepare(`
     SELECT question_id, attempt_id, missed, flagged, due_at, streak FROM finals_review_state
     WHERE user_id=? AND course=? AND (missed=1 OR flagged=1 OR (due_at IS NOT NULL AND due_at<=?))
     ORDER BY last_submission_at DESC, last_submission_id DESC, question_id
-  `).bind(scope.user, scope.course, now).all<ReviewStateRow>();
+  `).bind(scope.user, scope.course, now);
+}
+
+export async function listReviewState(scope: Scope, now = Date.now()) {
+  const { results } = await listReviewStateStatement(scope, now).all<ReviewStateRow>();
   return results;
 }
 
-export async function listDueReview(scope: Scope, now = Date.now(), limit?: number) {
+export function listDueReviewStatement(scope: Scope, now = Date.now(), limit?: number) {
   const statement = db().prepare(`
     SELECT question_id, attempt_id, missed, flagged, due_at, streak FROM finals_review_state
     WHERE user_id=? AND course=? AND due_at IS NOT NULL AND due_at<=?
     ORDER BY due_at, question_id${limit !== undefined ? " LIMIT ?" : ""}
   `);
-  const { results } = await (limit !== undefined
+  return limit !== undefined
     ? statement.bind(scope.user, scope.course, now, limit)
-    : statement.bind(scope.user, scope.course, now)).all<ReviewStateRow>();
+    : statement.bind(scope.user, scope.course, now);
+}
+
+export async function listDueReview(scope: Scope, now = Date.now(), limit?: number) {
+  const { results } = await listDueReviewStatement(scope, now, limit).all<ReviewStateRow>();
   return results;
 }
 
