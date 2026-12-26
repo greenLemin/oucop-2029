@@ -38,6 +38,22 @@ export function describeDrawerWidth(currentWidthPct: number): string {
   return `Custom (${Math.round(normalized)}%)`;
 }
 
+export type PageInputState = {
+  nonce: number;
+  page: number;
+  value: string;
+} | null;
+
+export function resolvePageInputValue(
+  state: PageInputState,
+  openNonce: number,
+  currentPage: number,
+): string {
+  return state && state.nonce === openNonce && state.page === currentPage
+    ? state.value
+    : String(currentPage);
+}
+
 export type DocumentTotalState = {
   key: string;
   total: number;
@@ -90,6 +106,42 @@ export function isDrawerEscapeFocus(
     within(eventTarget, resizeHandle) ||
     within(activeElement, resizeHandle)
   );
+}
+
+export type PdfLoadError = {
+  status?: number;
+  message: string;
+};
+
+export function extractPdfLoadError(cause: unknown): PdfLoadError {
+  let status: number | undefined;
+  let message = "Could not render this PDF right now.";
+
+  if (cause && typeof cause === "object") {
+    const record = cause as {
+      name?: unknown;
+      status?: unknown;
+      missing?: unknown;
+      message?: unknown;
+    };
+    if (
+      typeof record.status === "number" &&
+      Number.isFinite(record.status) &&
+      record.status > 0
+    ) {
+      status = record.status;
+    } else if (record.name === "MissingPDFException" || record.missing === true) {
+      status = 404;
+    }
+
+    if (typeof record.message === "string" && record.message.trim()) {
+      message = record.message;
+    } else if (status === 404) {
+      message = "This PDF isn’t available yet.";
+    }
+  }
+
+  return status !== undefined ? { status, message } : { message };
 }
 
 export function clampPageNumber(

@@ -11,16 +11,27 @@ import {
   DEFAULT_DRAWER_WIDTH_PCT,
   describeDrawerWidth,
   DRAWER_WIDTH_PRESETS,
+  extractPdfLoadError,
   extractHighlightQuery,
   isDrawerEscapeFocus,
   mergeDocumentTotal,
   nextCitationTab,
   nextDrawerWidthPreset,
+  resolvePageInputValue,
 } from "../lib/finals/citation-navigation";
+import {
+  DEFAULT_PAGE_TEXT_CACHE_LIMIT,
+  DEFAULT_PDF_DOCUMENT_CACHE_LIMIT,
+  LruCache,
+  PdfDocumentCache,
+  shouldFetchPageText,
+  type DisposablePdfDocument,
+} from "../lib/finals/citation-cache";
 import {
   EXAM_SHORTCUT_BLOCK_SELECTOR,
   isExamShortcutBlockedTarget,
 } from "../lib/finals/exam-shortcuts";
+import { mapPdfLoadError } from "../lib/finals/pdf-client-loader";
 import { parseCoursePdfHref } from "../lib/finals/links";
 import {
   importPdfWithBucket,
@@ -139,6 +150,101 @@ assert.equal(nextCitationTab("text", "Home"), "pdf");
 assert.equal(nextCitationTab("pdf", "End"), "text");
 assert.equal(nextCitationTab("pdf", "Tab"), null);
 assert.equal(nextCitationTab("pdf", "Escape"), null);
+
+// 2c. Page input state is keyed by openNonce so typed input never leaks across opens.
+assert.equal(
+  resolvePageInputValue({ nonce: 2, page: 4, value: "99" }, 2, 4),
+  "99",
+  "typed page input is preserved within the same open and page",
+);
+assert.equal(
+  resolvePageInputValue({ nonce: 1, page: 4, value: "99" }, 2, 4),
+  "4",
+  "stale typed page input from a previous open is reset even on the same page",
+);
+assert.equal(
+  resolvePageInputValue({ nonce: 2, page: 3, value: "99" }, 2, 4),
+  "4",
+  "typed page input is reset when navigation changes the page",
+);
+assert.equal(
+  resolvePageInputValue(null, 2, 4),
+  "4",
+  "missing page input state falls back to the current page",
+);
+
+// 2b. PDF.js error status extraction for range-streamed documents
+assert.deepEqual(
+  extractPdfLoadError(
+    Object.assign(new Error('Missing PDF "https://app.example/file.pdf".'), {
+      name: "MissingPDFException",
+    }),
+  ),
+  {
+    status: 404,
+    message: 'Missing PDF "https://app.example/file.pdf".',
+  },
+  "MissingPDFException maps to HTTP 404",
+);
+assert.deepEqual(
+  extractPdfLoadError({ name: "MissingPDFException" }),
+  {
+    status: 404,
+    message: "This PDF isn’t available yet.",
+  },
+  "MissingPDFException without message falls back to friendly 404 message",
+);
+assert.deepEqual(
+  extractPdfLoadError(
+    Object.assign(new Error("Unexpected server response (503)."), {
+      name: "UnexpectedResponseException",
+      status: 503,
+    }),
+  ),
+  {
+    status: 503,
+    message: "Unexpected server response (503).",
+  },
+  "UnexpectedResponseException preserves numeric HTTP status",
+);
+assert.deepEqual(
+  extractPdfLoadError(
+    Object.assign(new Error("Unexpected server response (404)."), {
+      name: "ResponseException",
+      status: 404,
+      missing: true,
+    }),
+  ),
+  {
+    status: 404,
+    message: "Unexpected server response (404).",
+  },
+  "pdfjs-dist v6 ResponseException preserves status 404",
+);
+assert.deepEqual(
+  extractPdfLoadError(
+    Object.assign(new Error("Missing local PDF"), {
+      name: "ResponseException",
+      status: 0,
+      missing: true,
+    }),
+  ),
+  {
+    status: 404,
+    message: "Missing local PDF",
+  },
+  "ResponseException with missing=true and status=0 maps to 404",
+);
+assert.deepEqual(
+  extractPdfLoadError(new Error("Network error")),
+  { message: "Network error" },
+  "generic Error omits status while preserving message",
+);
+assert.deepEqual(
+  extractPdfLoadError("unexpected"),
+  { message: "Could not render this PDF right now." },
+  "non-object errors fall back safely",
+);
 
 // 2b. Desktop drawer width preset cycling and description
 assert.deepEqual(
@@ -375,16 +481,23 @@ const citationDrawerCss = readFileSync(
 
 // Page text fetch retries rerun the keyed effect after clearing stale error state.
 assert.ok(
-  citationDrawerSource.includes("const [pageTextRetryKey, setPageTextRetryKey] = useState(0);"),
-  "page text retry key state exists",
+  citationDrawerSource.includes("const [pageTextRetryState, setPageTextRetryState] = useState({ nonce: openNonce, token: 0 });") &&
+    citationDrawerSource.includes("const pageTextRetryKey = pageTextRetryState.nonce === openNonce ? pageTextRetryState.token : 0;"),
+  "page text retry key state is scoped to the open citation nonce",
 );
 assert.ok(
-  citationDrawerSource.includes("[activeCitation, currentPage, pageTextRetryKey]"),
-  "page text fetch effect depends on pageTextRetryKey",
+  citationDrawerSource.includes("const retryToken = retryState.nonce === openNonce ? retryState.token : 0;"),
+  "PDF retry cache-bypass token resets when a different citation opens",
+);
+assert.ok(
+  citationDrawerSource.includes(
+    "[activeCitation, currentPage, openNonce, onPageChange, tab, pageTextRetryKey]",
+  ),
+  "page text fetch effect depends on pageTextRetryKey plus lazy tab/nonce props",
 );
 assert.ok(
   citationDrawerSource.includes("setPageTextState(null);") &&
-    /setPageTextRetryKey\(\(key\) => key \+ 1\);/.test(citationDrawerSource),
+    /setPageTextRetryState\(\(current\) => \(\{[\s\S]*?nonce: openNonce/.test(citationDrawerSource),
   "page text retry clears stale state and increments retry key",
 );
 assert.ok(
@@ -485,9 +598,9 @@ assert.ok(
 );
 assert.ok(
   pdfPageCanvasSource.includes("setLoaded(null);") &&
-    pdfPageCanvasSource.includes("controller.abort();") &&
     pdfPageCanvasSource.includes("loadingTask.destroy()") &&
-    pdfPageCanvasSource.includes("openedPdf.cleanup()"),
+    pdfPageCanvasSource.includes("pdf.cleanup()") &&
+    pdfPageCanvasSource.includes("pdfDocumentCache.unpin(pdfUrl)"),
   "PDF load effect invalidates stale loaded state and cleans up on URL/token changes",
 );
 assert.ok(
@@ -988,6 +1101,147 @@ await assert.rejects(
   "genuine R2 storage failure is not masked as a 400 mismatch",
 );
 
+// 6. Client-side PDF document LRU cache: eviction cleanup, active-document pinning, and reopen reuse.
+type MockPdfDoc = DisposablePdfDocument & {
+  id: string;
+  cleaned: number;
+  destroyed: number;
+};
+
+const makeMockPdf = (id: string): MockPdfDoc => ({
+  id,
+  cleaned: 0,
+  destroyed: 0,
+  cleanup() {
+    this.cleaned += 1;
+  },
+  destroy() {
+    this.destroyed += 1;
+  },
+});
+
+assert.equal(DEFAULT_PDF_DOCUMENT_CACHE_LIMIT, 4);
+const pdfCache = new PdfDocumentCache<MockPdfDoc>(4);
+const doc1 = makeMockPdf("doc-1");
+const doc2 = makeMockPdf("doc-2");
+const doc3 = makeMockPdf("doc-3");
+const doc4 = makeMockPdf("doc-4");
+const doc5 = makeMockPdf("doc-5");
+
+pdfCache.set("/api/finals/c/file/1", doc1);
+pdfCache.set("/api/finals/c/file/2", doc2);
+pdfCache.set("/api/finals/c/file/3", doc3);
+pdfCache.set("/api/finals/c/file/4", doc4);
+assert.equal(pdfCache.size, 4);
+
+// Reopening doc-1 promotes it to most-recently-used without evicting anything.
+assert.equal(pdfCache.get("/api/finals/c/file/1"), doc1);
+
+// Adding a 5th distinct PDF evicts doc-2 (now LRU) and invokes both cleanup() and destroy().
+pdfCache.set("/api/finals/c/file/5", doc5);
+assert.equal(pdfCache.size, 4);
+assert.equal(pdfCache.has("/api/finals/c/file/2"), false, "LRU inactive document is evicted");
+assert.equal(doc2.cleaned, 1, "evicted document calls cleanup()");
+assert.equal(doc2.destroyed, 1, "evicted document calls destroy()");
+assert.equal(doc1.cleaned, 0, "reopened MRU document stays cached");
+assert.equal(doc1.destroyed, 0);
+
+// Active-document pinning prevents eviction of the currently active document even when it is LRU.
+const pinnedCache = new PdfDocumentCache<MockPdfDoc>(2);
+const pinnedA = makeMockPdf("a");
+const pinnedB = makeMockPdf("b");
+const pinnedC = makeMockPdf("c");
+pinnedCache.pin("/a");
+pinnedCache.set("/a", pinnedA);
+pinnedCache.set("/b", pinnedB);
+// /a is oldest (LRU) but pinned; inserting /c must evict /b instead of /a.
+pinnedCache.set("/c", pinnedC);
+assert.equal(pinnedCache.has("/a"), true, "pinned active document is never evicted");
+assert.equal(pinnedA.cleaned, 0);
+assert.equal(pinnedA.destroyed, 0);
+assert.equal(pinnedCache.has("/b"), false, "oldest unpinned document is evicted instead");
+assert.equal(pinnedB.cleaned, 1);
+assert.equal(pinnedB.destroyed, 1);
+assert.equal(pinnedCache.has("/c"), true);
+
+// If all entries are temporarily pinned above capacity, unpinning triggers deferred eviction.
+pinnedCache.pin("/c");
+const pinnedD = makeMockPdf("d");
+pinnedCache.set("/d", pinnedD);
+assert.equal(pinnedCache.has("/a"), true);
+assert.equal(pinnedCache.has("/c"), true);
+assert.equal(pinnedCache.has("/d"), false, "unpinned new entry is evicted if older entries are all pinned");
+assert.equal(pinnedD.cleaned, 1);
+assert.equal(pinnedD.destroyed, 1);
+
+const pinnedE = makeMockPdf("e");
+pinnedCache.pin("/e");
+pinnedCache.set("/e", pinnedE);
+assert.equal(pinnedCache.size, 3, "temporarily allows >max when every entry is pinned");
+pinnedCache.unpin("/a");
+assert.equal(pinnedCache.size, 2, "unpinning triggers deferred eviction of oldest inactive doc");
+assert.equal(pinnedCache.has("/a"), false);
+assert.equal(pinnedA.cleaned, 1);
+assert.equal(pinnedA.destroyed, 1);
+
+// Also verify pdfjs-dist v6 shape where destroy() lives on pdf.loadingTask.
+let loadingTaskDestroyed = 0;
+let loadingTaskCleaned = 0;
+const v6Cache = new PdfDocumentCache<DisposablePdfDocument>(1);
+v6Cache.set("/v6-a", {
+  cleanup() {
+    loadingTaskCleaned += 1;
+  },
+  loadingTask: {
+    destroy() {
+      loadingTaskDestroyed += 1;
+    },
+  },
+});
+v6Cache.set("/v6-b", makeMockPdf("v6-b"));
+assert.equal(loadingTaskCleaned, 1, "pdfjs v6 eviction calls pdf.cleanup()");
+assert.equal(loadingTaskDestroyed, 1, "pdfjs v6 eviction calls pdf.loadingTask.destroy()");
+
+// 7. Lazy ?view=page gating and bounded page-text LRU cache reuse.
+assert.equal(shouldFetchPageText(false, "text", false), false, "no fetch when drawer is closed");
+assert.equal(shouldFetchPageText(true, "pdf", false), false, "no ?view=page fetch on PDF tab");
+assert.equal(shouldFetchPageText(true, "text", true), false, "no ?view=page fetch on cache hit");
+assert.equal(shouldFetchPageText(true, "text", false), true, "fetches ?view=page on text tab cache miss");
+
+assert.equal(DEFAULT_PAGE_TEXT_CACHE_LIMIT, 50);
+const textCache = new LruCache<string, { page: number; text: string }>(3);
+textCache.set("course::doc::1", { page: 1, text: "slide 1" });
+textCache.set("course::doc::2", { page: 2, text: "slide 2" });
+textCache.set("course::doc::3", { page: 3, text: "slide 3" });
+// Revisiting page 1 serves cached text and promotes it to MRU.
+assert.deepEqual(textCache.get("course::doc::1"), { page: 1, text: "slide 1" });
+textCache.set("course::doc::4", { page: 4, text: "slide 4" });
+assert.equal(textCache.size, 3, "page-text cache stays bounded");
+assert.equal(textCache.has("course::doc::2"), false, "LRU page-text entry is evicted");
+assert.equal(textCache.has("course::doc::1"), true, "revisited page-text entry remains cached");
+
+// 8. HTTP error status mapping from pdfjs.getDocument rejections (404 fallback preservation).
+assert.deepEqual(
+  mapPdfLoadError({ name: "ResponseException", status: 404, missing: true, message: "Unexpected server response (404)" }),
+  { status: 404, message: "Unexpected server response (404)" },
+  "ResponseException 404 maps to status 404 for CitationDrawer fallback",
+);
+assert.deepEqual(
+  mapPdfLoadError({ name: "MissingPDFException", message: "Missing PDF" }),
+  { status: 404, message: "Missing PDF" },
+  "MissingPDFException maps to status 404",
+);
+assert.deepEqual(
+  mapPdfLoadError({ name: "ResponseException", status: 503, missing: false, message: "Service Unavailable" }),
+  { status: 503, message: "Service Unavailable" },
+  "non-404 ResponseException preserves HTTP status and message",
+);
+assert.deepEqual(
+  mapPdfLoadError(new Error("Corrupt stream")),
+  { message: "Corrupt stream" },
+  "generic Error maps without an HTTP status",
+);
+
 console.log(
-  "Citation drawer checks passed: links, labels, page clamp/totals, tabs, focus trap, PDF conditional/range responses, streaming verification, prefix listing, and streaming PDF import.",
+  "Citation drawer checks passed: links, labels, page clamp/totals, tabs, focus trap, PDF conditional/range responses, streaming verification, prefix listing, streaming PDF import, LRU caching, lazy page-text gating, width presets, and page-input reset.",
 );

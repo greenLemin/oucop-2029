@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { AppearanceSync } from "@/components/finals/Appearance";
-import { CitationDrawerProvider } from "@/components/finals/CitationDrawer";
+import { CitationDrawerProvider } from "@/components/finals/CitationDrawerProvider";
 import { themeBootstrap } from "@/components/finals/theme-preference";
 import { rootFontVariables } from "./fonts";
 import "./globals.css";
