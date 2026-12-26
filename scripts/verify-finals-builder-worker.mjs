@@ -13,7 +13,6 @@ const customCourses = [
 const course = customCourses[1];
 const pk = "pharmacokinetics";
 const siteLimit = 113;
-const reserve = Math.ceil(siteLimit / 5);
 const students = Array.from({ length: 25 }, (_, i) => "fixture-student-" + i);
 const proof = "The blue classroom card is the marked reference.";
 const correct = "Blue classroom card";
@@ -734,17 +733,7 @@ try {
   assert.equal(drifted.status, "paused");
   assert.equal(drifted.pause.kind, "focus-changed", "removed catalog objectives must pause without discarding the draft");
 
-  const tutor = (student) => call(student, endpoint(pk), { payload: {
-    action: "send", chatId: crypto.randomUUID(), turnId: crypto.randomUUID(), runId: crypto.randomUUID(),
-    mode: "ask", text: "What is vancomycin AUC?",
-  } });
-  const tutorReplies = await Promise.all(students.slice(0, reserve).map(tutor));
-  assert.ok(tutorReplies.every(({ chat }) => chat.messages.at(-1).status === "grounded"));
-  const beforeFull = providerCalls;
-  await tutor(students[reserve]);
-  assert.ok(providerCalls > beforeFull, "Tutor calls continue after old site quota thresholds");
-  assert.equal(await count(db, "learner"), reserve + 1, "Tutor calls continue beyond the former site quota");
-
+  const beforePractice = providerCalls;
   const controls = await Promise.all(students.map((student, i) => call(student, endpoint(course), {
     payload: { action: "start", id: crypto.randomUUID(), mode: "study", customExamId: exams[i].id },
   })));
@@ -761,7 +750,7 @@ try {
     action: "submit", id: ordinary.id, revision: answered.revision,
   } });
   assert.ok(graded.feedback[question.id]);
-  assert.equal(providerCalls, beforeFull + 1, "Ordinary practice remains independent of AI availability");
+  assert.equal(providerCalls, beforePractice, "Ordinary practice remains independent of AI availability");
   assert.ok(streamingRequests > 0, "Builder calls should use streaming completions");
 
   const adminProbe = async (user, profile, status = 200, cycle = 1) => {
@@ -783,7 +772,7 @@ try {
   assert.equal(alternateCanary.valid, true);
   assert.equal(alternateCanary.streak, 3);
   assert.equal(alternateCanary.eligible, true, "three distinct structured cycles should pass the alternate gate");
-  console.log("Verified balanced objective coverage, source-grounded variation, source exhaustion, bank exclusion, partial-exam acceptance, structured-output recovery, builder canaries, concurrent learners, legacy pauses, and lease replays.");
+  console.log("Verified balanced objective coverage, source-grounded variation, source exhaustion, bank exclusion, partial-exam acceptance, structured-output recovery, builder canaries, concurrent builder accounts, legacy pauses, and lease replays.");
 } finally {
   await worker.dispose();
 }

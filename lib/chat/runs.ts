@@ -424,7 +424,7 @@ async function startRunWithinBudget(
   const onStatus = (value: string) => {
     if (statusEvents.at(-1) !== value) statusEvents.push(value);
   };
-  const save = (status: string, quizEligible = false) =>
+  const save = (status: string, quizEligible: boolean | null = false) =>
     saveRun(
       owner,
       threadId,
@@ -809,9 +809,23 @@ async function startRunWithinBudget(
           429,
         );
       }
+      const finalStatus =
+        completed.status === "cancelled" ? "cancelled" : "complete";
       if (!signal.aborted) {
-        const message =
-          completed.message ?? (await getMessage(threadId, run.assistantId));
+        const message = {
+          id: run.assistantId,
+          parentId: run.userId,
+          role: "assistant" as const,
+          text,
+          status: finalStatus,
+          studyContext: undefined,
+          reasoning: reasoning || reasoningSummary || undefined,
+          reasoningSummary: reasoningSummary || undefined,
+          citations,
+          usage,
+          quizEligible: finalStatus === "complete" ? quizEligible : false,
+          quiz: createdQuiz ? { ...createdQuiz, attempt: null } : undefined,
+        };
         await emit("done", { message }).catch(() => {});
       }
       await settleCleanup(signal.aborted ? writer.abort() : writer.close());
@@ -819,6 +833,7 @@ async function startRunWithinBudget(
       if (
         registry.embedding?.alias &&
         context.semantic &&
+        finalStatus === "complete" &&
         !completed.cancelled &&
         remainingSubrequests() >= INDEX_HISTORY_SUBREQUESTS
       ) {
