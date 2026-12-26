@@ -1990,6 +1990,7 @@ export function ChatDesk({
           setOcr={setOcr}
         />
         <ChatComposer
+          owner={owner}
           courseTitle={tutor?.title}
           text={text}
           onTextChange={(value) => {
@@ -2265,6 +2266,11 @@ export function ChatDesk({
               mountedRef.current &&
               (e as Error).name !== "AbortError"
             ) {
+              setAttachments((prev) =>
+                prev.map((item) =>
+                  item.id === a.id ? { ...item, status: "failed" } : item,
+                ),
+              );
               reportCaughtError(e, undefined, "extract");
             }
           } finally {

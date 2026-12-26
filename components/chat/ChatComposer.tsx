@@ -8,6 +8,7 @@ import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import type { AttachmentItem, Model, Skill } from "./types";
 
 type Props = {
+  owner?: boolean;
   courseTitle?: string;
   text: string;
   onTextChange: (value: string) => void;
@@ -429,16 +430,16 @@ export function ChatComposer(props: Props) {
               >
                 <strong>Conversation memory</strong>
                 <p>
-                  {Math.round(clampedPct)}% of this chat’s memory window is in
-                  use.{" "}
+                  {Math.round(clampedPct)}% of the chat length is in use.{" "}
                   {props.hasCompacted
                     ? "Earlier messages were automatically summarized so you can keep going."
-                    : "Older turns are summarized automatically when needed."}
+                    : "Earlier messages are summarized automatically when needed."}
                 </p>
               </div>
             </div>
 
             <ModelThinkingPicker
+              owner={props.owner}
               models={props.models}
               loading={props.loadingModels}
               modelKey={props.model}

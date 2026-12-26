@@ -2,20 +2,18 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 export const SUBREQUEST_TARGET = 48;
 export const SUBREQUEST_LIMIT = 50;
-export const HEARTBEAT_MIN_MS = 4_500;
+export const HEARTBEAT_MIN_MS = 15_000;
 export const REPLAY_MIN_MS = 250;
 export const CANCELLATION_RESERVE = 12;
-export const CANCELLATION_MAX_LATENCY_MS = 10_000;
+export const CANCELLATION_MAX_LATENCY_MS = 15_000;
 export const TURN_TIMEOUT_MS = 120_000;
 
 /**
  * Schedules a combined pending-save/cancellation poll using every subrequest
  * still available above the post-stream cleanup reserve. Available polls are
- * spread across the remaining turn timeout, so the loop keeps polling near budget
- * instead of permanently stopping; the first beats stay at 4.5s only when the
- * remaining polls can still honor CANCELLATION_MAX_LATENCY_MS. With the reserved
- * budget this caps normal 6-course turns at <=5s and attachment-heavy turns at
- * <=10s while staying under the 50-subrequest Worker limit.
+ * spaced at least 15s apart (at most 8 checks across the 120s turn timeout) and
+ * never further apart than CANCELLATION_MAX_LATENCY_MS so cancellation stays
+ * responsive even when budget is scarce, while stopping before the reserve.
  */
 export function heartbeatDelayMs(input: {
   elapsedMs: number;
@@ -32,7 +30,7 @@ export function heartbeatDelayMs(input: {
     if (Math.ceil(afterTime / remainingPolls) <= CANCELLATION_MAX_LATENCY_MS)
       return HEARTBEAT_MIN_MS;
   }
-  return spread;
+  return Math.min(spread, CANCELLATION_MAX_LATENCY_MS);
 }
 
 /**
