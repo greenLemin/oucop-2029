@@ -349,6 +349,19 @@ try {
   assert.equal((await tutor(`/threads/${guestThread.id}`, "GET", owner)).status, 404);
   assert.equal((await req(`/threads/${guestThread.id}`, "GET", owner)).status, 404);
   const otherThread = (await result(await tutor("/threads", "POST", other, { title: "Account tutor" }), 201)).thread;
+  const rejectedTutorCsrf = [
+    { ...withoutCsrf(other), "Sec-Fetch-Site": "same-site" },
+    { ...withoutCsrf(other), "Sec-Fetch-Site": "none" },
+    { ...withoutCsrf(other), Origin: "" },
+    withoutCsrf(other),
+  ];
+  for (const headers of rejectedTutorCsrf) {
+    assert.equal((await tutor("/threads", "POST", headers, { title: "Rejected" })).status, 403);
+    assert.equal((await tutor(`/threads/${otherThread.id}`, "PATCH", headers, { pinned: true })).status, 403);
+    assert.equal((await tutor(`/threads/${otherThread.id}`, "DELETE", headers)).status, 403);
+    assert.equal((await tutor(`/threads/${otherThread.id}`, "PUT", headers, {})).status, 403);
+  }
+  assert.equal((await tutor("/models", "GET", withoutCsrf(other))).status, 200);
   assert.equal((await tutor(`/threads/${otherThread.id}`, "GET", guestWithCookie)).status, 404);
   assert.equal((await tutor(`/threads/${otherThread.id}`, "GET", owner)).status, 404);
   const tutorRun = (text, studyContext) => tutor(`/threads/${guestThread.id}/runs`, "POST", guestWithCookie, {

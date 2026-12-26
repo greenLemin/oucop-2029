@@ -188,7 +188,7 @@ export async function generateTutorReply(input: TutorPrompt & {
   input.signal?.throwIfAborted();
   if (input.pool === "diagnostic") {
     const detail = failure instanceof OuError ? failure.kind + (failure.status ? " (" + failure.status + ")" : "") + (failure.serviceCode ? " · " + failure.serviceCode : "") : "unavailable";
-    throw new FinalsError("OU LiteLLM check failed: " + detail, 503);
+    throw new FinalsError("AI service check failed: " + detail, 503);
   }
   throw failure ?? new OuError("unavailable");
 }

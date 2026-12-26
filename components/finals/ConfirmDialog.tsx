@@ -1,17 +1,13 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { X } from "lucide-react";
-
-function outsideDialog(event: React.MouseEvent<HTMLDialogElement>, dialog: HTMLDialogElement) {
-  const rect = dialog.getBoundingClientRect();
-  return (
-    event.clientX < rect.left ||
-    event.clientX > rect.right ||
-    event.clientY < rect.top ||
-    event.clientY > rect.bottom
-  );
-}
+import { useId, useState, type ReactNode } from "react";
+import { FormFieldError } from "@/components/ui/form-field-error";
+import {
+  NativeConfirmDialog,
+  NativeDialogFormActions,
+  NativeModalDialog,
+  useAsyncDialogAction,
+} from "@/components/ui/native-modal-dialog";
 
 export function ModalDialog({
   open,
@@ -28,57 +24,17 @@ export function ModalDialog({
   wide?: boolean;
   locked?: boolean;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-  const pointerDownOutside = useRef(false);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (open && !el.open) {
-      el.showModal();
-      el.querySelector<HTMLElement>("[data-autofocus]")?.focus();
-    } else if (!open && el.open) {
-      el.close();
-    }
-  }, [open]);
-
   return (
-    <dialog
-      ref={ref}
-      className={"app-dialog" + (wide ? " is-wide" : "")}
-      aria-labelledby={titleId}
-      closedby="any"
+    <NativeModalDialog
+      variant="app"
+      open={open}
+      title={title}
       onClose={onClose}
-      onCancel={(event) => { if (locked) event.preventDefault(); }}
-      onPointerDown={(event) => {
-        const el = ref.current;
-        pointerDownOutside.current = Boolean(el && el.open && outsideDialog(event, el));
-      }}
-      onClick={(event) => {
-        const el = ref.current;
-        if (!locked && el && el.open && pointerDownOutside.current && outsideDialog(event, el)) {
-          onClose();
-        }
-        pointerDownOutside.current = false;
-      }}
+      wide={wide}
+      locked={locked}
     >
-      <div className="app-dialog-head">
-        <h2 id={titleId}>{title}</h2>
-        <button
-          type="button"
-          className="icon-button ghost"
-          aria-label={"Close " + title}
-          disabled={locked}
-          onClick={onClose}
-        >
-          <X size={18} aria-hidden="true" />
-        </button>
-      </div>
-      <div className="app-dialog-body" style={{ overscrollBehavior: "contain" }}>
-        {children}
-      </div>
-    </dialog>
+      {children}
+    </NativeModalDialog>
   );
 }
 
@@ -101,65 +57,18 @@ export function ConfirmDialog({
   onClose: () => void;
   onConfirm: () => Promise<void> | void;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  async function handleConfirm() {
-    if (busy) return;
-    setBusy(true);
-    setError("");
-    try {
-      await onConfirm();
-      onClose();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not complete this action.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
-    <ModalDialog
+    <NativeConfirmDialog
+      variant="app"
       open={open}
       title={title}
-      locked={busy}
-      onClose={() => {
-        if (!busy) {
-          setError("");
-          onClose();
-        }
-      }}
-    >
-      <p className="app-dialog-copy">{message}</p>
-      {error && (
-        <p className="notice error app-dialog-error" role="alert">
-          {error}
-        </p>
-      )}
-      <div className="app-dialog-actions">
-        <button
-          type="button"
-          className="button secondary"
-          autoFocus
-          data-autofocus=""
-          disabled={busy}
-          onClick={() => {
-            setError("");
-            onClose();
-          }}
-        >
-          {cancelLabel}
-        </button>
-        <button
-          type="button"
-          className={tone === "danger" ? "button danger" : "button primary"}
-          disabled={busy}
-          onClick={() => void handleConfirm()}
-        >
-          {busy ? "Working…" : confirmLabel}
-        </button>
-      </div>
-    </ModalDialog>
+      message={message}
+      confirmLabel={confirmLabel}
+      cancelLabel={cancelLabel}
+      tone={tone}
+      onClose={onClose}
+      onConfirm={onConfirm}
+    />
   );
 }
 
@@ -169,34 +78,30 @@ function RenameForm({
   maxLength,
   onClose,
   onSave,
+  onBusyChange,
 }: {
   label: string;
   initialValue: string;
   maxLength: number;
   onClose: () => void;
   onSave: (value: string) => Promise<void>;
+  onBusyChange: (busy: boolean) => void;
 }) {
   const [value, setValue] = useState(initialValue);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const errorId = useId();
+  const { busy, error, run } = useAsyncDialogAction({
+    fallbackMessage: "Could not save the new name.",
+    onBusyChange,
+  });
 
   return (
     <form
       className="form-stack"
-      onSubmit={async (event) => {
+      onSubmit={(event) => {
         event.preventDefault();
         const trimmed = value.trim();
-        if (!trimmed || busy) return;
-        setBusy(true);
-        setError("");
-        try {
-          await onSave(trimmed);
-          onClose();
-        } catch (cause) {
-          setError(cause instanceof Error ? cause.message : "Could not save the new name.");
-        } finally {
-          setBusy(false);
-        }
+        if (!trimmed) return;
+        void run(() => onSave(trimmed), { onSuccess: onClose });
       }}
     >
       <label className="field">
@@ -206,23 +111,22 @@ function RenameForm({
           required
           maxLength={maxLength}
           autoFocus
+          data-autofocus=""
           value={value}
+          aria-invalid={error ? "true" : undefined}
+          aria-describedby={error ? errorId : undefined}
           onChange={(event) => setValue(event.target.value)}
         />
       </label>
-      {error && (
-        <p className="notice error" role="alert">
-          {error}
-        </p>
-      )}
-      <div className="app-dialog-actions">
-        <button type="button" className="button secondary" disabled={busy} onClick={onClose}>
-          Cancel
-        </button>
-        <button type="submit" className="button primary" disabled={busy || !value.trim()}>
-          {busy ? "Saving…" : "Save name"}
-        </button>
-      </div>
+      <FormFieldError id={errorId} message={error} className="notice error" />
+      <NativeDialogFormActions
+        variant="app"
+        busy={busy}
+        submitLabel="Save name"
+        busyLabel="Saving…"
+        submitDisabled={!value.trim()}
+        onCancel={onClose}
+      />
     </form>
   );
 }
@@ -244,8 +148,17 @@ export function RenameDialog({
   onClose: () => void;
   onSave: (value: string) => Promise<void>;
 }) {
+  const [busy, setBusy] = useState(false);
+
   return (
-    <ModalDialog open={open} title={title} onClose={onClose}>
+    <ModalDialog
+      open={open}
+      title={title}
+      locked={busy}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+    >
       {open ? (
         <RenameForm
           key={initialValue}
@@ -254,6 +167,7 @@ export function RenameDialog({
           maxLength={maxLength}
           onClose={onClose}
           onSave={onSave}
+          onBusyChange={setBusy}
         />
       ) : null}
     </ModalDialog>
