@@ -1245,25 +1245,11 @@ export async function retrieveWorkspaceCourseEvidence(
   knownRevision?: string | null,
 ) {
   signal.throwIfAborted();
-  const required = await manifestDigest(scope.data);
+  if (knownRevision === null) throw new FinalsError("Course index unavailable.", 503);
   const requestedPage = parseRequestedPage(query);
-  const revision = knownRevision !== undefined
-    ? knownRevision ?? undefined
-    : await waitForRead(currentCorpusRevision(scope.course, required), signal);
-  if (!revision) throw new FinalsError("Course index unavailable.", 503);
   // A named practice item is different from a general search of the
   // teaching slides. Use the exact booklet and key from this same corpus.
   const reference = tutorPrompt && !selected ? inferredPracticeReference(tutorPrompt) : undefined;
-  const examQuestions = reference?.question
-    ? await waitForRead(loadCourseExam(scope.course, reference.version, scope.data), signal).catch(() => undefined)
-    : undefined;
-  signal?.throwIfAborted();
-  const exact = reference?.question ? await practiceQuestion(scope, reference.version, reference.question, {
-    includeKey: reference.wantsKey && !/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt!),
-    wantsKey: reference.wantsKey, physicalOnly: true, examQuestions, signal,
-  }) : [];
-  const searchQuery = exact.length ? [query, ...exact.map(({ text }) => text)].join(" ") : query;
-  const terms = askTerms(searchQuery).slice(0, 24);
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
   const hint = /\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt ?? query);
   const selectedDocs = selected ? [...selected] : undefined;
@@ -1282,19 +1268,32 @@ export async function retrieveWorkspaceCourseEvidence(
           documentAllowedInFinalScope(scope.data, doc.id),
         )
         .map((doc) => doc.id);
-  if (!eligibleDocIds.length) {
-    return exact.map(({ source, text }) => ({ source, text, score: 100 }));
-  }
-  let candidateRows: PageRow[];
-  if (selected?.size === 1 && requestedPage > 0) {
-    const [singleDocId] = selected;
-    const exactPage = eligibleDocIds.includes(singleDocId)
-      ? await fetchExactPage(scope.course, singleDocId, requestedPage, signal)
-      : null;
-    candidateRows = exactPage ? [exactPage] : [];
-  } else {
+
+  const revisionPromise = (async () => {
+    if (knownRevision !== undefined) return knownRevision;
+    const required = await manifestDigest(scope.data);
+    signal.throwIfAborted();
+    return waitForRead(currentCorpusRevision(scope.course, required), signal);
+  })();
+
+  if (reference?.question) {
+    const [revision, examQuestions] = await Promise.all([
+      revisionPromise,
+      waitForRead(loadCourseExam(scope.course, reference.version, scope.data), signal).catch(() => undefined),
+    ]);
+    signal.throwIfAborted();
+    if (!revision) throw new FinalsError("Course index unavailable.", 503);
+    const exact = await practiceQuestion(scope, reference.version, reference.question, {
+      includeKey: reference.wantsKey && !/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt!),
+      wantsKey: reference.wantsKey, physicalOnly: true, examQuestions, signal,
+    });
+    if (!eligibleDocIds.length) {
+      return exact.map(({ source, text }) => ({ source, text, score: 100 }));
+    }
+    const searchQuery = exact.length ? [query, ...exact.map(({ text }) => text)].join(" ") : query;
+    const terms = askTerms(searchQuery).slice(0, 24);
     const keywords = ftsQuery(ftsTerms(searchQuery).slice(0, 16));
-    candidateRows = await searchCandidatePages({
+    const candidateRows = await searchCandidatePages({
       course: scope.course,
       keywords,
       vector: workspaceQueryVector(embedding),
@@ -1306,10 +1305,44 @@ export async function retrieveWorkspaceCourseEvidence(
       respectFinalScope: !selectedDocs,
       signal,
     });
+    signal.throwIfAborted();
+    const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint);
+    return [...exact.map(({ source, text }) => ({ source, text, score: 100 })), ...passages];
   }
-  signal?.throwIfAborted();
+
+  if (!eligibleDocIds.length) {
+    const revision = await revisionPromise;
+    signal.throwIfAborted();
+    if (!revision) throw new FinalsError("Course index unavailable.", 503);
+    return [];
+  }
+
+  const terms = askTerms(query).slice(0, 24);
+  const candidatesPromise: Promise<PageRow[]> = selected?.size === 1 && requestedPage > 0
+    ? (() => {
+        const [singleDocId] = selected;
+        return eligibleDocIds.includes(singleDocId)
+          ? fetchExactPage(scope.course, singleDocId, requestedPage, signal).then((row) => (row ? [row] : []))
+          : Promise.resolve([]);
+      })()
+    : searchCandidatePages({
+        course: scope.course,
+        keywords: ftsQuery(ftsTerms(query).slice(0, 16)),
+        vector: workspaceQueryVector(embedding),
+        docIds: eligibleDocIds,
+        limit: 60,
+        allowedPurposes,
+        requestedPage: requestedPage > 0 ? requestedPage : undefined,
+        includeScopedFallback: Boolean(selectedDocs?.length),
+        respectFinalScope: !selectedDocs,
+        signal,
+      });
+
+  const [revision, candidateRows] = await Promise.all([revisionPromise, candidatesPromise]);
+  signal.throwIfAborted();
+  if (!revision) throw new FinalsError("Course index unavailable.", 503);
   const passages = rankWorkspaceCandidates(scope, candidateRows, terms, selected, requestedPage, hint);
-  return [...exact.map(({ source, text }) => ({ source, text, score: 100 })), ...passages];
+  return passages;
 }
 
 // Execute unselected multi-course site-wide search in one bounded Postgres
