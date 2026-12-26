@@ -3,6 +3,7 @@ import {settleCleanup} from "../worker-context";
 import { database } from "@/db";
 
 import { z } from "zod";
+import { courses as catalogCourses } from "./course-meta";
 import { loadCourseExam } from "./catalog";
 import { config, bucket, FinalsError } from "./db";
 import { trackedFetch } from "../subrequest-budget";
@@ -55,7 +56,7 @@ type Index = {
   frequencies: Uint32Array;
   estimatedBytes: number;
 };
-const maxCacheEntries = 6;
+const maxCacheEntries = Math.max(6, catalogCourses.length);
 const maxCacheBytes = 64 * 1024 * 1024;
 const cacheTtlMs = 30_000;
 const cache = new Map<string, { index: Index; until: number }>();
@@ -733,12 +734,30 @@ export async function indexEmbeddingBatch(course: string) {
   return corpusStatus(course);
 }
 
+async function hybridRankScores(
+  course: string,
+  query: string,
+  vector?: number[],
+  docs?: string[],
+  allowedPurposes?: string[],
+) {
+  const { data, error } = await database().rpc("hybrid_search", {
+    course_id: course,
+    keywords: ftsQuery(ftsTerms(query).slice(0, 16)),
+    query_vector: vector ?? null,
+    doc_ids: docs ?? null,
+    limit_count: 60,
+    ...(allowedPurposes ? { allowed_purposes: allowedPurposes } : {}),
+  });
+  if (error || !data?.length) return null;
+  const scores = new Map<string, number>();
+  for (const hit of data) scores.set(hit.document_id + ":" + hit.page, Number(hit.score) * 140);
+  return scores;
+}
+
 async function hybridRanks(course:string,index:Index,query:string,vector?:number[],docs?:string[],allowedPurposes?:string[]) {
-  const {data,error}=await database().rpc("hybrid_search",{course_id:course,keywords:ftsQuery(ftsTerms(query).slice(0,16)),
-    query_vector:vector??null,doc_ids:docs??null,limit_count:60,...(allowedPurposes?{allowed_purposes:allowedPurposes}:{})});
-  if(error||!data?.length)return null;
-  const scores=new Map<string,number>();
-  for(const hit of data)scores.set(hit.document_id+":"+hit.page,Number(hit.score)*140);
+  const scores = await hybridRankScores(course, query, vector, docs, allowedPurposes);
+  if (!scores) return null;
   return (i:number)=>scores.get(index.pages[i].documentId+":"+index.pages[i].page)??0;
 }
 
@@ -1069,33 +1088,50 @@ export async function retrieveWorkspaceCourseEvidence(
   knownRevision?: string | null,
 ) {
   signal.throwIfAborted();
-  const required = await manifestDigest(scope.data);
+  if (knownRevision === null) throw new FinalsError("Course index unavailable.", 503);
   const requestedPage=Number(/\b(?:page|slide|p\.)\s*#?\s*(\d{1,4})\b/i.exec(query)?.[1]);
-  const revision = knownRevision !== undefined
-    ? knownRevision ?? undefined
-    : await waitForRead(currentCorpusRevision(scope.course, required), signal);
-  const corpus=revision?await waitForRead(getIndex(scope.course,required,revision),signal):null;
-  if(!corpus)throw new FinalsError("Course index unavailable.",503);
-  // A named practice item is different from a general search of the
-  // teaching slides. Use the exact booklet and key from this same corpus.
-  const reference = tutorPrompt && !selected ? inferredPracticeReference(tutorPrompt) : undefined;
-  const examQuestions = reference?.question
-    ? await waitForRead(loadCourseExam(scope.course, reference.version, scope.data), signal).catch(() => undefined)
-    : undefined;
-  signal?.throwIfAborted();
-  const exact = reference?.question ? practiceQuestion(corpus, scope, reference.version, reference.question, {
-    includeKey: reference.wantsKey && !/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt!),
-    wantsKey: reference.wantsKey, physicalOnly: true, examQuestions,
-  }) : [];
-  const terms = askTerms([query, ...exact.map(({ text }) => text)].join(" ")).slice(0, 24);
   const documents = new Map(scope.data.documents.map((document) => [document.id, document]));
   const hint=/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt??query);
   const selectedDocs=selected?[...selected]:undefined;
   const allowedPurposes=selectedDocs
     ?selectedSearchPurposes(selectedDocs.map((id)=>documents.get(id)?.kind),hint)
     :undefined;
-  const ranks=await hybridRanks(scope.course,corpus,query,embedding?.alias===model&&embedding.values.length>=requestedDimensions
-    ?Array.from(embedding.values.slice(0,requestedDimensions)):undefined,selectedDocs,allowedPurposes).catch(()=>null);
+  const queryVector=embedding?.alias===model&&embedding.values.length>=requestedDimensions
+    ?Array.from(embedding.values.slice(0,requestedDimensions)):undefined;
+  // A named practice item is different from a general search of the
+  // teaching slides. Use the exact booklet and key from this same corpus.
+  const reference = tutorPrompt && !selected ? inferredPracticeReference(tutorPrompt) : undefined;
+  const corpusPromise = (async () => {
+    const required = await manifestDigest(scope.data);
+    signal.throwIfAborted();
+    const revision = knownRevision !== undefined
+      ? knownRevision ?? undefined
+      : await waitForRead(currentCorpusRevision(scope.course, required), signal);
+    signal.throwIfAborted();
+    return revision ? await waitForRead(getIndex(scope.course, required, revision), signal) : null;
+  })();
+  const hybridScoresPromise = waitForRead(
+    hybridRankScores(scope.course, query, queryVector, selectedDocs, allowedPurposes),
+    signal,
+  ).catch(() => null);
+  const examQuestionsPromise = reference?.question
+    ? waitForRead(loadCourseExam(scope.course, reference.version, scope.data), signal).catch(() => undefined)
+    : Promise.resolve(undefined);
+  const [corpus, hybridScores, examQuestions] = await Promise.all([
+    corpusPromise,
+    hybridScoresPromise,
+    examQuestionsPromise,
+  ]);
+  signal.throwIfAborted();
+  if(!corpus)throw new FinalsError("Course index unavailable.",503);
+  const exact = reference?.question ? practiceQuestion(corpus, scope, reference.version, reference.question, {
+    includeKey: reference.wantsKey && !/\b(?:hint|without revealing|without giving)\b/i.test(tutorPrompt!),
+    wantsKey: reference.wantsKey, physicalOnly: true, examQuestions,
+  }) : [];
+  const terms = askTerms([query, ...exact.map(({ text }) => text)].join(" ")).slice(0, 24);
+  const ranks = hybridScores
+    ? (i: number) => hybridScores.get(corpus.pages[i].documentId + ":" + corpus.pages[i].page) ?? 0
+    : null;
   const termEntries = terms.map((term) => ({
     term,
     id: corpus.termIds.get(term),

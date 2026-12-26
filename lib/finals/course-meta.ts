@@ -1,4 +1,7 @@
+import { inactiveCourseIds } from "./course-status.json";
 import type { CourseSummary } from "./types";
+
+const INACTIVE_COURSE_IDS = new Set<string>(inactiveCourseIds);
 
 export const courses: CourseSummary[] = [
   { id: "pharmacy-practice-iii", code: "PHAR 7214", title: "Pharmacy Practice III", term: "Fall final" },
@@ -9,7 +12,7 @@ export const courses: CourseSummary[] = [
   { id: "principles-of-drug-action-ii", title: "Principles of Drug Action II", term: "Fall final", suggestedMinutes: 100, customOnly: true },
 ];
 
-export const activeCourses = courses.filter((course) => course.id !== "public-health-policy");
+export const activeCourses = courses.filter((course) => !INACTIVE_COURSE_IDS.has(course.id));
 
 export function findCourseSummary(id: string | undefined) {
   if (!id) return undefined;

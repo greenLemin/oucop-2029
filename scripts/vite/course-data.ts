@@ -1,6 +1,10 @@
 import { brotliCompressSync } from "node:zlib";
 import { readFileSync } from "node:fs";
 import type { Plugin } from "vite";
+import courseStatus from "../../lib/finals/course-status.json";
+
+const COURSE_IDS = new Set<string>(courseStatus.courseIds);
+const INACTIVE_COURSE_IDS = new Set<string>(courseStatus.inactiveCourseIds);
 
 export interface CourseDataPluginOptions {
   includeInactiveCourses?: boolean;
@@ -48,12 +52,16 @@ export function courseData(options: CourseDataPluginOptions = {}): Plugin {
     enforce: "pre",
     apply: "build",
     load(id) {
-      if (this.environment.name !== "rsc" || !/\/data\/(?:pharm[\w-]+|principles-of-drug-action-ii|public-health-policy|edition-pages)\.json\?course-data$/.test(id)) return;
-      if (/\/data\/edition-pages\.json\?course-data$/.test(id)) {
+      if (this.environment.name !== "rsc") return;
+      const match = /\/data\/([^/]+)\.json\?course-data$/.exec(id);
+      if (!match) return;
+      const slug = match[1];
+      if (slug === "edition-pages") {
         return { code: emptyEditionsModule, map: null, meta: { vite: { lang: "js" } } };
       }
+      if (!COURSE_IDS.has(slug)) return;
       const includeInactive = options.includeInactiveCourses ?? process.env.INCLUDE_INACTIVE_COURSES === "1";
-      if (!includeInactive && /\/data\/public-health-policy\.json\?course-data$/.test(id)) {
+      if (!includeInactive && INACTIVE_COURSE_IDS.has(slug)) {
         return { code: emptyCourseDataModule, map: null, meta: { vite: { lang: "js" } } };
       }
       const raw = JSON.parse(readFileSync(id.split("?")[0], "utf8")) as RawCourseJson;

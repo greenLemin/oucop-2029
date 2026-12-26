@@ -10,8 +10,8 @@ export const publicHealthRepair = {
 
 export type CorrectionValue = { answer: Choice; rationale: string; sources: Source[] };
 type Scope = { course: string; user: string };
-type ActiveCorrection = { id: string; question_id: string; revision: string };
-type Corrections = Map<string, ActiveCorrection>;
+export type ActiveCorrection = { id: string; question_id: string; revision: string };
+export type Corrections = Map<string, ActiveCorrection>;
 
 export function originalRevision(course: string, questionId: string) {
   return course === publicHealthRepair.course && questionId === publicHealthRepair.questionId
@@ -19,13 +19,21 @@ export function originalRevision(course: string, questionId: string) {
     : "original";
 }
 
-export async function loadQuestionCorrections(scope: Scope): Promise<Corrections> {
-  const rows = await db().prepare(`SELECT c.id,c.question_id,c.revision FROM finals_question_corrections c
+export function questionCorrectionsStatement(scope: Scope) {
+  return db().prepare(`SELECT c.id,c.question_id,c.revision FROM finals_question_corrections c
     WHERE c.course=? AND c.subject IN ('',?)
       AND c.seq=(SELECT MAX(p.seq) FROM finals_question_corrections p
         WHERE p.course=c.course AND p.subject=c.subject AND p.question_id=c.question_id)
-    ORDER BY c.subject`).bind(scope.course, scope.user).all<ActiveCorrection>();
-  return new Map(rows.results.map((row) => [row.question_id, row]));
+    ORDER BY c.subject`).bind(scope.course, scope.user);
+}
+
+export function correctionsMap(rows: ActiveCorrection[]): Corrections {
+  return new Map(rows.map((row) => [row.question_id, row]));
+}
+
+export async function loadQuestionCorrections(scope: Scope): Promise<Corrections> {
+  const rows = await questionCorrectionsStatement(scope).all<ActiveCorrection>();
+  return correctionsMap(rows.results);
 }
 
 export async function applyQuestionCorrections(scope: Scope, questions: Question[], active?: Corrections) {
