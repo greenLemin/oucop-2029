@@ -565,11 +565,19 @@ try {
     "Shared course-bank report must appear first and never be evicted by guest AI reports",
   );
   assert.equal(adminBody.reports[0].shared, 1);
+  assert.equal(adminBody.reports[0].guest_calc, 0, "Shared report keeps guest_calc=0");
+  assert.equal(adminBody.reports[0].private_guest, 0, "Shared report is not a private guest report");
   assert.equal(
     adminBody.reports[1].id,
     signedInPrivateId,
     "Signed-in private student report must appear ahead of anonymous guest AI reports",
   );
+  assert.equal(adminBody.reports[1].guest_calc, 0, "Signed-in private report keeps guest_calc=0");
+  assert.equal(adminBody.reports[1].private_guest, 0, "Signed-in private report is not a private guest report");
+  const floodAi = adminBody.reports.find((row) => row.guest_ai === 1);
+  assert.ok(floodAi, "Guest AI reports carry guest_ai=1");
+  assert.equal(floodAi.guest_calc, 0, "Guest AI reports keep guest_calc=0");
+  assert.equal(floodAi.private_guest, 1, "Guest AI reports carry private_guest=1");
 
   // 7. Global daily cap enforces 429 even when CF-Connecting-IP is omitted and cookies rotate,
   //    while duplicate reports of already-accepted rows remain idempotent.
@@ -808,6 +816,166 @@ try {
   );
   assert.equal(publishGuestAi.status, 409, "Guest AI report must never be publishable");
   assert.match((await publishGuestAi.json()).error, /Guest AI questions cannot be published/);
+
+  // 12. Guest calculation reports reconstruct server-side, persist snapshots, reject tampering with 422,
+  // carry guest_calc/private_guest metadata, and cannot be published as shared corrections.
+  const calcQuestionId = "custom-" + crypto.randomUUID();
+  const validCalcPayload = {
+    kind: "calculation",
+    calculation: {
+      id: calcQuestionId,
+      templateId: "vancomycin-continuous-auc",
+      inputs: { steadyConc: 20 },
+      objectiveIds: ["L1-LO5"],
+    },
+  };
+  const calcRes = await mf.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics/guest-ai",
+    {
+      method: "POST",
+      headers: guestHeaders("198.51.100.58"),
+      body: JSON.stringify({
+        action: "report-question",
+        category: "answer_key",
+        attemptId: crypto.randomUUID(),
+        source: validCalcPayload,
+      }),
+    },
+  );
+  assert.equal(calcRes.status, 200, "Valid guest calculation report must succeed");
+  const calcBody = await calcRes.json();
+  const calcRow = sqlite
+    .prepare("SELECT id,subject,question_id,status FROM finals_question_reports WHERE id=?")
+    .get(calcBody.id);
+  assert.equal(calcRow.subject, "calc:" + calcQuestionId, "Calculation report must use private calc: subject");
+  assert.equal(calcRow.question_id, calcQuestionId);
+  assert.equal(calcRow.status, "needs_owner");
+  const calcSnapshot = sqlite
+    .prepare("SELECT item FROM finals_report_snapshots WHERE report_id=?")
+    .get(calcBody.id);
+  assert.ok(calcSnapshot, "Calculation report must persist a snapshot in finals_report_snapshots");
+  const calcSnapshotItem = JSON.parse(calcSnapshot.item);
+  assert.equal(calcSnapshotItem.question.id, calcQuestionId);
+  assert.equal(calcSnapshotItem.feedback.fieldResults?.[0]?.expected, "480.0");
+  const calcDetailRes = await mf.dispatchFetch(
+    "http://localhost/api/finals-admin?view=question-report&id=" + calcBody.id,
+    {
+      method: "GET",
+      headers: { Cookie: "oucop_access=owner-token" },
+    },
+  );
+  assert.equal(calcDetailRes.status, 200);
+  const calcDetail = await calcDetailRes.json();
+  assert.equal(calcDetail.fieldResults?.[0]?.expected, "480.0", "Owner inspection must include calculation field results");
+  assert.ok(calcDetail.fieldResults[0].label, "Owner inspection preserves calculation field labels");
+
+  // Tampered calculation inputs must return HTTP 422.
+  const tamperedCalcRes = await mf.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics/guest-ai",
+    {
+      method: "POST",
+      headers: guestHeaders("198.51.100.59"),
+      body: JSON.stringify({
+        action: "report-question",
+        category: "answer_key",
+        attemptId: crypto.randomUUID(),
+        source: {
+          kind: "calculation",
+          calculation: {
+            ...validCalcPayload.calculation,
+            id: "custom-" + crypto.randomUUID(),
+            inputs: { steadyConc: 999 },
+          },
+        },
+      }),
+    },
+  );
+  assert.equal(tamperedCalcRes.status, 422, "Tampered calculation inputs must be rejected with HTTP 422");
+
+  // Owner queue exposes guest_calc/private_guest flags and sorts calc: after shared/private alongside ai:.
+  // Bump updated_at above the future-dated AI flood rows from section 6 so it sits at the top of bucket 2.
+  sqlite.prepare("UPDATE finals_question_reports SET updated_at=? WHERE id=?").run(newerBase + 10_000, calcBody.id);
+  const queueRes = await mf.dispatchFetch(
+    "http://localhost/api/finals-admin?view=question-reports",
+    {
+      method: "GET",
+      headers: { Cookie: "oucop_access=owner-token" },
+    },
+  );
+  assert.equal(queueRes.status, 200);
+  const queueBody = await queueRes.json();
+  const queuedCalcIndex = queueBody.reports.findIndex((row) => row.id === calcBody.id);
+  const queuedPrivateIndex = queueBody.reports.findIndex((row) => row.id === signedInPrivateId);
+  const firstAiIndex = queueBody.reports.findIndex((row) => row.guest_ai === 1);
+  assert.ok(queuedCalcIndex > -1, "Calculation report appears in owner queue");
+  assert.ok(queuedPrivateIndex > -1 && queuedCalcIndex > queuedPrivateIndex,
+    "Calculation report sorts after shared and signed-in private reports");
+  assert.ok(firstAiIndex > -1 && queuedCalcIndex < firstAiIndex,
+    "Newer calculation report sorts ahead of older guest AI reports in the same bucket");
+  const queuedCalc = queueBody.reports[queuedCalcIndex];
+  assert.equal(queuedCalc.shared, 0, "Calculation report is not shared");
+  assert.equal(queuedCalc.guest_ai, 0, "Calculation report keeps guest_ai=0");
+  assert.equal(queuedCalc.guest_calc, 1, "Calculation report carries guest_calc=1");
+  assert.equal(queuedCalc.private_guest, 1, "Calculation report carries private_guest=1");
+  const queuedPrivate = queueBody.reports[queuedPrivateIndex];
+  assert.equal(queuedPrivate.guest_calc, 0, "Signed-in private report keeps guest_calc=0");
+  assert.equal(queuedPrivate.private_guest, 0, "Signed-in private report keeps private_guest=0");
+
+  // Guest calculation reports remain non-publishable even with a proposal.
+  sqlite
+    .prepare("INSERT INTO finals_report_proposals (report_id,proposal,created_at) VALUES (?,?,?)")
+    .run(
+      calcBody.id,
+      JSON.stringify({
+        prior: { answer: "", rationale: "r1", sources: [] },
+        revision: { answer: "", rationale: "r2", sources: [] },
+        proofs: [],
+        basedOn: "original",
+      }),
+      Date.now(),
+    );
+  const publishGuestCalc = await mf.dispatchFetch(
+    "http://localhost/api/finals-admin?action=approve-question-report&id=" + calcBody.id,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost",
+        Cookie: "oucop_access=owner-token",
+      },
+      body: "{}",
+    },
+  );
+  assert.equal(publishGuestCalc.status, 409, "Guest calculation report must never be publishable");
+  assert.match((await publishGuestCalc.json()).error, /Guest calculation questions cannot be published/);
+
+  // 13. Archived/out-of-scope static question submitted as kind "drill" resolves via loadQuestionBank fallback.
+  const archivedQuestion = pk.drills.find((item) => item.archived);
+  assert.ok(archivedQuestion, "PK archived drill question fixture exists");
+  const archivedRes = await mf.dispatchFetch(
+    "http://localhost/api/finals/pharmacokinetics/guest-ai",
+    {
+      method: "POST",
+      headers: guestHeaders("198.51.100.60"),
+      body: JSON.stringify({
+        action: "report-question",
+        category: "rationale",
+        attemptId: crypto.randomUUID(),
+        source: { kind: "drill", qid: archivedQuestion.id },
+      }),
+    },
+  );
+  assert.equal(archivedRes.status, 200, "Archived static question must resolve via loadQuestionBank fallback");
+  const archivedBody = await archivedRes.json();
+  const archivedRow = sqlite
+    .prepare("SELECT subject,question_id,status FROM finals_question_reports WHERE id=?")
+    .get(archivedBody.id);
+  assert.equal(archivedRow.subject, "", "Archived static question must use shared empty subject");
+  assert.equal(archivedRow.question_id, archivedQuestion.id);
+  const archivedSnapshot = sqlite
+    .prepare("SELECT item FROM finals_report_snapshots WHERE report_id=?")
+    .get(archivedBody.id);
+  assert.ok(archivedSnapshot, "Archived static question report must persist snapshot");
 
   assert.ok(courseQuestionBankCalls > 0, "guest question reports exercise course_question_bank RPC");
   console.log(

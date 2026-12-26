@@ -197,7 +197,7 @@ for (const query of overviewQueries) {
   assert.match(query, /\bAS count\b/i, `AiOverview query must alias count: ${query}`);
 }
 assert.match(overviewSource, /const metricsUnavailable = active === null \|\| minute === null;/);
-assert.match(overviewSource, /\{active\} active requests · \{minute\} calls admitted this minute/);
+assert.match(overviewSource, /\{active\} active requests · \{minute\} requests this minute/);
 
 // Static migration 0013 contract checks.
 const studyBatch0013Start = migration0013Sql.indexOf("create or replace function public.study_batch");

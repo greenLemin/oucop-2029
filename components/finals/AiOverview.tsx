@@ -20,16 +20,29 @@ export async function AiOverview(){
     safeCount("SELECT COALESCE((SELECT count FROM finals_ai_rate_counters WHERE scope_key='global' AND window_start=(floor(extract(epoch FROM clock_timestamp())/60)*60000)::bigint), 0)::bigint AS count")
   ]);
   const metricsUnavailable = active === null || minute === null;
-  return <details className="panel"><summary>AI status and course coverage</summary>
+  const searchStatus = registry
+    ? registry.embedding?.alias
+      ? "Smart search ready"
+      : "Full-text search available"
+    : null;
+  const summaryMeta = [
+    !metricsUnavailable ? `${active} active requests · ${minute} requests this minute` : null,
+    searchStatus,
+  ].filter(Boolean).join(" · ");
+  return <details className="panel">
+    <summary className="admin-disclosure-summary">
+      <span>AI status and course coverage</span>
+      {summaryMeta && <span className="admin-disclosure-meta">{summaryMeta}</span>}
+    </summary>
     {metricsUnavailable ? (
       <p className="notice" role="status">Live AI request metrics are temporarily unavailable. Question reports above remain ready to review.</p>
     ) : (
-      <p>{active} active requests · {minute} calls admitted this minute</p>
+      <p>{active} active requests · {minute} requests this minute</p>
     )}
     {registry ? (
       <>
         <p>Last model checks · {registry.models.map(m=>m.label+" ("+m.status+")").join(", ")}</p>
-        <p>{registry.embedding?.alias?"Text embeddings verified":"Full-text search available"} · A model check does not guarantee current availability.</p>
+        <p>{searchStatus} · A model check does not guarantee current availability.</p>
       </>
     ) : (
       <p className="muted">Model status checks are temporarily unavailable.</p>
