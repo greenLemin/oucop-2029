@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import {
   BookOpen,
   Check,
@@ -18,6 +18,11 @@ import { AppearanceControl } from "./Appearance";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 
 type FocusContext = { label: string; href: string };
+type FocusSlotRefs = {
+  meta?: Ref<HTMLDivElement>;
+  status?: Ref<HTMLDivElement>;
+  progress?: Ref<HTMLDivElement>;
+};
 export type HeaderCourseOption = { id: string; title: string; code?: string };
 
 function CourseSwitcher({
@@ -181,6 +186,7 @@ export function SiteHeader({
   showChat = false,
   returnTo = "/",
   focus,
+  focusSlotRefs,
   currentCourse,
   courses,
 }: {
@@ -190,6 +196,7 @@ export function SiteHeader({
   showChat?: boolean;
   returnTo?: string;
   focus?: FocusContext;
+  focusSlotRefs?: FocusSlotRefs;
   currentCourse?: HeaderCourseOption;
   courses?: HeaderCourseOption[];
 }) {
@@ -206,10 +213,10 @@ export function SiteHeader({
                 <ChevronLeft size={18} aria-hidden="true" />
                 <span className="focus-title">{focus.label}</span>
               </a>
-              <div id="exam-focus-meta-slot" className="focus-meta-slot" />
+              <div ref={focusSlotRefs?.meta} id="exam-focus-meta-slot" className="focus-meta-slot" />
             </div>
             <div className="focus-context">
-              <div id="exam-focus-status-slot" className="focus-status-slot" />
+              <div ref={focusSlotRefs?.status} id="exam-focus-status-slot" className="focus-status-slot" />
               <AppearanceControl />
               <a className="header-quiet-link" href={focus.href}>
                 Exit focus
@@ -275,7 +282,7 @@ export function SiteHeader({
           </>
         )}
       </div>
-      {focus && <div id="exam-focus-progress-slot" className="focus-progress-slot" />}
+      {focus && <div ref={focusSlotRefs?.progress} id="exam-focus-progress-slot" className="focus-progress-slot" />}
     </header>
   );
 }

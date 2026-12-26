@@ -2,8 +2,8 @@ import { env } from "cloudflare:workers";
 import { createClient } from "@supabase/supabase-js";
 import { trackedFetch } from "../lib/subrequest-budget";
 
-export function database() {
-  return createClient(env.SUPABASE_URL, env.SUPABASE_SECRET_KEY, {
+function createDatabaseClient(url: string, key: string) {
+  return createClient(url, key, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -13,6 +13,25 @@ export function database() {
       fetch: trackedFetch,
     },
   });
+}
+
+let cachedDatabase:
+  | { url: string; key: string; client: ReturnType<typeof createDatabaseClient> }
+  | undefined;
+
+export function database() {
+  const url = env.SUPABASE_URL;
+  const key = env.SUPABASE_SECRET_KEY;
+  if (
+    cachedDatabase &&
+    cachedDatabase.url === url &&
+    cachedDatabase.key === key
+  ) {
+    return cachedDatabase.client;
+  }
+  const client = createDatabaseClient(url, key);
+  cachedDatabase = { url, key, client };
+  return client;
 }
 
 type Result<T> = { results: T[]; meta: { changes: number }; success: boolean };

@@ -3,6 +3,7 @@ import {
   currentCorpusRevisions,
   manifestDigest,
   retrieveWorkspaceCourseEvidence,
+  retrieveWorkspaceMultiCourseEvidence,
 } from "@/lib/finals/corpus";
 import { askTerms, excerpt, ftsTerms } from "@/lib/finals/evidence";
 import { sourceLink } from "@/lib/finals/links";
@@ -690,6 +691,36 @@ export async function retrieveContext(input: {
       signal.throwIfAborted();
       notifyCourseUnavailable();
       return [] as PromiseSettledResult<Candidate[]>[];
+    }
+    if (activeCourses.length > 1 && !restrict && !input.tutorPrompt) {
+      if (!revisions) return [] as PromiseSettledResult<Candidate[]>[];
+      const readyCourses = activeCourses.filter(({ id }) => Boolean(revisions.get(id)));
+      if (readyCourses.length < activeCourses.length) {
+        notifyCourseUnavailable();
+      }
+      if (!readyCourses.length) return [] as PromiseSettledResult<Candidate[]>[];
+      try {
+        const grouped = await retrieveWorkspaceMultiCourseEvidence(
+          readyCourses.map(({ id, scope }) => ({ course: id, ...scope })),
+          query,
+          semantic,
+          signal,
+          input.tutorPrompt,
+        );
+        return readyCourses.map(({ id }) => ({
+          status: "fulfilled" as const,
+          value: (grouped.get(id) ?? []).map((match) => ({
+            score: match.score,
+            sourceId: id + ":" + match.source.documentId,
+            label: match.source.label,
+            href: sourceLink(id, match.source),
+            text: match.text,
+          })),
+        }));
+      } catch (reason) {
+        signal.throwIfAborted();
+        return [{ status: "rejected" as const, reason }];
+      }
     }
     return mapWithConcurrency(
       activeCourses,

@@ -1262,7 +1262,7 @@ export async function saveRun(
     reasoningSummary?: string;
     status: string;
     citations?: Citation[];
-    quizEligible?: boolean;
+    quizEligible?: boolean | null;
     usage?: Usage;
   },
   tier: ChatQuotaTier = "private-chat",
@@ -1296,9 +1296,7 @@ export async function saveRun(
     db()
       .prepare(
         `UPDATE chat_messages SET text=?,status=CASE WHEN ?='complete' AND (SELECT status FROM chat_runs WHERE id=?)='cancelling'
-      THEN 'cancelled' ELSE ? END,citations=?,usage=?,quiz_eligible=? WHERE id=? AND thread_id=? AND ${condition}${quotaClause}${
-        pending ? "" : ` RETURNING ${messageColumns}`
-      }`,
+      THEN 'cancelled' ELSE ? END,citations=?,usage=?,quiz_eligible=? WHERE id=? AND thread_id=? AND ${condition}${quotaClause}`,
       )
       .bind(
         state.text,
@@ -1307,7 +1305,7 @@ export async function saveRun(
         state.status,
         citationsJson,
         state.usage ? usageJson : null,
-        state.quizEligible ? 1 : 0,
+        state.quizEligible === null ? null : state.quizEligible ? 1 : 0,
         assistantId,
         threadId,
         runId,
@@ -1361,7 +1359,6 @@ export async function saveRun(
       .bind(runId, threadId, owner),
   ) - 1;
   let threadIdx = -1;
-  let quizIdx = -1;
   if (!pending) {
     threadIdx = statements.push(
       db()
@@ -1378,14 +1375,6 @@ export async function saveRun(
           threadId,
           ...(runQuota?.args ?? []),
         ),
-    ) - 1;
-    quizIdx = statements.push(
-      db()
-        .prepare(
-          `SELECT q.payload,a.payload AS attempt FROM chat_quizzes q LEFT JOIN chat_quiz_attempts a
-            ON a.quiz_id=q.id AND a.owner_id=q.owner_id WHERE q.message_id=? AND q.thread_id=?`,
-        )
-        .bind(assistantId, threadId),
     ) - 1;
   }
   const result = await db().batch(statements);
@@ -1428,21 +1417,6 @@ export async function saveRun(
     updatedRunStatus ??
     (result[statusIdx]?.results[0] as { status?: string } | undefined)?.status ??
     null;
-  const savedRow = !pending
-    ? (result[messageIdx]?.results[0] as MessageRow | undefined)
-    : undefined;
-  const quizRow = !pending && quizIdx >= 0
-    ? (result[quizIdx]?.results[0] as
-        | { payload: string; attempt: string | null }
-        | undefined)
-    : undefined;
-  const savedReasoning =
-    state.reasoning || state.reasoningSummary
-      ? {
-          content: state.reasoning ?? "",
-          summary: state.reasoningSummary ?? "",
-        }
-      : undefined;
   return {
     saved: updated,
     rejected,
@@ -1450,8 +1424,42 @@ export async function saveRun(
     completed: terminalStatus === "complete",
     cancelled:
       terminalStatus === "cancelling" || terminalStatus === "cancelled",
-    message: savedRow ? messageView(savedRow, savedReasoning, quizRow) : undefined,
     threadUpdated: threadIdx >= 0 ? result[threadIdx]?.meta.changes === 1 : false,
+  };
+}
+
+export async function setMessageQuizEligible(
+  threadId: string,
+  messageId: string,
+  eligible: boolean,
+) {
+  await db()
+    .prepare(
+      "UPDATE chat_messages SET quiz_eligible=? WHERE id=? AND thread_id=? AND status='complete'",
+    )
+    .bind(eligible ? 1 : 0, messageId, threadId)
+    .run();
+}
+
+export async function getMessageQuizEligibility(
+  owner: string,
+  threadId: string,
+  messageId: string,
+) {
+  const row = await db()
+    .prepare(
+      `SELECT m.status,m.quiz_eligible AS quizEligible FROM chat_messages m
+      JOIN chat_threads t ON t.id=m.thread_id AND t.owner_id=?
+      WHERE m.thread_id=? AND m.id=?`,
+    )
+    .bind(owner, threadId, messageId)
+    .first<{ status: string; quizEligible: number | null }>();
+  if (!row) throw new FinalsError("Message not found.", 404);
+  return {
+    id: messageId,
+    status: row.status,
+    quizEligible: row.status === "complete" && row.quizEligible === 1,
+    pending: row.status === "complete" && row.quizEligible === null,
   };
 }
 
