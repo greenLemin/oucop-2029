@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { Bookmark, CircleAlert, Clock, MessageCircle } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
+import { buildMistakeNoteHref, isActiveMistakeNote } from "@/lib/finals/mistake-notes";
 import type { Objective } from "@/lib/finals/types";
 import type { ReviewFilter } from "./ReviewNavigation";
 import { Empty, Notice } from "./Shared";
@@ -239,10 +240,10 @@ export function ReviewQueuePanel({
               {visibleItems.length > 0 && (
                 <ul className="content-list">
                   {visibleItems.map((item, index) => {
-                    const canNote = item.missed || item.flagged;
                     const noteId = `mistake:${item.attemptId}:${item.id}`;
                     const noteItem = study.itemsById.get(noteId);
-                    const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
+                    const hasNote = isActiveMistakeNote(noteItem);
+                    const canNote = item.missed || item.flagged || hasNote;
                     const noteOpen = canNote && Boolean(openNotes[noteId]);
                     const topicLabel = item.objectiveIds
                       .map((id) => objectives.find((objective) => objective.id === id)?.topic ?? id)
@@ -325,6 +326,8 @@ export function ReviewQueuePanel({
                             questionId={item.id}
                             stem={item.stem}
                             study={study}
+                            href={buildMistakeNoteHref(course, item.attemptId, item.id)}
+                            objectiveIds={item.objectiveIds}
                             sourceHref={item.sourceHref}
                             sourceLabel={item.sourceLabel}
                           />

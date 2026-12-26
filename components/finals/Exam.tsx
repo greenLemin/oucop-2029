@@ -20,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { courseLink, sourceLink } from "@/lib/finals/links";
+import { buildMistakeNoteHref, isActiveMistakeNote } from "@/lib/finals/mistake-notes";
 import {
   deriveExamAttemptState,
   ensureReviewViewHref,
@@ -1520,8 +1521,14 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, guest
   const confidenceId = "confidence:" + question;
   const noteId = `mistake:${attempt}:${question}`;
   const noteItem = items.find((entry) => entry.id === noteId);
-  const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
+  const hasNote = isActiveMistakeNote(noteItem);
   const noteOpen = Boolean(openNotes[noteId]);
+  const noteHref = buildMistakeNoteHref(course, attempt, question);
+  const noteSources = review.sources.map((source) => ({
+    label: source.label,
+    href: sourceLink(course, source),
+  }));
+  const firstSource = noteSources[0];
   const tone = review.correct ? "good" : review.response ? "wrong" : "caution";
   const Icon = review.correct ? CircleCheck : review.response ? CircleX : CircleAlert;
 
@@ -1571,7 +1578,18 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, guest
     </div>
     {noteOpen && (
       <div className={styles.feedbackNote}>
-        <MistakeNoteDrawer key={noteId} attemptId={attempt} questionId={question} stem={stem} study={study} />
+        <MistakeNoteDrawer
+          key={noteId}
+          attemptId={attempt}
+          questionId={question}
+          stem={stem}
+          study={study}
+          href={noteHref}
+          sources={noteSources}
+          objectiveIds={review.objectiveIds}
+          sourceHref={firstSource?.href}
+          sourceLabel={firstSource?.label}
+        />
       </div>
     )}
   </div>;

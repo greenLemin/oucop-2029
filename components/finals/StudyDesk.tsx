@@ -3,6 +3,19 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import type { StudyItem } from '@/lib/finals/study-items';
 import { parseCoursePdfHref } from '@/lib/finals/links';
+import {
+  ERROR_CATEGORIES,
+  MISTAKE_FILTER_ALL,
+  MISTAKE_FILTER_UNCATEGORIZED,
+  countMistakeCategories,
+  filterMistakeNotes,
+  getActiveMistakeNotes,
+  resolveMistakeNoteHref,
+  sanitizeObjectiveIds,
+  sanitizeStudyHref,
+  sanitizeStudySources,
+  type MistakeCategoryFilter,
+} from '@/lib/finals/mistake-notes';
 import { nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
 import { useCitationDrawer } from './citation-drawer-context';
 import { cleanSourceLabel, formatCitationLabel } from './Shared';
@@ -12,13 +25,6 @@ import styles from './StudyDesk.module.css';
 
 const timestamp = () => Date.now();
 const NOTE_DEBOUNCE_MS = 400;
-const ERROR_CATEGORIES = [
-  'Knowledge gap',
-  'Misread question',
-  'Calculation',
-  'Confused concepts',
-  'Other',
-] as const;
 
 export type StudyState = ReturnType<typeof useStudy>;
 
@@ -109,6 +115,9 @@ export function MistakeNoteDrawer({
   questionId,
   stem,
   study,
+  href,
+  sources,
+  objectiveIds,
   sourceHref,
   sourceLabel,
 }: {
@@ -116,6 +125,9 @@ export function MistakeNoteDrawer({
   questionId: string;
   stem: string;
   study: StudyState;
+  href?: string;
+  sources?: { label: string; href: string }[];
+  objectiveIds?: string[];
   sourceHref?: string;
   sourceLabel?: string;
 }) {
@@ -125,6 +137,30 @@ export function MistakeNoteDrawer({
   const [localCategory, setLocalCategory] = useState<string | null>(null);
   const pendingRef = useRef<{ timer: ReturnType<typeof setTimeout> | null; item: StudyItem } | null>(null);
   const saveRef = useRef(study.save);
+
+  const resolvedHref = sanitizeStudyHref(href) ?? sanitizeStudyHref(note?.href);
+  const resolvedSources = sanitizeStudySources(
+    sources?.length
+      ? sources
+      : sourceHref
+        ? [{ label: sourceLabel || 'Source', href: sourceHref }]
+        : note?.sources,
+  );
+  const resolvedObjectiveIds =
+    sanitizeObjectiveIds(objectiveIds) ?? sanitizeObjectiveIds(note?.objectiveIds);
+
+  const buildNoteItem = (category: string | undefined, body: string): StudyItem => ({
+    ...note,
+    id: itemId,
+    kind: 'note',
+    title: stem,
+    body,
+    category,
+    href: resolvedHref,
+    sources: resolvedSources,
+    objectiveIds: resolvedObjectiveIds,
+    updatedAt: timestamp(),
+  });
 
   useEffect(() => {
     saveRef.current = study.save;
@@ -177,15 +213,7 @@ export function MistakeNoteDrawer({
     const body = pending?.item.body ?? localBody ?? note?.body ?? '';
     if (pending?.timer) clearTimeout(pending.timer);
     pendingRef.current = null;
-    const nextItem: StudyItem = {
-      id: itemId,
-      kind: 'note',
-      title: stem,
-      ...note,
-      body,
-      category,
-      updatedAt: timestamp(),
-    };
+    const nextItem = buildNoteItem(category, body);
     if (saveRef.current(nextItem)) {
       setLocalBody(null);
       setLocalCategory(null);
@@ -196,15 +224,7 @@ export function MistakeNoteDrawer({
 
   const handleBodyChange = (nextBody: string) => {
     setLocalBody(nextBody);
-    const nextItem: StudyItem = {
-      id: itemId,
-      kind: 'note',
-      title: stem,
-      ...note,
-      category: localCategory ?? note?.category,
-      body: nextBody,
-      updatedAt: timestamp(),
-    };
+    const nextItem = buildNoteItem(localCategory ?? note?.category, nextBody);
     if (pendingRef.current?.timer) clearTimeout(pendingRef.current.timer);
     const timer = setTimeout(() => {
       flush(true);
@@ -303,6 +323,10 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const [mistakeCategoryFilter, setMistakeCategoryFilter] = useState<MistakeCategoryFilter>(MISTAKE_FILTER_ALL);
+  const [editingNoteId, setEditingNoteId] = useState<string | null>(null);
+  const [draftNoteCategory, setDraftNoteCategory] = useState('');
+  const [draftNoteBody, setDraftNoteBody] = useState('');
   const [printId, setPrintId] = useState<string | null>(null);
 
   const confidence = useMemo(() => confidenceFrom(items), [items]);
@@ -331,6 +355,31 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
   const future = cards.filter(i => i.dueAt && i.dueAt > clock).sort((a, b) => (a.dueAt || 0) - (b.dueAt || 0));
   const suspended = items.filter(i => i.kind === 'card' && i.suspended);
   const saved = items.filter(i => i.kind === 'guide' || i.kind === 'quiz');
+  const mistakeNotes = useMemo(() => getActiveMistakeNotes(items), [items]);
+  const mistakeCounts = useMemo(() => countMistakeCategories(mistakeNotes), [mistakeNotes]);
+  const effectiveMistakeFilter: MistakeCategoryFilter =
+    mistakeCategoryFilter === MISTAKE_FILTER_UNCATEGORIZED && mistakeCounts.uncategorized === 0
+      ? MISTAKE_FILTER_ALL
+      : mistakeCategoryFilter;
+  const visibleMistakeNotes = useMemo(
+    () => filterMistakeNotes(mistakeNotes, effectiveMistakeFilter),
+    [mistakeNotes, effectiveMistakeFilter],
+  );
+  const mistakeFilterOptions: { value: MistakeCategoryFilter; label: string; count: number }[] = [
+    { value: MISTAKE_FILTER_ALL, label: MISTAKE_FILTER_ALL, count: mistakeCounts.all },
+    ...ERROR_CATEGORIES.map((category) => ({
+      value: category as MistakeCategoryFilter,
+      label: category,
+      count: mistakeCounts.byCategory[category],
+    })),
+    ...(mistakeCounts.uncategorized > 0
+      ? [{
+          value: MISTAKE_FILTER_UNCATEGORIZED as MistakeCategoryFilter,
+          label: MISTAKE_FILTER_UNCATEGORIZED,
+          count: mistakeCounts.uncategorized,
+        }]
+      : []),
+  ];
   const examDays =
     plan?.examDate && clock
       ? Math.ceil((new Date(`${plan.examDate}T23:59:59`).getTime() - clock) / 86400000)
@@ -370,7 +419,7 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
     return <a key={key} href={href} target="_blank" rel="noreferrer">{label}</a>;
   };
   const sources = (item: StudyItem) =>
-    item.sources?.map((source, index) => renderSourceLink(source.href, source.label, index));
+    sanitizeStudySources(item.sources)?.map((source, index) => renderSourceLink(source.href, source.label, index));
 
   return (
     <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
@@ -540,6 +589,150 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
                 </p>
               ))}
             </details>
+          </div>
+        </details>
+
+        <details className={styles.disclosure}>
+          <summary className={styles.disclosureSummary}>
+            <span>Mistake notes · {mistakeNotes.length}</span>
+            <ChevronRight size={16} className={styles.chevron} aria-hidden="true" />
+          </summary>
+          <div className={styles.disclosureBody}>
+            {!mistakeNotes.length ? (
+              <p>No mistake notes yet. Add a note while reviewing an exam question or from your review queue.</p>
+            ) : (
+              <>
+                <div
+                  className={styles.mistakeFilterBar}
+                  role="group"
+                  aria-label="Filter mistake notes by error category"
+                >
+                  {mistakeFilterOptions.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className={styles.mistakeFilterChip}
+                      aria-pressed={effectiveMistakeFilter === option.value}
+                      onClick={() => setMistakeCategoryFilter(option.value)}
+                    >
+                      {option.label} · {option.count}
+                    </button>
+                  ))}
+                </div>
+                {!visibleMistakeNotes.length ? (
+                  <div className={styles.mistakeEmptyFilter}>
+                    <p>No mistake notes in {effectiveMistakeFilter}.</p>
+                    <button
+                      type="button"
+                      onClick={() => setMistakeCategoryFilter(MISTAKE_FILTER_ALL)}
+                    >
+                      Show all notes
+                    </button>
+                  </div>
+                ) : (
+                  visibleMistakeNotes.map((note) => {
+                    const reviewHref = resolveMistakeNoteHref(course, note);
+                    const noteSources = sources(note);
+                    const trimmedCategory = note.category?.trim() ?? '';
+                    const isEditingNote = editingNoteId === note.id;
+                    const hasCustomDraftCategory =
+                      Boolean(draftNoteCategory.trim()) &&
+                      !ERROR_CATEGORIES.includes(draftNoteCategory.trim() as (typeof ERROR_CATEGORIES)[number]);
+
+                    return (
+                      <div className={styles.entry} key={note.id}>
+                        <div className={styles.mistakeHeader}>
+                          <span
+                            className={`${styles.mistakeCategoryBadge} ${!trimmedCategory ? styles.mistakeCategoryBadgeMuted : ''}`}
+                          >
+                            {trimmedCategory || MISTAKE_FILTER_UNCATEGORIZED}
+                          </span>
+                        </div>
+                        <strong>{note.title || 'Untitled question'}</strong>
+                        {note.body?.trim() && <p className={styles.pre}>{note.body}</p>}
+                        {noteSources?.length ? <div className={styles.links}>{noteSources}</div> : null}
+                        <div className={styles.actions}>
+                          {reviewHref && <a href={reviewHref}>Open question</a>}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isEditingNote) {
+                                setEditingNoteId(null);
+                              } else {
+                                setEditingNoteId(note.id);
+                                setDraftNoteCategory(note.category ?? '');
+                                setDraftNoteBody(note.body ?? '');
+                              }
+                            }}
+                          >
+                            {isEditingNote ? 'Close editor' : 'Edit'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (isEditingNote) setEditingNoteId(null);
+                              remove(note.id);
+                            }}
+                          >
+                            Delete
+                          </button>
+                        </div>
+                        {isEditingNote && (
+                          <div className={styles.mistakeEditForm}>
+                            <label>
+                              Error category
+                              <select
+                                aria-label="Edit error category"
+                                value={draftNoteCategory}
+                                onChange={(e) => setDraftNoteCategory(e.target.value)}
+                              >
+                                <option value="">Choose a category</option>
+                                {ERROR_CATEGORIES.map((category) => (
+                                  <option key={category} value={category}>
+                                    {category}
+                                  </option>
+                                ))}
+                                {hasCustomDraftCategory && (
+                                  <option value={draftNoteCategory}>{draftNoteCategory}</option>
+                                )}
+                              </select>
+                            </label>
+                            <label>
+                              My note
+                              <textarea
+                                aria-label="Edit mistake note"
+                                value={draftNoteBody}
+                                onChange={(e) => setDraftNoteBody(e.target.value)}
+                              />
+                            </label>
+                            <div className={styles.actions}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  update(note, {
+                                    category: draftNoteCategory,
+                                    body: draftNoteBody,
+                                    href: sanitizeStudyHref(note.href),
+                                    sources: sanitizeStudySources(note.sources),
+                                    objectiveIds: sanitizeObjectiveIds(note.objectiveIds),
+                                  });
+                                  setEditingNoteId(null);
+                                }}
+                              >
+                                Save note
+                              </button>
+                              <button type="button" onClick={() => setEditingNoteId(null)}>
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })
+                )}
+              </>
+            )}
           </div>
         </details>
 
