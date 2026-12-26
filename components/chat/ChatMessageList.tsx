@@ -17,6 +17,7 @@ import {
   CircleQuestionMark,
   Copy,
   FileText,
+  Loader2,
   Pencil,
   RotateCcw,
   X,
@@ -56,6 +57,7 @@ type Props = {
   checkpoints: Checkpoint[];
   older: boolean;
   busy: boolean;
+  loadingThread?: boolean;
   liveReasoning: string;
   liveSummary: string;
   answers: Record<string, number>;
@@ -795,6 +797,25 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
     >
       <StatusAnnouncer srOnly message={props.library?.status} />
       <div className="chat-column">
+        {props.loadingThread ? (
+          <div
+            className="chat-thread-loading"
+            role="status"
+            aria-live="polite"
+            aria-label="Loading chat"
+          >
+            <p className="chat-thread-loading-label">
+              <Loader2 size={16} className="chat-spin" aria-hidden="true" />
+              <span>Loading chat…</span>
+            </p>
+            <div className="chat-thread-loading-skeleton" aria-hidden="true">
+              <span className="chat-skeleton-row chat-skeleton-bubble is-user" />
+              <span className="chat-skeleton-row chat-skeleton-bubble is-assistant" />
+              <span className="chat-skeleton-row chat-skeleton-bubble is-assistant-short" />
+            </div>
+          </div>
+        ) : (
+          <>
         {props.older && props.messages.length > 0 && (
           <div className="chat-older-wrap">
             <button
@@ -899,6 +920,8 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
             />
           );
         })}
+          </>
+        )}
       </div>
     </div>
   );
