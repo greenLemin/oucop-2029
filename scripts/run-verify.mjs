@@ -277,6 +277,12 @@ const OFFLINE_CHECKS = [
     args: ["scripts/verify-chat-retrieval-concurrency.ts"],
   },
   {
+    name: "verify:finals-provider-hardening",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["scripts/verify-finals-provider-hardening.ts"],
+  },
+  {
     name: "verify:exam-navigation",
     phase: "Phase 1 (offline)",
     bin: "tsx",

@@ -52,11 +52,14 @@
     "verify:exam-navigation": "npx tsx scripts/verify-exam-navigation.ts",
     "verify:hmac-secrets": "npx tsx scripts/verify-hmac-secrets.ts",
     "verify:narrow-corpus": "npx tsx scripts/verify-narrow-corpus-retrieval.ts",
-    "verify:quote-quality": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-quote-quality.ts",
-    "verify:provider-transport": "tsx scripts/verify-provider-transport.ts",
+    "verify:migrations": "node scripts/verify-migrations.mjs",
+    "verify:migrations:test": "node --test scripts/verify-migrations.test.mjs",
+    "verify:migrations:replay": "bash scripts/replay-supabase-migrations.sh",
     "verify:static": "node scripts/run-verify.mjs --stage=static",
     "verify:offline": "node scripts/run-verify.mjs --stage=offline",
-    "verify:dist": "node scripts/run-verify.mjs --stage=dist"
+    "verify:dist": "node scripts/run-verify.mjs --stage=dist",
+    "verify:quote-quality": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-quote-quality.ts",
+    "verify:provider-transport": "tsx scripts/verify-provider-transport.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.1",
