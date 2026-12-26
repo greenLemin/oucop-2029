@@ -17,6 +17,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Quote,
   RotateCw,
   X,
 } from "lucide-react";
@@ -182,8 +183,10 @@ export default function CitationDrawer({
     nonce: number;
     message: string;
   } | null>(null);
+  const [excerptDismissedNonce, setExcerptDismissedNonce] = useState<number | null>(null);
   const [retryState, setRetryState] = useState({ nonce: openNonce, token: 0 });
   const [pageTextRetryState, setPageTextRetryState] = useState({ nonce: openNonce, token: 0 });
+  const excerptDismissed = excerptDismissedNonce === openNonce;
   const retryToken = retryState.nonce === openNonce ? retryState.token : 0;
   const pageTextRetryKey = pageTextRetryState.nonce === openNonce ? pageTextRetryState.token : 0;
   const [pdfUnavailable, setPdfUnavailable] = useState<{
@@ -224,6 +227,13 @@ export default function CitationDrawer({
   const setTab = useCallback(
     (nextTab: CitationTab) => {
       setTabState({ nonce: openNonce, tab: nextTab });
+    },
+    [openNonce],
+  );
+
+  const setExcerptDismissed = useCallback(
+    (dismissed: boolean) => {
+      setExcerptDismissedNonce(dismissed ? openNonce : null);
     },
     [openNonce],
   );
@@ -449,6 +459,9 @@ export default function CitationDrawer({
     true,
   );
 
+  const activeExcerpt = activeCitation.excerpt?.trim() || "";
+  const showExcerptBanner = Boolean(activeExcerpt) && !excerptDismissed;
+
   const drawerContent = (
     <div className={styles.drawerSurface} data-citation-drawer="true">
       {/* Header */}
@@ -645,6 +658,33 @@ export default function CitationDrawer({
           </div>
         )}
       </div>
+
+      {/* Cited Passage Banner */}
+      {showExcerptBanner && (
+        <div
+          className={styles.excerptBanner}
+          role="region"
+          aria-label="Cited passage"
+        >
+          <Quote size={15} className={styles.excerptIcon} aria-hidden="true" />
+          <div className={styles.excerptContent}>
+            <span className={styles.excerptLabel}>Cited passage</span>
+            <p className={styles.excerptText}>{activeExcerpt}</p>
+          </div>
+          <button
+            type="button"
+            className={styles.excerptDismiss}
+            aria-label="Dismiss cited passage"
+            title="Dismiss cited passage"
+            onClick={() => {
+              setExcerptDismissed(true);
+              (tab === "pdf" ? pdfTabRef : textTabRef).current?.focus();
+            }}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
       {/* Document Stage */}
       <div className={styles.stage}>

@@ -2602,7 +2602,8 @@
     font-size: .78rem;
   }
 
-  .material-scope-doc-row a {
+  .material-scope-doc-row a,
+  .material-scope-doc-row .material-scope-doc-open {
     display: inline-flex;
     align-items: center;
     min-height: var(--target-min);
@@ -2611,6 +2612,23 @@
     font-size: .84rem;
     font-weight: 500;
     flex: none;
+  }
+
+  .material-scope-doc-open {
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+  }
+
+  .material-scope-doc-open:hover {
+    text-decoration: underline;
+    text-underline-offset: .2em;
+  }
+
+  .material-scope-doc-open:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+    border-radius: var(--radius-xs, 6px);
   }
 
   .builder-config-section {

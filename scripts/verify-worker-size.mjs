@@ -132,14 +132,33 @@ for (const mod of modules) {
 const clientDir = path.resolve(rootDir, "../client");
 const clientChunksDir = path.join(clientDir, "_next/static/chunks");
 const clientCssDir = path.join(clientDir, "_next/static/css");
+const clientManifestPath = path.join(clientDir, ".vite/manifest.json");
 if (existsSync(clientChunksDir)) {
   const chunkEntries = readdirSync(clientChunksDir);
-  const chatDeskChunks = chunkEntries.filter((name) =>
-    /^ChatDesk-.*\.(?:js|mjs)$/i.test(name),
+  const manifestEntries = existsSync(clientManifestPath)
+    ? Object.values(JSON.parse(readFileSync(clientManifestPath, "utf8")))
+    : [];
+
+  const chatDeskManifestEntries = manifestEntries.filter(
+    (entry) => entry?.name === "ChatDesk" && typeof entry.file === "string",
   );
-  const chatMarkdownChunks = chunkEntries.filter((name) =>
-    /^ChatMarkdown-.*\.(?:js|mjs)$/i.test(name),
+  const chatMarkdownManifestEntries = manifestEntries.filter(
+    (entry) => entry?.name === "ChatMarkdown" && typeof entry.file === "string",
   );
+
+  const chatDeskChunks =
+    chatDeskManifestEntries.length > 0
+      ? chatDeskManifestEntries.map((entry) => entry.file)
+      : chunkEntries
+          .filter((name) => /^ChatDesk-.*\.(?:js|mjs)$/i.test(name))
+          .map((name) => path.posix.join("_next/static/chunks", name));
+  const chatMarkdownChunks =
+    chatMarkdownManifestEntries.length > 0
+      ? chatMarkdownManifestEntries.map((entry) => entry.file)
+      : chunkEntries
+          .filter((name) => /^ChatMarkdown-.*\.(?:js|mjs)$/i.test(name))
+          .map((name) => path.posix.join("_next/static/chunks", name));
+
   assert.ok(
     chatDeskChunks.length > 0,
     `Expected a ChatDesk client chunk in ${clientChunksDir}`,
@@ -149,50 +168,54 @@ if (existsSync(clientChunksDir)) {
     `Expected a deferred async ChatMarkdown client chunk in ${clientChunksDir}`,
   );
 
-  for (const name of chatDeskChunks) {
-    const bytes = readFileSync(path.join(clientChunksDir, name));
+  for (const relPath of chatDeskChunks) {
+    const bytes = readFileSync(path.join(clientDir, relPath));
     const gzip = gzipSync(bytes, { level: 9 }).length;
     const text = bytes.toString("utf8");
     console.log(
-      `Client initial ChatDesk chunk: ${name} — ${gzip} B (${formatKiB(gzip)} KiB gzip, ${bytes.length} B raw)`,
+      `Client initial ChatDesk chunk: ${relPath} — ${gzip} B (${formatKiB(gzip)} KiB gzip, ${bytes.length} B raw)`,
     );
     assert.ok(
       gzip <= CHAT_DESK_CLIENT_LIMIT,
-      `Client ${name} gzip ${gzip} B (${formatKiB(gzip)} KiB) exceeds ${CHAT_DESK_CLIENT_LIMIT} B (${formatKiB(CHAT_DESK_CLIENT_LIMIT)} KiB) initial ChatDesk client cap`,
+      `Client ${relPath} gzip ${gzip} B (${formatKiB(gzip)} KiB) exceeds ${CHAT_DESK_CLIENT_LIMIT} B (${formatKiB(CHAT_DESK_CLIENT_LIMIT)} KiB) initial ChatDesk client cap`,
     );
     for (const renderer of FORBIDDEN_SSR_RENDERERS) {
       assert.ok(
         !renderer.pattern.test(text),
-        `Client initial chunk ${name} unexpectedly bundles deferred renderer "${renderer.name}"`,
+        `Client initial chunk ${relPath} unexpectedly bundles deferred renderer "${renderer.name}"`,
       );
     }
   }
 
-  for (const name of chatMarkdownChunks) {
-    const bytes = readFileSync(path.join(clientChunksDir, name));
+  for (const relPath of chatMarkdownChunks) {
+    const bytes = readFileSync(path.join(clientDir, relPath));
     const gzip = gzipSync(bytes, { level: 9 }).length;
     console.log(
-      `Client deferred ChatMarkdown chunk: ${name} — ${gzip} B (${formatKiB(gzip)} KiB gzip, ${bytes.length} B raw)`,
+      `Client deferred ChatMarkdown chunk: ${relPath} — ${gzip} B (${formatKiB(gzip)} KiB gzip, ${bytes.length} B raw)`,
     );
   }
 
-  if (existsSync(clientCssDir)) {
-    const chatDeskCssFiles = readdirSync(clientCssDir).filter((name) =>
-      /^ChatDesk\..*\.css$/i.test(name),
+  const chatDeskCssFiles =
+    chatDeskManifestEntries.length > 0
+      ? [...new Set(chatDeskManifestEntries.flatMap((entry) => entry.css ?? []))]
+      : existsSync(clientCssDir)
+        ? readdirSync(clientCssDir)
+            .filter((name) => /^ChatDesk\..*\.css$/i.test(name))
+            .map((name) => path.posix.join("_next/static/css", name))
+        : [];
+
+  for (const relPath of chatDeskCssFiles) {
+    const bytes = readFileSync(path.join(clientDir, relPath));
+    const gzip = gzipSync(bytes, { level: 9 }).length;
+    const text = bytes.toString("utf8");
+    console.log(
+      `Client initial ChatDesk CSS: ${relPath} — ${gzip} B (${formatKiB(gzip)} KiB gzip, ${bytes.length} B raw)`,
     );
-    for (const name of chatDeskCssFiles) {
-      const bytes = readFileSync(path.join(clientCssDir, name));
-      const gzip = gzipSync(bytes, { level: 9 }).length;
-      const text = bytes.toString("utf8");
-      console.log(
-        `Client initial ChatDesk CSS: ${name} — ${gzip} B (${formatKiB(gzip)} KiB gzip, ${bytes.length} B raw)`,
+    for (const forbidden of FORBIDDEN_CLIENT_CSS) {
+      assert.ok(
+        !forbidden.pattern.test(text),
+        `Client initial stylesheet ${relPath} unexpectedly bundles deferred "${forbidden.name}"`,
       );
-      for (const forbidden of FORBIDDEN_CLIENT_CSS) {
-        assert.ok(
-          !forbidden.pattern.test(text),
-          `Client initial stylesheet ${name} unexpectedly bundles deferred "${forbidden.name}"`,
-        );
-      }
     }
   }
 }

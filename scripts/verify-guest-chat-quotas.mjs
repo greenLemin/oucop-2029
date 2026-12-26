@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Miniflare } from "miniflare";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { courseQuestionBank } from "./fixture-course-bank.mjs";
 
 const schemaSql = `
@@ -432,7 +432,7 @@ await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const { port } = server.address();
 const supabaseUrl = `http://127.0.0.1:${port}`;
 
-const mf = new Miniflare({
+const mf = new Miniflare(convertV4MiniflareOptions({
   compatibilityDate: "2026-05-15",
   compatibilityFlags: ["nodejs_compat"],
   modules: loadServerModules("dist/server"),
@@ -452,7 +452,7 @@ const mf = new Miniflare({
     FINALS_GUEST_CHAT_MAX_GLOBAL_BYTES: String(20 * 1024 * 1024),
     FINALS_GUEST_CHAT_MAX_GLOBAL_CHUNK_CHARS: "2100000",
   },
-});
+}));
 
 const base = "http://localhost/api/finals/pharmacokinetics/tutor-chat";
 const jsonHeaders = (ip, cookie = "") => ({
@@ -1794,7 +1794,7 @@ try {
   console.log("PASS 16: missing CF-Connecting-IP write limiter fallback scope enforced");
 
   // 17. Invalid limit config values fall back to finite positive floors
-  const limitsWorker = new Miniflare({
+  const limitsWorker = new Miniflare(convertV4MiniflareOptions({
     compatibilityDate: "2026-05-15",
     compatibilityFlags: ["nodejs_compat"],
     modules: loadServerModules("dist/server"),
@@ -1812,7 +1812,7 @@ try {
       FINALS_GUEST_CHAT_WRITES_IP_PER_MINUTE: "-5",
       FINALS_GUEST_CHAT_WRITES_GLOBAL_PER_MINUTE: "-1",
     },
-  });
+  }));
   try {
     const limitIp = "198.51.100.60";
     const firstLimit = await limitsWorker.dispatchFetch(`${base}/threads`, {
@@ -1882,7 +1882,7 @@ try {
     DELETE FROM chat_threads;
   `);
 
-  const tutorWorker = new Miniflare({
+  const tutorWorker = new Miniflare(convertV4MiniflareOptions({
     compatibilityDate: "2026-05-15",
     compatibilityFlags: ["nodejs_compat"],
     modules: loadServerModules("dist/server"),
@@ -1921,7 +1921,7 @@ try {
       FINALS_TUTOR_CHAT_MAX_GLOBAL_MESSAGES: "100",
       FINALS_TUTOR_CHAT_MAX_GLOBAL_MESSAGE_CHARS: "50000",
     },
-  });
+  }));
   const baseCourse2 = "http://localhost/api/finals/pharmaceutical-care-i-health-module/tutor-chat";
 
   try {
@@ -2420,7 +2420,7 @@ try {
   }
 
   // PASS 24: Signed-in tutor-account write rate limiting returns 429 + Retry-After, while admin Private Chat is exempt
-  const tutorRateWorker = new Miniflare({
+  const tutorRateWorker = new Miniflare(convertV4MiniflareOptions({
     compatibilityDate: "2026-05-15",
     compatibilityFlags: ["nodejs_compat"],
     modules: loadServerModules("dist/server"),
@@ -2438,7 +2438,7 @@ try {
       FINALS_TUTOR_CHAT_WRITES_IP_PER_MINUTE: "10",
       FINALS_TUTOR_CHAT_WRITES_GLOBAL_PER_MINUTE: "50",
     },
-  });
+  }));
   try {
     sqlite.prepare("DELETE FROM finals_ai_admissions").run();
     for (let i = 0; i < 2; i++) {

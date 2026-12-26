@@ -3,7 +3,7 @@ import { existsSync, readdirSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Miniflare } from "miniflare";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 
 const rootDir = fileURLToPath(new URL("..", import.meta.url));
 const distServerDir = path.join(rootDir, "dist", "server");
@@ -163,7 +163,7 @@ async function runSignoutTests() {
     return aEntry - bEntry;
   });
 
-  const mf = new Miniflare({
+  const mf = new Miniflare(convertV4MiniflareOptions({
     modulesRoot: distServerDir,
     modules,
     compatibilityDate: "2026-05-15",
@@ -174,7 +174,7 @@ async function runSignoutTests() {
       SUPABASE_SECRET_KEY: "test-secret-key",
       SUPABASE_PUBLISHABLE_KEY: "test-publishable-key",
     },
-  });
+  }));
 
   try {
     const workerUrl = await mf.ready;

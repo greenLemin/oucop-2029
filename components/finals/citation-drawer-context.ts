@@ -8,6 +8,7 @@ export type CitationRequest = {
   page?: number | null;
   label?: string;
   highlightQuery?: string;
+  excerpt?: string;
 };
 
 export type CitationDrawerContextValue = {
