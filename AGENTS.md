@@ -56,6 +56,11 @@ npm run verify:office-extract
 npm run verify:review-batching
 npm run verify:chat-retrieval-concurrency
 npm run verify:hmac-secrets
+npm run verify:chat-thread-detail
+npm run verify:a11y-hooks
+npm run verify:clarity-desk
+npm run verify:guest-ai-observer
+npm run verify:finals
 ```
 
 ### `build` job (production build & Worker checks — requires `dist/`)

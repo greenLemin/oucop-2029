@@ -130,6 +130,21 @@ jobs:
       - name: Verify HMAC secrets
         run: npm run verify:hmac-secrets
 
+      - name: Verify chat thread detail
+        run: npm run verify:chat-thread-detail
+
+      - name: Verify accessibility hooks
+        run: npm run verify:a11y-hooks
+
+      - name: Verify Clarity Desk invariants
+        run: npm run verify:clarity-desk
+
+      - name: Verify guest AI observer
+        run: npm run verify:guest-ai-observer
+
+      - name: Verify finals catalog and SQL invariants
+        run: npm run verify:finals
+
   build:
     name: Build & Worker checks
     runs-on: ubuntu-latest
