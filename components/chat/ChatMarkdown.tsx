@@ -107,7 +107,11 @@ function CopyableCodeBlock({ children }: { children?: ReactNode }) {
           void handleCopy();
         }}
       >
-        {copyStatus === "copied" ? "Copied" : "Copy"}
+        {copyStatus === "copied"
+          ? "Copied"
+          : copyStatus === "failed"
+            ? "Copy failed"
+            : "Copy"}
       </button>
       <StatusAnnouncer srOnly message={statusMessage} />
       <pre ref={block}>{children}</pre>
