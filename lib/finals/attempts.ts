@@ -139,7 +139,8 @@ async function finalize(scope: Scope, row: AttemptRow) {
       WHERE id=? AND user_id=? AND course=? AND submitted_at IS NULL AND revision=?`)
       .bind(now, score, now, JSON.stringify(state), row.id, scope.user, scope.course, row.revision),
     ...reviewSubmissionStatements(scope, { id: row.id, submittedAt: now, state, questions,
-      isDueDrill: (state.dueDrill === true || row.title === dueDrillTitle) && row.version === null && row.custom_exam_id === null }),
+      isDueDrill: (state.dueDrill === true || row.title === dueDrillTitle) && row.version === null && row.custom_exam_id === null,
+      allowReflag: true }),
   ]);
   return required(scope, row.id);
 }
@@ -307,10 +308,24 @@ async function reviewRecords(scope: Scope) {
 }
 
 async function importReviewHistory(scope: Scope) {
-  const corrections = await loadQuestionCorrections(scope);
-  return syncReviewHistory(scope, async (id) => {
+  const correctionsByGeneration = new Map<number, ReturnType<typeof loadQuestionCorrections>>();
+  return syncReviewHistory(scope, async (id, generation) => {
+    let corrections = correctionsByGeneration.get(generation);
+    if (!corrections) {
+      corrections = loadQuestionCorrections(scope);
+      correctionsByGeneration.set(generation, corrections);
+    }
     const row = await required(scope, id);
-    return (await applyQuestionCorrections(scope, await originalQuestions(scope, row, parse(row)), corrections)).questions;
+    let original: Question[];
+    try {
+      original = await originalQuestions(scope, row, parse(row));
+    } catch (error) {
+      if (error instanceof FinalsError || (error instanceof Error && error.message === "A saved question is unavailable.")) {
+        return [];
+      }
+      throw error;
+    }
+    return (await applyQuestionCorrections(scope, original, await corrections)).questions;
   });
 }
 

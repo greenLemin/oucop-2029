@@ -174,16 +174,268 @@ const chunkedPurposes = migration.match(/p\.purpose in \(([^)]+)\)/)?.[1];
 assert.deepEqual(parsePurposes(deletedPurposes ?? ""), [...CHUNKABLE_PURPOSES], "migration should delete only non-chunkable purposes");
 assert.deepEqual(parsePurposes(chunkedPurposes ?? ""), [...CHUNKABLE_PURPOSES], "replace_corpus should chunk all searchable purposes");
 
-// 8. Chat SQL stays compatible with the study_batch SQL guard: FTS clauses
-// have no statement delimiters/comments and reference private chat_* views.
+// 8. NFKC migration static checks: public.pharmacy_search_text, fts_websearch_query, and pages.search rebuild.
+const nfkcMigration = readFileSync(
+  new URL("../supabase/migrations/202612180012_nfkc_fts_normalization.sql", import.meta.url),
+  "utf8",
+);
+assert.ok(nfkcMigration.includes("create or replace function public.pharmacy_search_text(input text)"));
+assert.ok(nfkcMigration.includes("replace(normalize(input, NFKC), '⁄', '/')"));
+assert.ok(nfkcMigration.includes("public.pharmacy_search_text(coalesce(keywords, ''))"));
+assert.ok(nfkcMigration.includes("create extension if not exists btree_gin with schema extensions;"));
+assert.ok(nfkcMigration.includes("drop index if exists public.pages_search;"));
+assert.ok(nfkcMigration.includes("drop index if exists public.pages_course_purpose_search_gin;"));
+assert.ok(nfkcMigration.includes("alter table public.pages drop column if exists search;"));
+assert.ok(nfkcMigration.includes("alter table public.pages alter column search set storage main;"));
+assert.ok(nfkcMigration.includes("create index if not exists pages_search on public.pages using gin(search);"));
+assert.ok(
+  nfkcMigration.includes(
+    "create index if not exists pages_course_purpose_search_gin\n  on public.pages using gin (course, purpose, search);",
+  ),
+);
+assert.ok(
+  !/^\s*(?:create|drop)\s+index\s+concurrently\b/im.test(nfkcMigration),
+  "NFKC migration must stay transaction-safe (no concurrent index builds)",
+);
+assert.ok(nfkcMigration.includes("revoke all on function public.pharmacy_search_text(text) from public,anon,authenticated;"));
+assert.ok(nfkcMigration.includes("revoke all on function public.fts_websearch_query(regconfig,text) from public,anon,authenticated;"));
+assert.ok(nfkcMigration.includes("grant execute on function public.pharmacy_search_text(text) to service_role;"));
+assert.ok(nfkcMigration.includes("grant execute on function public.fts_websearch_query(regconfig,text) to service_role;"));
+
+// 9. NFKC tokenization parity for subscripts, superscripts, micro signs, and half-life variants.
+assert.deepEqual(ftsTerms("LTB₄ IP₃ 5-HT₃ Ca²⁺ K⁺-ATPase 10-20µg/mL (>15µg/mL) t½ t₁/₂ t1⁄2"), [
+  "ltb4",
+  "ip3",
+  "5-ht3",
+  "ca2",
+  "atpase",
+  "10-20μg",
+  "15μg",
+  "t1/2",
+]);
+assert.equal(
+  fullTextQuery("LTB₄ IP₃ 5-HT₃ Ca²⁺ Na⁺ K⁺-ATPase m² 10-20µg/mL 13,600/µL (>15µg/mL) t½ t₁/₂ t1⁄2"),
+  '"ltb4" OR "ip3" OR "5-ht3" OR "ca2" OR "na" OR "atpase" OR "m2" OR "10-20μg" OR "ml" OR "13" OR "600" OR "μl" OR "15μg" OR "t1/2"',
+);
+
+// 10. Chat SQL reuses schema-qualified public.pharmacy_search_text and stays compatible
+// with the study_batch SQL guard (no statement delimiters/comments, private chat_* views).
 for (const relative of ["../lib/chat/store.ts", "../lib/chat/retrieval.ts"]) {
   const source = readFileSync(new URL(relative, import.meta.url), "utf8");
   const ftsLines = source.split("\n").filter((line) => line.includes("websearch_to_tsquery"));
   assert.ok(ftsLines.length > 0, `${relative} should contain FTS queries`);
   assert.match(source, /\bchat_[a-z_]+\b/, `${relative} should query private chat tables`);
+  assert.ok(
+    !source.includes("translate(replace("),
+    `${relative} should reuse public.pharmacy_search_text instead of inline translate(replace(...))`,
+  );
   for (const line of ftsLines) {
+    assert.ok(
+      line.includes("public.pharmacy_search_text("),
+      `${relative} FTS query must call schema-qualified public.pharmacy_search_text(...)`,
+    );
     assert.ok(!/(;|--|\/\*)/.test(line), `${relative} FTS query must not contain SQL guard delimiters`);
   }
 }
 
-console.log("Dual FTS, pharmacy tokenizer, and purpose filter checks passed.");
+// 11. PGlite end-to-end verification of NFKC normalization across pages.search,
+// public.fts_websearch_query, and chat_search queries executed via public.study_batch.
+const { PGlite } = await import("@electric-sql/pglite");
+const { btree_gin: btreeGin } = await import("@electric-sql/pglite/contrib/btree_gin");
+const studySchemaMigration = readFileSync(
+  new URL("../supabase/migrations/202612180002_study.sql", import.meta.url),
+  "utf8",
+);
+const studyBatchMigration = readFileSync(
+  new URL("../supabase/migrations/202612180007_ai_admission_and_study_batch.sql", import.meta.url),
+  "utf8",
+);
+const pg = new PGlite({ extensions: { btree_gin: btreeGin } });
+try {
+  await pg.exec(`
+    do $$ begin
+      if not exists (select 1 from pg_roles where rolname = 'anon') then create role anon nologin; end if;
+      if not exists (select 1 from pg_roles where rolname = 'authenticated') then create role authenticated nologin; end if;
+      if not exists (select 1 from pg_roles where rolname = 'service_role') then create role service_role nologin; end if;
+    end $$;
+    create schema if not exists extensions;
+    create extension if not exists btree_gin with schema extensions;
+    create table public.pages(
+      course text not null,
+      document_id text not null,
+      page int not null,
+      purpose text not null,
+      body text not null,
+      search tsvector generated always as (to_tsvector('simple', body)) stored,
+      primary key(course, document_id, page)
+    );
+    create index pages_search on public.pages using gin(search);
+    -- Simulate PR 219's composite GIN existing before the NFKC rebuild.
+    create index pages_course_purpose_search_gin on public.pages using gin (course, purpose, search);
+  `);
+  await pg.exec(studySchemaMigration);
+
+  // Seed pages BEFORE applying the NFKC migration to confirm column rebuild backfills existing rows.
+  const nfkcPages: {
+    doc: string;
+    page: number;
+    body: string;
+    rawQuery: string;
+    nfkcQuery: string;
+    chatMatch: string;
+  }[] = [
+    { doc: "pda", page: 1, body: "Leukotriene LTB₄ mediates neutrophil chemotaxis.", rawQuery: "LTB₄", nfkcQuery: "LTB4", chatMatch: fullTextQuery("LTB₄") },
+    { doc: "pda", page: 2, body: "Phospholipase C generates IP₃ to release intracellular calcium.", rawQuery: "IP₃", nfkcQuery: "IP3", chatMatch: fullTextQuery("IP₃") },
+    { doc: "pda", page: 3, body: "Ondansetron antagonizes the 5-HT₃ receptor.", rawQuery: "5-HT₃", nfkcQuery: "5-HT3", chatMatch: fullTextQuery("5-HT₃") },
+    { doc: "pda", page: 4, body: "Voltage-gated Ca²⁺ influx triggers exocytosis.", rawQuery: "Ca²⁺", nfkcQuery: "Ca2+", chatMatch: fullTextQuery("Ca²⁺") },
+    { doc: "pda", page: 5, body: "Lidocaine blocks voltage-gated Na⁺ channels.", rawQuery: "Na⁺", nfkcQuery: "Na+", chatMatch: fullTextQuery("Na⁺") },
+    { doc: "pda", page: 6, body: "Digoxin inhibits the myocardial Na⁺/K⁺-ATPase pump.", rawQuery: "Na⁺/K⁺-ATPase", nfkcQuery: "Na+/K+-ATPase", chatMatch: fullTextQuery("K⁺-ATPase") },
+    { doc: "pp3", page: 7, body: "Body surface area is measured in m² for chemotherapy dosing.", rawQuery: "m²", nfkcQuery: "m2", chatMatch: fullTextQuery("m²") },
+    { doc: "pk", page: 8, body: "Therapeutic phenytoin concentration is 10-20µg/mL in plasma.", rawQuery: "10-20µg/mL", nfkcQuery: "10-20μg/mL", chatMatch: fullTextQuery("10-20µg/mL") },
+    { doc: "pk", page: 9, body: "Baseline WBC count was 13,600/µL prior to therapy.", rawQuery: "13,600/µL", nfkcQuery: "13,600/μL", chatMatch: fullTextQuery("13,600/µL") },
+    { doc: "pk", page: 10, body: "Toxicity risk rises at trough (>15µg/mL) for vancomycin.", rawQuery: "(>15µg/mL)", nfkcQuery: "15μg/mL", chatMatch: '"15μg/ml"' },
+    { doc: "pk", page: 11, body: "Elimination half-life t½ equals 0.693 / ke.", rawQuery: "t½", nfkcQuery: "t1/2", chatMatch: fullTextQuery("t½") },
+    { doc: "pk", page: 12, body: "Steady state is reached after 4 to 5 t₁/₂ intervals.", rawQuery: "t₁/₂", nfkcQuery: "t1/2", chatMatch: fullTextQuery("t₁/₂") },
+    { doc: "pk", page: 13, body: "Fraction-slash variant t1⁄2 also normalizes cleanly.", rawQuery: "t1⁄2", nfkcQuery: "t1/2", chatMatch: fullTextQuery("t1⁄2") },
+  ];
+
+  for (const row of nfkcPages) {
+    await pg.query(
+      "insert into public.pages(course, document_id, page, purpose, body) values ('test', $1, $2, 'teaching', $3)",
+      [row.doc, row.page, row.body],
+    );
+  }
+
+  // Apply NFKC migration twice to verify idempotency and backfill.
+  await pg.exec(nfkcMigration);
+  await pg.exec(nfkcMigration);
+  await pg.exec(studyBatchMigration);
+
+  // Both plain and PR 219 composite GIN indexes must survive/recreate, and
+  // pages.search must retain PR 219's MAIN storage.
+  const pageIndexes = await pg.query<{ indexname: string; indexdef: string }>(
+    `select indexname, indexdef
+     from pg_indexes
+     where schemaname = 'public' and tablename = 'pages'
+     order by indexname`,
+  );
+  const pageIndexNames = pageIndexes.rows.map((row) => row.indexname);
+  assert.ok(pageIndexNames.includes("pages_search"), "plain pages_search GIN must be recreated");
+  assert.ok(
+    pageIndexNames.includes("pages_course_purpose_search_gin"),
+    "PR 219 pages_course_purpose_search_gin composite GIN must be recreated",
+  );
+  const compositeIndex = pageIndexes.rows.find((row) => row.indexname === "pages_course_purpose_search_gin");
+  assert.equal(
+    compositeIndex?.indexdef,
+    "CREATE INDEX pages_course_purpose_search_gin ON public.pages USING gin (course, purpose, search)",
+    "composite GIN must keep PR 219's exact name, column order, and no predicate",
+  );
+  const storage = await pg.query<{ attstorage: string }>(
+    `select attstorage from pg_attribute
+     where attrelid = 'public.pages'::regclass and attname = 'search'`,
+  );
+  assert.equal(storage.rows[0].attstorage, "m", "pages.search storage must remain MAIN ('m')");
+
+  // Direct pharmacy_search_text normalization checks.
+  const normCases: [string, string][] = [
+    ["LTB₄", "LTB4"],
+    ["IP₃", "IP3"],
+    ["5-HT₃", "5-HT3"],
+    ["Ca²⁺", "Ca2+"],
+    ["Na⁺", "Na+"],
+    ["K⁺-ATPase", "K+-ATPase"],
+    ["m²", "m2"],
+    ["10-20µg/mL", "10-20μg/mL"],
+    ["13,600/µL", "13,600/μL"],
+    ["(>15µg/mL)", "(>15μg/mL)"],
+    ["t½", "t1/2"],
+    ["t₁/₂", "t1/2"],
+    ["t1⁄2", "t1/2"],
+  ];
+  for (const [raw, expected] of normCases) {
+    const res = await pg.query<{ out: string }>("select public.pharmacy_search_text($1) as out", [raw]);
+    assert.equal(res.rows[0].out, expected, `pharmacy_search_text(${raw}) should equal ${expected}`);
+  }
+
+  // Backfilled pages.search must match raw Unicode, NFKC-normalized, and JS FTS queries via fts_websearch_query.
+  for (const row of nfkcPages) {
+    for (const keywords of [row.rawQuery, row.nfkcQuery, row.chatMatch]) {
+      const matched = await pg.query<{ page: number }>(
+        `select p.page
+         from public.pages p,
+           lateral (
+             select public.fts_websearch_query('english'::regconfig, $1)
+               || public.fts_websearch_query('simple'::regconfig, $1) as q
+           ) tq
+         where p.course = 'test' and p.page = $2 and p.search @@ tq.q`,
+        [keywords, row.page],
+      );
+      assert.equal(
+        matched.rows.length,
+        1,
+        `pages.search should match page ${row.page} (${row.body}) for keywords=${keywords}`,
+      );
+    }
+  }
+
+  // Verify chat_search queries (listThreads, chunksAtStatement, historyLexicalIdx) through public.study_batch.
+  await pg.exec(`
+    insert into study.chat_threads(id, owner_id, title, created_at, updated_at) values ('t1', 'u1', 'Pharmacology notes', 1, 1);
+    insert into study.chat_attachments(id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) values ('a1', 't1', 'u1', 'notes.pdf', 'application/pdf', 100, 'k1', 'ready', 1);
+  `);
+  for (const row of nfkcPages) {
+    await pg.query(
+      "insert into study.chat_messages(id, thread_id, role, created_at, text) values ($1, 't1', 'assistant', $2, $3)",
+      [`m-${row.page}`, row.page, row.body],
+    );
+    await pg.query(
+      "insert into study.chat_attachment_chunks(id, attachment_id, ordinal, content, locator) values ($1, 'a1', $2, $3, '{}')",
+      [`c-${row.page}`, row.page, row.body],
+    );
+  }
+
+  async function runStudyBatch(query: string, args: unknown[]) {
+    const res = await pg.query<{ out: Array<{ results: Array<Record<string, unknown>> }> }>(
+      "select public.study_batch($1::jsonb) as out",
+      [JSON.stringify([{ query, args }])],
+    );
+    return res.rows[0].out[0].results;
+  }
+
+  for (const row of nfkcPages) {
+    const match = row.chatMatch;
+    assert.ok(match.length > 0, `chatMatch for ${row.rawQuery} should be non-empty`);
+
+    // 1) listThreads pattern
+    const threads = await runStudyBatch(
+      "SELECT id FROM chat_threads WHERE owner_id=($1->>0) AND (title ILIKE ($1->>1) ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_search WHERE (to_tsvector('english',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('english',($1->>2)) OR to_tsvector('simple',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('simple',($1->>3))) AND kind='message'))",
+      ["u1", "%nomatch%", match, match],
+    );
+    assert.equal(threads.length, 1, `listThreads via study_batch should match ${row.rawQuery}`);
+
+    // 2) chunksAtStatement pattern
+    const chunks = await runStudyBatch(
+      "SELECT c.id FROM chat_search s JOIN chat_attachment_chunks c ON s.item_id=c.id JOIN chat_attachments a ON a.id=c.attachment_id WHERE (to_tsvector('english',public.pharmacy_search_text(s.content)) @@ websearch_to_tsquery('english',($1->>0)) OR to_tsvector('simple',public.pharmacy_search_text(s.content)) @@ websearch_to_tsquery('simple',($1->>1))) AND s.kind='chunk' AND s.thread_id=($1->>2) AND a.user_id=($1->>3) AND a.id IN (($1->>4))",
+      [match, match, "t1", "u1", "a1"],
+    );
+    assert.ok(
+      chunks.some((r) => r.id === `c-${row.page}`),
+      `chunksAtStatement via study_batch should match chunk c-${row.page} for ${row.rawQuery}`,
+    );
+
+    // 3) historyLexicalIdx pattern
+    const history = await runStudyBatch(
+      "SELECT item_id AS id FROM chat_search WHERE (to_tsvector('english',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('english',($1->>0)) OR to_tsvector('simple',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('simple',($1->>1))) AND thread_id=($1->>2) AND kind='message'",
+      [match, match, "t1"],
+    );
+    assert.ok(
+      history.some((r) => r.id === `m-${row.page}`),
+      `historyLexicalIdx via study_batch should match message m-${row.page} for ${row.rawQuery}`,
+    );
+  }
+} finally {
+  await pg.close();
+}
+
+console.log("Dual FTS, pharmacy tokenizer, NFKC normalization, and purpose filter checks passed.");

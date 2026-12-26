@@ -1,8 +1,14 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { Pencil, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { FormFieldError } from "@/components/ui/form-field-error";
+import {
+  NativeConfirmDialog,
+  NativeDialogFormActions,
+  NativeModalDialog,
+  useAsyncDialogAction,
+} from "@/components/ui/native-modal-dialog";
 import {
   skillSlug,
   type AttachmentItem,
@@ -14,92 +20,32 @@ import {
   type Thread,
 } from "./types";
 
-function ModalDialog({
-  open,
-  title,
-  onClose,
-  children,
-  wide,
-  locked = false,
-}: {
-  open: boolean;
-  title: string;
-  onClose: () => void;
-  children: React.ReactNode;
-  wide?: boolean;
-  locked?: boolean;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    if (open && !el.open) el.showModal();
-    else if (!open && el.open) el.close();
-  }, [open]);
-
-  return (
-    <dialog
-      ref={ref}
-      className={"chat-dialog" + (wide ? " is-wide" : "")}
-      aria-labelledby={titleId}
-      closedby="any"
-      onClose={onClose}
-      onCancel={(event) => { if (locked) event.preventDefault(); }}
-      onClick={(e) => {
-        if (!locked && e.target === ref.current) onClose();
-      }}
-    >
-      <div className="chat-dialog-head">
-        <h2 id={titleId}>{title}</h2>
-        <button
-          type="button"
-          className="chat-icon-btn"
-          aria-label={"Close " + title}
-          disabled={locked}
-          onClick={onClose}
-        >
-          <X size={18} aria-hidden="true" />
-        </button>
-      </div>
-      <div className="chat-dialog-body" style={{ overscrollBehavior: "contain" }}>
-        {children}
-      </div>
-    </dialog>
-  );
-}
-
 function RenameThreadForm({
   thread,
   onClose,
   onSave,
+  onBusyChange,
 }: {
   thread: Thread;
   onClose: () => void;
   onSave: (id: string, title: string) => Promise<void>;
+  onBusyChange: (busy: boolean) => void;
 }) {
   const [title, setTitle] = useState(thread.title || "");
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
   const errorId = useId();
+  const { busy: saving, error, run } = useAsyncDialogAction({
+    fallbackMessage: "Could not rename the chat.",
+    onBusyChange,
+  });
 
   return (
     <form
       className="chat-dialog-form"
-      onSubmit={async (e) => {
+      onSubmit={(e) => {
         e.preventDefault();
-        if (saving || !title.trim()) return;
-        setSaving(true);
-        setError("");
-        try {
-          await onSave(thread.id, title.trim());
-          onClose();
-        } catch (error) {
-          setError(error instanceof Error ? error.message : "Could not rename the chat.");
-        } finally {
-          setSaving(false);
-        }
+        const trimmed = title.trim();
+        if (!trimmed) return;
+        void run(() => onSave(thread.id, trimmed), { onSuccess: onClose });
       }}
     >
       <label className="chat-field">
@@ -109,24 +55,20 @@ function RenameThreadForm({
           value={title}
           maxLength={120}
           autoFocus
+          data-autofocus=""
           aria-invalid={error ? "true" : undefined}
           aria-describedby={error ? errorId : undefined}
           onChange={(e) => setTitle(e.target.value)}
         />
       </label>
       <FormFieldError id={errorId} message={error} className="chat-dialog-error" />
-      <div className="chat-dialog-actions">
-        <button type="button" className="chat-btn-secondary" onClick={onClose}>
-          Cancel
-        </button>
-        <button
-          type="submit"
-          className="chat-btn-primary"
-          disabled={saving || !title.trim()}
-        >
-          Save
-        </button>
-      </div>
+      <NativeDialogFormActions
+        variant="chat"
+        busy={saving}
+        submitLabel="Save"
+        submitDisabled={!title.trim()}
+        onCancel={onClose}
+      />
     </form>
   );
 }
@@ -140,17 +82,28 @@ export function RenameThreadDialog({
   onClose: () => void;
   onSave: (id: string, title: string) => Promise<void>;
 }) {
+  const [busy, setBusy] = useState(false);
+
   return (
-    <ModalDialog open={Boolean(thread)} title="Rename chat" onClose={onClose}>
+    <NativeModalDialog
+      variant="chat"
+      open={Boolean(thread)}
+      title="Rename chat"
+      locked={busy}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+    >
       {thread ? (
         <RenameThreadForm
           key={thread.id}
           thread={thread}
           onClose={onClose}
           onSave={onSave}
+          onBusyChange={setBusy}
         />
       ) : null}
-    </ModalDialog>
+    </NativeModalDialog>
   );
 }
 
@@ -169,43 +122,18 @@ export function ConfirmDialog({
   onClose: () => void;
   onConfirm: () => Promise<void>;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const errorId = useId();
-  const dismiss = () => {
-    setError("");
-    onClose();
-  };
   return (
-    <ModalDialog open={open} title={title} locked={busy} onClose={dismiss}>
-      <p className="chat-dialog-copy">{message}</p>
-      <FormFieldError id={errorId} message={error} className="chat-dialog-error" />
-      <div className="chat-dialog-actions">
-        <button type="button" className="chat-btn-secondary" disabled={busy} onClick={dismiss}>
-          Cancel
-        </button>
-        <button
-          type="button"
-          className="chat-btn-danger"
-          disabled={busy}
-          onClick={async () => {
-            if (busy) return;
-            setBusy(true);
-            setError("");
-            try {
-              await onConfirm();
-              dismiss();
-            } catch (error) {
-              setError(error instanceof Error ? error.message : "Could not complete this action.");
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          {busy ? "Working…" : confirmLabel}
-        </button>
-      </div>
-    </ModalDialog>
+    <NativeConfirmDialog
+      variant="chat"
+      open={open}
+      title={title}
+      message={message}
+      confirmLabel={confirmLabel}
+      cancelLabel="Cancel"
+      tone="danger"
+      onClose={onClose}
+      onConfirm={onConfirm}
+    />
   );
 }
 
@@ -295,7 +223,7 @@ export function SkillsDialog({
   };
 
   return (
-    <ModalDialog open={open} title="Skills" onClose={onClose} wide>
+    <NativeModalDialog variant="chat" open={open} title="Skills" onClose={onClose} wide>
       {editing ? (
         <form
           className="chat-dialog-form"
@@ -508,7 +436,7 @@ export function SkillsDialog({
           )}
         </div>
       )}
-    </ModalDialog>
+    </NativeModalDialog>
   );
 }
 
@@ -552,7 +480,8 @@ export function SourcesDialog({
   }, [sources, query]);
 
   return (
-    <ModalDialog
+    <NativeModalDialog
+      variant="chat"
       open={open}
       title="Focus on specific sources"
       onClose={onClose}
@@ -621,7 +550,7 @@ export function SourcesDialog({
           </button>
         </div>
       </div>
-    </ModalDialog>
+    </NativeModalDialog>
   );
 }
 
@@ -643,7 +572,7 @@ export function FilesDialog({
   onDeleteAttachment: (attachment: AttachmentItem) => void;
 }) {
   return (
-    <ModalDialog open={open} title="Chat files" onClose={onClose} wide>
+    <NativeModalDialog variant="chat" open={open} title="Chat files" onClose={onClose} wide>
       <div className="chat-dialog-stack">
         <p className="chat-dialog-copy">
           Files uploaded to this chat are searchable automatically. Check any
@@ -698,7 +627,7 @@ export function FilesDialog({
           </button>
         </div>
       </div>
-    </ModalDialog>
+    </NativeModalDialog>
   );
 }
 
@@ -727,7 +656,8 @@ export function SummaryDialog({
   ];
 
   return (
-    <ModalDialog
+    <NativeModalDialog
+      variant="chat"
       open={Boolean(checkpoint)}
       title="Earlier conversation summary"
       onClose={onClose}
@@ -751,7 +681,7 @@ export function SummaryDialog({
       ) : (
         <p className="chat-dialog-copy">{checkpoint?.summary}</p>
       )}
-    </ModalDialog>
+    </NativeModalDialog>
   );
 }
 
@@ -771,7 +701,7 @@ export function ModelStatusDialog({
   onProbe: (key: string) => Promise<void>;
 }) {
   return (
-    <ModalDialog open={open} title="Model status" onClose={onClose} wide>
+    <NativeModalDialog variant="chat" open={open} title="Model status" onClose={onClose} wide>
       <div className="chat-dialog-stack">
         <p className="chat-dialog-copy">
           Owner check for OU LiteLLM availability. Checks can take up to a
@@ -832,6 +762,6 @@ export function ModelStatusDialog({
           </div>
         </div>
       </div>
-    </ModalDialog>
+    </NativeModalDialog>
   );
 }

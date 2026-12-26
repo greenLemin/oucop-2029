@@ -7,6 +7,7 @@ const sqlite = new DatabaseSync(":memory:");
 function translateSql(sql) {
   return sql
     .replace(/jsonb_array_elements_text\(\?::jsonb\)/g, "json_each(?)")
+    .replace(/jsonb_array_elements\(\?::jsonb\)/g, "json_each(?)")
     .replace(/::jsonb/g, "")
     .replace(/::bigint/g, "")
     .replace(/\bLEAST\(/gi, "min(")
@@ -39,6 +40,7 @@ function executeStatement(query, args = []) {
 }
 
 function runStudyBatch(statements) {
+  if (statements.length > 500) throw new Error("Batch too large");
   const out = [];
   sqlite.exec("BEGIN");
   try {
