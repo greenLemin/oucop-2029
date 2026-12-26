@@ -680,7 +680,7 @@ async function testWaitUntilAndSettleCleanupLeaseGuards() {
             if (sql.includes("SELECT operation,continuation_hash,lease_token,lease_until,result_key FROM finals_guest_steps")) {
               return { results: insertedRow ? [insertedRow] : [], meta: { changes: 0 }, success: true };
             }
-            if (sql.startsWith("DELETE FROM finals_guest_steps WHERE session_hash=") && sql.includes("lease_token=") && sql.includes("result_key IS NULL")) {
+            if (/^DELETE FROM finals_guest_steps WHERE session_hash(?:\s*=|\s+IN\s*\()/.test(sql) && sql.includes("lease_token=") && sql.includes("result_key IS NULL")) {
               releaseGuestStepCalled = true;
               return { results: [], meta: { changes: 1 }, success: true };
             }
