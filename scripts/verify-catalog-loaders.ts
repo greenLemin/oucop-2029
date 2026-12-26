@@ -313,6 +313,7 @@ const bundled = await build({
               return fixture().retrieveEvidence(scope, query, objectiveId);
             }
             export async function verifyTeachingQuote() { return true; }
+            export async function verifyTeachingQuotes(_scope, items) { return items.map(() => true); }
             export async function lecturePages() { return []; }
           `,
           loader: "js",

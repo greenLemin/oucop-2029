@@ -166,7 +166,6 @@ export async function generateTutorReply(input: TutorPrompt & {
       const answer = await completeWithOu(request, config.OU_LITELLM_API_KEY, activity ? 19500 : 14500, {
         signal: input.signal,
         admission: { user: input.user, pool: input.pool ?? "learner", clientIp: input.clientIp },
-        onAdmitted: () => recordCall(input.user, input.pool ?? "learner"),
       });
       const reply = parseTutorReply(answer.text, evidence, input.mode, exactLookup);
       console.info("finals_tutor_ready", { elapsedMs: Date.now() - generationStarted, mode: input.mode, status: reply.status, evidence: evidence.length, attempts });

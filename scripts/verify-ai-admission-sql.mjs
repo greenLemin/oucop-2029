@@ -9,6 +9,10 @@ const migration0013Sql = await readFile(
   new URL("../supabase/migrations/202612180013_admit_ai_call_scoped_counters.sql", import.meta.url),
   "utf8",
 );
+const migration0014Sql = await readFile(
+  new URL("../supabase/migrations/202612180014_admit_ai_call_usage_logging.sql", import.meta.url),
+  "utf8",
+);
 const overviewSource = await readFile(
   new URL("../components/finals/AiOverview.tsx", import.meta.url),
   "utf8",
@@ -331,6 +335,12 @@ if (!PGlite) {
         owner_id text not null,
         updated_at bigint not null,
         status text not null
+      );
+      create table study.finals_ai_calls (
+        id text primary key not null,
+        user_id text not null,
+        day text not null,
+        pool text not null
       );
       create table study.finals_probe (id bigint primary key, value text);
       insert into study.finals_probe(id, value) values (1, 'one'), (2, 'two');
@@ -928,6 +938,74 @@ if (!PGlite) {
         `unexpected AiOverview global count (user/expired rows excluded) for ${query}`,
       );
     }
+
+    // 9. Verify migration 0014 (folded finals_ai_calls usage logging & retention cleanup).
+    await pg.exec(migration0014Sql);
+    await pg.exec(migration0014Sql);
+    await pg.exec("truncate study.finals_ai_active, study.finals_ai_rate_counters, study.finals_ai_active_counters, study.finals_ai_calls");
+    await pg.exec(`
+      insert into study.finals_ai_calls(id, user_id, day, pool) values
+        ('old-usage', 'u-old', '2026-10-01', 'learner'),
+        ('recent-usage', 'u-recent', '2026-12-20', 'learner');
+    `);
+
+    // 9a. Backward-compatible 18-arg call works and writes no finals_ai_calls row.
+    const compatRes = await callAdmit({
+      callId: "m14-compat",
+      userScope: "user:m14-compat",
+    });
+    assert.deepEqual(compatRes, { admitted: true });
+    const { rows: afterCompat } = await pg.query("select id from study.finals_ai_calls order by id");
+    assert.deepEqual(afterCompat.map((r) => r.id), ["old-usage", "recent-usage"], "18-arg call must not insert or delete finals_ai_calls");
+
+    // 9b. Admitted call with usage fields inserts a row and leaves old rows untouched when p_cutoff_day is null.
+    const { rows: m14AdmitRows } = await pg.query(
+      `select public.admit_ai_call(
+        $1, $2, 1, 1, null, null, null, 1200, 96, $3, $4, $5, $6,
+        null, null, null, null, null,
+        $7, $8, $9, $10
+      ) as out`,
+      ["m14-admit-1", "user:m14-u1", nowMs, windowStartMs, admissionExpMs, activeExpMs, "user-1", "2026-12-26", "learner", null],
+    );
+    assert.deepEqual(m14AdmitRows[0].out, { admitted: true });
+    const { rows: insertedUsage } = await pg.query(
+      "select id, user_id, day, pool from study.finals_ai_calls where id = 'm14-admit-1'",
+    );
+    assert.deepEqual(insertedUsage, [{ id: "m14-admit-1", user_id: "user-1", day: "2026-12-26", pool: "learner" }]);
+    const { rows: stillHasOld } = await pg.query("select id from study.finals_ai_calls where id = 'old-usage'");
+    assert.equal(stillHasOld.length, 1, "old usage row must remain when p_cutoff_day is null");
+
+    // 9c. Denied call writes NO finals_ai_calls row and skips p_cutoff_day delete.
+    const { rows: m14DeniedRows } = await pg.query(
+      `select public.admit_ai_call(
+        $1, $2, 1, 1, null, null, null, 1200, 96, $3, $4, $5, $6,
+        null, null, null, null, null,
+        $7, $8, $9, $10
+      ) as out`,
+      ["m14-denied-1", "user:m14-u1", nowMs, windowStartMs, admissionExpMs, activeExpMs, "user-1", "2026-12-26", "learner", "2026-11-26"],
+    );
+    assert.equal(m14DeniedRows[0].out.admitted, false);
+    const { rows: deniedUsage } = await pg.query("select id from study.finals_ai_calls where id = 'm14-denied-1'");
+    assert.equal(deniedUsage.length, 0, "denied call must not insert into finals_ai_calls");
+    const { rows: oldStillPresent } = await pg.query("select id from study.finals_ai_calls where id = 'old-usage'");
+    assert.equal(oldStillPresent.length, 1, "denied call must not delete old usage rows");
+
+    // 9d. Admitted call with p_cutoff_day deletes rows older than cutoff while preserving recent rows and inserting new row.
+    const { rows: m14CleanupRows } = await pg.query(
+      `select public.admit_ai_call(
+        $1, $2, 10, 2, null, null, null, 1200, 96, $3, $4, $5, $6,
+        null, null, null, null, null,
+        $7, $8, $9, $10
+      ) as out`,
+      ["m14-cleanup-1", "user:m14-u2", nowMs, windowStartMs, admissionExpMs, activeExpMs, "user-2", "2026-12-26", "question-report", "2026-11-26"],
+    );
+    assert.deepEqual(m14CleanupRows[0].out, { admitted: true });
+    const { rows: afterCleanup } = await pg.query("select id, user_id, day, pool from study.finals_ai_calls order by id");
+    assert.deepEqual(afterCleanup, [
+      { id: "m14-admit-1", user_id: "user-1", day: "2026-12-26", pool: "learner" },
+      { id: "m14-cleanup-1", user_id: "user-2", day: "2026-12-26", pool: "question-report" },
+      { id: "recent-usage", user_id: "u-recent", day: "2026-12-20", pool: "learner" },
+    ]);
 
     console.log(
       `Verified ${classifierCases.length} study_batch scanner cases, marker-locked study_batch, scoped admit_ai_call, release_ai_call, and AiOverview SQL against PGlite.`,

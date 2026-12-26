@@ -5,7 +5,11 @@ export type AdmissionInput = { user: string; pool: string; clientIp?: string };
 
 const windowMs = 60_000;
 const activeMs = 135_000;
+const usageCleanupIntervalMs = 60 * 60 * 1000;
+const usageRetentionMs = 30 * 24 * 60 * 60 * 1000;
 const encoder = new TextEncoder();
+const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", dateStyle: "short" });
+let lastUsageCleanup = 0;
 
 function positiveLimit(raw: string | undefined, fallback: number) {
   const parsed = Number(raw);
@@ -59,6 +63,9 @@ export async function admitProviderCall(input: AdmissionInput) {
   const ipConcurrent = ipKey ? positiveLimit(config.FINALS_AI_IP_CONCURRENT, 48) : null;
   const globalPerMinute = positiveLimit(config.FINALS_AI_GLOBAL_PER_MINUTE, 1_200);
   const globalConcurrent = positiveLimit(config.FINALS_AI_GLOBAL_CONCURRENT, 96);
+  const day = dayFormat.format(new Date(now));
+  const shouldCleanupUsage = now - lastUsageCleanup > usageCleanupIntervalMs;
+  const cutoffDay = shouldCleanupUsage ? dayFormat.format(new Date(now - usageRetentionMs)) : null;
 
   const { data, error } = await database().rpc("admit_ai_call", {
     p_call_id: callId,
@@ -79,6 +86,10 @@ export async function admitProviderCall(input: AdmissionInput) {
     p_anon_ip_concurrent: anonIpConcurrent,
     p_anon_global_per_minute: anonGlobalPerMinute,
     p_anon_global_concurrent: anonGlobalConcurrent,
+    p_user_id: input.user,
+    p_day: day,
+    p_pool: input.pool,
+    p_cutoff_day: cutoffDay,
   });
   if (error) {
     console.error("admit_ai_call", error.code);
@@ -93,6 +104,7 @@ export async function admitProviderCall(input: AdmissionInput) {
     const retryAfter = Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000));
     throw new FinalsError("AI capacity is busy. Try again in a moment.", 429, { "Retry-After": String(retryAfter) });
   }
+  if (shouldCleanupUsage) lastUsageCleanup = now;
   return callId;
 }
 
