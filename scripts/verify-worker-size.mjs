@@ -31,6 +31,20 @@ const FORBIDDEN_SSR_RENDERERS = [
     pattern: /react-resizable-panels|data-separator|data-panel/,
   },
 ];
+const FORBIDDEN_SUPABASE_SUBCLIENTS = [
+  {
+    name: "@supabase/realtime-js",
+    pattern: /phx_join/,
+  },
+  {
+    name: "@supabase/storage-js",
+    pattern: /StorageError/,
+  },
+  {
+    name: "@supabase/functions-js",
+    pattern: /FunctionsError/,
+  },
+];
 const FORBIDDEN_CLIENT_CSS = [
   {
     name: "katex CSS",
@@ -119,6 +133,12 @@ for (const mod of modules) {
     assert.ok(
       !renderer.pattern.test(mod.text),
       `Worker module ${mod.path} unexpectedly bundles client-only renderer "${renderer.name}"`,
+    );
+  }
+  for (const subclient of FORBIDDEN_SUPABASE_SUBCLIENTS) {
+    assert.ok(
+      !subclient.pattern.test(mod.text),
+      `Worker module ${mod.path} unexpectedly bundles unused Supabase sub-client "${subclient.name}"`,
     );
   }
   if (/^ssr\/.*ChatDesk.*\.(?:js|mjs)$/i.test(mod.path)) {

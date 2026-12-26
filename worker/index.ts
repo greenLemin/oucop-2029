@@ -1,5 +1,5 @@
 import handler from "vinext/server/fetch-handler";
-import { createClient, type Session } from "@supabase/supabase-js";
+import { AuthClient, type Session } from "@supabase/auth-js";
 import { database, study } from "../db";
 import { safeRelativeReturnPath } from "../lib/account-links";
 import { parseMediaType, readBoundedText } from "../lib/bounded-body";
@@ -95,17 +95,21 @@ const worker = {
     const url = new URL(request.url);
     const cookie = request.headers.get("cookie") || "";
     const refresh = cookie.match(/(?:^|;\s*)oucop_refresh=([^;]+)/)?.[1];
-    const auth = () =>
-      createClient(env.SUPABASE_URL, env.SUPABASE_PUBLISHABLE_KEY, {
-        auth: {
-          persistSession: false,
-          autoRefreshToken: false,
-          detectSessionInUrl: false,
+    const auth = () => {
+      const baseUrl = env.SUPABASE_URL.replace(/\/+$/, "");
+      const key = env.SUPABASE_PUBLISHABLE_KEY;
+      return new AuthClient({
+        url: `${baseUrl}/auth/v1`,
+        headers: {
+          apikey: key,
+          Authorization: `Bearer ${key}`,
         },
-        global: {
-          fetch: trackedFetch,
-        },
-      }).auth;
+        fetch: trackedFetch,
+        persistSession: false,
+        autoRefreshToken: false,
+        detectSessionInUrl: false,
+      });
+    };
     if (url.pathname === "/signin" || url.pathname === "/signout") {
       const headers = new Headers({
         Location: safeRelativeReturnPath(

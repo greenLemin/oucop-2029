@@ -1,18 +1,35 @@
 import { env } from "cloudflare:workers";
-import { createClient } from "@supabase/supabase-js";
+import { AuthClient } from "@supabase/auth-js";
+import { PostgrestClient } from "@supabase/postgrest-js";
 import { trackedFetch } from "../lib/subrequest-budget";
 
+function normalizeBaseUrl(url: string) {
+  return url.replace(/\/+$/, "");
+}
+
 function createDatabaseClient(url: string, key: string) {
-  return createClient(url, key, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
-    },
-    global: {
-      fetch: trackedFetch,
-    },
+  const baseUrl = normalizeBaseUrl(url);
+  const headers = {
+    apikey: key,
+    Authorization: `Bearer ${key}`,
+  };
+  const rest = new PostgrestClient(`${baseUrl}/rest/v1`, {
+    headers,
+    fetch: trackedFetch,
   });
+  const auth = new AuthClient({
+    url: `${baseUrl}/auth/v1`,
+    headers,
+    fetch: trackedFetch,
+    persistSession: false,
+    autoRefreshToken: false,
+    detectSessionInUrl: false,
+  });
+  return {
+    from: rest.from.bind(rest),
+    rpc: rest.rpc.bind(rest),
+    auth,
+  };
 }
 
 let cachedDatabase:

@@ -63,6 +63,8 @@
     "verify:provider-transport": "tsx scripts/verify-provider-transport.ts"
   },
   "dependencies": {
+    "@supabase/auth-js": "^2.121.0",
+    "@supabase/postgrest-js": "^2.121.0",
     "@supabase/supabase-js": "^2.121.0",
     "@tesseract.js-data/eng": "1.0.0",
     "decimal.js": "^10.6.0",
