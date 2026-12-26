@@ -8,19 +8,6 @@ type CorpusStatus = { documents: number; pages: number; searchable: number; chun
 type Status = { files: { id: string; available: boolean }[]; corpus: CorpusStatus | null };
 type EmbeddingProbe = {
   available: boolean;
-  model: string;
-  dimensions?: number;
-  status?: number | null;
-  contentType?: string | null;
-  providerCode?: string | null;
-  messageCategory?: string | null;
-  modelDiscovery?: {
-    listed: boolean | null;
-    status: number | null;
-    contentType: string | null;
-    providerCode: string | null;
-    messageCategory: string | null;
-  };
 };
 
 export function CourseSetup({ course, customOnly, documents }: {
@@ -33,7 +20,7 @@ export function CourseSetup({ course, customOnly, documents }: {
   const [working, setWorking] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
-  const canary = useRef<AbortController | undefined>(undefined);
+  const builderTest = useRef<AbortController | undefined>(undefined);
 
   async function update() {
     setStatus(await readData<Status>(await fetch(url, { cache: "no-store" })));
@@ -43,7 +30,7 @@ export function CourseSetup({ course, customOnly, documents }: {
     const controller = new AbortController();
     void fetch(url, { cache: "no-store", signal: controller.signal }).then(readData<Status>).then(setStatus)
       .catch((cause) => { if (!controller.signal.aborted) setError(messageFrom(cause)); });
-    return () => { controller.abort(); canary.current?.abort(); };
+    return () => { controller.abort(); builderTest.current?.abort(); };
   }, [url]);
 
   async function upload() {
@@ -79,7 +66,7 @@ export function CourseSetup({ course, customOnly, documents }: {
     const label = profile === "primary" ? "Primary model" : "Alternate model";
     setWorking(true);
     setError("");
-    setNote("Checking the " + profile + " OU LiteLLM model…");
+    setNote("Checking the " + profile + " AI service model…");
     try {
       const result = await readData<{ sources: unknown[] }>(await fetch(url + "&action=probe&profile=" + profile, { method: "POST" }));
       setNote(label + " returned a grounded answer with " + result.sources.length + " verified course " +
@@ -95,13 +82,13 @@ export function CourseSetup({ course, customOnly, documents }: {
     setWorking(true);
     setError("");
     const started = Date.now();
-    canary.current?.abort();
+    builderTest.current?.abort();
     const controller = new AbortController();
-    canary.current = controller;
+    builderTest.current = controller;
     let result: { valid: boolean; streak?: number; eligible?: boolean } | undefined;
     try {
       for (let cycle = 1; cycle <= 3; cycle++) {
-        setNote(label + " canary · cycle " + cycle + " of 3…");
+        setNote("Testing " + label.toLowerCase() + " · cycle " + cycle + " of 3…");
         result = await readData<{ valid: boolean; streak?: number; eligible?: boolean }>(await fetch(
           url + "&action=builder-probe&profile=" + profile + "&cycle=" + cycle,
           { method: "POST", signal: controller.signal }));
@@ -115,7 +102,7 @@ export function CourseSetup({ course, customOnly, documents }: {
       setNote("");
       setError(messageFrom(cause));
     } finally {
-      if (canary.current === controller) canary.current = undefined;
+      if (builderTest.current === controller) builderTest.current = undefined;
       setWorking(false);
     }
   }
@@ -133,16 +120,9 @@ export function CourseSetup({ course, customOnly, documents }: {
       } else if (action === "probe-embedding") {
         const result = await readData<EmbeddingProbe>(
           await fetch(url + "&action=probe-embedding", { method: "POST" }));
-        const details = [result.contentType, result.providerCode, result.messageCategory].filter(Boolean).join(" · ");
-        const discovery = result.modelDiscovery;
-        const discoveryDetails = [discovery?.contentType, discovery?.providerCode, discovery?.messageCategory].filter(Boolean).join(" · ");
-        const listing = discovery?.listed === true ? " Exact model profile listed." :
-          discovery?.listed === false ? " Exact model profile not listed." :
-            discovery?.status ? " Model list check returned HTTP " + discovery.status +
-              (discoveryDetails ? " · " + discoveryDetails : "") + "." : "";
-        setNote(result.available ? result.model + " is available · " + result.dimensions + " dimensions." + listing :
-          result.model + " is unavailable" + (result.status ? " (HTTP " + result.status + ")" : "") +
-          (details ? " · " + details : "") + "." + listing + " Full-text search remains active.");
+        setNote(result.available
+          ? "Smart search is available. Full-text search also remains active."
+          : "Smart search is currently unavailable. Full-text search remains active.");
       } else if (action === "embed-corpus") {
         for (;;) {
           const result = await readData<CorpusStatus>(await fetch(url + "&action=embed-corpus", { method: "POST" }));
@@ -177,15 +157,15 @@ export function CourseSetup({ course, customOnly, documents }: {
     </section>
     <section className="panel"><h2>Course search index</h2>
       <p>{status?.corpus ? status.corpus.documents + " documents · " + status.corpus.searchable + " searchable pages of " + status.corpus.pages +
-        " · " + (status.corpus.vectorReady ? "semantic and full-text search" : "full-text search") : "Import the verified page index to enable full-course search."}</p>
+        " · " + (status.corpus.vectorReady ? "smart search and full-text search" : "full-text search") : "Import the verified page index to enable full-course search."}</p>
       <div className="form-stack">
         <label className="field">Course corpus JSON <input type="file" accept=".json,application/json" disabled={working}
           onChange={(event) => setCorpusFile(event.target.files?.[0])} /></label>
         <div className="custom-actions">
           <button className="button primary" type="button" disabled={!corpusFile || working} onClick={() => void indexAction("import-corpus")}>Import course index</button>
-          <button className="button secondary" type="button" disabled={working} onClick={() => void indexAction("probe-embedding")}>Check OU embeddings</button>
+          <button className="button secondary" type="button" disabled={working} onClick={() => void indexAction("probe-embedding")}>Check smart search</button>
           {status?.corpus && !status.corpus.vectorReady && <button className="button secondary" type="button" disabled={working}
-            onClick={() => void indexAction("embed-corpus")}>Build semantic index</button>}
+            onClick={() => void indexAction("embed-corpus")}>Build smart search index</button>}
         </div>
       </div>
     </section>
@@ -197,8 +177,8 @@ export function CourseSetup({ course, customOnly, documents }: {
     </section>}
     <section className="panel"><h2>Builder verification</h2><p>Run three structured proposal and verification cycles before enabling an alternate builder model.</p>
       <div className="button-row">
-        <button className="button secondary" disabled={working} type="button" onClick={() => void probeBuilder("primary")}>Canary primary builder</button>
-        <button className="button secondary" disabled={working} type="button" onClick={() => void probeBuilder("alternate")}>Canary alternate builder</button>
+        <button className="button secondary" disabled={working} type="button" onClick={() => void probeBuilder("primary")}>Test primary builder</button>
+        <button className="button secondary" disabled={working} type="button" onClick={() => void probeBuilder("alternate")}>Test alternate builder</button>
       </div>
     </section>
   </div>;

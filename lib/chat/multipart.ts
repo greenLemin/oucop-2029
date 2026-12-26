@@ -1,5 +1,5 @@
 import { bucket, db, FinalsError } from "@/lib/finals/db";
-import { indexTextAttachment, purgeExpiredUploads } from "@/lib/chat/files";
+import { indexTextAttachment, reserveAttachmentSlot } from "@/lib/chat/files";
 import {
   GUEST_UPLOAD_RESERVATION_TTL_MS,
   activeGuestAttachmentSql,
@@ -314,99 +314,16 @@ export async function startMultipart(
       input.duration > 600)
   )
     throw new FinalsError("Video duration must be between 0 and 600 seconds.");
-  await beforeWrite?.();
-  if (policy) await purgeExpiredUploads(policy.globalOwnerLike).catch(() => {});
-  const id = crypto.randomUUID(),
-    prefix = policy ? policy.r2Prefix : "private-chat",
-    key = `${prefix}/${crypto.randomUUID()}/${id}`,
-    now = Date.now();
-  const cutoff = now - GUEST_UPLOAD_RESERVATION_TTL_MS;
-  const active = activeGuestAttachmentSql("a");
-  let result;
-  if (policy) {
-    const ownerMatch = ownerMatcherForTier(policy.tier, user, "a.user_id");
-    const globalFileClause =
-      policy.maxGlobalFiles !== null
-        ? ` AND (SELECT COUNT(*) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active})<?`
-        : "";
-    const globalFileArgs =
-      policy.maxGlobalFiles !== null
-        ? [policy.globalOwnerLike, cutoff, cutoff, cutoff, policy.maxGlobalFiles]
-        : [];
-    result = (
-      await db().batch([
-        guestQuotaLock(),
-        db()
-          .prepare(
-            `INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at)
-             SELECT ?,?,?,?,?,?,?,'uploading',?
-             WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting')
-               AND (SELECT COUNT(*) FROM chat_attachments a WHERE ${ownerMatch.sql} AND ${active})<?
-               AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE ${ownerMatch.sql} AND ${active})+?<=?${globalFileClause}
-               AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE a.user_id LIKE ? AND ${active})+?<=?`,
-          )
-          .bind(
-            id,
-            thread,
-            user,
-            name,
-            mime,
-            size,
-            key,
-            now,
-            thread,
-            user,
-            ownerMatch.value,
-            cutoff,
-            cutoff,
-            cutoff,
-            policy.maxFiles,
-            ownerMatch.value,
-            cutoff,
-            cutoff,
-            cutoff,
-            size,
-            policy.maxOwnerBytes,
-            ...globalFileArgs,
-            policy.globalOwnerLike,
-            cutoff,
-            cutoff,
-            cutoff,
-            size,
-            policy.maxGlobalBytes,
-          ),
-      ])
-    )[1];
-  } else {
-    result = await db()
-      .prepare(
-        "INSERT INTO chat_attachments (id,thread_id,user_id,name,mime_type,size,object_key,status,created_at) SELECT ?,?,?,?,?,?,?,'uploading',? WHERE EXISTS (SELECT 1 FROM chat_threads WHERE id=? AND owner_id=? AND COALESCE(active_run_id,'')!='deleting') AND (SELECT COUNT(*) FROM chat_attachments WHERE thread_id=? AND user_id=?)<50",
-      )
-      .bind(
-        id,
-        thread,
-        user,
-        name,
-        mime,
-        size,
-        key,
-        now,
-        thread,
-        user,
-        thread,
-        user,
-      )
-      .run();
-  }
-  if (!result?.meta.changes)
-    throw new FinalsError(
-      tier === "guest"
-        ? "Guest file storage limit reached. Delete an existing file or sign in for more space."
-        : tier === "tutor-account"
-          ? "Tutor Chat file storage limit reached. Delete old threads or files to free space."
-          : "Chat unavailable or file limit reached.",
-      policy ? 429 : 400,
-    );
+  const { id, key, created } = await reserveAttachmentSlot({
+    thread,
+    user,
+    name,
+    mime,
+    size,
+    tier,
+    beforeWrite,
+    signedInLimitMessage: "Chat unavailable or file limit reached.",
+  });
   let upload: R2MultipartUpload | undefined;
   try {
     upload = await bucket().createMultipartUpload(key, {
@@ -416,7 +333,7 @@ export async function startMultipart(
       .prepare(
         "INSERT INTO chat_upload_sessions (attachment_id,upload_id,created_at) VALUES (?,?,?)",
       )
-      .bind(id, upload.uploadId, now)
+      .bind(id, upload.uploadId, created)
       .run();
     return {
       attachment: {
@@ -425,7 +342,7 @@ export async function startMultipart(
         mimeType: mime,
         size,
         status: "uploading",
-        createdAt: now,
+        createdAt: created,
       },
       parts: [],
     };
