@@ -39,6 +39,7 @@ npm run verify:study
 npm run verify:catalog-loaders
 npm run verify:chat-runs
 npm run verify:chat-ui
+npm run verify:chat-memoization
 npm run verify:chat-security-headers
 npm run verify:storage-gc
 npm run verify:ai-admission-sql
@@ -48,6 +49,10 @@ npm run verify:corpus-snapshots
 npm run verify:chat-subrequests
 npm run verify:unit
 npx tsx scripts/verify-provider-transport.ts
+npm run verify:smoke-config
+npm run verify:office-extract
+npm run verify:review-batching
+npm run verify:chat-retrieval-concurrency
 ```
 
 ### `build` job (production build & Worker checks — requires `dist/`)
@@ -58,6 +63,7 @@ npm run verify:worker-size
 npm run verify:waituntil-cleanup
 npm run verify:body-caps
 npm run verify:guest-chat-quotas
+npm run verify:signout
 npx wrangler deploy --dry-run
 ```
 

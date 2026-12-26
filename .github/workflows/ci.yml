@@ -76,6 +76,9 @@ jobs:
       - name: Verify chat UI
         run: npm run verify:chat-ui
 
+      - name: Verify chat memoization
+        run: npm run verify:chat-memoization
+
       - name: Verify chat security headers
         run: npm run verify:chat-security-headers
 
@@ -102,6 +105,18 @@ jobs:
 
       - name: Verify provider transport
         run: npx tsx scripts/verify-provider-transport.ts
+
+      - name: Verify smoke config
+        run: npm run verify:smoke-config
+
+      - name: Verify office extract
+        run: npm run verify:office-extract
+
+      - name: Verify review batching
+        run: npm run verify:review-batching
+
+      - name: Verify chat retrieval concurrency
+        run: npm run verify:chat-retrieval-concurrency
 
   build:
     name: Build & Worker checks
@@ -134,6 +149,9 @@ jobs:
 
       - name: Verify guest chat quotas
         run: npm run verify:guest-chat-quotas
+
+      - name: Verify sign-out revocation
+        run: npm run verify:signout
 
       - name: Verify Wrangler deploy dry-run
         run: npx wrangler deploy --dry-run
