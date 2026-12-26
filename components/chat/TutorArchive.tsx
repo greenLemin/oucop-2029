@@ -7,7 +7,6 @@ import { getData, postData, messageFrom } from "@/components/finals/client";
 import { ConfirmDialog, ModalDialog } from "@/components/finals/ConfirmDialog";
 import { cleanSourceLabel } from "@/components/finals/Shared";
 import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
-import { deleteGuestTutorChat, getGuestTutorChat, listGuestTutorChats } from "@/lib/finals/guest-store";
 import type { TutorMessage, TutorState, TutorSummary } from "@/lib/finals/types";
 
 function plainText(message: TutorMessage) {
@@ -37,8 +36,9 @@ export function TutorArchive({ course, signedIn, onContinue }: { course: string;
 
   useEffect(() => {
     let active = true;
-    const list = signedIn ? getData<{ chats: TutorSummary[] }>(course, { view: "chats" }).then(({ chats }) => chats)
-      : listGuestTutorChats(course);
+    const list = signedIn
+      ? getData<{ chats: TutorSummary[] }>(course, { view: "chats" }).then(({ chats }) => chats)
+      : import("@/lib/finals/guest-store").then(({ listGuestTutorChats }) => listGuestTutorChats(course));
     void list.then((rows) => { if (active) setEntries(rows); })
       .catch((cause) => { if (active) setError(messageFrom(cause)); });
     return () => { active = false; };
@@ -48,7 +48,9 @@ export function TutorArchive({ course, signedIn, onContinue }: { course: string;
     setBusy(true);
     setError("");
     try {
-      const chat = signedIn ? await getData<TutorState>(course, { view: "chat", id }) : await getGuestTutorChat(id);
+      const chat = signedIn
+        ? await getData<TutorState>(course, { view: "chat", id })
+        : await (await import("@/lib/finals/guest-store")).getGuestTutorChat(id);
       if (!chat) throw new Error("This chat is no longer available.");
       setSelected(chat);
     } catch (cause) { setError(messageFrom(cause)); }
@@ -60,7 +62,10 @@ export function TutorArchive({ course, signedIn, onContinue }: { course: string;
     setError("");
     try {
       if (signedIn) await postData(course, { action: "deleteChat", chatId: chat.id });
-      else await deleteGuestTutorChat(chat.id);
+      else {
+        const { deleteGuestTutorChat } = await import("@/lib/finals/guest-store");
+        await deleteGuestTutorChat(chat.id);
+      }
       setEntries((current) => current.filter((item) => item.id !== chat.id));
       if (entries.length === 1) setOpen(false);
     } catch (cause) {

@@ -153,6 +153,9 @@ jobs:
       - name: Verify Worker bundle size
         run: npm run verify:worker-size
 
+      - name: Verify client bundle splitting
+        run: npm run verify:client-bundles
+
       - name: Verify waitUntil cleanup
         run: npm run verify:waituntil-cleanup
 

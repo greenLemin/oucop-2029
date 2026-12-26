@@ -28,6 +28,7 @@
     "verify:waituntil-cleanup": "npx tsx scripts/verify-waituntil-cleanup.ts",
     "verify:chat": "node --env-file=.dev.vars scripts/migration/verify.mjs --embedding",
     "verify:worker-size": "node scripts/verify-worker-size.mjs",
+    "verify:client-bundles": "node scripts/verify-client-bundles.mjs",
     "verify:body-caps": "npx tsx scripts/verify-body-caps.ts",
     "verify:contrast": "node scripts/verify-contrast-tokens.mjs",
     "verify:citation-drawer": "npx tsx scripts/verify-citation-drawer.ts",
