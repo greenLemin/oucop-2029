@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { nextMenuItemIndex } from "../hooks/use-anchored-popover";
 import { nextRovingRadioIndex } from "../hooks/use-roving-radio";
-import { resolveNextTrapFocusIndex } from "../hooks/use-modal-focus-trap";
+import { resolveNextTrapFocusIndex, wrapModalTabFocus } from "../hooks/use-modal-focus-trap";
+import { isPointerOutsideDialog } from "../hooks/use-native-dialog";
 import {
   EXAM_SHORTCUT_BLOCK_SELECTOR,
   formatExamShortcutHint,
@@ -177,6 +178,32 @@ assert.equal(
 assert.equal(
   formatExamShortcutHint({ shortcutsEnabled: false, submitted: true, mode: "exam", hasReview: true, hasFields: false }),
   "Single-key shortcuts off",
+);
+
+// 6. Native dialog backdrop hit-testing and Tab focus-trap helper export
+const mockDialog = {
+  getBoundingClientRect: () => ({ left: 100, right: 500, top: 80, bottom: 320 }),
+};
+assert.equal(isPointerOutsideDialog({ clientX: 250, clientY: 200 }, mockDialog), false);
+assert.equal(isPointerOutsideDialog({ clientX: 100, clientY: 80 }, mockDialog), false);
+assert.equal(isPointerOutsideDialog({ clientX: 500, clientY: 320 }, mockDialog), false);
+assert.equal(isPointerOutsideDialog({ clientX: 99, clientY: 200 }, mockDialog), true);
+assert.equal(isPointerOutsideDialog({ clientX: 501, clientY: 200 }, mockDialog), true);
+assert.equal(isPointerOutsideDialog({ clientX: 250, clientY: 79 }, mockDialog), true);
+assert.equal(isPointerOutsideDialog({ clientX: 250, clientY: 321 }, mockDialog), true);
+assert.equal(
+  wrapModalTabFocus(
+    { key: "Enter", shiftKey: false, defaultPrevented: false, preventDefault: () => {} },
+    null,
+  ),
+  false,
+);
+assert.equal(
+  wrapModalTabFocus(
+    { key: "Tab", shiftKey: false, defaultPrevented: true, preventDefault: () => {} },
+    null,
+  ),
+  false,
 );
 
 console.log("All accessibility hook unit assertions passed.");

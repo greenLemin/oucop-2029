@@ -139,7 +139,7 @@ async function finalize(scope: Scope, row: AttemptRow) {
       WHERE id=? AND user_id=? AND course=? AND submitted_at IS NULL AND revision=?`)
       .bind(now, score, now, JSON.stringify(state), row.id, scope.user, scope.course, row.revision),
     ...reviewSubmissionStatements(scope, { id: row.id, submittedAt: now, state, questions,
-      isDueDrill: row.title === dueDrillTitle && row.version === null && row.custom_exam_id === null }),
+      isDueDrill: row.title === dueDrillTitle && row.version === null && row.custom_exam_id === null, allowReflag: true }),
   ]);
   return required(scope, row.id);
 }

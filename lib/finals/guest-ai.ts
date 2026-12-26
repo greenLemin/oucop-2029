@@ -1,4 +1,4 @@
-import { config, FinalsError, isFinalsError } from "./db";
+import { assertSameOrigin, config, FinalsError, isFinalsError } from "./db";
 import type { BuildState } from "./custom-store";
 import type { CustomSettings } from "./custom-types";
 import type { Question } from "./types";
@@ -139,12 +139,15 @@ export async function guestSession(request: Request): Promise<GuestSession> {
 }
 
 export function requireGuestSameOrigin(request: Request) {
+  const method = request.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD") {
+    assertSameOrigin(request);
+    return;
+  }
   const url = new URL(request.url);
   const origin = request.headers.get("Origin");
   const fetchSite = request.headers.get("Sec-Fetch-Site");
-  if ((origin && origin !== url.origin) || fetchSite === "cross-site")
-    throw new FinalsError("Open this action from P2 Finals Launcher.", 403);
-  if (request.method === "POST" && !origin && fetchSite && fetchSite !== "same-origin")
+  if ((origin !== null && origin !== url.origin) || fetchSite === "cross-site")
     throw new FinalsError("Open this action from P2 Finals Launcher.", 403);
 }
 
