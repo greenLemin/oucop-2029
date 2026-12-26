@@ -659,6 +659,70 @@ try {
     );
   }
 
+  // 8. Lightweight message eligibility endpoint returns no answer keys or message body.
+  {
+    await clearTables();
+    const owner = "owner-eligibility";
+    const threadId = crypto.randomUUID();
+    const ids = await seedBranch({
+      owner,
+      threadId,
+      count: 2,
+      withMetadata: true,
+    });
+    const assistantId = ids[1];
+    const callEligibility = async (caller: string, thread: string, message: string) => {
+      resetTelemetry();
+      const request = new Request(
+        `https://example.test/api/chat/threads/${thread}/messages/${message}`,
+        { method: "GET" },
+      );
+      try {
+        const response = await mod.runWithSubrequestBudget(() =>
+          mod.chatAction(request, ["threads", thread, "messages", message], caller),
+        );
+        return {
+          status: response.status,
+          body: (await response.json()) as Record<string, unknown>,
+        };
+      } catch (error) {
+        return {
+          status: (error as { status?: number }).status ?? 500,
+          body: {},
+        };
+      }
+    };
+    const eligible = await callEligibility(owner, threadId, assistantId);
+    assert.equal(eligible.status, 200);
+    assert.deepEqual(
+      Object.keys(eligible.body).sort(),
+      ["id", "pending", "quizEligible", "status"],
+      "eligibility endpoint must expose only lightweight status fields",
+    );
+    assert.equal(eligible.body.id, assistantId);
+    assert.equal(eligible.body.status, "complete");
+    assert.equal(eligible.body.quizEligible, true);
+    assert.equal(eligible.body.pending, false);
+    assert.ok(
+      !JSON.stringify(eligible.body).includes("M2"),
+      "eligibility payload must not leak quiz answer keys or rationale",
+    );
+
+    await pg.query(
+      "UPDATE chat_messages SET quiz_eligible = NULL WHERE id = $1",
+      [assistantId],
+    );
+    const pending = await callEligibility(owner, threadId, assistantId);
+    assert.equal(pending.status, 200);
+    assert.equal(pending.body.pending, true);
+    assert.equal(pending.body.quizEligible, false);
+
+    const wrongOwner = await callEligibility("other-owner", threadId, assistantId);
+    assert.equal(wrongOwner.status, 404, "eligibility endpoint enforces thread ownership");
+    const missing = await callEligibility(owner, threadId, crypto.randomUUID());
+    assert.equal(missing.status, 404, "eligibility endpoint returns 404 for unknown messages");
+  }
+
   console.log("All threadDetail 2-RPC, ownership, pagination, byte-cap, reconciliation, and attachment checks passed.");
 } finally {
   globalThis.fetch = realFetch;

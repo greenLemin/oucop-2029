@@ -72,24 +72,34 @@ function canonical(value: unknown): string {
   throw new FinalsError("This guest continuation is invalid: canonical", 400);
 }
 
-function key(domain: string) {
-  const existing = keyCache.get(domain);
+function deriveKey(slot: "primary" | "previous", domain: string, secret: string) {
+  const cacheKey = `${slot}\0${domain}\0${secret}`;
+  const existing = keyCache.get(cacheKey);
   if (existing) return existing;
-  const secret = config.FINALS_GUEST_SIGNING_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim();
-  if (!secret) throw new FinalsError("Anonymous AI is temporarily unavailable.", 503);
   const pending = crypto.subtle.digest("SHA-256", encoder.encode("P2 Finals HMAC v1\0" + domain + "\0" + secret))
     .then((digest) => crypto.subtle.importKey("raw", digest, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]));
-  keyCache.set(domain, pending);
+  keyCache.set(cacheKey, pending);
   return pending;
+}
+
+function key(domain: string) {
+  const secret = config.FINALS_GUEST_SIGNING_KEY?.trim();
+  if (!secret) throw new FinalsError("Anonymous AI is temporarily unavailable.", 503);
+  return deriveKey("primary", domain, secret);
+}
+
+function previousKey(domain: string) {
+  const primary = config.FINALS_GUEST_SIGNING_KEY?.trim();
+  const previous = config.FINALS_GUEST_SIGNING_KEY_PREVIOUS?.trim();
+  if (!previous || previous === primary) return null;
+  return deriveKey("previous", domain, previous);
 }
 
 async function mac(domain: string, value: string) {
   return new Uint8Array(await crypto.subtle.sign("HMAC", await key(domain), encoder.encode(value)));
 }
 
-// Single-key verification seam; previous-key rotation can accept multiple keys here without touching callers.
-async function verifyMac(domain: string, value: Uint8Array<ArrayBuffer>, signature: Uint8Array<ArrayBuffer>) {
-  const hmacKey = await key(domain);
+async function verifyWithKey(hmacKey: CryptoKey, value: Uint8Array<ArrayBuffer>, signature: Uint8Array<ArrayBuffer>) {
   try {
     return await crypto.subtle.verify("HMAC", hmacKey, signature, value);
   } catch {
@@ -97,12 +107,22 @@ async function verifyMac(domain: string, value: Uint8Array<ArrayBuffer>, signatu
   }
 }
 
+// Shared raw-byte verifier: tries the primary signing key first, then the previous key during rotation.
+async function verifyMac(domain: string, value: Uint8Array<ArrayBuffer>, signature: Uint8Array<ArrayBuffer>) {
+  const primaryKey = await key(domain);
+  if (await verifyWithKey(primaryKey, value, signature)) return true;
+  const rotatedKey = await previousKey(domain);
+  return rotatedKey ? verifyWithKey(rotatedKey, value, signature) : false;
+}
+
 async function verified(domain: string, value: string, signature: string) {
+  let parsedSignature: Uint8Array<ArrayBuffer>;
   try {
-    return await verifyMac(domain, encoder.encode(value), signatureBytes(signature));
+    parsedSignature = signatureBytes(signature);
   } catch {
     return false;
   }
+  return verifyMac(domain, encoder.encode(value), parsedSignature);
 }
 
 function cookie(request: Request) {

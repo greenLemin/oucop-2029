@@ -56,11 +56,14 @@ import type {
   Thread,
 } from "./types";
 import {
+  QUIZ_ELIGIBILITY_POLL_DELAYS_MS,
+  applyQuizEligibility,
   directSendTitle,
   isCompactionStatus,
   mergeAttachments,
   mergeFinalizedMessage,
   patchThreadAfterDirect,
+  shouldPollQuizEligibility,
   shouldReconcileDirectLocally,
   shouldReconcileWithOpen,
   upsertBranches,
@@ -288,6 +291,7 @@ export function ChatDesk({
     useState<Checkpoint | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const quizEligibilityPolls = useRef<Set<string>>(new Set());
   const runRef = useRef<string | null>(null);
   const pendingSendRef = useRef<PendingSend | null>(null);
   const draftsRef = useRef<Map<string, ThreadDraft>>(new Map());
@@ -641,6 +645,40 @@ export function ChatDesk({
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
+
+  const pollQuizEligibility = async (threadId: string, messageId: string) => {
+    if (quizEligibilityPolls.current.has(messageId)) return;
+    quizEligibilityPolls.current.add(messageId);
+    try {
+      for (const delay of QUIZ_ELIGIBILITY_POLL_DELAYS_MS) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        if (!mountedRef.current) return;
+        try {
+          const result = await api<{
+            quizEligible?: boolean;
+            pending?: boolean;
+          }>("/threads/" + threadId + "/messages/" + messageId);
+          if (typeof result.quizEligible !== "boolean") return;
+          if (result.quizEligible) {
+            setMessages((list) =>
+              applyQuizEligibility(list, messageId, true),
+            );
+            return;
+          }
+          if (!result.pending) {
+            setMessages((list) =>
+              applyQuizEligibility(list, messageId, false),
+            );
+            return;
+          }
+        } catch {
+          /* transient check failure: retry within the background window */
+        }
+      }
+    } finally {
+      quizEligibilityPolls.current.delete(messageId);
+    }
+  };
 
   useEffect(() => {
     if (!tutor) return;
@@ -1348,6 +1386,9 @@ export function ChatDesk({
             setMessages((m) =>
               mergeFinalizedMessage(m, completed, secs),
             );
+            if (shouldPollQuizEligibility(completed)) {
+              void pollQuizEligibility(threadId, completed.id);
+            }
             setLiveReasoning("");
             setLiveSummary("");
             setLiveUsage(null);

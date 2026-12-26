@@ -148,6 +148,52 @@ async function transitionAttachmentStatus(
   return Boolean(result?.meta.changes);
 }
 
+async function cleanupRejectedGuestCompletion(
+  id: string,
+  user: string,
+  objectKey: string,
+  uploadId: string,
+  token: string,
+) {
+  const claimed = await db()
+    .prepare(
+      "UPDATE chat_upload_sessions SET state='deleting' WHERE attachment_id=? AND lease_token=? AND state='completing'",
+    )
+    .bind(id, token)
+    .run();
+  if (!claimed.meta.changes) return;
+  const shards = await db()
+    .prepare("SELECT object_key FROM chat_vector_shards WHERE attachment_id=?")
+    .bind(id)
+    .all<{ object_key: string }>();
+  await db().batch([
+    guestQuotaLock(),
+    db()
+      .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
+      .bind(id),
+    db().prepare("DELETE FROM chat_upload_parts WHERE attachment_id=?").bind(id),
+    db()
+      .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?")
+      .bind(id),
+    db()
+      .prepare(
+        `DELETE FROM chat_attachments
+         WHERE id=? AND user_id=? AND status='uploading'
+           AND EXISTS (SELECT 1 FROM chat_upload_sessions s WHERE s.attachment_id=chat_attachments.id AND s.lease_token=?)`,
+      )
+      .bind(id, user, token),
+    db()
+      .prepare(
+        "DELETE FROM chat_upload_sessions WHERE attachment_id=? AND lease_token=?",
+      )
+      .bind(id, token),
+  ]);
+  for (const shard of shards.results)
+    await bucket().delete(shard.object_key).catch(() => {});
+  await bucket().delete(objectKey).catch(() => {});
+  await abortMultipartUploadIfExists(objectKey, uploadId).catch(() => {});
+}
+
 export async function abortMultipartUploadIfExists(
   objectKey: string,
   uploadId: string,
@@ -382,19 +428,56 @@ export async function completeMultipart(
     const existing = await bucket().head(r.object_key);
     if (existing && existing.size !== r.size)
       throw new FinalsError("Stored file size does not match upload.", 409);
-    if (policy) await assertCompletionQuota(policy.tier, id, user, r.size);
+    if (policy) {
+      try {
+        await assertCompletionQuota(policy.tier, id, user, r.size);
+      } catch (error) {
+        if (
+          policy.tier === "guest" &&
+          error instanceof FinalsError &&
+          error.status === 429
+        ) {
+          await cleanupRejectedGuestCompletion(
+            id,
+            user,
+            r.object_key,
+            r.upload_id,
+            token,
+          );
+        }
+        throw error;
+      }
+    }
     if (!existing)
       await bucket()
         .resumeMultipartUpload(r.object_key, r.upload_id)
         .complete(ps);
-    const status = await indexTextAttachment(
-      id,
-      r.object_key,
-      r.name,
-      policy
-        ? { owner: user, tier: policy.tier, skipStatusUpdate: true }
-        : undefined,
-    );
+    let status: Awaited<ReturnType<typeof indexTextAttachment>>;
+    try {
+      status = await indexTextAttachment(
+        id,
+        r.object_key,
+        r.name,
+        policy
+          ? { owner: user, tier: policy.tier, skipStatusUpdate: true }
+          : undefined,
+      );
+    } catch (error) {
+      if (
+        policy?.tier === "guest" &&
+        error instanceof FinalsError &&
+        error.status === 429
+      ) {
+        await cleanupRejectedGuestCompletion(
+          id,
+          user,
+          r.object_key,
+          r.upload_id,
+          token,
+        );
+      }
+      throw error;
+    }
     if (policy) {
       const transitioned = await transitionAttachmentStatus(
         policy.tier,
@@ -404,13 +487,23 @@ export async function completeMultipart(
         status,
       );
       if (!transitioned) {
-        await bucket().delete(r.object_key).catch(() => {});
-        if (status === "ready")
-          await db()
-            .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?")
-            .bind(id)
-            .run()
-            .catch(() => {});
+        if (policy.tier === "guest") {
+          await cleanupRejectedGuestCompletion(
+            id,
+            user,
+            r.object_key,
+            r.upload_id,
+            token,
+          );
+        } else {
+          await bucket().delete(r.object_key).catch(() => {});
+          if (status === "ready")
+            await db()
+              .prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?")
+              .bind(id)
+              .run()
+              .catch(() => {});
+        }
         throw new FinalsError(quotaReachedMessage(policy.tier), 429);
       }
     }

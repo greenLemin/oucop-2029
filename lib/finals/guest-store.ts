@@ -1402,7 +1402,6 @@ function tutorContexts(rows: GuestRecord[], objectives: Objective[], banks?: Rec
 export async function getGuestTutorChat(id: string): Promise<GuestTutorChat | undefined> {
   return aiTransact("readonly", (store) => store.get(id), tutorStoreName) as Promise<GuestTutorChat | undefined>;
 }
-export async function putGuestTutorChat(chat: GuestTutorChat): Promise<void> { await aiTransact("readwrite", (store) => store.put(chat), tutorStoreName); }
 export async function deleteGuestTutorChat(id: string): Promise<void> { await aiTransact("readwrite", (store) => store.delete(id), tutorStoreName); }
 
 function buildGuestAIImports(aiRecords: GuestAIRecord[], attempts: GuestRecord[], flagsByCourse?: GuestReviewFlagMap): GuestAIImportBatch[] {
