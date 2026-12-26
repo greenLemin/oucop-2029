@@ -2,7 +2,7 @@
 
 import { GraduationCap } from "lucide-react";
 import { AppearanceSync } from "@/components/finals/Appearance";
-import { RouteErrorCard, RouteErrorFrame } from "@/components/finals/RouteError";
+import { RouteErrorCard, RouteErrorFrame } from "@/components/finals/RouteStatus";
 import { themeBootstrap } from "@/components/finals/theme-preference";
 import { rootFontVariables } from "./fonts";
 import "./globals.css";

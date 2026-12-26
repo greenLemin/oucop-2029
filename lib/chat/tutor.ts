@@ -1,12 +1,29 @@
 import { courses } from "@/lib/finals/catalog";
 import { db, FinalsError } from "@/lib/finals/db";
+import {
+  GUEST_UPLOAD_RESERVATION_TTL_MS,
+  TUTOR_ACCOUNT_OWNER_LIKE,
+  activeGuestAttachmentSql,
+  guestQuotaLock,
+  quotaPolicyForTier,
+  tutorAccountOwnerLike,
+  type ChatQuotaTier,
+} from "./guest-limits";
+
+export type { ChatQuotaTier };
 
 export type TutorScope = {
   course: string;
   title: string;
   user: string;
   guest: boolean;
+  tier?: "guest" | "tutor-account";
 };
+
+export function tutorQuotaTier(tutor?: TutorScope): ChatQuotaTier {
+  if (!tutor) return "private-chat";
+  return tutor.tier ?? (tutor.guest ? "guest" : "tutor-account");
+}
 
 // Use a separate principal even when the student also owns private Study Chat.
 export function tutorOwner({ course, user, guest }: Omit<TutorScope, "title">) {
@@ -34,21 +51,62 @@ export async function importTutorThreads(guestId: string, account: string) {
     });
   }
 
+  const policy = quotaPolicyForTier("tutor-account")!;
+  const accountLike = tutorAccountOwnerLike(account);
+  const cutoff = Date.now() - GUEST_UPLOAD_RESERVATION_TTL_MS;
+  const active = activeGuestAttachmentSql("a");
+  // The union of {account} and {guest} rows is invariant across every UPDATE
+  // in the serialized batch, so every statement sees the same post-import totals.
+  const quotaWhere =
+    `(SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ? ESCAPE '\\' OR owner_id IN (${slots})) <= ?` +
+    ` AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ? OR owner_id IN (${slots})) <= ?` +
+    ` AND (SELECT COUNT(*) FROM chat_skills WHERE owner_id LIKE ? ESCAPE '\\' OR owner_id IN (${slots})) <= ?` +
+    ` AND (SELECT COUNT(*) FROM chat_skills WHERE owner_id LIKE ? OR owner_id IN (${slots})) <= ?` +
+    ` AND (SELECT COUNT(*) FROM chat_attachments a WHERE (a.user_id LIKE ? ESCAPE '\\' OR a.user_id IN (${slots})) AND ${active}) <= ?` +
+    ` AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE (a.user_id LIKE ? ESCAPE '\\' OR a.user_id IN (${slots})) AND ${active}) <= ?` +
+    ` AND (SELECT COUNT(*) FROM chat_attachments a WHERE (a.user_id LIKE ? OR a.user_id IN (${slots})) AND ${active}) <= ?` +
+    ` AND (SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE (a.user_id LIKE ? OR a.user_id IN (${slots})) AND ${active}) <= ?`;
+  const quotaArgs: unknown[] = [
+    accountLike, ...owners, policy.maxThreads,
+    TUTOR_ACCOUNT_OWNER_LIKE, ...owners, policy.maxGlobalThreads,
+    accountLike, ...owners, policy.maxSkills,
+    TUTOR_ACCOUNT_OWNER_LIKE, ...owners, policy.maxGlobalSkills,
+    accountLike, ...owners, cutoff, cutoff, cutoff, policy.maxFiles,
+    accountLike, ...owners, cutoff, cutoff, cutoff, policy.maxOwnerBytes,
+    TUTOR_ACCOUNT_OWNER_LIKE, ...owners, cutoff, cutoff, cutoff, policy.maxGlobalFiles!,
+    TUTOR_ACCOUNT_OWNER_LIKE, ...owners, cutoff, cutoff, cutoff, policy.maxGlobalBytes,
+  ];
+
   // One atomic transfer, keeping thread IDs, quiz results and files together.
   // Rename conflicting skills without changing the IDs referenced by threads.
-  const statements = transfers.map(({ from, to }) => database.prepare(`
-    UPDATE chat_skills SET owner_id=?, slug=CASE WHEN slug IN
-      (SELECT slug FROM chat_skills WHERE owner_id=?) THEN 'g-' || id ELSE slug END
-    WHERE owner_id=?`).bind(to, to, from));
+  const statements = [
+    guestQuotaLock(),
+    ...transfers.map(({ from, to }) => database.prepare(`
+      UPDATE chat_skills SET owner_id=?, slug=CASE WHEN slug IN
+        (SELECT slug FROM chat_skills WHERE owner_id=?) THEN 'g-' || id ELSE slug END
+      WHERE owner_id=? AND ${quotaWhere}`).bind(to, to, from, ...quotaArgs)),
+  ];
   const mapping = transfers.map(() => "WHEN ? THEN ?").join(" ");
   for (const table of ["chat_threads", "chat_runs", "chat_quizzes", "chat_quiz_attempts", "chat_checkpoints", "chat_attachments"]) {
     const column = table === "chat_attachments" ? "user_id" : "owner_id";
     statements.push(database.prepare(`UPDATE ${table} SET ${column}=CASE ${column} ${mapping} END
-      WHERE ${column} IN (${slots})`).bind(...transfers.flatMap(({ from, to }) => [from, to]), ...owners));
+      WHERE ${column} IN (${slots}) AND ${quotaWhere}`).bind(...transfers.flatMap(({ from, to }) => [from, to]), ...owners, ...quotaArgs));
   }
   const results = await database.batch(statements);
-  const skills = results.slice(0, transfers.length).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
-  const threads = results[transfers.length]?.meta?.changes ?? 0;
-  const other = results.slice(transfers.length + 1).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
-  return { threads, skills, imported: threads + skills + other };
+  const skills = results.slice(1, 1 + transfers.length).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
+  const threads = results[1 + transfers.length]?.meta?.changes ?? 0;
+  const other = results.slice(2 + transfers.length).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
+  const imported = threads + skills + other;
+  if (imported === 0) {
+    const remaining = await database.prepare(`SELECT 1 AS found FROM chat_threads WHERE owner_id IN (${slots})
+      UNION ALL SELECT 1 FROM chat_skills WHERE owner_id IN (${slots}) LIMIT 1`)
+      .bind(...owners, ...owners).first();
+    if (remaining) {
+      throw new FinalsError(
+        "Tutor Chat account limit reached. Delete old threads, skills, or files before importing guest chats.",
+        429,
+      );
+    }
+  }
+  return { threads, skills, imported };
 }
