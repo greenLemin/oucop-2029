@@ -98,7 +98,7 @@ export async function GET(request: Request, context: Context) {
     if (isInactiveCourseStub(catalog.data)) throw new FinalsError("This course is unavailable.", 404);
     const corpusReady = (!catalog.customOnly && !catalog.data.finalScope) ||
       await generationCorpusReady({ course, data: catalog.data }).catch(() => false);
-    const signingAvailable = Boolean(config.FINALS_GUEST_SIGNING_KEY?.trim() || config.OU_LITELLM_API_KEY?.trim());
+    const signingAvailable = Boolean(config.FINALS_GUEST_SIGNING_KEY?.trim());
     const available = providerAvailable() && signingAvailable;
     return json({ available, generationReady: available,
       corpusReady, generationMode: corpusReady ? "grounded" : "hybrid",

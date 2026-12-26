@@ -1,21 +1,19 @@
+import { chatErrorFromResponse } from "./chat-errors";
+
 const PART = 8 * 1024 * 1024;
 const PREFIX = "p2-chat-upload:";
 const keyFor = (thread: string, file: File) =>
   PREFIX + JSON.stringify([thread, file.name, file.size, file.lastModified]);
 async function request(url: string, options: RequestInit) {
   const response = await fetch(url, options);
+  if (!response.ok) {
+    throw await chatErrorFromResponse(response, "Upload failed");
+  }
   const data = (await response.json().catch(() => ({}))) as {
     error?: string;
     attachment?: { id: string };
     parts?: { partNumber: number }[];
   };
-  if (!response.ok) {
-    const error = new Error(data.error || "Upload failed") as Error & {
-      status?: number;
-    };
-    error.status = response.status;
-    throw error;
-  }
   return data;
 }
 export async function uploadFile(
@@ -24,6 +22,7 @@ export async function uploadFile(
   duration?: number,
   apiBase = "/api/chat",
   signal?: AbortSignal,
+  headers?: Record<string, string>,
 ): Promise<string> {
   const base =
     apiBase + "/threads/" + encodeURIComponent(thread) + "/attachments";
@@ -35,7 +34,10 @@ export async function uploadFile(
         (duration === undefined ? "" : "&duration=" + duration),
       {
         method: "POST",
-        headers: { "Content-Type": file.type || "application/octet-stream" },
+        headers: {
+          ...headers,
+          "Content-Type": file.type || "application/octet-stream",
+        },
         body: file,
         signal,
       },
@@ -47,7 +49,7 @@ export async function uploadFile(
   let state;
   const json = (body: object): RequestInit => ({
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify(body),
     signal,
   });
@@ -55,7 +57,8 @@ export async function uploadFile(
     try {
       state = await request(base + "/multipart", json({ attachmentId: id }));
     } catch (error) {
-      if ((error as Error & { status?: number }).status !== 404) throw error;
+      const status = (error as Error & { status?: number }).status;
+      if (status !== 404 && status !== 410) throw error;
       localStorage.removeItem(key);
       id = null;
     }
@@ -89,7 +92,7 @@ export async function uploadFile(
     if (completed.has(number)) continue;
     await request(base + "/" + id + "/parts/" + number, {
       method: "PUT",
-      headers: { "Content-Type": "application/octet-stream" },
+      headers: { ...headers, "Content-Type": "application/octet-stream" },
       body: file.slice(offset, Math.min(offset + PART, file.size)),
       signal,
     });

@@ -10,8 +10,9 @@ declare namespace Cloudflare {
     FINALS_EMBEDDING_MODEL: string;
     FINALS_EMBEDDING_DIMENSIONS: string;
 
-    // Optional signing and rate-limit secrets
+    // Signing and rate-limit secrets (FINALS_GUEST_SIGNING_KEY_PREVIOUS is optional for rotation)
     FINALS_GUEST_SIGNING_KEY?: string;
+    FINALS_GUEST_SIGNING_KEY_PREVIOUS?: string;
     FINALS_RATE_LIMIT_KEY?: string;
 
     // Optional AI rate-limit and concurrency overrides
