@@ -104,3 +104,52 @@ export function clampPageNumber(
   const normalized = Number.isFinite(page) ? Math.floor(page) : 1;
   return Math.max(1, Math.min(upper, normalized));
 }
+
+const MAX_HIGHLIGHT_QUERY_LENGTH = 72;
+const MIN_DISTINCTIVE_CLAUSE_LENGTH = 12;
+
+export function extractHighlightQuery(excerpt?: string | null): string | undefined {
+  if (!excerpt) return undefined;
+  const cleaned = excerpt
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^(?:["'“”‘’]+|\.{2,}|…+)\s*/g, "")
+    .replace(/\s*(?:["'“”‘’]+|\.{2,}|…+)$/g, "")
+    .replace(/^[•●▪◦*\-–—]+\s*/g, "")
+    .trim();
+
+  if (cleaned.length < 2) return undefined;
+
+  const clauses = cleaned
+    .split(/(?<=[.!?])\s+|;\s+|\s+[—–]\s+/)
+    .map((part) =>
+      part
+        .replace(/^(?:["'“”‘’]+|\.{2,}|…+)\s*/g, "")
+        .replace(/[.!?;:,…]+$/g, "")
+        .trim(),
+    )
+    .filter((part) => part.length >= 2 && /[a-z0-9]/i.test(part));
+
+  if (clauses.length === 0) return undefined;
+
+  let chosen =
+    clauses.find((part) => part.length >= MIN_DISTINCTIVE_CLAUSE_LENGTH) ?? clauses[0];
+
+  if (chosen.length > MAX_HIGHLIGHT_QUERY_LENGTH) {
+    const commaPart = chosen.split(/,\s+/)[0]?.trim() ?? "";
+    if (
+      commaPart.length >= 20 &&
+      commaPart.length <= MAX_HIGHLIGHT_QUERY_LENGTH
+    ) {
+      chosen = commaPart;
+    } else {
+      const sliced = chosen.slice(0, MAX_HIGHLIGHT_QUERY_LENGTH);
+      const lastSpace = sliced.lastIndexOf(" ");
+      chosen = (lastSpace >= 16 ? sliced.slice(0, lastSpace) : sliced)
+        .replace(/[,;:\-–—]+$/g, "")
+        .trim();
+    }
+  }
+
+  return chosen.length >= 2 ? chosen : undefined;
+}
