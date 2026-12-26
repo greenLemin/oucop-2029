@@ -1,9 +1,16 @@
 "use client";
 
 import { useMemo, useState } from "react";
+import { flushSync } from "react-dom";
 import { ChevronDown, Search } from "lucide-react";
+import {
+  commitNumericDraft,
+  numericDraftValue,
+  type NumericDraft,
+} from "@/lib/finals/exam-builder-state";
 import type { CustomFocus, CustomSettings } from "@/lib/finals/custom-types";
 import type { DocumentSummary, Objective } from "@/lib/finals/types";
+import { FEEDBACK_FIELD_LABEL, FEEDBACK_MODE_OPTIONS, feedbackModeLabel } from "@/lib/finals/feedback-mode";
 import { sourceLink } from "@/lib/finals/links";
 
 export function estimateBuildTime(total: number): string {
@@ -94,7 +101,7 @@ export function formatExamSettingsSummary({
   minutes: string;
   title: string;
 }): string {
-  const feedbackLabel = mode === "study" ? "After each question" : "After submission";
+  const feedbackLabel = feedbackModeLabel(mode);
   const timerLabel = minutes ? `${minutes} min` : "Untimed";
   const trimmedTitle = title.trim();
   const titleLabel = trimmedTitle ? trimmedTitle : "Optional title";
@@ -142,6 +149,8 @@ export function ExamBuilderControls({
 }) {
   const [focusSearch, setFocusSearch] = useState("");
   const [docSearch, setDocSearch] = useState("");
+  const [totalDraft, setTotalDraft] = useState<NumericDraft | null>(null);
+  const [calcDraft, setCalcDraft] = useState<NumericDraft | null>(null);
   const topics = useMemo(
     () => [...new Set(objectives.map(({ topic }) => topic))],
     [objectives],
@@ -169,6 +178,24 @@ export function ExamBuilderControls({
   const boundedTotal = Math.max(1, Math.min(total || 1, safeLimit));
   const boundedCalculations = Math.max(0, Math.min(calculations || 0, boundedTotal));
   const multipleChoice = Math.max(0, boundedTotal - boundedCalculations);
+  const totalValue = numericDraftValue(totalDraft, boundedTotal);
+  const calcValue = numericDraftValue(calcDraft, boundedCalculations);
+
+  const commitTotal = () => {
+    const committed = commitNumericDraft(totalDraft, boundedTotal, 1, safeLimit);
+    setTotalDraft(null);
+    if (committed !== null && committed !== boundedTotal) {
+      onTotalChange(committed);
+    }
+  };
+
+  const commitCalculations = () => {
+    const committed = commitNumericDraft(calcDraft, boundedCalculations, 0, boundedTotal);
+    setCalcDraft(null);
+    if (committed !== null && committed !== boundedCalculations) {
+      onCalculationsChange(committed);
+    }
+  };
 
   const query = focusSearch.trim().toLowerCase();
   const matchingTopics = useMemo(
@@ -391,13 +418,15 @@ export function ExamBuilderControls({
               min={1}
               max={safeLimit}
               step={1}
-              value={boundedTotal}
+              value={totalValue}
               onChange={(event) => {
-                const parsed = Number.parseInt(event.target.value, 10);
-                const clamped = Number.isFinite(parsed)
-                  ? Math.max(1, Math.min(safeLimit, parsed))
-                  : 1;
-                onTotalChange(clamped);
+                setTotalDraft({ synced: boundedTotal, value: event.target.value });
+              }}
+              onBlur={commitTotal}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  flushSync(commitTotal);
+                }
               }}
             />
           </label>
@@ -407,15 +436,19 @@ export function ExamBuilderControls({
               Calculation questions
               <input
                 type="number"
+                inputMode="numeric"
                 min={0}
                 max={boundedTotal}
-                value={boundedCalculations}
+                step={1}
+                value={calcValue}
                 onChange={(event) => {
-                  const parsed = Number.parseInt(event.target.value, 10);
-                  const clamped = Number.isFinite(parsed)
-                    ? Math.max(0, Math.min(boundedTotal, parsed))
-                    : 0;
-                  onCalculationsChange(clamped);
+                  setCalcDraft({ synced: boundedCalculations, value: event.target.value });
+                }}
+                onBlur={commitCalculations}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                    flushSync(commitCalculations);
+                  }
                 }}
               />
             </label>
@@ -482,15 +515,18 @@ export function ExamSettingsDisclosure({
         </label>
         <div className="form-pair">
           <label className="field">
-            Feedback
+            {FEEDBACK_FIELD_LABEL}
             <select
               value={mode}
               onChange={(event) =>
                 onModeChange(event.target.value === "study" ? "study" : "exam")
               }
             >
-              <option value="exam">After submission</option>
-              <option value="study">After each question</option>
+              {FEEDBACK_MODE_OPTIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
             </select>
           </label>
           <label className="field">

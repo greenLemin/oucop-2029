@@ -17,6 +17,8 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
+import "katex/dist/katex.min.css";
+import "highlight.js/styles/github.css";
 import { ExternalLink, FileText } from "lucide-react";
 import { parseCoursePdfHref, type ParsedCoursePdfHref } from "@/lib/finals/links";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
@@ -34,6 +36,8 @@ export type CitationItem = NonNullable<Message["citations"]>[number];
 
 const CITATION_HREF_RE = /^\/(?:api\/(?:finals|chat)\/|chat\/source\/)/;
 const PDF_HREF_RE = /\.pdf(?:[?#]|$)/i;
+const REHYPE_PLUGINS_PLAIN = [rehypeKatex];
+const REHYPE_PLUGINS_HIGHLIGHT = [rehypeKatex, rehypeHighlight];
 
 function CopyableCodeBlock({ children }: { children?: ReactNode }) {
   const block = useRef<HTMLPreElement>(null);
@@ -103,7 +107,11 @@ function CopyableCodeBlock({ children }: { children?: ReactNode }) {
           void handleCopy();
         }}
       >
-        {copyStatus === "copied" ? "Copied" : "Copy"}
+        {copyStatus === "copied"
+          ? "Copied"
+          : copyStatus === "failed"
+            ? "Copy failed"
+            : "Copy"}
       </button>
       <StatusAnnouncer srOnly message={statusMessage} />
       <pre ref={block}>{children}</pre>
@@ -433,13 +441,34 @@ function InlineCitationPopover({
   );
 }
 
-type ChatMarkdownProps = {
+export type ChatMarkdownProps = {
   text: string;
   citations?: Message["citations"];
   inline?: boolean;
   highlight?: boolean;
   className?: string;
 };
+
+const DISALLOWED_MARKDOWN_ELEMENTS = ["img"];
+
+const QUIZ_REMARK_PLUGINS = [remarkMath];
+const QUIZ_REHYPE_PLUGINS = [rehypeKatex];
+const QUIZ_COMPONENTS: Components = {
+  p: ({ children }) => <span>{children}</span>,
+};
+
+export const QuizText = memo(function QuizText({ text }: { text: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={QUIZ_REMARK_PLUGINS}
+      rehypePlugins={QUIZ_REHYPE_PLUGINS}
+      disallowedElements={DISALLOWED_MARKDOWN_ELEMENTS}
+      components={QUIZ_COMPONENTS}
+    >
+      {text}
+    </ReactMarkdown>
+  );
+});
 
 export const ChatMarkdown = memo(function ChatMarkdown({
   text,
@@ -460,10 +489,9 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     [citations],
   );
 
-  const rehypePlugins = useMemo(
-    () => (highlight ? [rehypeKatex, rehypeHighlight] : [rehypeKatex]),
-    [highlight],
-  );
+  const rehypePlugins = highlight
+    ? REHYPE_PLUGINS_HIGHLIGHT
+    : REHYPE_PLUGINS_PLAIN;
 
   const components = useMemo<Components>(() => {
     const byId = new Map<string, CitationItem>();
@@ -527,6 +555,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
     <ReactMarkdown
       remarkPlugins={remarkPlugins}
       rehypePlugins={rehypePlugins}
+      disallowedElements={DISALLOWED_MARKDOWN_ELEMENTS}
       components={components}
     >
       {text}

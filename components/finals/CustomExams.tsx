@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { AlertTriangle, CheckCircle2, Clock, Info, Pause, Play, Sparkles } from "lucide-react";
+import { CircleCheck, Clock, Info, Pause, Play, Sparkles, TriangleAlert } from "lucide-react";
 import { courseApi } from "@/lib/finals/links";
 import { buildProgressPercent, formatElapsedTime, formatProviderProgress, getClientTabId } from "@/lib/finals/build-progress";
+import { canCalculateForSelection, type CalculationTemplateCapability } from "@/lib/finals/custom-capabilities";
 import { buildLimits, isProviderRetryPause, providerRetryDeadline, selectedObjectives } from "@/lib/finals/custom-types";
 import type { CustomFocus, CustomSettings, CustomSummary, LeaseOwner } from "@/lib/finals/custom-types";
 import type { Attempt, DocumentSummary, Objective } from "@/lib/finals/types";
@@ -15,7 +16,9 @@ import { ExamBuilderControls, ExamSettingsDisclosure } from "./ExamBuilderContro
 import { ReplaceQuestionDialog, SavedExamMenu, type SavedExamMenuItem } from "./SavedExamActions";
 
 type Library = {
-  exams: CustomSummary[]; more: boolean; calculationObjectives: string[]; generationReady: boolean;
+  exams: CustomSummary[]; more: boolean; calculationObjectives: string[];
+  calculationTemplates?: CalculationTemplateCapability[];
+  generationReady: boolean;
   corpusReady: boolean; generationMode: "grounded" | "hybrid"; generationIssue?: string;
 };
 type Form = { title: string; total: string; multipleChoice: string; calculations: string; scope: CustomFocus["kind"]; ids: string[]; mode: CustomSettings["mode"]; minutes: string };
@@ -54,7 +57,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const [extras, setExtras] = useState<Pick<CustomSettings, "difficulty" | "documentIds" | "preset">>({});
   const [coverage, setCoverage] = useState<{ id: string; answered: number; correct: number }[]>([]);
   useEffect(() => { const timer = window.setTimeout(() => { const id = new URLSearchParams(window.location.search).get("objective"); if (id && objectives.some((item) => item.id === id)) setForm((current) => ({ ...current, scope: "objectives", ids: [id] })); }, 0); return () => window.clearTimeout(timer); }, [objectives]);
-  useEffect(() => { void getData<{ coverage: { id: string; answered: number; correct: number }[] }>(course, { view: "review" }).then((result) => setCoverage(result.coverage)).catch(() => {}); }, [course]);
+  useEffect(() => { void getData<{ coverage: { id: string; answered: number; correct: number }[] }>(course, { view: "coverage" }).then((result) => setCoverage(result.coverage)).catch(() => {}); }, [course]);
   const [active, setActive] = useState<{ id: string; revision: number }>();
   const [now, setNow] = useState(Date.now);
   const [busy, setBusy] = useState<string>();
@@ -79,11 +82,14 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
   const stalledWaiting = stalledRetryAt !== undefined && stalledRetryAt > now;
   const focus: CustomFocus = form.scope === "all" ? { kind: "all" } : { kind: form.scope, ids: form.ids };
   const selection = selectedObjectives(objectives, focus);
-  const canCalculate = selection.some(({ id }) => library?.calculationObjectives.includes(id));
+  const selectedIds = selection.map(({ id }) => id);
+  const canCalculateWithoutDocuments = !customOnly && canCalculateForSelection(selectedIds, library);
+  const canCalculate = !customOnly && canCalculateForSelection(selectedIds, library, extras.documentIds);
   const rawTotal = Math.max(1, Number(form.total) || 1);
   const { questionLimit: limit } = buildLimits(selection, customOnly);
   const total = Math.max(1, Math.min(rawTotal, limit));
-  const calculations = Math.min(Math.max(0, Number(form.calculations) || 0), total);
+  const requestedCalculations = Math.min(Math.max(0, Number(form.calculations) || 0), total);
+  const calculations = canCalculate ? requestedCalculations : 0;
   const multipleChoice = Math.max(0, total - calculations);
   const typesMatch = multipleChoice + calculations === total;
   const ready = created && library?.exams.find(({ id, status }) => id === created && status === "ready");
@@ -378,7 +384,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           calculations={calculations}
           difficulty={extras.difficulty ?? "mixed"}
           limit={limit}
-          showCalculations={!customOnly && (canCalculate || calculations > 0)}
+          showCalculations={!customOnly && canCalculate}
           onScopeChange={(nextScope) => {
             markCustomPreset();
             setForm((current) => ({ ...current, scope: nextScope, ids: [] }));
@@ -431,8 +437,17 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
             formId.current = undefined;
           }}
         />
-        {library && calculations > 0 && !canCalculate && selection.length > 0 &&
-          <p className="muted" style={{ fontSize: ".86rem" }}>This focus has no calculation problems yet. Adjust your selection or mix.</p>}
+        {library && !canCalculate && selection.length > 0 && (
+          extras.documentIds?.length && canCalculateWithoutDocuments ? (
+            <p className="muted" style={{ fontSize: ".86rem" }}>
+              Selected document filters exclude all calculation formulas. Clear filters or include calculation source documents to add calculations.
+            </p>
+          ) : requestedCalculations > 0 ? (
+            <p className="muted" style={{ fontSize: ".86rem" }}>
+              This focus has no calculation problems yet. Adjust your selection or mix.
+            </p>
+          ) : null
+        )}
         <ExamSettingsDisclosure
           title={form.title}
           mode={form.mode}
@@ -498,7 +513,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
               )}
               {leaseStatus === "other" && (
                 <div className="ai-lease-notice other">
-                  <AlertTriangle size={16} aria-hidden="true" />
+                  <TriangleAlert size={16} aria-hidden="true" />
                   <span>Another tab is updating this exam. Checking saved progress…</span>
                 </div>
               )}
@@ -506,7 +521,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
           );
         })() : ready ? (
           <p className="ai-progress" style={{ color: "var(--good)" }}>
-            <CheckCircle2 size={15} aria-hidden="true" />
+            <CircleCheck size={15} aria-hidden="true" />
             {ready.title} is ready to start.
           </p>
         ) : null}
@@ -615,7 +630,7 @@ export function CustomExams({ course, objectives, documents = [], customOnly, on
                   )
                 ) : (
                   <span className="status-tag correct">
-                    <CheckCircle2 size={12} aria-hidden="true" />
+                    <CircleCheck size={12} aria-hidden="true" />
                     Ready
                   </span>
                 )}

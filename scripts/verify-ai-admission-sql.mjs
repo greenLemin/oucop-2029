@@ -193,7 +193,7 @@ for (const query of overviewQueries) {
   assert.match(query, /\bAS count\b/i, `AiOverview query must alias count: ${query}`);
 }
 assert.match(overviewSource, /const metricsUnavailable = active === null \|\| minute === null;/);
-assert.match(overviewSource, /\{active\} active requests · \{minute\} calls admitted this minute/);
+assert.match(overviewSource, /\{active\} active requests · \{minute\} requests this minute/);
 
 let PGlite;
 try {

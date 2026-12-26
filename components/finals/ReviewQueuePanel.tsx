@@ -1,0 +1,361 @@
+"use client";
+
+import { useState, type ReactNode } from "react";
+import { Bookmark, CircleAlert, Clock, MessageCircle } from "lucide-react";
+import { courseLink } from "@/lib/finals/links";
+import type { Objective } from "@/lib/finals/types";
+import type { ReviewFilter } from "./ReviewNavigation";
+import { Empty, Notice } from "./Shared";
+import { MistakeNoteButton, MistakeNoteDrawer } from "./StudyDesk";
+import type { useStudy } from "./useStudy";
+
+export type ReviewQueueRow = {
+  id: string;
+  attemptId: string;
+  stem: string;
+  missed: boolean;
+  flagged: boolean;
+  dueAt?: number;
+  objectiveIds: string[];
+  sourceHref?: string;
+  sourceLabel?: string;
+};
+
+export type ReviewQueuePanelProps = {
+  course: string;
+  customOnly?: boolean;
+  hasDrills: boolean;
+  headingId?: string;
+  description: string;
+  items: ReviewQueueRow[];
+  dueCount: number;
+  hasSubmissions: boolean;
+  objectives: Objective[];
+  filter: ReviewFilter;
+  onFilterChange: (filter: ReviewFilter) => void;
+  reviewClock: number;
+  busy: boolean;
+  flagDisabled: boolean;
+  onStartQueuedReview: () => void;
+  onStartSpacedReview: () => void;
+  onToggleFlag: (row: ReviewQueueRow) => void;
+  reviewAnswerHref: (row: ReviewQueueRow) => string;
+  study: ReturnType<typeof useStudy>;
+  loading?: boolean;
+  error?: string;
+  onRetry?: () => void;
+  banner?: ReactNode;
+};
+
+export function ReviewQueuePanel({
+  course,
+  customOnly,
+  hasDrills,
+  headingId = "review-title",
+  description,
+  items,
+  dueCount,
+  hasSubmissions,
+  objectives,
+  filter,
+  onFilterChange,
+  reviewClock,
+  busy,
+  flagDisabled,
+  onStartQueuedReview,
+  onStartSpacedReview,
+  onToggleFlag,
+  reviewAnswerHref,
+  study,
+  loading = false,
+  error,
+  onRetry,
+  banner,
+}: ReviewQueuePanelProps) {
+  const [visibleCount, setVisibleCount] = useState(10);
+  const [openNotes, setOpenNotes] = useState<Record<string, boolean>>({});
+
+  const filteredItems = items.filter(
+    (item) =>
+      filter === "all" ||
+      (filter === "missed" && item.missed) ||
+      (filter === "flagged" && item.flagged),
+  );
+  const visibleItems = filteredItems.slice(0, visibleCount);
+  const tutorView = customOnly ? "ask" : "tutor";
+  const coursePath = courseLink(course);
+
+  return (
+    <section className="panel" aria-labelledby={headingId}>
+      <div className="panel-split">
+        <div>
+          <h2 id={headingId}>Review queue</h2>
+          <p>{description}</p>
+        </div>
+        {!loading && !error && (dueCount > 0 || items.length > 0) && (
+          <div className="button-row">
+            {dueCount > 0 ? (
+              <>
+                {filteredItems.length > 0 && (
+                  <button
+                    className="button secondary"
+                    type="button"
+                    disabled={busy}
+                    onClick={onStartQueuedReview}
+                  >
+                    {busy ? "Starting…" : `Practice queue (${Math.min(15, filteredItems.length)})`}
+                  </button>
+                )}
+                <button
+                  className="button primary"
+                  type="button"
+                  disabled={busy}
+                  onClick={onStartSpacedReview}
+                >
+                  {busy
+                    ? "Starting…"
+                    : `Spaced review (${dueCount > 5 ? `5 of ${dueCount}` : dueCount})`}
+                </button>
+              </>
+            ) : (
+              <button
+                className="button primary"
+                type="button"
+                disabled={busy || filteredItems.length === 0}
+                onClick={onStartQueuedReview}
+              >
+                {busy ? "Starting…" : `Start review drill (${Math.min(15, filteredItems.length)})`}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {error ? (
+        <>
+          <Notice error>{error}</Notice>
+          {onRetry && (
+            <button
+              className="button secondary small"
+              style={{ marginTop: ".65rem" }}
+              type="button"
+              onClick={onRetry}
+            >
+              Retry review queue
+            </button>
+          )}
+        </>
+      ) : loading ? (
+        <>
+          <div style={{ marginTop: ".75rem" }}>
+            <Notice>Loading saved review history…</Notice>
+          </div>
+          <div className="filter-chips" role="group" aria-label="Filter review questions">
+            {(
+              [
+                ["all", "All"],
+                ["missed", "Missed"],
+                ["flagged", "Flagged"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                type="button"
+                className="filter-chip"
+                key={value}
+                aria-pressed={filter === value}
+                disabled
+              >
+                {label} · —
+              </button>
+            ))}
+          </div>
+        </>
+      ) : (
+        <>
+          {banner}
+          {items.length === 0 && dueCount === 0 ? (
+            <Empty title="No missed, flagged, or due questions">
+              {!hasSubmissions ? (
+                <>
+                  <p>Submit a practice session to add questions to your queue.</p>
+                  <a href={`${coursePath}?view=practice`} className="text-link">
+                    Go to practice
+                  </a>
+                </>
+              ) : (
+                <p>
+                  You’re caught up.{" "}
+                  <a
+                    className="text-link"
+                    href={hasDrills ? `${coursePath}?tool=drills` : `${coursePath}?tool=ai`}
+                  >
+                    {hasDrills ? "Start a quick drill" : "Build an AI quiz"}
+                  </a>
+                </p>
+              )}
+            </Empty>
+          ) : (
+            <>
+              <div className="filter-chips" role="group" aria-label="Filter review questions">
+                {(
+                  [
+                    ["all", "All"],
+                    ["missed", "Missed"],
+                    ["flagged", "Flagged"],
+                  ] as const
+                ).map(([value, label]) => {
+                  const count =
+                    value === "all"
+                      ? items.length
+                      : items.filter((item) => (value === "missed" ? item.missed : item.flagged))
+                          .length;
+                  return (
+                    <button
+                      type="button"
+                      className="filter-chip"
+                      key={value}
+                      aria-pressed={filter === value}
+                      onClick={() => {
+                        onFilterChange(value);
+                        setVisibleCount(10);
+                      }}
+                    >
+                      {label} · {count}
+                    </button>
+                  );
+                })}
+              </div>
+              {!filteredItems.length && (
+                <Empty title="No questions match this filter">
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => onFilterChange("all")}
+                  >
+                    Show all questions
+                  </button>
+                </Empty>
+              )}
+              {visibleItems.length > 0 && (
+                <ul className="content-list">
+                  {visibleItems.map((item, index) => {
+                    const canNote = item.missed || item.flagged;
+                    const noteId = `mistake:${item.attemptId}:${item.id}`;
+                    const noteItem = study.itemsById.get(noteId);
+                    const hasNote = Boolean(noteItem?.body?.trim() || noteItem?.category);
+                    const noteOpen = canNote && Boolean(openNotes[noteId]);
+                    const topicLabel = item.objectiveIds
+                      .map((id) => objectives.find((objective) => objective.id === id)?.topic ?? id)
+                      .filter((topic, idx, list) => list.indexOf(topic) === idx)
+                      .join(" · ");
+
+                    return (
+                      <li className="review-row" key={item.id} data-review-index={index} tabIndex={-1}>
+                        <div className="review-row-main">
+                          <div className="review-meta">
+                            {item.missed && (
+                              <span className="status-tag missed">
+                                <CircleAlert size={12} aria-hidden="true" />
+                                Missed
+                              </span>
+                            )}
+                            {item.flagged && (
+                              <span className="status-tag flagged">
+                                <Bookmark size={12} aria-hidden="true" />
+                                Flagged
+                              </span>
+                            )}
+                            {item.dueAt !== undefined && item.dueAt <= reviewClock && (
+                              <span className="status-tag due">
+                                <Clock size={12} aria-hidden="true" />
+                                Due
+                              </span>
+                            )}
+                            {topicLabel && <span>{topicLabel}</span>}
+                          </div>
+                          <strong className="review-stem">{item.stem}</strong>
+                        </div>
+                        <div className="review-row-actions">
+                          <a className="button secondary small" href={reviewAnswerHref(item)}>
+                            Review answer
+                            <span className="sr-only"> for {item.stem.slice(0, 100)}</span>
+                          </a>
+                          {canNote && (
+                            <MistakeNoteButton
+                              open={noteOpen}
+                              hasNote={hasNote}
+                              stem={item.stem}
+                              onClick={() =>
+                                setOpenNotes((prev) => ({ ...prev, [noteId]: !prev[noteId] }))
+                              }
+                            />
+                          )}
+                          <button
+                            className="icon-button"
+                            type="button"
+                            aria-pressed={item.flagged}
+                            title={item.flagged ? "Remove review flag" : "Flag for review"}
+                            aria-label={
+                              (item.flagged ? "Remove flag from " : "Flag for review: ") +
+                              item.stem.slice(0, 100)
+                            }
+                            disabled={flagDisabled}
+                            onClick={() => onToggleFlag(item)}
+                          >
+                            <Bookmark
+                              size={16}
+                              aria-hidden="true"
+                              fill={item.flagged ? "currentColor" : "none"}
+                            />
+                          </button>
+                          {item.missed && (
+                            <a
+                              className="icon-button"
+                              title="Explain this miss"
+                              aria-label={"Explain this miss: " + item.stem.slice(0, 100)}
+                              href={`${coursePath}?view=${tutorView}&attempt=${encodeURIComponent(item.attemptId)}&question=${encodeURIComponent(item.id)}`}
+                            >
+                              <MessageCircle size={16} aria-hidden="true" />
+                            </a>
+                          )}
+                        </div>
+                        {canNote && noteOpen && (
+                          <MistakeNoteDrawer
+                            attemptId={item.attemptId}
+                            questionId={item.id}
+                            stem={item.stem}
+                            study={study}
+                            sourceHref={item.sourceHref}
+                            sourceLabel={item.sourceLabel}
+                          />
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {filteredItems.length > visibleCount && (
+                <button
+                  className="button secondary small"
+                  style={{ marginTop: ".75rem" }}
+                  type="button"
+                  onClick={() => {
+                    const next = visibleCount;
+                    setVisibleCount((count) => Math.min(filteredItems.length, count + 10));
+                    requestAnimationFrame(() =>
+                      document
+                        .querySelector<HTMLElement>('[data-review-index="' + next + '"]')
+                        ?.focus(),
+                    );
+                  }}
+                >
+                  Show {Math.min(10, filteredItems.length - visibleCount)} more questions
+                </button>
+              )}
+            </>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

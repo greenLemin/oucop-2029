@@ -1,13 +1,13 @@
 "use client";
 
 import { Check } from "lucide-react";
+import { applyBlueprintPreset, type BlueprintSettings } from "@/lib/finals/exam-builder-state";
 import type { CustomSettings } from "@/lib/finals/custom-types";
 import type { Objective } from "@/lib/finals/types";
 import styles from "./ExamBlueprint.module.css";
 
 export { estimateBuildTime } from "./ExamBuilderControls";
 
-type BlueprintSettings = CustomSettings & { preset?: string; difficulty?: "foundational" | "applied" | "challenging" | "mixed"; documentIds?: string[] };
 type Props = {
   course: string;
   coverage: { id: string; answered: number; correct: number }[];
@@ -26,29 +26,7 @@ export function ExamBlueprint({ course, coverage, objectives, settings: rawSetti
   const activePreset = settings.preset;
 
   function preset(name: string) {
-    const next: BlueprintSettings = { ...settings, preset: name };
-    if (name === "quick" || name === "weak" || name === "challenge") {
-      next.total = name === "quick" ? 5 : 10;
-      next.multipleChoice = next.total;
-      next.calculations = 0;
-      next.mode = "study";
-      next.minutes = undefined;
-      next.difficulty = name === "challenge" ? "challenging" : "mixed";
-      next.focus = name === "weak" && weak.length ? { kind: "objectives", ids: weak.map(({ id }) => id) } : { kind: "all" };
-    } else if (name === "simulation") {
-      next.mode = "exam";
-      next.difficulty = "mixed";
-      const formats: Record<string, [number, number, number?]> = {
-        "pharmacokinetics": [34, 11, 120], "pharmacy-practice-iii": [50, 7],
-        "pharmaceutical-biotechnology": [50, 0], "principles-of-drug-action-ii": [50, 0, 100],
-        "pharmaceutical-care-i-health-module": [65, 0], "public-health-policy": [50, 0],
-      };
-      const format = formats[course];
-      if (format) { next.total = format[0]; next.calculations = format[1]; next.multipleChoice = format[0] - format[1]; next.minutes = format[2]; }
-      next.focus = { kind: "all" };
-      if (course === "pharmaceutical-care-i-health-module") { next.calculations = 0; next.multipleChoice = next.total; }
-    }
-    onChange(next);
+    onChange(applyBlueprintPreset(course, settings, name, weak.map(({ id }) => id)));
   }
 
   return (
