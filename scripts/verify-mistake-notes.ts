@@ -194,8 +194,8 @@ const reviewQueueSource = readFileSync(
 );
 assert.match(
   reviewQueueSource,
-  /const canNote = item\.missed \|\| item\.flagged \|\| hasNote;/,
-  "ReviewQueuePanel must keep the note toggle visible whenever a row has a saved note",
+  /const canNote = item\.missed \|\| item\.flagged \|\| Boolean\(item\.unsure\) \|\| hasNote;/,
+  "ReviewQueuePanel must keep the note toggle visible whenever a row is unsure or has a saved note",
 );
 
 const studyDeskSource = readFileSync(

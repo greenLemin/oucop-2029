@@ -44,9 +44,11 @@ type Miss = StudySignal & {
   sourceLabel?: string;
 };
 
-function confidenceFrom(items: StudyItem[]) {
+function confidenceFrom(items: StudyItem[]): Record<string, { confidence: number; objectiveIds?: string[] }> {
   return Object.fromEntries(
-    items.filter(i => i.id.startsWith('confidence:')).map(i => [i.id.slice(11), i.confidence || 0]),
+    items
+      .filter(i => i.id.startsWith('confidence:'))
+      .map(i => [i.id.slice(11), { confidence: i.confidence || 0, objectiveIds: i.objectiveIds }]),
   );
 }
 
@@ -83,6 +85,11 @@ export function NextFocusRibbon({
             <span className={styles.ribbonFocus}>
               {focus.topic ? `${focus.topic} · ${focus.title}` : focus.title}
             </span>
+            {focus.reason && (
+              <span className={styles.ribbonReason}>
+                {focus.reason}
+              </span>
+            )}
             <span className={styles.ribbonSep} aria-hidden="true">|</span>
             <span className={styles.ribbonLinks}>
               <a href={`?tool=${practiceTool}&objective=${encodeURIComponent(focus.id)}`}>Practice</a>
@@ -456,7 +463,9 @@ export default function StudyDesk({
     [coverage, misses, confidence, clock],
   );
   const focus = priorities[0];
-  const relevantMiss = misses.find(m => m.objectiveIds.includes(focus?.id || '') && (m.missed || m.flagged));
+  const relevantMiss = misses.find(
+    m => m.objectiveIds.includes(focus?.id || '') && (m.missed || m.flagged || m.unsure || confidence[m.id]?.confidence === 1),
+  );
   const plan = items.find(i => i.kind === 'plan');
   const minutes = plan?.minutes || 20;
   const steps = planSteps(minutes, focus?.title || 'your course', focus?.id, relevantMiss?.attemptId, relevantMiss?.id, {

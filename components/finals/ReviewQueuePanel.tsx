@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
-import { Bookmark, CircleAlert, Clock, MessageCircle } from "lucide-react";
+import { Bookmark, CircleAlert, CircleHelp, Clock, MessageCircle } from "lucide-react";
 import {
   FilterStatusRegion,
   useFilterStatusAnnouncement,
@@ -20,6 +20,7 @@ export type ReviewQueueRow = {
   stem: string;
   missed: boolean;
   flagged: boolean;
+  unsure?: boolean;
   dueAt?: number;
   objectiveIds: string[];
   sourceHref?: string;
@@ -85,7 +86,8 @@ export function ReviewQueuePanel({
       filter === "all" ||
       (filter === "missed" && item.missed) ||
       (filter === "flagged" && item.flagged) ||
-      (filter === "due" && item.dueAt !== undefined && item.dueAt <= reviewClock),
+      (filter === "due" && item.dueAt !== undefined && item.dueAt <= reviewClock) ||
+      (filter === "unsure" && Boolean(item.unsure)),
   );
   const visibleItems = filteredItems.slice(0, visibleCount);
   const filterStatus = useFilterStatusAnnouncement({
@@ -173,6 +175,7 @@ export function ReviewQueuePanel({
                 ["missed", "Missed"],
                 ["flagged", "Flagged"],
                 ["due", "Due"],
+                ["unsure", "Unsure"],
               ] as const
             ).map(([value, label]) => (
               <button
@@ -191,7 +194,7 @@ export function ReviewQueuePanel({
         <>
           {banner}
           {items.length === 0 && dueCount === 0 ? (
-            <Empty title="No missed, flagged, or due questions">
+            <Empty title="No missed, flagged, unsure, or due questions">
               {!hasSubmissions ? (
                 <>
                   <p>Submit a practice session to add questions to your queue.</p>
@@ -220,6 +223,7 @@ export function ReviewQueuePanel({
                     ["missed", "Missed"],
                     ["flagged", "Flagged"],
                     ["due", "Due"],
+                    ["unsure", "Unsure"],
                   ] as const
                 ).map(([value, label]) => {
                   const count =
@@ -229,8 +233,10 @@ export function ReviewQueuePanel({
                         ? items.filter((item) => item.missed).length
                         : value === "flagged"
                           ? items.filter((item) => item.flagged).length
-                          : items.filter((item) => item.dueAt !== undefined && item.dueAt <= reviewClock)
-                              .length;
+                          : value === "due"
+                            ? items.filter((item) => item.dueAt !== undefined && item.dueAt <= reviewClock)
+                                .length
+                            : items.filter((item) => Boolean(item.unsure)).length;
                   return (
                     <button
                       type="button"
@@ -264,7 +270,7 @@ export function ReviewQueuePanel({
                     const noteId = mistakeNoteId(item.id);
                     const noteItem = findMistakeNote(study.items, item.id).item;
                     const hasNote = hasMistakeNoteContent(noteItem);
-                    const canNote = item.missed || item.flagged || hasNote;
+                    const canNote = item.missed || item.flagged || Boolean(item.unsure) || hasNote;
                     const noteOpen = canNote && Boolean(openNotes[noteId]);
                     const topicLabel = item.objectiveIds
                       .map((id) => objectives.find((objective) => objective.id === id)?.topic ?? id)
@@ -285,6 +291,12 @@ export function ReviewQueuePanel({
                               <span className="status-tag flagged">
                                 <Bookmark size={12} aria-hidden="true" />
                                 Flagged
+                              </span>
+                            )}
+                            {item.unsure && (
+                              <span className="status-tag unsure">
+                                <CircleHelp size={12} aria-hidden="true" />
+                                Unsure
                               </span>
                             )}
                             {item.dueAt !== undefined && item.dueAt <= reviewClock && (
