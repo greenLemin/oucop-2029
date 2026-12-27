@@ -8,6 +8,7 @@ import type { SavedRow } from "./custom-store";
 import { computeObjectiveCoverage, type ObjectiveCoverageAttempt } from "./objective-coverage";
 import { applyQuestionCorrections, correctionsMap, loadQuestionCorrections, publicHealthRepair, questionCorrectionsStatement } from "./question-grading";
 import type { ActiveCorrection, Corrections } from "./question-grading";
+import { clampReviewBatchSize } from "./review-batch";
 import { dueDrillTitle, legacyReviewAttemptsStatement, listDueReviewStatement, listReviewStateStatement, pendingReviewAttemptsStatement,
   reconcileStaleReviewStateStatement, reviewSubmissionStatements, setReviewFlag, syncResponseReserve, syncReviewHistory } from "./review-state";
 import { remainingSubrequests } from "@/lib/subrequest-budget";
@@ -33,7 +34,7 @@ type AttemptRow = {
 };
 type Start = {
   id: string; mode: AttemptRow["mode"]; version?: string; customExamId?: string; focus?: string; minutes?: number;
-  sourceAttemptId?: string; reviewFilter?: ReviewFilter; calculationFocus?: string;
+  sourceAttemptId?: string; reviewFilter?: ReviewFilter; calculationFocus?: string; batchSize?: number;
 };
 const FINAL_SYNC_MS = 2000;
 const ATTEMPT_SUMMARY_COLUMNS = `id, version, custom_exam_id, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, (state::jsonb - 'snapshot' - 'flags' - 'checked' - 'gradingRevisions')::text AS state`;
@@ -1439,10 +1440,11 @@ export async function startAttempt(scope: Scope, input: Start) {
     }
     await refreshCorrectedReviewEntries(scope, loader, correctedCandidates);
     const now = Date.now();
+    const dueLimit = clampReviewBatchSize(input.batchSize);
     const filter = input.reviewFilter ?? "all";
     const [, reviewRows] = await db().batch([
       reconcileStaleReviewStateStatement(scope),
-      isDue ? listDueReviewStatement(scope, now, 5) : listReviewStateStatement(scope, now, filter, 15),
+      isDue ? listDueReviewStatement(scope, now, dueLimit) : listReviewStateStatement(scope, now, filter, 15),
     ]);
     const selected = reviewRows.results as unknown as ReviewStateRow[];
     questions = (await loader.reviewDetails(selected)).map(({ question }, index) => ({ ...question, number: index + 1 }));
