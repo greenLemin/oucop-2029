@@ -2,11 +2,12 @@
 import { useState } from "react";
 import type { AttemptSummary } from "@/lib/finals/types";
 import { dateLabel } from "./client";
+import { Notice } from "./Shared";
 import styles from "./ReviewNavigation.module.css";
 
 type Entry = AttemptSummary & { needsRefresh?: boolean };
-export function ReviewHistory({ attempts, action, more, paging, loadMore, local = false, loading = false }: {
-  attempts: Entry[]; action: (entry: Entry) => React.ReactNode; more?: boolean; paging?: boolean; loadMore?: () => void; local?: boolean; loading?: boolean;
+export function ReviewHistory({ attempts, action, more, paging, pagingError, loadMore, local = false, loading = false }: {
+  attempts: Entry[]; action: (entry: Entry) => React.ReactNode; more?: boolean; paging?: boolean; pagingError?: string; loadMore?: () => void; local?: boolean; loading?: boolean;
 }) {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("all");
@@ -26,6 +27,6 @@ export function ReviewHistory({ attempts, action, more, paging, loadMore, local 
       const pct = entry.submittedAt && entry.total ? Math.round(((entry.score ?? 0) / entry.total) * 100) : null;
       return <li className="content-row" key={entry.id}><div><strong>{entry.title}</strong><p>{dateLabel(entry.updatedAt)} · {type === "ai" ? "AI exam" : type === "premade" ? "Premade" : "Drill"} · {entry.mode === "exam" ? "Exam" : "Study"} · {entry.needsRefresh ? "Answer key verification pending" : entry.submittedAt ? `${entry.score ?? 0}/${entry.total} correct` : `${entry.answered}/${entry.total} answered`}</p></div><div className="button-row">{pct !== null && !entry.needsRefresh && <span className="meta-pill">{pct}%</span>}{action(entry)}</div></li>;
     })}</ul> : <div className="empty"><h3>{attempts.length ? "No matching sessions" : "No sessions yet"}</h3><p>{attempts.length ? "Try another search or filter." : "Start practice and your sessions will appear here."}</p></div>}
-    {more && <div className={styles.more}><p className="muted">Search and filters cover loaded sessions. Load older sessions to include them.</p><button className="button secondary small" type="button" disabled={paging} onClick={loadMore}>{paging ? "Loading…" : "Load older sessions"}</button></div>}
+    {more && <div className={styles.more}>{pagingError && <Notice error>{pagingError}</Notice>}<p className="muted">Search and filters cover loaded sessions. Load older sessions to include them.</p><button className="button secondary small" type="button" disabled={paging} onClick={loadMore}>{paging ? "Loading…" : "Load older sessions"}</button></div>}
   </section>;
 }

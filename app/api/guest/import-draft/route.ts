@@ -1,17 +1,17 @@
 import { z } from "zod";
 import { findCourse } from "@/lib/finals/catalog";
 import { validateSettings } from "@/lib/finals/custom-generator";
-import type { BuildState } from "@/lib/finals/custom-store";
+import { serializeSummary, type BuildState } from "@/lib/finals/custom-store";
 import { db, errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
 import { verifyGuestBuildForImportWithToken } from "@/lib/finals/guest-ai";
 import { stableUuidV5 } from "@/lib/finals/guest-import-utils";
 
 export const dynamic = "force-dynamic";
-const bodySchema = z.object({
+const bodySchema = z.strictObject({
   course: z.string().min(1).max(100),
   continuation: z.string().min(1).max(1_850_000),
-}).strict();
+});
 
 async function draftId(userId: string, continuation: string) {
   return stableUuidV5(userId + "\0guest-ai-draft-v1\0" + continuation);
@@ -39,9 +39,10 @@ export async function POST(request: Request) {
     const id = await draftId(user.userId, canonicalToken);
     const status = state.questions.length === state.settings.total ? "ready" : state.pause || state.issue ? "paused" : "building";
     const serialized = JSON.stringify(state);
-    await db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,updated_at)
-      VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-      .bind(id, user.userId, catalog.id, build.title, status, serialized, Date.now()).run();
+    const summaryJson = serializeSummary(state);
+    await db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,summary_json,updated_at)
+      VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
+      .bind(id, user.userId, catalog.id, build.title, status, serialized, summaryJson, Date.now()).run();
     const stored = await db().prepare("SELECT user_id,course,title,status,state FROM finals_custom_exams WHERE id=?")
       .bind(id).first<{ user_id: string; course: string; title: string; status: string; state: string }>();
     if (!stored || stored.user_id !== user.userId || stored.course !== catalog.id || stored.title !== build.title ||

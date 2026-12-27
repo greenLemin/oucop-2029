@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { BookOpen, ClipboardList, Ellipsis, Files, List, MessageCircle, Monitor, RotateCcwClock, Sparkles, Zap } from "lucide-react";
 import { courseLink } from "@/lib/finals/links";
-import { guestCourseReadiness, latestGuestPractice, latestGuestResult } from "@/lib/finals/guest-store";
 import type { AttemptSummary, CourseReadiness } from "@/lib/finals/types";
 import { useAnchoredPopover } from "@/hooks/use-anchored-popover";
 import { TimeRemaining } from "./TimeRemaining";
@@ -104,24 +103,37 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {} }:
     if (signedIn) return;
     let active = true;
     const ids = courses.map(({ id }) => id);
-    const refresh = () => {
-      latestGuestResult(ids).then((record) => {
+    const refresh = async () => {
+      let store: typeof import("@/lib/finals/guest-store");
+      try {
+        store = await import("@/lib/finals/guest-store");
+      } catch {
+        if (active) {
+          setResult(null);
+          setLocal(null);
+          setGuestReadiness({});
+        }
+        return;
+      }
+      if (!active) return;
+      store.latestGuestResult(ids).then((record) => {
         if (active) setResult(record);
       }).catch(() => { if (active) setResult(null); });
-      latestGuestPractice(ids).then((record) => {
+      store.latestGuestPractice(ids).then((record) => {
         if (active) setLocal(record);
       }).catch(() => { if (active) setLocal(null); });
-      guestCourseReadiness(ids).then((records) => {
+      store.guestCourseReadiness(ids).then((records) => {
         if (active) setGuestReadiness(records);
       }).catch(() => { if (active) setGuestReadiness({}); });
     };
-    refresh();
-    window.addEventListener("pageshow", refresh);
-    window.addEventListener("focus", refresh);
+    const handleRefresh = () => { void refresh(); };
+    handleRefresh();
+    window.addEventListener("pageshow", handleRefresh);
+    window.addEventListener("focus", handleRefresh);
     return () => {
       active = false;
-      window.removeEventListener("pageshow", refresh);
-      window.removeEventListener("focus", refresh);
+      window.removeEventListener("pageshow", handleRefresh);
+      window.removeEventListener("focus", handleRefresh);
     };
   }, [courses, signedIn]);
 
@@ -140,6 +152,7 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {} }:
   const action = list ? "Show book covers" : "Show course list and counts";
 
   return <>
+    <h1 className="sr-only">Study library</h1>
     {current && course && attempt && (
       <section className="continue-study" aria-labelledby="resume-title">
         <div>
@@ -164,7 +177,7 @@ export function Bookshelf({ courses, signedIn, resume, recent, readiness = {} }:
       <strong>{lastCourse.title} · {last.title}</strong>
     </a>}
     <div className="shelf-heading">
-      <h1 id="courses-title">Courses</h1>
+      <h2 id="courses-title">Courses</h2>
       <a className="text-link notebook-link" href="/notebooks"><BookOpen size={17} aria-hidden /> Gemini Notebooks</a>
       <button type="button" className="theme-trigger shelf-toggle" title={action} aria-label={action} onClick={switchView}>
         <ViewIcon size={18} aria-hidden="true" /><span>{list ? "Covers" : "List"}</span>
