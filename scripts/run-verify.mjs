@@ -224,6 +224,12 @@ export const OFFLINE_CHECKS = [
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-chat-quota-scope.ts"],
   },
   {
+    name: "verify:tutor-import-rpc",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-tutor-import-rpc.ts"],
+  },
+  {
     name: "verify:course-indexes",
     phase: "Phase 1 (offline)",
     bin: "node",

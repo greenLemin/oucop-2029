@@ -517,6 +517,102 @@ const server = createServer(async (req, res) => {
     void now;
     return;
   }
+  if (url.pathname === "/rest/v1/rpc/study_import_tutor_threads" && req.method === "POST") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const guestOwners = Array.isArray(body.p_guest_owners) ? body.p_guest_owners.map(String) : [];
+    const accountOwners = Array.isArray(body.p_account_owners) ? body.p_account_owners.map(String) : [];
+    const accountScope = String(body.p_account_scope ?? "");
+    const now = Number(body.p_now);
+    const busyCutoff = now - Number(body.p_busy_window_ms);
+    const uploadCutoff = now - Number(body.p_upload_reservation_ttl_ms);
+    const limits = body.p_limits ?? {};
+    const slots = guestOwners.map(() => "?").join(",");
+    sqlite.exec("BEGIN");
+    try {
+      const hasAny =
+        sqlite.prepare(`SELECT 1 FROM chat_threads WHERE owner_id IN (${slots}) LIMIT 1`).get(...guestOwners) ||
+        sqlite.prepare(`SELECT 1 FROM chat_skills WHERE owner_id IN (${slots}) LIMIT 1`).get(...guestOwners) ||
+        sqlite.prepare(`SELECT 1 FROM chat_runs WHERE owner_id IN (${slots}) LIMIT 1`).get(...guestOwners) ||
+        sqlite.prepare(`SELECT 1 FROM chat_quizzes WHERE owner_id IN (${slots}) LIMIT 1`).get(...guestOwners) ||
+        sqlite.prepare(`SELECT 1 FROM chat_quiz_attempts WHERE owner_id IN (${slots}) LIMIT 1`).get(...guestOwners) ||
+        sqlite.prepare(`SELECT 1 FROM chat_checkpoints WHERE owner_id IN (${slots}) LIMIT 1`).get(...guestOwners) ||
+        sqlite.prepare(`SELECT 1 FROM chat_attachments WHERE user_id IN (${slots}) LIMIT 1`).get(...guestOwners);
+      if (!hasAny) {
+        sqlite.exec("COMMIT");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ threads: 0, skills: 0, imported: 0 }));
+        return;
+      }
+      const busy = sqlite
+        .prepare(
+          `SELECT 1 FROM chat_threads WHERE owner_id IN (${slots}) AND (active_run_id = 'deleting' OR (active_run_id IS NOT NULL AND updated_at > ?)) LIMIT 1`,
+        )
+        .get(...guestOwners, busyCutoff);
+      if (busy) {
+        throw new Error("TUTOR_IMPORT_BUSY");
+      }
+      const acctPredT = `((t.quota_tier = 'tutor-account' AND t.quota_account = ?) OR (t.quota_tier = 'guest' AND t.quota_account IN (${slots})))`;
+      const globPredT = `(t.quota_tier = 'tutor-account' OR (t.quota_tier = 'guest' AND t.quota_account IN (${slots})))`;
+      const acctPredA = `((a.quota_tier = 'tutor-account' AND a.quota_account = ?) OR (a.quota_tier = 'guest' AND a.quota_account IN (${slots})))`;
+      const globPredA = `(a.quota_tier = 'tutor-account' OR (a.quota_tier = 'guest' AND a.quota_account IN (${slots})))`;
+      const activeA = `(a.status != 'uploading' OR EXISTS (SELECT 1 FROM chat_upload_sessions s WHERE s.attachment_id = a.id AND ((s.state = 'open' AND s.created_at >= ?) OR (s.state IN ('part','completing','deleting') AND s.lease_at >= ?))) OR (NOT EXISTS (SELECT 1 FROM chat_upload_sessions s WHERE s.attachment_id = a.id) AND a.created_at >= ?))`;
+      const acctArgs = [accountScope, ...guestOwners];
+      const globArgs = [...guestOwners];
+      const countOf = (sql, args) => Number(sqlite.prepare(sql).get(...args).v ?? 0);
+      const transcriptChars = (pred, args) =>
+        countOf(`SELECT COALESCE(SUM(length(m.text)+length(m.payload)+length(COALESCE(m.citations,''))+length(COALESCE(m.usage,''))),0) AS v FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${pred}`, args) +
+        countOf(`SELECT COALESCE(SUM(length(r.content)+length(r.summary)),0) AS v FROM chat_message_reasoning r JOIN chat_messages m ON m.id=r.message_id JOIN chat_threads t ON t.id=m.thread_id WHERE ${pred}`, args) +
+        countOf(`SELECT COALESCE(SUM(length(cr.payload)),0) AS v FROM chat_runs cr JOIN chat_threads t ON t.id=cr.thread_id WHERE ${pred}`, args) +
+        countOf(`SELECT COALESCE(SUM(length(q.payload)),0) AS v FROM chat_quizzes q JOIN chat_threads t ON t.id=q.thread_id WHERE ${pred}`, args);
+
+      if (countOf(`SELECT COUNT(*) AS v FROM chat_threads t WHERE ${acctPredT}`, acctArgs) > Number(limits.max_threads)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (countOf(`SELECT COUNT(*) AS v FROM chat_threads t WHERE ${globPredT}`, globArgs) > Number(limits.max_global_threads)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (countOf(`SELECT COUNT(*) AS v FROM chat_skills t WHERE ${acctPredT}`, acctArgs) > Number(limits.max_skills)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (countOf(`SELECT COUNT(*) AS v FROM chat_skills t WHERE ${globPredT}`, globArgs) > Number(limits.max_global_skills)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (countOf(`SELECT COUNT(*) AS v FROM chat_attachments a WHERE ${acctPredA} AND ${activeA}`, [...acctArgs, uploadCutoff, uploadCutoff, uploadCutoff]) > Number(limits.max_files)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (countOf(`SELECT COALESCE(SUM(a.size),0) AS v FROM chat_attachments a WHERE ${acctPredA} AND ${activeA}`, [...acctArgs, uploadCutoff, uploadCutoff, uploadCutoff]) > Number(limits.max_owner_bytes)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (limits.max_global_files != null && countOf(`SELECT COUNT(*) AS v FROM chat_attachments a WHERE ${globPredA} AND ${activeA}`, [...globArgs, uploadCutoff, uploadCutoff, uploadCutoff]) > Number(limits.max_global_files)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (countOf(`SELECT COALESCE(SUM(a.size),0) AS v FROM chat_attachments a WHERE ${globPredA} AND ${activeA}`, [...globArgs, uploadCutoff, uploadCutoff, uploadCutoff]) > Number(limits.max_global_bytes)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (countOf(`SELECT COUNT(*) AS v FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${acctPredT}`, acctArgs) > Number(limits.max_messages)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (transcriptChars(acctPredT, acctArgs) > Number(limits.max_transcript_chars)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (countOf(`SELECT COUNT(*) AS v FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${globPredT}`, globArgs) > Number(limits.max_global_messages)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (transcriptChars(globPredT, globArgs) > Number(limits.max_global_transcript_chars)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (countOf(`SELECT COUNT(*) AS v FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${acctPredA}`, acctArgs) > Number(limits.max_chunks)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (countOf(`SELECT COALESCE(SUM(length(c.content)),0) AS v FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${acctPredA}`, acctArgs) > Number(limits.max_chunk_chars)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (countOf(`SELECT COUNT(*) AS v FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${globPredA}`, globArgs) > Number(limits.max_global_chunks)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+      if (countOf(`SELECT COALESCE(SUM(length(c.content)),0) AS v FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${globPredA}`, globArgs) > Number(limits.max_global_chunk_chars)) throw new Error("TUTOR_IMPORT_QUOTA_EXCEEDED");
+
+      let skills = 0;
+      let threads = 0;
+      let other = 0;
+      for (let i = 0; i < guestOwners.length; i += 1) {
+        const from = guestOwners[i];
+        const to = accountOwners[i];
+        skills += Number(
+          sqlite
+            .prepare(
+              `UPDATE chat_skills SET owner_id=?, slug=CASE WHEN slug IN (SELECT slug FROM chat_skills WHERE owner_id=?) THEN 'g-' || id ELSE slug END WHERE owner_id=?`,
+            )
+            .run(to, to, from).changes ?? 0,
+        );
+        threads += Number(sqlite.prepare("UPDATE chat_threads SET owner_id=? WHERE owner_id=?").run(to, from).changes ?? 0);
+        for (const table of ["chat_runs", "chat_quizzes", "chat_quiz_attempts", "chat_checkpoints"]) {
+          other += Number(sqlite.prepare(`UPDATE ${table} SET owner_id=? WHERE owner_id=?`).run(to, from).changes ?? 0);
+        }
+        other += Number(sqlite.prepare("UPDATE chat_attachments SET user_id=? WHERE user_id=?").run(to, from).changes ?? 0);
+      }
+      sqlite.exec("COMMIT");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ threads, skills, imported: threads + skills + other }));
+    } catch (error) {
+      sqlite.exec("ROLLBACK");
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: error.message, code: "P0001" }));
+    }
+    return;
+  }
   if (url.pathname === "/rest/v1/rpc/refund_rate_scopes" && req.method === "POST") {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);

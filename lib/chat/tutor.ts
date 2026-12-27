@@ -1,13 +1,10 @@
+import { database } from "@/db";
 import { courses } from "@/lib/finals/catalog";
-import { db, FinalsError } from "@/lib/finals/db";
+import { FinalsError } from "@/lib/finals/db";
 import {
   GUEST_UPLOAD_RESERVATION_TTL_MS,
-  activeGuestAttachmentSql,
-  guestQuotaLock,
   quotaAccountForTier,
-  quotaBatchGate,
   quotaPolicyForTier,
-  transcriptCharsSql,
   type ChatQuotaTier,
 } from "./guest-limits";
 
@@ -31,119 +28,60 @@ export function tutorOwner({ course, user, guest }: Omit<TutorScope, "title">) {
   return "tutor:" + course + (guest ? ":guest:" : ":account:") + user;
 }
 
+const TUTOR_IMPORT_BUSY_WINDOW_MS = 125_000;
+
 export async function importTutorThreads(guestId: string, account: string) {
-  const database = db();
   const transfers = courses.map(({ id: course }) => ({
     from: tutorOwner({ course, user: guestId, guest: true }),
     to: tutorOwner({ course, user: account, guest: false }),
   }));
-  const owners = transfers.map(({ from }) => from);
-  const slots = owners.map(() => "?").join(",");
-  const existing = await database.prepare(`SELECT 1 AS found FROM chat_threads WHERE owner_id IN (${slots})
-    UNION ALL SELECT 1 FROM chat_skills WHERE owner_id IN (${slots}) LIMIT 1`)
-    .bind(...owners, ...owners).first();
-  if (!existing) return { threads: 0, skills: 0, imported: 0 };
-  const busy = await database.prepare(`SELECT id FROM chat_threads
-    WHERE owner_id IN (${slots}) AND active_run_id IS NOT NULL AND updated_at>? LIMIT 1`)
-    .bind(...owners, Date.now() - 125000).first();
-  if (busy) {
-    throw new FinalsError("Finish the guest response before syncing Tutor chats.", 409, {
-      "Retry-After": "3",
-    });
-  }
-
   const policy = quotaPolicyForTier("tutor-account")!;
   const accountScope = quotaAccountForTier("tutor-account", account);
-  const cutoff = Date.now() - GUEST_UPLOAD_RESERVATION_TTL_MS;
-  const active = activeGuestAttachmentSql("a");
-  // The union of {account} and {guest} rows equals the exact post-import totals;
-  // evaluate the full quota block once in the batch pre-check gate under the
-  // quota:tutor-account advisory lock before running any transfer UPDATE.
-  const accountThreadPredicate = `((t.quota_tier = ? AND t.quota_account = ?) OR (t.quota_tier = ? AND t.quota_account IN (${slots})))`;
-  const accountThreadValues = ["tutor-account", accountScope, "guest", ...owners];
-  const globalThreadPredicate = `(t.quota_tier = ? OR (t.quota_tier = ? AND t.quota_account IN (${slots})))`;
-  const globalThreadValues = ["tutor-account", "guest", ...owners];
-  const accountAttachmentPredicate = `((a.quota_tier = ? AND a.quota_account = ?) OR (a.quota_tier = ? AND a.quota_account IN (${slots})))`;
-  const accountAttachmentValues = ["tutor-account", accountScope, "guest", ...owners];
-  const globalAttachmentPredicate = `(a.quota_tier = ? OR (a.quota_tier = ? AND a.quota_account IN (${slots})))`;
-  const globalAttachmentValues = ["tutor-account", "guest", ...owners];
-  const quotaClauses: string[] = [];
-  const quotaArgs: unknown[] = [];
-
-  quotaClauses.push(`(SELECT COUNT(*) FROM chat_threads t WHERE ${accountThreadPredicate}) <= ?`);
-  quotaArgs.push(...accountThreadValues, policy.maxThreads);
-  quotaClauses.push(`(SELECT COUNT(*) FROM chat_threads t WHERE ${globalThreadPredicate}) <= ?`);
-  quotaArgs.push(...globalThreadValues, policy.maxGlobalThreads);
-
-  quotaClauses.push(`(SELECT COUNT(*) FROM chat_skills t WHERE ${accountThreadPredicate}) <= ?`);
-  quotaArgs.push(...accountThreadValues, policy.maxSkills);
-  quotaClauses.push(`(SELECT COUNT(*) FROM chat_skills t WHERE ${globalThreadPredicate}) <= ?`);
-  quotaArgs.push(...globalThreadValues, policy.maxGlobalSkills);
-
-  quotaClauses.push(`(SELECT COUNT(*) FROM chat_attachments a WHERE ${accountAttachmentPredicate} AND ${active}) <= ?`);
-  quotaArgs.push(...accountAttachmentValues, cutoff, cutoff, cutoff, policy.maxFiles);
-  quotaClauses.push(`(SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE ${accountAttachmentPredicate} AND ${active}) <= ?`);
-  quotaArgs.push(...accountAttachmentValues, cutoff, cutoff, cutoff, policy.maxOwnerBytes);
-  quotaClauses.push(`(SELECT COUNT(*) FROM chat_attachments a WHERE ${globalAttachmentPredicate} AND ${active}) <= ?`);
-  quotaArgs.push(...globalAttachmentValues, cutoff, cutoff, cutoff, policy.maxGlobalFiles!);
-  quotaClauses.push(`(SELECT COALESCE(SUM(a.size),0) FROM chat_attachments a WHERE ${globalAttachmentPredicate} AND ${active}) <= ?`);
-  quotaArgs.push(...globalAttachmentValues, cutoff, cutoff, cutoff, policy.maxGlobalBytes);
-
-  quotaClauses.push(`(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${accountThreadPredicate}) <= ?`);
-  quotaArgs.push(...accountThreadValues, policy.maxMessages);
-  quotaClauses.push(`(${transcriptCharsSql(accountThreadPredicate, accountThreadValues, undefined, quotaArgs)}) <= ?`);
-  quotaArgs.push(policy.maxTranscriptChars);
-  quotaClauses.push(`(SELECT COUNT(*) FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${globalThreadPredicate}) <= ?`);
-  quotaArgs.push(...globalThreadValues, policy.maxGlobalMessages);
-  quotaClauses.push(`(${transcriptCharsSql(globalThreadPredicate, globalThreadValues, undefined, quotaArgs)}) <= ?`);
-  quotaArgs.push(policy.maxGlobalTranscriptChars);
-
-  quotaClauses.push(`(SELECT COUNT(*) FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${accountAttachmentPredicate}) <= ?`);
-  quotaArgs.push(...accountAttachmentValues, policy.maxChunks);
-  quotaClauses.push(`(SELECT COALESCE(SUM(length(c.content)),0) FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${accountAttachmentPredicate}) <= ?`);
-  quotaArgs.push(...accountAttachmentValues, policy.maxChunkChars);
-  quotaClauses.push(`(SELECT COUNT(*) FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${globalAttachmentPredicate}) <= ?`);
-  quotaArgs.push(...globalAttachmentValues, policy.maxGlobalChunks);
-  quotaClauses.push(`(SELECT COALESCE(SUM(length(c.content)),0) FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${globalAttachmentPredicate}) <= ?`);
-  quotaArgs.push(...globalAttachmentValues, policy.maxGlobalChunkChars);
-
-  const quotaWhere = quotaClauses.join(" AND ");
-
-  // One atomic transfer, keeping thread IDs, quiz results and files together.
-  // Rename conflicting skills without changing the IDs referenced by threads.
-  const statements = [
-    guestQuotaLock("quota:tutor-account"),
-    quotaBatchGate(
-      database.prepare(`SELECT 1 AS ok WHERE ${quotaWhere}`).bind(...quotaArgs),
-    ),
-    ...transfers.map(({ from, to }) => database.prepare(`
-      UPDATE chat_skills SET owner_id=?, slug=CASE WHEN slug IN
-        (SELECT slug FROM chat_skills WHERE owner_id=?) THEN 'g-' || id ELSE slug END
-      WHERE owner_id=?`).bind(to, to, from)),
-  ];
-  const skillsStart = 2;
-  const threadsIdx = skillsStart + transfers.length;
-  const mapping = transfers.map(() => "WHEN ? THEN ?").join(" ");
-  for (const table of ["chat_threads", "chat_runs", "chat_quizzes", "chat_quiz_attempts", "chat_checkpoints", "chat_attachments"]) {
-    const column = table === "chat_attachments" ? "user_id" : "owner_id";
-    statements.push(database.prepare(`UPDATE ${table} SET ${column}=CASE ${column} ${mapping} END
-      WHERE ${column} IN (${slots})`).bind(...transfers.flatMap(({ from, to }) => [from, to]), ...owners));
-  }
-  const results = await database.batch(statements);
-  const skills = results.slice(skillsStart, threadsIdx).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
-  const threads = results[threadsIdx]?.meta?.changes ?? 0;
-  const other = results.slice(threadsIdx + 1).reduce((sum, result) => sum + (result.meta?.changes ?? 0), 0);
-  const imported = threads + skills + other;
-  if (imported === 0) {
-    const remaining = await database.prepare(`SELECT 1 AS found FROM chat_threads WHERE owner_id IN (${slots})
-      UNION ALL SELECT 1 FROM chat_skills WHERE owner_id IN (${slots}) LIMIT 1`)
-      .bind(...owners, ...owners).first();
-    if (remaining) {
+  const { data, error } = await database().rpc("study_import_tutor_threads", {
+    p_guest_owners: transfers.map(({ from }) => from),
+    p_account_owners: transfers.map(({ to }) => to),
+    p_account_scope: accountScope,
+    p_now: Date.now(),
+    p_busy_window_ms: TUTOR_IMPORT_BUSY_WINDOW_MS,
+    p_upload_reservation_ttl_ms: GUEST_UPLOAD_RESERVATION_TTL_MS,
+    p_limits: {
+      max_threads: policy.maxThreads,
+      max_global_threads: policy.maxGlobalThreads,
+      max_skills: policy.maxSkills,
+      max_global_skills: policy.maxGlobalSkills,
+      max_files: policy.maxFiles,
+      max_owner_bytes: policy.maxOwnerBytes,
+      max_global_files: policy.maxGlobalFiles,
+      max_global_bytes: policy.maxGlobalBytes,
+      max_messages: policy.maxMessages,
+      max_transcript_chars: policy.maxTranscriptChars,
+      max_global_messages: policy.maxGlobalMessages,
+      max_global_transcript_chars: policy.maxGlobalTranscriptChars,
+      max_chunks: policy.maxChunks,
+      max_chunk_chars: policy.maxChunkChars,
+      max_global_chunks: policy.maxGlobalChunks,
+      max_global_chunk_chars: policy.maxGlobalChunkChars,
+    },
+  });
+  if (error) {
+    const message = error.message ?? "";
+    if (message.includes("TUTOR_IMPORT_BUSY")) {
+      throw new FinalsError("Finish the guest response before syncing Tutor chats.", 409, {
+        "Retry-After": "3",
+      });
+    }
+    if (message.includes("TUTOR_IMPORT_QUOTA_EXCEEDED")) {
       throw new FinalsError(
         "Tutor Chat account limit reached. Delete old threads, skills, or files before importing guest chats.",
         409,
       );
     }
+    console.error("study_import_tutor_threads", error.code);
+    throw Error(message || "Tutor import failed.");
   }
+  const result = data as { threads?: unknown; skills?: unknown; imported?: unknown } | null;
+  const threads = typeof result?.threads === "number" && Number.isFinite(result.threads) ? result.threads : 0;
+  const skills = typeof result?.skills === "number" && Number.isFinite(result.skills) ? result.skills : 0;
+  const imported = typeof result?.imported === "number" && Number.isFinite(result.imported) ? result.imported : threads + skills;
   return { threads, skills, imported };
 }

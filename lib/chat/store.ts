@@ -323,17 +323,18 @@ export async function deleteThread(owner: string, id: string) {
       "Stop the active response before deleting this chat.",
       409,
     );
-  const cutoff = Date.now() - UPLOAD_LEASE_MS;
+  const deletingReservedAt = Date.now();
+  const cutoff = deletingReservedAt - UPLOAD_LEASE_MS;
   const reserved = await db()
     .prepare(
-      `UPDATE chat_threads SET active_run_id='deleting' WHERE id=? AND owner_id=?
+      `UPDATE chat_threads SET active_run_id='deleting', updated_at=? WHERE id=? AND owner_id=?
      AND active_run_id IS NULL
      AND NOT EXISTS (SELECT 1 FROM chat_attachments a LEFT JOIN chat_upload_sessions s ON s.attachment_id=a.id
        WHERE a.thread_id=chat_threads.id AND a.status='uploading'
          AND ((s.state IS NULL AND a.created_at >= ?) OR (s.state NOT IN ('open','complete') AND s.lease_at >= ?)))
      RETURNING id`,
     )
-    .bind(id, owner, cutoff, cutoff)
+    .bind(deletingReservedAt, id, owner, cutoff, cutoff)
     .first();
   if (!reserved && thread.activeRunId !== "deleting")
     throw new FinalsError("The chat is busy.", 409);

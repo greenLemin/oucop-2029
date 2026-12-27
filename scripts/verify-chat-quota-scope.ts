@@ -48,6 +48,7 @@ const migrationPaths = [
   "supabase/migrations/202612180007_ai_admission_and_study_batch.sql",
   "supabase/migrations/202612180021_scoped_study_batch_locks_and_rate_rpc.sql",
   "supabase/migrations/202612180023_chat_quota_scope_and_batch_gate.sql",
+  "supabase/migrations/202612180024_study_import_tutor_threads_rpc.sql",
 ];
 for (const rel of migrationPaths) {
   await pg.exec(await readFile(path.join(root, rel), "utf8"));
@@ -202,6 +203,7 @@ type BatchCall = {
   gate?: { query: string; args: unknown[] };
 };
 const batchCalls: BatchCall[] = [];
+const importRpcCalls: Array<Record<string, unknown>> = [];
 const originalFetch = globalThis.fetch;
 
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -216,6 +218,33 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
           JSON.stringify(body.statements ?? []),
           body.lock_keys ?? null,
           body.gate ? JSON.stringify(body.gate) : null,
+        ],
+      );
+      return new Response(JSON.stringify(res.rows[0].out), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    } catch (error) {
+      return new Response(
+        JSON.stringify({ message: error instanceof Error ? error.message : String(error), code: "P0001" }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      );
+    }
+  }
+  if (url.endsWith("/rest/v1/rpc/study_import_tutor_threads")) {
+    const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    importRpcCalls.push(body);
+    try {
+      const res = await pg.query<{ out: unknown }>(
+        "select public.study_import_tutor_threads($1::text[], $2::text[], $3::text, $4::bigint, $5::bigint, $6::bigint, $7::jsonb) as out",
+        [
+          body.p_guest_owners,
+          body.p_account_owners,
+          body.p_account_scope,
+          body.p_now,
+          body.p_busy_window_ms,
+          body.p_upload_reservation_ttl_ms,
+          JSON.stringify(body.p_limits),
         ],
       );
       return new Response(JSON.stringify(res.rows[0].out), {
@@ -317,7 +346,7 @@ for (const stmt of batchCalls[0].statements) {
   );
 }
 
-// 3b. Verify importTutorThreads uses single batch gate (22 aggregate subqueries once instead of 264)
+// 3b. Verify importTutorThreads uses dedicated study_import_tutor_threads RPC (1 RPC call, 0 study_batch calls)
 const guestId = "guest-gate-1";
 const guestOwner = `tutor:pharmacokinetics:guest:${guestId}`;
 await pg.query(
@@ -330,27 +359,12 @@ await pg.query(
 );
 
 batchCalls.length = 0;
+importRpcCalls.length = 0;
 const imported = await importTutorThreads(guestId, "student-gate");
 assert.equal(imported.threads, 1, "importTutorThreads must transfer 1 guest thread");
 assert.equal(imported.skills, 1, "importTutorThreads must transfer 1 guest skill");
-
-const importBatch = batchCalls.find((call) => call.lock_keys?.includes("quota:tutor-account"));
-assert.ok(importBatch, "importTutorThreads must issue a locked study_batch call");
-assert.ok(importBatch.gate, "importTutorThreads must pass a single batch gate");
-const importGateAggregates = (
-  importBatch.gate.query.match(/\bSELECT\s+(?:COUNT\(\*\)|COALESCE\(SUM\()/gi) ?? []
-).length;
-assert.equal(
-  importGateAggregates,
-  22,
-  `importTutorThreads gate must evaluate 22 aggregate subqueries once, got ${importGateAggregates}`,
-);
-for (const stmt of importBatch.statements) {
-  assert.ok(
-    !/\bSELECT\s+(?:COUNT\(\*\)|COALESCE\(SUM\()/i.test(stmt.query),
-    `importTutorThreads UPDATE must not repeat quota subqueries: ${stmt.query}`,
-  );
-}
+assert.equal(batchCalls.length, 0, "importTutorThreads must not issue study_batch calls");
+assert.equal(importRpcCalls.length, 1, "importTutorThreads must issue 1 study_import_tutor_threads RPC call");
 
 // Verify generated columns updated automatically after owner_id transfer
 const transferred = await pg.query<{ owner_id: string; quota_tier: string; quota_account: string }>(
