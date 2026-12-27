@@ -74,7 +74,7 @@ await pg.exec(summaryJsonMigration);
 await pg.exec(scopedBatchMigration);
 await pg.exec(dedupJsonMigration);
 
-// Wire global fetch so @supabase/supabase-js + trackedFetch hit PGlite's real public.study_batch
+// Wire global fetch so @supabase/postgrest-js + trackedFetch hit PGlite's real public.study_batch
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
