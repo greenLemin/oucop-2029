@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { findCourse } from "@/lib/finals/catalog";
 import { validateSettings } from "@/lib/finals/custom-generator";
-import type { BuildState } from "@/lib/finals/custom-store";
+import { serializeSummary, type BuildState } from "@/lib/finals/custom-store";
 import { gradeAnswer, sanitizeAnswer } from "@/lib/finals/answers";
 import { db, errorResponse, FinalsError, json, requireApiUser } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
@@ -56,12 +56,13 @@ export async function POST(request: Request) {
     const id = await importId(user.userId, canonicalToken);
     const state: BuildState = { settings: artifact.settings, questions: artifact.questions, stalls: 0, issue: null };
     const serialized = JSON.stringify(state);
+    const summaryJson = serializeSummary(state);
     const database = db();
     type StoredExam = { user_id: string; course: string; title: string; status: string; state: string };
     const [, examResult] = await database.batch<StoredExam>([
-      database.prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,updated_at)
-        VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-        .bind(id, user.userId, catalog.id, artifact.title, "ready", serialized, Date.now()),
+      database.prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,summary_json,updated_at)
+        VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
+        .bind(id, user.userId, catalog.id, artifact.title, "ready", serialized, summaryJson, Date.now()),
       database.prepare("SELECT user_id,course,title,status,state FROM finals_custom_exams WHERE id=?")
         .bind(id),
     ]);
