@@ -43,6 +43,7 @@ import {
 } from "../lib/finals/guest-store";
 import type { GuestAttemptSummary, GuestReadinessProjection, GuestRecord, GuestReviewFlagRecord, GuestReviewItem } from "../lib/finals/guest-store";
 import type { Answer, Objective, Question } from "../lib/finals/types";
+import { computeObjectiveCoverage } from "../lib/finals/objective-coverage";
 import type { StudyItem } from "../lib/finals/study-items";
 import { dueDrillTitle } from "../lib/finals/review-constants";
 import { planRetryDrillWaves } from "../components/finals/GuestMerge";
@@ -2894,6 +2895,232 @@ function pause() {
     },
     "readData uses custom guest fallback for structured JSON error with empty error string",
   );
+}
+
+// 14. Shared objective coverage: deduplication, newest-first override, blank answers, unsubmitted study checks, duplicate objectiveIds, and stale exclusion.
+{
+  const fake = createFakeIndexedDB();
+  installFakeIndexedDB(fake);
+  try {
+    const objA = course.data.objectives[0]!;
+    const objB = course.data.objectives[1]!;
+    const qBase = all.find((item) => Boolean(item.answer) && item.options.length >= 2)!;
+    const correctChoice = qBase.answer!;
+    const wrongChoice = (["A", "B", "C", "D"] as const).find((c) => c !== correctChoice)!;
+
+    const qRepeated: Question = { ...qBase, id: "cov-q-repeated", objectiveIds: [objA.id, objA.id] };
+    const qBlankOnly: Question = { ...qBase, id: "cov-q-blank", objectiveIds: [objA.id] };
+    const qStudyChecked: Question = { ...qBase, id: "cov-q-study-checked", objectiveIds: [objB.id] };
+    const qTieBreak: Question = { ...qBase, id: "cov-q-tie", objectiveIds: [objB.id] };
+    const qStale: Question = { ...qBase, id: "cov-q-stale", objectiveIds: [objB.id] };
+
+    const t1 = Date.now() - 60_000;
+    const t2 = Date.now() - 30_000;
+    const t3 = Date.now() - 10_000;
+
+    // Older attempt misses qRepeated and leaves qBlankOnly blank.
+    const olderMiss: GuestRecord = {
+      id: "cov-attempt-1", course: course.id, version: null, kind: "drill", title: "Older drill", mode: "exam",
+      createdAt: t1 - 1000, updatedAt: t1, deadline: null, submittedAt: t1,
+      answers: { [qRepeated.id]: wrongChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qRepeated, qBlankOnly],
+    };
+    // Newer attempt answers qRepeated correctly (overrides older miss) and still leaves qBlankOnly blank.
+    const newerHit: GuestRecord = {
+      id: "cov-attempt-2", course: course.id, version: null, kind: "drill", title: "Newer drill", mode: "exam",
+      createdAt: t2 - 1000, updatedAt: t2, deadline: null, submittedAt: t2,
+      answers: { [qRepeated.id]: correctChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qRepeated, qBlankOnly],
+    };
+    // Even newer attempt includes qRepeated again but leaves it blank: must NOT erase newerHit's complete answer.
+    const newestBlank: GuestRecord = {
+      id: "cov-attempt-3", course: course.id, version: null, kind: "drill", title: "Newest blank drill", mode: "exam",
+      createdAt: t3 - 1000, updatedAt: t3, deadline: null, submittedAt: t3,
+      answers: {}, flags: [], checked: [], cursor: 0,
+      questions: [qRepeated],
+    };
+    // Same-timestamp tie-breaking: id DESC ("cov-tie-b" wins over "cov-tie-a"), matching SQL ORDER BY submitted_at DESC, id DESC.
+    const tieOlderId: GuestRecord = {
+      id: "cov-tie-a", course: course.id, version: null, kind: "drill", title: "Tie A", mode: "exam",
+      createdAt: t2 - 500, updatedAt: t2, deadline: null, submittedAt: t2,
+      answers: { [qTieBreak.id]: wrongChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qTieBreak],
+    };
+    const tieNewerId: GuestRecord = {
+      id: "cov-tie-b", course: course.id, version: null, kind: "drill", title: "Tie B", mode: "exam",
+      createdAt: t2 - 500, updatedAt: t2, deadline: null, submittedAt: t2,
+      answers: { [qTieBreak.id]: correctChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qTieBreak],
+    };
+    // Unsubmitted study draft with a checked item: must NOT affect coverage, MUST remain in tutor contexts.
+    const unsubmittedStudy: GuestRecord = {
+      id: "cov-study-draft", course: course.id, version: null, kind: "drill", title: "Study draft", mode: "study",
+      createdAt: t3, updatedAt: t3, deadline: null, submittedAt: null,
+      answers: { [qStudyChecked.id]: wrongChoice }, flags: [], checked: [qStudyChecked.id], cursor: 0,
+      questions: [qStudyChecked],
+    };
+    // Stale premade attempt whose bank cannot be verified against current revisions: must remain excluded from coverage.
+    const stalePremade: GuestRecord = {
+      id: "cov-stale-premade", course: course.id, version: "V1", kind: "premade", title: "Stale V1", mode: "exam",
+      createdAt: t2, updatedAt: t2, deadline: null, submittedAt: t2,
+      answers: { [qStale.id]: correctChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qStale], bankRevision: "stale-rev",
+    };
+
+    const emptyBanks = { revisions: null, load: async () => { throw new Error("unavailable"); } };
+    await guestDashboard(course.id, course.data.objectives, emptyBanks);
+    await putRaw(fake, "attempts", [
+      olderMiss, newerHit, newestBlank, tieOlderId, tieNewerId, unsubmittedStudy, stalePremade,
+    ] as unknown as Record<string, unknown>[]);
+
+    const dash = await guestDashboard(course.id, course.data.objectives, emptyBanks);
+
+    const covA = dash.coverage.find((entry) => entry.id === objA.id);
+    const covB = dash.coverage.find((entry) => entry.id === objB.id);
+    assert.ok(covA && covB, "guestDashboard returns coverage for all course objectives");
+    assert.equal(dash.coverage.length, course.data.objectives.length, "coverage length matches course objectives");
+    assert.equal(dash.staleCount, 1, "stale premade attempt is counted as stale");
+
+    // objA: qRepeated counted once (deduplicated across 3 attempts and duplicate objectiveIds) as correct; qBlankOnly excluded.
+    assert.equal(covA.answered, 1, "repeated question counts once and blank submitted question is excluded");
+    assert.equal(covA.correct, 1, "newer hit overrides older miss and newer blank does not erase it");
+
+    // objB: qTieBreak counted once as correct (id DESC tie-breaker); unsubmitted checked qStudyChecked and stale qStale excluded.
+    assert.equal(covB.answered, 1, "unsubmitted checked study item and stale premade attempt are excluded from coverage");
+    assert.equal(covB.correct, 1, "same-timestamp tie-breaker uses attempt id DESC matching signed-in SQL");
+
+    // Tutor contexts still see the unsubmitted checked study item.
+    const studyCtx = dash.contexts.find((ctx) => ctx.id === unsubmittedStudy.id);
+    assert.ok(studyCtx && studyCtx.questions.some((q) => q.id === qStudyChecked.id),
+      "tutorContexts preserves unsubmitted checked study items for Tutor");
+
+    // Order-independence and direct parity with shared pure helper.
+    const directForward = computeObjectiveCoverage(course.data.objectives, [
+      olderMiss, newerHit, newestBlank, tieOlderId, tieNewerId, unsubmittedStudy,
+    ]);
+    const directReversed = computeObjectiveCoverage(course.data.objectives, [
+      unsubmittedStudy, tieNewerId, tieOlderId, newestBlank, newerHit, olderMiss,
+    ]);
+    assert.deepEqual(directForward, dash.coverage, "guestDashboard coverage matches computeObjectiveCoverage");
+    assert.deepEqual(directReversed, directForward, "computeObjectiveCoverage is independent of input array order");
+  } finally {
+    restoreIndexedDB();
+  }
+}
+// 15. Due review filter across URL state, ReviewQueuePanel, GuestPractice, Exam return links, and course page focusContext.
+{
+  const day = 86_400_000;
+  const qs = all.filter((item) => Boolean(item.answer)).slice(0, 4);
+  assert.equal(qs.length, 4, "four MC questions available for due-filter verification");
+  const wrong = (q: Question) => (q.answer === "A" ? "B" : "A");
+  const t0 = 1_700_000_000_000;
+  const now = t0 + 4 * day;
+
+  const historyRecords: GuestRecord[] = [
+    // Initial miss on qs[0], qs[1], qs[2]; correct on qs[3]
+    {
+      id: "due-filter-attempt-1",
+      course: course.id,
+      version: null,
+      kind: "drill",
+      title: "Quick drill",
+      mode: "study",
+      createdAt: t0,
+      updatedAt: t0,
+      deadline: null,
+      submittedAt: t0,
+      answers: {
+        [qs[0].id]: wrong(qs[0]), // missed at t0 -> due at t0 + 1d (<= now, due)
+        [qs[1].id]: wrong(qs[1]), // missed at t0, then answered correctly at t0 + 1d -> due at t0 + 4d (<= now, due-only!)
+        [qs[2].id]: wrong(qs[2]), // missed at t0, then answered correctly & flagged at t0 + 2d -> due at t0 + 5d (> now, flagged + not due)
+      },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [qs[0], qs[1], qs[2]],
+    },
+    // Second attempt: qs[1] answered correctly at t0 + 1d -> streak 1 -> due at t0 + 4d (due-only at now!)
+    {
+      id: "due-filter-attempt-2",
+      course: course.id,
+      version: null,
+      kind: "drill",
+      title: "Review drill",
+      mode: "study",
+      createdAt: t0 + day,
+      updatedAt: t0 + day,
+      deadline: null,
+      submittedAt: t0 + day,
+      answers: {
+        [qs[1].id]: qs[1].answer!,
+      },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      questions: [qs[1]],
+    },
+    // Third attempt: qs[2] answered correctly & flagged at t0 + 2d -> streak 1 -> due at t0 + 5d (> now, flagged + not due)
+    {
+      id: "due-filter-attempt-3",
+      course: course.id,
+      version: null,
+      kind: "drill",
+      title: "Quick drill",
+      mode: "study",
+      createdAt: t0 + 2 * day,
+      updatedAt: t0 + 2 * day,
+      deadline: null,
+      submittedAt: t0 + 2 * day,
+      answers: {
+        [qs[2].id]: qs[2].answer!,
+      },
+      flags: [qs[2].id],
+      checked: [],
+      cursor: 0,
+      questions: [qs[2]],
+    },
+  ];
+  const computed = computeGuestReviewItems(historyRecords, new Set([qs[2].id]), now);
+  const dueOnly = computed.find((item) => item.question.id === qs[1].id);
+  assert.ok(dueOnly, "guest review queue includes due-only spaced-repetition question");
+  assert.equal(dueOnly.missed, false, "due-only item is not missed");
+  assert.equal(dueOnly.flagged, false, "due-only item is not flagged");
+  assert.ok(dueOnly.dueAt !== undefined && dueOnly.dueAt <= now, "due-only item is due at reviewClock");
+
+  const flaggedNotDue = computed.find((item) => item.question.id === qs[2].id);
+  assert.ok(flaggedNotDue, "guest review queue includes flagged question not yet due");
+  assert.equal(flaggedNotDue.flagged, true, "flagged item is marked flagged");
+  assert.ok(flaggedNotDue.dueAt === undefined || flaggedNotDue.dueAt > now, "recently flagged correct item is not yet due");
+
+  const dueFiltered = computed.filter((item) => item.dueAt !== undefined && item.dueAt <= now);
+  const dueIds = new Set(dueFiltered.map((item) => item.question.id));
+  assert.ok(dueIds.has(qs[0].id), "due filter includes missed+due item");
+  assert.ok(dueIds.has(qs[1].id), "due filter includes due-only item");
+  assert.ok(!dueIds.has(qs[2].id), "due filter excludes flagged item whose dueAt is in the future");
+
+  const reviewNavSource = readFileSync("components/finals/ReviewNavigation.tsx", "utf8");
+  assert.match(reviewNavSource, /export type ReviewFilter = "all" \| "missed" \| "flagged" \| "due";/, "ReviewFilter includes 'due'");
+  assert.match(reviewNavSource, /f === "missed" \|\| f === "flagged" \|\| f === "due" \? f : "all"/, "useReviewNavigation preserves ?filter=due");
+
+  const reviewPanelSource = readFileSync("components/finals/ReviewQueuePanel.tsx", "utf8");
+  assert.equal((reviewPanelSource.match(/\["due", "Due"\]/g) ?? []).length, 2, "ReviewQueuePanel renders Due chip in both loading and loaded states");
+  assert.match(reviewPanelSource, /filter === "due" && item\.dueAt !== undefined && item\.dueAt <= reviewClock/, "ReviewQueuePanel filters due items using reviewClock");
+  assert.doesNotMatch(reviewPanelSource, /reviewClock === 0\s*\?\s*dueCount/, "ReviewQueuePanel Due chip count uses the same predicate as the filtered list");
+  assert.equal((reviewPanelSource.match(/item\.dueAt !== undefined && item\.dueAt <= reviewClock/g) ?? []).length, 3, "ReviewQueuePanel uses the same due predicate for filtering, chip counts, and row badges");
+
+  const guestPracticeSource = readFileSync("components/finals/GuestPractice.tsx", "utf8");
+  assert.ok(
+    guestPracticeSource.indexOf("const [reviewClock, setReviewClock] = useState(0);") <
+      guestPracticeSource.indexOf("const filteredReview ="),
+    "GuestPractice declares reviewClock before filteredReview",
+  );
+  assert.match(guestPracticeSource, /filter === "due" && dueAt !== undefined && dueAt <= reviewClock/, "GuestPractice filters queued review drills when filter === 'due'");
+
+  const examSource = readFileSync("components/finals/Exam.tsx", "utf8");
+  assert.match(examSource, /\["all", "missed", "flagged", "due"\]\.includes\(params\.get\("filter"\) \|\| ""\)/, "Exam returnFilter preserves filter=due");
+
+  const coursePageSource = readFileSync("app/courses/[course]/page.tsx", "utf8");
+  assert.match(coursePageSource, /\["missed", "flagged", "due"\]\.includes\(get\("filter"\) \?\? ""\)/, "Course page focusContext.href preserves filter=due");
 }
 
 console.log("Guest quick-drill and calculation checks passed.");

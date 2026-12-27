@@ -4,6 +4,7 @@ import type { CalculationImportItem } from "./calculation-templates";
 import type { GuestDrillExportRecord } from "./guest-drill-contract";
 import { guestBankDigest, type GuestBank } from "./guest-practice";
 import { isGuestDraftContinuationExpired } from "./guest-merge";
+import { computeObjectiveCoverage } from "./objective-coverage";
 import { versionTitle } from "./premade";
 import { dueDrillTitle } from "./review-constants";
 
@@ -42,7 +43,7 @@ export type GuestAIImportAttempt = {
   id: string; guestAIId: string; mode: "exam" | "study"; createdAt: number; updatedAt: number;
   deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
 };
-export type GuestAIImportBatch = { id: string; title?: string; updatedAt: number; artifact: string; attempts: GuestAIImportAttempt[] };
+export type GuestAIImportBatch = { id: string; course: string; title?: string; updatedAt: number; artifact: string; attempts: GuestAIImportAttempt[] };
 export type GuestAIDraftExport = { id: string; course: string; title: string; updatedAt: number; continuation: string };
 export type GuestTutorChat = { id: string; course: string; title: string; createdAt: number; updatedAt: number; messages: import("./types").TutorMessage[] };
 export type GuestTutorAttemptContext = { id: string; title: string; mode: "exam" | "study"; version: string | null; guestAIId?: string;
@@ -841,6 +842,14 @@ export async function guestDashboard(course: string, objectives: Objective[], ba
   return {
     attempts: attempts.sort((a, b) => b.updatedAt - a.updatedAt),
     review: computeGuestReviewItemsWithCache(reconciled, resolvedFlags(submitted, flagOverrides), Date.now(), flagOverrides, graded),
+    coverage: computeObjectiveCoverage(objectives, submitted, {
+      correctFor: (attempt, index, question) => {
+        const gradedAttempt = graded.get(attempt);
+        return gradedAttempt
+          ? gradedAttempt.correctFor(index, question)
+          : gradeAnswer(question, attempt.answers[question.id]);
+      },
+    }),
     staleCount,
     contexts: tutorContexts(reconciled, objectives, undefined, graded),
   };
@@ -1581,7 +1590,7 @@ function buildGuestAIImports(aiRecords: GuestAIRecord[], attempts: GuestRecord[]
         checked: overlaid.checked, cursor: overlaid.cursor,
       };
     });
-    return [{ id: record.id, title: record.title, updatedAt: record.updatedAt, artifact: record.artifact, attempts: linked }];
+    return [{ id: record.id, course: record.course, title: record.title, updatedAt: record.updatedAt, artifact: record.artifact, attempts: linked }];
   });
 }
 function buildGuestAIDrafts(records: GuestAIRecord[], now = Date.now()): GuestAIDraftExport[] {

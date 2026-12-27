@@ -5,7 +5,8 @@ import { useStudy } from "./useStudy";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Attempt, Objective, PracticeFormat, Question } from "@/lib/finals/types";
 import type { CustomSettings } from "@/lib/finals/custom-types";
-import type { GuestAttemptSummary, GuestBanks, GuestReviewItem, GuestTutorAttemptContext } from "@/lib/finals/guest-store";
+import type { GuestAttemptSummary, GuestBanks, GuestReviewItem } from "@/lib/finals/guest-store";
+import type { ObjectiveCoverageSummary } from "@/lib/finals/objective-coverage";
 import { markLocalGuestDataPresent } from "@/lib/finals/guest-merge";
 import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
 import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
@@ -116,7 +117,7 @@ export function GuestPractice({
   const [loadingHistory, setLoadingHistory] = useState(true);
   const [history, setHistory] = useState<GuestAttemptSummary[]>([]);
   const [reviewItems, setReviewItems] = useState<GuestReviewItem[]>([]);
-  const [contexts, setContexts] = useState<GuestTutorAttemptContext[]>([]);
+  const [coverage, setCoverage] = useState<ObjectiveCoverageSummary[]>([]);
   const [staleReviewCount, setStaleReviewCount] = useState(0);
   const [staleDismissed, setStaleDismissed] = useState(false);
   const [dashboardRetry, setDashboardRetry] = useState(0);
@@ -172,7 +173,6 @@ export function GuestPractice({
   const handleGuestAIRenamed = useCallback((guestAIId: string, nextTitle: string) => {
     setHistory((current) => current.map((item) => item.guestAIId === guestAIId ? { ...item, title: nextTitle } : item));
     setUnfinished((current) => current?.guestAIId === guestAIId ? { ...current, title: nextTitle } : current);
-    setContexts((current) => current.map((item) => item.guestAIId === guestAIId ? { ...item, title: nextTitle } : item));
   }, []);
 
   const chooseSection = useCallback((next: Section) => {
@@ -204,13 +204,13 @@ export function GuestPractice({
     if (selectedId) return;
     let active = true;
     const refresh = () => {
-      void guestDashboard(course, objectives, currentBanks).then(({ attempts, review, contexts, staleCount }) => {
+      void guestDashboard(course, objectives, currentBanks).then(({ attempts, review, coverage, staleCount }) => {
         if (!active) return;
         setHistory(attempts);
         setUnfinished(attempts.find(item => !item.submittedAt && (!item.deadline || item.deadline > Date.now())));
         setReviewItems(review);
         setStaleReviewCount(staleCount);
-        setContexts(contexts);
+        setCoverage(coverage);
         setError((current) => current?.retry.kind === "dashboard" ? undefined : current);
       }).catch(() => {
         if (active) setError({
@@ -288,7 +288,15 @@ export function GuestPractice({
       },
       { kind: "calculation-drill" });
   };
-  const filteredReview = reviewItems.filter(({ missed, flagged }) => filter === "all" || (filter === "missed" ? missed : flagged));
+  const [reviewClock, setReviewClock] = useState(0);
+  useEffect(() => { const refresh = () => setReviewClock(Date.now()); const timer = window.setInterval(refresh, 60000); const initial = window.setTimeout(refresh, 0); return () => { window.clearTimeout(initial); window.clearInterval(timer); }; }, []);
+  const filteredReview = reviewItems.filter(
+    ({ missed, flagged, dueAt }) =>
+      filter === "all" ||
+      (filter === "missed" && missed) ||
+      (filter === "flagged" && flagged) ||
+      (filter === "due" && dueAt !== undefined && dueAt <= reviewClock),
+  );
   const reviewQueueRows = useMemo<ReviewQueueRow[]>(
     () =>
       reviewItems.map((item) => {
@@ -308,22 +316,18 @@ export function GuestPractice({
     [course, reviewItems],
   );
   const objectiveCoverage = useMemo(() => {
-    const totals = new Map<string, { answered: number; correct: number }>();
-    for (const ctx of contexts) {
-      for (const entry of ctx.objectives) {
-        const current = totals.get(entry.id) ?? { answered: 0, correct: 0 };
-        current.answered += entry.total;
-        current.correct += entry.correct;
-        totals.set(entry.id, current);
-      }
-    }
+    const byId = new Map(coverage.map((entry) => [entry.id, entry]));
+    const drillable = new Set(drillableIds);
     return objectives.map((objective) => {
-      const stats = totals.get(objective.id) ?? { answered: 0, correct: 0 };
-      return { ...objective, ...stats, drillAvailable: drillableIds.includes(objective.id) };
+      const stats = byId.get(objective.id);
+      return {
+        ...objective,
+        answered: stats?.answered ?? 0,
+        correct: stats?.correct ?? 0,
+        drillAvailable: drillable.has(objective.id),
+      };
     });
-  }, [contexts, drillableIds, objectives]);
-  const [reviewClock, setReviewClock] = useState(0);
-  useEffect(() => { const refresh = () => setReviewClock(Date.now()); const timer = window.setInterval(refresh, 60000); const initial = window.setTimeout(refresh, 0); return () => { window.clearTimeout(initial); window.clearInterval(timer); }; }, []);
+  }, [coverage, drillableIds, objectives]);
   const dueItems = reviewItems
     .filter((i) => i.dueAt !== undefined && i.dueAt <= reviewClock)
     .sort((a, b) => (a.dueAt ?? 0) - (b.dueAt ?? 0) || a.question.id.localeCompare(b.question.id));
