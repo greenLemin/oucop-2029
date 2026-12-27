@@ -27,7 +27,9 @@ export function selectGuestDrillQuestions(exams: Record<string, Question[]>, dri
     .sort((a, b) => a.rank - b.rank || a.tie - b.tie).slice(0, 10).map(({ question }) => question);
 }
 
+export const guestDrillRevisionKey = "drills";
 export type GuestBank = { version: string; revision: string; questions: Question[] };
+export type GuestDrillBank = { revision: string; questions: Question[] };
 
 export async function guestBankDigest(questions: Question[]) {
   const bytes = new TextEncoder().encode(JSON.stringify(questions));

@@ -9,7 +9,7 @@ import type { GuestAttemptSummary, GuestBanks, GuestReviewItem } from "@/lib/fin
 import type { ObjectiveCoverageSummary } from "@/lib/finals/objective-coverage";
 import { markLocalGuestDataPresent } from "@/lib/finals/guest-merge";
 import { resolvePracticeTool, type CoursePracticeCapabilities, type PracticeTool } from "@/lib/finals/practice-tool";
-import { selectGuestDrillQuestions, type GuestBank } from "@/lib/finals/guest-practice";
+import { selectGuestDrillQuestions, type GuestBank, type GuestDrillBank } from "@/lib/finals/guest-practice";
 import { Exam, type GuestExamTransport } from "./Exam";
 import { useCitationDrawer } from "./citation-drawer-context";
 import { courseApi, courseLink, parseCoursePdfHref, sourceLink } from "@/lib/finals/links";
@@ -62,6 +62,7 @@ function withAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<
 function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestBanks {
   // Only share concurrent reads. A later start should see newly published corrections.
   const pending = new Map<string, Promise<GuestBank>>();
+  let pendingDrills: Promise<GuestDrillBank> | undefined;
   return {
     revisions,
     load(version) {
@@ -75,6 +76,18 @@ function courseBanks(course: string, revisions: GuestBanks["revisions"]): GuestB
           return bank;
         }).finally(() => pending.delete(version));
       pending.set(version, request);
+      return request;
+    },
+    loadDrills() {
+      if (pendingDrills) return pendingDrills;
+      const request = fetch(courseApi(course) + "/guest-bank?pool=drills",
+        { cache: "no-store", signal: AbortSignal.timeout(15000) })
+        .then(readData<GuestDrillBank>).then(bank => {
+          if (!Array.isArray(bank.questions) || !bank.revision)
+            throw new Error("Could not load quick drills. Try again.");
+          return bank;
+        }).finally(() => { pendingDrills = undefined; });
+      pendingDrills = request;
       return request;
     },
   };
@@ -266,13 +279,18 @@ export function GuestPractice({
     } finally { setBusy(false); }
   }, [busy, course, openAttempt]);
 
-  const makeDrill = async (title: string, drillType: "catalog" | "calculation", loadQuestions: () => Question[] | Promise<Question[]>, retry: RetryAction) => {
+  const makeDrill = async (
+    title: string,
+    drillType: "catalog" | "calculation",
+    loadQuestions: () => { questions: Question[]; bankRevision?: string } | Promise<{ questions: Question[]; bankRevision?: string }>,
+    retry: RetryAction,
+  ) => {
     if (busy) return;
     setBusy(true); setError(undefined);
     try {
-      const questions = await loadQuestions();
+      const { questions, bankRevision } = await loadQuestions();
       if (!questions.length) throw new Error("No questions are available for this topic.");
-      const item = await startGuestDrill(course, title, questions, drillType);
+      const item = await startGuestDrill(course, title, questions, drillType, bankRevision);
       setError(undefined);
       openAttempt(item.id);
     } catch (cause) {
@@ -282,18 +300,20 @@ export function GuestPractice({
   const startQuickDrill = (topic: string) => {
     const title = topic === "mixed" ? "Mixed practice" : objectives.find(o => o.id === topic)?.title ?? topic;
     void makeDrill("Quick drill · " + title, "catalog", async () => {
-      const response = await fetch(courseApi(course) + "/guest-bank?pool=drills", {
-        cache: "no-store", signal: AbortSignal.timeout(15000),
-      });
-      const { questions } = await readData<{ questions: Question[] }>(response);
-      return selectGuestDrillQuestions({}, questions, objectives, topic, reviewItems);
+      const bank = await currentBanks.loadDrills!();
+      return {
+        questions: selectGuestDrillQuestions({}, bank.questions, objectives, topic, reviewItems),
+        bankRevision: bank.revision,
+      };
     }, { kind: "quick-drill", topic });
   };
   const startCalculationDrill = () => {
     void makeDrill("Calculation drill · " + (calculationFocus === "mixed" ? "Mixed calculations" : calculationFocus),
       "calculation", async () => {
         const { calculationDrill } = await import("@/lib/finals/calculation-templates");
-        return calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []);
+        return {
+          questions: calculationDrill(course, { documents: calculationDocuments, objectives }, calculationFocus, []),
+        };
       },
       { kind: "calculation-drill" });
   };

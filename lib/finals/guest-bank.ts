@@ -4,7 +4,7 @@ import { pdfObjectKey } from "./pdf-serving";
 import { examDocumentId } from "./premade";
 import { applyQuestionCorrections, loadQuestionCorrections } from "./question-grading";
 import type { CourseData, Question } from "./types";
-import { guestBankDigest } from "./guest-practice";
+import { guestBankDigest, guestDrillPool, guestDrillRevisionKey } from "./guest-practice";
 export { guestDrillPool } from "./guest-practice";
 
 // Only submitted-result navigation skips hydrating the full course bank.
@@ -60,6 +60,7 @@ export async function guestQuestions(course: string, questions: Question[], corr
 // Authored arrays are immutable for the lifetime of a Worker. Cache only a
 // digest, never a student's data or an in-flight request from another context.
 const revisions = new WeakMap<Question[], { corrections: string; digest: string }>();
+const drillRevisions = new WeakMap<CourseData, { key: string; digest: string }>();
 const noQuestions: Question[] = [];
 
 export async function guestRevisions(
@@ -68,18 +69,23 @@ export async function guestRevisions(
   versions: string[],
   preloadedCorrections?: Corrections,
 ) {
-  if (!versions.length) return {};
   if (isInactiveCourseStub(data)) {
+    if (!versions.length) return {};
     const digest = await guestBankDigest([]);
-    return Object.fromEntries(versions.map((version) => [version, digest]));
+    return {
+      ...Object.fromEntries(versions.map((version) => [version, digest])),
+      [guestDrillRevisionKey]: digest,
+    };
   }
   const [active, hydrated] = await Promise.all([
     preloadedCorrections !== undefined
       ? Promise.resolve(preloadedCorrections)
       : loadQuestionCorrections({ course, user: "" }),
-    versions.length ? hydrateCourseData(course, data) : Promise.resolve(data),
+    hydrateCourseData(course, data),
   ]);
-  return Object.fromEntries(await Promise.all(versions.map(async version => {
+  const drillPoolQuestions = guestDrillPool(hydrated, versions);
+  if (!versions.length && !drillPoolQuestions.length) return {};
+  const entries = await Promise.all(versions.map(async version => {
     const questions = hydrated.exams[version] ?? noQuestions;
     const key = active.size ? JSON.stringify(questions.map(q => active.get(q.id)?.revision)) : "";
     const cached = revisions.get(questions);
@@ -87,5 +93,19 @@ export async function guestRevisions(
     const digest = await guestBankDigest(await guestQuestions(course, questions, active));
     revisions.set(questions, { corrections: key, digest });
     return [version, digest] as const;
-  })));
+  }));
+  const drillCorrectionsKey = active.size ? JSON.stringify(drillPoolQuestions.map((q) => active.get(q.id)?.revision)) : "";
+  const drillCacheKey = `${versions.join(",")}\0${drillCorrectionsKey}`;
+  const cachedDrill = drillRevisions.get(hydrated);
+  let drillDigest: string;
+  if (cachedDrill?.key === drillCacheKey) {
+    drillDigest = cachedDrill.digest;
+  } else {
+    drillDigest = await guestBankDigest(await guestQuestions(course, drillPoolQuestions, active));
+    drillRevisions.set(hydrated, { key: drillCacheKey, digest: drillDigest });
+  }
+  return {
+    ...Object.fromEntries(entries),
+    [guestDrillRevisionKey]: drillDigest,
+  };
 }
