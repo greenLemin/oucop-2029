@@ -164,16 +164,16 @@ async function fetchExactPage(
   page: number,
   signal?: AbortSignal,
 ): Promise<PageRow | null> {
-  const { data, error } = await waitForRead(
-    database()
-      .from("pages")
-      .select("document_id,page,purpose,body")
-      .eq("course", course)
-      .eq("document_id", documentId)
-      .eq("page", page)
-      .maybeSingle(),
-    signal,
-  );
+  signal?.throwIfAborted();
+  let query = database()
+    .from("pages")
+    .select("document_id,page,purpose,body")
+    .eq("course", course)
+    .eq("document_id", documentId)
+    .eq("page", page);
+  if (signal) query = query.abortSignal(signal);
+  const { data, error } = await query.maybeSingle();
+  signal?.throwIfAborted();
   if (error) throw new FinalsError("Course index unavailable.", 503);
   if (!data || typeof data !== "object") return null;
   return normalizePageRow(data as Record<string, unknown>);
@@ -185,13 +185,14 @@ async function fetchPagesByKeys(
   signal?: AbortSignal,
 ): Promise<PageRow[]> {
   if (!keys.length) return [];
-  const { data, error } = await waitForRead(
-    database().rpc("corpus_pages_by_keys", {
-      course_id: course,
-      page_keys: keys,
-    }),
-    signal,
-  );
+  signal?.throwIfAborted();
+  let query = database().rpc("corpus_pages_by_keys", {
+    course_id: course,
+    page_keys: keys,
+  });
+  if (signal) query = query.abortSignal(signal);
+  const { data, error } = await query;
+  signal?.throwIfAborted();
   if (error) throw new FinalsError("Course index unavailable.", 503);
   return normalizePageRows(data);
 }
@@ -225,7 +226,9 @@ export async function fetchDocumentPages(
       ? query.order("page")
       : query.order("document_id").order("page");
     query = query.range(offset, offset + DOCUMENT_PAGE_BATCH_SIZE - 1);
-    const { data, error } = await waitForRead(query, signal);
+    if (signal) query = query.abortSignal(signal);
+    const { data, error } = await query;
+    signal?.throwIfAborted();
     if (error) throw new FinalsError("Course index unavailable.", 503);
     const batch = Array.isArray(data) ? data : [];
     rows.push(...normalizePageRows(batch));
@@ -247,22 +250,23 @@ async function searchCandidatePages(input: {
   respectFinalScope?: boolean;
   signal?: AbortSignal;
 }): Promise<PageRow[]> {
+  input.signal?.throwIfAborted();
   const { allowedPurposes } = input;
-  const { data, error } = await waitForRead(
-    database().rpc("search_course_pages", {
-      course_id: input.course,
-      keywords: input.keywords,
-      query_vector: input.vector ?? null,
-      doc_ids: input.docIds ?? null,
-      limit_count: input.limit,
-      ...(allowedPurposes ? { allowed_purposes: allowedPurposes } : {}),
-      extra_pages: input.extraPages ?? [],
-      requested_page: input.requestedPage ?? null,
-      include_scoped_fallback: Boolean(input.includeScopedFallback),
-      respect_final_scope: input.respectFinalScope ?? true,
-    }),
-    input.signal,
-  );
+  let query = database().rpc("search_course_pages", {
+    course_id: input.course,
+    keywords: input.keywords,
+    query_vector: input.vector ?? null,
+    doc_ids: input.docIds ?? null,
+    limit_count: input.limit,
+    ...(allowedPurposes ? { allowed_purposes: allowedPurposes } : {}),
+    extra_pages: input.extraPages ?? [],
+    requested_page: input.requestedPage ?? null,
+    include_scoped_fallback: Boolean(input.includeScopedFallback),
+    respect_final_scope: input.respectFinalScope ?? true,
+  });
+  if (input.signal) query = query.abortSignal(input.signal);
+  const { data, error } = await query;
+  input.signal?.throwIfAborted();
   if (error) throw new FinalsError("Course index unavailable.", 503);
   return normalizePageRows(data);
 }
@@ -277,19 +281,20 @@ async function surveyCandidatePages(input: {
   respectFinalScope?: boolean;
   signal?: AbortSignal;
 }): Promise<PageRow[]> {
+  input.signal?.throwIfAborted();
   const { allowedPurposes } = input;
-  const { data, error } = await waitForRead(
-    database().rpc("survey_course_pages", {
-      course_id: input.course,
-      doc_ids: input.docIds ?? null,
-      ...(allowedPurposes ? { allowed_purposes: allowedPurposes } : {}),
-      per_doc_limit: input.perDocLimit,
-      total_limit: input.totalLimit,
-      extra_pages: input.extraPages ?? [],
-      respect_final_scope: input.respectFinalScope ?? true,
-    }),
-    input.signal,
-  );
+  let query = database().rpc("survey_course_pages", {
+    course_id: input.course,
+    doc_ids: input.docIds ?? null,
+    ...(allowedPurposes ? { allowed_purposes: allowedPurposes } : {}),
+    per_doc_limit: input.perDocLimit,
+    total_limit: input.totalLimit,
+    extra_pages: input.extraPages ?? [],
+    respect_final_scope: input.respectFinalScope ?? true,
+  });
+  if (input.signal) query = query.abortSignal(input.signal);
+  const { data, error } = await query;
+  input.signal?.throwIfAborted();
   if (error) throw new FinalsError("Course index unavailable.", 503);
   return normalizePageRows(data);
 }
@@ -305,20 +310,21 @@ async function workspaceHybridCandidates(input: {
   limit: number;
   signal: AbortSignal;
 }): Promise<WorkspacePageRow[]> {
+  input.signal.throwIfAborted();
   if (!input.courseIds.length || (!input.keywords && !input.vector)) return [];
   const { allowedPurposes } = input;
-  const { data, error } = await waitForRead(
-    database().rpc("workspace_hybrid_search", {
-      course_ids: input.courseIds,
-      keywords: input.keywords,
-      query_vector: input.vector ?? null,
-      doc_ids: input.docIds ?? null,
-      limit_count: input.limit,
-      ...(allowedPurposes ? { allowed_purposes: allowedPurposes } : {}),
-      requested_page: input.requestedPage ?? null,
-    }),
-    input.signal,
-  );
+  let query = database().rpc("workspace_hybrid_search", {
+    course_ids: input.courseIds,
+    keywords: input.keywords,
+    query_vector: input.vector ?? null,
+    doc_ids: input.docIds ?? null,
+    limit_count: input.limit,
+    ...(allowedPurposes ? { allowed_purposes: allowedPurposes } : {}),
+    requested_page: input.requestedPage ?? null,
+  });
+  query = query.abortSignal(input.signal);
+  const { data, error } = await query;
+  input.signal.throwIfAborted();
   if (!error) return normalizeWorkspacePageRows(data);
   const missingRpc = error.code === "PGRST202" || /workspace_hybrid_search/i.test(error.message ?? "");
   if (!missingRpc) throw new FinalsError("Course index unavailable.", 503);
@@ -342,15 +348,22 @@ async function workspaceHybridCandidates(input: {
   return perCourse.flat();
 }
 
-export async function currentCorpusRevisions(scopes: { course: string; manifest: string }[]) {
+export async function currentCorpusRevisions(
+  scopes: { course: string; manifest: string }[],
+  signal?: AbortSignal,
+) {
   const result = new Map<string, string>();
   if (!scopes.length) return result;
+  signal?.throwIfAborted();
   const manifestByCourse = new Map(scopes.map(({ course, manifest }) => [course, manifest]));
   const client = database();
-  const { data, error } = await client
+  let query = client
     .from("courses")
     .select("id,manifest,revision")
     .in("id", [...manifestByCourse.keys()]);
+  if (signal) query = query.abortSignal(signal);
+  const { data, error } = await query;
+  signal?.throwIfAborted();
   if (error) throw new FinalsError("Course index unavailable.", 503);
   for (const row of data ?? []) {
     const id = String(row.id);
@@ -363,8 +376,8 @@ export async function currentCorpusRevisions(scopes: { course: string; manifest:
   return result;
 }
 
-async function currentCorpusRevision(course: string, manifest: string) {
-  const revisions = await currentCorpusRevisions([{ course, manifest }]);
+async function currentCorpusRevision(course: string, manifest: string, signal?: AbortSignal) {
+  const revisions = await currentCorpusRevisions([{ course, manifest }], signal);
   return revisions.get(course);
 }
 
@@ -382,7 +395,7 @@ export async function verifyTeachingQuote(scope: CorpusScope, source: Source, qu
   if (!normalizedQuote(quote)) return false;
   try {
     const manifest = await manifestDigest(scope.data);
-    const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal);
+    const revision = await currentCorpusRevision(scope.course, manifest, signal);
     if (!revision) return false;
     const page = await fetchExactPage(scope.course, source.documentId, source.page, signal);
     signal?.throwIfAborted();
@@ -416,7 +429,7 @@ export async function verifyTeachingQuotes(
   if (!uniqueKeys.size) return eligible;
   try {
     const manifest = await manifestDigest(scope.data);
-    const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal);
+    const revision = await currentCorpusRevision(scope.course, manifest, signal);
     if (!revision) return items.map(() => false);
     const rows = await fetchPagesByKeys(scope.course, [...uniqueKeys.values()], signal);
     signal?.throwIfAborted();
@@ -445,7 +458,8 @@ export async function questionTeachingPages(scope: CorpusScope, sources: Source[
   });
   if (!eligible.length) return [];
   const manifest = await manifestDigest(scope.data);
-  const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal).catch(() => undefined);
+  const revision = await currentCorpusRevision(scope.course, manifest, signal).catch(() => undefined);
+  signal?.throwIfAborted();
   if (!revision) return [];
   const rows = await fetchPagesByKeys(
     scope.course,
@@ -975,7 +989,7 @@ export async function retrieveEvidence(
   const includeAssignmentKeys = inferReference;
   if (!courseAsk && !opts.survey && !words.length && !variant) return result("empty", []);
   const manifest = await manifestDigest(scope.data);
-  const currentRevision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal).catch(() => undefined);
+  const currentRevision = await currentCorpusRevision(scope.course, manifest, signal).catch(() => undefined);
   signal?.throwIfAborted();
   if (!currentRevision) {
     if (courseAsk) {
@@ -1277,7 +1291,7 @@ export async function retrieveWorkspaceCourseEvidence(
     if (knownRevision !== undefined) return knownRevision;
     const required = await manifestDigest(scope.data);
     signal.throwIfAborted();
-    return waitForRead(currentCorpusRevision(scope.course, required), signal);
+    return currentCorpusRevision(scope.course, required, signal);
   })();
 
   if (reference?.question) {
@@ -1411,7 +1425,7 @@ export async function lecturePages(scope: CorpusScope, objectives: CourseData["o
   const manifest = await manifestDigest(data);
   const unavailable = () => new FinalsError("Full lecture text is temporarily unavailable. Resume when the index is ready.", 503);
   if (!docs.size) {
-    const revision = await waitForRead(currentCorpusRevision(scope.course, manifest), signal).catch(() => undefined);
+    const revision = await currentCorpusRevision(scope.course, manifest, signal).catch(() => undefined);
     signal?.throwIfAborted();
     if (!revision) throw unavailable();
     return { pages: [], revision };
@@ -1421,17 +1435,21 @@ export async function lecturePages(scope: CorpusScope, objectives: CourseData["o
   // Push purpose exclusion into SQL so Postgres skips TOASTed bodies for non-teaching rows,
   // pair the single corpus revision check with the page reads, and verify completeness via
   // a head-only index count without fetching excluded page bodies.
+  signal?.throwIfAborted();
   const client = database();
   const documentIds = [...docs.keys()];
   const count = [...docs.values()].reduce((n, doc) => n + doc.pages, 0);
-  const [revision, totalCountResult, ...batches] = await waitForRead(Promise.all([
-    currentCorpusRevision(scope.course, manifest).catch(() => undefined),
-    client.from("pages")
-      .select("page", { count: "exact", head: true })
-      .eq("course", scope.course)
-      .in("document_id", documentIds),
+  let totalCountQuery = client.from("pages")
+    .select("page", { count: "exact", head: true })
+    .eq("course", scope.course)
+    .in("document_id", documentIds);
+  if (signal) totalCountQuery = totalCountQuery.abortSignal(signal);
+  const [revision, totalCountResult, ...batches] = await Promise.all([
+    currentCorpusRevision(scope.course, manifest, signal).catch(() => undefined),
+    totalCountQuery,
     ...Array.from({ length: Math.ceil(count / LECTURE_PAGE_BATCH_SIZE) }, async (_, i) => {
-      const { data: rows, error } = await client.from("pages")
+      signal?.throwIfAborted();
+      let batchQuery = client.from("pages")
         .select("documentId:document_id,page,purpose,text:body")
         .eq("course", scope.course)
         .in("document_id", documentIds)
@@ -1439,10 +1457,13 @@ export async function lecturePages(scope: CorpusScope, objectives: CourseData["o
         .order("document_id")
         .order("page")
         .range(i * LECTURE_PAGE_BATCH_SIZE, i * LECTURE_PAGE_BATCH_SIZE + LECTURE_PAGE_BATCH_SIZE - 1);
+      if (signal) batchQuery = batchQuery.abortSignal(signal);
+      const { data: rows, error } = await batchQuery;
+      signal?.throwIfAborted();
       if (error || !rows) throw unavailable();
       return normalizePageRows(rows);
     }),
-  ]), signal);
+  ]);
   signal?.throwIfAborted();
   if (!revision || totalCountResult.error || totalCountResult.count !== count) {
     throw unavailable();

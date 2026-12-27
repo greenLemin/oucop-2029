@@ -99,8 +99,45 @@ GitHub repository ruleset `29886711` ("Copilot review for default branch") enfor
 ### Keeping Ruleset `29886711` Synchronized
 
 - **Never rename** any of the four workflow job names above (or their `name:` fields) without also updating GitHub ruleset `29886711`; otherwise GitHub will wait indefinitely on the old status check name and block merges.
-- Updating ruleset `29886711` requires repository admin permissions and cannot be applied by git commits alone. Apply changes through the GitHub UI (**Settings → Rules → Rulesets → Copilot review for default branch**, `https://github.com/greenLemin/oucop-2029/rules/29886711`) or via the GitHub REST API (`PUT /repos/greenLemin/oucop-2029/rulesets/29886711`).
+- **Offline parity check** (included in `npm run verify:ai-exam` and `.github/workflows/ci.yml` — zero network calls or tokens):
+  ```sh
+  npm run verify:branch-protection -- --offline
+  ```
+- **Live ruleset verification** (compares live GitHub ruleset `29886711` against the canonical four checks, `strict_required_status_checks_policy: true`, `do_not_enforce_on_create: false`, and GitHub Actions `integration_id: 15368`):
+  ```sh
+  BRANCH_PROTECTION_AUDIT_TOKEN="<token>" npm run verify:branch-protection
+  ```
+  - **Required token scope:** Reading repository rulesets requires a fine-grained PAT or GitHub App token with **`Repository administration: Read`** permission (passed via `BRANCH_PROTECTION_AUDIT_TOKEN`, `GH_TOKEN`, or `gh auth login`). The default GitHub Actions `GITHUB_TOKEN` cannot read repository rulesets.
+  - `.github/workflows/branch-protection-audit.yml` runs on a weekly schedule and via `workflow_dispatch`; it always runs `--offline` and runs the live check when the `BRANCH_PROTECTION_AUDIT_TOKEN` repository secret is configured (skipping with a warning otherwise). Do **not** add `branch-protection-audit.yml` to `required_status_checks`.
+- **Applying ruleset `29886711` updates** requires repository admin permissions (`Repository administration: Read and write`) and cannot be applied by git commits alone. Apply changes through the GitHub UI (**Settings → Rules → Rulesets → Copilot review for default branch**, `https://github.com/greenLemin/oucop-2029/rules/29886711`) or via the following read-modify-write `gh api` command (which preserves existing `pull_request` rule parameters, `required_approving_review_count`, merge methods, `bypass_actors`, and `~DEFAULT_BRANCH` targeting):
+  ```sh
+  gh api /repos/greenLemin/oucop-2029/rulesets/29886711 \
+    | jq '{
+        name,
+        target,
+        enforcement: "active",
+        bypass_actors,
+        conditions,
+        rules: (
+          [(.rules // [])[] | select(.type != "required_status_checks")] + [{
+            type: "required_status_checks",
+            parameters: {
+              strict_required_status_checks_policy: true,
+              do_not_enforce_on_create: false,
+              required_status_checks: [
+                { context: "Static & domain checks", integration_id: 15368 },
+                { context: "Build & Worker checks", integration_id: 15368 },
+                { context: "Lint and replay migrations (PostgreSQL 17 + pgvector)", integration_id: 15368 },
+                { context: "npm-audit", integration_id: 15368 }
+              ]
+            }
+          }]
+        )
+      }' \
+    | gh api -X PUT /repos/greenLemin/oucop-2029/rulesets/29886711 --input -
+  ```
+  After applying the update, confirm with `npm run verify:branch-protection`.
 
 ## Verify runner
 
-`npm run verify:ai-exam` runs `node scripts/run-verify.mjs`, executing static checks, offline verifiers, the production build, and dist-dependent checks in phases with bounded concurrency, per-check 15-minute timeout (`VERIFY_CHECK_TIMEOUT_MS` override), and stage flags (`--stage=static|offline|build|dist`). `verify:static`, `verify:offline`, and `verify:dist` wrap the corresponding stages; `verify:ci-parity` ensures every runner check is covered by `.github/workflows/ci.yml` and guards disk `scripts/verify-*.{ts,mjs}` files against `ALL_VERIFY_CHECKS` / `NON_OFFLINE_VERIFY_SCRIPTS`.
+`npm run verify:ai-exam` runs `node scripts/run-verify.mjs`, executing static checks, offline verifiers, the production build, and dist-dependent checks in phases with bounded concurrency, per-check 3-minute timeout (`--timeout=<ms>` or `VERIFY_CHECK_TIMEOUT_MS` override), and stage flags (`--stage=static|offline|build|dist`). `verify:static`, `verify:offline`, and `verify:dist` wrap the corresponding stages; `verify:ci-parity` ensures every runner check is covered by `.github/workflows/ci.yml` and guards disk `scripts/verify-*.{ts,mjs}` files against `ALL_VERIFY_CHECKS` / `NON_OFFLINE_VERIFY_SCRIPTS`.
