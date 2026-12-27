@@ -139,6 +139,12 @@ export const OFFLINE_CHECKS = [
     args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-question-report-polling.ts"],
   },
   {
+    name: "verify:lease-polling",
+    phase: "Phase 1 (offline)",
+    bin: "tsx",
+    args: ["--import", "./scripts/cloudflare-workers-shim.mjs", "scripts/verify-lease-polling.ts"],
+  },
+  {
     name: "verify:question-report-async",
     phase: "Phase 1 (offline)",
     bin: "tsx",

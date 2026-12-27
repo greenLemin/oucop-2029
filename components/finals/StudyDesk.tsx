@@ -142,6 +142,7 @@ export function MistakeNoteDrawer({
   sourceHref?: string;
   sourceLabel?: string;
 }) {
+  const { openCitation } = useCitationDrawer();
   const inputPrefix = useId();
   const itemId = mistakeNoteId(questionId);
   const resolved = findMistakeNote(study.items, questionId);
@@ -315,15 +316,35 @@ export function MistakeNoteDrawer({
         </label>
         {sourceHref && formattedSourceLabel && (
           <div className={styles.noteSource}>
-            <a
-              className={styles.noteSourceLink}
-              href={sourceHref}
-              target="_blank"
-              rel="noreferrer"
-            >
-              <span>{formattedSourceLabel}</span>
-              <ExternalLink size={14} aria-hidden="true" />
-            </a>
+            {parsedSource ? (
+              <button
+                type="button"
+                className={styles.noteSourceLink}
+                onClick={(event) =>
+                  openCitation(
+                    {
+                      course: parsedSource.course,
+                      documentId: parsedSource.documentId,
+                      page: parsedSource.page,
+                      label: cleanSourceLabel(sourceLabel || '') || formattedSourceLabel,
+                    },
+                    event.currentTarget,
+                  )
+                }
+              >
+                <span>{formattedSourceLabel}</span>
+              </button>
+            ) : (
+              <a
+                className={styles.noteSourceLink}
+                href={sourceHref}
+                target="_blank"
+                rel="noreferrer"
+              >
+                <span>{formattedSourceLabel}</span>
+                <ExternalLink size={14} aria-hidden="true" />
+              </a>
+            )}
           </div>
         )}
       </div>
