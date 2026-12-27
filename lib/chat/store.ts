@@ -2,10 +2,10 @@ import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
   GUEST_CHAT_TTL_MS,
   GUEST_EMPTY_MESSAGE_PAYLOAD_CHARS,
-  GUEST_OWNER_LIKE,
   beginRunQuotaSql,
   guestQuotaLock,
   ownerMatcherForTier,
+  quotaBatchGate,
   quotaLockScopeForTier,
   quotaPolicyForTier,
   saveRunQuotaSql,
@@ -157,7 +157,7 @@ export async function createThread(
   const now = Date.now();
   const policy = quotaPolicyForTier(tier);
   if (policy) {
-    const ownerMatch = ownerMatcherForTier(policy.tier, owner, "owner_id");
+    const ownerMatch = ownerMatcherForTier(policy.tier, owner);
     const guestTtlClause = policy.tier === "guest" ? " AND updated_at >= ?" : "";
     const guestTtlArgs = policy.tier === "guest" ? [now - GUEST_CHAT_TTL_MS] : [];
     const results = await db().batch([
@@ -167,7 +167,7 @@ export async function createThread(
           `INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at)
            SELECT ?,?,?,?,?
            WHERE (SELECT COUNT(*) FROM chat_threads WHERE ${ownerMatch.sql}${guestTtlClause})<?
-             AND (SELECT COUNT(*) FROM chat_threads WHERE owner_id LIKE ?${guestTtlClause})<?`,
+             AND (SELECT COUNT(*) FROM chat_threads WHERE quota_tier=?${guestTtlClause})<?`,
         )
         .bind(
           id,
@@ -175,10 +175,10 @@ export async function createThread(
           title,
           now,
           now,
-          ownerMatch.value,
+          ...ownerMatch.values,
           ...guestTtlArgs,
           policy.maxThreads,
-          policy.globalOwnerLike,
+          policy.tier,
           ...guestTtlArgs,
           policy.maxGlobalThreads,
         ),
@@ -208,23 +208,23 @@ export async function purgeExpiredGuestChats(
   const cutoff = Date.now() - maxAgeMs;
   const { results } = await db()
     .prepare(
-      "SELECT id, owner_id FROM chat_threads WHERE owner_id LIKE ? AND updated_at<? ORDER BY updated_at LIMIT ?",
+      "SELECT id, owner_id FROM chat_threads WHERE quota_tier=? AND updated_at<? ORDER BY updated_at LIMIT ?",
     )
-    .bind(GUEST_OWNER_LIKE, cutoff, limit)
+    .bind("guest", cutoff, limit)
     .all<{ id: string; owner_id: string }>();
   for (const row of results) {
     await deleteThread(row.owner_id, row.id).catch(() => {});
   }
   await db()
     .prepare(
-      `DELETE FROM chat_skills WHERE owner_id LIKE ? AND updated_at<?
+      `DELETE FROM chat_skills WHERE quota_tier=? AND updated_at<?
        AND NOT EXISTS (
          SELECT 1 FROM chat_threads t
          WHERE t.owner_id=chat_skills.owner_id
            AND t.thread_skill_ids LIKE '%' || chat_skills.id || '%'
        )`,
     )
-    .bind(GUEST_OWNER_LIKE, cutoff)
+    .bind("guest", cutoff)
     .run()
     .catch(() => {});
   return results.length;
@@ -1253,16 +1253,24 @@ export async function saveRun(
         assistantId,
       )
     : undefined;
-  const quotaClause = runQuota ? ` AND ${runQuota.sql}` : "";
   const condition =
     "EXISTS (SELECT id FROM chat_runs WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling'))";
   const statements = [];
   if (policy) statements.push(guestQuotaLock(quotaLockScopeForTier(policy.tier)));
+  if (runQuota) {
+    statements.push(
+      quotaBatchGate(
+        db()
+          .prepare(`SELECT 1 AS ok WHERE ${runQuota.sql}`)
+          .bind(...runQuota.args),
+      ),
+    );
+  }
   const messageIdx = statements.push(
     db()
       .prepare(
         `UPDATE chat_messages SET text=?,status=CASE WHEN ?='complete' AND (SELECT status FROM chat_runs WHERE id=?)='cancelling'
-      THEN 'cancelled' ELSE ? END,citations=?,usage=?,quiz_eligible=? WHERE id=? AND thread_id=? AND ${condition}${quotaClause}`,
+      THEN 'cancelled' ELSE ? END,citations=?,usage=?,quiz_eligible=? WHERE id=? AND thread_id=? AND ${condition}`,
       )
       .bind(
         state.text,
@@ -1277,14 +1285,13 @@ export async function saveRun(
         runId,
         owner,
         threadId,
-        ...(runQuota?.args ?? []),
       ),
   ) - 1;
   statements.push(
     db()
       .prepare(
         `INSERT INTO chat_message_reasoning(message_id,content,summary)
-      SELECT ?,?,? WHERE ${condition} AND (?<>'' OR ?<>'')${quotaClause}
+      SELECT ?,?,? WHERE ${condition} AND (?<>'' OR ?<>'')
       ON CONFLICT(message_id) DO UPDATE SET content=excluded.content,summary=excluded.summary`,
       )
       .bind(
@@ -1296,7 +1303,6 @@ export async function saveRun(
         threadId,
         reasoning,
         reasoningSummary,
-        ...(runQuota?.args ?? []),
       ),
   );
   const runIdx = statements.push(
@@ -1304,7 +1310,7 @@ export async function saveRun(
       .prepare(
         `UPDATE chat_runs SET status=CASE WHEN ?='pending' THEN status
       WHEN status='cancelling' THEN 'cancelled' ELSE ? END,updated_at=?
-      WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling')${quotaClause}
+      WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling')
       RETURNING status`,
       )
       .bind(
@@ -1314,7 +1320,6 @@ export async function saveRun(
         runId,
         owner,
         threadId,
-        ...(runQuota?.args ?? []),
       ),
   ) - 1;
   const statusIdx = statements.push(
@@ -1331,7 +1336,7 @@ export async function saveRun(
         .prepare(
           `UPDATE chat_threads SET active_run_id=NULL
                WHERE id=? AND owner_id=? AND active_run_id=?
-                 AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.id=? AND m.thread_id=? AND m.status<>'pending')${quotaClause}`,
+                 AND EXISTS (SELECT 1 FROM chat_messages m WHERE m.id=? AND m.thread_id=? AND m.status<>'pending')`,
         )
         .bind(
           threadId,
@@ -1339,7 +1344,6 @@ export async function saveRun(
           runId,
           assistantId,
           threadId,
-          ...(runQuota?.args ?? []),
         ),
     ) - 1;
   }
@@ -1472,7 +1476,7 @@ export async function putSkill(
     id = crypto.randomUUID();
     const policy = quotaPolicyForTier(tier);
     if (policy) {
-      const ownerMatch = ownerMatcherForTier(policy.tier, owner, "owner_id");
+      const ownerMatch = ownerMatcherForTier(policy.tier, owner);
       const results = await db().batch([
         guestQuotaLock(quotaLockScopeForTier(policy.tier)),
         db()
@@ -1480,7 +1484,7 @@ export async function putSkill(
             `INSERT INTO chat_skills(id,owner_id,name,slug,description,instructions,updated_at)
              SELECT ?,?,?,?,?,?,?
              WHERE (SELECT COUNT(*) FROM chat_skills WHERE ${ownerMatch.sql})<?
-               AND (SELECT COUNT(*) FROM chat_skills WHERE owner_id LIKE ?)<?`,
+               AND (SELECT COUNT(*) FROM chat_skills WHERE quota_tier=?)<?`,
           )
           .bind(
             id,
@@ -1490,9 +1494,9 @@ export async function putSkill(
             input.description,
             input.instructions,
             now,
-            ownerMatch.value,
+            ...ownerMatch.values,
             policy.maxSkills,
-            policy.globalOwnerLike,
+            policy.tier,
             policy.maxGlobalSkills,
           ),
       ]);
