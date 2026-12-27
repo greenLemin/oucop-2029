@@ -74,9 +74,10 @@ export function formatMistakeNotesCsv(items: readonly StudyItem[]): string {
   const notes = items.filter(isActiveMistakeNote);
   const rows: string[][] = [["Question", "Category", "Note", "Sources", "Objectives", "Updated"]];
   for (const note of notes) {
+    const updatedDate = note.updatedAt ? new Date(note.updatedAt) : null;
     const updatedIso =
-      note.updatedAt && Number.isFinite(note.updatedAt)
-        ? new Date(note.updatedAt).toISOString().slice(0, 10)
+      updatedDate && Number.isFinite(updatedDate.getTime())
+        ? updatedDate.toISOString().slice(0, 10)
         : "";
     rows.push([
       note.title.trim(),
@@ -110,9 +111,10 @@ export function formatMistakeNotesMarkdown(
     const category = resolveMistakeCategoryBucket(note.category);
     const sources = sourceLabels(note);
     const objectives = objectiveTags(note);
+    const updatedDate = note.updatedAt ? new Date(note.updatedAt) : null;
     const updatedIso =
-      note.updatedAt && Number.isFinite(note.updatedAt)
-        ? new Date(note.updatedAt).toISOString().slice(0, 10)
+      updatedDate && Number.isFinite(updatedDate.getTime())
+        ? updatedDate.toISOString().slice(0, 10)
         : "";
 
     lines.push(`## ${title}`, "");
