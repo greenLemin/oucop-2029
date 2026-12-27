@@ -1,4 +1,3 @@
-import { CLIENT_TAB_ID_PATTERN } from "@/lib/finals/build-progress";
 import { copyExam } from "@/lib/finals/exam-copy";
 import { z } from "zod";
 import { getAccount } from "@/app/account";
@@ -6,11 +5,23 @@ import { admitGuestQuestionReport, refundGuestQuestionReport, saveGuestReportIte
 import { applyQuestionCorrections, originalRevision } from "@/lib/finals/question-grading";
 import { findCourse, isInactiveCourseStub, publicQuestion, reviewQuestion } from "@/lib/finals/catalog";
 import { GuestReportSourceError, guestReportSourceSchema, resolveGuestReportSource } from "@/lib/finals/guest-report-source";
-import { calculationObjectives, calculationTemplates } from "@/lib/finals/custom-capabilities";
+import {
+  applyUserPause,
+  assertCalculationsSupported,
+  assertShortenableDraft,
+  buildSummaryCore,
+  clientTabIdSchema,
+  createInitialBuildState,
+  customExamCapabilities,
+  customSettingsSchema,
+  customTitleSchema,
+  derivedExamTitle,
+  deriveGuestBuildStatus,
+  isRetryBlocked,
+  resetPausedBuildState,
+} from "@/lib/finals/custom-exam-shared";
 import { advanceGuestBuild, settingsIssue, validateSettings } from "@/lib/finals/custom-generator";
 import type { BuildState } from "@/lib/finals/custom-store";
-import { providerAttemptLimit } from "@/lib/finals/custom-types";
-import type { CustomSettings } from "@/lib/finals/custom-types";
 import { generationCorpusReady } from "@/lib/finals/corpus";
 import { config, db, errorResponse, FinalsError, isFinalsError, json } from "@/lib/finals/db";
 import { readBoundedJson } from "@/lib/finals/request-body";
@@ -25,36 +36,17 @@ import { providerAvailable } from "@/lib/finals/tutor-ai";
 
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ course: string }> };
-const titleSchema = z.string().trim().min(1).max(80);
-const ids = z.array(z.string().trim().min(1).max(115)).min(1).max(90);
 const reportCategories = ["answer_key", "rationale", "wording", "citation"] as const;
 const reportSource = guestReportSourceSchema;
-const settings = z.object({
-  difficulty:z.enum(["foundational","applied","challenging","mixed"]).default("mixed"),
-  documentIds:z.array(z.string().min(1).max(150)).max(60).optional(),
-  preset:z.string().max(50).optional(),
-  grounded:z.literal(true).default(true),
-  total: z.number().int().min(1).max(100),
-  multipleChoice: z.number().int().min(0).max(100),
-  calculations: z.number().int().min(0).max(100),
-  mode: z.enum(["exam", "study"]),
-  minutes: z.number().int().min(1).max(240).optional(),
-  focus: z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("all") }),
-    z.object({ kind: z.literal("lectures"), ids }),
-    z.object({ kind: z.literal("objectives"), ids }),
-  ]),
-}) satisfies z.ZodType<CustomSettings>;
-const clientTabId = z.string().trim().regex(CLIENT_TAB_ID_PATTERN).optional();
 const actions = z.discriminatedUnion("action", [
   z.object({action:z.literal("shorten"),continuation:z.string().min(1).max(1850000)}),
   z.object({action:z.literal("replace"),artifact:z.string().min(1).max(1400000),number:z.number().int().min(1).max(100)}),
-  z.object({ action: z.literal("create"), id: z.string().uuid(), title: titleSchema, settings }),
-  z.object({ action: z.literal("advance"), continuation: z.string().min(1).max(1_850_000), stepId: z.string().uuid().optional(), clientTabId }),
-  z.object({ action: z.literal("resume"), continuation: z.string().min(1).max(1_850_000), stepId: z.string().uuid().optional(), clientTabId }),
+  z.object({ action: z.literal("create"), id: z.uuid(), title: customTitleSchema, settings: customSettingsSchema }),
+  z.object({ action: z.literal("advance"), continuation: z.string().min(1).max(1_850_000), stepId: z.uuid().optional(), clientTabId: clientTabIdSchema }),
+  z.object({ action: z.literal("resume"), continuation: z.string().min(1).max(1_850_000), stepId: z.uuid().optional(), clientTabId: clientTabIdSchema }),
   z.object({ action: z.literal("pause"), continuation: z.string().min(1).max(1_850_000) }),
   z.object({ action: z.literal("delete"), continuation: z.string().min(1).max(1_850_000) }),
-  z.object({ action: z.literal("report-question"), category: z.enum(reportCategories), attemptId: z.string().uuid(),
+  z.object({ action: z.literal("report-question"), category: z.enum(reportCategories), attemptId: z.uuid(),
     source: reportSource }),
 ]);
 
@@ -72,19 +64,10 @@ function payloadResponse(body: string, setCookie?: string) {
 }
 
 function summary(title: string, state: BuildState) {
-  const calculationsReady = state.questions.filter((question) => question.fields?.length).length;
-  const failed = state.providerFailure;
+  const status = deriveGuestBuildStatus(state);
   return {
-    stage:state.questions.length===state.settings.total?"ready":state.pending?"verifying":"drafting",
-    title, status: state.questions.length === state.settings.total ? "ready" : state.pause || state.issue ? "paused" : "building",
-    settings: state.settings, readyCount: state.questions.length,
-    calculationsReady, multipleChoiceReady: state.questions.length - calculationsReady,
-    issue: state.issue, pause: state.pause,
-    ...(failed ? { providerProgress: {
-      kind: failed.kind, stage: failed.stage ?? "builder", attempts: failed.attempts, limit: providerAttemptLimit,
-      lastKind: failed.lastKind,
-      ...(failed.serviceCode === "output_limit" ? { serviceCode: "output_limit" } : {}),
-    } } : {}),
+    ...buildSummaryCore(title, state, status === "ready"),
+    status,
   };
 }
 
@@ -96,14 +79,13 @@ export async function GET(request: Request, context: Context) {
     const catalog = findCourse(course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
     if (isInactiveCourseStub(catalog.data)) throw new FinalsError("This course is unavailable.", 404);
-    const corpusReady = (!catalog.customOnly && !catalog.data.finalScope) ||
-      await generationCorpusReady({ course, data: catalog.data }).catch(() => false);
+    const capabilities = await customExamCapabilities(
+      { course, customOnly: catalog.customOnly, data: catalog.data },
+      () => generationCorpusReady({ course, data: catalog.data }),
+    );
     const signingAvailable = Boolean(config.FINALS_GUEST_SIGNING_KEY?.trim());
     const available = providerAvailable() && signingAvailable;
-    return json({ available, generationReady: available,
-      corpusReady, generationMode: corpusReady ? "grounded" : "hybrid",
-      calculationObjectives: calculationObjectives(course),
-      calculationTemplates: calculationTemplates(course) });
+    return json({ available, generationReady: available, ...capabilities });
   } catch (error) { return errorResponse(error); }
 }
 
@@ -194,8 +176,7 @@ export async function POST(request: Request, context: Context) {
 
     if (action.action === "shorten") {
       const original = await verifyGuestBuild(action.continuation, course, session);
-      if (original.state.questions.length >= original.state.settings.total || !original.state.questions.length)
-        throw new FinalsError("Only an unfinished draft with generated questions can be kept as a partial exam.", 409);
+      assertShortenableDraft(original.state);
       const state = copyExam(original.state.settings, original.state.questions);
       await deleteGuestStepResults(session.id, original.id);
       return withCookie(json({
@@ -210,15 +191,14 @@ export async function POST(request: Request, context: Context) {
       const original = await verifyGuestExamArtifact(action.artifact, course);
       const state = copyExam(original.settings, original.questions, action.number);
       validateSettings(scope, state.settings);
-      const title = original.title.slice(0, 65) + " · revised";
+      const title = derivedExamTitle(original.title, "replace");
       return withCookie(json({ id, build: summary(title, state), continuation: await signGuestBuild({ id, course, state, title, session: session.id, expiresAt: session.expiresAt, version: 1 }) }, 201), session.setCookie);
     }
     if (action.action === "create") {
       if (!providerAvailable()) throw new FinalsError("AI exam generation is unavailable.", 503);
-      if (catalog.customOnly && action.settings.calculations)
-        throw new FinalsError("This course supports multiple-choice exams.");
+      assertCalculationsSupported(catalog.customOnly, action.settings);
       validateSettings(scope, action.settings);
-      const state: BuildState = { settings: action.settings, questions: [], stalls: 0, issue: settingsIssue(scope, action.settings) };
+      const state = createInitialBuildState(action.settings, settingsIssue(scope, action.settings));
       const build = { version: 1 as const, id: action.id, course, session: session.id, expiresAt: session.expiresAt, title: action.title, state };
       return withCookie(json({ continuation: await signGuestBuild(build), build: summary(action.title, state) }, 201), session.setCookie);
     }
@@ -227,28 +207,15 @@ export async function POST(request: Request, context: Context) {
     // Renew only after the signed draft and same-browser session have both been verified.
     build.expiresAt = session.expiresAt;
     if (action.action === "resume") {
-      if (build.state.pause && "retryAt" in build.state.pause && build.state.pause.kind !== "daily-limit" && build.state.pause.retryAt && build.state.pause.retryAt > Date.now())
+      if (isRetryBlocked(build.state.pause))
         throw new FinalsError("This build can be resumed when its retry time arrives.", 429);
-      if (build.state.pause?.kind === "evidence") {
-        build.state.stalls = 0;
-        delete build.state.objectiveFailures;
-        delete build.state.objectiveCooldowns;
-        delete build.state.unavailableProposalObjectives;
-        delete build.state.failedProposalObjective;
-      }
-      if (build.state.pause?.kind === "provider-output" || build.state.pause?.kind === "provider-access" ||
-          build.state.pause?.kind === "provider-timeout") {
-        if (build.state.providerFailure) build.state.providerFailure.attempts = 0;
-      }
-      build.state.issue = null;
-      delete build.state.pause;
+      build.state = resetPausedBuildState(build.state);
       return withCookie(json({
         continuation: await signGuestBuild(build), build: summary(build.title, build.state),
       }), session.setCookie);
     }
     if (action.action === "pause") {
-      build.state.pause = { kind: "user" };
-      build.state.issue = null;
+      build.state = applyUserPause(build.state);
       return withCookie(json({
         continuation: await signGuestBuild(build), build: summary(build.title, build.state),
       }), session.setCookie);

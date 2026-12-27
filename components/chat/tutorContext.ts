@@ -1,5 +1,4 @@
 import { getData } from "@/components/finals/client";
-import { getGuestTutorAttempt, listGuestTutorAttemptContexts } from "@/lib/finals/guest-store";
 import type { Attempt, Objective } from "@/lib/finals/types";
 
 export type TutorCourse = { id: string; title: string; signedIn: boolean; mode?:string;documents?:{id:string;title:string}[];page?:number;thread?:string;objective?:string;attempt?: string; question?: string; focus?: string; objectives: Objective[] };
@@ -14,7 +13,7 @@ export async function loadTutorContext(course: TutorCourse): Promise<TutorContex
     try {
       attempt = course.signedIn
         ? await getData<Attempt>(course.id, { view: "attempt", id: course.attempt })
-        : await getGuestTutorAttempt(course.id, course.attempt, course.objectives);
+        : await (await import("@/lib/finals/guest-store")).getGuestTutorAttempt(course.id, course.attempt, course.objectives);
     } catch {
       throw new Error("This study session could not be opened. Please return to your review and try again.");
     }
@@ -52,6 +51,7 @@ export async function loadTutorContext(course: TutorCourse): Promise<TutorContex
     const review = await getData<{ coverage: { id: string; correct: number; answered: number }[] }>(course.id, { view: "coverage" });
     scores = review.coverage.filter((o) => o.answered > 0).map((o) => ({ id: o.id, correct: o.correct, total: o.answered }));
   } else {
+    const { listGuestTutorAttemptContexts } = await import("@/lib/finals/guest-store");
     const attempts = (await listGuestTutorAttemptContexts(course.id, course.objectives)).filter((a) => a.submittedAt !== null);
     const totals = new Map<string, { id: string; correct: number; total: number }>();
     for (const attempt of attempts) for (const score of attempt.objectives) {
