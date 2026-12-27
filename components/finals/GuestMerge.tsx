@@ -15,6 +15,7 @@ import {
   computeMergeFingerprint,
   createGuestMergeRetryScheduler,
   dispatchGuestMergeComplete,
+  extractTutorChatAttemptIds,
   type GuestMergeCategory,
   type GuestMergeRetryScheduler,
   markLocalGuestDataEmpty,
@@ -22,11 +23,12 @@ import {
   PermanentMergeError,
   postMergeJson,
   readBlockedFingerprint,
+  remapGuestTutorChat,
   TransientMergeError,
   writeBlockedFingerprint,
 } from "@/lib/finals/guest-merge";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { importStudy } from "./useStudy";
+import { importStudy, remapGuestStudyHrefs } from "./useStudy";
 
 type ExportRecord = GuestExportRecord;
 const maxRecords = 20;
@@ -82,6 +84,7 @@ export type ImportRecordsBatchOptions<T extends { id: string }> = {
   route: string;
   batch: T[];
   acknowledge: (records: T[]) => Promise<string[]>;
+  onBeforeAcknowledge?: (data: { attemptIdMap?: unknown }, acknowledgedIds: ReadonlySet<string>) => Promise<void> | void;
   onAcknowledged?: (acknowledgedRecords: T[], deletedIds: string[]) => void;
   onRejected?: (reason?: string) => void;
   post?: typeof postMergeJson;
@@ -92,6 +95,7 @@ export async function importRecordsBatch<T extends { id: string }>({
   route,
   batch,
   acknowledge,
+  onBeforeAcknowledge,
   onAcknowledged,
   onRejected,
   post = postMergeJson,
@@ -105,14 +109,14 @@ export async function importRecordsBatch<T extends { id: string }>({
     }
     const mid = Math.floor(batch.length / 2);
     return (
-      await importRecordsBatch({ route, batch: batch.slice(0, mid), acknowledge, onAcknowledged, onRejected, post, maxPayloadBytes }) +
-      await importRecordsBatch({ route, batch: batch.slice(mid), acknowledge, onAcknowledged, onRejected, post, maxPayloadBytes })
+      await importRecordsBatch({ route, batch: batch.slice(0, mid), acknowledge, onBeforeAcknowledge, onAcknowledged, onRejected, post, maxPayloadBytes }) +
+      await importRecordsBatch({ route, batch: batch.slice(mid), acknowledge, onBeforeAcknowledge, onAcknowledged, onRejected, post, maxPayloadBytes })
     );
   };
   if (sizeOf(batch) > maxPayloadBytes) {
     return split("A guest record is too large to import. Its local copy remains safe in this browser.");
   }
-  const res = await post<{ acknowledgedIds?: unknown }>(route, { version: 1, records: batch }, {
+  const res = await post<{ acknowledgedIds?: unknown; attemptIdMap?: unknown }>(route, { version: 1, records: batch }, {
     networkError: "Connection dropped while syncing guest progress. Your local copy is safe and will retry automatically when you reconnect.",
     unreadableJson: "Sync could not be confirmed. Your local copy is safe and will retry automatically.",
     fallbackError: "Sync interrupted. Your local copy is safe and will retry automatically when you reconnect.",
@@ -125,7 +129,8 @@ export async function importRecordsBatch<T extends { id: string }>({
   if (!Array.isArray(res.data?.acknowledgedIds)) {
     throw new TransientMergeError("Sync could not be confirmed. Your local copy was kept.");
   }
-  const ids = new Set(res.data.acknowledgedIds);
+  const ids = new Set(res.data.acknowledgedIds.filter((id): id is string => typeof id === "string"));
+  await onBeforeAcknowledge?.({ attemptIdMap: res.data.attemptIdMap }, ids);
   const acknowledgedRecords = batch.filter((record) => ids.has(record.id));
   const deleted = await acknowledge(acknowledgedRecords);
   onAcknowledged?.(acknowledgedRecords, deleted);
@@ -236,6 +241,7 @@ export function GuestMerge() {
         acknowledgeUnchangedGuestDrills,
         exportGuestMergeSnapshot,
         remapGuestReviewSources,
+        remapGuestTutorChats,
       } = guestStore;
       const {
         attempts: all,
@@ -289,32 +295,31 @@ export function GuestMerge() {
         else addTransientError(message);
       }
 
-      if (studyEntries.length > 0) {
-        try {
-          const studyResult = await importStudy((removed) => {
-            setPending((count) => Math.max(0, count - removed));
-          });
-          studyImported = studyResult.imported;
-          if (studyResult.imported > 0) {
-            importedCategories.add("study");
-            for (const courseId of studyResult.courses) importedCourses.add(courseId);
-          }
-          if (studyResult.rejected > 0) {
-            addError(
-              `${studyResult.rejected} guest study ${studyResult.rejected === 1 ? "item" : "items"} could not be imported. ${studyResult.rejected === 1 ? "Its local copy remains" : "Their local copies remain"} in this browser.`,
-            );
-          }
-          for (const studyError of studyResult.errors) addError(studyError);
-          for (const transientError of studyResult.transientErrors) addTransientError(transientError);
-        } catch (cause) {
-          const message = cause instanceof Error ? cause.message : "Guest study items could not be imported.";
-          if (cause instanceof PermanentMergeError) addError(message);
-          else addTransientError(message);
-        }
-      }
-
       const recordFailure = (message: string) => {
         if (!failureMessage) failureMessage = message;
+      };
+
+      const attemptIdMap = new Map<string, string>();
+      const pendingAttemptIds = new Set<string>([
+        ...all.map(({ id }) => id),
+        ...drills.map(({ id }) => id),
+        ...aiAttempts.map(({ id }) => id),
+      ]);
+
+      const recordAttemptIdMap = async (rawMap: unknown, acknowledged: ReadonlySet<string>) => {
+        if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) return;
+        const batchIdMap: Record<string, string> = {};
+        for (const [sourceId, targetId] of Object.entries(rawMap as Record<string, unknown>)) {
+          if (acknowledged.has(sourceId) && typeof targetId === "string" && targetId) {
+            batchIdMap[sourceId] = targetId;
+            attemptIdMap.set(sourceId, targetId);
+          }
+        }
+        if (Object.keys(batchIdMap).length) {
+          await remapGuestReviewSources(batchIdMap);
+          if (tutorChats.length > 0) await remapGuestTutorChats(batchIdMap);
+          if (studyEntries.length > 0) await remapGuestStudyHrefs(batchIdMap);
+        }
       };
 
       async function importBatch<T extends ExportRecord | GuestDrillExportRecord>(
@@ -324,6 +329,9 @@ export function GuestMerge() {
           route,
           batch,
           acknowledge,
+          onBeforeAcknowledge: async ({ attemptIdMap: rawMap }, ids) => {
+            await recordAttemptIdMap(rawMap, ids);
+          },
           onAcknowledged: (acknowledgedRecords, deleted) => {
             if (deleted.length > 0) {
               const deletedIds = new Set(deleted);
@@ -348,7 +356,6 @@ export function GuestMerge() {
       for (let i = 0; i < originals.length; i += maxRecords) {
         drillsImported += await importBatch("/api/guest/import-drill", originals.slice(i, i + maxRecords), acknowledgeUnchangedGuestDrills);
       }
-      const attemptIdMap = new Map<string, string>();
       for (const group of aiBatches) {
         const acknowledgedForGroup = new Set<string>();
         let artifactAcknowledged = false;
@@ -384,16 +391,7 @@ export function GuestMerge() {
           const acknowledgedArtifactIds = result && typeof result === "object" && "acknowledgedArtifactIds" in result && Array.isArray(result.acknowledgedArtifactIds)
             ? result.acknowledgedArtifactIds.filter((id): id is string => typeof id === "string") : [];
           const acknowledged = new Set(acknowledgedIds);
-          const batchIdMap: Record<string, string> = {};
-          if (result && typeof result === "object" && "attemptIdMap" in result && result.attemptIdMap && typeof result.attemptIdMap === "object" && !Array.isArray(result.attemptIdMap)) {
-            for (const [sourceId, targetId] of Object.entries(result.attemptIdMap as Record<string, unknown>)) {
-              if (acknowledged.has(sourceId) && typeof targetId === "string" && targetId) {
-                batchIdMap[sourceId] = targetId;
-                attemptIdMap.set(sourceId, targetId);
-              }
-            }
-          }
-          if (Object.keys(batchIdMap).length) await remapGuestReviewSources(batchIdMap);
+          await recordAttemptIdMap(result && typeof result === "object" && "attemptIdMap" in result ? result.attemptIdMap : undefined, acknowledged);
           const acknowledgedRows = batch.filter(({ id }) => acknowledged.has(id));
           const deleted = await acknowledgeGuestAIImports(acknowledgedRows);
           aiImported += deleted.length;
@@ -424,6 +422,19 @@ export function GuestMerge() {
         } else if (!artifactAcknowledged) recordFailure("Some saved AI exams could not be synced yet. They remain in this browser.");
         else if (!attemptsRemoved) recordFailure("A generated attempt changed while syncing. Its local copy remains in this browser for retry.");
       }
+
+      // A retry may reference a previous retry, premade, drill, or AI attempt. Resolve dependencies before children.
+      const retryDrills = drills.filter(record => record.kind === "review");
+      const { waves: retryWaves, hasCycle } = planRetryDrillWaves(retryDrills, maxRecords, maxReviewSourcesPerWave);
+      for (const wave of retryWaves) {
+        const remappedWave = wave.map(row =>
+          row.reviewSources?.some(id => attemptIdMap.has(id))
+            ? { ...row, reviewSources: row.reviewSources.map(id => attemptIdMap.get(id) ?? id) }
+            : row,
+        );
+        drillsImported += await importBatch("/api/guest/import-drill", remappedWave, acknowledgeUnchangedGuestDrills);
+      }
+      if (hasCycle) rejected = true;
 
       let expiredDraftsSkipped = 0;
       for (const draft of aiDrafts) {
@@ -466,6 +477,38 @@ export function GuestMerge() {
         if (!deleted.length) recordFailure("A guest AI draft changed during import. Its local copy remains in this browser.");
       }
 
+      const failedAttemptIds = new Set<string>(
+        [...pendingAttemptIds].filter((id) => !attemptIdMap.has(id)),
+      );
+
+      if (studyEntries.length > 0) {
+        try {
+          const studyResult = await importStudy(
+            (removed) => {
+              setPending((count) => Math.max(0, count - removed));
+            },
+            { attemptIdMap, deferAttemptIds: failedAttemptIds },
+          );
+          studyImported = studyResult.imported;
+          if (studyResult.imported > 0) {
+            importedCategories.add("study");
+            for (const courseId of studyResult.courses) importedCourses.add(courseId);
+          }
+          if (studyResult.rejected > 0) {
+            addError(
+              `${studyResult.rejected} guest study ${studyResult.rejected === 1 ? "item" : "items"} could not be imported. ${studyResult.rejected === 1 ? "Its local copy remains" : "Their local copies remain"} in this browser.`,
+            );
+          }
+          if (studyResult.deferred > 0) rejected = true;
+          for (const studyError of studyResult.errors) addError(studyError);
+          for (const transientError of studyResult.transientErrors) addTransientError(transientError);
+        } catch (cause) {
+          const message = cause instanceof Error ? cause.message : "Guest study items could not be imported.";
+          if (cause instanceof PermanentMergeError) addError(message);
+          else addTransientError(message);
+        }
+      }
+
       const importChatBatch = async (items: GuestTutorChat[]): Promise<void> => {
         if (!items.length) return;
         const res = await postMergeJson<{ acknowledgedChatIds?: unknown }>(
@@ -502,10 +545,19 @@ export function GuestMerge() {
         }
       };
 
-      for (let offset = 0; offset < tutorChats.length;) {
+      const readyTutorChats: GuestTutorChat[] = [];
+      for (const chat of tutorChats) {
+        if (extractTutorChatAttemptIds(chat).some((id) => failedAttemptIds.has(id))) {
+          rejected = true;
+          continue;
+        }
+        readyTutorChats.push(remapGuestTutorChat(chat, attemptIdMap));
+      }
+
+      for (let offset = 0; offset < readyTutorChats.length;) {
         const batch: GuestTutorChat[] = [];
-        while (offset < tutorChats.length && batch.length < maxRecords) {
-          const candidate = [...batch, tutorChats[offset]];
+        while (offset < readyTutorChats.length && batch.length < maxRecords) {
+          const candidate = [...batch, readyTutorChats[offset]];
           if (sizeOf(candidate) > maxBytes) {
             if (!batch.length) {
               rejected = true;
@@ -514,22 +566,10 @@ export function GuestMerge() {
             }
             break;
           }
-          batch.push(tutorChats[offset++]);
+          batch.push(readyTutorChats[offset++]);
         }
         if (batch.length) await importChatBatch(batch);
       }
-
-      // A retry may reference a previous retry or AI attempt. Resolve dependencies before children.
-      const remappedRetries = drills.filter(record => record.kind === "review").map(row =>
-        row.reviewSources?.some(id => attemptIdMap.has(id))
-          ? { ...row, reviewSources: row.reviewSources.map(id => attemptIdMap.get(id) ?? id) }
-          : row,
-      );
-      const { waves: retryWaves, hasCycle } = planRetryDrillWaves(remappedRetries, maxRecords, maxReviewSourcesPerWave);
-      for (const wave of retryWaves) {
-        drillsImported += await importBatch("/api/guest/import-drill", wave, acknowledgeUnchangedGuestDrills);
-      }
-      if (hasCycle) rejected = true;
 
       const totalImported = imported + drillsImported + aiImported;
       const anyImported = Boolean(
