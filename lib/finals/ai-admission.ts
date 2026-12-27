@@ -1,11 +1,12 @@
 import { database } from "@/db";
-import { config, db, FinalsError } from "./db";
+import { config, FinalsError } from "./db";
 
 export type AdmissionInput = { user: string; pool: string; clientIp?: string };
 
 const windowMs = 60_000;
 const activeMs = 135_000;
 const encoder = new TextEncoder();
+const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", dateStyle: "short" });
 
 function positiveLimit(raw: string | undefined, fallback: number) {
   const parsed = Number(raw);
@@ -59,6 +60,7 @@ export async function admitProviderCall(input: AdmissionInput) {
   const ipConcurrent = ipKey ? positiveLimit(config.FINALS_AI_IP_CONCURRENT, 48) : null;
   const globalPerMinute = positiveLimit(config.FINALS_AI_GLOBAL_PER_MINUTE, 1_200);
   const globalConcurrent = positiveLimit(config.FINALS_AI_GLOBAL_CONCURRENT, 96);
+  const day = dayFormat.format(new Date(now));
 
   const { data, error } = await database().rpc("admit_ai_call", {
     p_call_id: callId,
@@ -79,6 +81,9 @@ export async function admitProviderCall(input: AdmissionInput) {
     p_anon_ip_concurrent: anonIpConcurrent,
     p_anon_global_per_minute: anonGlobalPerMinute,
     p_anon_global_concurrent: anonGlobalConcurrent,
+    p_user_id: input.user,
+    p_day: day,
+    p_pool: input.pool,
   });
   if (error) {
     console.error("admit_ai_call", error.code);
@@ -142,39 +147,39 @@ async function admitChatWrite(options: {
     : undefined;
   const scopes = [
     {
-      key: `${options.namespacePrefix}:user:${userKey}`,
-      perMinute: options.userPerMinute,
+      scope_key: `${options.namespacePrefix}:user:${userKey}`,
+      limit: options.userPerMinute,
     },
     ipKey
       ? {
-          key: `${options.namespacePrefix}:ip:${ipKey}`,
-          perMinute: options.ipPerMinute,
+          scope_key: `${options.namespacePrefix}:ip:${ipKey}`,
+          limit: options.ipPerMinute,
         }
       : {
-          key: options.missingIpScopeKey,
-          perMinute: Math.min(options.missingIpCap, options.ipPerMinute),
+          scope_key: options.missingIpScopeKey,
+          limit: Math.min(options.missingIpCap, options.ipPerMinute),
         },
     {
-      key: `${options.namespacePrefix}:global`,
-      perMinute: options.globalPerMinute,
+      scope_key: `${options.namespacePrefix}:global`,
+      limit: options.globalPerMinute,
     },
   ];
-  const statements = [
-    db().prepare("DELETE FROM finals_ai_admissions WHERE expires_at<=?").bind(now),
-    ...scopes.map((scope) =>
-      db().prepare(`INSERT INTO finals_ai_admissions(call_id,scope_key,window_start,expires_at)
-        SELECT ?,?,?,? WHERE (
-          SELECT COUNT(*) FROM finals_ai_admissions WHERE scope_key=? AND window_start=? AND expires_at>?
-        )<?`).bind(callId, scope.key, windowStart, expiresAt, scope.key, windowStart, now, scope.perMinute),
-    ),
-  ];
-  const results = (await db().batch(statements)).slice(1);
-  if (results.some((result) => Number(result.meta.changes ?? 0) !== 1)) {
-    const failed = results.findIndex((result) => Number(result.meta.changes ?? 0) !== 1);
+  const { data, error } = await database().rpc("admit_rate_scopes", {
+    p_call_id: callId,
+    p_scopes: scopes,
+    p_now: now,
+    p_window_start: windowStart,
+    p_expires_at: expiresAt,
+  });
+  if (error) {
+    console.error("admit_rate_scopes", error.code);
+    throw Error(error.message);
+  }
+  const outcome = data as { admitted?: boolean; scope?: string } | null;
+  if (!outcome?.admitted) {
     console.warn(options.deniedEvent, {
-      scope: scopes[failed]?.key.split(":")[1],
+      scope: outcome?.scope?.split(":")[1],
     });
-    await db().prepare("DELETE FROM finals_ai_admissions WHERE call_id=?").bind(callId).run();
     const retryAfter = Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000));
     throw new FinalsError(options.deniedMessage, 429, {
       "Retry-After": String(retryAfter),

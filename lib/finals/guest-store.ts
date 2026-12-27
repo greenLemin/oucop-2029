@@ -42,14 +42,14 @@ export type GuestAIImportAttempt = {
   id: string; guestAIId: string; mode: "exam" | "study"; createdAt: number; updatedAt: number;
   deadline: number | null; submittedAt: number | null; answers: Record<string, Answer>; flags: string[]; checked: string[]; cursor: number;
 };
-export type GuestAIImportBatch = { id: string; updatedAt: number; artifact: string; attempts: GuestAIImportAttempt[] };
+export type GuestAIImportBatch = { id: string; title?: string; updatedAt: number; artifact: string; attempts: GuestAIImportAttempt[] };
 export type GuestAIDraftExport = { id: string; course: string; title: string; updatedAt: number; continuation: string };
 export type GuestTutorChat = { id: string; course: string; title: string; createdAt: number; updatedAt: number; messages: import("./types").TutorMessage[] };
 export type GuestTutorAttemptContext = { id: string; title: string; mode: "exam" | "study"; version: string | null; guestAIId?: string;
   submittedAt: number | null; questions: { id: string; stem: string; correct: boolean; answered: Answer | null }[];
   objectives: { id: string; correct: number; total: number }[] };
 export type GuestReviewItem = { dueAt?:number; question: Question; review: QuestionReview; attemptId: string; flagged: boolean; missed: boolean; updatedAt: number };
-export type GuestAttemptSummary = AttemptSummary & { needsRefresh?: boolean };
+export type GuestAttemptSummary = AttemptSummary & { needsRefresh?: boolean; guestAIId?: string };
 
 function openDb(): Promise<IDBDatabase> {
   if (typeof indexedDB === "undefined") return Promise.reject(new Error("IndexedDB is unavailable in this browser."));
@@ -165,9 +165,44 @@ function summary(item: GuestRecord, needsRefresh = false, graded?: Pick<GradedAt
     ? graded.score
     : item.submittedAt === null ? null : item.questions.filter((q) => gradeAnswer(q, item.answers[q.id])).length;
   return { id: item.id, version: item.version, kind: item.kind ?? (item.version ? "premade" : "drill"),
+    ...(item.guestAIId ? { guestAIId: item.guestAIId } : {}),
     title: item.title ?? (item.version ? versionTitle(item.version) : "Quick drill"), mode: item.mode, createdAt: item.createdAt,
     updatedAt: item.updatedAt, deadline: item.deadline, submittedAt: item.submittedAt, score,
     total: item.questions.length, answered: item.questions.filter((q) => answerComplete(q, item.answers[q.id])).length, ...(needsRefresh ? { needsRefresh: true } : {}) };
+}
+
+export function summarizeGuestAIAttempts(
+  attempts: GuestAttemptSummary[],
+  guestAIId: string,
+  now = Date.now(),
+): { openAttemptId?: string; latestSubmittedAttemptId?: string; hasAttempts: boolean } {
+  const matching = attempts.filter((item) => item.guestAIId === guestAIId);
+  let openAttempt: GuestAttemptSummary | undefined;
+  let latestSubmitted: GuestAttemptSummary | undefined;
+  for (const item of matching) {
+    if (item.submittedAt !== null) {
+      if (
+        !latestSubmitted ||
+        item.submittedAt > latestSubmitted.submittedAt! ||
+        (item.submittedAt === latestSubmitted.submittedAt && item.updatedAt > latestSubmitted.updatedAt)
+      ) {
+        latestSubmitted = item;
+      }
+    } else if (item.deadline === null || item.deadline > now) {
+      if (
+        !openAttempt ||
+        item.updatedAt > openAttempt.updatedAt ||
+        (item.updatedAt === openAttempt.updatedAt && item.createdAt > openAttempt.createdAt)
+      ) {
+        openAttempt = item;
+      }
+    }
+  }
+  return {
+    ...(openAttempt ? { openAttemptId: openAttempt.id } : {}),
+    ...(latestSubmitted ? { latestSubmittedAttemptId: latestSubmitted.id } : {}),
+    hasAttempts: matching.length > 0,
+  };
 }
 function viewQuestion(question: Question): QuestionView {
   return { id: question.id, number: question.number, stem: question.stem, options: question.options,
@@ -417,7 +452,7 @@ async function readReviewFlags(course: string): Promise<Map<string, GuestReviewF
     tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Guest review flag read was interrupted.")); };
   });
 }
-async function readAttemptsWithFlags(course?: string): Promise<{ attempts: GuestRecord[]; flagsByCourse: GuestReviewFlagMap }> {
+async function readAttemptsWithFlags(): Promise<{ attempts: GuestRecord[]; flagsByCourse: GuestReviewFlagMap }> {
   const db = await openDb();
   return new Promise((resolve, reject) => {
     const hasFlags = db.objectStoreNames.contains(reviewFlagStoreName);
@@ -427,11 +462,11 @@ async function readAttemptsWithFlags(course?: string): Promise<{ attempts: Guest
     let attempts: GuestRecord[] = [];
     let flagRows: GuestReviewFlagRecord[] = [];
     let failed: DOMException | null = null;
-    const attemptRequest = course ? store.index("course").getAll(course) : store.getAll();
+    const attemptRequest = store.getAll();
     attemptRequest.onsuccess = () => { attempts = (attemptRequest.result as GuestRecord[] | undefined) ?? []; };
     attemptRequest.onerror = () => { failed = attemptRequest.error; };
     if (flagStore) {
-      const flagRequest = course ? flagStore.index("course").getAll(course) : flagStore.getAll();
+      const flagRequest = flagStore.getAll();
       flagRequest.onsuccess = () => { flagRows = (flagRequest.result as GuestReviewFlagRecord[] | undefined) ?? []; };
       flagRequest.onerror = () => { failed = flagRequest.error; };
     }
@@ -919,7 +954,7 @@ export async function startGuestReview(course: string, sources: { attemptId: str
   return summary(item);
 }
 
-export async function startGuestAIExam(course: string, title: string, questions: Question[], mode: "exam" | "study", minutes?: number, guestAIId?: string): Promise<AttemptSummary> {
+export async function startGuestAIExam(course: string, title: string, questions: Question[], mode: "exam" | "study", minutes?: number, guestAIId?: string): Promise<GuestAttemptSummary> {
   if (!guestAIId) return startGuestSession(course, null, "ai", title, questions, mode, minutes);
   const item = newGuestRecord(course, null, "ai", title, questions, mode, minutes, guestAIId);
   const db = await openDb();
@@ -1008,6 +1043,17 @@ export async function updateGuestAttempt(course: string, id: string, changes: { 
         const flagRequest = reviewFlagStore.index("course").getAll(course);
         flagRequest.onsuccess = () => {
           const overrides = indexReviewFlags(flagRequest.result as GuestReviewFlagRecord[] | undefined);
+          if (next.flags.length) {
+            const questionIds = new Set(next.questions.map(({ id: qid }) => qid));
+            for (const qid of next.flags) {
+              if (!questionIds.has(qid)) continue;
+              const override = overrides.get(qid);
+              if (override && !override.flagged) {
+                reviewFlagStore.delete(override.key);
+                overrides.delete(qid);
+              }
+            }
+          }
           result = toAttempt(overlayAttemptFlags(next, overrides), objectives, gradingDeferred);
         };
       } else {
@@ -1245,11 +1291,6 @@ function stableValue(value: unknown): unknown {
     .map(([key, child]) => [key, stableValue(child)]));
   return value;
 }
-export async function exportGuestAttempts(course?: string): Promise<GuestExportRecord[]> {
-  const { attempts, flagsByCourse } = await readAttemptsWithFlags(course);
-  return attempts.filter(isImportableGuestExam)
-    .map((row) => toExportRecord(overlayAttemptFlags(row, flagsForCourse(flagsByCourse, row.course))));
-}
 function toGuestDrillExport(row: GuestRecord): GuestDrillExportRecord | undefined {
   if (row.kind !== "drill" || !row.questions.length) return;
   const common = { id: row.id, course: row.course, title: (row.title ?? "Quick drill").slice(0, 100), ...(row.dueDrill ? { dueDrill: true } : {}), mode: row.mode,
@@ -1266,13 +1307,6 @@ function toGuestDrillExport(row: GuestRecord): GuestDrillExportRecord | undefine
     return { ...common, kind: "calculation", calculations: calculations as CalculationImportItem[] };
   }
   return { ...common, kind: "catalog", questionIds: row.questions.map(({ id }) => id) };
-}
-export async function exportGuestDrillAttempts(course?: string): Promise<GuestDrillExportRecord[]> {
-  const { attempts, flagsByCourse } = await readAttemptsWithFlags(course);
-  return attempts.flatMap((row) => {
-    const exported = toGuestDrillExport(overlayAttemptFlags(row, flagsForCourse(flagsByCourse, row.course)));
-    return exported ? [exported] : [];
-  });
 }
 export async function acknowledgeUnchangedGuestDrills(records: GuestDrillExportRecord[]): Promise<string[]> {
   if (!records.length) return [];
@@ -1301,14 +1335,6 @@ function countUnimportableAttemptsFromRows(attempts: GuestRecord[], ai: GuestAIR
 }
 function countUnimportableAIRecordsFromRows(rows: GuestAIRecord[], now = Date.now()): number {
   return rows.filter(({ artifact, continuation }) => !artifact && (!continuation || isGuestDraftContinuationExpired(continuation, now))).length;
-}
-export async function countUnimportableGuestAttempts(course?: string): Promise<number> {
-  const rows = course
-    ? await transact("readonly", (store) => store.index("course").getAll(course))
-    : await transact("readonly", (store) => store.getAll());
-  const attempts = rows as GuestRecord[];
-  const ai = await listAllGuestAI();
-  return countUnimportableAttemptsFromRows(attempts, ai);
 }
 export async function countUnimportableGuestAIRecords(now = Date.now()): Promise<number> {
   const rows = await listAllGuestAI();
@@ -1409,7 +1435,16 @@ export async function saveGuestAIResponse(expected: GuestAIRecord, next: GuestAI
       const nextBuild = next.build && typeof next.build === "object" ? next.build as Record<string, unknown> : undefined;
       const nextPause = nextBuild?.pause && typeof nextBuild.pause === "object" ? nextBuild.pause as Record<string, unknown> : undefined;
       if (current.manualPause && nextPause?.kind !== "user") { saved = current; return; }
-      saved = { ...next, manualPause: current.manualPause, lease: current.lease, pendingStep: undefined };
+      const localTitle = current.title.trim() || next.title;
+      const mergedBuild = nextBuild ? { ...nextBuild, title: localTitle } : next.build;
+      saved = {
+        ...next,
+        title: localTitle,
+        build: mergedBuild,
+        manualPause: current.manualPause,
+        lease: current.lease,
+        pendingStep: undefined,
+      };
       store.put(saved);
     };
     tx.oncomplete = () => { db.close(); resolve(saved); };
@@ -1418,16 +1453,54 @@ export async function saveGuestAIResponse(expected: GuestAIRecord, next: GuestAI
   });
 }
 
+export async function renameGuestAI(id: string, title: string): Promise<GuestAIRecord> {
+  const cleanTitle = title.trim();
+  if (!cleanTitle || cleanTitle.length > 80) {
+    throw new Error("Exam title must be between 1 and 80 characters.");
+  }
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([aiStoreName, storeName], "readwrite");
+    const aiStore = tx.objectStore(aiStoreName);
+    const attemptStore = tx.objectStore(storeName);
+    let updated: GuestAIRecord | undefined;
+    let missingError: Error | undefined;
+    const recordRequest = aiStore.get(id);
+    recordRequest.onsuccess = () => {
+      const current = recordRequest.result as GuestAIRecord | undefined;
+      if (!current) {
+        missingError = new Error("This saved AI exam could not be found.");
+        return;
+      }
+      const nextBuild = current.build && typeof current.build === "object"
+        ? { ...(current.build as Record<string, unknown>), title: cleanTitle }
+        : current.build;
+      updated = { ...current, title: cleanTitle, build: nextBuild, updatedAt: Date.now() };
+      aiStore.put(updated);
+      const attemptsRequest = attemptStore.index("guestAIId").getAll(id);
+      attemptsRequest.onsuccess = () => {
+        for (const attempt of attemptsRequest.result as GuestRecord[]) {
+          if (attempt.kind === "ai" && attempt.guestAIId === id) {
+            attemptStore.put({ ...attempt, title: cleanTitle });
+          }
+        }
+      };
+    };
+    tx.oncomplete = () => {
+      db.close();
+      if (missingError || !updated) reject(missingError ?? new Error("This saved AI exam could not be found."));
+      else resolve(updated);
+    };
+    tx.onerror = () => { db.close(); reject(missingError ?? tx.error ?? new Error("Could not rename this saved AI exam.")); };
+    tx.onabort = () => { db.close(); reject(missingError ?? tx.error ?? new Error("Could not rename this saved AI exam.")); };
+  });
+}
+
 export async function deleteGuestAI(id: string): Promise<void> { await aiTransact("readwrite", (store) => store.delete(id)); }
 
 export async function listGuestTutorChats(course: string): Promise<GuestTutorChat[]> {
   const rows = await aiTransact("readonly", (store) => store.index("course").getAll(course), tutorStoreName);
   return (rows as GuestTutorChat[]).sort((a, b) => b.updatedAt - a.updatedAt);
-}
-export async function exportGuestTutorChats(course?: string): Promise<GuestTutorChat[]> {
-  const rows = course ? await aiTransact("readonly", (store) => store.index("course").getAll(course), tutorStoreName)
-    : await aiTransact("readonly", (store) => store.getAll(), tutorStoreName);
-  return rows as GuestTutorChat[];
 }
 export async function acknowledgeGuestTutorChats(records: Pick<GuestTutorChat, "id" | "updatedAt" | "messages">[]): Promise<string[]> {
   if (!records.length) return [];
@@ -1508,7 +1581,7 @@ function buildGuestAIImports(aiRecords: GuestAIRecord[], attempts: GuestRecord[]
         checked: overlaid.checked, cursor: overlaid.cursor,
       };
     });
-    return [{ id: record.id, updatedAt: record.updatedAt, artifact: record.artifact, attempts: linked }];
+    return [{ id: record.id, title: record.title, updatedAt: record.updatedAt, artifact: record.artifact, attempts: linked }];
   });
 }
 function buildGuestAIDrafts(records: GuestAIRecord[], now = Date.now()): GuestAIDraftExport[] {
@@ -1520,16 +1593,6 @@ function buildGuestAIDrafts(records: GuestAIRecord[], now = Date.now()): GuestAI
     if (record.manualPause && pause?.kind !== "user") return [];
     return [{ id: record.id, course: record.course, title: record.title, updatedAt: record.updatedAt, continuation: record.continuation }];
   });
-}
-export async function exportGuestAIImports(): Promise<GuestAIImportBatch[]> {
-  const [{ attempts, flagsByCourse }, aiRecords] = await Promise.all([
-    readAttemptsWithFlags(), listAllGuestAI(),
-  ]);
-  return buildGuestAIImports(aiRecords, attempts, flagsByCourse);
-}
-export async function exportGuestAIDrafts(now = Date.now()): Promise<GuestAIDraftExport[]> {
-  const records = await listAllGuestAI();
-  return buildGuestAIDrafts(records, now);
 }
 export async function acknowledgeUnchangedGuestAIDrafts(records: GuestAIDraftExport[]): Promise<string[]> {
   if (!records.length) return [];
