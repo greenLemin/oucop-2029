@@ -474,6 +474,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   padding: 1.5rem 1rem 5.5rem;
   scroll-padding-bottom: 5.5rem;
 }

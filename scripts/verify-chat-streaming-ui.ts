@@ -74,6 +74,10 @@ import {
   type ThreadDraft,
 } from "../components/chat/drafts";
 import { remarkCitationLinks } from "../components/chat/citations";
+import {
+  decideOlderMessagesPage,
+  resolvePrependScrollAnchor,
+} from "../components/chat/scroll-anchor";
 
 const root = process.cwd();
 const read = (relPath: string) =>
@@ -1554,6 +1558,143 @@ assert.match(
   messageList,
   /props\.loadingThread \?[\s\S]*?chat-thread-loading[\s\S]*?role="status"[\s\S]*?Loading chat…/,
   "ChatMessageList renders an accessible loading state while switching threads",
+);
+// 10. Prepend scroll anchor restoration and stale/empty older-page guards.
+const anchor = {
+  scrollHeight: 1200,
+  scrollTop: 48,
+  firstId: "m10",
+  lastId: "m20",
+};
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor,
+    firstId: "m10",
+    lastId: "m20",
+    scrollHeight: 1200,
+    loadingOlder: true,
+  }),
+  { action: "keep" },
+  "in-flight load keeps pending prepend anchor",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor,
+    firstId: "m1",
+    lastId: "m20",
+    scrollHeight: 2600,
+    loadingOlder: false,
+  }),
+  { action: "restore", scrollTop: 1448 },
+  "prepended messages shift scrollTop by scrollHeight delta",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor: { scrollHeight: 400, scrollTop: 0, firstId: "m10", lastId: "m20" },
+    firstId: "m9",
+    lastId: "m20",
+    scrollHeight: 360,
+    loadingOlder: false,
+  }),
+  { action: "restore", scrollTop: 0 },
+  "short byte-capped prepend clamps restored scrollTop at 0",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor,
+    firstId: "m10",
+    lastId: "m20",
+    scrollHeight: 1200,
+    loadingOlder: false,
+  }),
+  { action: "clear" },
+  "empty or failed older-page load clears pending anchor without scrolling",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor,
+    firstId: "t2-m1",
+    lastId: "t2-m5",
+    scrollHeight: 900,
+    loadingOlder: true,
+  }),
+  { action: "clear" },
+  "thread switch or appended message discards pending prepend anchor",
+);
+assert.deepEqual(
+  resolvePrependScrollAnchor({
+    anchor: null,
+    firstId: "m1",
+    lastId: "m20",
+    scrollHeight: 2600,
+    loadingOlder: false,
+  }),
+  { action: "keep" },
+  "no-op when no prepend anchor is pending",
+);
+
+assert.equal(
+  decideOlderMessagesPage({
+    requestedThreadId: "thread-a",
+    activeThreadId: "thread-a",
+    incomingCount: 12,
+  }),
+  "prepend",
+  "matching thread with older messages prepends",
+);
+assert.equal(
+  decideOlderMessagesPage({
+    requestedThreadId: "thread-a",
+    activeThreadId: "thread-a",
+    incomingCount: 0,
+  }),
+  "metadata-only",
+  "empty older page skips setMessages while updating older metadata",
+);
+assert.equal(
+  decideOlderMessagesPage({
+    requestedThreadId: "thread-a",
+    activeThreadId: "thread-b",
+    incomingCount: 12,
+  }),
+  "ignore",
+  "stale older page after thread switch is ignored",
+);
+assert.equal(
+  decideOlderMessagesPage({
+    requestedThreadId: "thread-a",
+    activeThreadId: undefined,
+    incomingCount: 5,
+  }),
+  "ignore",
+  "stale older page after clearing active thread is ignored",
+);
+
+const chatCss = read("components/chat/chat.css");
+assert.match(
+  chatCss,
+  /\.chat-scroll-region\s*\{[^}]*overflow-anchor:\s*none;/,
+  ".chat-scroll-region disables native browser scroll anchoring",
+);
+assert.match(
+  messageList,
+  /useLayoutEffect/,
+  "ChatMessageList imports useLayoutEffect for synchronous scroll restoration",
+);
+assert.match(
+  messageList,
+  /resolvePrependScrollAnchor\(/,
+  "ChatMessageList restores prepend scroll offset via resolvePrependScrollAnchor",
+);
+assert.match(
+  messageList,
+  /following\.current = false;/,
+  "ChatMessageList disables auto-follow when loading earlier messages",
+);
+assert.match(
+  desk,
+  /decideOlderMessagesPage\(/,
+  "ChatDesk guards older-message prepends against stale threads and empty pages",
 );
 
 console.log(

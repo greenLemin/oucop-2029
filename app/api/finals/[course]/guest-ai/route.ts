@@ -175,21 +175,25 @@ export async function POST(request: Request, context: Context) {
       return withCookie(json(inserted), session.setCookie);
     }
 
-    if(action.action==="shorten"||action.action==="replace"){
-      const id=crypto.randomUUID();
-      if(action.action==="shorten"){
-        const original=await verifyGuestBuild(action.continuation,course,session);
-        assertShortenableDraft(original.state);
-        const state=copyExam(original.state.settings,original.state.questions);
-        const title=derivedExamTitle(original.title, "shorten");
-        return withCookie(json({id,build:summary(title,state),artifact:await signGuestExamArtifact(guestExamArtifact(id,course,title,state))},201),session.setCookie);
-      }
-      if(!providerAvailable())throw new FinalsError("AI exam generation is unavailable.",503);
-      const original=await verifyGuestExamArtifact(action.artifact,course);
-      const state=copyExam(original.settings,original.questions,action.number);
-      validateSettings(scope,state.settings);
-      const title=derivedExamTitle(original.title, "replace");
-      return withCookie(json({id,build:summary(title,state),continuation:await signGuestBuild({id,course,state,title,session:session.id,expiresAt:session.expiresAt,version:1})},201),session.setCookie);
+    if (action.action === "shorten") {
+      const original = await verifyGuestBuild(action.continuation, course, session);
+      assertShortenableDraft(original.state);
+      const state = copyExam(original.state.settings, original.state.questions);
+      await deleteGuestStepResults(session.id, original.id);
+      return withCookie(json({
+        id: original.id,
+        build: summary(original.title, state),
+        artifact: await signGuestExamArtifact(guestExamArtifact(original.id, course, original.title, state)),
+      }), session.setCookie);
+    }
+    if (action.action === "replace") {
+      if (!providerAvailable()) throw new FinalsError("AI exam generation is unavailable.", 503);
+      const id = crypto.randomUUID();
+      const original = await verifyGuestExamArtifact(action.artifact, course);
+      const state = copyExam(original.settings, original.questions, action.number);
+      validateSettings(scope, state.settings);
+      const title = derivedExamTitle(original.title, "replace");
+      return withCookie(json({ id, build: summary(title, state), continuation: await signGuestBuild({ id, course, state, title, session: session.id, expiresAt: session.expiresAt, version: 1 }) }, 201), session.setCookie);
     }
     if (action.action === "create") {
       if (!providerAvailable()) throw new FinalsError("AI exam generation is unavailable.", 503);

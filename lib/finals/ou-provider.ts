@@ -1,6 +1,12 @@
 import { env } from "cloudflare:workers";
 import { z } from "zod";
 import { admitProviderCall, releaseProviderCall } from "./ai-admission";
+import {
+  MAX_RETRIES,
+  jitteredBackoffMs,
+  readUtf8Lines,
+  waitForRetry,
+} from "../ai-transport";
 import { remainingSubrequests, trackedFetch } from "../subrequest-budget";
 import { settleCleanup } from "../worker-context";
 import type { AdmissionInput } from "./ai-admission";
@@ -175,9 +181,6 @@ const completion = z.object({
   })).min(1),
 });
 
-const retryBaseMs = 250;
-const retryMaxMs = 2_000;
-const maxRetries = 3;
 const minRetryBudgetMs = 150;
 const streamByteLimit = 1_000_000;
 
@@ -227,30 +230,13 @@ function computeRetryDelay(attempt: number, response?: Response) {
   // remaining request deadline instead of silently retrying early.
   const hinted = response ? retryDelay(response.headers.get("retry-after")) : undefined;
   if (hinted !== undefined) return Math.round(hinted);
-  const ceiling = Math.min(retryMaxMs, retryBaseMs * 2 ** attempt);
-  return Math.floor(ceiling * (0.5 + Math.random() * 0.5));
+  return jitteredBackoffMs(attempt);
 }
 
 function canRetry(attempt: number, delay: number, deadline: number, signal: AbortSignal) {
-  if (attempt >= maxRetries || signal.aborted) return false;
+  if (attempt >= MAX_RETRIES || signal.aborted) return false;
   if (remainingSubrequests(1) <= 0) return false;
   return delay <= deadline - Date.now() - minRetryBudgetMs;
-}
-
-function waitForRetry(ms: number, signal: AbortSignal) {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  if (ms <= 0) return Promise.resolve();
-  return new Promise<void>((resolve, reject) => {
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
 }
 
 function createSseParser(status: number, headers: Headers, correlationId: string) {
@@ -334,58 +320,17 @@ async function readStreamedCompletion(
 ) {
   const requestId = upstreamId(response.headers);
   const parser = createSseParser(response.status, response.headers, correlationId);
-  const reader = response.body?.getReader();
-  if (!reader) return parser.finish();
-  const decoder = new TextDecoder();
-  const stop = () => {
-    void reader.cancel(signal.reason).catch(() => undefined);
-  };
-  signal.addEventListener("abort", stop, { once: true });
-  let buffer = "";
-  let remaining = limit;
-  try {
-    for (;;) {
-      signal.throwIfAborted();
-      const { done, value } = await reader.read();
-      signal.throwIfAborted();
-      if (done) {
-        buffer += decoder.decode();
-        break;
-      }
-      if (value.byteLength > remaining) {
-        await reader.cancel().catch(() => undefined);
-        throw new OuError("invalid_output", response.status, requestId, "response_truncated",
-          undefined, undefined, correlationId);
-      }
-      remaining -= value.byteLength;
-      buffer += decoder.decode(value, { stream: true });
-      let end: number;
-      while ((end = buffer.indexOf("\n")) !== -1) {
-        const line = buffer.slice(0, end).replace(/\r$/, "");
-        buffer = buffer.slice(end + 1);
-        parser.pushLine(line);
-        if (parser.isDone()) break;
-      }
-      if (parser.isDone()) break;
-    }
-    if (!parser.isDone() && buffer.length) {
-      let end: number;
-      while ((end = buffer.indexOf("\n")) !== -1) {
-        const line = buffer.slice(0, end).replace(/\r$/, "");
-        buffer = buffer.slice(end + 1);
-        parser.pushLine(line);
-        if (parser.isDone()) break;
-      }
-      if (!parser.isDone() && buffer.length) {
-        parser.pushLine(buffer.replace(/\r$/, ""));
-      }
-    }
-    return parser.finish();
-  } finally {
-    signal.removeEventListener("abort", stop);
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
+  if (!response.body) return parser.finish();
+  for await (const line of readUtf8Lines(response.body, {
+    signal,
+    maxBytes: limit,
+    onMaxBytes: () => new OuError("invalid_output", response.status, requestId, "response_truncated",
+      undefined, undefined, correlationId),
+  })) {
+    parser.pushLine(line);
+    if (parser.isDone()) break;
   }
+  return parser.finish();
 }
 
 export async function completeWithOu(

@@ -232,11 +232,11 @@ assert.match(reviewNavSource, /setSection\(s === "desk" \|\| s === "history" \|\
 
 const reviewSource = source("../components/finals/Review.tsx");
 assert.match(reviewSource, /countStudyDeskBadge\(study\.items,\s*reviewClock\)/);
-assert.match(reviewSource, /onOpenStudyDesk=\{\(\) => navigate\("desk"\)\}/);
+assert.match(reviewSource, /onOpenStudyDesk=\{\(\) => navigate\("desk", filter, \{ desk: "plan" \}\)\}/);
 
 const guestPracticeSource = source("../components/finals/GuestPractice.tsx");
 assert.match(guestPracticeSource, /countStudyDeskBadge\(study\.items,\s*reviewClock\)/);
-assert.match(guestPracticeSource, /onOpenStudyDesk=\{\(\) => navigate\("desk"\)\}/);
+assert.match(guestPracticeSource, /onOpenStudyDesk=\{\(\) => navigate\("desk", filter, \{ desk: "plan" \}\)\}/);
 
 assert.match(examSource, /href=\{tutor \+ "&focus=plan"\}[^>]*>Ask Tutor for study plan<\/a>/);
 

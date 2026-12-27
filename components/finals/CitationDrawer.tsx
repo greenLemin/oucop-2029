@@ -35,6 +35,7 @@ import {
 import {
   clampPageNumber,
   describeDrawerWidth,
+  findHighlightRanges,
   isDrawerEscapeFocus,
   mergeDocumentTotal,
   nextCitationTab,
@@ -115,24 +116,20 @@ function MobileCitationDialog({
 }
 
 function HighlightedPageText({ text, query }: { text: string; query?: string }) {
-  const trimmed = query?.trim() ?? "";
-  if (!trimmed || trimmed.length < 2) return <>{text}</>;
-  const lowerText = text.toLowerCase();
-  const lowerQuery = trimmed.toLowerCase();
+  const ranges = findHighlightRanges(text, query);
+  if (ranges.length === 0) return <>{text}</>;
   const parts: ReactNode[] = [];
-  let start = 0;
-  let matchIndex = lowerText.indexOf(lowerQuery, start);
-  let key = 0;
-  while (matchIndex !== -1) {
-    if (matchIndex > start) {
-      parts.push(text.slice(start, matchIndex));
+  let cursor = 0;
+  for (let i = 0; i < ranges.length; i += 1) {
+    const range = ranges[i];
+    if (range.start > cursor) {
+      parts.push(text.slice(cursor, range.start));
     }
-    parts.push(<mark key={key++}>{text.slice(matchIndex, matchIndex + trimmed.length)}</mark>);
-    start = matchIndex + trimmed.length;
-    matchIndex = lowerText.indexOf(lowerQuery, start);
+    parts.push(<mark key={i}>{text.slice(range.start, range.end)}</mark>);
+    cursor = range.end;
   }
-  if (start < text.length) {
-    parts.push(text.slice(start));
+  if (cursor < text.length) {
+    parts.push(text.slice(cursor));
   }
   return <>{parts}</>;
 }
@@ -187,8 +184,8 @@ export default function CitationDrawer({
   const [pageTextRetryState, setPageTextRetryState] = useState({ nonce: openNonce, token: 0 });
   const retryToken = retryState.nonce === openNonce ? retryState.token : 0;
   const pageTextRetryKey = pageTextRetryState.nonce === openNonce ? pageTextRetryState.token : 0;
-  const [excerptDismissedState, setExcerptDismissedState] = useState<{ nonce: number; page: number } | null>(null);
-  const excerptDismissed = excerptDismissedState?.nonce === openNonce && excerptDismissedState.page === currentPage;
+  const [excerptDismissedState, setExcerptDismissedState] = useState<{ nonce: number } | null>(null);
+  const excerptDismissed = excerptDismissedState?.nonce === openNonce;
   const [pdfUnavailable, setPdfUnavailable] = useState<{
     nonce: number;
     key: string;
@@ -452,8 +449,10 @@ export default function CitationDrawer({
     true,
   );
 
+  const citedPage = clampPageNumber(activeCitation.page ?? 1, resolvedTotalPages);
+  const isOnCitedPage = currentPage === citedPage;
   const activeExcerpt = activeCitation.excerpt?.trim() || "";
-  const showExcerptBanner = Boolean(activeExcerpt) && !excerptDismissed;
+  const showExcerptBanner = Boolean(activeExcerpt) && isOnCitedPage && !excerptDismissed;
 
   const drawerContent = (
     <div className={styles.drawerSurface} data-citation-drawer="true">
@@ -678,7 +677,7 @@ export default function CitationDrawer({
             aria-label="Dismiss cited passage"
             title="Dismiss cited passage"
             onClick={() => {
-              setExcerptDismissedState({ nonce: openNonce, page: currentPage });
+              setExcerptDismissedState({ nonce: openNonce });
               (tab === "pdf" ? pdfTabRef : textTabRef).current?.focus();
             }}
           >
@@ -782,7 +781,7 @@ export default function CitationDrawer({
             <pre className={styles.textBody}>
               <HighlightedPageText
                 text={activePageText.data.text}
-                query={activeCitation.highlightQuery}
+                query={isOnCitedPage ? activeCitation.highlightQuery : undefined}
               />
             </pre>
           ) : (
