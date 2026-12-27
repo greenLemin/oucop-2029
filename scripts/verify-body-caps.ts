@@ -355,6 +355,23 @@ async function runUnitTests() {
     assert.equal(stream.locked, false);
   }
 
+  // Stream error propagates directly and releases reader lock
+  {
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error("boom"));
+      },
+    });
+    const req = new Request("http://localhost/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    await assert.rejects(() => readBoundedJson(req, { maxBytes: 64 }), /boom/);
+    assert.equal(stream.locked, false);
+  }
+
   // 400 on invalid JSON (default and custom message)
   {
     const req = new Request("http://localhost/test", {
