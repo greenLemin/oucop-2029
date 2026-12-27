@@ -96,9 +96,9 @@ const migration0014Sql = adaptForPglite(
     "utf8",
   ),
 );
-const migration0027Sql = adaptForPglite(
+const migration0028Sql = adaptForPglite(
   await readFile(
-    new URL("../supabase/migrations/202612180027_search_course_pages_semantic_similarity.sql", import.meta.url),
+    new URL("../supabase/migrations/202612180028_search_course_pages_semantic_similarity.sql", import.meta.url),
     "utf8",
   ),
 );
@@ -1292,19 +1292,19 @@ try {
   assert.ok((postMulti.get("pharmacokinetics") ?? []).length > 0);
   assert.ok((postMulti.get("course-2") ?? []).length > 0);
 
-  // 14. Migration 0027: expose semantic_similarity from search_course_pages and
+  // 14. Migration 0028: expose semantic_similarity from search_course_pages and
   // gate retrieveEvidence on real cosine similarity instead of RRF score * 140.
   await pg.exec("begin");
   try {
-    await pg.exec(migration0027Sql);
+    await pg.exec(migration0028Sql);
     await pg.exec("commit");
   } catch (error) {
     await pg.exec("rollback");
     throw error;
   }
-  await pg.exec(migration0027Sql);
+  await pg.exec(migration0028Sql);
 
-  // Re-verify service_role-only execution grants on search_course_pages after 0027.
+  // Re-verify service_role-only execution grants on search_course_pages after 0028.
   {
     const sig = "public.search_course_pages(text, text, extensions.halfvec, text[], int, text[], jsonb, int, boolean, boolean)";
     const { rows } = await pg.query<{ svc: boolean; anon: boolean; auth: boolean; pub: boolean }>(
@@ -1315,20 +1315,20 @@ try {
         has_function_privilege('public', $1, 'EXECUTE') as pub`,
       [sig],
     );
-    assert.equal(rows[0]?.svc, true, `${sig} must remain executable by service_role after 0027`);
-    assert.equal(rows[0]?.anon, false, `${sig} must remain revoked from anon after 0027`);
-    assert.equal(rows[0]?.auth, false, `${sig} must remain revoked from authenticated after 0027`);
-    assert.equal(rows[0]?.pub, false, `${sig} must remain revoked from public after 0027`);
+    assert.equal(rows[0]?.svc, true, `${sig} must remain executable by service_role after 0028`);
+    assert.equal(rows[0]?.anon, false, `${sig} must remain revoked from anon after 0028`);
+    assert.equal(rows[0]?.auth, false, `${sig} must remain revoked from authenticated after 0028`);
+    assert.equal(rows[0]?.pub, false, `${sig} must remain revoked from public after 0028`);
   }
 
-  // Verify 0027 preserves exact RRF score parity and populates semantic_similarity accurately.
+  // Verify 0028 preserves exact RRF score parity and populates semantic_similarity accurately.
   for (const tc of parityCases.filter((item) => item.rpc === "search_course_pages")) {
     const res = await executeRpc(tc.rpc, tc.args);
     const rows = res.data as Record<string, unknown>[];
     assert.deepEqual(
       normalizeParityRows(rows),
       baseline0010.get(tc.label),
-      `0027 parity mismatch for "${tc.label}"`,
+      `0028 parity mismatch for "${tc.label}"`,
     );
     if (tc.args.query_vector === null) {
       assert.ok(
@@ -1563,7 +1563,7 @@ try {
     assert.equal(lowSimRejected.length, 0, "low-similarity semantic candidates below cosine floor must be rejected without lexical hits");
     assert.equal(retrievalLogs.at(-1)?.strategy, "hybrid", "semantic search that returned non-null similarities logs strategy: 'hybrid'");
 
-    // 14e. Other callers of searchCandidatePages (retrieveWorkspaceCourseEvidence) continue working after 0027.
+    // 14e. Other callers of searchCandidatePages (retrieveWorkspaceCourseEvidence) continue working after 0028.
     const postWorkspace = await corpus.retrieveWorkspaceCourseEvidence(
       gatingCourse.scope,
       "nitric oxide guanylyl cyclase",
@@ -1573,15 +1573,91 @@ try {
       undefined,
       gatingCourse.revision,
     );
-    assert.ok(postWorkspace.length > 0, "retrieveWorkspaceCourseEvidence must continue working with 0027 search_course_pages");
+    assert.ok(postWorkspace.length > 0, "retrieveWorkspaceCourseEvidence must continue working with 0028 search_course_pages");
   } finally {
     console.info = originalConsoleInfo;
     globalThis.fetch = originalFetch;
     delete globalRef.__pgNarrowAdapter.config.OU_LITELLM_API_KEY;
   }
 
+  // Guard practiceQuestion exact-match shortcut against opts.documentIds.
+  type ScopedEvidenceItem = { id: string; source: { documentId: string } };
+  resetMetrics();
+  const lectureScopedPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain Practice Exam V1 Question 1 about Matzke daily dose",
+    undefined,
+    {
+      documentIds: ["lec-1-renal"],
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    lectureScopedPractice.length > 0,
+    "scoped retrieveEvidence must still search permitted lecture documents",
+  );
+  assert.ok(
+    lectureScopedPractice.every((item) => item.source.documentId === "lec-1-renal"),
+    `retrieveEvidence with opts.documentIds excluding exam/key must not return unscoped practice docs, got ${JSON.stringify(lectureScopedPractice.map((i) => i.source.documentId))}`,
+  );
+
+  resetMetrics();
+  const bookOnlyPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain the answer to Practice Exam V1 Question 1",
+    undefined,
+    {
+      documentIds: ["practice-v1"],
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    bookOnlyPractice.length > 0,
+    "retrieveEvidence with opts.documentIds including practice-v1 must return the exact question",
+  );
+  assert.ok(
+    bookOnlyPractice.every((item) => item.source.documentId === "practice-v1"),
+    "retrieveEvidence with opts.documentIds=['practice-v1'] must not leak practice-v1-key",
+  );
+  assert.equal(bookOnlyPractice[0].id, "S1");
+
+  resetMetrics();
+  const keyOnlyPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain the answer to Practice Exam V1 Question 1",
+    undefined,
+    {
+      documentIds: ["practice-v1-key"],
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    keyOnlyPractice.length > 0,
+    "retrieveEvidence with opts.documentIds including practice-v1-key must return the exact key",
+  );
+  assert.ok(
+    keyOnlyPractice.every((item) => item.source.documentId === "practice-v1-key"),
+    "retrieveEvidence with opts.documentIds=['practice-v1-key'] must filter out practice-v1",
+  );
+  assert.equal(keyOnlyPractice[0].id, "S1");
+
+  resetMetrics();
+  const unscopedPractice = (await corpus.retrieveEvidence(
+    pk.scope,
+    "Explain the answer to Practice Exam V1 Question 1",
+    undefined,
+    {
+      signal: new AbortController().signal,
+    },
+  )) as ScopedEvidenceItem[];
+  assert.ok(
+    unscopedPractice.some((item) => item.source.documentId === "practice-v1-key") &&
+      unscopedPractice.some((item) => item.source.documentId === "practice-v1"),
+    "retrieveEvidence without opts.documentIds must preserve exact exam and key lookup",
+  );
+
   console.log(
-    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, and 0027 semantic_similarity gating checks passed (${parityCases.length} parity cases, 9 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
+    `Narrow Postgres corpus retrieval, 0014 plpgsql dispatch, and 0028 semantic_similarity gating checks passed (${parityCases.length} parity cases, 9 courses, 0 R2 reads, 0 .range() scans, pages_search dropped).`,
   );
 } finally {
   await rm(tempDir, { recursive: true, force: true });
