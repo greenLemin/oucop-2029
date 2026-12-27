@@ -1,11 +1,11 @@
-import type { ZodType, ZodTypeDef } from "zod";
+import type { ZodType } from "zod";
 import { FinalsError, isFinalsError } from "./errors";
 
 export interface ReadBoundedJsonOptions<T = unknown> {
   maxBytes: number;
   tooLargeMessage?: string;
   invalidMessage?: string;
-  schema?: ZodType<T, ZodTypeDef, unknown>;
+  schema?: ZodType<T, unknown>;
 }
 
 const DEFAULT_TOO_LARGE_MESSAGE = "This request is too large.";
@@ -13,7 +13,7 @@ const DEFAULT_INVALID_MESSAGE = "This request is invalid.";
 
 export function readBoundedJson<T>(
   request: Request,
-  options: ReadBoundedJsonOptions<T> & { schema: ZodType<T, ZodTypeDef, unknown> },
+  options: ReadBoundedJsonOptions<T> & { schema: ZodType<T, unknown> },
 ): Promise<T>;
 export function readBoundedJson(
   request: Request,
