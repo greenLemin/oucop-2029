@@ -373,6 +373,12 @@ export const DIST_CHECKS = [
     args: ["scripts/verify-worker-size.mjs"],
   },
   {
+    name: "verify:client-bundles",
+    phase: "Phase 3 (dist)",
+    bin: "node",
+    args: ["scripts/verify-client-bundles.mjs"],
+  },
+  {
     name: "verify:body-caps",
     phase: "Phase 3 (dist)",
     bin: "tsx",
