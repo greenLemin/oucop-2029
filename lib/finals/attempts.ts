@@ -27,7 +27,7 @@ type AttemptRow = {
   revision: number;
   state: string;
 };
-type ReviewFilter = "all" | "missed" | "flagged";
+type ReviewFilter = "all" | "missed" | "flagged" | "due";
 type Start = {
   id: string; mode: AttemptRow["mode"]; version?: string; customExamId?: string; focus?: string; minutes?: number;
   sourceAttemptId?: string; reviewFilter?: ReviewFilter; calculationFocus?: string;
@@ -740,8 +740,12 @@ export async function startAttempt(scope: Scope, input: Start) {
     ]);
     const entries = reviewRows.results as unknown as ReviewStateRow[];
     const filter = input.reviewFilter ?? "all";
-    const selected = entries.filter(({ flagged, missed }) =>
-      isDue || filter === "all" || (filter === "missed" && missed) || (filter === "flagged" && flagged)).slice(0, isDue ? 5 : 15);
+    const selected = entries.filter(({ flagged, missed, due_at }) =>
+      isDue ||
+      filter === "all" ||
+      (filter === "missed" && missed) ||
+      (filter === "flagged" && flagged) ||
+      (filter === "due" && due_at !== null && due_at <= now)).slice(0, isDue ? 5 : 15);
     questions = (await loader.reviewDetails(selected)).map(({ question }, index) => ({ ...question, number: index + 1 }));
     title = isDue ? dueDrillTitle : "Review drill";
     mode = "study";

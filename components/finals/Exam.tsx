@@ -963,7 +963,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
   const tutor = courseLink(course) + "?view=" + tutorView + "&attempt=" + encodeURIComponent(attempt.id);
   const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
   const section = params.get("section") === "history" ? "history" : "queue";
-  const returnFilter = ["all", "missed", "flagged"].includes(params.get("filter") || "") ? params.get("filter") : "all";
+  const returnFilter = ["all", "missed", "flagged", "due"].includes(params.get("filter") || "") ? params.get("filter") : "all";
   const reviewReturn = courseLink(course) + "?view=review&section=" + section + "&filter=" + returnFilter;
   const isFlagged = effectiveFlagged(current.id);
 

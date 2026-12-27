@@ -114,7 +114,7 @@ const bundled = await build({
       export { reviewQueue, startAttempt, objectiveCoverage, resultBrief, submitAttempt, setPersistentReviewFlag } from "./lib/finals/attempts";
       export { readySets } from "./lib/finals/custom-store";
       export { runWithSubrequestBudget, subrequestCount } from "./lib/subrequest-budget";
-      export { GET as finalsGET } from "./app/api/finals/[course]/route";
+      export { GET as finalsGET, POST as finalsPOST } from "./app/api/finals/[course]/route";
     `,
     resolveDir: root,
     loader: "ts",
@@ -175,7 +175,7 @@ type BundleApi = {
   }>;
   startAttempt: (
     scope: { user: string; course: string; data: CourseData },
-    input: { id: string; mode: "exam" | "study"; focus?: string; reviewFilter?: "all" | "missed" | "flagged"; minutes?: number },
+    input: { id: string; mode: "exam" | "study"; focus?: string; reviewFilter?: "all" | "missed" | "flagged" | "due"; minutes?: number },
   ) => Promise<{ id: string; title: string; questions: { id: string }[] }>;
   objectiveCoverage: (scope: { user: string; course: string; data: CourseData }) => Promise<{
     objectives: { id: string; correct: number; total: number }[];
@@ -189,6 +189,7 @@ type BundleApi = {
   runWithSubrequestBudget: <T>(fn: () => Promise<T>) => Promise<T>;
   subrequestCount: () => number;
   finalsGET: (request: Request, context: { params: Promise<{ course: string }> }) => Promise<Response>;
+  finalsPOST: (request: Request, context: { params: Promise<{ course: string }> }) => Promise<Response>;
 };
 
 const api = (await import(bundlePath)) as BundleApi;
@@ -358,6 +359,44 @@ try {
   );
   assert.equal(srIdem.subrequests, 1, `Expected idempotent startAttempt to complete in 1 RPC, got ${srIdem.subrequests}`);
   assert.equal(srIdem.result.id, startReviewId);
+
+  // 1c-due. Steady-state startAttempt (review drill filtered to due)
+  const startDueFilterId = crypto.randomUUID();
+  const srDue = await measure(() =>
+    api.startAttempt(steadyScope, { id: startDueFilterId, mode: "study", focus: "review", reviewFilter: "due" }),
+  );
+  assert.ok(srDue.subrequests <= 4, `Expected startAttempt(review, due) steady-state <= 4 RPCs, got ${srDue.subrequests}`);
+  assert.equal(srDue.result.title, "Review drill");
+  const dueFilterIds = new Set(srDue.result.questions.map((q) => q.id));
+  assert.equal(srDue.result.questions.length, 4, "due reviewFilter selects all due questions up to 15");
+  assert.ok(dueFilterIds.has(v1[3].id), "due reviewFilter includes due-only spaced-repetition questions");
+  assert.ok(!dueFilterIds.has(v1[1].id), "due reviewFilter excludes missed questions that are not yet due");
+
+  // 1c-http. HTTP POST /api/finals/[course] accepts reviewFilter: "due"
+  authState.userId = steadyUser;
+  const httpDueFilterId = crypto.randomUUID();
+  const httpDueRes = await api.finalsPOST(
+    new Request(`http://localhost/api/finals/${course}`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost",
+      },
+      body: JSON.stringify({
+        action: "start",
+        id: httpDueFilterId,
+        mode: "study",
+        focus: "review",
+        reviewFilter: "due",
+      }),
+    }),
+    { params: Promise.resolve({ course }) },
+  );
+  assert.equal(httpDueRes.status, 200, "POST /api/finals/[course] accepts reviewFilter='due'");
+  const httpDueBody = (await httpDueRes.json()) as { id: string; title: string; questions: { id: string }[] };
+  assert.equal(httpDueBody.id, httpDueFilterId);
+  assert.equal(httpDueBody.title, "Review drill");
+  assert.equal(httpDueBody.questions.length, 4, "HTTP due reviewFilter returns the 4 due questions");
 
   // 1d. Steady-state startAttempt (due drill)
   const startDueId = crypto.randomUUID();
