@@ -1892,7 +1892,7 @@ export function Exam({ customOnly, course, id, initialQuestion, formulaPages, po
           </button>
         )}
         <div className="sr-only" role="status">{review ? (review.correct ? "Correct answer." : "Incorrect answer.") : ""}</div>
-        {review && <Feedback guest={guest} course={course} review={review} question={current.id} stem={current.stem}
+        {review && <Feedback key={current.id} guest={guest} course={course} review={review} question={current.id} stem={current.stem}
           attempt={attempt.id} tutor={tutor + "&question=" + encodeURIComponent(current.id)}
           study={study} guestReport={guestTransport?.reportQuestion} scratchpadText={currentScratchpad} />}
 
@@ -2441,11 +2441,6 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
   } | null>(null);
   const [clipFallbackQuestion, setClipFallbackQuestion] = useState<string | null>(null);
   const [clipStatus, setClipStatus] = useState<{ question: string; message: string } | null>(null);
-  useEffect(() => {
-    setClipPopover(null);
-    setClipFallbackQuestion(null);
-    setClipStatus(null);
-  }, [question]);
   const clipMenuId = useId();
   const rationaleWrapRef = useRef<HTMLDivElement | null>(null);
   const rationaleTextRef = useRef<HTMLParagraphElement | null>(null);
