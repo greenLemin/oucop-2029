@@ -151,6 +151,12 @@ for (const mod of modules) {
       `Worker module ${mod.path} unexpectedly bundles unused Supabase sub-client "${subclient.name}"`,
     );
   }
+  if (mod.path.startsWith("ssr/") || /^_next\/static\/(?:catalog|answers)-.*\.(?:js|mjs)$/.test(mod.path)) {
+    assert.ok(
+      !/\[DecimalError\]/.test(mod.text),
+      `Worker module ${mod.path} unexpectedly bundles decimal.js ([DecimalError])`,
+    );
+  }
   if (/^ssr\/.*ChatDesk.*\.(?:js|mjs)$/i.test(mod.path)) {
     assert.ok(
       mod.gzip <= CHAT_DESK_SSR_LIMIT,

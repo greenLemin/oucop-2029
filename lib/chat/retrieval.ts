@@ -5,7 +5,12 @@ import {
   retrieveWorkspaceCourseEvidence,
   retrieveWorkspaceMultiCourseEvidence,
 } from "@/lib/finals/corpus";
-import { askTerms, excerpt, ftsTerms } from "@/lib/finals/evidence";
+import {
+  askTerms,
+  excerpt,
+  ftsTerms,
+  hasFallbackQueryContent,
+} from "@/lib/finals/evidence";
 import { sourceLink } from "@/lib/finals/links";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
@@ -56,11 +61,10 @@ const vectorWidth = 256;
 // Deterministic fair cap: SQL ranks shards per attachment and orders by
 // (shard_rank, ordinal, attachment_id, object_key); selectDeterministicVectorShards
 // repeats those tie-breakers in memory. Up to 10 shards cover typical multi-
-// attachment turns; semantic hits outside the 240-row preload are fetched
-// exactly by hit ID in chunked IN statements inside one folded batch.
+// attachment turns; semantic hits absent from lexical FTS initialChunks are
+// fetched by exact hit ID in chunked IN statements inside one folded batch.
 const maxVectorShardReads = 10;
 const maxConcurrentCourses = 6;
-const chunkLookupLimit = 240;
 const hitChunkFetchBatchSize = 50;
 
 async function mapWithConcurrency<T, R>(
@@ -458,7 +462,6 @@ async function privateSearch(
   files: Attachment[],
   initialChunks: Chunk[],
   shards: VectorShardRow[],
-  extraChunks: Chunk[],
   semantic: { alias: string; values: number[] } | undefined,
   signal: AbortSignal,
 ) {
@@ -498,22 +501,9 @@ async function privateSearch(
     .slice(0, 2)
     .map(({ id }) => id);
   const returned = new Set(results.map(({ id }) => id));
-  const missing = [...hits.keys()]
+  const missingHitIds = [...hits.keys()]
     .filter((id) => !returned.has(id) && !matchedMedia.includes(id))
     .sort((a, b) => hits.get(b)! - hits.get(a)! || a.localeCompare(b));
-  const byId = new Map(extraChunks.map((chunk) => [chunk.id, chunk]));
-  const missingHitIds: string[] = [];
-  for (const id of missing) {
-    const chunk = byId.get(id);
-    if (chunk) {
-      if (!returned.has(chunk.id)) {
-        results.push(chunk);
-        returned.add(chunk.id);
-      }
-    } else {
-      missingHitIds.push(id);
-    }
-  }
   return { chunks: results, hits, matchedMedia, missingHitIds };
 }
 
@@ -608,7 +598,10 @@ export async function retrieveContext(input: {
 }) {
   const { thread, owner, query, signal, embedding } = input;
   signal.throwIfAborted();
+  const trimmedQuery = query.trim();
   const terms = askTerms(query);
+  const hasSearchableQuery =
+    terms.length > 0 || hasFallbackQueryContent(trimmedQuery);
   const fts = fullTextQuery(ftsTerms(query).join(" "));
   const chosen = new Set(input.sourceIds);
   const selected = new Set(input.attachments);
@@ -616,11 +609,13 @@ export async function retrieveContext(input: {
     ? Promise.resolve(input.preloadedAttachments)
     : attachmentRows(owner, thread, signal);
   const embedPromise =
-    embedding?.alias && terms.length && remainingSubrequests(MAIN_TURN_RESERVE) > 0
+    embedding?.alias &&
+    hasSearchableQuery &&
+    remainingSubrequests(MAIN_TURN_RESERVE) > 0
       ? embedContent(
           input.credential,
           embedding.alias,
-          [query.slice(0, 4000)],
+          [trimmedQuery.slice(0, 4000)],
           AbortSignal.any([signal, AbortSignal.timeout(5000)]),
           MAIN_TURN_RESERVE,
         )
@@ -651,7 +646,7 @@ export async function retrieveContext(input: {
             .map((source) => source.slice(id.length + 1)),
         )
       : undefined;
-    if ((include && !include.size) || (!terms.length && !include?.size))
+    if ((include && !include.size) || (!hasSearchableQuery && !include?.size))
       return [];
     const scope = findCourse(id);
     return scope ? [{ id, scope, include }] : [];
@@ -682,18 +677,6 @@ export async function retrieveContext(input: {
             .bind(semantic.alias, ...fileIds),
         ) - 1
       : -1;
-  const chunkLookupIdx =
-    semantic && fileIds.length
-      ? sqlStatements.push(
-          db()
-            .prepare(
-              `SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c
-            JOIN chat_attachments a ON a.id=c.attachment_id WHERE a.thread_id=? AND a.user_id=? AND a.id IN (${fileIds.map(() => "?").join(",")})
-            ORDER BY c.ordinal, c.attachment_id, c.id LIMIT ${chunkLookupLimit}`,
-            )
-            .bind(thread, owner, ...fileIds),
-        ) - 1
-      : -1;
   const forcedChunksIdx = forcedIds.length
     ? sqlStatements.push(chunksAtStatement(thread, owner, forcedIds, "")) - 1
     : -1;
@@ -708,15 +691,18 @@ export async function retrieveContext(input: {
             .bind(thread, fts, fts),
         ) - 1
       : -1;
+  const historyAncestorIds = [
+    ...new Set(input.history.map(({ id }) => id).filter(Boolean)),
+  ];
   const historySemanticIdx =
-    !input.evidenceOnly && semantic && input.history.length
+    !input.evidenceOnly && semantic && historyAncestorIds.length
       ? sqlStatements.push(
           db()
             .prepare(
               `SELECT v.message_id AS id,v."values" AS data FROM chat_history_vectors v
-            JOIN chat_messages m ON m.id=v.message_id WHERE v.thread_id=? AND v.model=? ORDER BY m.created_at DESC LIMIT 700`,
+            JOIN chat_messages m ON m.id=v.message_id WHERE v.thread_id=? AND v.model=? AND v.message_id IN (SELECT jsonb_array_elements_text(?)) ORDER BY m.created_at DESC LIMIT 700`,
             )
-            .bind(thread, semantic.alias),
+            .bind(thread, semantic.alias, historyAncestorIds),
         ) - 1
       : -1;
 
@@ -816,10 +802,6 @@ export async function retrieveContext(input: {
       shardsIdx >= 0
         ? (sqlResults[shardsIdx]?.results as VectorShardRow[])
         : [];
-    const extraChunks =
-      chunkLookupIdx >= 0
-        ? (sqlResults[chunkLookupIdx]?.results as Chunk[])
-        : [];
     const forcedResults =
       forcedChunksIdx >= 0
         ? (sqlResults[forcedChunksIdx]?.results as Chunk[])
@@ -839,11 +821,13 @@ export async function retrieveContext(input: {
       files,
       initialChunks,
       shards,
-      extraChunks,
       semantic,
       signal,
     );
-    if (privateResult.missingHitIds.length) {
+    if (
+      privateResult.missingHitIds.length &&
+      remainingSubrequests(MAIN_TURN_RESERVE) > 0
+    ) {
       signal.throwIfAborted();
       const statements = chunkLookupStatements(
         thread,
@@ -856,12 +840,17 @@ export async function retrieveContext(input: {
         const returned = new Set(
           privateResult.chunks.map((chunk) => chunk.id),
         );
+        const fetchedById = new Map<string, Chunk>();
         for (const result of fetched) {
           for (const chunk of (result.results ?? []) as Chunk[]) {
-            if (returned.has(chunk.id)) continue;
-            returned.add(chunk.id);
-            privateResult.chunks.push(chunk);
+            if (!fetchedById.has(chunk.id)) fetchedById.set(chunk.id, chunk);
           }
+        }
+        for (const id of privateResult.missingHitIds) {
+          const chunk = fetchedById.get(id);
+          if (!chunk || returned.has(chunk.id)) continue;
+          returned.add(chunk.id);
+          privateResult.chunks.push(chunk);
         }
       }
     }
@@ -1046,6 +1035,11 @@ export async function retrieveContext(input: {
       });
     }
   }
+  const scopedSourceCount = input.evidenceOnly
+    ? new Set([...chosen, ...selected]).size
+    : chosen.size;
+  const maxPerSource =
+    scopedSourceCount === 1 ? 8 : scopedSourceCount > 1 ? 6 : 3;
   const diverse = new Map<string, number>();
   const evidence = candidates
     .map((candidate, index) => ({ candidate, index }))
@@ -1054,7 +1048,7 @@ export async function retrieveContext(input: {
     .filter(({ sourceId }) => {
       const n = diverse.get(sourceId) ?? 0;
       diverse.set(sourceId, n + 1);
-      return n < (chosen.size===1?8:chosen.size>1?6:3);
+      return n < maxPerSource;
     })
     .slice(0, 14)
     .map(({ label, href, text }, i) => ({

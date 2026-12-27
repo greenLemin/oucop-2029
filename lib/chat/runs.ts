@@ -18,7 +18,8 @@ import {
 import { indexHistory, retrieveContext } from "./retrieval";
 import {
   filterReferencedCitations,
-  normalizeCitationMarkers,
+  finalizeCitationText,
+  stripCitationMarkers,
 } from "./citations";
 import {
   CANCELLATION_RESERVE,
@@ -404,9 +405,8 @@ async function startRunWithinBudget(
   let candidateCitations: Citation[] = [];
   let citations: Citation[] = [];
   const finalizePartialCitations = () => {
-    if (!text || !candidateCitations.length) return;
-    text = normalizeCitationMarkers(text);
-    citations = filterReferencedCitations(text, candidateCitations);
+    if (!text) return;
+    ({ text, citations } = finalizeCitationText(text, candidateCitations));
   };
   const statusEvents: string[] = [];
   const emit = async (event: string, data: unknown) => {
@@ -542,10 +542,18 @@ async function startRunWithinBudget(
       });
 
       const attachmentIds = run.input.attachmentIds ?? [];
-      const rawHistory = run.history.filter(
-        ({ role, status }) =>
-          role === "user" || status === "complete" || status === "cancelled",
-      );
+      // Source numbers are assigned afresh for each turn. Don't let an old
+      // [S1] in a previous answer point the model at a different document.
+      const rawHistory = run.history
+        .filter(
+          ({ role, status }) =>
+            role === "user" || status === "complete" || status === "cancelled",
+        )
+        .map((turn) =>
+          turn.role === "assistant"
+            ? { ...turn, text: stripCitationMarkers(turn.text) }
+            : turn,
+        );
       // A short follow-up like "why not B?" needs the original topic for
       // retrieval. Keep the actual user message unchanged for the model.
       let query = precursor ? precursor.text.slice(0, 4500) : inferAttachment(run.text, attachmentIds);
@@ -559,14 +567,6 @@ async function startRunWithinBudget(
       } else if (tutor && !precursor && query.length < 180) {
         const previous = rawHistory.slice(0, -1).filter(({ role }) => role === "user").slice(-3);
         query = [query, ...previous.reverse().map(({ text }) => text.slice(0, 1400))].join("\n");
-      }
-      // Source numbers are assigned afresh for each turn. Don't let an old
-      // [S1] in a previous answer point the model at a different document.
-      if (tutor) {
-        for (const turn of rawHistory) {
-          if (turn.role === "assistant")
-            turn.text = turn.text.replace(/ *\[S\d+(?:,\s*S\d+)*\]/gi, "");
-        }
       }
       const [context] = await Promise.all([
         retrieveContext({
@@ -619,7 +619,7 @@ async function startRunWithinBudget(
         evidenceOnly: Boolean(run.input.evidenceOnly),
         sources: evidence,
         skills: skillSnapshot,
-        earlier: context.history,
+        earlier: context.history.map(stripCitationMarkers),
         focus: precursor
           ? "Make a quiz based on this finished answer:\n" +
             precursor.text.slice(0, 12_000)
@@ -785,17 +785,18 @@ async function startRunWithinBudget(
           },
         });
         if (!text.trim()) throw new ProviderError("empty_answer");
-        text = normalizeCitationMarkers(text);
-        {
-          const available = new Set(evidence.map(({ id }) => id));
-          text = text.replace(/\[(S\d+)\]/gi, (marker, id: string) =>
-            available.has(id.toUpperCase()) ? marker : "(source unverified)",
-          );
-        }
-        citations = filterReferencedCitations(text, candidateCitations);
-        if (tutor&&preference?.mode==="cards"){
-          const cards=text.split("\n").filter(line=>line.includes("::")&&citations.some(c=>line.includes("["+c.id+"]")));
-          text=cards.length?cards.slice(0,preference.count).join("\n"):"No flashcards had linked evidence. Select a different page or try a narrower topic.";
+        ({ text, citations } = finalizeCitationText(text, candidateCitations));
+        if (tutor && preference?.mode === "cards") {
+          const cards = text
+            .split("\n")
+            .filter(
+              (line) =>
+                line.includes("::") &&
+                filterReferencedCitations(line, citations).length > 0,
+            );
+          text = cards.length
+            ? cards.slice(0, preference.count).join("\n")
+            : "No flashcards had linked evidence. Select a different page or try a narrower topic.";
           citations = filterReferencedCitations(text, candidateCitations);
         }
         if (result.finish !== "stop") {

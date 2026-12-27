@@ -7,7 +7,6 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
-  type RefObject,
 } from "react";
 import {
   ArrowLeftRight,
@@ -32,11 +31,11 @@ import {
   LruCache,
   shouldFetchPageText,
 } from "@/lib/finals/citation-cache";
+import { ScrollRegion } from "@/components/ui/scroll-region";
 import {
   clampPageNumber,
   describeDrawerWidth,
   findHighlightRanges,
-  isDrawerEscapeFocus,
   mergeDocumentTotal,
   nextCitationTab,
   nextDrawerWidthPreset,
@@ -44,10 +43,9 @@ import {
   type CitationTab,
   type DocumentTotalState,
 } from "@/lib/finals/citation-navigation";
-import { wrapModalTabFocus } from "@/hooks/use-modal-focus-trap";
-import { useNativeDialog } from "@/hooks/use-native-dialog";
 import { courseApi, sourceLink } from "@/lib/finals/links";
 import { type CitationRequest } from "./citation-drawer-context";
+import { MobileCitationDialog, useDesktopDrawerEscape } from "./citation-drawer-dialog";
 import { PdfPageCanvas } from "./PdfPageCanvas";
 import styles from "./CitationDrawer.module.css";
 
@@ -65,55 +63,6 @@ type PageTextErrorResponse = {
   error?: string;
   totalPages?: number;
 };
-
-function hasOpenTopLayer() {
-  if (typeof document === "undefined") return false;
-  if (document.querySelector("dialog[open]")) return true;
-  try {
-    return Boolean(document.querySelector(":popover-open"));
-  } catch {
-    return false;
-  }
-}
-
-function MobileCitationDialog({
-  onClose,
-  initialFocusRef,
-  children,
-}: {
-  onClose: () => void;
-  initialFocusRef: RefObject<HTMLButtonElement | null>;
-  children: ReactNode;
-}) {
-  const { dialogRef, dialogHandlers } = useNativeDialog({
-    open: true,
-    onClose,
-    preventCancel: true,
-  });
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    const initial = initialFocusRef.current;
-    if (dialog && initial && dialog.contains(initial)) initial.focus();
-  }, [dialogRef, initialFocusRef]);
-
-  return (
-    <dialog
-      ref={dialogRef}
-      className={styles.mobileDialog}
-      aria-modal="true"
-      aria-labelledby="citation-drawer-title"
-      closedby="any"
-      tabIndex={-1}
-      onKeyDown={(event) => {
-        wrapModalTabFocus(event, dialogRef.current);
-      }}
-      {...dialogHandlers}
-    >
-      {children}
-    </dialog>
-  );
-}
 
 function HighlightedPageText({ text, query }: { text: string; query?: string }) {
   const ranges = findHighlightRanges(text, query);
@@ -245,26 +194,12 @@ export default function CitationDrawer({
   }, [activeCitation, openNonce, isDesktop]);
 
   // Desktop split view is non-modal; Escape only closes it when focus is in the drawer or resize handle.
-  useEffect(() => {
-    if (!isDesktop) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || hasOpenTopLayer()) return;
-      if (
-        !isDrawerEscapeFocus(
-          event.target,
-          document.activeElement,
-          desktopAsideRef.current,
-          desktopResizeHandleRef.current,
-        )
-      ) {
-        return;
-      }
-      event.preventDefault();
-      onClose();
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [isDesktop, onClose]);
+  useDesktopDrawerEscape({
+    isDesktop,
+    onClose,
+    asideRef: desktopAsideRef,
+    resizeHandleRef: desktopResizeHandleRef,
+  });
 
   // Fetch indexed CoursePage text lazily when Page text tab is active (including 404 fallback)
   useEffect(() => {
@@ -687,7 +622,11 @@ export default function CitationDrawer({
       )}
 
       {/* Document Stage */}
-      <div className={styles.stage}>
+      <ScrollRegion
+        className={styles.stage}
+        role="region"
+        aria-label="Document viewer"
+      >
         {activePdfUnavailable && (
           <div className={styles.recoveryNotice}>
             <div
@@ -790,7 +729,7 @@ export default function CitationDrawer({
             </p>
           )}
         </div>
-      </div>
+      </ScrollRegion>
       {isDesktop && (
         <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
           {widthAnnouncement}
