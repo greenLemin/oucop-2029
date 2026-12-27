@@ -31,11 +31,14 @@ export function filterReferencedCitations<T extends { id: string }>(
 export const CITATION_SCAN_OVERLAP = 128;
 const CITATION_HEAD_SAMPLE = 32;
 const MAX_CACHED_SCAN_STATES = 32;
+const PARTIAL_CITATION_MARKER_RE =
+  /\[(?:S(?:\d+(?:\s*,\s*S?\d*)*)?)?$/i;
 
 export type CitationScanState = {
   scannedLength: number;
   headSample: string;
   tailSample: string;
+  lastText?: string;
   referencedIds: Set<string>;
   lastCitations?: readonly unknown[];
   lastResult?: readonly unknown[];
@@ -74,15 +77,24 @@ export function advanceCitationScan(
     state.scannedLength = 0;
     state.headSample = "";
     state.tailSample = "";
+    state.lastText = undefined;
     state.referencedIds.clear();
     state.lastCitations = undefined;
     state.lastResult = undefined;
     return { changed: hadIds, scannedChars: 0 };
   }
 
+  if (
+    state.scannedLength > 0 &&
+    text.length === state.scannedLength &&
+    text === state.lastText
+  ) {
+    return { changed: false, scannedChars: 0 };
+  }
+
   const isAppend =
     state.scannedLength > 0 &&
-    text.length >= state.scannedLength &&
+    text.length > state.scannedLength &&
     text.startsWith(state.headSample) &&
     text.slice(
       state.scannedLength - state.tailSample.length,
@@ -90,11 +102,16 @@ export function advanceCitationScan(
     ) === state.tailSample;
 
   if (isAppend) {
-    if (text.length === state.scannedLength) {
-      return { changed: false, scannedChars: 0 };
-    }
     const windowStart = Math.max(0, state.scannedLength - CITATION_SCAN_OVERLAP);
-    const slice = text.slice(windowStart);
+    let scanStart = windowStart;
+    const partialBracket = text.lastIndexOf("[", state.scannedLength - 1);
+    if (partialBracket !== -1 && partialBracket < scanStart) {
+      const partialMarker = text.slice(partialBracket, state.scannedLength);
+      if (PARTIAL_CITATION_MARKER_RE.test(partialMarker)) {
+        scanStart = partialBracket;
+      }
+    }
+    const slice = text.slice(scanStart);
     const changed = scanCitationIdsInto(slice, state.referencedIds);
     state.scannedLength = text.length;
     if (state.headSample.length < CITATION_HEAD_SAMPLE) {
@@ -103,6 +120,7 @@ export function advanceCitationScan(
     state.tailSample = text.slice(
       Math.max(0, text.length - CITATION_SCAN_OVERLAP),
     );
+    state.lastText = text;
     return { changed, scannedChars: slice.length };
   }
 
@@ -113,6 +131,7 @@ export function advanceCitationScan(
   state.tailSample = text.slice(
     Math.max(0, text.length - CITATION_SCAN_OVERLAP),
   );
+  state.lastText = text;
   state.lastCitations = undefined;
   state.lastResult = undefined;
   return { changed: true, scannedChars: text.length };
@@ -129,7 +148,14 @@ export function filterReferencedCitationsIncremental<T extends { id: string }>(
   text: string,
   citations?: readonly T[],
 ): T[] {
-  if (!text || !citations?.length) return [];
+  if (!text) {
+    const existing = streamingCitationScanCache.get(cacheKey);
+    if (existing) {
+      advanceCitationScan(existing, "");
+      streamingCitationScanCache.delete(cacheKey);
+    }
+    return [];
+  }
   let state = streamingCitationScanCache.get(cacheKey);
   if (!state) {
     if (streamingCitationScanCache.size >= MAX_CACHED_SCAN_STATES) {
@@ -147,6 +173,7 @@ export function filterReferencedCitationsIncremental<T extends { id: string }>(
   }
 
   const { changed } = advanceCitationScan(state, text);
+  if (!citations?.length) return [];
   if (!changed && state.lastCitations === citations && state.lastResult) {
     return state.lastResult as T[];
   }

@@ -1397,7 +1397,8 @@ assert.equal(
   ]);
   assert.equal(splitTable.tail, "Clinical note.");
 
-  // Lists with indented continuation paragraphs stay attached to their item.
+  // Lists with indented continuation paragraphs stay attached to their item
+  // and loose-list sibling items remain part of the same list block.
   const listDoc = [
     "- First item",
     "",
@@ -1409,10 +1410,113 @@ assert.equal(
   ].join("\n");
   const splitList = splitStreamingMarkdownBlocks(listDoc);
   assert.deepEqual(splitList.completed, [
-    "- First item\n\n  Indented continuation of first item.",
-    "- Second item",
+    "- First item\n\n  Indented continuation of first item.\n\n- Second item",
   ]);
   assert.equal(splitList.tail, "Closing paragraph.");
+
+  // Loose ordered lists keep blank-line-separated items in one block.
+  const looseOrdered = [
+    "1. First point",
+    "",
+    "2. Second point",
+    "",
+    "3. Third point",
+    "",
+    "After list.",
+  ].join("\n");
+  const splitLooseOrdered = splitStreamingMarkdownBlocks(looseOrdered);
+  assert.deepEqual(splitLooseOrdered.completed, [
+    "1. First point\n\n2. Second point\n\n3. Third point",
+  ]);
+  assert.equal(splitLooseOrdered.tail, "After list.");
+
+  // Repeated `1.` numbering stays in one list block while streaming.
+  const repeatedOrdered = [
+    "1. First",
+    "",
+    "1. Second",
+    "",
+    "1. Third",
+    "",
+    "After list.",
+  ].join("\n");
+  const splitRepeatedOrdered = splitStreamingMarkdownBlocks(repeatedOrdered);
+  assert.deepEqual(splitRepeatedOrdered.completed, [
+    "1. First\n\n1. Second\n\n1. Third",
+  ]);
+  assert.equal(splitRepeatedOrdered.tail, "After list.");
+
+  // Loose unordered lists and multi-paragraph items stay grouped.
+  const looseUnordered = [
+    "- one",
+    "",
+    "- two",
+    "",
+    "- three",
+    "",
+    "After list.",
+  ].join("\n");
+  const splitLooseUnordered = splitStreamingMarkdownBlocks(looseUnordered);
+  assert.deepEqual(splitLooseUnordered.completed, [
+    "- one\n\n- two\n\n- three",
+  ]);
+  assert.equal(splitLooseUnordered.tail, "After list.");
+
+  const multiParagraphList = [
+    "- one",
+    "",
+    "  more detail",
+    "",
+    "- two",
+    "",
+    "After list.",
+  ].join("\n");
+  const splitMultiParagraphList =
+    splitStreamingMarkdownBlocks(multiParagraphList);
+  assert.deepEqual(splitMultiParagraphList.completed, [
+    "- one\n\n  more detail\n\n- two",
+  ]);
+  assert.equal(splitMultiParagraphList.tail, "After list.");
+
+  // `$$...$$` with trailing prose/punctuation is a closed single-line math
+  // block, not an unclosed multi-line math opener.
+  const inlineDollarProse = "$$E = mc^2$$ where m is mass.\n\nNext block.";
+  const splitInlineDollarProse =
+    splitStreamingMarkdownBlocks(inlineDollarProse);
+  assert.deepEqual(splitInlineDollarProse.completed, [
+    "$$E = mc^2$$ where m is mass.",
+  ]);
+  assert.equal(splitInlineDollarProse.tail, "Next block.");
+  assert.deepEqual(
+    splitStreamingMarkdownBlocks("$$E = mc^2$$.\n\nNext block.").completed,
+    ["$$E = mc^2$$."],
+  );
+
+  // Indented code blocks with internal blank lines stay intact.
+  const indentedCode = "    code1\n\n    code2\n\nnext";
+  const splitIndentedCode = splitStreamingMarkdownBlocks(indentedCode);
+  assert.deepEqual(splitIndentedCode.completed, [
+    "    code1\n\n    code2",
+  ]);
+  assert.equal(splitIndentedCode.tail, "next");
+
+  // Fenced code nested under list indentation (4+ spaces) stays intact.
+  const nestedFence = [
+    "- item",
+    "",
+    "    ```ts",
+    "    const a = 1;",
+    "",
+    "    const b = 2;",
+    "    ```",
+    "",
+    "After.",
+  ].join("\n");
+  const splitNestedFence = splitStreamingMarkdownBlocks(nestedFence);
+  assert.deepEqual(splitNestedFence.completed, [
+    "- item\n\n    ```ts\n    const a = 1;\n\n    const b = 2;\n    ```",
+  ]);
+  assert.equal(splitNestedFence.tail, "After.");
 }
 
 // 8c. Incremental citation scanner unit & complexity regression tests.
@@ -1458,6 +1562,117 @@ assert.equal(
   // Reset/replacement falls back cleanly to full scan.
   advanceCitationScan(scanState, "Replaced answer citing only [S2].");
   assert.deepEqual([...scanState.referencedIds], ["S2"]);
+
+  // Empty text clears cached scan state so unrelated reused keys cannot leak IDs.
+  {
+    const resetKey = "test-stream-empty-reset";
+    const resetPrefix = "a".repeat(40);
+    const resetSuffix = "b".repeat(140);
+    const resetFirst = resetPrefix + "[S1]" + "c".repeat(40) + resetSuffix;
+    const resetSecond =
+      resetPrefix + "d".repeat(46) + resetSuffix + " [S2]";
+    assert.deepEqual(
+      filterReferencedCitationsIncremental(
+        resetKey,
+        resetFirst,
+        candidateSources,
+      ),
+      [candidateSources[0]],
+    );
+    assert.deepEqual(
+      filterReferencedCitationsIncremental(resetKey, "", candidateSources),
+      [],
+    );
+    assert.deepEqual(
+      filterReferencedCitationsIncremental(
+        resetKey,
+        resetSecond,
+        candidateSources,
+      ),
+      [candidateSources[1]],
+      "empty text must clear cached citation IDs for that key",
+    );
+  }
+
+  // Same-length middle replacement must invalidate the incremental cache.
+  {
+    const replacementKey = "test-stream-same-length-replacement";
+    const replacementHead = "h".repeat(40);
+    const replacementMid = "m".repeat(40);
+    const replacementTail = "t".repeat(140);
+    const replacementS1 = replacementHead + "[S1]" + replacementMid + replacementTail;
+    const replacementS2 = replacementHead + "[S2]" + replacementMid + replacementTail;
+    assert.equal(replacementS1.length, replacementS2.length);
+    assert.deepEqual(
+      filterReferencedCitationsIncremental(
+        replacementKey,
+        replacementS1,
+        candidateSources,
+      ),
+      [candidateSources[0]],
+    );
+    assert.deepEqual(
+      filterReferencedCitationsIncremental(
+        replacementKey,
+        replacementS2,
+        candidateSources,
+      ),
+      [candidateSources[1]],
+      "same-length middle replacement must not reuse stale citation IDs",
+    );
+  }
+
+  // A partial citation marker longer than CITATION_SCAN_OVERLAP must still be
+  // included when its closing chunk arrives.
+  {
+    const longPartialState = createCitationScanState();
+    const longPartialBase =
+      "Intro text ".repeat(5) + "[S1," + " ".repeat(160);
+    advanceCitationScan(longPartialState, longPartialBase);
+    assert.deepEqual([...longPartialState.referencedIds], []);
+    advanceCitationScan(longPartialState, longPartialBase + "S2]");
+    assert.deepEqual(
+      [...longPartialState.referencedIds].sort(),
+      ["S1", "S2"],
+      "partial citation marker beyond the overlap window extends the rescan boundary",
+    );
+  }
+
+  assert.doesNotMatch(
+    messageList,
+    /const lastAssistantId = props\.messages\.at\(-1\)\?\.id;/,
+    "ChatMessageList must not infer streaming state from the last assistant message",
+  );
+  assert.match(
+    messageList,
+    /const isStreamingThis =\s*props\.busy &&\s*m\.role === "assistant" &&\s*m\.id === props\.streamingMessageId;/,
+    "ChatMessageList streams only the explicitly tracked streaming message id",
+  );
+  assert.match(
+    desk,
+    /const \[streamingAssistantId, setStreamingAssistantId\] = useState<[\s\S]*?>\(null\);/,
+    "ChatDesk tracks the active streaming assistant id explicitly",
+  );
+  assert.match(
+    desk,
+    /streamingMessageId=\{streamingAssistantId\}/,
+    "ChatDesk passes the active streaming assistant id to ChatMessageList",
+  );
+  assert.match(
+    desk,
+    /if \(event === "start"\) \{[\s\S]{0,220}setStreamingAssistantId\(d\.assistantId\);/,
+    "ChatDesk sets the streaming assistant id on the stream start event",
+  );
+  assert.match(
+    desk,
+    /if \(event === "error" \|\| event === "done"\) \{[\s\S]{0,160}setStreamingAssistantId\(null\);/,
+    "ChatDesk clears the streaming assistant id on done or error events",
+  );
+  assert.match(
+    desk,
+    /setBusy\(false\);\s*setStreamingAssistantId\(null\);\s*setStatus\(""\);/,
+    "ChatDesk clears the streaming assistant id on every stream completion or abort",
+  );
 
   // Verify hiddenCheckpoints uses visibleMessageIdKey + Set<string> (not nested .some()).
   assert.match(

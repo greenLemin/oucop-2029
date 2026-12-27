@@ -4,12 +4,13 @@ export type StreamingMarkdownBlocks = {
 };
 
 const BLANK_LINE_RE = /^[ \t]*$/;
-const BACKTICK_FENCE_OPEN_RE = /^ {0,3}(`{3,})[^`]*$/;
-const TILDE_FENCE_OPEN_RE = /^ {0,3}(~{3,}).*$/;
+const BACKTICK_FENCE_OPEN_RE = /^[ \t]*(`{3,})[^`]*$/;
+const TILDE_FENCE_OPEN_RE = /^[ \t]*(~{3,}).*$/;
 const TABLE_DELIMITER_RE =
   /^\s*\|?\s*:?-{1,}:?\s*(?:\|\s*:?-{1,}:?\s*)*\|?\s*$/;
-const LIST_ITEM_START_RE = /^ {0,3}(?:[-*+]|\d+[.)])\s/;
+const LIST_ITEM_START_RE = /^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]+|$)/;
 const INDENTED_CONTINUATION_RE = /^(?: {2,}|\t)/;
+const INDENTED_CODE_LINE_RE = /^(?: {4}|\t)/;
 
 function isClosingFence(
   line: string,
@@ -17,7 +18,7 @@ function isClosingFence(
   fenceLength: number,
 ): boolean {
   let i = 0;
-  while (i < line.length && i < 3 && line[i] === " ") i += 1;
+  while (i < line.length && (line[i] === " " || line[i] === "\t")) i += 1;
   let count = 0;
   while (i < line.length && line[i] === fenceChar) {
     count += 1;
@@ -34,7 +35,8 @@ function isClosingFence(
 /**
  * Deterministically partition streaming Markdown text into stable completed
  * prefix blocks and one mutable tail block at top-level blank-line boundaries
- * outside open code fences, `$$` math blocks, and GFM tables.
+ * outside open code fences, `$$` math blocks, GFM tables, list blocks, and
+ * indented code blocks.
  */
 export function splitStreamingMarkdownBlocks(
   text: string,
@@ -49,7 +51,8 @@ export function splitStreamingMarkdownBlocks(
   let prevLineHadPipe = false;
   let blockStart = 0;
   let hasNonBlankInBlock = false;
-  let blockStartsWithList = false;
+  let blockHasList = false;
+  let blockInIndentedCode = false;
   let pendingSplitEnd = -1;
 
   const len = text.length;
@@ -79,25 +82,28 @@ export function splitStreamingMarkdownBlocks(
     }
 
     if (pendingSplitEnd !== -1) {
-      if (blockStartsWithList && INDENTED_CONTINUATION_RE.test(line)) {
-        // Keep indented continuation paragraphs attached to their list item.
-        pendingSplitEnd = -1;
-      } else {
+      const continuesList =
+        blockHasList &&
+        (LIST_ITEM_START_RE.test(line) ||
+          INDENTED_CONTINUATION_RE.test(line));
+      const continuesIndentedCode =
+        blockInIndentedCode && INDENTED_CODE_LINE_RE.test(line);
+      if (!continuesList && !continuesIndentedCode) {
         const block = text.slice(blockStart, pendingSplitEnd).trimEnd();
         if (block.length > 0) {
           completed.push(block);
         }
         blockStart = lineStart;
-        pendingSplitEnd = -1;
         hasNonBlankInBlock = false;
-        blockStartsWithList = false;
+        blockHasList = false;
+        blockInIndentedCode = false;
       }
+      pendingSplitEnd = -1;
     }
 
     if (!hasNonBlankInBlock) {
       blockStart = lineStart;
       hasNonBlankInBlock = true;
-      blockStartsWithList = LIST_ITEM_START_RE.test(line);
     }
 
     if (fenceChar !== "") {
@@ -135,13 +141,20 @@ export function splitStreamingMarkdownBlocks(
 
     const trimmed = line.trim();
     if (trimmed.startsWith("$$")) {
-      if (!(trimmed.length > 2 && trimmed.endsWith("$$"))) {
+      // Only an unmatched `$$` opener starts a multi-line math block. Single-line
+      // `$$...$$` with trailing prose/punctuation is already closed.
+      if (trimmed === "$$" || trimmed.indexOf("$$", 2) === -1) {
         inMath = true;
         inTable = false;
         prevLineHadPipe = false;
       }
       continue;
     }
+
+    if (LIST_ITEM_START_RE.test(line)) {
+      blockHasList = true;
+    }
+    blockInIndentedCode = INDENTED_CODE_LINE_RE.test(line);
 
     if (prevLineHadPipe && TABLE_DELIMITER_RE.test(line)) {
       inTable = true;

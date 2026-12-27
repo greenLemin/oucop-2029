@@ -63,6 +63,7 @@ type Props = {
   checkpoints: Checkpoint[];
   older: boolean;
   busy: boolean;
+  streamingMessageId?: string | null;
   loadingThread?: boolean;
   liveReasoning: string;
   liveSummary: string;
@@ -802,7 +803,6 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
     return map;
   }, [props.checkpoints]);
 
-  const lastAssistantId = props.messages.at(-1)?.id;
   const visibleMessageIdKey = props.messages.map((m) => m.id).join("\0");
   const visibleMessageIds = useMemo(
     () => new Set(visibleMessageIdKey ? visibleMessageIdKey.split("\0") : []),
@@ -937,7 +937,9 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
 
         {props.messages.map((m) => {
           const isStreamingThis =
-            props.busy && m.role === "assistant" && m.id === lastAssistantId;
+            props.busy &&
+            m.role === "assistant" &&
+            m.id === props.streamingMessageId;
           return (
             <ChatMessageTurn
               key={m.id}
