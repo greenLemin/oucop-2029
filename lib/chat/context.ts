@@ -78,13 +78,14 @@ export async function fitContext(options: {
       retained += estimates[retainAt];
     }
     if (retainAt > from && history[retainAt]?.role === "assistant") retainAt--;
+    const pausedMessage =
+      from === 0
+        ? "Chat compaction paused because this turn is low on request budget. Start a new chat or select fewer sources."
+        : "Chat compaction paused. Regenerate to retry from the last checkpoint.";
     while (from < retainAt) {
       signal.throwIfAborted();
       if (remainingSubrequests(MAIN_TURN_RESERVE) < COMPACTION_CYCLE_SUBREQUESTS) {
-        throw new FinalsError(
-          "Chat compaction paused. Regenerate to retry from the last checkpoint.",
-          503,
-        );
+        throw new FinalsError(pausedMessage, 503);
       }
       let end = from;
       let total = 0;
@@ -120,10 +121,7 @@ export async function fitContext(options: {
       );
       const validated = summaryShape.safeParse(jsonOutput(text));
       if (!validated.success)
-        throw new FinalsError(
-          "Chat compaction paused. Regenerate to retry from the last checkpoint.",
-          503,
-        );
+        throw new FinalsError(pausedMessage, 503);
       summary = JSON.stringify(validated.data);
       const coveredTokens = estimates
         .slice(0, end)

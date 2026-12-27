@@ -715,6 +715,7 @@ const bundled = await build({
       export {
         streamCompletion,
         collectCompletion,
+        embedContent,
         ProviderError,
         createJsonBody,
         encodeBase64Chunk,
@@ -806,6 +807,7 @@ try {
     fitContext,
     streamCompletion,
     collectCompletion,
+    embedContent,
     ProviderError,
     createJsonBody,
     encodeBase64Chunk,
@@ -842,6 +844,7 @@ try {
     fitContext(options: Record<string, unknown>): Promise<{ messages: unknown[]; estimatedInput: number; mediaTokens: number }>;
     streamCompletion(input: Record<string, unknown>): Promise<{ finish: string; tokens: number; reasoningEvents: number }>;
     collectCompletion(input: Record<string, unknown>, maximum?: number): Promise<string>;
+    embedContent(key: string, alias: string, input: string[], signal: AbortSignal, subrequestReserve?: number): Promise<number[][]>;
     ProviderError: new (code: string, status?: number) => Error & { code: string; status?: number };
     createJsonBody(payload: unknown): { body: string | ReadableStream<Uint8Array>; duplex?: "half" };
     encodeBase64Chunk(bytes: Uint8Array): Uint8Array;
@@ -3272,6 +3275,36 @@ try {
         }
       }
 
+      // 14d. Embedding retries preserve POST_STREAM_RESERVE and stop at the reserve boundary.
+      {
+        let attempts = 0;
+        globalThis.fetch = (async () => {
+          attempts++;
+          return new Response("rate limited", {
+            status: 429,
+            headers: { "Retry-After": "0" },
+          });
+        }) as typeof fetch;
+        await runWithSubrequestBudget(async () => {
+          trackSubrequest(SUBREQUEST_TARGET - POST_STREAM_RESERVE - 1);
+          await assert.rejects(() =>
+            embedContent(
+              "fixture-key",
+              "Qwen3.8 VL Embedding 8B",
+              ["query"],
+              new AbortController().signal,
+            ),
+          );
+          assert.equal(attempts, 1, "embedding retries must stop when remainingSubrequests(POST_STREAM_RESERVE) reaches 0");
+          assert.equal(remainingSubrequests(POST_STREAM_RESERVE), 0);
+          assert.ok(
+            subrequestCount() <= SUBREQUEST_TARGET - POST_STREAM_RESERVE,
+            `embedding retries must preserve POST_STREAM_RESERVE (count=${subrequestCount()})`,
+          );
+        });
+        globalThis.fetch = baseFetch;
+      }
+
       // 15. Media preprocessing guards halt before exhausting MAIN_TURN_RESERVE across attachments and fallback models.
       {
         const mediaThreadId = "thread-media-budget";
@@ -3498,7 +3531,7 @@ try {
         globalThis.fetch = baseFetch;
       }
 
-      // 17. verifyQuiz skips cleanly when remaining subrequests cannot cover verification + saveQuiz + POST_STREAM_RESERVE.
+      // 17. Low-budget quiz turn fails resumable before generating or persisting an unverified quiz.
       {
         const lowBudgetQuizThread = "thread-quiz-low-budget";
         seedThread(owner, lowBudgetQuizThread);
@@ -3536,7 +3569,7 @@ try {
         }) as typeof fetch;
 
         const quizWaitUntil: Promise<unknown>[] = [];
-        let quizDoneMessage: Record<string, unknown> | undefined;
+        let lowBudgetBody = "";
         let finalBudgetCount = 0;
         await runWithWaitUntil(
           (promise) => {
@@ -3544,8 +3577,8 @@ try {
           },
           async () => {
             await runWithSubrequestBudget(async () => {
-              // Pre-consume subrequests so after setup + retrieval + quiz generation, remainingSubrequests(POST_STREAM_RESERVE + 1) === 0.
-              // Warm tutor quiz setup + retrieval + quiz gen uses ~8 subrequests; leaving 14 total leaves <= 6 after quiz gen.
+              // Pre-consume subrequests so setup + retrieval leaves too little budget
+              // for quiz generation + verification + saveQuiz + POST_STREAM_RESERVE.
               trackSubrequest(SUBREQUEST_TARGET - 14);
               const response = await startRun(
                 new Request("https://example.test/api/chat/runs", { method: "POST" }),
@@ -3560,18 +3593,20 @@ try {
                 },
                 { course: course.id, title: `Course ${course.id}`, user: "owner-budget", guest: false },
               );
-              const body = await response.text();
-              const doneMatch = body.match(/event: done\ndata: ([^\n]+)/);
-              assert.ok(doneMatch, "low-budget quiz turn must still emit done event cleanly");
-              quizDoneMessage = (JSON.parse(doneMatch[1]) as { message: Record<string, unknown> }).message;
+              lowBudgetBody = await response.text();
               finalBudgetCount = subrequestCount();
             });
           },
         );
         await Promise.allSettled(quizWaitUntil);
-        assert.equal(quizGenCalls, 1, "quiz generation completion should run once");
-        assert.equal(verifyQuizCalls, 0, "verifyQuiz must be skipped when budget cannot cover verify + saveQuiz + reserve");
-        assert.ok(quizDoneMessage && quizDoneMessage.status === "complete", "quiz turn must complete cleanly without verifyQuiz");
+        assert.match(lowBudgetBody, /event: error\ndata: /, "low-budget quiz turn must emit an error event");
+        assert.match(lowBudgetBody, /low on request budget/, "low-budget quiz turn returns a resumable budget error");
+        assert.equal(quizGenCalls, 0, "quiz generation must not run without reserved verification + save budget");
+        assert.equal(verifyQuizCalls, 0, "verifyQuiz must not run partially without reserved budget");
+        const quizInsertBatches = state.batchLog.filter((stmts) =>
+          stmts.some((sql) => sql.trim().startsWith("INSERT INTO chat_quizzes")),
+        );
+        assert.equal(quizInsertBatches.length, 0, "low-budget quiz turn must never persist an unverified quiz");
         assert.ok(finalBudgetCount <= SUBREQUEST_TARGET, `low-budget quiz turn must stay within SUBREQUEST_TARGET (got ${finalBudgetCount})`);
         globalThis.fetch = baseFetch;
       }

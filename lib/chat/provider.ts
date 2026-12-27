@@ -611,7 +611,7 @@ async function embedContentRaw(
   alias: string,
   input: string[] | ChatContent[][],
   signal: AbortSignal,
-  subrequestReserve = 1,
+  subrequestReserve = POST_STREAM_RESERVE,
 ) {
   const payload = { model: alias, input };
   const response = await fetchWithRetry(

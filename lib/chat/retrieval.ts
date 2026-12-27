@@ -10,6 +10,7 @@ import { sourceLink } from "@/lib/finals/links";
 import { bucket, db, FinalsError } from "@/lib/finals/db";
 import {
   MAIN_TURN_RESERVE,
+  POST_STREAM_RESERVE,
   remainingSubrequests,
 } from "@/lib/subrequest-budget";
 import {
@@ -202,6 +203,11 @@ function scoreTerms(text: string, terms: string[]) {
   );
 }
 
+const MEDIA_INPUT_SIZE_MESSAGE =
+  "This media exceeds the verified 4 MiB provider input size. Attach a smaller clip or image.";
+const MEDIA_COMBINED_SIZE_MESSAGE =
+  "Attached media exceeds the 4 MiB combined provider limit. Remove a file or upload a smaller clip.";
+
 async function readBoundedBytes(
   stream: {
     body?: ReadableStream<Uint8Array> | null;
@@ -209,6 +215,7 @@ async function readBoundedBytes(
   },
   maxBytes: number,
   signal: AbortSignal,
+  limitMessage = MEDIA_INPUT_SIZE_MESSAGE,
 ): Promise<Uint8Array> {
   if (stream.body && typeof stream.body.getReader === "function") {
     const reader = stream.body.getReader();
@@ -222,10 +229,7 @@ async function readBoundedBytes(
         if (!value || value.byteLength === 0) continue;
         total += value.byteLength;
         if (total > maxBytes) {
-          throw new FinalsError(
-            "This media exceeds the verified 4 MiB provider input size. Attach a smaller clip or image.",
-            413,
-          );
+          throw new FinalsError(limitMessage, 413);
         }
         chunks.push(value);
       }
@@ -248,10 +252,7 @@ async function readBoundedBytes(
   const bytes = await stream.bytes();
   signal.throwIfAborted();
   if (bytes.byteLength > maxBytes) {
-    throw new FinalsError(
-      "This media exceeds the verified 4 MiB provider input size. Attach a smaller clip or image.",
-      413,
-    );
+    throw new FinalsError(limitMessage, 413);
   }
   return bytes;
 }
@@ -260,23 +261,18 @@ async function toMedia(
   attachment: Attachment,
   signal: AbortSignal,
   maxBytes = nativeBudget,
+  limitMessage = MEDIA_INPUT_SIZE_MESSAGE,
 ): Promise<ChatContent> {
   const kind = mediaKind(attachment);
   if (!kind || attachment.size > maxBytes)
-    throw new FinalsError(
-      "This media exceeds the verified 4 MiB provider input size. Attach a smaller clip or image.",
-      413,
-    );
+    throw new FinalsError(limitMessage, 413);
   const stream = await bucket().get(attachment.object_key);
   signal.throwIfAborted();
   if (!stream)
     throw new FinalsError("This attachment is unavailable.", 404);
   if (stream.size > maxBytes)
-    throw new FinalsError(
-      "This media exceeds the verified 4 MiB provider input size. Attach a smaller clip or image.",
-      413,
-    );
-  const bytes = await readBoundedBytes(stream, maxBytes, signal);
+    throw new FinalsError(limitMessage, 413);
+  const bytes = await readBoundedBytes(stream, maxBytes, signal, limitMessage);
   signal.throwIfAborted();
   const mime = /\.(jpe?g)$/i.test(attachment.name)
     ? "image/jpeg"
@@ -340,6 +336,9 @@ export async function indexAttachment(
     return { more: false, indexed: 0 };
   }
 
+  if (remainingSubrequests(POST_STREAM_RESERVE) <= 0) {
+    return { more: false, indexed: 0 };
+  }
   const batch = chunks.slice(0, 8);
   const vectors = batch.length
     ? await embedContent(
@@ -347,12 +346,14 @@ export async function indexAttachment(
         embedding.alias,
         batch.map((chunk) => chunk.content.slice(0, 6000) || " "),
         signal,
+        POST_STREAM_RESERVE,
       )
     : await embedContent(
         credential,
         embedding.alias,
         [[await toMedia(attachment, signal)]],
         signal,
+        POST_STREAM_RESERVE,
       );
   const ordinal = batch.at(-1)?.ordinal ?? 0;
   const key =
@@ -619,12 +620,13 @@ export async function retrieveContext(input: {
     ? Promise.resolve(input.preloadedAttachments)
     : withAbort(attachmentRows(owner, thread), signal);
   const embedPromise =
-    embedding?.alias && terms.length
+    embedding?.alias && terms.length && remainingSubrequests(MAIN_TURN_RESERVE) > 0
       ? embedContent(
           input.credential,
           embedding.alias,
           [query.slice(0, 4000)],
           AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+          MAIN_TURN_RESERVE,
         )
           .then(([values]) => ({ alias: embedding.alias!, values }))
           .catch(() => {
@@ -960,7 +962,7 @@ export async function retrieveContext(input: {
         );
       continue;
     }
-    const part = await toMedia(attachment, signal, remainingMediaBytes);
+    const part = await toMedia(attachment, signal, remainingMediaBytes, MEDIA_COMBINED_SIZE_MESSAGE);
     mediaBytes += attachment.size;
     const { href } = fileLink(thread, attachment, undefined, input.course);
     if (native) {
