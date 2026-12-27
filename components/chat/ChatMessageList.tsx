@@ -22,10 +22,8 @@ import {
   X,
 } from "lucide-react";
 import { parseCoursePdfHref } from "@/lib/finals/links";
-import {
-  extractHighlightQuery,
-  filterReferencedCitationsIncremental,
-} from "@/lib/chat/citations";
+import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
+import { filterReferencedCitationsIncremental } from "@/lib/chat/citations";
 import { SaveResponse, cardLines, type Library } from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import {
@@ -533,7 +531,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                     })}
                   </div>
                   {result && (
-                    <p
+                    <div
                       className={
                         "chat-quiz-rationale " +
                         (result.correct ? "is-correct" : "is-wrong")
@@ -592,7 +590,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                           </details>
                         );
                       })()}
-                    </p>
+                    </div>
                   )}
                 </fieldset>
               );

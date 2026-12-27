@@ -3,8 +3,7 @@ import {
   acknowledgeGuestAIArtifact,
   acknowledgeGuestAIImports,
   acknowledgeUnchangedGuestDrills,
-  exportGuestAIImports,
-  exportGuestDrillAttempts,
+  exportGuestMergeSnapshot,
   putGuestAI,
   remapGuestReviewSources,
   startGuestAIExam,
@@ -255,13 +254,12 @@ db.stores.get("attempts")!.data.set(legacyDrillId, {
 });
 
 // 2. Snapshot pre-import exports as GuestMerge does.
-const preDrills = await exportGuestDrillAttempts();
+const { drills: preDrills, aiBatches } = await exportGuestMergeSnapshot();
 const preReview1 = preDrills.find((d) => d.id === review1.id)!;
 const preReview2 = preDrills.find((d) => d.id === review2.id)!;
 assert.deepEqual(preReview1.reviewSources, [aiAttempt.id, aiAttempt.id]);
 assert.deepEqual(preReview2.reviewSources, [review1.id]);
 
-const aiBatches = await exportGuestAIImports();
 assert.equal(aiBatches.length, 1);
 assert.equal(aiBatches[0].attempts.length, 1);
 assert.equal(aiBatches[0].attempts[0].id, aiAttempt.id);
@@ -278,7 +276,7 @@ const deletedArtifact = await acknowledgeGuestAIArtifact(aiId, artifactToken);
 assert.equal(deletedArtifact, true);
 
 // 4. Simulate mid-sync failure after AI cleanup and retry: IndexedDB already holds remapped reviewSources!
-const postFailureDrills = await exportGuestDrillAttempts();
+const { drills: postFailureDrills } = await exportGuestMergeSnapshot();
 const persistedReview1 = postFailureDrills.find((d) => d.id === review1.id)!;
 const persistedReview2 = postFailureDrills.find((d) => d.id === review2.id)!;
 const persistedLegacy = postFailureDrills.find((d) => d.id === legacyDrillId)!;
@@ -306,7 +304,7 @@ assert.deepEqual(await acknowledgeUnchangedGuestDrills([preReview2]), [review2.i
   "chained review drill matches persisted IndexedDB record and is deleted");
 
 // 6. Legacy orphan drill remains intact in IndexedDB because it was not acknowledged.
-const remaining = await exportGuestDrillAttempts();
+const { drills: remaining } = await exportGuestMergeSnapshot();
 assert.deepEqual(remaining.map((d) => d.id), [legacyDrillId]);
 
 // 7. Due review drills persist and export the explicit dueDrill marker with the server-compatible title.
@@ -314,7 +312,7 @@ const dueSource = await startGuestDrill(course, "Quick drill", questions);
 await updateGuestAttempt(course, dueSource.id, { qid: "q-ai-1", answer: "B" }, objectives);
 await updateGuestAttempt(course, dueSource.id, { submit: true }, objectives);
 const dueDrill = await startGuestReview(course, [{ attemptId: dueSource.id, qid: "q-ai-1" }], banks, { dueDrill: true });
-const dueExport = (await exportGuestDrillAttempts()).find((record) => record.id === dueDrill.id);
+const dueExport = (await exportGuestMergeSnapshot()).drills.find((record) => record.id === dueDrill.id);
 assert.ok(dueExport, "due review drill is exported");
 assert.equal(dueExport.title, "Due review drill");
 assert.equal(dueExport.dueDrill, true, "due review drill persists and exports the explicit dueDrill marker");

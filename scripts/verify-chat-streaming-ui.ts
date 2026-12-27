@@ -56,12 +56,12 @@ import {
   CITATION_SCAN_OVERLAP,
   advanceCitationScan,
   createCitationScanState,
-  extractHighlightQuery,
   filterReferencedCitations,
   filterReferencedCitationsIncremental,
   normalizeCitationMarkers,
 } from "../lib/chat/citations";
 import { splitStreamingMarkdownBlocks } from "../components/chat/markdown-blocks";
+import { extractHighlightQuery } from "../lib/finals/citation-navigation";
 import { accountSignInPath } from "../lib/account-links";
 import { initialPreferences } from "../lib/chat/study";
 import {
