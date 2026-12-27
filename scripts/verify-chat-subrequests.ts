@@ -417,7 +417,7 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
   if (sql.startsWith("SELECT content,summary FROM chat_message_reasoning")) return ok([]);
   if (sql.startsWith("SELECT q.payload AS quiz,a.payload AS attempt FROM chat_quizzes")) return ok([]);
   if (sql.startsWith("SELECT q.payload,a.payload AS attempt FROM chat_quizzes")) return ok([]);
-  if (sql.startsWith("SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_search s")) return ok([]);
+  if (sql.startsWith("SELECT c.id,c.attachment_id,c.content,c.locator FROM chat_attachment_chunks c") && sql.includes("c.search @@")) return ok([]);
   if (sql.startsWith("SELECT attachment_id AS attachmentId,ordinal,object_key,shard_rank AS shardRank FROM")) {
     const grouped = new Map<string, ShardState[]>();
     for (const shard of state.shards) {
@@ -455,7 +455,7 @@ function executeStatement(sqlInput: string, args: unknown[]): StudyResult {
     }
     return ok(state.chunks);
   }
-  if (sql.startsWith("SELECT item_id AS id FROM chat_search WHERE")) return ok([]);
+  if (sql.startsWith("SELECT id FROM chat_messages WHERE thread_id=? AND (search @@")) return ok([]);
   if (sql.startsWith("SELECT v.message_id AS id,v.\"values\" AS data FROM chat_history_vectors")) return ok([]);
   if (sql.startsWith("WITH RECURSIVE branch")) return ok([]);
   if (sql.startsWith("UPDATE chat_messages SET status='interrupted'")) return ok([], 0);
@@ -2154,7 +2154,9 @@ try {
     });
     assert.equal(state.outbound - outboundBefore, 4, "multipart metering matches actual R2 operations");
     const workerSource = await readFile(new URL("../worker/index.ts", import.meta.url), "utf8");
-    assert.match(workerSource, /global:\s*\{\s*fetch:\s*trackedFetch\s*,?\s*\}/, "worker auth Supabase client uses trackedFetch");
+    const dbSource = await readFile(new URL("../db/index.ts", import.meta.url), "utf8");
+    assert.match(workerSource, /new\s+AuthClient\(\{[\s\S]*?fetch:\s*supabaseFetch\b/, "worker auth Supabase client uses supabaseFetch");
+    assert.match(dbSource, /export\s+function\s+supabaseFetch\b[\s\S]*?return\s+trackedFetch\(/, "supabaseFetch delegates to trackedFetch");
   }
 
   // 11. Dual FTS + purpose filtering still preserved in batched chat/corpus SQL.
@@ -2162,7 +2164,7 @@ try {
   const corpusSource = await readFile(new URL("../lib/finals/corpus.ts", import.meta.url), "utf8");
   const storageGcSource = await readFile(new URL("../lib/storage-gc.ts", import.meta.url), "utf8");
   const runsSource = await readFile(new URL("../lib/chat/runs.ts", import.meta.url), "utf8");
-  assert.match(retrievalSource, /to_tsvector\('english'[\s\S]*to_tsvector\('simple'/);
+  assert.match(retrievalSource, /search @@ websearch_to_tsquery\('english'[\s\S]*search @@ websearch_to_tsquery\('simple'/);
   assert.match(corpusSource, /allowed_purposes\s*:\s*allowedPurposes/);
   assert.match(retrievalSource, /maxVectorShardReads\s*=\s*10/);
   assert.match(retrievalSource, /ROW_NUMBER\(\) OVER \(PARTITION BY attachment_id/);
