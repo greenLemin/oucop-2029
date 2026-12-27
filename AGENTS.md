@@ -121,6 +121,20 @@ npm run verify:audit
 - Runs on every `pull_request` and `push` to `main`. Executes `npm run verify:migrations`, `npm run verify:migrations:test`, and replays all migrations against `pgvector/pgvector:pg17`.
 - CI is an offline verification gate only. It does not apply migrations to production or deploy the Cloudflare Worker, and it requires no Supabase or Cloudflare deployment secrets. Applying production migrations and deploying the Worker remain manual operator steps.
 
+## Branch Protection & Required Status Checks (`main`)
+
+GitHub repository ruleset `29886711` ("Copilot review for default branch") enforces strict branch currency (`strict_required_status_checks_policy: true`) and requires all four status checks below to pass on an up-to-date branch before merging into `main`:
+
+1. `Static & domain checks` (`.github/workflows/ci.yml`, job `checks`)
+2. `Build & Worker checks` (`.github/workflows/ci.yml`, job `build`)
+3. `Lint and replay migrations (PostgreSQL 17 + pgvector)` (`.github/workflows/supabase-migrations-ci.yml`, job `verify-migrations`)
+4. `npm-audit` (`.github/workflows/dependency-audit.yml`, job `npm-audit`) — triggers on every PR targeting `main`, runs `npm run verify:audit` (`npm audit --audit-level=high`) when `package.json` or `package-lock.json` changes (as well as on `push`, `schedule`, and `workflow_dispatch`), and exits cleanly with `success` without external registry calls on non-dependency PRs.
+
+### Keeping Ruleset `29886711` Synchronized
+
+- **Never rename** any of the four workflow job names above (or their `name:` fields) without also updating GitHub ruleset `29886711`; otherwise GitHub will wait indefinitely on the old status check name and block merges.
+- Updating ruleset `29886711` requires repository admin permissions and cannot be applied by git commits alone. Apply changes through the GitHub UI (**Settings → Rules → Rulesets → Copilot review for default branch**, `https://github.com/greenLemin/oucop-2029/rules/29886711`) or via the GitHub REST API (`PUT /repos/greenLemin/oucop-2029/rulesets/29886711`).
+
 ## Verify runner
 
 `npm run verify:ai-exam` runs `node scripts/run-verify.mjs`, executing static checks, offline verifiers, the production build, and dist-dependent checks in phases with bounded concurrency, per-check 15-minute timeout (`VERIFY_CHECK_TIMEOUT_MS` override), and stage flags (`--stage=static|offline|build|dist`). `verify:static`, `verify:offline`, and `verify:dist` wrap the corresponding stages; `verify:ci-parity` ensures every runner check is covered by `.github/workflows/ci.yml`.
