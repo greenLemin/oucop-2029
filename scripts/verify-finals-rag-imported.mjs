@@ -18,7 +18,7 @@ const holdout = JSON.parse(await readFile(new URL('./finals-rag-holdout.json', i
 const liveQa = JSON.parse(await readFile(new URL('./finals-rag-live-qa.json', import.meta.url), 'utf8'));
 const newDocFixtures = JSON.parse(await readFile(new URL('./finals-new-doc-rag.json', import.meta.url), 'utf8'));
 const bundled = await build({
-  stdin: { contents: `export { findCourse } from './lib/finals/catalog'; export { retrieveEvidence, verifyTeachingQuote } from './lib/finals/corpus'; export { packTutorEvidence } from './lib/finals/tutor-ai'; export { requestsLivePersonalData, tutorQuery } from './lib/finals/tutor-study';`, resolveDir: process.cwd(), loader: 'ts' },
+  stdin: { contents: `export { findCourse } from './lib/finals/catalog'; export { retrieveEvidence, verifyTeachingQuotes } from './lib/finals/corpus'; export { packTutorEvidence } from './lib/finals/tutor-ai'; export { requestsLivePersonalData, tutorQuery } from './lib/finals/tutor-study';`, resolveDir: process.cwd(), loader: 'ts' },
   bundle: true, platform: 'node', format: 'esm', write: false,
   plugins: [{ name: 'fixture-storage', setup(builder) {
     builder.onResolve({ filter: /^(\.\/db|@\/app\/chatgpt-auth)$/ }, (args) => args.path === './db' && !args.importer.includes('/lib/finals/') ? undefined : ({ path: args.path, namespace: 'fixture' }));
@@ -28,7 +28,7 @@ const bundled = await build({
 const temp = await mkdtemp(join(tmpdir(), 'finals-rag-'));
 const modulePath = join(temp, 'fixture.mjs');
 await writeFile(modulePath, bundled.outputFiles[0].text);
-const { findCourse, retrieveEvidence, verifyTeachingQuote, packTutorEvidence, requestsLivePersonalData, tutorQuery } = await import(modulePath);
+const { findCourse, retrieveEvidence, verifyTeachingQuotes, packTutorEvidence, requestsLivePersonalData, tutorQuery } = await import(modulePath);
 await rm(temp, { recursive: true });
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 // Preserve operators and units, while tolerating common PDF line wraps and typography.
@@ -313,26 +313,26 @@ if (holdoutSources.size === 6) {
   const scope = { course: test.course, data: course.data, customOnly: true };
   const ref = test.checks[0];
   const source = { documentId: ref.documentId, page: ref.page, label: 'test' };
-  assert.equal(await verifyTeachingQuote(scope, source, ref.facts[0]), true);
-  assert.equal(await verifyTeachingQuote(scope, source, ref.facts[0].replace(/ /g, '  \n')), true, 'whitespace normalization');
+  assert.equal((await verifyTeachingQuotes(scope, [{ source, quote: ref.facts[0] }]))[0], true);
+  assert.equal((await verifyTeachingQuotes(scope, [{ source, quote: ref.facts[0].replace(/ /g, '  \n') }]))[0], true, 'whitespace normalization');
   for (const kind of ['scope-guide', 'exam', 'exam-key', 'assignment-key']) {
     const altered = { ...scope, data: { ...scope.data, documents: scope.data.documents.map((doc) => doc.id === source.documentId ? { ...doc, kind } : doc) } };
-    assert.equal(await verifyTeachingQuote(altered, source, ref.facts[0]), false, `excluded kind ${kind}`);
+    assert.equal((await verifyTeachingQuotes(altered, [{ source, quote: ref.facts[0] }]))[0], false, `excluded kind ${kind}`);
   }
   for (const purpose of ['noncontent', 'practice', 'key']) {
     const changed = { ...corpus, pages: corpus.pages.map((page) => page.documentId === source.documentId && page.page === source.page ? { ...page, purpose } : page) };
     const changedBody = JSON.stringify(changed);
     const changedObj = { size: Buffer.byteLength(changedBody), customMetadata: { revision: hash(changedBody), manifest: hash(JSON.stringify(identity)) }, json: async () => JSON.parse(changedBody) };
     globalThis.__fixtureBucket = { get: async () => changedObj, head: async () => changedObj };
-    assert.equal(await verifyTeachingQuote(scope, source, ref.facts[0]), false, `excluded page purpose ${purpose}`);
+    assert.equal((await verifyTeachingQuotes(scope, [{ source, quote: ref.facts[0] }]))[0], false, `excluded page purpose ${purpose}`);
   }
   globalThis.__fixtureBucket = { get: async () => obj, head: async () => obj };
-  assert.equal(await verifyTeachingQuote(scope, source, ref.facts[0] + ' fabricated'), false);
-  assert.equal(await verifyTeachingQuote(scope, { ...source, page: null }, ref.facts[0]), false);
-  assert.equal(await verifyTeachingQuote(scope, { ...source, documentId: 'not-a-document' }, ref.facts[0]), false);
+  assert.equal((await verifyTeachingQuotes(scope, [{ source, quote: ref.facts[0] + ' fabricated' }]))[0], false);
+  assert.equal((await verifyTeachingQuotes(scope, [{ source: { ...source, page: null }, quote: ref.facts[0] }]))[0], false);
+  assert.equal((await verifyTeachingQuotes(scope, [{ source: { ...source, documentId: 'not-a-document' }, quote: ref.facts[0] }]))[0], false);
   globalThis.__fixtureBucket = { get: async () => null, head: async () => null };
-  assert.equal(await verifyTeachingQuote(scope, source, ref.facts[0]), false, 'cached corpus must not bypass current revision check');
+  assert.equal((await verifyTeachingQuotes(scope, [{ source, quote: ref.facts[0] }]))[0], false, 'cached corpus must not bypass current revision check');
   const aborted = new AbortController(); aborted.abort();
-  await assert.rejects(verifyTeachingQuote(scope, source, ref.facts[0], aborted.signal));
+  await assert.rejects(verifyTeachingQuotes(scope, [{ source, quote: ref.facts[0] }], aborted.signal));
   console.log('Teaching quote verification passed: literal source, missing, altered, stale, and abort checks.');
 }

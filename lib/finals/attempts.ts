@@ -3,7 +3,8 @@ import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
 import { activeCourses, drillPool, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseExam, loadDrillQuestionIds, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, runWithCatalogRequestScope, versionTitle } from "./catalog";
 import { calculationDrill, calculationDrillCapabilities } from "./calculation-templates";
 import { db, FinalsError } from "./db";
-import { readySet, readySets } from "./custom-store";
+import { buildState, readySet, readySets } from "./custom-store";
+import type { SavedRow } from "./custom-store";
 import { computeObjectiveCoverage, type ObjectiveCoverageAttempt } from "./objective-coverage";
 import { applyQuestionCorrections, correctionsMap, loadQuestionCorrections, publicHealthRepair, questionCorrectionsStatement } from "./question-grading";
 import type { ActiveCorrection, Corrections } from "./question-grading";
@@ -12,8 +13,9 @@ import { dueDrillTitle, legacyReviewAttemptsStatement, listDueReviewStatement, l
   reconcileStaleReviewStateStatement, reviewSubmissionStatements, setReviewFlag, syncResponseReserve, syncReviewHistory } from "./review-state";
 import { remainingSubrequests } from "@/lib/subrequest-budget";
 import type { PendingAttempt, ReviewStateRow } from "./review-state";
+import { isValidExamDate } from "./today-study";
 import { practiceKeySource } from "./tutor-study";
-import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, CourseReadiness, Question, ReviewItem, VersionActivity } from "./types";
+import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, CourseReadiness, CourseStudySummary, Question, ReviewItem, VersionActivity } from "./types";
 
 type Scope = { user: string; course: string; data: CourseData; customOnly?: boolean };
 type AttemptRow = {
@@ -62,7 +64,7 @@ async function summary(row: AttemptRow, course: string, data: CourseData, parsed
 type QuestionContext = {
   corrections?: Corrections;
   hydratedData?: CourseData;
-  customExams?: ReadonlyMap<string, Question[]>;
+  customExams?: Map<string, Question[]>;
 };
 
 async function originalQuestions(scope: Scope, row: AttemptRow, state: AttemptState, ctx?: QuestionContext) {
@@ -72,6 +74,10 @@ async function originalQuestions(scope: Scope, row: AttemptRow, state: AttemptSt
     if (cached) return cached;
     const questions = (await readySets(scope, [row.custom_exam_id])).get(row.custom_exam_id);
     if (!questions) throw new FinalsError("Exam questions are unavailable.", 404);
+    if (ctx) {
+      ctx.customExams ??= new Map();
+      ctx.customExams.set(row.custom_exam_id, questions);
+    }
     return questions;
   }
   return loadResolveQuestions(scope.course, ctx?.hydratedData ?? scope.data, state.questionIds, row.version);
@@ -184,6 +190,141 @@ export async function submittedQuestions(scope: Scope, id: string) {
   return originalQuestions(scope, source, parse(source));
 }
 
+export type ReviewSourceLookup = {
+  course: string;
+  data: CourseData;
+  sourceId: string;
+  derivedId: string;
+};
+
+export async function submittedQuestionsBatch(
+  userId: string,
+  lookups: readonly ReviewSourceLookup[],
+): Promise<Map<string, Map<string, Question[]>>> {
+  const byCourse = new Map<string, Map<string, Question[]>>();
+  if (!lookups.length) return byCourse;
+
+  // Deduplicate lookups by (course, sourceId) and group candidate attempt IDs per course.
+  const uniqueLookups = new Map<string, ReviewSourceLookup>();
+  const candidateIdsByCourse = new Map<string, Set<string>>();
+  for (const lookup of lookups) {
+    const key = `${lookup.course}\0${lookup.sourceId}`;
+    if (!uniqueLookups.has(key)) uniqueLookups.set(key, lookup);
+    let ids = candidateIdsByCourse.get(lookup.course);
+    if (!ids) {
+      ids = new Set<string>();
+      candidateIdsByCourse.set(lookup.course, ids);
+    }
+    ids.add(lookup.derivedId);
+    if (lookup.sourceId !== lookup.derivedId) ids.add(lookup.sourceId);
+  }
+
+  const database = db();
+  const attemptStatements: import("@/db").Statement[] = [];
+  const attemptStatementCourses: string[] = [];
+  for (const [course, idSet] of candidateIdsByCourse) {
+    const ids = [...idSet];
+    for (let offset = 0; offset < ids.length; offset += 50) {
+      const chunk = ids.slice(offset, offset + 50);
+      attemptStatements.push(
+        database
+          .prepare(`SELECT * FROM finals_attempts WHERE user_id=? AND course=? AND id IN (${chunk.map(() => "?").join(",")})`)
+          .bind(userId, course, ...chunk),
+      );
+      attemptStatementCourses.push(course);
+    }
+  }
+
+  const attemptsByCourse = new Map<string, Map<string, AttemptRow>>();
+  for (let offset = 0; offset < attemptStatements.length; offset += 500) {
+    const results = await database.batch<AttemptRow>(attemptStatements.slice(offset, offset + 500));
+    for (let i = 0; i < results.length; i++) {
+      const course = attemptStatementCourses[offset + i];
+      let courseRows = attemptsByCourse.get(course);
+      if (!courseRows) {
+        courseRows = new Map<string, AttemptRow>();
+        attemptsByCourse.set(course, courseRows);
+      }
+      for (const row of results[i].results) courseRows.set(row.id, row);
+    }
+  }
+
+  const resolved: Array<{ lookup: ReviewSourceLookup; source: AttemptRow; state: AttemptState }> = [];
+  const customIdsByCourse = new Map<string, Set<string>>();
+  for (const lookup of uniqueLookups.values()) {
+    const courseRows = attemptsByCourse.get(lookup.course);
+    const derivedRow = courseRows?.get(lookup.derivedId);
+    const rawRow = lookup.derivedId === lookup.sourceId ? undefined : courseRows?.get(lookup.sourceId);
+    const source = derivedRow ?? rawRow;
+    if (!source) throw new FinalsError("This attempt could not be found.", 404);
+    if (source.submitted_at === null) {
+      throw new FinalsError("Complete the source session before importing this review.", 422);
+    }
+    const state = parse(source);
+    resolved.push({ lookup, source, state });
+    if (!state.snapshot && source.custom_exam_id) {
+      let customIds = customIdsByCourse.get(lookup.course);
+      if (!customIds) {
+        customIds = new Set<string>();
+        customIdsByCourse.set(lookup.course, customIds);
+      }
+      customIds.add(source.custom_exam_id);
+    }
+  }
+
+  const customExamsByCourse = new Map<string, Map<string, Question[]>>();
+  if (customIdsByCourse.size) {
+    const customStatements: import("@/db").Statement[] = [];
+    const customStatementCourses: string[] = [];
+    for (const [course, idSet] of customIdsByCourse) {
+      const ids = [...idSet];
+      for (let offset = 0; offset < ids.length; offset += 50) {
+        const chunk = ids.slice(offset, offset + 50);
+        customStatements.push(
+          database
+            .prepare(`SELECT * FROM finals_custom_exams WHERE user_id=? AND course=? AND status IN ('ready','deleted')
+              AND id IN (${chunk.map(() => "?").join(",")})`)
+            .bind(userId, course, ...chunk),
+        );
+        customStatementCourses.push(course);
+      }
+    }
+    for (let offset = 0; offset < customStatements.length; offset += 500) {
+      const results = await database.batch<SavedRow>(customStatements.slice(offset, offset + 500));
+      for (let i = 0; i < results.length; i++) {
+        const course = customStatementCourses[offset + i];
+        let courseExams = customExamsByCourse.get(course);
+        if (!courseExams) {
+          courseExams = new Map<string, Question[]>();
+          customExamsByCourse.set(course, courseExams);
+        }
+        for (const row of results[i].results) {
+          courseExams.set(row.id, buildState(row).questions);
+        }
+      }
+    }
+  }
+
+  await Promise.all(
+    resolved.map(async ({ lookup, source, state }) => {
+      const courseCustomExams = customExamsByCourse.get(lookup.course);
+      if (!state.snapshot && source.custom_exam_id && !courseCustomExams?.has(source.custom_exam_id)) {
+        throw new FinalsError("Exam questions are unavailable.", 404);
+      }
+      const scope: Scope = { user: userId, course: lookup.course, data: lookup.data };
+      const questions = await originalQuestions(scope, source, state, { customExams: courseCustomExams });
+      let courseMap = byCourse.get(lookup.course);
+      if (!courseMap) {
+        courseMap = new Map<string, Question[]>();
+        byCourse.set(lookup.course, courseMap);
+      }
+      courseMap.set(lookup.sourceId, questions);
+    }),
+  );
+
+  return byCourse;
+}
+
 async function buildFinalizationStatements(
   scope: Scope,
   row: AttemptRow,
@@ -221,20 +362,29 @@ async function finalize(scope: Scope, row: AttemptRow, ctx?: QuestionContext) {
   return updated;
 }
 
-export async function getAttempt(scope: Scope, id: string) {
+async function requiredWithContext(scope: Scope, id: string): Promise<{ row: AttemptRow; ctx: QuestionContext }> {
   const [attemptRes, correctionsRes] = await db().batch([
     findAttemptStatement(scope, id),
     questionCorrectionsStatement(scope),
   ]);
-  let row = (attemptRes.results[0] as unknown as AttemptRow | undefined) ?? null;
+  const row = (attemptRes.results[0] as unknown as AttemptRow | undefined) ?? null;
   if (!row) throw new FinalsError("This attempt could not be found.", 404);
   const ctx: QuestionContext = {
     corrections: correctionsMap(correctionsRes.results as unknown as ActiveCorrection[]),
   };
+  return { row, ctx };
+}
+
+async function viewAttemptWithExpiry(scope: Scope, row: AttemptRow, ctx: QuestionContext) {
   if (row.submitted_at === null && row.deadline !== null && row.deadline + FINAL_SYNC_MS <= Date.now()) {
     row = await finalize(scope, row, ctx);
   }
   return view(row, scope, ctx);
+}
+
+export async function getAttempt(scope: Scope, id: string) {
+  const { row, ctx } = await requiredWithContext(scope, id);
+  return viewAttemptWithExpiry(scope, row, ctx);
 }
 
 function listAttemptsStatement(scope: Scope, offset: number) {
@@ -478,6 +628,35 @@ function launcherPendingCoursesStatement(user: string, ids: string[]) {
     .bind(user, ...ids);
 }
 
+function launcherStudySummaryStatement(user: string, ids: string[], now = Date.now()) {
+  const placeholders = ids.map(() => "?").join(", ");
+  return db().prepare(`SELECT course,
+    MAX(CASE WHEN id = 'study-plan' AND j->>'kind' = 'plan'
+      AND COALESCE(LOWER(j->>'deleted'), 'false') NOT IN ('true', '1', 't')
+      THEN NULLIF(TRIM(COALESCE(j->>'examDate', '')), '') END) AS exam_date,
+    MAX(CASE WHEN id = 'study-plan' AND j->>'kind' = 'plan'
+      AND COALESCE(LOWER(j->>'deleted'), 'false') NOT IN ('true', '1', 't')
+      AND (j->>'minutes') ~ '^\\d+$'
+      THEN (j->>'minutes')::int END) AS minutes,
+    SUM(CASE WHEN j->>'kind' = 'card'
+      AND COALESCE(LOWER(j->>'deleted'), 'false') NOT IN ('true', '1', 't')
+      AND COALESCE(LOWER(j->>'suspended'), 'false') NOT IN ('true', '1', 't')
+      AND (
+        j->>'dueAt' IS NULL
+        OR j->>'dueAt' = ''
+        OR ((j->>'dueAt') ~ '^\\d+$' AND (j->>'dueAt')::bigint <= ?)
+      )
+      THEN 1 ELSE 0 END) AS due_cards
+    FROM (
+      SELECT course, id, CASE WHEN pg_input_is_valid(payload, 'jsonb') THEN payload::jsonb ELSE NULL END AS j
+      FROM finals_study_items
+      WHERE user_id=? AND course IN (${placeholders})
+    ) AS parsed
+    WHERE j IS NOT NULL AND (id = 'study-plan' OR j->>'kind' = 'card')
+    GROUP BY course`)
+    .bind(now, user, ...ids);
+}
+
 function launcherLatestScoresStatement(user: string, ids: string[]) {
   const placeholders = ids.map(() => "?").join(", ");
   return db().prepare(`SELECT course, score,
@@ -584,6 +763,27 @@ function formatLauncherReadiness(
   return readiness;
 }
 
+type LauncherStudyRow = {
+  course: string;
+  exam_date: string | null;
+  minutes: number | string | null;
+  due_cards: number | string | null;
+};
+
+function formatLauncherStudy(rows: LauncherStudyRow[]): Record<string, CourseStudySummary> {
+  const study: Record<string, CourseStudySummary> = {};
+  for (const row of rows) {
+    const examDate = isValidExamDate(row.exam_date) ? row.exam_date.trim() : null;
+    const rawMinutes = row.minutes !== null && row.minutes !== undefined ? Number(row.minutes) : NaN;
+    const minutes = Number.isFinite(rawMinutes) && rawMinutes > 0 ? Math.round(rawMinutes) : null;
+    const dueCards = Math.max(0, Number(row.due_cards) || 0);
+    if (examDate !== null || minutes !== null || dueCards > 0) {
+      study[row.course] = { examDate, minutes, dueCards };
+    }
+  }
+  return study;
+}
+
 export async function launcherSummary(user: string) {
   const ids = activeCourses.map(({ id }) => id);
   if (!ids.length) {
@@ -591,28 +791,32 @@ export async function launcherSummary(user: string) {
       resume: null as Awaited<ReturnType<typeof formatLauncherPractice>>,
       recent: null as { id: string; course: string; title: string } | null,
       readiness: {} as Record<string, CourseReadiness>,
+      study: {} as Record<string, CourseStudySummary>,
     };
   }
   const now = Date.now();
   try {
-    const [practiceRes, resultRes, dueRes, latestRes, pendingRes] = await db().batch([
+    const [practiceRes, resultRes, dueRes, latestRes, pendingRes, studyRes] = await db().batch([
       latestLauncherPracticeStatement(user, ids, now),
       latestLauncherResultStatement(user, ids),
       launcherDueReviewStatement(user, ids, now),
       launcherLatestScoresStatement(user, ids),
       launcherPendingCoursesStatement(user, ids),
+      launcherStudySummaryStatement(user, ids, now),
     ]);
     const practiceRow = practiceRes.results[0] as unknown as (AttemptRow & { course: string }) | undefined;
     const recent = (resultRes.results[0] as unknown as { id: string; course: string; title: string } | undefined) ?? null;
     let dueRows = dueRes.results as unknown as { course: string; due: number | string }[];
     const latestRows = latestRes.results as unknown as { course: string; score: number | string; total: number | string }[];
     const pendingCourseIds = (pendingRes.results as unknown as { course: string }[]).map(({ course }) => course);
+    const studyRows = studyRes.results as unknown as LauncherStudyRow[];
     const refreshedDue = await reconcileLauncherPendingReadiness(user, ids, pendingCourseIds);
     if (refreshedDue) dueRows = refreshedDue;
     return {
       resume: await formatLauncherPractice(practiceRow),
       recent,
       readiness: formatLauncherReadiness(dueRows, latestRows),
+      study: formatLauncherStudy(studyRows),
     };
   } catch (error) {
     // Readiness statements should not blank resume/recent if they fail (or the
@@ -635,12 +839,14 @@ export async function launcherSummary(user: string) {
         resume: await formatLauncherPractice(practiceRow),
         recent,
         readiness: {} as Record<string, CourseReadiness>,
+        study: {} as Record<string, CourseStudySummary>,
       };
     } catch {
       return {
         resume: null as Awaited<ReturnType<typeof formatLauncherPractice>>,
         recent: null as { id: string; course: string; title: string } | null,
         readiness: {} as Record<string, CourseReadiness>,
+        study: {} as Record<string, CourseStudySummary>,
       };
     }
   }
@@ -1336,15 +1542,15 @@ export async function startAttempt(scope: Scope, input: Start) {
 }
 
 export async function saveAttempt(scope: Scope, input: Save) {
-  const row = await required(scope, input.id);
-  if (row.submitted_at !== null) return view(row, scope);
+  const { row, ctx } = await requiredWithContext(scope, input.id);
+  if (row.submitted_at !== null) return view(row, scope, ctx);
   const now = Date.now();
   const finalSync = Boolean(input.finalSync && input.qid && typeof input.answer === "object" &&
     input.cursor === undefined && input.flagged === undefined && !input.check);
-  if (input.finalSync && !finalSync) return view(row, scope);
+  if (input.finalSync && !finalSync) return view(row, scope, ctx);
   const grace = finalSync ? FINAL_SYNC_MS : 0;
-  if (row.deadline !== null && now >= row.deadline + grace) return getAttempt(scope, input.id);
-  if (row.revision !== input.revision) return view(row, scope);
+  if (row.deadline !== null && now >= row.deadline + grace) return viewAttemptWithExpiry(scope, row, ctx);
+  if (row.revision !== input.revision) return view(row, scope, ctx);
   const state = parse(row);
   if (input.cursor !== undefined) {
     if (input.cursor < 0 || input.cursor >= state.questionIds.length) throw new FinalsError("That question is unavailable.");
@@ -1355,11 +1561,11 @@ export async function saveAttempt(scope: Scope, input: Save) {
     const qid = input.qid;
     const checked = state.checked.includes(qid);
     const question = !checked && (input.answer !== undefined || input.check)
-      ? (await questionsFor(scope, row, state)).questions.find(({ id }) => id === qid)
+      ? (await questionsFor(scope, row, state, ctx)).questions.find(({ id }) => id === qid)
       : undefined;
     if (input.answer !== undefined && !checked) {
       if (!question) throw new FinalsError("That question is unavailable.", 404);
-      if (finalSync && !question.fields?.length) return view(row, scope);
+      if (finalSync && !question.fields?.length) return view(row, scope, ctx);
       const answer = sanitizeAnswer(question, input.answer);
       if (answer === undefined) throw new FinalsError("That response does not match the question.");
       if (typeof answer === "object" && !Object.keys(answer).length) delete state.answers[qid];
@@ -1375,20 +1581,20 @@ export async function saveAttempt(scope: Scope, input: Save) {
     }
   }
   const writeTime = Date.now();
-  if (row.deadline !== null && writeTime >= row.deadline + grace) return getAttempt(scope, row.id);
+  if (row.deadline !== null && writeTime >= row.deadline + grace) return viewAttemptWithExpiry(scope, row, ctx);
   const updated = await db().prepare(`
     UPDATE finals_attempts SET state=?,updated_at=?,revision=revision+1
     WHERE id=? AND user_id=? AND course=? AND revision=? AND submitted_at IS NULL AND (deadline IS NULL OR deadline>?)
     RETURNING *
   `).bind(JSON.stringify(state), writeTime, row.id, scope.user, scope.course, row.revision, writeTime - grace).first<AttemptRow>();
-  return updated ? view(updated, scope) : getAttempt(scope, row.id);
+  return updated ? view(updated, scope, ctx) : viewAttemptWithExpiry(scope, await required(scope, row.id), ctx);
 }
 
 export async function submitAttempt(scope: Scope, id: string, revision: number) {
-  const row = await required(scope, id);
+  const { row, ctx } = await requiredWithContext(scope, id);
   if (row.revision !== revision && row.submitted_at === null && (row.deadline === null || row.deadline > Date.now()))
     throw new FinalsError("This attempt was updated on another device. Reload it before submitting.", 409);
-  return view(await finalize(scope, row), scope);
+  return view(await finalize(scope, row, ctx), scope, ctx);
 }
 
 export async function gradedQuestion(scope: Scope, attemptId: string, qid: string) {

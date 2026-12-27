@@ -2100,6 +2100,11 @@
     color: var(--muted);
   }
 
+  .book-readiness-exam {
+    color: var(--accent-ink);
+    font-weight: 600;
+  }
+
   .book-readiness-due {
     color: var(--caution);
     font-weight: 600;
@@ -3578,6 +3583,39 @@
     border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
   }
 
+  .timer-toggle {
+    min-height: var(--target-min, 2.75rem);
+    padding: .35rem .7rem;
+    cursor: pointer;
+    transition: background-color var(--motion-state-change), border-color var(--motion-state-change), color var(--motion-state-change);
+  }
+
+  .timer-toggle:hover {
+    background: var(--paper-raised);
+    border-color: var(--control-line);
+  }
+
+  .timer-toggle:focus-visible {
+    outline: var(--focus-ring-width, 2px) solid var(--focus);
+    outline-offset: var(--focus-ring-offset, 2px);
+  }
+
+  .timer-toggle.is-hidden:not(.urgent) {
+    color: var(--muted);
+    background: var(--surface);
+    border-color: var(--control-line);
+  }
+
+  .timer-toggle.is-hidden:not(.urgent):hover {
+    color: var(--ink);
+    background: var(--surface-subtle);
+  }
+
+  .timer-toggle.urgent:hover {
+    background: var(--danger-bg);
+    border-color: var(--danger);
+  }
+
   .exam-top-progress {
     margin-top: .5rem;
   }
@@ -4669,6 +4707,11 @@
       flex: none;
     }
 
+    .focus-header .timer-toggle {
+      min-height: var(--target-min, 2.75rem);
+      padding: .25rem .5rem;
+    }
+
     .focus-answered-pill {
       display: none;
     }
@@ -4754,6 +4797,91 @@
   .last-result strong { color: var(--accent-ink); font-weight: 600; overflow-wrap: anywhere; }
   .last-result:hover strong { text-decoration: underline; }
   .continue-study + .last-result { margin-top: -1.15rem; }
+  .today-study {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: .85rem 1.25rem;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: .9rem 1.25rem;
+    margin-bottom: 1.5rem;
+    box-shadow: var(--shadow-card);
+  }
+  .today-study-copy {
+    display: flex;
+    flex-direction: column;
+    gap: .15rem;
+    min-width: 0;
+    flex: 1 1 16rem;
+  }
+  .today-study-label {
+    margin: 0;
+    font: 600 .75rem/1.3 var(--font-sans);
+    color: var(--accent-ink);
+    letter-spacing: -.005em;
+  }
+  .today-study-headline-row {
+    display: flex;
+    flex-direction: column;
+    gap: .15rem;
+    min-width: 0;
+  }
+  .today-study-title {
+    margin: 0;
+    font-family: var(--font-title), serif;
+    font-size: clamp(1.08rem, 1.7vw, 1.22rem);
+    font-weight: 500;
+    line-height: 1.28;
+    color: var(--ink);
+    text-wrap: pretty;
+  }
+  .today-study-meta {
+    margin: 0;
+    font-size: .8125rem;
+    line-height: 1.4;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .today-study-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .45rem;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .today-study-chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2rem;
+    padding: .25rem .75rem;
+    border-radius: 9999px;
+    border: 1px solid var(--line);
+    background: var(--surface-subtle);
+    color: var(--ink);
+    font-size: .8125rem;
+    font-weight: 500;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .today-study-chip:hover {
+    border-color: var(--line-strong);
+    background: var(--surface-raised);
+  }
+  .button.today-study-action {
+    min-height: 2.75rem;
+    padding-inline: 1.15rem;
+    border-radius: var(--radius-md);
+    font-size: .875rem;
+    font-weight: 600;
+    white-space: nowrap;
+    flex: none;
+  }
   .import-status { color: var(--muted); font-size: .925rem; margin: 0 0 1.25rem; }
   .course-page .import-status { margin-top: .95rem; }
   .import-error-banner {
@@ -4911,10 +5039,15 @@
     .library-header .header-chat-pill { padding-inline: .55rem; border: 0; }
     .library-header .header-quiet-link { font-size: .875rem; }
     .continue-study { grid-template-columns: 1fr; gap: .8rem; padding: 1rem; }
+    .today-study { flex-direction: column; align-items: stretch; gap: .75rem; padding: .95rem 1rem; margin-bottom: 1.25rem; }
+    .today-study-copy { flex: 0 1 auto; }
+    .today-study-chip { min-height: 2.25rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+    .button.today-study-action { width: 100%; justify-content: center; white-space: normal; text-align: center; }
     .last-result { flex-wrap: wrap; gap: .3rem .5rem; }
     .last-result strong { flex-basis: 100%; }
     .course-nav { justify-content: space-between; gap: 0; }
     .course-nav a { font-size: .875rem; padding: .4rem .25rem; gap: .15rem; }
+    .course-nav .skeleton-course-tab-slot { padding: .4rem .25rem; }
     .external-hint { font-size: 0; }
     .external-icon { display: inline; }
     .course-header-band { padding-bottom: 0; gap: .1rem; }
@@ -5126,40 +5259,39 @@
     height: .95rem;
   }
 
-  .skeleton-course-header {
-    display: flex;
-    align-items: center;
-    gap: .85rem;
-    padding-bottom: .75rem;
-  }
-
   .skeleton-course-glyph {
-    width: 2.25rem;
-    height: 2.75rem;
+    width: 2rem;
+    aspect-ratio: 255 / 396;
     border-radius: 6px;
     flex: none;
   }
 
+  .skeleton-course-heading-copy {
+    flex: 1 1 auto;
+    align-items: center;
+  }
+
   .skeleton-course-title {
-    width: min(19rem, 62%);
-    height: 1.85rem;
+    width: min(17rem, 65%);
+    height: 1.75rem;
   }
 
   .skeleton-course-code {
     width: 5.5rem;
-    height: 1.1rem;
+    height: 1.05rem;
   }
 
-  .skeleton-course-nav {
-    display: flex;
+  .skeleton-course-tab-slot {
+    min-height: var(--target-min);
+    flex: none;
+    display: inline-flex;
     align-items: center;
-    gap: 1.5rem;
-    padding-block: .65rem .75rem;
-    border-bottom: 1px solid var(--line);
+    padding: .45rem .85rem;
+    border-bottom: 2px solid transparent;
   }
 
   .skeleton-course-tab {
-    width: 4.5rem;
+    width: 4.25rem;
     height: 1.15rem;
   }
 

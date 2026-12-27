@@ -81,6 +81,32 @@ export function planSteps(
   const count = minutes <= 10 ? 2 : minutes <= 20 ? 3 : 4;
   return tasks.slice(0, count).map((task, index) => ({ ...task, minutes: Math.floor(minutes / count) + (index < minutes % count ? 1 : 0) }));
 }
+const EXAM_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DAY_MS = 86_400_000;
+
+export function daysUntilExam(examDate: string | undefined, now: number): number | null {
+  if (!examDate || !Number.isFinite(now)) return null;
+  const match = EXAM_DATE_RE.exec(examDate);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const examUtcMs = Date.UTC(year, month - 1, day);
+  const examCheck = new Date(examUtcMs);
+  if (
+    examCheck.getUTCFullYear() !== year ||
+    examCheck.getUTCMonth() !== month - 1 ||
+    examCheck.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  const today = new Date(now);
+  const todayUtcMs = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate());
+  const diff = Math.round((examUtcMs - todayUtcMs) / DAY_MS);
+  return diff === 0 ? 0 : diff;
+}
+
 export type CardRating = 'again' | 'hard' | 'good' | 'easy';
 
 export type Sm2CardState = {
@@ -105,7 +131,6 @@ export type Sm2ScheduleResult = {
 export const DEFAULT_CARD_EASE = 2.5;
 export const MIN_CARD_EASE = 1.3;
 export const MAX_CARD_EASE = 5.0;
-const DAY_MS = 86_400_000;
 const AGAIN_DELAY_MINUTES = 10;
 const AGAIN_DELAY_MS = AGAIN_DELAY_MINUTES * 60_000;
 
