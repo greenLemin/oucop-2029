@@ -1,7 +1,7 @@
 "use client";
 
 import { useParams, useSearchParams } from "next/navigation";
-import { CourseGlyph, SiteHeader } from "@/components/finals/Shell";
+import { SiteHeader } from "@/components/finals/Shell";
 import {
   resolveCourseErrorTab,
   RouteErrorCard,
@@ -43,26 +43,25 @@ export default function CourseError() {
       />
       <RouteErrorFrame className="course-page">
         {course && path && (
-          <div className="course-header-band" data-course={course.id}>
-            <div className="course-heading">
-              <CourseGlyph course={course.id} />
-              <div className="course-heading-copy">
-                <h1>{course.title}</h1>
-                {course.code && <span className="course-code">{course.code}</span>}
-              </div>
+          <>
+            <h1 className="sr-only">
+              {course.title}
+              {course.code ? ` (${course.code})` : ""}
+            </h1>
+            <div className="course-header-band" data-course={course.id}>
+              <nav aria-label="Course navigation" className="course-nav">
+                {tabs.map((tab) => (
+                  <a
+                    key={tab}
+                    href={path + (tab === "practice" ? "" : "?view=" + tab)}
+                    aria-current={tab === activeTab ? "page" : undefined}
+                  >
+                    {tab === "ask" ? "Tutor" : tab}
+                  </a>
+                ))}
+              </nav>
             </div>
-            <nav aria-label="Course navigation" className="course-nav">
-              {tabs.map((tab) => (
-                <a
-                  key={tab}
-                  href={path + (tab === "practice" ? "" : "?view=" + tab)}
-                  aria-current={tab === activeTab ? "page" : undefined}
-                >
-                  {tab === "ask" ? "Tutor" : tab}
-                </a>
-              ))}
-            </nav>
-          </div>
+          </>
         )}
         <RouteErrorCard
           headingLevel={course ? 2 : 1}

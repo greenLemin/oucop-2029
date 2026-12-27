@@ -157,16 +157,17 @@ export async function createThread(
   const now = Date.now();
   const policy = quotaPolicyForTier(tier);
   if (policy) {
-    if (tier === "guest") await purgeExpiredGuestChats().catch(() => {});
     const ownerMatch = ownerMatcherForTier(policy.tier, owner);
+    const guestTtlClause = policy.tier === "guest" ? " AND updated_at >= ?" : "";
+    const guestTtlArgs = policy.tier === "guest" ? [now - GUEST_CHAT_TTL_MS] : [];
     const results = await db().batch([
       guestQuotaLock(quotaLockScopeForTier(policy.tier)),
       db()
         .prepare(
           `INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at)
            SELECT ?,?,?,?,?
-           WHERE (SELECT COUNT(*) FROM chat_threads WHERE ${ownerMatch.sql})<?
-             AND (SELECT COUNT(*) FROM chat_threads WHERE quota_tier=?)<?`,
+           WHERE (SELECT COUNT(*) FROM chat_threads WHERE ${ownerMatch.sql}${guestTtlClause})<?
+             AND (SELECT COUNT(*) FROM chat_threads WHERE quota_tier=?${guestTtlClause})<?`,
         )
         .bind(
           id,
@@ -175,8 +176,10 @@ export async function createThread(
           now,
           now,
           ...ownerMatch.values,
+          ...guestTtlArgs,
           policy.maxThreads,
           policy.tier,
+          ...guestTtlArgs,
           policy.maxGlobalThreads,
         ),
     ]);
@@ -300,17 +303,34 @@ async function reconcileRun(owner: string, thread: string) {
 export async function updateThread(
   owner: string,
   id: string,
-  patch: { title?: string; headId?: string; pinned?:boolean },
+  patch: {
+    title?: string;
+    headId?: string;
+    pinned?: boolean;
+    threadSkillIds?: string[];
+  },
 ) {
   await getThread(owner, id);
   if (patch.headId && !(await getTurn(id, patch.headId)))
     throw new FinalsError("Branch not found.", 404);
+  const serializedThreadSkillIds =
+    patch.threadSkillIds === undefined
+      ? null
+      : JSON.stringify([...new Set(patch.threadSkillIds)]);
   await db()
     .prepare(
       `UPDATE chat_threads SET pinned=COALESCE(?,pinned),title=COALESCE(?,title),head_id=COALESCE(?,head_id),
-    revision=revision+1,updated_at=? WHERE id=? AND owner_id=?`,
+    thread_skill_ids=COALESCE(?,thread_skill_ids),revision=revision+1,updated_at=? WHERE id=? AND owner_id=?`,
     )
-    .bind(patch.pinned===undefined?null:Number(patch.pinned),patch.title ?? null, patch.headId ?? null, Date.now(), id, owner)
+    .bind(
+      patch.pinned === undefined ? null : Number(patch.pinned),
+      patch.title ?? null,
+      patch.headId ?? null,
+      serializedThreadSkillIds,
+      Date.now(),
+      id,
+      owner,
+    )
     .run();
   return getThread(owner, id);
 }

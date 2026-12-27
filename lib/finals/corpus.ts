@@ -387,25 +387,6 @@ export async function generationCorpusReady(scope: CorpusScope) {
 
 // A graded custom question may supply a quotation only from the currently
 // active teaching corpus, with the same exclusions as ordinary course Ask.
-export async function verifyTeachingQuote(scope: CorpusScope, source: Source, quote: string, signal?: AbortSignal): Promise<boolean> {
-  signal?.throwIfAborted();
-  const document = scope.data.documents.find(({ id }) => id === source.documentId);
-  if (!document || ["scope-guide", "exam", "exam-key", "assignment-key"].includes(document.kind) || !source.page ||
-      !finalTeachingPage(scope.data, source.documentId, source.page)) return false;
-  if (!normalizedQuote(quote)) return false;
-  try {
-    const manifest = await manifestDigest(scope.data);
-    const revision = await currentCorpusRevision(scope.course, manifest, signal);
-    if (!revision) return false;
-    const page = await fetchExactPage(scope.course, source.documentId, source.page, signal);
-    signal?.throwIfAborted();
-    return Boolean(page && !["noncontent", "practice", "key"].includes(page.purpose) && quoteMatchesSource(page.text, quote));
-  } catch {
-    signal?.throwIfAborted();
-    return false;
-  }
-}
-
 export async function verifyTeachingQuotes(
   scope: CorpusScope,
   items: { source: Source; quote: string }[],
@@ -542,11 +523,11 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   const r2 = bucket();
   let createdSnapshot = false;
   if (r2) {
-    let existed = true;
+    let existed: boolean;
     try {
       existed = Boolean(await r2.head(key));
     } catch {
-      existed = true;
+      throw new FinalsError("Course update failed.", 503);
     }
     await r2.put(key, bytes, {
       httpMetadata: { contentType: "application/json" },
@@ -1005,26 +986,38 @@ export async function retrieveEvidence(
   const verifiedPages = new Set(objective?.evidencePages?.map(({ documentId, page }) => documentId + ":" + page));
   const anchorPages = new Set(opts.anchorSources?.map(({ documentId, page }) => documentId + ":" + page));
   const docs = new Map(scope.data.documents.map((document) => [document.id, document]));
+  const allowedDocIds = opts.documentIds?.length ? new Set(opts.documentIds) : undefined;
   if (variant && question) {
-    const examQuestions = await waitForRead(loadCourseExam(scope.course, variant, scope.data), signal).catch(() => undefined);
-    signal?.throwIfAborted();
-    if (scope.course === "pharmaceutical-care-i-health-module" && wantsKey) {
-      const item = examQuestions?.find(({ number }) => number === Number(question));
-      const source = item?.sources.find(({ documentId }) => documentId === examDocumentId(variant, true));
-      if (item && source) {
-        const answer = item.answer
-          ? item.answer + ". " + item.options["ABCDE".indexOf(item.answer)]
-          : item.fields?.map(({ expected, unit }) => [expected, unit].filter(Boolean).join(" ")).join(", ");
-        return result("exact", [{
-          id: "S1", source,
-          text: excerpt("Question " + question + " · Correct answer: " + answer + "\n" + item.rationale, [], maxExcerptChars ?? 1420),
-        }]);
+    const bookDocId = examDocumentId(variant);
+    const keyDocId = examDocumentId(variant, true);
+    const allowExactBook = !allowedDocIds || allowedDocIds.has(bookDocId);
+    const allowExactKey = !allowedDocIds || allowedDocIds.has(keyDocId);
+    if (allowExactBook || (allowKey && allowExactKey)) {
+      const examQuestions = await waitForRead(loadCourseExam(scope.course, variant, scope.data), signal).catch(() => undefined);
+      signal?.throwIfAborted();
+      if (scope.course === "pharmaceutical-care-i-health-module" && wantsKey && allowExactKey) {
+        const item = examQuestions?.find(({ number }) => number === Number(question));
+        const source = item?.sources.find(({ documentId }) => documentId === keyDocId);
+        if (item && source) {
+          const answer = item.answer
+            ? item.answer + ". " + item.options["ABCDE".indexOf(item.answer)]
+            : item.fields?.map(({ expected, unit }) => [expected, unit].filter(Boolean).join(" ")).join(", ");
+          return result("exact", [{
+            id: "S1", source,
+            text: excerpt("Question " + question + " · Correct answer: " + answer + "\n" + item.rationale, [], maxExcerptChars ?? 1420),
+          }]);
+        }
       }
+      const exactRaw = await practiceQuestion(scope, variant, question, {
+        includeKey: allowKey && allowExactKey, wantsKey, maxExcerptChars, physicalOnly: false, examQuestions, signal,
+      });
+      const exact = allowedDocIds
+        ? exactRaw
+            .filter((item) => allowedDocIds.has(item.source.documentId))
+            .map((item, index) => ({ ...item, id: "S" + (index + 1) }))
+        : exactRaw;
+      if (exact.length || (!inferReference && !allowedDocIds)) return result("exact", exact);
     }
-    const exact = await practiceQuestion(scope, variant, question, {
-      includeKey: allowKey, wantsKey, maxExcerptChars, physicalOnly: false, examQuestions, signal,
-    });
-    if (exact.length || !inferReference) return result("exact", exact);
   }
   const versionTitle = variant && !isMockVersion(variant) ? new RegExp("\\b(?:version\\s*|v)" + variant.slice(1) + "\\b", "i") : null;
   const eligibleDocs = scope.data.documents.filter((doc) => {
