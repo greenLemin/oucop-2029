@@ -254,8 +254,8 @@ try {
     const ts = now - (40 - i) * 60_000;
     await pg.query(
       `INSERT INTO study.finals_attempts
-        (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id)
-       VALUES ($1, $2, $3, NULL, $4, 'study', $5, $6, NULL, $7, $8, 1, $9, NULL)`,
+        (id, user_id, course, version, title, mode, created_at, updated_at, deadline, submitted_at, score, revision, state, custom_exam_id, review_synced)
+       VALUES ($1, $2, $3, NULL, $4, 'study', $5, $6, NULL, $7, $8, 1, $9, NULL, 1)`,
       [
         `drill-submitted-${String(i).padStart(2, "0")}`,
         userId,

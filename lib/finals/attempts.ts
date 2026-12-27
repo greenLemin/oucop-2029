@@ -1,6 +1,6 @@
 import { sourceLink as reviewSourceLink } from "./links";
 import { answerComplete, gradeAnswer, sanitizeAnswer } from "./answers";
-import { activeCourses, drillPool, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseExam, loadDrillQuestionIds, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, versionTitle } from "./catalog";
+import { activeCourses, drillPool, findCourse, hasCourseExams, hydrateCourseData, isInactiveCourseStub, loadCourseExam, loadDrillQuestionIds, loadDrillQuestions, loadResolveQuestions, objectiveScores, publicQuestion, resolveQuestions, reviewQuestion, runWithCatalogRequestScope, versionTitle } from "./catalog";
 import { calculationDrill, calculationDrillCapabilities } from "./calculation-templates";
 import { db, FinalsError } from "./db";
 import { readySet, readySets } from "./custom-store";
@@ -470,6 +470,13 @@ function launcherDueReviewStatement(user: string, ids: string[], now = Date.now(
     .bind(user, ...ids, now);
 }
 
+function launcherPendingCoursesStatement(user: string, ids: string[]) {
+  const placeholders = ids.map(() => "?").join(", ");
+  return db().prepare(`SELECT DISTINCT course FROM finals_attempts
+    WHERE user_id=? AND course IN (${placeholders}) AND review_synced IN (0, 2) AND submitted_at IS NOT NULL`)
+    .bind(user, ...ids);
+}
+
 function launcherLatestScoresStatement(user: string, ids: string[]) {
   const placeholders = ids.map(() => "?").join(", ");
   return db().prepare(`SELECT course, score,
@@ -485,6 +492,71 @@ function launcherLatestScoresStatement(user: string, ids: string[]) {
       WHERE user_id=? AND submitted_at IS NOT NULL AND score IS NOT NULL AND course IN (${placeholders})
     ) AS latest WHERE rank=1`)
     .bind(user, ...ids);
+}
+
+const LAUNCHER_RECONCILE_MAX_COURSES = 2;
+const LAUNCHER_RECONCILE_RESERVE = 8;
+
+async function reconcileLauncherReviewCourse(user: string, courseId: string): Promise<boolean> {
+  const course = findCourse(courseId);
+  if (!course) return false;
+  const scope: Scope = { user, course: course.id, data: course.data, customOnly: course.customOnly };
+  try {
+    const [correctionRows, pendingRows, legacyRows] = await db().batch([
+      questionCorrectionsStatement(scope),
+      pendingReviewAttemptsStatement(scope),
+      legacyReviewAttemptsStatement(scope),
+    ]);
+    const pending = pendingRows.results as unknown as PendingAttempt[];
+    const legacy = legacyRows.results as unknown as PendingAttempt[];
+    if (!pending.length && !legacy.length) return false;
+    const corrections = correctionsMap(correctionRows.results as unknown as ActiveCorrection[]);
+    const loader = new ReviewLoader(scope, corrections);
+    await importReviewHistory(scope, loader, { pending, legacy });
+    return true;
+  } catch (error) {
+    console.error("launcher_readiness_replay_error", {
+      course: courseId,
+      code:
+        error && typeof error === "object" && "code" in error
+          ? (error as { code?: unknown }).code
+          : undefined,
+      name: error instanceof Error ? error.name : typeof error,
+    });
+    return false;
+  }
+}
+
+async function reconcileLauncherPendingReadiness(
+  user: string,
+  ids: string[],
+  pendingCourseIds: string[],
+): Promise<{ course: string; due: number | string }[] | null> {
+  if (!pendingCourseIds.length) return null;
+  const activeIds = new Set(ids);
+  const candidates = pendingCourseIds
+    .filter((courseId) => activeIds.has(courseId))
+    .slice(0, LAUNCHER_RECONCILE_MAX_COURSES);
+  if (!candidates.length) return null;
+  await runWithCatalogRequestScope(async () => {
+    for (const courseId of candidates) {
+      if (remainingSubrequests(LAUNCHER_RECONCILE_RESERVE) <= 0) break;
+      await reconcileLauncherReviewCourse(user, courseId);
+    }
+  });
+  const refreshedDue = await launcherDueReviewStatement(user, ids, Date.now())
+    .all<{ course: string; due: number | string }>()
+    .catch((error) => {
+      console.error("launcher_readiness_due_refresh_error", {
+        code:
+          error && typeof error === "object" && "code" in error
+            ? (error as { code?: unknown }).code
+            : undefined,
+        name: error instanceof Error ? error.name : typeof error,
+      });
+      return null;
+    });
+  return refreshedDue ? refreshedDue.results : null;
 }
 
 async function formatLauncherPractice(row: (AttemptRow & { course: string }) | null | undefined) {
@@ -522,16 +594,20 @@ export async function launcherSummary(user: string) {
   }
   const now = Date.now();
   try {
-    const [practiceRes, resultRes, dueRes, latestRes] = await db().batch([
+    const [practiceRes, resultRes, dueRes, latestRes, pendingRes] = await db().batch([
       latestLauncherPracticeStatement(user, ids, now),
       latestLauncherResultStatement(user, ids),
       launcherDueReviewStatement(user, ids, now),
       launcherLatestScoresStatement(user, ids),
+      launcherPendingCoursesStatement(user, ids),
     ]);
     const practiceRow = practiceRes.results[0] as unknown as (AttemptRow & { course: string }) | undefined;
     const recent = (resultRes.results[0] as unknown as { id: string; course: string; title: string } | undefined) ?? null;
-    const dueRows = dueRes.results as unknown as { course: string; due: number | string }[];
+    let dueRows = dueRes.results as unknown as { course: string; due: number | string }[];
     const latestRows = latestRes.results as unknown as { course: string; score: number | string; total: number | string }[];
+    const pendingCourseIds = (pendingRes.results as unknown as { course: string }[]).map(({ course }) => course);
+    const refreshedDue = await reconcileLauncherPendingReadiness(user, ids, pendingCourseIds);
+    if (refreshedDue) dueRows = refreshedDue;
     return {
       resume: await formatLauncherPractice(practiceRow),
       recent,
@@ -586,14 +662,17 @@ export async function launcherReadiness(user: string): Promise<Record<string, Co
   const ids = activeCourses.map(({ id }) => id);
   if (!ids.length) return {};
   const now = Date.now();
-  const [dueRes, latestRes] = await db().batch([
+  const [dueRes, latestRes, pendingRes] = await db().batch([
     launcherDueReviewStatement(user, ids, now),
     launcherLatestScoresStatement(user, ids),
+    launcherPendingCoursesStatement(user, ids),
   ]);
-  return formatLauncherReadiness(
-    dueRes.results as unknown as { course: string; due: number | string }[],
-    latestRes.results as unknown as { course: string; score: number | string; total: number | string }[],
-  );
+  let dueRows = dueRes.results as unknown as { course: string; due: number | string }[];
+  const latestRows = latestRes.results as unknown as { course: string; score: number | string; total: number | string }[];
+  const pendingCourseIds = (pendingRes.results as unknown as { course: string }[]).map(({ course }) => course);
+  const refreshedDue = await reconcileLauncherPendingReadiness(user, ids, pendingCourseIds);
+  if (refreshedDue) dueRows = refreshedDue;
+  return formatLauncherReadiness(dueRows, latestRows);
 }
 
 function expiredAttemptsStatement(scope: Scope, now = Date.now()) {
