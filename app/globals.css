@@ -2935,11 +2935,15 @@
     display: inline-flex;
     align-items: center;
     min-height: var(--target-min);
+    padding-block: 0;
     padding-inline: .5rem;
+    border: 0;
+    background: transparent;
     color: var(--accent-ink);
     font-size: .875rem;
     font-weight: 600;
     text-decoration: none;
+    cursor: pointer;
   }
 
   .saved-exam-secondary-link:hover,

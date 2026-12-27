@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { countStudyDeskBadge } from "@/lib/finals/study-items";
 import type { AttemptSummary, Objective, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
 import { Notice } from "./Shared";
@@ -181,11 +182,11 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     const objectiveIds = new Set(objectives.map((objective) => objective.id));
     return (review?.coverage ?? []).filter((item) => objectiveIds.has(item.id));
   }, [objectives, review?.coverage]);
-  const dueCardsCount = study.items.filter((item) => item.kind === "card" && !item.suspended && (!item.dueAt || item.dueAt <= reviewClock)).length;
+  const studyDeskCount = countStudyDeskBadge(study.items, reviewClock);
 
   return <div className="workspace">
     {start.error && <Notice error>{start.error}</Notice>}
-    <ReviewNavigation section={section} navigate={navigate} queue={reviewItems.length} desk={dueCardsCount} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
+    <ReviewNavigation section={section} navigate={navigate} queue={reviewItems.length} desk={studyDeskCount} historyCount={history ? history.attempts.length + (history.more ? "+" : "") : "…"} objectives={coverage.length} />
     {section === "queue" && (
       <ReviewQueuePanel
         course={course}
