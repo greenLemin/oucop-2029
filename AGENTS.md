@@ -118,7 +118,7 @@ GitHub repository ruleset `29886711` ("Copilot review for default branch") enfor
 1. `Static & domain checks` (`.github/workflows/ci.yml`, job `checks`)
 2. `Build & Worker checks` (`.github/workflows/ci.yml`, job `build`)
 3. `Lint and replay migrations (PostgreSQL 17 + pgvector)` (`.github/workflows/supabase-migrations-ci.yml`, job `verify-migrations`)
-4. `npm-audit` (`.github/workflows/dependency-audit.yml`, job `npm-audit`) — triggers on every PR targeting `main`, runs `npm audit --audit-level=critical` when `package.json` or `package-lock.json` changes (as well as on `push`, `schedule`, and `workflow_dispatch`), and exits cleanly with `success` without external registry calls on non-dependency PRs.
+4. `npm-audit` (`.github/workflows/dependency-audit.yml`, job `npm-audit`) — triggers on every PR targeting `main`, runs `npm run verify:audit` (`npm audit --audit-level=high`) when `package.json` or `package-lock.json` changes (as well as on `push`, `schedule`, and `workflow_dispatch`), and exits cleanly with `success` without external registry calls on non-dependency PRs.
 
 ### Keeping Ruleset `29886711` Synchronized
 
