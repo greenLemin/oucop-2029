@@ -9,8 +9,8 @@ const migration0013Sql = await readFile(
   new URL("../supabase/migrations/202612180013_admit_ai_call_scoped_counters.sql", import.meta.url),
   "utf8",
 );
-const migration0014Sql = await readFile(
-  new URL("../supabase/migrations/202612180014_sweep_expired_ai_admissions.sql", import.meta.url),
+const migration0018Sql = await readFile(
+  new URL("../supabase/migrations/202612180018_sweep_expired_ai_admissions.sql", import.meta.url),
   "utf8",
 );
 const overviewSource = await readFile(
@@ -294,28 +294,28 @@ assert.match(
   /grant execute on function public\.release_ai_call\(text\) to service_role;/,
 );
 
-// Static migration 0014 contract checks.
+// Static migration 0018 contract checks.
 assert.match(
-  migration0014Sql,
+  migration0018Sql,
   /create or replace function public\.sweep_expired_ai_admissions\(/i,
-  "migration 0014 must define public.sweep_expired_ai_admissions",
+  "migration 0018 must define public.sweep_expired_ai_admissions",
 );
 assert.match(
-  migration0014Sql,
+  migration0018Sql,
   /security invoker/i,
-  "migration 0014 sweep_expired_ai_admissions must be security invoker",
+  "migration 0018 sweep_expired_ai_admissions must be security invoker",
 );
 assert.match(
-  migration0014Sql,
+  migration0018Sql,
   /where scope_key in \('anon-global', 'global'\)\s+order by scope_key\s+for update;/i,
-  "migration 0014 must lock counter rows in alphabetical scope_key order",
+  "migration 0018 must lock counter rows in alphabetical scope_key order",
 );
 assert.match(
-  migration0014Sql,
+  migration0018Sql,
   /revoke all on function public\.sweep_expired_ai_admissions\(bigint, integer, boolean, text\)\s+from public, anon, authenticated;/i,
 );
 assert.match(
-  migration0014Sql,
+  migration0018Sql,
   /grant execute on function public\.sweep_expired_ai_admissions\(bigint, integer, boolean, text\)\s+to service_role;/i,
 );
 
@@ -439,8 +439,8 @@ if (!PGlite) {
     await pg.exec(migration0007Sql);
     await pg.exec(migration0013Sql);
     await pg.exec(migration0013Sql);
-    await pg.exec(migration0014Sql);
-    await pg.exec(migration0014Sql);
+    await pg.exec(migration0018Sql);
+    await pg.exec(migration0018Sql);
     await pg.exec("set search_path = study");
 
     // Verify live function definitions and table privileges in Postgres.
