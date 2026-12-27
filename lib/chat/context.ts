@@ -1,8 +1,14 @@
 import { z } from "zod";
 import { FinalsError } from "@/lib/finals/db";
+import {
+  MAIN_TURN_RESERVE,
+  remainingSubrequests,
+} from "@/lib/subrequest-budget";
 import { auxiliaryEffort, type ChatModel } from "./models";
 import { collectCompletion, type ProviderMessage } from "./provider";
 import { checkpoints, saveCheckpoint, type Checkpoint, type Turn } from "./store";
+
+const COMPACTION_CYCLE_SUBREQUESTS = 2;
 
 const summaryShape = z.object({
   facts: z.array(z.string()).max(30),
@@ -72,8 +78,15 @@ export async function fitContext(options: {
       retained += estimates[retainAt];
     }
     if (retainAt > from && history[retainAt]?.role === "assistant") retainAt--;
+    const pausedMessage =
+      from === 0
+        ? "Chat compaction paused because this turn is low on request budget. Start a new chat or select fewer sources."
+        : "Chat compaction paused. Regenerate to retry from the last checkpoint.";
     while (from < retainAt) {
       signal.throwIfAborted();
+      if (remainingSubrequests(MAIN_TURN_RESERVE) < COMPACTION_CYCLE_SUBREQUESTS) {
+        throw new FinalsError(pausedMessage, 503);
+      }
       let end = from;
       let total = 0;
       while (end < retainAt && (total < 110_000 || end === from))
@@ -87,6 +100,7 @@ export async function fitContext(options: {
           alias: model.alias,
           effort: auxiliaryEffort(model),
           includeUsage: model.includeUsage,
+          subrequestReserve: MAIN_TURN_RESERVE + 1,
           signal,
           maxTokens: 3600,
           messages: [
@@ -107,10 +121,7 @@ export async function fitContext(options: {
       );
       const validated = summaryShape.safeParse(jsonOutput(text));
       if (!validated.success)
-        throw new FinalsError(
-          "Chat compaction paused. Regenerate to retry from the last checkpoint.",
-          503,
-        );
+        throw new FinalsError(pausedMessage, 503);
       summary = JSON.stringify(validated.data);
       const coveredTokens = estimates
         .slice(0, end)

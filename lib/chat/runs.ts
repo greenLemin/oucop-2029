@@ -23,6 +23,8 @@ import {
 import {
   CANCELLATION_RESERVE,
   heartbeatDelayMs,
+  INDEX_HISTORY_SUBREQUESTS,
+  POST_STREAM_RESERVE,
   remainingSubrequests,
   replayDelayMs,
   TURN_TIMEOUT_MS,
@@ -36,6 +38,7 @@ import {
   saveRun,
   snapshotRunSkills,
   type Citation,
+  type QuizInput,
   type RunInput,
   type RunReplay,
   type Usage,
@@ -43,10 +46,7 @@ import {
 
 const defaultAnswerLimit = 140_000;
 const defaultReasoningLimit = 180_000;
-const POST_STREAM_SAVE_SUBREQUESTS = 1;
-const INDEX_HISTORY_SUBREQUESTS = 4;
-const POST_STREAM_RESERVE =
-  POST_STREAM_SAVE_SUBREQUESTS + INDEX_HISTORY_SUBREQUESTS;
+const SAVE_QUIZ_SUBREQUESTS = 1;
 const INDEX_HISTORY_TIMEOUT_MS = 3500;
 const quizIntent =
   /^\s*\/quiz\b|\b(?:quiz me|test (?:my knowledge|me)|(?:make|create|generate|start|give me) (?:an? |(?:another|short|practice) )?quiz)\b/i;
@@ -681,6 +681,13 @@ async function startRunWithinBudget(
         !run.input.drillQuizId &&
         (run.input.quiz || run.input.quizFromId || quizIntent.test(run.text))
       ) {
+        const verifyReserve = postStreamReserve + SAVE_QUIZ_SUBREQUESTS;
+        if (remainingSubrequests(verifyReserve) < 2) {
+          throw new FinalsError(
+            "Quiz generation paused because this turn is low on request budget. Ask me to create the quiz in a new message.",
+            503,
+          );
+        }
         await emit("status", { text: "Creating your quiz…" });
         const quizMessages: ProviderMessage[] = [
           ...messages,
@@ -698,6 +705,7 @@ async function startRunWithinBudget(
             signal,
             messages: quizMessages,
             includeUsage: model.includeUsage,
+            subrequestReserve: verifyReserve + 1,
             maxTokens: 8192,
           },
           55_000,
@@ -710,10 +718,28 @@ async function startRunWithinBudget(
           );
         if(preference?.mode==="quiz"&&parsed.data.questions.length!==preference.count)
           throw new FinalsError("The quiz was incomplete. Choose fewer questions or a broader source.",422);
-        await emit("status",{text:"Solving each question independently…"});
-        const questions=await verifyQuiz(parsed.data.questions,evidence,messages=>collectCompletion({
-          messages,key:registry.key,alias:model.alias,effort:auxiliaryEffort(model),signal,includeUsage:model.includeUsage,maxTokens:5200
-        }));
+        if (remainingSubrequests(verifyReserve) < 1) {
+          throw new FinalsError(
+            "Quiz verification paused because this turn is low on request budget. No quiz was saved; ask me to create the quiz in a new message.",
+            503,
+          );
+        }
+        await emit("status", { text: "Solving each question independently…" });
+        const questions: QuizInput["questions"] = await verifyQuiz(
+          parsed.data.questions,
+          evidence,
+          (messages) =>
+            collectCompletion({
+              messages,
+              key: registry.key,
+              alias: model.alias,
+              effort: auxiliaryEffort(model),
+              subrequestReserve: verifyReserve,
+              signal,
+              includeUsage: model.includeUsage,
+              maxTokens: 5200,
+            }),
+        );
         // Keep all quotes and supporting links sealed with the answer key until grading.
         createdQuiz = await saveQuiz(
           owner,
