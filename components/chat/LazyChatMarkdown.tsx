@@ -102,6 +102,7 @@ type MarkdownErrorBoundaryProps = {
 
 type MarkdownErrorBoundaryState = {
   hasError: boolean;
+  canRetry: boolean;
   retrying: boolean;
   retryFailed: boolean;
   statusMessage: string;
@@ -114,6 +115,7 @@ export class MarkdownErrorBoundary extends Component<
 > {
   state: MarkdownErrorBoundaryState = {
     hasError: false,
+    canRetry: false,
     retrying: false,
     retryFailed: false,
     statusMessage: "",
@@ -126,7 +128,10 @@ export class MarkdownErrorBoundary extends Component<
   static getDerivedStateFromError(): Partial<MarkdownErrorBoundaryState> {
     return {
       hasError: true,
+      canRetry: chatMarkdownFailed,
       retrying: false,
+      retryFailed: false,
+      statusMessage: "",
     };
   }
 
@@ -160,6 +165,7 @@ export class MarkdownErrorBoundary extends Component<
     this.retryInitiatedHere = false;
     this.setState({
       hasError: false,
+      canRetry: false,
       retrying: false,
       retryFailed: false,
       statusMessage: announceRestored ? "Rich formatting restored." : "",
@@ -168,6 +174,14 @@ export class MarkdownErrorBoundary extends Component<
 
   private handleRetry = (): void => {
     if (this.state.retrying) return;
+    if (chatMarkdownModule) {
+      this.setState({
+        retrying: false,
+        retryFailed: true,
+        statusMessage: "Rich formatting is still unavailable.",
+      });
+      return;
+    }
     this.retryInitiatedHere = true;
     this.setState({
       retrying: true,
@@ -180,6 +194,7 @@ export class MarkdownErrorBoundary extends Component<
         this.retryInitiatedHere = false;
         this.setState({
           hasError: false,
+          canRetry: false,
           retrying: false,
           retryFailed: false,
           statusMessage: "Rich formatting restored.",
@@ -198,7 +213,8 @@ export class MarkdownErrorBoundary extends Component<
   };
 
   render(): ReactNode {
-    const { hasError, retrying, retryFailed, statusMessage } = this.state;
+    const { hasError, canRetry, retrying, retryFailed, statusMessage } =
+      this.state;
     const { allowRetry, fallback, children } = this.props;
 
     if (hasError) {
@@ -215,14 +231,16 @@ export class MarkdownErrorBoundary extends Component<
                 ? "Rich formatting is still unavailable."
                 : "Rich formatting unavailable."}
             </span>
-            <button
-              type="button"
-              className="chat-markdown-retry-btn"
-              onClick={this.handleRetry}
-              disabled={retrying}
-            >
-              {retrying ? "Retrying…" : "Retry formatting"}
-            </button>
+            {canRetry ? (
+              <button
+                type="button"
+                className="chat-markdown-retry-btn"
+                onClick={this.handleRetry}
+                disabled={retrying}
+              >
+                {retrying ? "Retrying…" : "Retry formatting"}
+              </button>
+            ) : null}
           </div>
           <StatusAnnouncer srOnly message={statusMessage} />
         </div>

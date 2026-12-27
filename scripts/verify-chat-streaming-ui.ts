@@ -1727,6 +1727,24 @@ assert.match(
 );
 
 // Verify error boundary degraded markup for block vs inline contexts.
+// Simulate a chunk-load failure so retry is available for the block fallback.
+__setChatMarkdownLoaderForTests(async () => {
+  throw new Error("Simulated markdown chunk failure");
+});
+await preloadChatMarkdown();
+const chunkFailureState = MarkdownErrorBoundary.getDerivedStateFromError();
+__setChatMarkdownLoaderForTests(null);
+assert.equal(
+  chunkFailureState.canRetry,
+  true,
+  "chunk-load failures expose the Retry formatting control",
+);
+assert.equal(
+  chunkFailureState.statusMessage,
+  "",
+  "getDerivedStateFromError clears stale status before re-announcing",
+);
+
 const blockBoundary = new MarkdownErrorBoundary({
   fallback: createElement(ChatMarkdownFallback, {
     text: "Line 1\nLine 2",
@@ -1736,7 +1754,7 @@ const blockBoundary = new MarkdownErrorBoundary({
   allowRetry: true,
   children: createElement("div", null, "rich"),
 });
-Object.assign(blockBoundary.state, MarkdownErrorBoundary.getDerivedStateFromError());
+Object.assign(blockBoundary.state, chunkFailureState);
 const blockDegradedHtml = renderToStaticMarkup(
   blockBoundary.render() as React.ReactElement,
 );
@@ -1754,6 +1772,34 @@ assert.match(
   blockDegradedHtml,
   /role="status"[^>]*aria-live="polite"/,
   "block error fallback includes a polite status announcer",
+);
+
+// Render errors after the module has loaded must not advertise a futile retry.
+const renderErrorBoundary = new MarkdownErrorBoundary({
+  fallback: createElement(ChatMarkdownFallback, {
+    text: "Broken **markdown**",
+    inline: false,
+    className: "chat-markdown",
+  }),
+  allowRetry: true,
+  children: createElement("div", null, "rich"),
+});
+Object.assign(
+  renderErrorBoundary.state,
+  MarkdownErrorBoundary.getDerivedStateFromError(),
+);
+const renderErrorHtml = renderToStaticMarkup(
+  renderErrorBoundary.render() as React.ReactElement,
+);
+assert.match(
+  renderErrorHtml,
+  /Rich formatting unavailable\./,
+  "render errors show the unavailable notice",
+);
+assert.doesNotMatch(
+  renderErrorHtml,
+  /chat-markdown-retry-btn/,
+  "render errors after module load hide the futile Retry formatting button",
 );
 
 const inlineBoundary = new MarkdownErrorBoundary({
