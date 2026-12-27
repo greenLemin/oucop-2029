@@ -1,6 +1,8 @@
 "use client";
 import {useCallback,useEffect,useMemo,useRef,useState} from "react";
 import type {StudyItem} from "@/lib/finals/study-items";
+import {isValidExamDate} from "@/lib/finals/today-study";
+import type {CourseStudySummary} from "@/lib/finals/types";
 import {courseApi} from "@/lib/finals/links";
 import {
   GUEST_MERGE_COMPLETE_EVENT,
@@ -108,6 +110,46 @@ async function commitSavedBatch(upserts:Entry[],guestDeletes:Entry[]):Promise<nu
   });
 }
 const list=(owner:string,course:string):Promise<Entry[]>=>store("readonly",s=>s.index("scope").getAll([owner,course]));
+
+export async function readGuestStudySummary(
+  courseIds: readonly string[],
+  now = Date.now(),
+): Promise<Record<string, CourseStudySummary>> {
+  if (typeof indexedDB === "undefined" || !courseIds.length) return {};
+  const db = await openStudyDb();
+  return new Promise<Record<string, CourseStudySummary>>((resolve, reject) => {
+    const tx = db.transaction("items", "readonly");
+    const scopeIndex = tx.objectStore("items").index("scope");
+    const summary: Record<string, CourseStudySummary> = {};
+    for (const courseId of courseIds) {
+      const req = scopeIndex.getAll([guest, courseId]);
+      req.onsuccess = () => {
+        const entries = (req.result as Entry[] | undefined) ?? [];
+        let examDate: string | null = null;
+        let minutes: number | null = null;
+        let dueCards = 0;
+        for (const entry of entries) {
+          const item = entry.item;
+          if (!item || item.deleted) continue;
+          if (item.id === "study-plan" && item.kind === "plan") {
+            if (isValidExamDate(item.examDate)) examDate = item.examDate.trim();
+            if (typeof item.minutes === "number" && Number.isFinite(item.minutes) && item.minutes > 0) {
+              minutes = Math.round(item.minutes);
+            }
+          } else if (item.kind === "card") {
+            if (!item.suspended && (!item.dueAt || item.dueAt <= now)) dueCards++;
+          }
+        }
+        if (examDate !== null || minutes !== null || dueCards > 0) {
+          summary[courseId] = { examDate, minutes, dueCards };
+        }
+      };
+    }
+    tx.oncomplete = () => { db.close(); resolve(summary); };
+    tx.onerror = () => { db.close(); reject(tx.error); };
+    tx.onabort = () => { db.close(); reject(tx.error); };
+  });
+}
 const put=(owner:string,course:string,item:StudyItem,pending:boolean)=>{
   if(owner===guest)markLocalGuestDataPresent();
   return store("readwrite",s=>s.put({key:key(owner,course,item.id),owner,course,item,pending}));

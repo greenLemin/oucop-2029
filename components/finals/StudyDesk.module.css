@@ -222,6 +222,45 @@
   border-color: var(--line-strong);
 }
 
+.noteScratchpadRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .5rem;
+  margin-top: .65rem;
+}
+
+.noteScratchpadAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: .84rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.noteScratchpadAction:hover:not(:disabled) {
+  background: var(--paper-raised);
+  border-color: var(--line-strong);
+}
+
+.noteScratchpadAction:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
+.noteScratchpadAction:disabled {
+  opacity: .65;
+  cursor: default;
+}
+
 .desk {
   display: grid;
   gap: 0.5rem;
