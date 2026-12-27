@@ -12,6 +12,7 @@ import {
 import {
   UPLOAD_LEASE_MS,
   abortMultipartUploadIdempotent,
+  isMissingMultipartUploadError,
 } from "../r2-multipart-abort";
 import { encodeUploadLeaseToken } from "./upload-lease";
 export { UPLOAD_LEASE_MS };
@@ -374,6 +375,7 @@ export async function startMultipart(
     signedInLimitMessage: "Chat unavailable or file limit reached.",
   });
   let upload: R2MultipartUpload | undefined;
+  let sessionInserted = false;
   try {
     upload = await bucket().createMultipartUpload(key, {
       httpMetadata: { contentType: mime },
@@ -384,6 +386,7 @@ export async function startMultipart(
       )
       .bind(id, upload.uploadId, created)
       .run();
+    sessionInserted = true;
     return {
       attachment: {
         id,
@@ -396,7 +399,54 @@ export async function startMultipart(
       parts: [],
     };
   } catch (error) {
-    if (upload) await upload.abort();
+    if (upload) {
+      let aborted = false;
+      try {
+        await upload.abort();
+        aborted = true;
+      } catch (abortError) {
+        if (isMissingMultipartUploadError(abortError)) {
+          aborted = true;
+        } else {
+          console.warn("chat_multipart_start_abort_failed", {
+            attachmentId: id,
+            objectKey: key,
+            error:
+              abortError instanceof Error
+                ? abortError.message
+                : String(abortError),
+          });
+        }
+      }
+      if (sessionInserted) {
+        try {
+          if (aborted) {
+            await db()
+              .prepare("DELETE FROM chat_upload_sessions WHERE attachment_id=?")
+              .bind(id)
+              .run();
+          } else {
+            const leaseToken = encodeUploadLeaseToken(crypto.randomUUID(), key);
+            await db()
+              .prepare(
+                "UPDATE chat_upload_sessions SET state='deleting', lease_token=?, lease_at=? WHERE attachment_id=?",
+              )
+              .bind(leaseToken, Date.now(), id)
+              .run();
+          }
+        } catch (sessionError) {
+          console.warn("chat_multipart_start_session_cleanup_failed", {
+            attachmentId: id,
+            objectKey: key,
+            aborted,
+            error:
+              sessionError instanceof Error
+                ? sessionError.message
+                : String(sessionError),
+          });
+        }
+      }
+    }
     await db()
       .prepare("DELETE FROM chat_attachments WHERE id=? AND user_id=?")
       .bind(id, user)

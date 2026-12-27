@@ -436,13 +436,13 @@ export function QuickDrillsPanel({
             <p>Three written problems with fresh values and immediate feedback.</p>
           )}
           <form
-            className={hasCatalogDrills ? "drill-calc-row" : "form-stack"}
+            className={hasCatalogDrills ? "drill-calc-row" : "drill-calc-form"}
             onSubmit={(event) => {
               event.preventDefault();
               onStartCalculationDrill();
             }}
           >
-            <label className={hasCatalogDrills ? "drill-calc-field" : "field narrow"}>
+            <label className={hasCatalogDrills ? "drill-calc-field" : "field"}>
               <span>Calculation topic</span>
               <select
                 value={calculationFocus}
