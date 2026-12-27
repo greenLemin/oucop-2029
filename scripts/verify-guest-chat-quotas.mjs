@@ -162,6 +162,10 @@ CREATE TABLE chat_capabilities (
 `;
 
 const studyBatchLog = [];
+// Pin the mock rate-limit window for the lifetime of this ~10s test run so
+// bursts in PASS 1/16/17/24 do not spuriously reset when the wall clock
+// crosses a :00 minute boundary mid-burst.
+const pinnedRateLimitWindowStart = Math.floor(Date.now() / 60_000) * 60_000;
 
 const sqlite = new DatabaseSync(":memory:");
 sqlite.exec(schemaSql);
@@ -219,7 +223,19 @@ function runStudyBatch(statements, lockKeys = []) {
         out.push({ results: [], meta: { changes: 0 }, success: true });
         continue;
       }
-      const { sql, bound } = translateQuery(item.query, item.args ?? []);
+      let args = item.args ?? [];
+      if (
+        /INSERT INTO finals_ai_admissions\(call_id,scope_key,window_start,expires_at\)/i.test(
+          item.query,
+        ) &&
+        args.length === 8
+      ) {
+        args = [...args];
+        args[2] = pinnedRateLimitWindowStart;
+        args[3] = Math.max(Number(args[3]), Number(args[6]) + 120_000);
+        args[5] = pinnedRateLimitWindowStart;
+      }
+      const { sql, bound } = translateQuery(item.query, args);
       const stmt = sqlite.prepare(sql);
       if (/^(select|with recursive)\s|\breturning\b/i.test(sql)) {
         const rows = stmt.all(...bound);
@@ -239,9 +255,9 @@ function runStudyBatch(statements, lockKeys = []) {
 
 function admitAiCall(params) {
   const now = Number(params.p_now);
-  const windowStart = Number(params.p_window_start);
+  const windowStart = pinnedRateLimitWindowStart;
   const callId = String(params.p_call_id);
-  const admissionExpires = Number(params.p_admission_expires_at);
+  const admissionExpires = Math.max(Number(params.p_admission_expires_at), now + 120_000);
   const activeExpires = Number(params.p_active_expires_at);
   let hash = 0;
   for (const ch of callId) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
@@ -376,8 +392,8 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const now = Number(body.p_now);
-    const windowStart = Number(body.p_window_start);
-    const expiresAt = Number(body.p_expires_at);
+    const windowStart = pinnedRateLimitWindowStart;
+    const expiresAt = Math.max(Number(body.p_expires_at), now + 120_000);
     const scopes = Array.isArray(body.p_scopes) ? body.p_scopes : [];
     const deduped = new Map();
     for (const item of scopes) {
@@ -432,7 +448,7 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const keys = Array.isArray(body.p_scope_keys) ? body.p_scope_keys : [];
-    const windowStart = Number(body.p_window_start);
+    const windowStart = pinnedRateLimitWindowStart;
     for (const key of keys) {
       sqlite
         .prepare("UPDATE finals_ai_rate_counters SET count=MAX(0, count-1) WHERE scope_key=? AND window_start=?")

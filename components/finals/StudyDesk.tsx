@@ -352,6 +352,7 @@ type Props = {
 export default function StudyDesk({ course, coverage, misses, study, hasDrills = true, customOnly = false }: Props) {
   const { openCitation } = useCitationDrawer();
   const planStepIdPrefix = useId();
+  const cardAnswerIdPrefix = useId();
   const { items, save, remove } = study;
   const [clock, setClock] = useState(0);
   useEffect(() => {
@@ -557,23 +558,28 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
           </summary>
           <div className={styles.disclosureBody}>
             {!due.length && <p>No cards due right now.</p>}
-            {due.map(card => (
+            {due.map((card, index) => {
+              const isRevealed = Boolean(revealed[card.id]);
+              const answerId = `${cardAnswerIdPrefix}-${index}`;
+              return (
               <div className={styles.entry} key={card.id}>
                 <strong>{card.title}</strong>
-                {revealed[card.id] && (
-                  <>
+                {isRevealed && (
+                  <div id={answerId}>
                     <p>{card.body}</p>
                     <div className={styles.links}>{sources(card)}</div>
-                  </>
+                  </div>
                 )}
                 <div className={styles.actions}>
                   <button
                     type="button"
+                    aria-expanded={isRevealed}
+                    aria-controls={isRevealed ? answerId : undefined}
                     onClick={() => setRevealed({ ...revealed, [card.id]: !revealed[card.id] })}
                   >
-                    {revealed[card.id] ? 'Hide answer' : 'Reveal answer'}
+                    {isRevealed ? 'Hide answer' : 'Reveal answer'}
                   </button>
-                  {revealed[card.id] && (
+                  {isRevealed && (
                     <>
                       <button
                         type="button"
@@ -626,7 +632,8 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
                   </>
                 )}
               </div>
-            ))}
+              );
+            })}
             <details className={styles.subDisclosure}>
               <summary>Upcoming cards · {future.length}</summary>
               {future.map(card => (

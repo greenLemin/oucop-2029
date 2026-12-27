@@ -661,8 +661,16 @@ export default function CitationDrawer({
         >
           <Quote size={15} className={styles.excerptIcon} aria-hidden="true" />
           <div className={styles.excerptContent}>
-            <span className={styles.excerptLabel}>Cited passage</span>
-            <p className={styles.excerptText}>{activeExcerpt}</p>
+            <span id="citation-excerpt-label" className={styles.excerptLabel}>
+              Cited passage
+            </span>
+            <p
+              className={styles.excerptText}
+              tabIndex={0}
+              aria-labelledby="citation-excerpt-label"
+            >
+              {activeExcerpt}
+            </p>
           </div>
           <button
             type="button"
