@@ -18,13 +18,14 @@ import {
   CircleQuestionMark,
   Copy,
   FileText,
+  Loader2,
   Pencil,
   RotateCcw,
   X,
 } from "lucide-react";
 import { parseCoursePdfHref } from "@/lib/finals/links";
 import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
-import { filterReferencedCitations } from "@/lib/chat/citations";
+import { filterReferencedCitationsIncremental } from "@/lib/chat/citations";
 import { SaveResponse, cardLines, type Library } from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import {
@@ -62,6 +63,8 @@ type Props = {
   checkpoints: Checkpoint[];
   older: boolean;
   busy: boolean;
+  streamingMessageId?: string | null;
+  loadingThread?: boolean;
   liveReasoning: string;
   liveSummary: string;
   answers: Record<string, number>;
@@ -261,8 +264,8 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
   const displayedCitations = useMemo(() => {
     if (!m.citations?.length) return [];
     if (!isStreamingThis) return m.citations;
-    return filterReferencedCitations(m.text, m.citations);
-  }, [m.citations, m.text, isStreamingThis]);
+    return filterReferencedCitationsIncremental(m.id, m.text, m.citations);
+  }, [m.id, m.citations, m.text, isStreamingThis]);
 
   if (m.role === "user") {
     return (
@@ -356,6 +359,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
             text={m.text}
             citations={m.citations}
             highlight
+            streaming={isStreamingThis}
             className="chat-markdown"
           />
         )}
@@ -704,7 +708,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const lastId = props.messages.at(-1)?.id;
   useEffect(() => {
     if (props.messages.length > 0 || props.busy) {
-      void preloadChatMarkdown();
+      void preloadChatMarkdown().catch(() => {});
     }
   }, [props.messages.length, props.busy]);
   useIsomorphicLayoutEffect(() => {
@@ -799,13 +803,17 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
     return map;
   }, [props.checkpoints]);
 
-  const lastAssistantId = props.messages.at(-1)?.id;
+  const visibleMessageIdKey = props.messages.map((m) => m.id).join("\0");
+  const visibleMessageIds = useMemo(
+    () => new Set(visibleMessageIdKey ? visibleMessageIdKey.split("\0") : []),
+    [visibleMessageIdKey],
+  );
   const hiddenCheckpoints = useMemo(
     () =>
       props.checkpoints
-        .filter((c) => !props.messages.some((m) => m.id === c.messageId))
+        .filter((c) => !visibleMessageIds.has(c.messageId))
         .slice(-1),
-    [props.checkpoints, props.messages],
+    [props.checkpoints, visibleMessageIds],
   );
 
   return (
@@ -820,6 +828,25 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
     >
       <StatusAnnouncer srOnly message={props.library?.status} />
       <div className="chat-column">
+        {props.loadingThread ? (
+          <div
+            className="chat-thread-loading"
+            role="status"
+            aria-live="polite"
+            aria-label="Loading chat"
+          >
+            <p className="chat-thread-loading-label">
+              <Loader2 size={16} className="chat-spin" aria-hidden="true" />
+              <span>Loading chat…</span>
+            </p>
+            <div className="chat-thread-loading-skeleton" aria-hidden="true">
+              <span className="chat-skeleton-row chat-skeleton-bubble is-user" />
+              <span className="chat-skeleton-row chat-skeleton-bubble is-assistant" />
+              <span className="chat-skeleton-row chat-skeleton-bubble is-assistant-short" />
+            </div>
+          </div>
+        ) : (
+          <>
         {props.older && props.messages.length > 0 && (
           <div className="chat-older-wrap">
             <button
@@ -910,7 +937,9 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
 
         {props.messages.map((m) => {
           const isStreamingThis =
-            props.busy && m.role === "assistant" && m.id === lastAssistantId;
+            props.busy &&
+            m.role === "assistant" &&
+            m.id === props.streamingMessageId;
           return (
             <ChatMessageTurn
               key={m.id}
@@ -941,6 +970,8 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
             />
           );
         })}
+          </>
+        )}
       </div>
     </div>
   );

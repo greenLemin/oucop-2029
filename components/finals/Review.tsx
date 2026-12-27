@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { GUEST_MERGE_COMPLETE_EVENT, shouldRefreshForGuestMerge } from "@/lib/finals/guest-merge";
 import { countStudyDeskBadge } from "@/lib/finals/study-items";
 import type { AttemptSummary, Objective, ReviewItem } from "@/lib/finals/types";
 import { attemptLink, getData, messageFrom, postData } from "./client";
@@ -87,12 +88,35 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
   }, [course, reviewRetry]);
 
   useEffect(() => {
-    if (!review?.importingHistory || reviewLoading || reviewError) return;
-    const timer = window.setTimeout(() => setReviewRetry((count) => count + 1), 600);
+    const onGuestMerge = (event: Event) => {
+      if (!shouldRefreshForGuestMerge(event, course, ["attempts"])) return;
+      setHistoryError("");
+      setPagingError(null);
+      setReviewError("");
+      setReviewLoading(true);
+      setHistoryRetry((count) => count + 1);
+      setReviewRetry((count) => count + 1);
+    };
+    window.addEventListener(GUEST_MERGE_COMPLETE_EVENT, onGuestMerge);
+    return () => window.removeEventListener(GUEST_MERGE_COMPLETE_EVENT, onGuestMerge);
+  }, [course]);
+
+  const importPollCount = useRef(0);
+  useEffect(() => {
+    if (!review?.importingHistory || reviewLoading || reviewError) {
+      if (!review?.importingHistory) importPollCount.current = 0;
+      return;
+    }
+    if (importPollCount.current >= 30) return;
+    const timer = window.setTimeout(() => {
+      importPollCount.current += 1;
+      setReviewRetry((count) => count + 1);
+    }, 600);
     return () => window.clearTimeout(timer);
   }, [review, reviewError, reviewLoading]);
 
   function refreshReview() {
+    importPollCount.current = 0;
     setReviewError("");
     setReviewLoading(true);
     setReviewRetry((count) => count + 1);
