@@ -21,8 +21,13 @@ as $$
         active_objective_ids is null
         or not exists (
           select 1
-          from jsonb_array_elements_text(coalesce(d.payload->'objectiveIds', '[]'::jsonb)) as oid
-          where not (oid = any(active_objective_ids))
+          from jsonb_array_elements_text(
+            case
+              when jsonb_typeof(d.payload->'objectiveIds') = 'array' then d.payload->'objectiveIds'
+              else '[]'::jsonb
+            end
+          ) as oid
+          where oid is null or not (oid = any(active_objective_ids))
         )
       )
   ) or (
@@ -38,8 +43,13 @@ as $$
           active_objective_ids is null
           or not exists (
             select 1
-            from jsonb_array_elements_text(coalesce(pq.payload->'objectiveIds', '[]'::jsonb)) as oid
-            where not (oid = any(active_objective_ids))
+            from jsonb_array_elements_text(
+              case
+                when jsonb_typeof(pq.payload->'objectiveIds') = 'array' then pq.payload->'objectiveIds'
+                else '[]'::jsonb
+              end
+            ) as oid
+            where oid is null or not (oid = any(active_objective_ids))
           )
         )
     )
@@ -74,8 +84,13 @@ as $$
         active_objective_ids is null
         or not exists (
           select 1
-          from jsonb_array_elements_text(coalesce(d.payload->'objectiveIds', '[]'::jsonb)) as oid
-          where not (oid = any(active_objective_ids))
+          from jsonb_array_elements_text(
+            case
+              when jsonb_typeof(d.payload->'objectiveIds') = 'array' then d.payload->'objectiveIds'
+              else '[]'::jsonb
+            end
+          ) as oid
+          where oid is null or not (oid = any(active_objective_ids))
         )
       )
   );

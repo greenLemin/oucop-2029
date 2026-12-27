@@ -1980,7 +1980,7 @@ try {
     assert.deepEqual([...await loadDrillQuestionIds(warmCourse, scopedData)], ["warm-d1", "warm-d2", "warm-d3"]);
     assert.equal(fixture.databaseCalls, 0, "warm bankCache serves all lightweight lookups with 0 DB calls");
 
-    // 17e. PGlite SQL verification of 202612180014_catalog_lightweight_lookups.sql RPCs and service_role grants.
+    // 17e. PGlite SQL verification of 202612180016_catalog_lightweight_lookups.sql RPCs and service_role grants.
     const pg = new PGlite();
     try {
       await pg.exec(`
@@ -1995,7 +1995,7 @@ try {
         create table public.drills(course text, ordinal int, payload jsonb not null, primary key(course, ordinal));
       `);
       const migrationSql = readFileSync(
-        path.join(root, "supabase/migrations/202612180014_catalog_lightweight_lookups.sql"),
+        path.join(root, "supabase/migrations/202612180016_catalog_lightweight_lookups.sql"),
         "utf8",
       );
       await pg.exec(migrationSql);
@@ -2044,8 +2044,62 @@ try {
         (await pg.query<{ r: string[] }>(`select public.course_drill_ids('c1') as r`)).rows[0].r,
         ["dq-arch", "dq-excl", "dq-ok"],
       );
+
+      // Regression: JSON null/scalar/object objectiveIds must not throw cannot extract elements from a scalar,
+      // and null elements inside objectiveIds arrays must exclude the row (matching matchesDrillScope).
+      await pg.query(`insert into public.courses(id, manifest, revision) values ('c-edge', 'm', 'r')`);
+      await pg.query(`insert into public.practice_exams(course, version) values ('c-edge', 'V1')`);
+      await pg.query(
+        `insert into public.drills(course, ordinal, payload) values
+          ('c-edge', 1, '{"id":"d-json-null","objectiveIds":null}'::jsonb),
+          ('c-edge', 2, '{"id":"d-scalar-str","objectiveIds":"O1"}'::jsonb),
+          ('c-edge', 3, '{"id":"d-scalar-num","objectiveIds":42}'::jsonb),
+          ('c-edge', 4, '{"id":"d-arr-null","objectiveIds":["O1",null]}'::jsonb)`,
+      );
+      await pg.query(
+        `insert into public.practice_questions(course, version, ordinal, payload) values
+          ('c-edge', 'V1', 1, '{"id":"pq-json-null","objectiveIds":null}'::jsonb),
+          ('c-edge', 'V1', 2, '{"id":"pq-scalar","objectiveIds":"O1"}'::jsonb),
+          ('c-edge', 'V1', 3, '{"id":"pq-arr-null","objectiveIds":[null]}'::jsonb)`,
+      );
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_has_drill_pool('c-edge', array['V1'], array['O1']) as r`)).rows[0].r, true);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c-edge', 'd-json-null', array['O1']) as r`)).rows[0].r, true);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c-edge', 'd-scalar-str', array['O1']) as r`)).rows[0].r, true);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c-edge', 'd-scalar-num', array['O1']) as r`)).rows[0].r, true);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c-edge', 'd-arr-null', array['O1']) as r`)).rows[0].r, false);
+
+      // Confirm only null-element array rows are excluded in both drills and practice_questions.
+      await pg.query(`insert into public.courses(id, manifest, revision) values ('c-null-only', 'm', 'r')`);
+      await pg.query(`insert into public.practice_exams(course, version) values ('c-null-only', 'V1')`);
+      await pg.query(
+        `insert into public.drills(course, ordinal, payload) values
+          ('c-null-only', 1, '{"id":"dn-1","objectiveIds":["O1",null]}'::jsonb)`,
+      );
+      await pg.query(
+        `insert into public.practice_questions(course, version, ordinal, payload) values
+          ('c-null-only', 'V1', 1, '{"id":"pqn-1","objectiveIds":[null]}'::jsonb)`,
+      );
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_has_drill_pool('c-null-only', array['V1'], array['O1']) as r`)).rows[0].r, false);
+      assert.equal((await pg.query<{ r: boolean }>(`select public.course_is_shared_question('c-null-only', 'dn-1', array['O1']) as r`)).rows[0].r, false);
     } finally {
       await pg.close();
+    }
+
+    // 17f. Transient non-missing RPC errors must surface as 503 without falling back to PostgREST scans.
+    for (const [label, fn] of [
+      ["hasCourseDrillPool", () => hasCourseDrillPool("fixture-err-pool", scopedData, [])],
+      ["isCourseSharedQuestion", () => isCourseSharedQuestion("fixture-err-shared", "q1", scopedData)],
+      ["loadDrillQuestionIds", () => loadDrillQuestionIds("fixture-err-ids", scopedData)],
+    ] as const) {
+      reset({
+        rpc: async (name) => ({ data: null, error: { code: "57014", message: `statement timeout calling ${name}` } }),
+      });
+      await assert.rejects(
+        fn,
+        (err: { status?: number }) => err.status === 503,
+        `${label} must throw 503 on transient RPC error`,
+      );
+      assert.equal(fixture.selectCalls.length, 0, `${label} must not fall back to PostgREST on transient error`);
     }
   }
 

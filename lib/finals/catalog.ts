@@ -414,6 +414,17 @@ function bankHasSharedQuestion(
   return bank.drills.some((question) => question.id === questionId && matchesDrillScope(question, activeIds));
 }
 
+function isMissingRpcError(error: unknown, name: string): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as { code?: unknown; message?: unknown };
+  if (record.code === "PGRST202" || record.code === "42883") return true;
+  return (
+    typeof record.message === "string" &&
+    /could not find the function|does not exist/i.test(record.message) &&
+    record.message.toLowerCase().includes(name.toLowerCase())
+  );
+}
+
 async function fetchHasDrillPoolFromSupabase(
   course: string,
   featured: string[],
@@ -440,7 +451,11 @@ async function fetchHasDrillPoolFromSupabase(
     throw error;
   }
   if (signal.aborted) throw unavailable();
-  if (!rpc.error && typeof rpc.data === "boolean") return rpc.data;
+  if (!rpc.error) {
+    if (typeof rpc.data === "boolean") return rpc.data;
+    throw unavailable();
+  }
+  if (!isMissingRpcError(rpc.error, "course_has_drill_pool")) throw unavailable();
 
   // Fallback to narrow PostgREST metadata queries if the RPC has not been applied yet.
   const activeSet = activeList ? new Set(activeList) : null;
@@ -550,7 +565,11 @@ async function fetchIsSharedQuestionFromSupabase(
     throw error;
   }
   if (signal.aborted) throw unavailable();
-  if (!rpc.error && typeof rpc.data === "boolean") return rpc.data;
+  if (!rpc.error) {
+    if (typeof rpc.data === "boolean") return rpc.data;
+    throw unavailable();
+  }
+  if (!isMissingRpcError(rpc.error, "course_is_shared_question")) throw unavailable();
 
   // Fallback to narrow PostgREST single-question lookups if the RPC has not been applied yet.
   let practiceResult: { data: { id?: unknown }[] | null; error: unknown };
@@ -635,9 +654,13 @@ async function fetchDrillQuestionIdsFromSupabase(
     throw error;
   }
   if (signal.aborted) throw unavailable();
-  if (!rpc.error && Array.isArray(rpc.data) && rpc.data.every((item) => typeof item === "string")) {
-    return new Set(rpc.data);
+  if (!rpc.error) {
+    if (Array.isArray(rpc.data) && rpc.data.every((item) => typeof item === "string")) {
+      return new Set(rpc.data);
+    }
+    throw unavailable();
   }
+  if (!isMissingRpcError(rpc.error, "course_drill_ids")) throw unavailable();
 
   // Fallback to paginated narrow PostgREST ID reads if the RPC has not been applied yet.
   const ids = new Set<string>();
