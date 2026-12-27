@@ -4,6 +4,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -22,10 +23,8 @@ import {
   X,
 } from "lucide-react";
 import { parseCoursePdfHref } from "@/lib/finals/links";
-import {
-  extractHighlightQuery,
-  filterReferencedCitations,
-} from "@/lib/chat/citations";
+import { extractHighlightQuery } from "@/lib/finals/citation-navigation";
+import { filterReferencedCitations } from "@/lib/chat/citations";
 import { SaveResponse, cardLines, type Library } from "./StudyOptions";
 import { StatusAnnouncer } from "@/components/ui/status-announcer";
 import {
@@ -39,12 +38,19 @@ import {
   preloadChatMarkdown,
 } from "./LazyChatMarkdown";
 import {
+  resolvePrependScrollAnchor,
+  type PrependScrollAnchor,
+} from "./scroll-anchor";
+import {
   buildSiblingMap,
   findBranchLeaf,
   type BranchRef,
   type Checkpoint,
   type Message,
 } from "./types";
+
+const useIsomorphicLayoutEffect =
+  typeof window === "undefined" ? useEffect : useLayoutEffect;
 
 type Props = {
   library?: Library;
@@ -532,7 +538,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                     })}
                   </div>
                   {result && (
-                    <p
+                    <div
                       className={
                         "chat-quiz-rationale " +
                         (result.correct ? "is-correct" : "is-wrong")
@@ -591,7 +597,7 @@ const ChatMessageTurn = memo(function ChatMessageTurn({
                           </details>
                         );
                       })()}
-                    </p>
+                    </div>
                   )}
                 </fieldset>
               );
@@ -693,6 +699,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
   const { openCitation } = useCitationDrawer();
   const pane = useRef<HTMLDivElement>(null);
   const following = useRef(true);
+  const prependAnchorRef = useRef<PrependScrollAnchor | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const lastId = props.messages.at(-1)?.id;
   useEffect(() => {
@@ -700,6 +707,24 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
       void preloadChatMarkdown().catch(() => {});
     }
   }, [props.messages.length, props.busy]);
+  useIsomorphicLayoutEffect(() => {
+    const el = pane.current;
+    const anchor = prependAnchorRef.current;
+    if (!el || !anchor) return;
+    const resolution = resolvePrependScrollAnchor({
+      anchor,
+      firstId: props.messages[0]?.id,
+      lastId,
+      scrollHeight: el.scrollHeight,
+      loadingOlder,
+    });
+    if (resolution.action === "restore") {
+      el.scrollTop = resolution.scrollTop;
+      prependAnchorRef.current = null;
+    } else if (resolution.action === "clear") {
+      prependAnchorRef.current = null;
+    }
+  }, [props.messages, lastId, loadingOlder]);
   useEffect(() => {
     following.current = true;
   }, [lastId]);
@@ -803,10 +828,27 @@ export const ChatMessageList = memo(function ChatMessageList(props: Props) {
               disabled={loadingOlder || props.busy}
               onClick={async () => {
                 if (loadingOlder) return;
+                const el = pane.current;
+                const firstId = props.messages[0]?.id;
+                prependAnchorRef.current =
+                  el && firstId && lastId
+                    ? {
+                        scrollHeight: el.scrollHeight,
+                        scrollTop: el.scrollTop,
+                        firstId,
+                        lastId,
+                      }
+                    : null;
+                following.current = false;
                 setLoadingOlder(true);
+                let threw = false;
                 try {
                   await props.onLoadOlder();
+                } catch (err) {
+                  threw = true;
+                  throw err;
                 } finally {
+                  if (threw) prependAnchorRef.current = null;
                   setLoadingOlder(false);
                 }
               }}

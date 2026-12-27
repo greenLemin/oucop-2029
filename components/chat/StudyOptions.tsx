@@ -87,7 +87,7 @@ export function SaveResponse({m,library,follow}:{m:Message;library?:Library;foll
         ))}
       </div>
     )}
-    <div className={styles.actions}>{library&&(saved?<a href={library.review}>Saved in Review</a>:cards.length?<button type="button" onClick={()=>{
+    <div className={styles.actions}>{library&&(saved?<a href={library.review}>Saved in Study desk</a>:cards.length?<button type="button" onClick={()=>{
       const seen=new Set(library.items.filter(i=>i.kind==="card").map(i=>i.title.trim().toLowerCase()));
       cards.forEach((c,i)=>{const key=c.title.trim().toLowerCase();if(!seen.has(key)){
         library.save({...c,kind:"card",id:id+"-"+i,href:library.href,sources:cardCitationSources(c,m.citations),dueAt:Date.now(),updatedAt:Date.now()});seen.add(key);

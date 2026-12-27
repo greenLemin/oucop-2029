@@ -30,6 +30,30 @@ const FORBIDDEN_SSR_RENDERERS = [
     name: "react-resizable-panels",
     pattern: /react-resizable-panels|data-separator|data-panel/,
   },
+  {
+    name: "fflate",
+    pattern: /\bfflate\b|unexpected EOF|word\/document\.xml/,
+  },
+  {
+    name: "DOMParser",
+    pattern: /\bDOMParser\b/,
+  },
+];
+const FORBIDDEN_SUPABASE_SUBCLIENTS = [
+  {
+    name: "@supabase/realtime-js",
+    pattern: /\bphx_join\b/,
+  },
+  {
+    name: "@supabase/storage-js",
+    pattern:
+      /\b(?:StorageApiError|StorageUnknownError|StorageVectorsApiError|StorageVectorsUnknownError|StorageError)\b/,
+  },
+  {
+    name: "@supabase/functions-js",
+    pattern:
+      /\b(?:FunctionsHttpError|FunctionsRelayError|FunctionsFetchError|FunctionsError)\b/,
+  },
 ];
 const FORBIDDEN_CLIENT_CSS = [
   {
@@ -119,6 +143,12 @@ for (const mod of modules) {
     assert.ok(
       !renderer.pattern.test(mod.text),
       `Worker module ${mod.path} unexpectedly bundles client-only renderer "${renderer.name}"`,
+    );
+  }
+  for (const subclient of FORBIDDEN_SUPABASE_SUBCLIENTS) {
+    assert.ok(
+      !subclient.pattern.test(mod.text),
+      `Worker module ${mod.path} unexpectedly bundles unused Supabase sub-client "${subclient.name}"`,
     );
   }
   if (/^ssr\/.*ChatDesk.*\.(?:js|mjs)$/i.test(mod.path)) {
