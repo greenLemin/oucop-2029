@@ -12,8 +12,9 @@ import { dueDrillTitle, legacyReviewAttemptsStatement, listDueReviewStatement, l
   reconcileStaleReviewStateStatement, reviewSubmissionStatements, setReviewFlag, syncResponseReserve, syncReviewHistory } from "./review-state";
 import { remainingSubrequests } from "@/lib/subrequest-budget";
 import type { PendingAttempt, ReviewStateRow } from "./review-state";
+import { isValidExamDate } from "./today-study";
 import { practiceKeySource } from "./tutor-study";
-import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, CourseReadiness, Question, ReviewItem, VersionActivity } from "./types";
+import type { Answer, Attempt, AttemptState, AttemptSummary, CourseData, CourseReadiness, CourseStudySummary, Question, ReviewItem, VersionActivity } from "./types";
 
 type Scope = { user: string; course: string; data: CourseData; customOnly?: boolean };
 type AttemptRow = {
@@ -626,6 +627,35 @@ function launcherPendingCoursesStatement(user: string, ids: string[]) {
     .bind(user, ...ids);
 }
 
+function launcherStudySummaryStatement(user: string, ids: string[], now = Date.now()) {
+  const placeholders = ids.map(() => "?").join(", ");
+  return db().prepare(`SELECT course,
+    MAX(CASE WHEN id = 'study-plan' AND j->>'kind' = 'plan'
+      AND COALESCE(LOWER(j->>'deleted'), 'false') NOT IN ('true', '1', 't')
+      THEN NULLIF(TRIM(COALESCE(j->>'examDate', '')), '') END) AS exam_date,
+    MAX(CASE WHEN id = 'study-plan' AND j->>'kind' = 'plan'
+      AND COALESCE(LOWER(j->>'deleted'), 'false') NOT IN ('true', '1', 't')
+      AND (j->>'minutes') ~ '^\\d+$'
+      THEN (j->>'minutes')::int END) AS minutes,
+    SUM(CASE WHEN j->>'kind' = 'card'
+      AND COALESCE(LOWER(j->>'deleted'), 'false') NOT IN ('true', '1', 't')
+      AND COALESCE(LOWER(j->>'suspended'), 'false') NOT IN ('true', '1', 't')
+      AND (
+        j->>'dueAt' IS NULL
+        OR j->>'dueAt' = ''
+        OR ((j->>'dueAt') ~ '^\\d+$' AND (j->>'dueAt')::bigint <= ?)
+      )
+      THEN 1 ELSE 0 END) AS due_cards
+    FROM (
+      SELECT course, id, CASE WHEN pg_input_is_valid(payload, 'jsonb') THEN payload::jsonb ELSE NULL END AS j
+      FROM finals_study_items
+      WHERE user_id=? AND course IN (${placeholders})
+    ) AS parsed
+    WHERE j IS NOT NULL AND (id = 'study-plan' OR j->>'kind' = 'card')
+    GROUP BY course`)
+    .bind(now, user, ...ids);
+}
+
 function launcherLatestScoresStatement(user: string, ids: string[]) {
   const placeholders = ids.map(() => "?").join(", ");
   return db().prepare(`SELECT course, score,
@@ -732,6 +762,27 @@ function formatLauncherReadiness(
   return readiness;
 }
 
+type LauncherStudyRow = {
+  course: string;
+  exam_date: string | null;
+  minutes: number | string | null;
+  due_cards: number | string | null;
+};
+
+function formatLauncherStudy(rows: LauncherStudyRow[]): Record<string, CourseStudySummary> {
+  const study: Record<string, CourseStudySummary> = {};
+  for (const row of rows) {
+    const examDate = isValidExamDate(row.exam_date) ? row.exam_date.trim() : null;
+    const rawMinutes = row.minutes !== null && row.minutes !== undefined ? Number(row.minutes) : NaN;
+    const minutes = Number.isFinite(rawMinutes) && rawMinutes > 0 ? Math.round(rawMinutes) : null;
+    const dueCards = Math.max(0, Number(row.due_cards) || 0);
+    if (examDate !== null || minutes !== null || dueCards > 0) {
+      study[row.course] = { examDate, minutes, dueCards };
+    }
+  }
+  return study;
+}
+
 export async function launcherSummary(user: string) {
   const ids = activeCourses.map(({ id }) => id);
   if (!ids.length) {
@@ -739,28 +790,32 @@ export async function launcherSummary(user: string) {
       resume: null as Awaited<ReturnType<typeof formatLauncherPractice>>,
       recent: null as { id: string; course: string; title: string } | null,
       readiness: {} as Record<string, CourseReadiness>,
+      study: {} as Record<string, CourseStudySummary>,
     };
   }
   const now = Date.now();
   try {
-    const [practiceRes, resultRes, dueRes, latestRes, pendingRes] = await db().batch([
+    const [practiceRes, resultRes, dueRes, latestRes, pendingRes, studyRes] = await db().batch([
       latestLauncherPracticeStatement(user, ids, now),
       latestLauncherResultStatement(user, ids),
       launcherDueReviewStatement(user, ids, now),
       launcherLatestScoresStatement(user, ids),
       launcherPendingCoursesStatement(user, ids),
+      launcherStudySummaryStatement(user, ids, now),
     ]);
     const practiceRow = practiceRes.results[0] as unknown as (AttemptRow & { course: string }) | undefined;
     const recent = (resultRes.results[0] as unknown as { id: string; course: string; title: string } | undefined) ?? null;
     let dueRows = dueRes.results as unknown as { course: string; due: number | string }[];
     const latestRows = latestRes.results as unknown as { course: string; score: number | string; total: number | string }[];
     const pendingCourseIds = (pendingRes.results as unknown as { course: string }[]).map(({ course }) => course);
+    const studyRows = studyRes.results as unknown as LauncherStudyRow[];
     const refreshedDue = await reconcileLauncherPendingReadiness(user, ids, pendingCourseIds);
     if (refreshedDue) dueRows = refreshedDue;
     return {
       resume: await formatLauncherPractice(practiceRow),
       recent,
       readiness: formatLauncherReadiness(dueRows, latestRows),
+      study: formatLauncherStudy(studyRows),
     };
   } catch (error) {
     // Readiness statements should not blank resume/recent if they fail (or the
@@ -783,12 +838,14 @@ export async function launcherSummary(user: string) {
         resume: await formatLauncherPractice(practiceRow),
         recent,
         readiness: {} as Record<string, CourseReadiness>,
+        study: {} as Record<string, CourseStudySummary>,
       };
     } catch {
       return {
         resume: null as Awaited<ReturnType<typeof formatLauncherPractice>>,
         recent: null as { id: string; course: string; title: string } | null,
         readiness: {} as Record<string, CourseReadiness>,
+        study: {} as Record<string, CourseStudySummary>,
       };
     }
   }
