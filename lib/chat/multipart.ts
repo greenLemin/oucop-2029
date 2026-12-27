@@ -5,6 +5,7 @@ import {
   activeGuestAttachmentSql,
   guestQuotaLock,
   ownerMatcherForTier,
+  quotaLockScopeForTier,
   quotaPolicyForTier,
   type ChatQuotaTier,
 } from "./guest-limits";
@@ -116,7 +117,7 @@ async function assertCompletionQuota(
 ) {
   const quota = attachmentCompletionQuotaSql(tier, user, id, size, now);
   const [, result] = await db().batch([
-    guestQuotaLock(),
+    guestQuotaLock(quotaLockScopeForTier(tier)),
     db()
       .prepare(
         `SELECT target.id FROM chat_attachments target
@@ -137,7 +138,7 @@ async function transitionAttachmentStatus(
 ) {
   const quota = attachmentCompletionQuotaSql(tier, user, id, size, now);
   const [, result] = await db().batch([
-    guestQuotaLock(),
+    guestQuotaLock(quotaLockScopeForTier(tier)),
     db()
       .prepare(
         `UPDATE chat_attachments SET status=?
@@ -154,6 +155,7 @@ async function cleanupRejectedCompletion(
   objectKey: string,
   uploadId: string,
   token: string,
+  tier: "guest" | "tutor-account" = "guest",
 ) {
   const claimed = await db()
     .prepare(
@@ -167,7 +169,7 @@ async function cleanupRejectedCompletion(
     .bind(id)
     .all<{ object_key: string }>();
   await db().batch([
-    guestQuotaLock(),
+    guestQuotaLock(quotaLockScopeForTier(tier)),
     db()
       .prepare("DELETE FROM chat_vector_shards WHERE attachment_id=?")
       .bind(id),
@@ -439,6 +441,7 @@ export async function completeMultipart(
             r.object_key,
             r.upload_id,
             token,
+            policy.tier,
           );
         }
         throw error;
@@ -466,6 +469,7 @@ export async function completeMultipart(
           r.object_key,
           r.upload_id,
           token,
+          policy.tier,
         );
       }
       throw error;
@@ -485,6 +489,7 @@ export async function completeMultipart(
           r.object_key,
           r.upload_id,
           token,
+          policy.tier,
         );
         throw new FinalsError(quotaReachedMessage(policy.tier), 429);
       }

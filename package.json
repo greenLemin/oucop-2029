@@ -13,7 +13,7 @@
     "verify:classmate": "node scripts/verify-classmate-ready.mjs",
     "verify:final-sync": "npx tsx scripts/verify-final-exam-sync.ts",
     "verify:exam-queue": "npx tsx scripts/verify-exam-queue.ts",
-    "verify:exam-builder": "npx tsx scripts/verify-exam-builder.ts && npx tsx scripts/verify-exam-builder-controls.ts",
+    "verify:exam-builder": "npx tsx scripts/verify-exam-builder.ts && npx tsx scripts/verify-exam-builder-controls.ts && npx tsx scripts/verify-custom-exam-shared.ts",
     "verify:pda": "npx tsx scripts/verify-pda.ts data/principles-of-drug-action-ii.json",
     "verify:guest-practice": "npx tsx scripts/verify-guest-practice.ts",
     "verify:guest-token-security": "npx tsx scripts/verify-guest-token-security.ts",
@@ -28,6 +28,7 @@
     "verify:waituntil-cleanup": "npx tsx scripts/verify-waituntil-cleanup.ts",
     "verify:chat": "node --env-file=.dev.vars scripts/migration/verify.mjs --embedding",
     "verify:worker-size": "node scripts/verify-worker-size.mjs",
+    "verify:client-bundles": "node scripts/verify-client-bundles.mjs",
     "verify:body-caps": "npx tsx scripts/verify-body-caps.ts",
     "verify:contrast": "node scripts/verify-contrast-tokens.mjs",
     "verify:citation-drawer": "npx tsx scripts/verify-citation-drawer.ts",
@@ -48,6 +49,7 @@
     "verify:study-sync": "npx tsx scripts/verify-study-sync.ts",
     "verify:signout": "npx tsx scripts/verify-signout-revocation.ts",
     "verify:review-batching": "npx tsx scripts/verify-review-batching.ts",
+    "verify:study-rpc-coalescing": "npx tsx scripts/verify-study-rpc-coalescing.ts",
     "verify:chat-retrieval-concurrency": "npx tsx scripts/verify-chat-retrieval-concurrency.ts",
     "verify:quiz-eligibility": "npx tsx scripts/verify-quiz-eligibility.ts",
     "verify:exam-navigation": "npx tsx scripts/verify-exam-navigation.ts",
@@ -66,8 +68,7 @@
     "verify:a11y-hooks": "npx tsx scripts/verify-a11y-hooks.ts",
     "verify:clarity-desk": "npx tsx scripts/verify-clarity-desk.ts",
     "verify:guest-ai-observer": "npx tsx scripts/verify-guest-ai-observer.ts",
-    "verify:finals": "npx tsx scripts/verify-finals.ts",
-    "verify:custom-exams-summary": "tsx --import ./scripts/cloudflare-workers-shim.mjs scripts/verify-custom-exams-summary.ts"
+    "verify:finals": "npx tsx scripts/verify-finals.ts"
   },
   "dependencies": {
     "@supabase/auth-js": "^2.121.0",

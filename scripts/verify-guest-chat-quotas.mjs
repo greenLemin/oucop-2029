@@ -21,6 +21,13 @@ CREATE TABLE finals_ai_admissions (
   expires_at INTEGER NOT NULL,
   PRIMARY KEY(call_id, scope_key)
 );
+CREATE TABLE finals_ai_rate_counters (
+  scope_key TEXT NOT NULL,
+  window_start INTEGER NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY(scope_key, window_start)
+);
 CREATE TABLE chat_threads (
   id TEXT PRIMARY KEY NOT NULL,
   owner_id TEXT NOT NULL,
@@ -155,6 +162,10 @@ CREATE TABLE chat_capabilities (
 `;
 
 const studyBatchLog = [];
+// Pin the mock rate-limit window for the lifetime of this ~10s test run so
+// bursts in PASS 1/16/17/24 do not spuriously reset when the wall clock
+// crosses a :00 minute boundary mid-burst.
+const pinnedRateLimitWindowStart = Math.floor(Date.now() / 60_000) * 60_000;
 
 const sqlite = new DatabaseSync(":memory:");
 sqlite.exec(schemaSql);
@@ -195,8 +206,10 @@ assert.throws(
   "mock must reject integer WHERE predicates like PostgreSQL",
 );
 
-function runStudyBatch(statements) {
-  studyBatchLog.push(statements.map((item) => item.query));
+function runStudyBatch(statements, lockKeys = []) {
+  const queries = statements.map((item) => item.query);
+  queries.lockKeys = Array.isArray(lockKeys) ? lockKeys : [];
+  studyBatchLog.push(queries);
   const out = [];
   sqlite.exec("BEGIN");
   try {
@@ -210,7 +223,19 @@ function runStudyBatch(statements) {
         out.push({ results: [], meta: { changes: 0 }, success: true });
         continue;
       }
-      const { sql, bound } = translateQuery(item.query, item.args ?? []);
+      let args = item.args ?? [];
+      if (
+        /INSERT INTO finals_ai_admissions\(call_id,scope_key,window_start,expires_at\)/i.test(
+          item.query,
+        ) &&
+        args.length === 8
+      ) {
+        args = [...args];
+        args[2] = pinnedRateLimitWindowStart;
+        args[3] = Math.max(Number(args[3]), Number(args[6]) + 120_000);
+        args[5] = pinnedRateLimitWindowStart;
+      }
+      const { sql, bound } = translateQuery(item.query, args);
       const stmt = sqlite.prepare(sql);
       if (/^(select|with recursive)\s|\breturning\b/i.test(sql)) {
         const rows = stmt.all(...bound);
@@ -230,9 +255,9 @@ function runStudyBatch(statements) {
 
 function admitAiCall(params) {
   const now = Number(params.p_now);
-  const windowStart = Number(params.p_window_start);
+  const windowStart = pinnedRateLimitWindowStart;
   const callId = String(params.p_call_id);
-  const admissionExpires = Number(params.p_admission_expires_at);
+  const admissionExpires = Math.max(Number(params.p_admission_expires_at), now + 120_000);
   const activeExpires = Number(params.p_active_expires_at);
   let hash = 0;
   for (const ch of callId) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
@@ -353,13 +378,84 @@ const server = createServer(async (req, res) => {
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     try {
-      const data = runStudyBatch(body.statements ?? []);
+      const data = runStudyBatch(body.statements ?? [], body.lock_keys ?? []);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(data));
     } catch (error) {
       res.writeHead(400, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ message: error.message, code: "P0001" }));
     }
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/admit_rate_scopes" && req.method === "POST") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const now = Number(body.p_now);
+    const windowStart = pinnedRateLimitWindowStart;
+    const expiresAt = Math.max(Number(body.p_expires_at), now + 120_000);
+    const scopes = Array.isArray(body.p_scopes) ? body.p_scopes : [];
+    const deduped = new Map();
+    for (const item of scopes) {
+      const key = String(item.scope_key).trim();
+      const limit = Number(item.limit);
+      deduped.set(key, deduped.has(key) ? Math.min(deduped.get(key), limit) : limit);
+    }
+    const ordered = [...deduped.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    sqlite.exec("BEGIN");
+    try {
+      let deniedScope = null;
+      for (const [scopeKey, limit] of ordered) {
+        if (limit <= 0) {
+          deniedScope = scopeKey;
+          break;
+        }
+        const existing = sqlite
+          .prepare("SELECT count FROM finals_ai_rate_counters WHERE scope_key=? AND window_start=?")
+          .get(scopeKey, windowStart);
+        if (!existing) {
+          sqlite
+            .prepare("INSERT INTO finals_ai_rate_counters(scope_key,window_start,count,expires_at) VALUES (?,?,1,?)")
+            .run(scopeKey, windowStart, expiresAt);
+        } else if (Number(existing.count) < limit) {
+          sqlite
+            .prepare("UPDATE finals_ai_rate_counters SET count=count+1, expires_at=MAX(expires_at, ?) WHERE scope_key=? AND window_start=?")
+            .run(expiresAt, scopeKey, windowStart);
+        } else {
+          deniedScope = scopeKey;
+          break;
+        }
+      }
+      if (deniedScope !== null) {
+        sqlite.exec("ROLLBACK");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ admitted: false, scope: deniedScope }));
+        return;
+      }
+      sqlite.exec("COMMIT");
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ admitted: true }));
+    } catch (error) {
+      sqlite.exec("ROLLBACK");
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: error.message, code: "P0001" }));
+    }
+    void now;
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/refund_rate_scopes" && req.method === "POST") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const keys = Array.isArray(body.p_scope_keys) ? body.p_scope_keys : [];
+    const windowStart = pinnedRateLimitWindowStart;
+    for (const key of keys) {
+      sqlite
+        .prepare("UPDATE finals_ai_rate_counters SET count=MAX(0, count-1) WHERE scope_key=? AND window_start=?")
+        .run(String(key), windowStart);
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end("null");
     return;
   }
   if (url.pathname === "/rest/v1/rpc/admit_ai_call" && req.method === "POST") {
@@ -888,7 +984,7 @@ try {
   const quotaLogStart = studyBatchLog.length;
   const invalidIp = "198.51.100.20";
   const writeAdmissions = () =>
-    sqlite.prepare("SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key LIKE 'chat-write:%'").get().c;
+    sqlite.prepare("SELECT COALESCE(SUM(count), 0) AS c FROM finals_ai_rate_counters WHERE scope_key LIKE 'chat-write:%'").get().c;
   const beforeInvalid = writeAdmissions();
   for (let i = 0; i < 10; i++) {
     const r = await mf.dispatchFetch(`${base}/threads`, {
@@ -944,15 +1040,14 @@ try {
     .filter((queries) => queries.some((query) => /INSERT INTO chat_(threads|skills|attachments|attachment_chunks)\b/i.test(query)));
   assert.ok(quotaBatches.length > 0, "expected guest quota batches in log");
   for (const queries of quotaBatches) {
-    assert.match(
-      queries[0] || "",
-      /INSERT INTO finals_ai_admissions/i,
-      "every guest quota write batch must include the study_batch advisory-lock marker",
+    assert.deepEqual(
+      queries.lockKeys,
+      ["quota:guest-chat"],
+      "every guest quota write batch must pass the quota:guest-chat domain lock key",
     );
-    assert.match(
-      queries[0] || "",
-      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
-      "guest quota advisory-lock marker must use a valid boolean WHERE predicate",
+    assert.ok(
+      !queries.some((query) => /INSERT INTO finals_ai_admissions/i.test(query)),
+      "guest quota batches must not emit legacy finals_ai_admissions no-op inserts",
     );
   }
   console.log("PASS 10: concurrent guest thread writes serialize with advisory-lock marker and honor cap");
@@ -1498,11 +1593,7 @@ try {
     .filter((queries) => queries.some((query) => /INSERT INTO chat_attachment_chunks\(id,attachment_id,ordinal,content,locator\)/i.test(query)));
   assert.ok(chunkBatches.length >= 2, "expected guest chunk insert batches");
   for (const queries of chunkBatches) {
-    assert.match(queries[0] || "", /INSERT INTO finals_ai_admissions/i);
-    assert.match(
-      queries[0] || "",
-      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
-    );
+    assert.deepEqual(queries.lockKeys, ["quota:guest-chat"]);
   }
   console.log("PASS 13: per-owner and global extracted chunk text caps enforced atomically");
 
@@ -1585,11 +1676,7 @@ try {
     .filter((queries) => queries.some((query) => /UPDATE chat_threads SET title=/i.test(query)));
   assert.ok(runBatches.length >= 2, "expected guest beginRun quota batches");
   for (const queries of runBatches) {
-    assert.match(queries[0] || "", /INSERT INTO finals_ai_admissions/i);
-    assert.match(
-      queries[0] || "",
-      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
-    );
+    assert.deepEqual(queries.lockKeys, ["quota:guest-chat"]);
   }
   console.log("PASS 14: guest message/run count and transcript text caps enforced");
 
@@ -1729,11 +1816,7 @@ try {
     .filter((queries) => queries.some((query) => /UPDATE chat_runs SET payload=/i.test(query)));
   assert.ok(snapshotBatches.length > 0, "expected guarded guest skill snapshot batch");
   for (const queries of snapshotBatches) {
-    assert.match(queries[0] || "", /INSERT INTO finals_ai_admissions/i);
-    assert.match(
-      queries[0] || "",
-      /\bWHERE\s+(?:FALSE|0\s*=\s*1|1\s*=\s*0)\b/i,
-    );
+    assert.deepEqual(queries.lockKeys, ["quota:guest-chat"]);
   }
   console.log(
     "PASS 15: quota-rejected saveRun keeps message/run/thread consistent and guards skill snapshots",
@@ -1767,12 +1850,12 @@ try {
   assert.ok(Number(missingIpBlocked.headers.get("retry-after")) >= 1);
   const missingIpRows = sqlite
     .prepare(
-      "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key='chat-write:ip:missing'",
+      "SELECT COALESCE(SUM(count), 0) AS c FROM finals_ai_rate_counters WHERE scope_key='chat-write:ip:missing'",
     )
     .get().c;
   const ipScopeRows = sqlite
     .prepare(
-      "SELECT COUNT(*) AS c FROM finals_ai_admissions WHERE scope_key LIKE 'chat-write:ip:%'",
+      "SELECT COALESCE(SUM(count), 0) AS c FROM finals_ai_rate_counters WHERE scope_key LIKE 'chat-write:ip:%'",
     )
     .get().c;
   assert.ok(
@@ -1788,8 +1871,15 @@ try {
     "built worker must include the missing-IP write-limit fallback scope",
   );
   assert.ok(
-    builtSource.includes("WHERE FALSE"),
-    "built worker must use boolean WHERE FALSE for the guest quota lock marker",
+    builtSource.includes("quota:guest-chat") &&
+      builtSource.includes("quota:tutor-account") &&
+      builtSource.includes("quota:guest-steps") &&
+      builtSource.includes("admit_rate_scopes"),
+    "built worker must use domain-scoped quota lock keys and admit_rate_scopes",
+  );
+  assert.ok(
+    !builtSource.includes("guest-quota-lock"),
+    "built worker must not include the legacy guest-quota-lock no-op insert",
   );
   console.log("PASS 16: missing CF-Connecting-IP write limiter fallback scope enforced");
 
@@ -1867,6 +1957,7 @@ try {
   // stale upload cleanup, extraction caps, and importTutorThreads cap enforcement.
   sqlite.exec(`
     DELETE FROM finals_ai_admissions;
+    DELETE FROM finals_ai_rate_counters;
     DELETE FROM finals_ai_active;
     DELETE FROM chat_attachment_chunks;
     DELETE FROM chat_upload_parts;
@@ -2015,9 +2106,17 @@ try {
       .slice(tutorLogStart)
       .filter((queries) => queries.some((query) => /INSERT INTO chat_(threads|skills)\b/i.test(query)));
     assert.ok(tutorQuotaBatches.length > 0);
+    const seenLocks = new Set();
     for (const queries of tutorQuotaBatches) {
-      assert.match(queries[0] || "", /INSERT INTO finals_ai_admissions/i);
+      assert.equal(queries.lockKeys.length, 1, "each quota batch must lock a single domain scope");
+      assert.ok(
+        queries.lockKeys[0] === "quota:tutor-account" || queries.lockKeys[0] === "quota:guest-chat",
+        `unexpected domain lock key: ${queries.lockKeys[0]}`,
+      );
+      seenLocks.add(queries.lockKeys[0]);
     }
+    assert.ok(seenLocks.has("quota:tutor-account"), "signed-in tutor batches must lock quota:tutor-account");
+    assert.ok(seenLocks.has("quota:guest-chat"), "guest-purge-check batch must lock quota:guest-chat");
     console.log("PASS 19: tutor-account thread/skill per-account & global caps serialize atomically without guest TTL deletion");
 
     // PASS 20: Direct & multipart uploads (tutor-chat/ prefix, 413 file size, 429 owner/global bytes & count, stale upload cleanup)
@@ -2595,7 +2694,7 @@ try {
     const guestImportCookie = guestImportSeed.headers.get("set-cookie")?.split(";")[0] || "";
     const guestImportThreadId = (await guestImportSeed.json()).thread.id;
 
-    // student-1 already has 4 threads (= maxThreads), so importing 1 guest thread must fail with 429
+    // student-1 already has 4 threads (= maxThreads), so importing 1 guest thread must fail with 409 without Retry-After
     const blockedImport = await tutorWorker.dispatchFetch("http://localhost/api/finals/tutor-import", {
       method: "POST",
       headers: {
@@ -2604,7 +2703,12 @@ try {
         "CF-Connecting-IP": "198.51.100.78",
       },
     });
-    assert.equal(blockedImport.status, 429, "importTutorThreads must return 429 when over tutor-account thread cap");
+    assert.equal(blockedImport.status, 409, "importTutorThreads must return 409 when over tutor-account thread cap");
+    assert.equal(
+      blockedImport.headers.get("retry-after"),
+      null,
+      "importTutorThreads account-limit 409 must omit Retry-After so GuestMerge treats it as permanent",
+    );
     assert.ok(
       sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(guestImportThreadId).owner_id.includes(":guest:"),
       "rejected import must leave guest thread untouched",
@@ -2632,6 +2736,7 @@ try {
 
     // Free one thread slot on student-1 so thread caps pass while testing message, transcript, and chunk quotas
     sqlite.prepare("DELETE FROM finals_ai_admissions").run();
+    sqlite.prepare("DELETE FROM finals_ai_rate_counters").run();
     const delImported = await tutorWorker.dispatchFetch(
       `${base}/threads/${guestImportThreadId}`,
       {
@@ -2677,7 +2782,7 @@ try {
         "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,'x','complete','{}')",
       ).run(id, quotaGuestThreadId, Date.now() + i);
     }
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over per-account maxMessages");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over per-account maxMessages");
     assertGuestStillUntouched("per-account maxMessages rejection");
     sqlite.prepare("DELETE FROM chat_messages WHERE thread_id=?").run(quotaGuestThreadId);
 
@@ -2685,7 +2790,7 @@ try {
     sqlite.prepare(
       "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,?,'complete','{}')",
     ).run(crypto.randomUUID(), quotaGuestThreadId, Date.now(), "t".repeat(8001));
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over per-account maxTranscriptChars");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over per-account maxTranscriptChars");
     assertGuestStillUntouched("per-account maxTranscriptChars rejection");
     sqlite.prepare("DELETE FROM chat_messages WHERE thread_id=?").run(quotaGuestThreadId);
 
@@ -2699,7 +2804,7 @@ try {
         "INSERT INTO chat_attachment_chunks (id,attachment_id,ordinal,content,locator) VALUES (?,?,?,?,?)",
       ).run(crypto.randomUUID(), guestAttId, i, "c", "{}");
     }
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over per-account maxChunks");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over per-account maxChunks");
     assertGuestStillUntouched("per-account maxChunks rejection");
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(guestAttId);
 
@@ -2708,7 +2813,7 @@ try {
         "INSERT INTO chat_attachment_chunks (id,attachment_id,ordinal,content,locator) VALUES (?,?,?,?,?)",
       ).run(crypto.randomUUID(), guestAttId, i, "c".repeat(2600), "{}");
     }
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over per-account maxChunkChars");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over per-account maxChunkChars");
     assertGuestStillUntouched("per-account maxChunkChars rejection");
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(guestAttId);
 
@@ -2727,7 +2832,7 @@ try {
         "INSERT INTO chat_attachment_chunks (id,attachment_id,ordinal,content,locator) VALUES (?,?,?,?,?)",
       ).run(crypto.randomUUID(), guestAttId, i, "g".repeat(100), "{}");
     }
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over maxGlobalChunks");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over maxGlobalChunks");
     assertGuestStillUntouched("maxGlobalChunks rejection");
 
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(guestAttId);
@@ -2736,7 +2841,7 @@ try {
         "INSERT INTO chat_attachment_chunks (id,attachment_id,ordinal,content,locator) VALUES (?,?,?,?,?)",
       ).run(crypto.randomUUID(), guestAttId, i, "g".repeat(1500), "{}");
     }
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over maxGlobalChunkChars");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over maxGlobalChunkChars");
     assertGuestStillUntouched("maxGlobalChunkChars rejection");
 
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id IN (?,?)").run(guestAttId, s2AttId);
@@ -2753,7 +2858,7 @@ try {
         "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,'g','complete','{}')",
       ).run(crypto.randomUUID(), quotaGuestThreadId, Date.now() + i);
     }
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over maxGlobalMessages");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over maxGlobalMessages");
     assertGuestStillUntouched("maxGlobalMessages rejection");
     sqlite.prepare("DELETE FROM chat_messages WHERE thread_id IN (?,?)").run(s2Thread, quotaGuestThreadId);
 
@@ -2763,7 +2868,7 @@ try {
     sqlite.prepare(
       "INSERT INTO chat_messages (id,thread_id,parent_id,role,created_at,text,status,payload) VALUES (?,?,NULL,'user',?,?,'complete','{}')",
     ).run(crypto.randomUUID(), quotaGuestThreadId, Date.now(), "g".repeat(6000));
-    assert.equal((await tryQuotaImport()).status, 429, "importTutorThreads must reject when over maxGlobalTranscriptChars");
+    assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over maxGlobalTranscriptChars");
     assertGuestStillUntouched("maxGlobalTranscriptChars rejection");
 
     // Once global transcript excess is cleared, the guest thread imports cleanly
@@ -2798,6 +2903,7 @@ try {
   }));
   try {
     sqlite.prepare("DELETE FROM finals_ai_admissions").run();
+    sqlite.prepare("DELETE FROM finals_ai_rate_counters").run();
     for (let i = 0; i < 2; i++) {
       const r = await tutorRateWorker.dispatchFetch(`${base}/threads`, {
         method: "POST",

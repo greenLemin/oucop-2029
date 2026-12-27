@@ -8,10 +8,11 @@ import { verifyGuestBuildForImportWithToken } from "@/lib/finals/guest-ai";
 import { stableUuidV5 } from "@/lib/finals/guest-import-utils";
 
 export const dynamic = "force-dynamic";
-const bodySchema = z.object({
+const bodySchema = z.strictObject({
   course: z.string().min(1).max(100),
   continuation: z.string().min(1).max(1_850_000),
-}).strict();
+  title: z.string().trim().min(1).max(80).optional(),
+});
 
 async function draftId(userId: string, continuation: string) {
   return stableUuidV5(userId + "\0guest-ai-draft-v1\0" + continuation);
@@ -20,7 +21,7 @@ async function draftId(userId: string, continuation: string) {
 export async function POST(request: Request) {
   try {
     const user = await requireApiUser(request);
-    const { course, continuation } = await readBoundedJson(request, {
+    const { course, continuation, title } = await readBoundedJson(request, {
       maxBytes: 2_000_000,
       tooLargeMessage: "This guest draft is too large to import.",
       invalidMessage: "This guest draft import is invalid.",
@@ -29,6 +30,7 @@ export async function POST(request: Request) {
     const catalog = findCourse(course);
     if (!catalog) throw new FinalsError("This course is unavailable.", 404);
     const { build, canonicalToken } = await verifyGuestBuildForImportWithToken(continuation, catalog.id);
+    const examTitle = title ?? build.title;
     const state = build.state as BuildState;
     const scope = { user: user.userId, course: catalog.id, courseTitle: catalog.title, data: catalog.data, customOnly: catalog.customOnly };
     validateSettings(scope, state.settings);
@@ -42,13 +44,13 @@ export async function POST(request: Request) {
     const summaryJson = serializeSummary(state);
     await db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,state,summary_json,updated_at)
       VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-      .bind(id, user.userId, catalog.id, build.title, status, serialized, summaryJson, Date.now()).run();
+      .bind(id, user.userId, catalog.id, examTitle, status, serialized, summaryJson, Date.now()).run();
     const stored = await db().prepare("SELECT user_id,course,title,status,state FROM finals_custom_exams WHERE id=?")
       .bind(id).first<{ user_id: string; course: string; title: string; status: string; state: string }>();
-    if (!stored || stored.user_id !== user.userId || stored.course !== catalog.id || stored.title !== build.title ||
+    if (!stored || stored.user_id !== user.userId || stored.course !== catalog.id || stored.title !== examTitle ||
       stored.status !== status || stored.state !== serialized)
       throw new FinalsError("This guest draft conflicts with an existing saved exam.", 409);
-    return json({ acknowledgedIds: [build.id], exam: { id, title: build.title, course: catalog.id, status } }, 201);
+    return json({ acknowledgedIds: [build.id], exam: { id, title: examTitle, course: catalog.id, status } }, 201);
   } catch (error) {
     return errorResponse(error);
   }

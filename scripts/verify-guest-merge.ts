@@ -9,15 +9,20 @@ import {
   computeRetryCooldownMs,
   computeRetryDelayMs,
   createGuestMergeRetryScheduler,
+  GUEST_DB_NAME,
   isGuestDraftContinuationExpired,
   isPermanentHttpStatus,
   isRetryableConflict,
   isTransientHttpStatus,
+  markLocalGuestDataEmpty,
+  markLocalGuestDataPresent,
   MAX_AUTO_RETRIES,
+  mightHaveLocalGuestData,
   parseRetryAfterMs,
   PermanentMergeError,
   postMergeJson,
   readBlockedFingerprint,
+  STUDY_DB_NAME,
   TransientMergeError,
   writeBlockedFingerprint,
 } from "../lib/finals/guest-merge";
@@ -275,18 +280,36 @@ assert.equal(computeRetryDelayMs(0, undefined), c0, "missing Retry-After falls b
     assert.equal(hasGuestTutorMarker(), false, "marker clears after successful import");
     assert.equal(sessionMem.getItem("p2-tutor-sync-checked"), "1", "session is marked checked after import");
 
-    // Non-retryable 409 (without Retry-After) still throws PermanentMergeError
+    // Non-retryable 409 (without Retry-After), e.g. Tutor Chat account limit, throws PermanentMergeError
+    // and preserves the guest tutor marker for manual retry once the student frees space.
+    clearGuestTutorMarker();
     noteGuestTutorActivity();
+    const limitMessage = "Tutor Chat account limit reached. Delete old threads, skills, or files before importing guest chats.";
     globalThis.fetch = (async () =>
-      new Response(JSON.stringify({ error: "Permanent conflict" }), { status: 409 })) as unknown as typeof fetch;
+      new Response(JSON.stringify({ error: limitMessage }), { status: 409 })) as unknown as typeof fetch;
     await assert.rejects(
-      () => syncGuestTutor({ force: true }),
+      () => syncGuestTutor(),
       (err: unknown) => {
         assert.ok(err instanceof PermanentMergeError, "409 without Retry-After must throw PermanentMergeError");
         assert.equal(err.status, 409);
+        assert.equal(err.message, limitMessage);
         return true;
       },
     );
+    assert.equal(hasGuestTutorMarker(), true, "marker must remain set after permanent 409 for manual retry");
+    assert.equal(sessionMem.getItem("p2-tutor-sync-checked"), null, "session must remain unchecked after permanent 409");
+
+    // Manual retry (force: true) after freeing space imports cleanly and clears the marker
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ status: "imported", threads: 1, skills: 0, imported: 1 }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      })) as unknown as typeof fetch;
+    const retried = await syncGuestTutor({ force: true });
+    assert.equal(retried.status, "imported");
+    assert.equal(retried.threads, 1);
+    assert.equal(hasGuestTutorMarker(), false, "marker clears after manual retry succeeds");
+    assert.equal(sessionMem.getItem("p2-tutor-sync-checked"), "1", "session is marked checked after manual retry succeeds");
   } finally {
     clearGuestTutorMarker();
     globalThis.fetch = prevFetch;
@@ -419,4 +442,86 @@ assert.ok(!catchBlock.includes("writeBlockedFingerprint"), "GuestMerge must neve
 
 assert.ok(!/reload/i.test(tutorSyncSrc), "tutorSync must not instruct students to reload on failure");
 
-console.log("Guest merge error classification, retryable 409, timer retry, TTL fingerprint, draft expiration, retry backoff, and inline banner checks passed.");
+// 12. Lightweight guest data presence probe (indexedDB.databases + localStorage fallback)
+{
+  const probeStorage = createMemoryStorage();
+  const emptyIdb = { databases: async () => [] };
+  const guestDbIdb = { databases: async () => [{ name: GUEST_DB_NAME, version: 6 }] };
+  const studyDbIdb = { databases: async () => [{ name: STUDY_DB_NAME, version: 1 }] };
+  const otherDbIdb = { databases: async () => [{ name: "unrelated-db", version: 1 }] };
+  const throwingIdb = { databases: async () => { throw new Error("SecurityError"); } };
+  const legacyIdb = {} as Pick<IDBFactory, "databases">;
+
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: emptyIdb }),
+    false,
+    "signed-in user with no markers and empty indexedDB skips guest-store",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: otherDbIdb }),
+    false,
+    "unrelated IndexedDB databases do not trigger guest-store",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: true, storage: probeStorage, indexedDB: emptyIdb }),
+    true,
+    "guest tutor marker triggers guest-store check",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: guestDbIdb }),
+    true,
+    "existing p2-finals-guest-v1 database triggers guest-store",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: studyDbIdb }),
+    true,
+    "existing finals-study-v1 database triggers guest-store",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: throwingIdb }),
+    true,
+    "failing indexedDB.databases() fails safe and triggers guest-store",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: legacyIdb }),
+    true,
+    "browsers without indexedDB.databases() fail safe when marker is unset",
+  );
+  markLocalGuestDataEmpty(probeStorage);
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: legacyIdb }),
+    false,
+    "browsers without indexedDB.databases() skip guest-store once verified empty",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: studyDbIdb }),
+    false,
+    "empty marker skips guest-store even when the shared signed-in finals-study-v1 database exists",
+  );
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: guestDbIdb }),
+    false,
+    "empty marker skips guest-store even when an empty p2-finals-guest-v1 database remains",
+  );
+  markLocalGuestDataPresent(probeStorage);
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: emptyIdb }),
+    true,
+    "explicit localStorage presence marker triggers guest-store",
+  );
+  markLocalGuestDataEmpty(probeStorage);
+  writeBlockedFingerprint(fpBase, probeStorage, t0);
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: emptyIdb, now: t0 + 1_000 }),
+    true,
+    "active blocked fingerprint triggers guest-store",
+  );
+  clearBlockedFingerprint(probeStorage);
+  assert.equal(
+    await mightHaveLocalGuestData({ hasTutorMarker: false, storage: probeStorage, indexedDB: null }),
+    false,
+    "missing indexedDB without markers skips guest-store",
+  );
+}
+
+console.log("Guest merge error classification, retryable 409, timer retry, TTL fingerprint, draft expiration, retry backoff, presence probe, and inline banner checks passed.");

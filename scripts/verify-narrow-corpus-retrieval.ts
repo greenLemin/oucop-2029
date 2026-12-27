@@ -309,7 +309,6 @@ const bundled = await build({
         corpusStatus,
         verifyTeachingQuote,
         questionTeachingPages,
-        verifiedPracticeKeySource,
         fetchDocumentPages,
         lecturePages,
         retrieveEvidence,
@@ -577,21 +576,7 @@ try {
   assert.equal(metrics.pageRowsReturned, 1, "questionTeachingPages must only fetch eligible keys");
   assert.ok(metrics.rpcCalls.includes("corpus_pages_by_keys"));
 
-  // 4. verifiedPracticeKeySource: keyed exam-key document query.
-  resetMetrics();
-  const verifiedKey = await corpus.verifiedPracticeKeySource(
-    pk.scope,
-    { version: "V1", question: "1", wantsKey: true },
-    "750 mg/day via Matzke method with 1-hour infusion",
-  );
-  assert.deepEqual(verifiedKey, {
-    documentId: "practice-v1-key",
-    page: 1,
-    label: "Practice Exam V1 Answer Key · p. 1",
-  });
-  assert.equal(metrics.pageRowsReturned, 1, "verifiedPracticeKeySource must fetch only the key document pages");
-
-  // 5. lecturePages: scoped to teaching docs in objective topics, excludes noncontent/exam/key in SQL, single revision lookup.
+  // 4. lecturePages: scoped to teaching docs in objective topics, excludes noncontent/exam/key in SQL, single revision lookup.
   resetMetrics();
   const lectures = await corpus.lecturePages(pk.scope, pk.scope.data.objectives, undefined, new AbortController().signal);
   assert.equal(lectures.revision, pk.revision);
