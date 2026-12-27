@@ -363,9 +363,9 @@
 .shortcutToggle {
   display: inline-flex;
   align-items: center;
-  gap: .3rem;
+  gap: .35rem;
   min-height: var(--target-min, 2.75rem);
-  padding: .25rem .55rem;
+  padding: .25rem .6rem;
   border: 1px solid var(--control-line);
   border-radius: var(--radius-xs);
   background: var(--surface);
@@ -375,6 +375,16 @@
   line-height: 1.2;
 }
 
+.shortcutToggle::before {
+  content: "";
+  width: .5rem;
+  height: .5rem;
+  border-radius: 999px;
+  border: 1.5px solid currentColor;
+  background: transparent;
+  flex-shrink: 0;
+}
+
 .shortcutToggle:hover {
   color: var(--ink);
   border-color: var(--line-strong);
@@ -382,14 +392,20 @@
 }
 
 .shortcutToggle[aria-pressed="true"] {
+  background: var(--accent-tint);
   color: var(--accent-ink);
-  border-color: var(--line-strong);
+  border-color: var(--accent-line);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
 }
 
-.shortcutToggle span:last-child {
-  font-family: var(--font-mono), ui-monospace, monospace;
-  font-size: .72rem;
-  font-variant-numeric: tabular-nums;
+.shortcutToggle[aria-pressed="true"]::before {
+  background: currentColor;
+}
+
+.shortcutToggle[aria-pressed="true"]:hover {
+  background: var(--accent-tint);
+  color: var(--accent-ink);
+  border-color: var(--accent-line);
 }
 
 .feedbackActions {
@@ -633,3 +649,150 @@
   .exam :global(.navigator summary .accordion-chevron) { display: none; }
   :global(.exam-mobile-submit[data-navigator-collapsed="true"]) { display: inline-flex; }
 }
+
+.labValuesButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: var(--target-min, 2.75rem);
+  padding: 0.4rem 0.85rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--accent-ink);
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.labValuesButton:hover {
+  background: var(--surface-subtle);
+  border-color: var(--accent-line);
+}
+
+.labValuesButtonActive {
+  background: var(--accent-tint);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+}
+
+.labValuesButton:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: var(--focus-ring-offset, 2px);
+}
+
+.submittedHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex: none;
+}
+
+.stemRoot {
+  position: relative;
+}
+
+.stemHighlight {
+  background: var(--highlight-bg);
+  color: var(--ink);
+  padding: 0.05em 0.16em;
+  border-radius: 3px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  cursor: pointer;
+}
+
+.highlightPopover {
+  position: absolute;
+  transform: translate(-50%, calc(-100% - 0.5rem));
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.35rem;
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow-float);
+  white-space: nowrap;
+}
+
+.highlightPopover[data-placement="below"] {
+  transform: translate(-50%, 0.5rem);
+}
+
+.highlightAction,
+.highlightRemove {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 2.25rem;
+  padding: 0.3rem 0.6rem;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.highlightAction {
+  color: var(--accent-ink);
+}
+
+.highlightRemove {
+  color: var(--muted);
+}
+
+.highlightAction:hover:not(:disabled),
+.highlightRemove:hover:not(:disabled) {
+  background: var(--surface-subtle);
+  color: var(--ink);
+}
+
+.highlightRemove:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.highlightAction:focus-visible,
+.highlightRemove:focus-visible {
+  outline: var(--focus-ring-width, 2px) solid var(--focus);
+  outline-offset: 1px;
+}
+
+.highlightDivider {
+  width: 1px;
+  height: 1.15rem;
+  background: var(--line-strong);
+}
+
+@media (min-width: 1024px) {
+  :global(.course-page):has(.exam[data-lab-drawer-open="true"]) {
+    max-width: min(86rem, 100%);
+    padding-right: calc(min(21.5rem, 34vw) + 1.5rem);
+  }
+}
+
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .exam[data-lab-drawer-open="true"] :global(.exam-grid) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .exam[data-lab-drawer-open="true"] :global(.navigator) {
+    grid-column: 1;
+    grid-row: 1;
+    position: static;
+  }
+
+  .exam[data-lab-drawer-open="true"] :global(.question-panel) {
+    grid-column: 1;
+    grid-row: 2;
+  }
+}
+

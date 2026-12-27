@@ -138,7 +138,19 @@ type ExamModule = {
     serverClock: { time: number; received: number };
     onExpire: () => void;
   }>;
-  QuestionStem: MemoExport & React.ComponentType<{ text: string }>;
+  QuestionStem: MemoExport & React.ComponentType<{
+    questionId: string;
+    text: string;
+    highlights?: Record<string, { start: number; end: number }[]>;
+    onAddHighlights: (
+      qid: string,
+      updates: { segmentKey: string; range: { start: number; end: number }; maxLength: number }[],
+    ) => void;
+    onRemoveHighlights: (
+      qid: string,
+      updates: { segmentKey: string; range: { start: number; end: number } }[],
+    ) => void;
+  }>;
   computeRemainingSeconds: (
     deadline: number,
     serverClock: { time: number; received: number },
@@ -664,7 +676,12 @@ try {
         null,
         `${activeMetrics.answeredCount}/${activeMetrics.unansweredCount}/${activeMetrics.flaggedCount}`,
       ),
-      createElement(examMod.QuestionStem, { text: attempt.questions[0]!.stem }),
+      createElement(examMod.QuestionStem, {
+        questionId: attempt.questions[0]!.id,
+        text: attempt.questions[0]!.stem,
+        onAddHighlights: () => {},
+        onRemoveHighlights: () => {},
+      }),
       createElement(
         "div",
         { className: "question-numbers" },
