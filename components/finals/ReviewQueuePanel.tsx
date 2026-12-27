@@ -240,10 +240,10 @@ export function ReviewQueuePanel({
               {visibleItems.length > 0 && (
                 <ul className="content-list">
                   {visibleItems.map((item, index) => {
-                    const canNote = item.missed || item.flagged;
                     const noteId = mistakeNoteId(item.id);
                     const noteItem = findMistakeNote(study.items, item.id).item;
                     const hasNote = hasMistakeNoteContent(noteItem);
+                    const canNote = item.missed || item.flagged || hasNote;
                     const noteOpen = canNote && Boolean(openNotes[noteId]);
                     const topicLabel = item.objectiveIds
                       .map((id) => objectives.find((objective) => objective.id === id)?.topic ?? id)
@@ -327,6 +327,7 @@ export function ReviewQueuePanel({
                             stem={item.stem}
                             study={study}
                             href={reviewAnswerHref(item)}
+                            objectiveIds={item.objectiveIds}
                             sourceHref={item.sourceHref}
                             sourceLabel={item.sourceLabel}
                           />

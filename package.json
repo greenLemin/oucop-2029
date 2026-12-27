@@ -67,6 +67,7 @@
     "verify:provider-transport": "tsx scripts/verify-provider-transport.ts",
     "verify:a11y-hooks": "npx tsx scripts/verify-a11y-hooks.ts",
     "verify:clarity-desk": "npx tsx scripts/verify-clarity-desk.ts",
+    "verify:mistake-notes": "npx tsx scripts/verify-mistake-notes.ts",
     "verify:guest-ai-observer": "npx tsx scripts/verify-guest-ai-observer.ts",
     "verify:finals": "npx tsx scripts/verify-finals.ts"
   },

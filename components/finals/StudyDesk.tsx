@@ -6,9 +6,18 @@ import { safeStudyLink } from '@/lib/finals/study-items';
 import { parseCoursePdfHref } from '@/lib/finals/links';
 import {
   MISTAKE_ERROR_CATEGORIES,
+  MISTAKE_FILTER_ALL,
+  MISTAKE_FILTER_UNCATEGORIZED,
+  countMistakeCategories,
   findMistakeNote,
   listMistakeNotes,
   mistakeNoteId,
+  resolveMistakeCategoryBucket,
+  resolveMistakeNoteHref,
+  sanitizeObjectiveIds,
+  sanitizeStudyHref,
+  sanitizeStudySources,
+  type MistakeCategoryFilter,
 } from '@/lib/finals/mistake-notes';
 import { nextReview, planSteps, studyPriorities, type Coverage, type StudySignal } from '@/lib/finals/study-plan';
 import { attemptLink } from './client';
@@ -119,6 +128,7 @@ export function MistakeNoteDrawer({
   study,
   href,
   sources,
+  objectiveIds,
   sourceHref,
   sourceLabel,
 }: {
@@ -128,6 +138,7 @@ export function MistakeNoteDrawer({
   study: StudyState;
   href?: string;
   sources?: { label: string; href: string }[];
+  objectiveIds?: string[];
   sourceHref?: string;
   sourceLabel?: string;
 }) {
@@ -190,14 +201,16 @@ export function MistakeNoteDrawer({
   }, []);
 
   const buildNextItem = (body: string, category: string | undefined): StudyItem => {
-    const safeSources = sources?.filter(s => safeStudyLink(s.href));
-    const resolvedSources =
-      safeSources && safeSources.length > 0
-        ? safeSources
-        : sourceHref && safeStudyLink(sourceHref)
+    const resolvedSources = sanitizeStudySources(
+      sources?.length
+        ? sources
+        : sourceHref
           ? [{ label: sourceLabel || 'Source', href: sourceHref }]
-          : note?.sources;
-    const resolvedHref = href && safeStudyLink(href) ? href : note?.href;
+          : note?.sources,
+    );
+    const resolvedHref = sanitizeStudyHref(href) ?? sanitizeStudyHref(note?.href);
+    const resolvedObjectiveIds =
+      sanitizeObjectiveIds(objectiveIds) ?? sanitizeObjectiveIds(note?.objectiveIds);
 
     return {
       ...note,
@@ -208,6 +221,7 @@ export function MistakeNoteDrawer({
       category,
       sources: resolvedSources,
       href: resolvedHref,
+      objectiveIds: resolvedObjectiveIds,
       updatedAt: timestamp(),
     };
   };
@@ -354,7 +368,7 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [printId, setPrintId] = useState<string | null>(null);
-  const [noteFilter, setNoteFilter] = useState<string>('all');
+  const [noteFilter, setNoteFilter] = useState<MistakeCategoryFilter>(MISTAKE_FILTER_ALL);
   const [editingNoteQuestionId, setEditingNoteQuestionId] = useState<string | null>(null);
   const [noteCategoryDraft, setNoteCategoryDraft] = useState('');
   const [noteBodyDraft, setNoteBodyDraft] = useState('');
@@ -365,32 +379,37 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
     () => new Map(misses.map(miss => [miss.id, miss])),
     [misses],
   );
-  const noteCategoryCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const entry of mistakeNotes) {
-      const cat = entry.item.category?.trim();
-      if (cat) counts.set(cat, (counts.get(cat) ?? 0) + 1);
-    }
-    const ordered: Array<[string, number]> = [];
-    for (const cat of MISTAKE_ERROR_CATEGORIES) {
-      const count = counts.get(cat);
-      if (count) ordered.push([cat, count]);
-    }
-    const extras = [...counts.entries()]
-      .filter(([cat]) => !(MISTAKE_ERROR_CATEGORIES as readonly string[]).includes(cat))
-      .sort(([a], [b]) => a.localeCompare(b));
-    return [...ordered, ...extras];
-  }, [mistakeNotes]);
-  const activeNoteFilter =
-    noteFilter === 'all' || noteCategoryCounts.some(([cat]) => cat === noteFilter)
-      ? noteFilter
-      : 'all';
+  const mistakeCounts = useMemo(
+    () => countMistakeCategories(mistakeNotes.map(entry => entry.item)),
+    [mistakeNotes],
+  );
+  const effectiveNoteFilter: MistakeCategoryFilter =
+    noteFilter === MISTAKE_FILTER_UNCATEGORIZED && mistakeCounts.uncategorized === 0
+      ? MISTAKE_FILTER_ALL
+      : noteFilter;
+  const noteFilterOptions: { value: MistakeCategoryFilter; label: string; count: number }[] = [
+    { value: MISTAKE_FILTER_ALL, label: MISTAKE_FILTER_ALL, count: mistakeCounts.all },
+    ...MISTAKE_ERROR_CATEGORIES.map(category => ({
+      value: category as MistakeCategoryFilter,
+      label: category,
+      count: mistakeCounts.byCategory[category],
+    })),
+    ...(mistakeCounts.uncategorized > 0
+      ? [{
+          value: MISTAKE_FILTER_UNCATEGORIZED as MistakeCategoryFilter,
+          label: MISTAKE_FILTER_UNCATEGORIZED,
+          count: mistakeCounts.uncategorized,
+        }]
+      : []),
+  ];
   const filteredMistakeNotes = useMemo(
     () =>
-      activeNoteFilter === 'all'
+      effectiveNoteFilter === MISTAKE_FILTER_ALL
         ? mistakeNotes
-        : mistakeNotes.filter(entry => entry.item.category?.trim() === activeNoteFilter),
-    [activeNoteFilter, mistakeNotes],
+        : mistakeNotes.filter(
+            entry => resolveMistakeCategoryBucket(entry.item.category) === effectiveNoteFilter,
+          ),
+    [effectiveNoteFilter, mistakeNotes],
   );
   const priorities = useMemo(
     () => studyPriorities(coverage, misses, confidence, clock || undefined),
@@ -456,7 +475,9 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
     return <a key={key} href={href} target="_blank" rel="noreferrer">{label}</a>;
   };
   const sources = (item: StudyItem) =>
-    item.sources?.map((source, index) => renderSourceLink(source.href, source.label, index));
+    sanitizeStudySources(item.sources)?.map((source, index) =>
+      renderSourceLink(source.href, source.label, index),
+    );
 
   return (
     <section className={`${styles.desk} ${printId ? styles.printing : ''}`} aria-label="Study desk">
@@ -674,23 +695,15 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
                   role="group"
                   aria-label="Filter mistake notes"
                 >
-                  <button
-                    type="button"
-                    className={styles.mistakeFilterChip}
-                    aria-pressed={activeNoteFilter === 'all'}
-                    onClick={() => setNoteFilter('all')}
-                  >
-                    All · {mistakeNotes.length}
-                  </button>
-                  {noteCategoryCounts.map(([category, count]) => (
+                  {noteFilterOptions.map(option => (
                     <button
-                      key={category}
+                      key={option.value}
                       type="button"
                       className={styles.mistakeFilterChip}
-                      aria-pressed={activeNoteFilter === category}
-                      onClick={() => setNoteFilter(category)}
+                      aria-pressed={effectiveNoteFilter === option.value}
+                      onClick={() => setNoteFilter(option.value)}
                     >
-                      {category} · {count}
+                      {option.label} · {option.count}
                     </button>
                   ))}
                 </div>
@@ -699,13 +712,15 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
                     const miss = missesByQuestionId.get(entry.questionId);
                     const isEditingNote = editingNoteQuestionId === entry.questionId;
                     const entrySources =
-                      entry.item.sources && entry.item.sources.length > 0
-                        ? entry.item.sources
-                        : miss?.sourceHref
-                          ? [{ label: miss.sourceLabel || 'Source', href: miss.sourceHref }]
-                          : [];
+                      sanitizeStudySources(
+                        entry.item.sources && entry.item.sources.length > 0
+                          ? entry.item.sources
+                          : miss?.sourceHref
+                            ? [{ label: miss.sourceLabel || 'Source', href: miss.sourceHref }]
+                            : [],
+                      ) ?? [];
                     const reviewHref =
-                      (entry.item.href && safeStudyLink(entry.item.href) ? entry.item.href : undefined) ??
+                      resolveMistakeNoteHref(course, entry.item) ??
                       (miss
                         ? attemptLink(course, miss.attemptId, { review: true }) +
                           '&question=' +
@@ -727,7 +742,9 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
                         </h3>
                         <div className={styles.mistakeMeta}>
                           {entry.item.category?.trim() && (
-                            <span className={styles.mistakeCategory}>{entry.item.category.trim()}</span>
+                            <span className={styles.mistakeCategory}>
+                              {resolveMistakeCategoryBucket(entry.item.category)}
+                            </span>
                           )}
                           {updatedDate && (
                             <span className={styles.mistakeDate}>Updated {updatedDate}</span>
@@ -774,8 +791,11 @@ export default function StudyDesk({ course, coverage, misses, study, hasDrills =
                                     title: entry.item.title || miss?.stem || `Question ${entry.questionId}`,
                                     category: noteCategoryDraft,
                                     body: noteBodyDraft,
-                                    sources: entrySources.length ? entrySources : entry.item.sources,
-                                    href: reviewHref ?? entry.item.href,
+                                    sources: sanitizeStudySources(
+                                      entrySources.length ? entrySources : entry.item.sources,
+                                    ),
+                                    href: sanitizeStudyHref(reviewHref ?? entry.item.href),
+                                    objectiveIds: sanitizeObjectiveIds(entry.item.objectiveIds),
                                     updatedAt: timestamp(),
                                   };
                                   if (save(nextItem)) {

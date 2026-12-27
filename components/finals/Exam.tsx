@@ -1587,6 +1587,7 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
     label: source.label,
     href: sourceLink(course, source),
   }));
+  const firstNoteSource = noteSources[0];
   const noteHref = attemptLink(course, attempt, { review: true }) + "&question=" + encodeURIComponent(question);
   const tone = review.correct ? "good" : review.response ? "wrong" : "caution";
   const Icon = review.correct ? CircleCheck : review.response ? CircleX : CircleAlert;
@@ -1645,6 +1646,9 @@ function Feedback({ guest, course, review, question, stem, attempt, tutor, study
           study={study}
           href={noteHref}
           sources={noteSources}
+          objectiveIds={review.objectiveIds}
+          sourceHref={firstNoteSource?.href}
+          sourceLabel={firstNoteSource?.label}
         />
       </div>
     )}

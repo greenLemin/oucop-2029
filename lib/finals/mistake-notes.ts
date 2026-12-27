@@ -1,4 +1,5 @@
-import type { StudyItem } from "./study-items";
+import { courseLink } from "./links";
+import { safeStudyLink, type StudyItem } from "./study-items";
 
 export const MISTAKE_NOTE_PREFIX = "mistake:";
 
@@ -205,4 +206,128 @@ export function listMistakeNotes(items: readonly StudyItem[]): MistakeNoteEntry[
       b.item.updatedAt - a.item.updatedAt || a.questionId.localeCompare(b.questionId),
   );
   return entries;
+}
+
+export const ERROR_CATEGORIES = MISTAKE_ERROR_CATEGORIES;
+export const MISTAKE_FILTER_ALL = "All" as const;
+export const MISTAKE_FILTER_UNCATEGORIZED = "Uncategorized" as const;
+export type MistakeCategoryFilter =
+  | typeof MISTAKE_FILTER_ALL
+  | (typeof MISTAKE_ERROR_CATEGORIES)[number]
+  | typeof MISTAKE_FILTER_UNCATEGORIZED;
+
+const ERROR_CATEGORY_SET = new Set<string>(MISTAKE_ERROR_CATEGORIES);
+const MAX_STUDY_LINK_LENGTH = 1900;
+const MAX_STUDY_SOURCES = 25;
+const MAX_SOURCE_LABEL_LENGTH = 800;
+const MAX_OBJECTIVE_IDS = 100;
+const MAX_OBJECTIVE_ID_LENGTH = 120;
+
+export function isActiveMistakeNote(item: StudyItem | undefined | null): item is StudyItem {
+  if (!item || item.deleted) return false;
+  if (item.kind !== "note") return false;
+  if (!item.id.startsWith(MISTAKE_NOTE_PREFIX)) return false;
+  return Boolean(item.body?.trim() || item.category?.trim());
+}
+
+export function getActiveMistakeNotes(items: StudyItem[]): StudyItem[] {
+  return items.filter(isActiveMistakeNote).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export function resolveMistakeCategoryBucket(
+  category?: string,
+): (typeof MISTAKE_ERROR_CATEGORIES)[number] | typeof MISTAKE_FILTER_UNCATEGORIZED {
+  const trimmed = category?.trim();
+  if (!trimmed) return MISTAKE_FILTER_UNCATEGORIZED;
+  if (ERROR_CATEGORY_SET.has(trimmed)) return trimmed as (typeof MISTAKE_ERROR_CATEGORIES)[number];
+  return "Other";
+}
+
+export type MistakeCategoryCounts = {
+  all: number;
+  byCategory: Record<(typeof MISTAKE_ERROR_CATEGORIES)[number], number>;
+  uncategorized: number;
+};
+
+export function countMistakeCategories(notes: readonly StudyItem[]): MistakeCategoryCounts {
+  const byCategory: Record<(typeof MISTAKE_ERROR_CATEGORIES)[number], number> = {
+    "Knowledge gap": 0,
+    "Misread question": 0,
+    Calculation: 0,
+    "Confused concepts": 0,
+    Other: 0,
+  };
+  let uncategorized = 0;
+  for (const note of notes) {
+    const bucket = resolveMistakeCategoryBucket(note.category);
+    if (bucket === MISTAKE_FILTER_UNCATEGORIZED) uncategorized += 1;
+    else byCategory[bucket] += 1;
+  }
+  return { all: notes.length, byCategory, uncategorized };
+}
+
+export function filterMistakeNotes<T extends StudyItem>(
+  notes: readonly T[],
+  filter: MistakeCategoryFilter,
+): T[] {
+  if (filter === MISTAKE_FILTER_ALL) return [...notes];
+  return notes.filter((note) => resolveMistakeCategoryBucket(note.category) === filter);
+}
+
+export function sanitizeStudyHref(href: string | undefined): string | undefined {
+  if (!href) return undefined;
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.length > MAX_STUDY_LINK_LENGTH) return undefined;
+  return safeStudyLink(trimmed) ? trimmed : undefined;
+}
+
+export function buildMistakeNoteHref(
+  course: string,
+  attemptId: string,
+  questionId: string,
+): string | undefined {
+  if (!course || !attemptId || !questionId) return undefined;
+  return sanitizeStudyHref(
+    courseLink(course) +
+      "?view=review&attempt=" +
+      encodeURIComponent(attemptId) +
+      "&question=" +
+      encodeURIComponent(questionId),
+  );
+}
+
+export function resolveMistakeNoteHref(
+  course: string,
+  item: Pick<StudyItem, "id" | "href">,
+): string | undefined {
+  const stored = sanitizeStudyHref(item.href);
+  if (stored) return stored;
+  const parsed = parseMistakeNoteId(item.id);
+  if (!parsed?.attemptId) return undefined;
+  return buildMistakeNoteHref(course, parsed.attemptId, parsed.questionId);
+}
+
+export function sanitizeStudySources(
+  sources: { label: string; href: string }[] | undefined,
+): { label: string; href: string }[] | undefined {
+  if (!sources?.length) return undefined;
+  const seen = new Set<string>();
+  const cleaned: { label: string; href: string }[] = [];
+  for (const source of sources) {
+    const safeHref = sanitizeStudyHref(source.href);
+    if (!safeHref || seen.has(safeHref)) continue;
+    seen.add(safeHref);
+    const label = (source.label || "Source").trim().slice(0, MAX_SOURCE_LABEL_LENGTH) || "Source";
+    cleaned.push({ label, href: safeHref });
+    if (cleaned.length >= MAX_STUDY_SOURCES) break;
+  }
+  return cleaned.length ? cleaned : undefined;
+}
+
+export function sanitizeObjectiveIds(objectiveIds: string[] | undefined): string[] | undefined {
+  if (!objectiveIds?.length) return undefined;
+  const cleaned = [...new Set(objectiveIds.map((id) => id.trim()).filter(Boolean))]
+    .map((id) => id.slice(0, MAX_OBJECTIVE_ID_LENGTH))
+    .slice(0, MAX_OBJECTIVE_IDS);
+  return cleaned.length ? cleaned : undefined;
 }
