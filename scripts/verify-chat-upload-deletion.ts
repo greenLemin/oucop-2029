@@ -217,7 +217,17 @@ const mockStudy = {
       throw err;
     }
     bucketState.events.push("db:batch");
-    return Promise.all(items.map((item) => item.all<T>()));
+    return Promise.all(
+      items.map((item) =>
+        "lockKey" in (item as unknown as Record<string, unknown>)
+          ? Promise.resolve({
+              results: [] as T[],
+              meta: { changes: 0 },
+              success: true,
+            })
+          : item.all<T>(),
+      ),
+    );
   },
 };
 
@@ -379,7 +389,7 @@ const { deleteThread } = await import("@/lib/chat/store");
 const { deleteAttachment, readAttachment, uploadAttachment } = await import(
   "@/lib/chat/files"
 );
-const { abortMultipartUploadIfExists, UPLOAD_LEASE_MS } = await import(
+const { abortMultipartUploadIfExists, completeMultipart, UPLOAD_LEASE_MS } = await import(
   "@/lib/chat/multipart"
 );
 const { uploadLeaseObjectKey } = await import("@/lib/chat/upload-lease");
@@ -1269,6 +1279,165 @@ for (const [idx, err] of missingErrors.entries()) {
       0,
       "successful GC retry removes retained thread upload session",
     );
+
+    // 11c. cleanupRejectedCompletion (HTTP 429 in completeMultipart) retains encoded deleting lease on abort failure, then GC retries it
+    warnings.length = 0;
+    resetBucketState();
+    const guestOwner = "tutor:c1:guest:g-reject-retry";
+    const guestThread = "thread-reject-retry";
+    const rejectNow = Date.now();
+    sqlite
+      .prepare(
+        "INSERT INTO chat_threads (id, owner_id, title, created_at, updated_at) VALUES (?, ?, 'Guest', ?, ?)",
+      )
+      .run(guestThread, guestOwner, rejectNow, rejectNow);
+    // Seed 5 ready attachments (GUEST_MAX_FILES = 5) so the 6th hits HTTP 429 in assertCompletionQuota
+    for (let i = 0; i < 5; i++) {
+      sqlite
+        .prepare(
+          "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, 'f.pdf', 'application/pdf', 128, ?, 'ready', ?)",
+        )
+        .run(`att-quota-fill-${i}`, guestThread, guestOwner, `guest-chat/g/${i}`, rejectNow);
+    }
+    const rejectedAttId = "att-rejected-abort-fail";
+    const rejectedKey = `guest-chat/g/${rejectedAttId}`;
+    const rejectedShardKey = `${rejectedKey}/vectors/qwen/0`;
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, 'over.pdf', 'application/pdf', 1024, ?, 'uploading', ?)",
+      )
+      .run(rejectedAttId, guestThread, guestOwner, rejectedKey, rejectNow);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_upload_sessions (attachment_id, upload_id, state, created_at, lease_token, lease_at) VALUES (?, ?, 'open', ?, NULL, NULL)",
+      )
+      .run(rejectedAttId, "up-rejected-abort-fail", rejectNow);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_upload_parts (attachment_id, part_number, etag) VALUES (?, 1, 'etag-1')",
+      )
+      .run(rejectedAttId);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachment_chunks (id, attachment_id, ordinal, content) VALUES ('c-rej', ?, 0, 'chunk')",
+      )
+      .run(rejectedAttId);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_vector_shards (id, attachment_id, object_key) VALUES ('s-rej', ?, ?)",
+      )
+      .run(rejectedAttId, rejectedShardKey);
+    bucketState.existingKeys.add(rejectedShardKey);
+    bucketState.abortBehavior = {
+      kind: "throw",
+      error: Object.assign(new Error("R2 abort 503"), { status: 503 }),
+    };
+
+    await expectStatus(
+      () => completeMultipart(guestThread, guestOwner, rejectedAttId, "guest"),
+      429,
+    );
+    assert.equal(attachmentExists(rejectedAttId), false, "rejected completion deletes attachment DB row");
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS n FROM chat_upload_parts WHERE attachment_id=?").get(rejectedAttId)?.n,
+      0,
+      "rejected completion deletes upload parts",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS n FROM chat_attachment_chunks WHERE attachment_id=?").get(rejectedAttId)?.n,
+      0,
+      "rejected completion deletes attachment chunks",
+    );
+    assert.equal(
+      sqlite.prepare("SELECT COUNT(*) AS n FROM chat_vector_shards WHERE attachment_id=?").get(rejectedAttId)?.n,
+      0,
+      "rejected completion deletes vector shard rows",
+    );
+    assert.ok(bucketState.deleted.includes(rejectedKey), "rejected completion deletes primary object key");
+    assert.ok(bucketState.deleted.includes(rejectedShardKey), "rejected completion deletes shard object key");
+    assert.ok(
+      warnings.some((w) => w[0] === "chat_upload_rejected_multipart_abort_failed"),
+      "rejected completion logs multipart abort failure warning",
+    );
+
+    const retainedRejected = sqlite
+      .prepare(
+        "SELECT upload_id, state, lease_token, lease_at FROM chat_upload_sessions WHERE attachment_id=?",
+      )
+      .get(rejectedAttId) as {
+      upload_id: string;
+      state: string;
+      lease_token: string | null;
+      lease_at: number | null;
+    };
+    assert.ok(retainedRejected, "failed abort in cleanupRejectedCompletion retains upload session row");
+    assert.equal(retainedRejected.upload_id, "up-rejected-abort-fail");
+    assert.equal(retainedRejected.state, "deleting", "releaseUpload must not overwrite retained deleting lease");
+    assert.equal(uploadLeaseObjectKey(retainedRejected.lease_token), rejectedKey, "retained lease encodes objectKey");
+    assert.ok(typeof retainedRejected.lease_at === "number");
+    assert.equal(bucketState.aborted.length, 1, "cleanupRejectedCompletion attempted abort once");
+    bucketState.aborted.length = 0;
+
+    bucketState.abortBehavior = { kind: "ok" };
+    const futureRejectedNow = retainedRejected.lease_at + UPLOAD_LEASE_MS + 1000;
+    const gcRejected = await sweepAbandonedChatUploads(
+      mockStudy,
+      mockBucket,
+      futureRejectedNow,
+      false,
+      DEFAULT_STORAGE_GC_LIMITS,
+      logger,
+    );
+    assert.equal(gcRejected.sessionsAborted, 1);
+    assert.equal(gcRejected.sessionsDeleted, 1);
+    assert.deepEqual(bucketState.aborted, [
+      { key: rejectedKey, uploadId: "up-rejected-abort-fail" },
+    ]);
+    assert.equal(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM chat_upload_sessions WHERE attachment_id=?")
+        .get(rejectedAttId)?.n,
+      0,
+      "GC retry removes retained rejected-completion session after abort succeeds",
+    );
+
+    // 11d. cleanupRejectedCompletion deletes upload session immediately when R2 abort succeeds
+    warnings.length = 0;
+    resetBucketState();
+    const rejectedOkId = "att-rejected-abort-ok";
+    const rejectedOkKey = `guest-chat/g/${rejectedOkId}`;
+    sqlite
+      .prepare(
+        "INSERT INTO chat_attachments (id, thread_id, user_id, name, mime_type, size, object_key, status, created_at) VALUES (?, ?, ?, 'over2.pdf', 'application/pdf', 1024, ?, 'uploading', ?)",
+      )
+      .run(rejectedOkId, guestThread, guestOwner, rejectedOkKey, rejectNow);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_upload_sessions (attachment_id, upload_id, state, created_at, lease_token, lease_at) VALUES (?, ?, 'open', ?, NULL, NULL)",
+      )
+      .run(rejectedOkId, "up-rejected-abort-ok", rejectNow);
+    sqlite
+      .prepare(
+        "INSERT INTO chat_upload_parts (attachment_id, part_number, etag) VALUES (?, 1, 'etag-1')",
+      )
+      .run(rejectedOkId);
+
+    await expectStatus(
+      () => completeMultipart(guestThread, guestOwner, rejectedOkId, "guest"),
+      429,
+    );
+    assert.equal(attachmentExists(rejectedOkId), false);
+    assert.deepEqual(bucketState.aborted, [
+      { key: rejectedOkKey, uploadId: "up-rejected-abort-ok" },
+    ]);
+    assert.equal(
+      sqlite
+        .prepare("SELECT COUNT(*) AS n FROM chat_upload_sessions WHERE attachment_id=?")
+        .get(rejectedOkId)?.n,
+      0,
+      "successful abort in cleanupRejectedCompletion deletes upload session immediately",
+    );
+    assert.equal(warnings.length, 0);
   } finally {
     console.warn = origWarn;
   }

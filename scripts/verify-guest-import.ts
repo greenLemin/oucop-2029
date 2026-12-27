@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { register } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { gradeAnswer } from "../lib/finals/answers";
 
 register("./verify-guest-import-hooks.mjs", import.meta.url);
 const { applyQuestionCorrections, originalRevision } = await import("../lib/finals/question-grading");
+const { importGuestDrillRecords } = await import("../lib/finals/guest-drill-import");
+const { drillPool, findCourse } = await import("../lib/finals/catalog");
+const { SUBREQUEST_TARGET } = await import("../lib/subrequest-budget");
 import { isSameGuestDrill, type GuestDrillIdentity, type StoredGuestDrill } from "../lib/finals/guest-drill-contract";
 import { guestAttemptId, isSameGuestAttempt } from "../lib/finals/guest-import-contract";
 import { canonicalJson, stableUuidV5 } from "../lib/finals/guest-import-utils";
@@ -327,4 +331,408 @@ assert.deepEqual(recordedStatements[1].values, [
 ]);
 assert.deepEqual(recordedStatements[2].values, recordedStatements[1].values);
 
-console.log("Guest import idempotency, shared helper, and built-in repair checks passed.");
+// Batched guest drill import subrequest-budget and edge-case verification
+{
+  const sqlite = new DatabaseSync(":memory:");
+  for (const file of readdirSync(new URL("../drizzle/", import.meta.url)).filter((name) => name.endsWith(".sql")).sort()) {
+    const sql = readFileSync(new URL("../drizzle/" + file, import.meta.url), "utf8");
+    for (const statement of sql.split("--> statement-breakpoint").map((part) => part.trim()).filter(Boolean)) {
+      sqlite.exec(statement);
+    }
+  }
+
+  let dbSubrequests = 0;
+  const runSql = (sql: string, values: unknown[]) => {
+    const stmt = sqlite.prepare(sql);
+    const bound = values.map((v) => (v === undefined ? null : v)) as import("node:sqlite").SQLInputValue[];
+    if (/^(select|with)\b/i.test(sql.trim()) || /\breturning\b/i.test(sql)) {
+      const results = stmt.all(...bound);
+      return { results, meta: { changes: results.length }, success: true };
+    }
+    const info = stmt.run(...bound);
+    return { results: [], meta: { changes: Number(info.changes ?? 0) }, success: true };
+  };
+
+  class MockStatement {
+    constructor(readonly sql: string, readonly values: unknown[] = []) {}
+    bind(...args: unknown[]) {
+      return new MockStatement(this.sql, args);
+    }
+    async all() {
+      dbSubrequests += 1;
+      return runSql(this.sql, this.values);
+    }
+    async run() {
+      return this.all();
+    }
+    async first(column?: string) {
+      const row = (await this.all()).results[0] as Record<string, unknown> | undefined;
+      return column ? (row?.[column] ?? null) : (row ?? null);
+    }
+  }
+
+  const countedDb = {
+    prepare(sql: string) {
+      return new MockStatement(sql);
+    },
+    async batch(items: MockStatement[]) {
+      if (!items.length) return [];
+      dbSubrequests += 1;
+      sqlite.exec("BEGIN");
+      try {
+        const out = items.map((item) => runSql(item.sql, item.values));
+        sqlite.exec("COMMIT");
+        return out;
+      } catch (error) {
+        sqlite.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+
+  const templates = JSON.parse(readFileSync(new URL("../data/calculation-templates.json", import.meta.url), "utf8")) as Array<{
+    id: string;
+    courseId: string;
+    objectiveIds: string[];
+  }>;
+  const pkQuestions = drillPool(findCourse("pharmacokinetics")!.data).filter(
+    (q) => q.answer && !q.fields?.length,
+  );
+  const ppQuestions = drillPool(findCourse("pharmacy-practice-iii")!.data).filter(
+    (q) => q.answer && !q.fields?.length,
+  );
+  const pkTemplate = templates.find((t) => t.id === "vancomycin-continuous-auc" && t.courseId === "pharmacokinetics");
+  assert.ok(pkQuestions.length >= 20, "need at least 20 pharmacokinetics MC questions");
+  assert.ok(ppQuestions.length >= 10, "need at least 10 pharmacy-practice-iii MC questions");
+  assert.ok(pkTemplate, "need vancomycin-continuous-auc template");
+
+  const globalTarget = globalThis as Record<string, unknown>;
+  globalTarget.__verifyGuestImportDb = countedDb;
+  try {
+    const batchUser = "budget-alice";
+    const now = Date.now();
+    const correctedQ = pkQuestions[0];
+    const correctedAnswer = correctedQ.answer === "A" ? "B" : "A";
+    const correctionId = crypto.randomUUID();
+    sqlite.prepare(`INSERT INTO finals_question_corrections
+      (id,course,subject,question_id,previous_revision,report_id,prior,revision,proofs,created_at)
+      VALUES (?,'pharmacokinetics',?,?,'original',NULL,?,?, '[]',?)`).run(
+      correctionId,
+      batchUser,
+      correctedQ.id,
+      JSON.stringify({ answer: correctedQ.answer, rationale: correctedQ.rationale, sources: correctedQ.sources }),
+      JSON.stringify({ answer: correctedAnswer, rationale: "Corrected rationale", sources: [] }),
+      now - 10_000,
+    );
+
+    // 1. 20-record mixed catalog + calculation batch across 2 courses (submitted & unsubmitted).
+    const mixedRecords = [];
+    for (let i = 0; i < 20; i++) {
+      const id = crypto.randomUUID();
+      if (i < 10) {
+        const q = pkQuestions[i];
+        const submitted = i % 2 === 0;
+        const answer = i === 0 ? correctedAnswer : q.answer;
+        mixedRecords.push({
+          id,
+          course: "pharmacokinetics",
+          kind: "catalog" as const,
+          title: `PK Drill ${i}`,
+          mode: "study" as const,
+          createdAt: now - 5_000 + i,
+          updatedAt: now - 4_000 + i,
+          deadline: null,
+          submittedAt: submitted ? now - 4_000 + i : null,
+          questionIds: [q.id],
+          answers: { [q.id]: answer },
+          flags: [],
+          checked: [q.id],
+          cursor: 0,
+        });
+      } else if (i < 15) {
+        const q = ppQuestions[i - 10];
+        mixedRecords.push({
+          id,
+          course: "pharmacy-practice-iii",
+          kind: "catalog" as const,
+          title: `PP Drill ${i}`,
+          mode: "study" as const,
+          createdAt: now - 5_000 + i,
+          updatedAt: now - 4_000 + i,
+          deadline: null,
+          submittedAt: now - 4_000 + i,
+          questionIds: [q.id],
+          answers: { [q.id]: q.answer },
+          flags: [],
+          checked: [q.id],
+          cursor: 0,
+        });
+      } else {
+        const calcId = `custom-${crypto.randomUUID()}`;
+        mixedRecords.push({
+          id,
+          course: "pharmacokinetics",
+          kind: "calculation" as const,
+          title: `Calc Drill ${i}`,
+          mode: "study" as const,
+          createdAt: now - 5_000 + i,
+          updatedAt: now - 4_000 + i,
+          deadline: null,
+          submittedAt: i % 2 === 0 ? now - 4_000 + i : null,
+          calculations: [{ id: calcId, templateId: pkTemplate.id, inputs: { steadyConc: 16 }, objectiveIds: pkTemplate.objectiveIds }],
+          answers: { [calcId]: { result: "384.0" } },
+          flags: [],
+          checked: [calcId],
+          cursor: 0,
+        });
+      }
+    }
+
+    dbSubrequests = 0;
+    const mixedResult = await importGuestDrillRecords(batchUser, { version: 1, records: mixedRecords });
+    assert.equal(mixedResult.acknowledgedIds.length, 20, "all 20 mixed catalog/calculation drills must be acknowledged");
+    assert.ok(
+      dbSubrequests <= 4 && dbSubrequests < SUBREQUEST_TARGET,
+      `20-drill mixed catalog/calculation batch used ${dbSubrequests} DB subrequests (expected <= 4, target < ${SUBREQUEST_TARGET})`,
+    );
+    const correctedTargetId = await guestAttemptId(batchUser, mixedRecords[0].id);
+    const correctedStored = sqlite.prepare("SELECT score, state FROM finals_attempts WHERE id=?").get(correctedTargetId) as {
+      score: number;
+      state: string;
+    };
+    assert.equal(correctedStored.score, 1, "active course correction must be applied when grading submitted drills");
+    assert.equal(JSON.parse(correctedStored.state).gradingRevisions[correctedQ.id], correctionId);
+
+    // 2. 20-record review batch referencing 15 unique sources per drill (derivedId, raw fallback,
+    //    derivedId precedence over raw sourceId, and custom-exam-backed sources without snapshot).
+    const insertAttempt = sqlite.prepare(`INSERT INTO finals_attempts
+      (id,user_id,course,version,custom_exam_id,title,mode,created_at,updated_at,deadline,submitted_at,score,revision,state,review_synced)
+      VALUES (?,?,?,?,?,?,?, ?,?,NULL,?,1,0,?,1)`);
+    const insertCustomExam = sqlite.prepare(`INSERT INTO finals_custom_exams
+      (id,user_id,course,title,status,state,updated_at,revision,lease,lease_until)
+      VALUES (?,?,?,?,'ready',?,?,0,NULL,0)`);
+
+    // Create 15 PK sources:
+    //   0..11: derivedId-stored snapshot sources
+    //   12: raw sourceId legacy fallback source
+    //   13: BOTH derivedId and raw sourceId exist -> derivedId MUST win
+    //   14: custom-exam-backed source WITHOUT state.snapshot
+    const pkSourceIds: string[] = [];
+    const pkSourceQuestionIds: string[] = [];
+    for (let s = 0; s < 15; s++) {
+      const sourceId = crypto.randomUUID();
+      const derivedId = await guestAttemptId(batchUser, sourceId);
+      const q = pkQuestions[s];
+      pkSourceIds.push(sourceId);
+      pkSourceQuestionIds.push(q.id);
+      const qSnapshot = { ...q, number: 1 };
+      const attemptState: AttemptState = {
+        questionIds: [q.id],
+        answers: { [q.id]: q.answer! },
+        flags: [],
+        checked: [q.id],
+        cursor: 0,
+        requiredFields: { [q.id]: [] },
+        snapshot: [qSnapshot],
+      };
+      if (s < 12) {
+        insertAttempt.run(derivedId, batchUser, "pharmacokinetics", null, null, `Src ${s}`, "study", now - 20_000, now - 19_000, now - 19_000, JSON.stringify(attemptState));
+      } else if (s === 12) {
+        insertAttempt.run(sourceId, batchUser, "pharmacokinetics", null, null, "Raw Fallback Src", "study", now - 20_000, now - 19_000, now - 19_000, JSON.stringify(attemptState));
+      } else if (s === 13) {
+        // derivedId has stem marker "DERIVED-PRECEDENCE", raw sourceId has "RAW-LOSER"
+        const derivedState: AttemptState = { ...attemptState, snapshot: [{ ...qSnapshot, stem: "DERIVED-PRECEDENCE" }] };
+        const rawState: AttemptState = { ...attemptState, snapshot: [{ ...qSnapshot, stem: "RAW-LOSER" }] };
+        insertAttempt.run(derivedId, batchUser, "pharmacokinetics", null, null, "Derived Winner", "study", now - 20_000, now - 19_000, now - 19_000, JSON.stringify(derivedState));
+        insertAttempt.run(sourceId, batchUser, "pharmacokinetics", null, null, "Raw Loser", "study", now - 20_000, now - 19_000, now - 19_000, JSON.stringify(rawState));
+      } else {
+        const customExamId = crypto.randomUUID();
+        const customQ: Question = {
+          id: `custom-${crypto.randomUUID()}`,
+          number: 1,
+          stem: "Custom exam batched review question",
+          options: ["Option A", "Option B", "Option C", "Option D"],
+          answer: "B",
+          rationale: "Custom rationale",
+          objectiveIds: [],
+          sources: [],
+        };
+        pkSourceQuestionIds[s] = customQ.id;
+        insertCustomExam.run(
+          customExamId,
+          batchUser,
+          "pharmacokinetics",
+          "Custom Exam Source",
+          JSON.stringify({ settings: {}, questions: [customQ], stalls: 0, issue: null }),
+          now - 24_000,
+        );
+        const customAttemptState: AttemptState = {
+          questionIds: [customQ.id],
+          answers: { [customQ.id]: "B" },
+          flags: [],
+          checked: [customQ.id],
+          cursor: 0,
+          requiredFields: { [customQ.id]: [] },
+        };
+        insertAttempt.run(derivedId, batchUser, "pharmacokinetics", null, customExamId, "Custom Attempt", "study", now - 20_000, now - 19_000, now - 19_000, JSON.stringify(customAttemptState));
+      }
+    }
+
+    // Also add 5 pharmacy-practice-iii sources so the 20-record review batch spans multiple courses.
+    const ppSourceIds: string[] = [];
+    const ppSourceQuestionIds: string[] = [];
+    for (let s = 0; s < 5; s++) {
+      const sourceId = crypto.randomUUID();
+      const derivedId = await guestAttemptId(batchUser, sourceId);
+      const q = ppQuestions[s];
+      ppSourceIds.push(sourceId);
+      ppSourceQuestionIds.push(q.id);
+      const attemptState: AttemptState = {
+        questionIds: [q.id],
+        answers: { [q.id]: q.answer! },
+        flags: [],
+        checked: [q.id],
+        cursor: 0,
+        requiredFields: { [q.id]: [] },
+        snapshot: [{ ...q, number: 1 }],
+      };
+      insertAttempt.run(derivedId, batchUser, "pharmacy-practice-iii", null, null, `PP Src ${s}`, "study", now - 20_000, now - 19_000, now - 19_000, JSON.stringify(attemptState));
+    }
+
+    const reviewBatch = [];
+    for (let i = 0; i < 20; i++) {
+      const isPk = i < 15;
+      const sourceIds = isPk ? pkSourceIds : ppSourceIds;
+      const questionIds = isPk ? pkSourceQuestionIds : ppSourceQuestionIds;
+      const answers: Record<string, "A" | "B" | "C" | "D" | "E"> = {};
+      if (isPk) {
+        answers[pkSourceQuestionIds[0]] = correctedAnswer;
+        answers[pkSourceQuestionIds[14]] = "B";
+      } else {
+        answers[ppSourceQuestionIds[0]] = ppQuestions[0].answer!;
+      }
+      reviewBatch.push({
+        id: crypto.randomUUID(),
+        course: isPk ? "pharmacokinetics" : "pharmacy-practice-iii",
+        kind: "review" as const,
+        title: `Review Batch ${i}`,
+        mode: "study" as const,
+        createdAt: now - 3_000 + i,
+        updatedAt: now - 2_000 + i,
+        deadline: null,
+        submittedAt: i % 2 === 0 ? now - 2_000 + i : null,
+        questionIds,
+        reviewSources: sourceIds,
+        answers,
+        flags: [],
+        checked: [questionIds[0]],
+        cursor: 0,
+      });
+    }
+
+    dbSubrequests = 0;
+    const reviewResult = await importGuestDrillRecords(batchUser, { version: 1, records: reviewBatch });
+    assert.equal(reviewResult.acknowledgedIds.length, 20, "all 20 review drills must be acknowledged");
+    assert.ok(
+      dbSubrequests <= 6 && dbSubrequests < SUBREQUEST_TARGET,
+      `20-drill review batch (15 sources/drill + custom exam + 2 courses) used ${dbSubrequests} DB subrequests (expected <= 6, target < ${SUBREQUEST_TARGET})`,
+    );
+
+    // Verify derivedId precedence and correction application on both submitted (i=0) and unsubmitted (i=1) review drills.
+    for (const idx of [0, 1]) {
+      const target = await guestAttemptId(batchUser, reviewBatch[idx].id);
+      const stored = sqlite.prepare("SELECT score, state FROM finals_attempts WHERE id=?").get(target) as {
+        score: number | null;
+        state: string;
+      };
+      const parsedState = JSON.parse(stored.state) as AttemptState;
+      assert.equal(parsedState.snapshot?.[13]?.stem, "DERIVED-PRECEDENCE", "derivedId must take precedence over raw sourceId");
+      assert.equal(parsedState.snapshot?.[0]?.answer, correctedAnswer, "course correction must apply to snapshot for both submitted and unsubmitted review drills");
+      if (idx === 0) assert.equal(stored.score, 2);
+      else assert.equal(stored.score, null);
+    }
+
+    // 3. Unsubmitted derivedId must reject with 422 even when a submitted raw sourceId also exists.
+    const unsubmittedSourceId = crypto.randomUUID();
+    const unsubmittedDerivedId = await guestAttemptId(batchUser, unsubmittedSourceId);
+    const unsubQ = pkQuestions[1];
+    const unsubState: AttemptState = {
+      questionIds: [unsubQ.id],
+      answers: { [unsubQ.id]: unsubQ.answer! },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      requiredFields: { [unsubQ.id]: [] },
+      snapshot: [{ ...unsubQ, number: 1 }],
+    };
+    insertAttempt.run(unsubmittedDerivedId, batchUser, "pharmacokinetics", null, null, "Open Derived", "study", now - 20_000, now - 19_000, null, JSON.stringify(unsubState));
+    insertAttempt.run(unsubmittedSourceId, batchUser, "pharmacokinetics", null, null, "Submitted Raw", "study", now - 20_000, now - 19_000, now - 19_000, JSON.stringify(unsubState));
+    await assert.rejects(
+      () => importGuestDrillRecords(batchUser, {
+        version: 1,
+        records: [{
+          id: crypto.randomUUID(),
+          course: "pharmacokinetics",
+          kind: "review",
+          title: "Unsubmitted source review",
+          mode: "study",
+          createdAt: now - 1_000,
+          updatedAt: now - 500,
+          deadline: null,
+          submittedAt: now - 500,
+          questionIds: [unsubQ.id],
+          reviewSources: [unsubmittedSourceId],
+          answers: { [unsubQ.id]: unsubQ.answer! },
+          flags: [],
+          checked: [],
+          cursor: 0,
+        }],
+      }),
+      (error: unknown) => Boolean(error && typeof error === "object" && "status" in error && (error as { status: number }).status === 422),
+      "unsubmitted derivedId must reject with 422 instead of falling back to raw sourceId",
+    );
+
+    // 4. Partial acknowledgment on legacy conflict within a multi-record batch.
+    const conflictRecordId = crypto.randomUUID();
+    const okRecordId1 = crypto.randomUUID();
+    const okRecordId2 = crypto.randomUUID();
+    const conflictQ = pkQuestions[2];
+    const conflictState: AttemptState = {
+      questionIds: [conflictQ.id],
+      answers: { [conflictQ.id]: conflictQ.answer === "A" ? "B" : "A" },
+      flags: [],
+      checked: [],
+      cursor: 0,
+      requiredFields: { [conflictQ.id]: [] },
+    };
+    insertAttempt.run(conflictRecordId, batchUser, "pharmacokinetics", null, null, "Legacy Conflict", "study", now - 5_000, now - 4_000, now - 4_000, JSON.stringify(conflictState));
+    dbSubrequests = 0;
+    const partialRes = await importGuestDrillRecords(batchUser, {
+      version: 1,
+      records: [
+        {
+          id: okRecordId1, course: "pharmacokinetics", kind: "catalog", title: "OK 1", mode: "study",
+          createdAt: now - 5_000, updatedAt: now - 4_000, deadline: null, submittedAt: now - 4_000,
+          questionIds: [conflictQ.id], answers: { [conflictQ.id]: conflictQ.answer! }, flags: [], checked: [], cursor: 0,
+        },
+        {
+          id: conflictRecordId, course: "pharmacokinetics", kind: "catalog", title: "Legacy Conflict", mode: "study",
+          createdAt: now - 5_000, updatedAt: now - 4_000, deadline: null, submittedAt: now - 4_000,
+          questionIds: [conflictQ.id], answers: { [conflictQ.id]: conflictQ.answer! }, flags: [], checked: [], cursor: 0,
+        },
+        {
+          id: okRecordId2, course: "pharmacokinetics", kind: "catalog", title: "OK 2", mode: "study",
+          createdAt: now - 5_000, updatedAt: now - 4_000, deadline: null, submittedAt: now - 4_000,
+          questionIds: [conflictQ.id], answers: { [conflictQ.id]: conflictQ.answer! }, flags: [], checked: [], cursor: 0,
+        },
+      ],
+    });
+    assert.deepEqual(partialRes.acknowledgedIds, [okRecordId1, okRecordId2],
+      "legacy conflict must allow non-conflicting records in the same batch to be acknowledged");
+    assert.ok(dbSubrequests <= 4, `partial conflict batch used ${dbSubrequests} DB subrequests`);
+  } finally {
+    delete globalTarget.__verifyGuestImportDb;
+  }
+}
+
+console.log("Guest import idempotency, shared helper, built-in repair, and batched drill subrequest-budget checks passed.");

@@ -23,6 +23,13 @@ node scripts/migration/guest.mjs "$ORIGIN"
 
 Cloudflare binds `COURSE_PDFS` to the private bucket `course-pdfs`. Preserve dashboard variables with `keep_vars`. Keep credentials in Worker secrets and a gitignored, owner-readable `.dev.vars` for local work. Never expose the secret key to the browser.
 
+Because `wrangler.jsonc` does not declare R2 bucket lifecycle rules, configure an `AbortIncompleteMultipartUpload` lifecycle rule on `course-pdfs` (1-day retention window) as a storage backstop for uncommitted multipart uploads:
+
+```sh
+npx wrangler r2 bucket lifecycle add course-pdfs abort-incomplete-multipart --abort-multipart-days 1
+npx wrangler r2 bucket lifecycle list course-pdfs
+```
+
 | Name | Setting |
 | --- | --- |
 | SUPABASE_URL | https://yeixenfglbqgzbyxfsoe.supabase.co |
