@@ -509,8 +509,35 @@ try {
     const putMeta = (preserved.puts[0]?.options as { customMetadata?: Record<string, string> })?.customMetadata;
     assert.deepEqual(putMeta, { course, manifest, revision });
 
+    const headFailed = makeBucket(new Map());
+    let headFailedRpcCalls = 0;
+    globalFixture.__corpusFixture.bucket = {
+      ...headFailed.bucket,
+      head: async () => {
+        throw new Error("Simulated transient R2 head outage");
+      },
+    };
+    globalFixture.__corpusFixture.rpc = async () => {
+      headFailedRpcCalls += 1;
+      return { data: null, error: null };
+    };
+    await assert.rejects(() => importCorpus({ course, data }, request()), (error: unknown) =>
+      Boolean(
+        error &&
+        typeof error === "object" &&
+        "status" in error &&
+        (error as { status?: number }).status === 503 &&
+        (error as { message?: string }).message === "Course update failed.",
+      ),
+    );
+    assert.equal(headFailed.puts.length, 0, "transient r2.head failure must abort before r2.put");
+    assert.equal(headFailed.deletes.length, 0, "transient r2.head failure must not issue r2.delete");
+    assert.equal(headFailedRpcCalls, 0, "transient r2.head failure must abort before replace_corpus");
+    assert.ok(!headFailed.store.has(key));
+
     const created = makeBucket(new Map());
     globalFixture.__corpusFixture.bucket = created.bucket;
+    globalFixture.__corpusFixture.rpc = async () => ({ data: null, error: { message: "replace failed" } });
     await assert.rejects(() => importCorpus({ course, data }, request()));
     assert.deepEqual(created.deletes, [key], "rollback must delete a snapshot newly created by the failed import");
     assert.ok(!created.store.has(key));

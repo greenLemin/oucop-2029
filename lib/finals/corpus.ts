@@ -513,11 +513,11 @@ export async function importCorpus(scope: CorpusScope, request: Request) {
   const r2 = bucket();
   let createdSnapshot = false;
   if (r2) {
-    let existed = true;
+    let existed: boolean;
     try {
       existed = Boolean(await r2.head(key));
     } catch {
-      existed = true;
+      throw new FinalsError("Course update failed.", 503);
     }
     await r2.put(key, bytes, {
       httpMetadata: { contentType: "application/json" },
@@ -705,7 +705,7 @@ async function embeddings(input: string[], signal?: AbortSignal, timeoutMs = 25_
   const user=identity??{user:"index-service",pool:"diagnostic"};
   if(!config.OU_LITELLM_API_KEY?.trim()||config.FINALS_LIVE_AI==="false"||(timeoutMs<=10_000&&queryEmbeddingCooldownUntil>Date.now()))throw new EmbeddingError();
   const lease=await admitProviderCall(user);
-  try{return await requestEmbeddings(input,signal,timeoutMs)}finally{await settleCleanup(releaseProviderCall(lease))}
+  try{return await requestEmbeddings(input,signal,timeoutMs)}finally{await settleCleanup(()=>releaseProviderCall(lease))}
 }
 async function requestEmbeddings(input: string[], signal: AbortSignal|undefined, timeoutMs:number): Promise<EmbeddingResult> {
   signal?.throwIfAborted();

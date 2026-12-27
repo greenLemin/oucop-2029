@@ -1,5 +1,6 @@
 import { finalObjectives } from "./final-scope";
 import { featuredVersions } from "./premade";
+import { matchesDrillPool, type DrillPool, type DrillPoolItem, type DrillQuestionProgress } from "./drill-pool";
 import type { CourseData, Objective, Question } from "./types";
 import type { GuestReviewItem } from "./guest-store";
 
@@ -13,18 +14,119 @@ export function guestDrillPool(data: CourseData, versions: string[]) {
   return pool.filter((question) => question.objectiveIds.every((id) => active.has(id)));
 }
 
-export function selectGuestDrillQuestions(exams: Record<string, Question[]>, drills: Question[], objectives: Objective[], focus: string, reviewItems: GuestReviewItem[]) {
-  const relevant = new Set(objectives.filter(({ id, topic }) => focus === "mixed" || focus === id || focus === topic).map(({ id }) => id));
-  const reviewMap = new Map(reviewItems.map(({ question, missed }) => [question.id, missed]));
-  const unique = new Map<string, Question>();
-  for (const question of [...Object.values(exams).flat(), ...drills]) {
-    if (!question.objectiveIds.some((id) => relevant.has(id))) continue;
-    const key = question.stem.toLowerCase().replace(/\s+/g, " ").trim();
-    const prior = unique.get(key);
-    if (!prior || (reviewMap.get(question.id) ?? false) && !reviewMap.get(prior.id)) unique.set(key, question);
+export type GuestDrillOptions = {
+  pool?: DrillPool;
+  topics?: string[];
+  count?: number;
+  progress?: ReadonlyMap<string, DrillQuestionProgress>;
+};
+
+function buildGuestProgressMap(
+  reviewItems: GuestReviewItem[],
+  progress?: ReadonlyMap<string, DrillQuestionProgress>,
+): Map<string, DrillQuestionProgress> {
+  const map = new Map<string, DrillQuestionProgress>();
+  if (progress) {
+    for (const [id, entry] of progress.entries()) {
+      map.set(id, { ...entry });
+    }
   }
-  return [...unique.values()].map((question) => ({ question, rank: reviewMap.get(question.id) === true ? 0 : reviewMap.has(question.id) ? 2 : 1, tie: Math.random() }))
-    .sort((a, b) => a.rank - b.rank || a.tie - b.tie).slice(0, 10).map(({ question }) => question);
+  for (const item of reviewItems) {
+    const existing = map.get(item.question.id);
+    map.set(item.question.id, {
+      answered: existing ? existing.answered : true,
+      missed: existing ? existing.missed || item.missed : item.missed,
+      flagged: existing ? existing.flagged || item.flagged : item.flagged,
+    });
+  }
+  return map;
+}
+
+function deduplicateGuestQuestions(
+  questions: Question[],
+  progressMap: ReadonlyMap<string, DrillQuestionProgress>,
+) {
+  const unique = new Map<string, { question: Question; state: DrillQuestionProgress | undefined }>();
+  for (const question of questions) {
+    const key = question.stem.toLowerCase().replace(/\s+/g, " ").trim();
+    const state = progressMap.get(question.id);
+    const prior = unique.get(key);
+    if (!prior) {
+      unique.set(key, { question, state });
+      continue;
+    }
+    const mergedState: DrillQuestionProgress | undefined =
+      prior.state || state
+        ? {
+            answered: Boolean(prior.state?.answered || state?.answered),
+            missed: Boolean(prior.state?.missed || state?.missed),
+            flagged: Boolean(prior.state?.flagged || state?.flagged),
+          }
+        : undefined;
+    const preferCurrent = Boolean(state?.missed) && !prior.state?.missed;
+    unique.set(key, {
+      question: preferCurrent ? question : prior.question,
+      state: mergedState,
+    });
+  }
+  return [...unique.values()];
+}
+
+export function guestDrillPoolItems(
+  questions: Question[],
+  reviewItems: GuestReviewItem[],
+  progress?: ReadonlyMap<string, DrillQuestionProgress>,
+): DrillPoolItem[] {
+  const progressMap = buildGuestProgressMap(reviewItems, progress);
+  return deduplicateGuestQuestions(questions, progressMap).map(({ question, state }) => ({
+    objectiveIds: question.objectiveIds,
+    answered: Boolean(state?.answered),
+    missed: Boolean(state?.missed),
+    flagged: Boolean(state?.flagged),
+  }));
+}
+
+export function selectGuestDrillQuestions(
+  exams: Record<string, Question[]>,
+  drills: Question[],
+  objectives: Objective[],
+  focus: string,
+  reviewItems: GuestReviewItem[],
+  options?: GuestDrillOptions,
+) {
+  const pool = options?.pool ?? "all";
+  const count = Math.max(1, Math.min(40, options?.count ?? 10));
+  const topics = options?.topics?.length ? options.topics : undefined;
+  let relevant: Set<string> | null = null;
+  if (topics) {
+    const topicSet = new Set(topics);
+    relevant = new Set(
+      objectives
+        .filter(({ id, topic }) => topicSet.has(id) || topicSet.has(topic))
+        .map(({ id }) => id),
+    );
+  } else if (focus !== "mixed") {
+    relevant = new Set(
+      objectives
+        .filter(({ id, topic }) => focus === id || focus === topic)
+        .map(({ id }) => id),
+    );
+  }
+  const progressMap = buildGuestProgressMap(reviewItems, options?.progress);
+  const candidates = deduplicateGuestQuestions([...Object.values(exams).flat(), ...drills], progressMap).filter(
+    ({ question, state }) =>
+      (!relevant || question.objectiveIds.some((id) => relevant.has(id))) &&
+      matchesDrillPool(pool, state),
+  );
+  return candidates
+    .map(({ question, state }) => ({
+      question,
+      rank: state?.missed === true ? 0 : state?.answered ? 2 : 1,
+      tie: Math.random(),
+    }))
+    .sort((a, b) => a.rank - b.rank || a.tie - b.tie)
+    .slice(0, count)
+    .map(({ question }) => question);
 }
 
 export type GuestBank = { version: string; revision: string; questions: Question[] };

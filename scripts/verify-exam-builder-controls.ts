@@ -333,6 +333,11 @@ assert.equal(
   assert.match(controls, /previewTotal = previewNumericDraft\(totalDraft, boundedTotal, 1, safeLimit\)/);
   assert.match(controls, /max=\{previewTotal\}/);
   assert.match(controls, /estimateBuildTime\(previewTotal\)/);
+
+  // One-click question count presets (5, 10, 20, 40) filtered to safeLimit
+  assert.match(controls, /QUESTION_COUNT_PRESETS = \[5, 10, 20, 40\]/);
+  assert.match(controls, /QUESTION_COUNT_PRESETS\.filter\(\(preset\) => preset <= safeLimit\)/);
+  assert.match(controls, /aria-label="Question count presets"/);
 }
 
 // 8. previewNumericDraft parses valid integers, clamps to [min, max], and falls back cleanly

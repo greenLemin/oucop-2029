@@ -23,11 +23,11 @@ node scripts/migration/guest.mjs "$ORIGIN"
 
 Cloudflare binds `COURSE_PDFS` to the private bucket `course-pdfs`. Preserve dashboard variables with `keep_vars`. Keep credentials in Worker secrets and a gitignored, owner-readable `.dev.vars` for local work. Never expose the secret key to the browser.
 
-Because `wrangler.jsonc` does not declare R2 bucket lifecycle rules, configure an `AbortIncompleteMultipartUpload` lifecycle rule on `course-pdfs` (1-day retention window) as a storage backstop for uncommitted multipart uploads:
+Because `wrangler.jsonc` does not declare R2 bucket lifecycle rules, apply and verify the declarative 1-day `AbortIncompleteMultipartUpload` lifecycle policy in `r2-lifecycle.json` on `course-pdfs` as a storage backstop for uncommitted multipart uploads:
 
 ```sh
-npx wrangler r2 bucket lifecycle add course-pdfs abort-incomplete-multipart --abort-multipart-days 1
-npx wrangler r2 bucket lifecycle list course-pdfs
+npm run r2:lifecycle:apply
+npm run verify:r2-lifecycle -- --live
 ```
 
 | Name | Setting |
@@ -76,7 +76,8 @@ Supabase schema changes are tracked as forward-only SQL files in `supabase/migra
    DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/postgres" npm run verify:migrations:replay
    ```
    Or directly via `DATABASE_URL=... bash scripts/replay-supabase-migrations.sh`. Bootstraps the `extensions` schema and `anon`, `authenticated`, and `service_role` roles, then replays every file in `supabase/migrations/` in `LC_ALL=C` sorted order and verifies privileges for every public routine.
-3. **CI (`.github/workflows/supabase-migrations-ci.yml`):** Runs on every pull request and push to `main`. Executes `npm run verify:migrations`, `npm run verify:migrations:test`, and replays all migrations against a `pgvector/pgvector:pg17` service container. CI is an offline verification gate only; it has no production deploy or migration-push jobs and requires no Supabase or Cloudflare deployment secrets.
+3. **CI (`.github/workflows/supabase-migrations-ci.yml`):** Runs on every pull request and push to `main`. Executes `npm run verify:migrations`, `npm run verify:migrations:test`, and replays all migrations against a `pgvector/pgvector:pg17` service container. CI is an offline verification gate only and requires no Supabase or Cloudflare deployment secrets.
+4. **Production deploy & live schema parity gate (`.github/workflows/production-deploy.yml`):** Triggers on pushes to `main` touching `supabase/migrations/**` and on manual `workflow_dispatch` (supporting `dry_run_only` and `deploy_worker` inputs) with non-canceling concurrency. After offline lint and ephemeral replay pass, jobs scoped to the protected `production` GitHub Environment preview (`--dry-run --include-all`) and apply pending migrations (`--include-all`), reload the PostgREST schema cache (`NOTIFY pgrst, 'reload schema'`), verify live schema parity via `npm run verify:schema-parity` (migrations, RPC signatures, generated FTS columns, HNSW/GIN/`study.*` indexes, and `service_role`-only `EXECUTE` privileges), and gate Cloudflare Worker upload/promotion behind a passing parity check. Run initial catch-up migrations during a low-traffic window (or with `FINALS_MAINTENANCE` enabled) because `202612180012` regenerates `public.pages.search` and `202612180011` builds six partial HNSW indexes.
 
 For a fresh import, set `P2_EXPORT` to the original outputs directory containing the upchecks and final-mock-release exports. Retain the sibling public/finals/editions directory. Run these from the checkout root with Wrangler authenticated. The OCR step requires PyMuPDF and Tesseract with English data.
 

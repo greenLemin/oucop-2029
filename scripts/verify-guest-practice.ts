@@ -7,7 +7,7 @@ import { calculationDrill, calculationDrillCapabilities } from "../lib/finals/ca
 import { resolvePracticeCapabilities, resolvePracticeTool } from "../lib/finals/practice-capabilities";
 import { calculationObjectives } from "../lib/finals/custom-capabilities";
 import { finalObjectives } from "../lib/finals/final-scope";
-import { guestDrillPool, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
+import { guestDrillPool, guestDrillPoolItems, selectGuestDrillQuestions } from "../lib/finals/guest-practice";
 import { GuestReportSourceError, guestReportSourceSchema, resolveGuestReportSource } from "../lib/finals/guest-report-source";
 import {
   acknowledgeGuestAIImports,
@@ -309,6 +309,28 @@ assert.ok(calculationObjectives("pharmacy-practice-iii").includes("L2-LO4"), "Ph
   const dueAt7d = computeGuestReviewItems([missed, retry1, sameDay, retry2], new Set(), retry2.submittedAt! + 7 * day);
   assert.equal(dueAt7d.length, 1);
   assert.equal(dueAt7d[0].dueAt, retry2.submittedAt! + 7 * day);
+
+  // Third correct after 7-day due time passes advances to +14d
+  const retry3 = makeRecord("g-retry3", retry2.submittedAt! + 7 * day + 1000, true);
+  assert.deepEqual(computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3], new Set(), retry3.submittedAt! + 13 * day), [],
+    "third correct after 7d schedules 14 days out");
+  const dueAt14d = computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3], new Set(), retry3.submittedAt! + 14 * day);
+  assert.equal(dueAt14d.length, 1);
+  assert.equal(dueAt14d[0].dueAt, retry3.submittedAt! + 14 * day);
+
+  // Fourth correct after 14-day due time passes advances to +30d
+  const retry4 = makeRecord("g-retry4", retry3.submittedAt! + 14 * day + 1000, true);
+  assert.deepEqual(computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3, retry4], new Set(), retry4.submittedAt! + 29 * day), [],
+    "fourth correct after 14d schedules 30 days out");
+  const dueAt30d = computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3, retry4], new Set(), retry4.submittedAt! + 30 * day);
+  assert.equal(dueAt30d.length, 1);
+  assert.equal(dueAt30d[0].dueAt, retry4.submittedAt! + 30 * day);
+
+  // Fifth correct after 30-day due time stays capped at +30d
+  const retry5 = makeRecord("g-retry5", retry4.submittedAt! + 30 * day + 1000, true);
+  const dueAtCap30d = computeGuestReviewItems([missed, retry1, sameDay, retry2, retry3, retry4, retry5], new Set(), retry5.submittedAt! + 30 * day);
+  assert.equal(dueAtCap30d.length, 1);
+  assert.equal(dueAtCap30d[0].dueAt, retry5.submittedAt! + 30 * day);
 
   // Flag-only never-missed question keeps flag-only dueAt, does not inflate streak, and clears on unflag
   const flaggedCorrect1 = makeRecord("g-flag1", t0, true, [q.id]);
@@ -3332,6 +3354,72 @@ function pause() {
       afterDelete.review.some((row) => row.question.id === qBase.id && row.unsure),
       false,
       "deleted guest confidence entries are excluded from guestDashboard unsureIds",
+    );
+
+    // Qbank pool filters, multi-topic selection, count presets, and timed mode parity for guests
+    const pkTopics = [...new Set(course.data.objectives.map(({ topic }) => topic))].filter(
+      (topic) => selectGuestDrillQuestions({ V1: all }, [], course.data.objectives, topic, []).length > 0,
+    );
+    assert.ok(pkTopics.length >= 2, "PK has at least two drillable topics");
+    const [pkTopicA, pkTopicB] = pkTopics;
+    const pkTopicObjIds = new Set(
+      course.data.objectives.filter(({ topic }) => topic === pkTopicA || topic === pkTopicB).map(({ id }) => id),
+    );
+    const guestMulti = selectGuestDrillQuestions({ V1: all }, [], course.data.objectives, "mixed", [], {
+      pool: "all",
+      topics: [pkTopicA, pkTopicB],
+      count: 20,
+    });
+    assert.ok(guestMulti.length > 0 && guestMulti.length <= 20, "guest multi-topic drill honors count");
+    assert.ok(
+      guestMulti.every((q) => q.objectiveIds.some((id) => pkTopicObjIds.has(id))),
+      "guest multi-topic drill returns questions exclusively from selected topics",
+    );
+
+    const [qUnseen, qMissed, qFlagged] = all.slice(0, 3);
+    const guestProgress = new Map([
+      [qMissed.id, { answered: true, missed: true, flagged: false }],
+      [qFlagged.id, { answered: true, missed: false, flagged: true }],
+    ]);
+    assert.deepEqual(
+      selectGuestDrillQuestions({}, [qUnseen, qMissed, qFlagged], course.data.objectives, "mixed", [], {
+        pool: "unused",
+        progress: guestProgress,
+      }).map(({ id }) => id),
+      [qUnseen.id],
+      "guest Unused pool excludes answered items",
+    );
+    assert.deepEqual(
+      selectGuestDrillQuestions({}, [qUnseen, qMissed, qFlagged], course.data.objectives, "mixed", [], {
+        pool: "incorrect",
+        progress: guestProgress,
+      }).map(({ id }) => id),
+      [qMissed.id],
+      "guest Incorrect pool matches missed items",
+    );
+    assert.deepEqual(
+      selectGuestDrillQuestions({}, [qUnseen, qMissed, qFlagged], course.data.objectives, "mixed", [], {
+        pool: "flagged",
+        progress: guestProgress,
+      }).map(({ id }) => id),
+      [qFlagged.id],
+      "guest Flagged pool matches flagged items",
+    );
+    const guestPoolItems = guestDrillPoolItems([qUnseen, qMissed, qFlagged], [], guestProgress);
+    assert.equal(guestPoolItems.length, 3);
+    assert.equal(guestPoolItems.filter((item) => !item.answered).length, 1);
+
+    const timedGuestDrill = await startGuestDrill(
+      course.id,
+      "Incorrect drill · 2 topics",
+      [qMissed],
+      "catalog",
+      { mode: "exam", minutes: 30 },
+    );
+    assert.equal(timedGuestDrill.mode, "exam", "timed guest drill stores exam mode");
+    assert.ok(
+      timedGuestDrill.deadline !== null && timedGuestDrill.deadline > Date.now(),
+      "timed guest drill sets a non-null future deadline",
     );
   } finally {
     restoreIndexedDB();
