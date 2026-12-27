@@ -201,6 +201,28 @@ CREATE TABLE chat_capabilities (
   payload TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
+CREATE TABLE finals_guest_steps (
+  session_hash TEXT NOT NULL,
+  build_id TEXT NOT NULL,
+  step_id TEXT NOT NULL,
+  result_key TEXT,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (session_hash, build_id, step_id)
+);
+CREATE TABLE finals_question_reports (
+  id TEXT PRIMARY KEY NOT NULL,
+  status TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE finals_report_snapshots (
+  report_id TEXT PRIMARY KEY NOT NULL,
+  item TEXT NOT NULL
+);
+CREATE TABLE finals_report_proposals (
+  report_id TEXT PRIMARY KEY NOT NULL,
+  proposal TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
 CREATE INDEX chat_threads_quota_scope ON chat_threads (quota_tier, quota_account);
 CREATE INDEX chat_threads_quota_tier_updated ON chat_threads (quota_tier, updated_at);
 CREATE INDEX chat_skills_quota_scope ON chat_skills (quota_tier, quota_account);
@@ -212,6 +234,8 @@ CREATE INDEX chat_quizzes_owner ON chat_quizzes (owner_id);
 `;
 
 const studyBatchLog = [];
+let outboundRpcCount = 0;
+const importTutorThreadsLog = [];
 // Pin the mock rate-limit window for the lifetime of this ~10s test run so
 // bursts in PASS 1/16/17/24 do not spuriously reset when the wall clock
 // crosses a :00 minute boundary mid-burst.
@@ -406,6 +430,7 @@ function admitAiCall(params) {
 }
 
 const server = createServer(async (req, res) => {
+  outboundRpcCount += 1;
   const url = new URL(req.url, "http://127.0.0.1");
   if (url.pathname === "/auth/v1/user") {
     const auth = req.headers.authorization || "";
@@ -551,6 +576,197 @@ const server = createServer(async (req, res) => {
     res.end("null");
     return;
   }
+  if (url.pathname === "/rest/v1/rpc/sweep_expired_ai_admissions" && req.method === "POST") {
+    for await (const chunk of req) void chunk;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        finals_ai_admissions: 0,
+        finals_ai_active: 0,
+        finals_ai_rate_counters: 0,
+        finals_ai_calls: 0,
+        has_more: false,
+      }),
+    );
+    return;
+  }
+  if (url.pathname === "/rest/v1/rpc/import_tutor_threads" && req.method === "POST") {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    try {
+      const fromOwners = Array.isArray(body.p_from_owners) ? body.p_from_owners.map(String) : [];
+      const toOwners = Array.isArray(body.p_to_owners) ? body.p_to_owners.map(String) : [];
+      if (!fromOwners.length || fromOwners.length !== toOwners.length) {
+        throw new Error("Invalid tutor import owner mappings");
+      }
+      const accountScope = String(body.p_account_scope ?? "");
+      const activeRunCutoff = Number(body.p_active_run_cutoff);
+      const uploadCutoff = Number(body.p_upload_cutoff);
+      const limits = body.p_limits ?? {};
+      const slots = fromOwners.map(() => "?").join(",");
+      const lockKeys = ["quota:guest-chat", "quota:tutor-account"];
+
+      const activeAttachmentSql = `(
+        a.status != 'uploading'
+        OR EXISTS (
+          SELECT 1 FROM chat_upload_sessions s
+          WHERE s.attachment_id = a.id
+            AND ((s.state = 'open' AND s.created_at >= ?)
+              OR (s.state IN ('part','completing','deleting') AND s.lease_at >= ?))
+        )
+        OR (
+          NOT EXISTS (SELECT 1 FROM chat_upload_sessions s WHERE s.attachment_id = a.id)
+          AND a.created_at >= ?
+        )
+      )`;
+
+      const transcriptChars = (predicate, args) => {
+        const msg = sqlite.prepare(
+          `SELECT COALESCE(SUM(length(m.text)+length(m.payload)+length(COALESCE(m.citations,''))+length(COALESCE(m.usage,''))),0) AS c
+           FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${predicate}`,
+        ).get(...args).c;
+        const reasoning = sqlite.prepare(
+          `SELECT COALESCE(SUM(length(r.content)+length(r.summary)),0) AS c
+           FROM chat_message_reasoning r JOIN chat_messages m ON m.id=r.message_id
+           JOIN chat_threads t ON t.id=m.thread_id WHERE ${predicate}`,
+        ).get(...args).c;
+        const runs = sqlite.prepare(
+          `SELECT COALESCE(SUM(length(cr.payload)),0) AS c
+           FROM chat_runs cr JOIN chat_threads t ON t.id=cr.thread_id WHERE ${predicate}`,
+        ).get(...args).c;
+        const quizzes = sqlite.prepare(
+          `SELECT COALESCE(SUM(length(q.payload)),0) AS c
+           FROM chat_quizzes q JOIN chat_threads t ON t.id=q.thread_id WHERE ${predicate}`,
+        ).get(...args).c;
+        return Number(msg) + Number(reasoning) + Number(runs) + Number(quizzes);
+      };
+
+      let outcome;
+      sqlite.exec("BEGIN");
+      try {
+        const hasGuestData = sqlite.prepare(
+          `SELECT 1 AS found FROM chat_threads WHERE owner_id IN (${slots})
+           UNION ALL SELECT 1 FROM chat_skills WHERE owner_id IN (${slots}) LIMIT 1`,
+        ).get(...fromOwners, ...fromOwners);
+        if (!hasGuestData) {
+          outcome = { status: "empty", threads: 0, skills: 0, imported: 0 };
+        } else {
+          const busy = sqlite.prepare(
+            `SELECT 1 AS found FROM chat_threads
+             WHERE owner_id IN (${slots}) AND active_run_id IS NOT NULL AND updated_at > ? LIMIT 1`,
+          ).get(...fromOwners, activeRunCutoff);
+          if (busy) {
+            outcome = { status: "busy", threads: 0, skills: 0, imported: 0 };
+          } else {
+            const accountThreadPred = `((t.quota_tier = 'tutor-account' AND t.quota_account = ?) OR (t.quota_tier = 'guest' AND t.quota_account IN (${slots})))`;
+            const globalThreadPred = `(t.quota_tier = 'tutor-account' OR (t.quota_tier = 'guest' AND t.quota_account IN (${slots})))`;
+            const accountAttPred = `((a.quota_tier = 'tutor-account' AND a.quota_account = ?) OR (a.quota_tier = 'guest' AND a.quota_account IN (${slots})))`;
+            const globalAttPred = `(a.quota_tier = 'tutor-account' OR (a.quota_tier = 'guest' AND a.quota_account IN (${slots})))`;
+            const accountArgs = [accountScope, ...fromOwners];
+            const globalArgs = [...fromOwners];
+
+            const accountThreads = Number(sqlite.prepare(
+              `SELECT COUNT(*) AS c FROM chat_threads WHERE ((quota_tier = 'tutor-account' AND quota_account = ?) OR (quota_tier = 'guest' AND quota_account IN (${slots})))`,
+            ).get(...accountArgs).c);
+            const globalThreads = Number(sqlite.prepare(
+              `SELECT COUNT(*) AS c FROM chat_threads WHERE (quota_tier = 'tutor-account' OR (quota_tier = 'guest' AND quota_account IN (${slots})))`,
+            ).get(...globalArgs).c);
+            const accountSkills = Number(sqlite.prepare(
+              `SELECT COUNT(*) AS c FROM chat_skills WHERE ((quota_tier = 'tutor-account' AND quota_account = ?) OR (quota_tier = 'guest' AND quota_account IN (${slots})))`,
+            ).get(...accountArgs).c);
+            const globalSkills = Number(sqlite.prepare(
+              `SELECT COUNT(*) AS c FROM chat_skills WHERE (quota_tier = 'tutor-account' OR (quota_tier = 'guest' AND quota_account IN (${slots})))`,
+            ).get(...globalArgs).c);
+            const accountAtt = sqlite.prepare(
+              `SELECT COUNT(*) AS c, COALESCE(SUM(a.size),0) AS bytes FROM chat_attachments a WHERE ${accountAttPred} AND ${activeAttachmentSql}`,
+            ).get(...accountArgs, uploadCutoff, uploadCutoff, uploadCutoff);
+            const globalAtt = sqlite.prepare(
+              `SELECT COUNT(*) AS c, COALESCE(SUM(a.size),0) AS bytes FROM chat_attachments a WHERE ${globalAttPred} AND ${activeAttachmentSql}`,
+            ).get(...globalArgs, uploadCutoff, uploadCutoff, uploadCutoff);
+            const accountMessages = Number(sqlite.prepare(
+              `SELECT COUNT(*) AS c FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${accountThreadPred}`,
+            ).get(...accountArgs).c);
+            const accountTranscript = transcriptChars(accountThreadPred, accountArgs);
+            const globalMessages = Number(sqlite.prepare(
+              `SELECT COUNT(*) AS c FROM chat_messages m JOIN chat_threads t ON t.id=m.thread_id WHERE ${globalThreadPred}`,
+            ).get(...globalArgs).c);
+            const globalTranscript = transcriptChars(globalThreadPred, globalArgs);
+            const accountChunks = sqlite.prepare(
+              `SELECT COUNT(*) AS c, COALESCE(SUM(length(c.content)),0) AS chars
+               FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${accountAttPred}`,
+            ).get(...accountArgs);
+            const globalChunks = sqlite.prepare(
+              `SELECT COUNT(*) AS c, COALESCE(SUM(length(c.content)),0) AS chars
+               FROM chat_attachment_chunks c JOIN chat_attachments a ON a.id=c.attachment_id WHERE ${globalAttPred}`,
+            ).get(...globalArgs);
+
+            const exceeded =
+              accountThreads > Number(limits.max_threads) ||
+              globalThreads > Number(limits.max_global_threads) ||
+              accountSkills > Number(limits.max_skills) ||
+              globalSkills > Number(limits.max_global_skills) ||
+              Number(accountAtt.c) > Number(limits.max_files) ||
+              Number(accountAtt.bytes) > Number(limits.max_owner_bytes) ||
+              Number(globalAtt.c) > Number(limits.max_global_files) ||
+              Number(globalAtt.bytes) > Number(limits.max_global_bytes) ||
+              accountMessages > Number(limits.max_messages) ||
+              accountTranscript > Number(limits.max_transcript_chars) ||
+              globalMessages > Number(limits.max_global_messages) ||
+              globalTranscript > Number(limits.max_global_transcript_chars) ||
+              Number(accountChunks.c) > Number(limits.max_chunks) ||
+              Number(accountChunks.chars) > Number(limits.max_chunk_chars) ||
+              Number(globalChunks.c) > Number(limits.max_global_chunks) ||
+              Number(globalChunks.chars) > Number(limits.max_global_chunk_chars);
+
+            if (exceeded) {
+              outcome = { status: "quota_exceeded", threads: 0, skills: 0, imported: 0 };
+            } else {
+              let skills = 0;
+              for (let i = 0; i < fromOwners.length; i += 1) {
+                const info = sqlite.prepare(
+                  `UPDATE chat_skills SET owner_id=?, slug=CASE WHEN slug IN
+                     (SELECT slug FROM chat_skills WHERE owner_id=?) THEN 'g-' || id ELSE slug END
+                   WHERE owner_id=?`,
+                ).run(toOwners[i], toOwners[i], fromOwners[i]);
+                skills += Number(info.changes ?? 0);
+              }
+              const mapping = fromOwners.map(() => "WHEN ? THEN ?").join(" ");
+              const mappingArgs = fromOwners.flatMap((from, idx) => [from, toOwners[idx]]);
+              const threads = Number(sqlite.prepare(
+                `UPDATE chat_threads SET owner_id=CASE owner_id ${mapping} END WHERE owner_id IN (${slots})`,
+              ).run(...mappingArgs, ...fromOwners).changes ?? 0);
+              let other = 0;
+              for (const table of ["chat_runs", "chat_quizzes", "chat_quiz_attempts", "chat_checkpoints", "chat_attachments"]) {
+                const column = table === "chat_attachments" ? "user_id" : "owner_id";
+                other += Number(sqlite.prepare(
+                  `UPDATE ${table} SET ${column}=CASE ${column} ${mapping} END WHERE ${column} IN (${slots})`,
+                ).run(...mappingArgs, ...fromOwners).changes ?? 0);
+              }
+              const imported = threads + skills + other;
+              outcome = {
+                status: imported > 0 ? "imported" : "empty",
+                threads,
+                skills,
+                imported,
+              };
+            }
+          }
+        }
+        sqlite.exec("COMMIT");
+      } catch (innerError) {
+        sqlite.exec("ROLLBACK");
+        throw innerError;
+      }
+      importTutorThreadsLog.push({ lockKeys, status: outcome.status, fromOwners, toOwners });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(outcome));
+    } catch (error) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ message: error.message, code: "P0001" }));
+    }
+    return;
+  }
   if (url.pathname === "/rest/v1/rpc/course_question_bank" && req.method === "POST") {
     const chunks = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -625,6 +841,11 @@ const mf = new Miniflare(convertV4MiniflareOptions({
 }));
 
 const base = "http://localhost/api/finals/pharmacokinetics/tutor-chat";
+const runHourlyGc = async (worker = mf) => {
+  const fetcher = await worker.getWorker();
+  const res = await fetcher.scheduled({ cron: "0 * * * *" });
+  assert.equal(res.outcome, "ok", "hourly scheduled GC handler must succeed");
+};
 const jsonHeaders = (ip, cookie = "") => ({
   "Content-Type": "application/json",
   Origin: "http://localhost",
@@ -904,20 +1125,91 @@ try {
   assert.equal(q2AfterDel.status, 200, "deleting a guest attachment must reclaim global byte quota");
   console.log("PASS 5: atomic per-guest (15 MiB) and global guest byte quotas enforced and reclaimed on delete");
 
-  // 6. Expired guest thread cleanup (> 7 days old)
+  // 6. Expired guest threads (>7d) are excluded from quota immediately, live writes stay < 10 subrequests, and hourly cron purges them
   const expiredTs = Date.now() - 8 * 24 * 60 * 60 * 1000;
+  const staleUploadTs = Date.now() - 2 * 60 * 60 * 1000;
   sqlite.prepare("UPDATE chat_threads SET updated_at = ? WHERE id = ?").run(expiredTs, fileThreadId);
-  const triggerCleanup = await mf.dispatchFetch(`${base}/threads`, {
+
+  // Guest at GUEST_MAX_THREADS (3) whose threads are all expired can create a new thread immediately without waiting for cron
+  const expiredOwnerRow = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id = ?").get(threadIds[0]);
+  sqlite.prepare("UPDATE chat_threads SET updated_at = ? WHERE owner_id = ?").run(expiredTs, expiredOwnerRow.owner_id);
+
+  // Seed additional expired guest threads (5+ total) and stale uploads (5+ total)
+  const seedExpiredThread = sqlite.prepare(
+    "INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at) VALUES (?,?,?,?,?)",
+  );
+  const seedStaleAttachment = sqlite.prepare(
+    "INSERT INTO chat_attachments(id,thread_id,user_id,name,mime_type,size,object_key,status,extracted_text,created_at) VALUES (?,?,?,?,?,?,?,'uploading',NULL,?)",
+  );
+  const seededExpiredIds = [];
+  const seededStaleAttIds = [];
+  for (let i = 0; i < 6; i++) {
+    const tid = crypto.randomUUID();
+    const aid = crypto.randomUUID();
+    const owner = `tutor:pharmacokinetics:guest:seed-exp-${i}`;
+    seededExpiredIds.push(tid);
+    seededStaleAttIds.push(aid);
+    seedExpiredThread.run(tid, owner, `seeded-expired-${i}`, expiredTs, expiredTs);
+    seedStaleAttachment.run(aid, tid, owner, `seeded-stale-${i}.txt`, "text/plain", 1024, `guest-chat/seed-${i}/${aid}`, staleUploadTs);
+  }
+
+  const rpcBeforeThread = outboundRpcCount;
+  const freshThreadWhenExpired = await mf.dispatchFetch(`${base}/threads`, {
     method: "POST",
-    headers: jsonHeaders("198.51.100.18"),
-    body: JSON.stringify({ title: "trigger-cleanup" }),
+    headers: jsonHeaders("198.51.100.18", guestCookie),
+    body: JSON.stringify({ title: "new-after-ttl-expiry" }),
   });
-  assert.equal(triggerCleanup.status, 201);
+  const threadSubrequests = outboundRpcCount - rpcBeforeThread;
+  assert.equal(freshThreadWhenExpired.status, 201, "guest at max threads with expired threads must create new thread without waiting for cron");
+  assert.ok(threadSubrequests < 10, `POST /threads with 5+ expired threads/uploads must stay < 10 subrequests, used ${threadSubrequests}`);
+  const freshGuestThreadId = (await freshThreadWhenExpired.json()).thread.id;
+
+  const rpcBeforeDirectUpload = outboundRpcCount;
+  const directUploadRes = await mf.dispatchFetch(`${base}/threads/${freshGuestThreadId}/attachments?name=notes.txt`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "text/plain",
+      "Content-Length": "5",
+      Origin: "http://localhost",
+      Cookie: guestCookie,
+      "CF-Connecting-IP": "198.51.100.18",
+    },
+    body: "hello",
+  });
+  const directUploadSubrequests = outboundRpcCount - rpcBeforeDirectUpload;
+  assert.equal(directUploadRes.status, 201, "direct guest attachment upload must succeed with expired threads/uploads present");
+  assert.ok(directUploadSubrequests < 10, `POST /attachments with 5+ expired threads/uploads must stay < 10 subrequests, used ${directUploadSubrequests}`);
+
+  const rpcBeforeMpStart = outboundRpcCount;
+  const mpStartRes = await mf.dispatchFetch(`${base}/threads/${freshGuestThreadId}/attachments/multipart`, {
+    method: "POST",
+    headers: jsonHeaders("198.51.100.18", guestCookie),
+    body: JSON.stringify({ name: "slides.pdf", mimeType: "application/pdf", size: 1024 }),
+  });
+  const mpStartSubrequests = outboundRpcCount - rpcBeforeMpStart;
+  assert.equal(mpStartRes.status, 200, "multipart start must succeed with expired threads/uploads present");
+  assert.ok(mpStartSubrequests < 10, `POST /attachments/multipart with 5+ expired threads/uploads must stay < 10 subrequests, used ${mpStartSubrequests}`);
+
+  // Expired thread is NOT purged synchronously on live writes
+  assert.ok(
+    sqlite.prepare("SELECT id FROM chat_threads WHERE id = ?").get(fileThreadId),
+    "live writes must not synchronously purge expired guest threads",
+  );
+
+  // Hourly cron sweeps expired guest threads and their attachments
+  await runHourlyGc();
+  await runHourlyGc();
   const expiredRow = sqlite.prepare("SELECT id FROM chat_threads WHERE id = ?").get(fileThreadId);
-  assert.equal(expiredRow, undefined, "expired guest thread (>7d) must be purged");
+  assert.equal(expiredRow, undefined, "expired guest thread (>7d) must be purged by hourly GC");
   const expiredAtt = sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE thread_id = ?").get(fileThreadId).c;
-  assert.equal(expiredAtt, 0, "expired guest thread attachments must be purged");
-  console.log("PASS 6: expired guest threads and attachments purged cleanly");
+  assert.equal(expiredAtt, 0, "expired guest thread attachments must be purged by hourly GC");
+  // Clean up fresh guest thread attachments so subsequent global byte quota checks start from known state
+  const delFresh = await mf.dispatchFetch(`${base}/threads/${freshGuestThreadId}`, {
+    method: "DELETE",
+    headers: { Origin: "http://localhost", Cookie: guestCookie, "CF-Connecting-IP": "198.51.100.18" },
+  });
+  assert.equal(delFresh.status, 204);
+  console.log("PASS 6: expired guest threads excluded from quota, live writes stay <10 subrequests, and hourly GC purges them cleanly");
 
   // 7. Signed-in student tutor chat uses tutor-chat/ prefix & higher limits; admin private chat keeps private-chat/ prefix
   let studentThreadId = "";
@@ -1010,12 +1302,37 @@ try {
     body: "sync",
   });
   assert.equal(syncFileRes.status, 201);
-  // Active guest run blocks import with HTTP 409 + Retry-After header
+  // Active guest run blocks import with HTTP 409 + Retry-After header (checked inside dual-locked RPC)
+  const importMigrationSql = readFileSync(
+    new URL("../supabase/migrations/202612180024_tutor_import_rpc_and_attachment_index.sql", import.meta.url),
+    "utf8",
+  );
+  const guestLockPos = importMigrationSql.indexOf("pg_advisory_xact_lock(hashtextextended('quota:guest-chat', 0))");
+  const tutorLockPos = importMigrationSql.indexOf("pg_advisory_xact_lock(hashtextextended('quota:tutor-account', 0))");
+  assert.ok(guestLockPos !== -1 && tutorLockPos !== -1 && guestLockPos < tutorLockPos,
+    "import_tutor_threads migration must acquire quota:guest-chat before quota:tutor-account");
+  const quotaScopeMigrationSql = readFileSync(
+    new URL("../supabase/migrations/202612180023_chat_quota_scope_and_batch_gate.sql", import.meta.url),
+    "utf8",
+  );
+  assert.match(
+    importMigrationSql,
+    /create\s+index\s+if\s+not\s+exists\s+chat_attachments_user\s+on\s+study\.chat_attachments\s*\(\s*user_id\s*\)/i,
+    "migration must index study.chat_attachments(user_id)",
+  );
+  assert.match(
+    quotaScopeMigrationSql,
+    /create\s+index\s+if\s+not\s+exists\s+chat_attachments_user\s+on\s+study\.chat_attachments\s*\(\s*user_id\s*\)/i,
+    "quota scope migration must index study.chat_attachments(user_id)",
+  );
+
   sqlite.prepare("UPDATE chat_threads SET active_run_id = ?, updated_at = ? WHERE id = ?").run(
     "active-guest-run",
     Date.now(),
     syncThreadId,
   );
+  const batchStartBeforeBusyImport = studyBatchLog.length;
+  const rpcStartBeforeBusyImport = importTutorThreadsLog.length;
   const busyImportRes = await mf.dispatchFetch("http://localhost/api/finals/tutor-import", {
     method: "POST",
     headers: {
@@ -1031,7 +1348,24 @@ try {
     "Finish the guest response before syncing Tutor chats.",
     "active-run 409 must preserve user-facing message",
   );
+  const busyRpcCalls = importTutorThreadsLog.slice(rpcStartBeforeBusyImport);
+  assert.equal(busyRpcCalls.length, 1, "active-run guard must execute inside import_tutor_threads RPC");
+  assert.equal(busyRpcCalls[0].status, "busy", "import_tutor_threads RPC must return busy when active_run_id is live");
+  assert.deepEqual(
+    busyRpcCalls[0].lockKeys,
+    ["quota:guest-chat", "quota:tutor-account"],
+    "import_tutor_threads RPC must acquire quota:guest-chat before quota:tutor-account",
+  );
+  const unlockedActiveRunBatch = studyBatchLog
+    .slice(batchStartBeforeBusyImport)
+    .some((queries) => queries.some((q) => /active_run_id/i.test(q)));
+  assert.equal(unlockedActiveRunBatch, false, "importTutorThreads must not query active_run_id outside the RPC lock");
+  assert.ok(
+    sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id = ?").get(syncThreadId).owner_id.includes(":guest:"),
+    "busy import must leave guest thread untouched",
+  );
   sqlite.prepare("UPDATE chat_threads SET active_run_id = NULL WHERE id = ?").run(syncThreadId);
+  const rpcStartBeforeOkImport = importTutorThreadsLog.length;
   const importRes = await mf.dispatchFetch("http://localhost/api/finals/tutor-import", {
     method: "POST",
     headers: {
@@ -1042,6 +1376,10 @@ try {
   });
   assert.equal(importRes.status, 200, "tutor-import should transfer guest threads cleanly");
   assert.equal((await importRes.json()).status, "imported", "tutor-import should report imported threads");
+  const okRpcCalls = importTutorThreadsLog.slice(rpcStartBeforeOkImport);
+  assert.equal(okRpcCalls.length, 1, "successful import must execute via import_tutor_threads RPC");
+  assert.equal(okRpcCalls[0].status, "imported");
+  assert.deepEqual(okRpcCalls[0].lockKeys, ["quota:guest-chat", "quota:tutor-account"]);
   const transferred = await mf.dispatchFetch(`${base}/threads/${syncThreadId}`, {
     method: "GET",
     headers: {
@@ -1052,7 +1390,7 @@ try {
   assert.equal(transferred.status, 200, "signed-in student should access transferred guest thread");
   const transferredData = await transferred.json();
   assert.equal(transferredData.attachments.length, 1, "transferred thread should preserve guest attachment");
-  console.log("PASS 8: importTutorThreads transfers guest threads and attachments cleanly on sign-in");
+  console.log("PASS 8: importTutorThreads transfers guest threads and attachments cleanly via dual-locked RPC");
 
   // 9. Invalid requests do not spend guest write rate-limit budget
   const quotaLogStart = studyBatchLog.length;
@@ -1146,21 +1484,24 @@ try {
   assert.equal(staleThreadRes.status, 201);
   const staleCookie = staleThreadRes.headers.get("set-cookie")?.split(";")[0] || "";
   const staleThreadId = (await staleThreadRes.json()).thread.id;
+  const staleUploadRpcBefore = outboundRpcCount;
   const staleUpload = await mf.dispatchFetch(`${base}/threads/${staleThreadId}/attachments/multipart`, {
     method: "POST",
     headers: jsonHeaders(staleIp, staleCookie),
     body: JSON.stringify({ name: "fresh.pdf", mimeType: "application/pdf", size: 5 * 1024 * 1024 }),
   });
+  const staleUploadSubrequests = outboundRpcCount - staleUploadRpcBefore;
   assert.equal(staleUpload.status, 200, "stale reservations must not lock out global guest byte quota");
+  assert.ok(staleUploadSubrequests < 10, `POST /attachments/multipart with stale uploads must stay < 10 subrequests, used ${staleUploadSubrequests}`);
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE name='stale-old.txt'").get().c,
-    0,
-    "expired direct/old upload reservation should be purged",
+    1,
+    "live upload write must not synchronously purge stale reservations",
   );
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE name='stale-huge.txt'").get().c,
     1,
-    "cleanup is bounded to 5 rows; quota must still ignore the remaining expired reservation",
+    "quota must ignore remaining expired reservation without inline purge",
   );
   const concurrentUploads = await Promise.all(
     Array.from({ length: 4 }, (_, i) =>
@@ -1173,12 +1514,25 @@ try {
   );
   const uploadStatuses = concurrentUploads.map((r) => r.status).sort();
   assert.deepEqual(uploadStatuses, [200, 200, 429, 429], "concurrent guest file byte quota must hold at 15 MiB");
+  // Hourly scheduled GC reclaims the stale upload reservations while preserving the 3 active reservations
+  await runHourlyGc();
+  await runHourlyGc();
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE name='stale-old.txt'").get().c,
+    0,
+    "hourly GC must reclaim expired direct upload reservation",
+  );
+  assert.equal(
+    sqlite.prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE name='stale-huge.txt'").get().c,
+    0,
+    "hourly GC must reclaim expired huge upload reservation",
+  );
   const activeGuestFiles = sqlite
     .prepare("SELECT COUNT(*) AS c, COALESCE(SUM(size),0) AS bytes FROM chat_attachments WHERE user_id LIKE 'tutor:%:guest:%' AND status='uploading'")
     .get();
   assert.equal(Number(activeGuestFiles.c), 3);
   assert.equal(Number(activeGuestFiles.bytes), 3 * 5 * 1024 * 1024);
-  console.log("PASS 11: stale upload reservations are reclaimed/ignored and concurrent byte quota stays atomic");
+  console.log("PASS 11: stale upload reservations are ignored on live writes, reclaimed by hourly GC, and concurrent byte quota stays atomic");
 
   // 11b. Expired guest multipart sessions cannot resume, upload parts, or complete, and completion re-checks quotas atomically
   const r2Bucket = await mf.getR2Bucket("COURSE_PDFS");
@@ -1540,12 +1894,7 @@ try {
   const skillExpired = Date.now() - 8 * 24 * 60 * 60 * 1000;
   sqlite.prepare("UPDATE chat_skills SET updated_at=? WHERE owner_id=(SELECT owner_id FROM chat_threads WHERE id=?)").run(skillExpired, skillThreadId);
   sqlite.prepare("UPDATE chat_threads SET updated_at=? WHERE id=?").run(Date.now(), skillThreadId);
-  const purgeTrigger = await mf.dispatchFetch(`${base}/threads`, {
-    method: "POST",
-    headers: jsonHeaders("198.51.100.25"),
-    body: JSON.stringify({ title: "skill-purge-trigger" }),
-  });
-  assert.equal(purgeTrigger.status, 201);
+  await runHourlyGc();
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_skills WHERE id=?").get(referencedSkill).c,
     1,
@@ -1554,9 +1903,9 @@ try {
   assert.equal(
     sqlite.prepare("SELECT COUNT(*) AS c FROM chat_skills WHERE id=?").get(unreferencedSkill).c,
     0,
-    "unreferenced expired guest skill should be purged",
+    "unreferenced expired guest skill should be purged by hourly GC",
   );
-  console.log("PASS 12: expired guest skill purge preserves active thread references");
+  console.log("PASS 12: hourly GC guest skill purge preserves active thread references");
 
   // 13. Per-owner and global extracted chunk text caps
   const chunkLogStart = studyBatchLog.length;
@@ -2137,7 +2486,7 @@ try {
     });
     assert.equal(s2GlobalBlocked.status, 429, "tutor-account global thread cap must reject 7th thread");
 
-    // Verify old (>7d) tutor-account thread is NOT deleted when guest TTL purge runs
+    // Verify old (>7d) tutor-account thread is NOT deleted when hourly guest TTL GC runs
     const oldAccountTs = Date.now() - 10 * 24 * 60 * 60 * 1000;
     sqlite.prepare("UPDATE chat_threads SET updated_at=? WHERE id=?").run(oldAccountTs, createdStudentThreads[0].id);
     const guestTrigger = await tutorWorker.dispatchFetch(`${base}/threads`, {
@@ -2146,6 +2495,7 @@ try {
       body: JSON.stringify({ title: "guest-purge-check" }),
     });
     assert.equal(guestTrigger.status, 201);
+    await runHourlyGc(tutorWorker);
     assert.ok(
       sqlite.prepare("SELECT id FROM chat_threads WHERE id=?").get(createdStudentThreads[0].id),
       "7-day guest TTL must NOT delete signed-in tutor-account threads",
@@ -2289,12 +2639,13 @@ try {
         body: JSON.stringify({ name: "s2-after-stale.pdf", mimeType: "application/pdf", size: 1500 * 1024 }),
       },
     );
-    assert.equal(s2AfterStale.status, 200, "expired tutor-account uploading reservations must be reclaimed");
+    assert.equal(s2AfterStale.status, 200, "expired tutor-account uploading reservations must be excluded from quota");
+    await runHourlyGc(tutorWorker);
     const staleRemaining = sqlite
       .prepare("SELECT COUNT(*) AS c FROM chat_attachments WHERE user_id LIKE 'tutor:%:account:student-1' AND status='uploading'")
       .get().c;
-    assert.equal(staleRemaining, 0, "stale tutor-account uploading rows must be purged automatically");
-    console.log("PASS 20: tutor-account uploads enforce tutor-chat/ prefix, byte/count caps, and stale reservation purge");
+    assert.equal(staleRemaining, 0, "stale tutor-account uploading rows must be purged by hourly GC");
+    console.log("PASS 20: tutor-account uploads enforce tutor-chat/ prefix, byte/count caps, and hourly GC stale reservation purge");
 
     // PASS 20b: tutor-account multipart sessions reject aged resumes/parts/completions with 410,
     // keep completed retries idempotent, and re-check tier quotas atomically on completion.
@@ -2829,6 +3180,15 @@ try {
     const quotaGuestCookie = quotaGuestSeed.headers.get("set-cookie")?.split(";")[0] || "";
     const quotaGuestThreadId = (await quotaGuestSeed.json()).thread.id;
     const quotaGuestOwner = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(quotaGuestThreadId).owner_id;
+    // Free one skill slot on student-1 so skill quota passes while testing message/transcript/chunk rejections
+    // (proving zero partial skill transfers when a later quota check fails).
+    sqlite.prepare(
+      "DELETE FROM chat_skills WHERE id IN (SELECT id FROM chat_skills WHERE owner_id LIKE 'tutor:%:account:student-1' LIMIT 1)",
+    ).run();
+    const quotaGuestSkillId = crypto.randomUUID();
+    sqlite.prepare(
+      "INSERT INTO chat_skills (id,owner_id,name,slug,description,instructions,updated_at) VALUES (?,?,?,?,?,?,?)",
+    ).run(quotaGuestSkillId, quotaGuestOwner, "Guest Skill", "guest-skill", "desc", "inst", Date.now());
     const s2Owner = sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(s2Thread).owner_id;
 
     const tryQuotaImport = () =>
@@ -2840,11 +3200,21 @@ try {
           "CF-Connecting-IP": "198.51.100.79",
         },
       });
-    const assertGuestStillUntouched = (label) => {
+    const assertGuestStillUntouched = (label, attachmentId = null) => {
       assert.ok(
         sqlite.prepare("SELECT owner_id FROM chat_threads WHERE id=?").get(quotaGuestThreadId).owner_id.includes(":guest:"),
         `${label} must leave guest thread untouched`,
       );
+      assert.ok(
+        sqlite.prepare("SELECT owner_id FROM chat_skills WHERE id=?").get(quotaGuestSkillId).owner_id.includes(":guest:"),
+        `${label} must leave guest skill untouched (zero partial transfers)`,
+      );
+      if (attachmentId) {
+        assert.ok(
+          sqlite.prepare("SELECT user_id FROM chat_attachments WHERE id=?").get(attachmentId).user_id.includes(":guest:"),
+          `${label} must leave guest attachment untouched (zero partial transfers)`,
+        );
+      }
     };
 
     // Per-account maxMessages (4)
@@ -2879,7 +3249,7 @@ try {
       ).run(crypto.randomUUID(), guestAttId, i, "c", "{}");
     }
     assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over per-account maxChunks");
-    assertGuestStillUntouched("per-account maxChunks rejection");
+    assertGuestStillUntouched("per-account maxChunks rejection", guestAttId);
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(guestAttId);
 
     for (let i = 0; i < 2; i++) {
@@ -2888,7 +3258,7 @@ try {
       ).run(crypto.randomUUID(), guestAttId, i, "c".repeat(2600), "{}");
     }
     assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over per-account maxChunkChars");
-    assertGuestStillUntouched("per-account maxChunkChars rejection");
+    assertGuestStillUntouched("per-account maxChunkChars rejection", guestAttId);
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(guestAttId);
 
     // Global maxGlobalChunks (10) and maxGlobalChunkChars (7000)
@@ -2907,7 +3277,7 @@ try {
       ).run(crypto.randomUUID(), guestAttId, i, "g".repeat(100), "{}");
     }
     assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over maxGlobalChunks");
-    assertGuestStillUntouched("maxGlobalChunks rejection");
+    assertGuestStillUntouched("maxGlobalChunks rejection", guestAttId);
 
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id=?").run(guestAttId);
     for (let i = 0; i < 2; i++) {
@@ -2916,7 +3286,7 @@ try {
       ).run(crypto.randomUUID(), guestAttId, i, "g".repeat(1500), "{}");
     }
     assert.equal((await tryQuotaImport()).status, 409, "importTutorThreads must reject when over maxGlobalChunkChars");
-    assertGuestStillUntouched("maxGlobalChunkChars rejection");
+    assertGuestStillUntouched("maxGlobalChunkChars rejection", guestAttId);
 
     sqlite.prepare("DELETE FROM chat_attachment_chunks WHERE attachment_id IN (?,?)").run(guestAttId, s2AttId);
     sqlite.prepare("DELETE FROM chat_attachments WHERE id IN (?,?)").run(guestAttId, s2AttId);
