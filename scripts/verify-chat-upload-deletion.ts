@@ -70,29 +70,15 @@ sqlite.exec(`
     updated_at INTEGER NOT NULL,
     quota_tier TEXT GENERATED ALWAYS AS (
       CASE
-        WHEN substr(owner_id, 1, 6) = 'tutor:'
-          AND instr(substr(owner_id, 7), ':') > 0
-          AND (
-            substr(owner_id, 7 + instr(substr(owner_id, 7), ':'), 8) = 'account:'
-            OR substr(owner_id, 7 + instr(substr(owner_id, 7), ':')) = 'account'
-          ) THEN 'tutor-account'
-        WHEN substr(owner_id, 1, 6) = 'tutor:'
-          AND instr(substr(owner_id, 7), ':') > 0
-          AND (
-            substr(owner_id, 7 + instr(substr(owner_id, 7), ':'), 6) = 'guest:'
-            OR substr(owner_id, 7 + instr(substr(owner_id, 7), ':')) = 'guest'
-          ) THEN 'guest'
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 8) = 'account:' THEN 'tutor-account'
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 6) = 'guest:' THEN 'guest'
         ELSE 'private-chat'
       END
     ) STORED NOT NULL,
     quota_account TEXT GENERATED ALWAYS AS (
       CASE
-        WHEN substr(owner_id, 1, 6) = 'tutor:'
-          AND instr(substr(owner_id, 7), ':') > 0
-          AND (
-            substr(owner_id, 7 + instr(substr(owner_id, 7), ':'), 8) = 'account:'
-            OR substr(owner_id, 7 + instr(substr(owner_id, 7), ':')) = 'account'
-          ) THEN substr(owner_id, 7 + instr(substr(owner_id, 7), ':') + 8)
+        WHEN owner_id LIKE 'tutor:%' AND instr(substr(owner_id, 7), ':') > 0 AND substr(owner_id, instr(substr(owner_id, 7), ':') + 7, 8) = 'account:'
+          THEN substr(owner_id, instr(substr(owner_id, 7), ':') + 15)
         ELSE owner_id
       END
     ) STORED NOT NULL
@@ -140,29 +126,15 @@ sqlite.exec(`
     created_at INTEGER NOT NULL,
     quota_tier TEXT GENERATED ALWAYS AS (
       CASE
-        WHEN substr(user_id, 1, 6) = 'tutor:'
-          AND instr(substr(user_id, 7), ':') > 0
-          AND (
-            substr(user_id, 7 + instr(substr(user_id, 7), ':'), 8) = 'account:'
-            OR substr(user_id, 7 + instr(substr(user_id, 7), ':')) = 'account'
-          ) THEN 'tutor-account'
-        WHEN substr(user_id, 1, 6) = 'tutor:'
-          AND instr(substr(user_id, 7), ':') > 0
-          AND (
-            substr(user_id, 7 + instr(substr(user_id, 7), ':'), 6) = 'guest:'
-            OR substr(user_id, 7 + instr(substr(user_id, 7), ':')) = 'guest'
-          ) THEN 'guest'
+        WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 8) = 'account:' THEN 'tutor-account'
+        WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 6) = 'guest:' THEN 'guest'
         ELSE 'private-chat'
       END
     ) STORED NOT NULL,
     quota_account TEXT GENERATED ALWAYS AS (
       CASE
-        WHEN substr(user_id, 1, 6) = 'tutor:'
-          AND instr(substr(user_id, 7), ':') > 0
-          AND (
-            substr(user_id, 7 + instr(substr(user_id, 7), ':'), 8) = 'account:'
-            OR substr(user_id, 7 + instr(substr(user_id, 7), ':')) = 'account'
-          ) THEN substr(user_id, 7 + instr(substr(user_id, 7), ':') + 8)
+        WHEN user_id LIKE 'tutor:%' AND instr(substr(user_id, 7), ':') > 0 AND substr(user_id, instr(substr(user_id, 7), ':') + 7, 8) = 'account:'
+          THEN substr(user_id, instr(substr(user_id, 7), ':') + 15)
         ELSE user_id
       END
     ) STORED NOT NULL
