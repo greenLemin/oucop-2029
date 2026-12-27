@@ -6,6 +6,7 @@ import {
   beginRunQuotaSql,
   guestQuotaLock,
   ownerMatcherForTier,
+  quotaLockScopeForTier,
   quotaPolicyForTier,
   saveRunQuotaSql,
   type ChatQuotaTier,
@@ -159,7 +160,7 @@ export async function createThread(
     if (tier === "guest") await purgeExpiredGuestChats().catch(() => {});
     const ownerMatch = ownerMatcherForTier(policy.tier, owner, "owner_id");
     const results = await db().batch([
-      guestQuotaLock(),
+      guestQuotaLock(quotaLockScopeForTier(policy.tier)),
       db()
         .prepare(
           `INSERT INTO chat_threads(id,owner_id,title,created_at,updated_at)
@@ -246,7 +247,7 @@ export async function listThreads(owner: string, q = "") {
   const match = fullTextQuery(q);
   const like = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
   const where = match
-    ? " AND (title ILIKE ? ESCAPE '\\' OR id IN (SELECT thread_id FROM chat_search WHERE (to_tsvector('english',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('english',?) OR to_tsvector('simple',public.pharmacy_search_text(content)) @@ websearch_to_tsquery('simple',?)) AND kind='message'))"
+    ? " AND (title ILIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM chat_messages m WHERE m.thread_id = chat_threads.id AND (m.search @@ websearch_to_tsquery('english',?) OR m.search @@ websearch_to_tsquery('simple',?))))"
     : q
       ? " AND title ILIKE ? ESCAPE '\\'"
       : "";
@@ -1029,7 +1030,7 @@ export async function beginRun(
       ? text.slice(0, 75) || "Attachment chat"
       : thread.title;
   const writeStatements = [];
-  if (policy) writeStatements.push(guestQuotaLock());
+  if (policy) writeStatements.push(guestQuotaLock(quotaLockScopeForTier(policy.tier)));
   if (requiresReconcile)
     writeStatements.push(...reconcileRunStatements(owner, threadId, writeNow));
   const updateIdx = writeStatements.push(
@@ -1253,7 +1254,7 @@ export async function saveRun(
   const condition =
     "EXISTS (SELECT id FROM chat_runs WHERE id=? AND owner_id=? AND thread_id=? AND status IN ('running','cancelling'))";
   const statements = [];
-  if (policy) statements.push(guestQuotaLock());
+  if (policy) statements.push(guestQuotaLock(quotaLockScopeForTier(policy.tier)));
   const messageIdx = statements.push(
     db()
       .prepare(
@@ -1470,7 +1471,7 @@ export async function putSkill(
     if (policy) {
       const ownerMatch = ownerMatcherForTier(policy.tier, owner, "owner_id");
       const results = await db().batch([
-        guestQuotaLock(),
+        guestQuotaLock(quotaLockScopeForTier(policy.tier)),
         db()
           .prepare(
             `INSERT INTO chat_skills(id,owner_id,name,slug,description,instructions,updated_at)
@@ -1568,7 +1569,7 @@ export async function snapshotRunSkills(
     assistantId,
   );
   const result = await db().batch([
-    guestQuotaLock(),
+    guestQuotaLock(quotaLockScopeForTier(policy.tier)),
     db()
       .prepare(
         `UPDATE chat_runs SET payload=? WHERE id=? AND owner_id=? AND thread_id=? AND ${quota.sql}`,
@@ -1618,7 +1619,7 @@ export async function saveQuiz(
       message,
     );
     const result = await db().batch([
-      guestQuotaLock(),
+      guestQuotaLock(quotaLockScopeForTier(policy.tier)),
       db()
         .prepare(
           `INSERT INTO chat_quizzes(id,owner_id,thread_id,message_id,payload,created_at)

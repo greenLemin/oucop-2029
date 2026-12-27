@@ -55,9 +55,9 @@ export async function POST(request: Request) {
     const action = params.get("action");
     if (action === "question-report-probe" || action === "retry-question-report" || action === "rollback-question-report" || action === "approve-question-report" || action === "reject-question-report") {
       const owner = await requireOwner(request);
-      if (action === "question-report-probe") return json(await probeQuestionReport(owner.userId));
+      if (action === "question-report-probe") return json(await probeQuestionReport(owner.userId, request.signal));
       const id = reportId(params);
-      return json(action === "retry-question-report" ? await retryQuestionReport(id) : action === "rollback-question-report" ? await rollbackQuestionReport(id) : await decideQuestionReport(id, action === "approve-question-report"));
+      return json(action === "retry-question-report" ? await retryQuestionReport(id, request.signal) : action === "rollback-question-report" ? await rollbackQuestionReport(id) : await decideQuestionReport(id, action === "approve-question-report"));
     }
     if (action === "builder-probe") {
       const owner = await requireOwner(request);
