@@ -7,12 +7,12 @@ import { guestAttemptId, isSameGuestAttempt } from "./guest-import-contract";
 import { buildLegacyAttemptMigrationStatements } from "./guest-legacy-migration";
 import type { AttemptState, CourseData, Question } from "./types";
 
-const uuid = z.string().uuid();
+const uuid = z.uuid();
 const answer = z.union([
   z.enum(["A", "B", "C", "D", "E"]),
   z.record(z.string().min(1).max(40), z.string().max(140)),
 ]);
-const recordSchema = z.object({
+const recordSchema = z.strictObject({
   id: uuid,
   course: z.string().min(1).max(100),
   version: z.string().regex(/^V[1-9][0-9]?$/),
@@ -25,8 +25,8 @@ const recordSchema = z.object({
   flags: z.array(z.string().min(1).max(100)).max(100),
   checked: z.array(z.string().min(1).max(100)).max(100),
   cursor: z.number().int().nonnegative().max(999),
-}).strict();
-const batchSchema = z.object({ version: z.literal(1), records: z.array(recordSchema).min(1).max(20) }).strict();
+});
+const batchSchema = z.strictObject({ version: z.literal(1), records: z.array(recordSchema).min(1).max(20) });
 
 type ImportRecord = z.infer<typeof recordSchema>;
 type StoredAttempt = {
