@@ -1292,7 +1292,7 @@ export async function advanceBuild(scope: Scope, id: string, signal: AbortSignal
         }
       : summary;
   } finally {
-    await settleCleanup(releaseSaved(scope, id, leaseToken));
+    await settleCleanup(() => releaseSaved(scope, id, leaseToken));
   }
 }
 

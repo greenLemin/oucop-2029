@@ -43,6 +43,7 @@ const TEACHING_DOCUMENT_KINDS = new Set([
 ]);
 
 const TIME_OPTIONS = [15, 30, 45, 60, 75, 90, 100, 120, 180, 240];
+const QUESTION_COUNT_PRESETS = [5, 10, 20, 40] as const;
 
 export function filterTeachingDocuments(documents: DocumentSummary[]): DocumentSummary[] {
   return documents.filter(
@@ -198,6 +199,15 @@ export function ExamBuilderControls({
       onTotalChange(committed);
     }
   };
+
+  const applyTotalPreset = (nextTotal: number) => {
+    setTotalDraft(null);
+    if (nextTotal !== boundedTotal) {
+      onTotalChange(nextTotal);
+    }
+  };
+
+  const countPresets = QUESTION_COUNT_PRESETS.filter((preset) => preset <= safeLimit);
 
   const commitCalculations = () => {
     const committed = commitNumericDraft(calcDraft, boundedCalculations, 0, boundedTotal);
@@ -457,26 +467,43 @@ export function ExamBuilderControls({
 
       <div className="builder-config-section">
         <div className="form-pair ai-builder-grid">
-          <label className="field">
-            Question count
-            <input
-              type="number"
-              inputMode="numeric"
-              min={1}
-              max={safeLimit}
-              step={1}
-              value={totalValue}
-              onChange={(event) => {
-                setTotalDraft({ synced: boundedTotal, value: event.target.value });
-              }}
-              onBlur={commitTotal}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
-                  flushSync(commitTotal);
-                }
-              }}
-            />
-          </label>
+          <div className="field builder-count-field">
+            <label className="field">
+              Question count
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                max={safeLimit}
+                step={1}
+                value={totalValue}
+                onChange={(event) => {
+                  setTotalDraft({ synced: boundedTotal, value: event.target.value });
+                }}
+                onBlur={commitTotal}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                    flushSync(commitTotal);
+                  }
+                }}
+              />
+            </label>
+            {countPresets.length > 0 && (
+              <div className="builder-count-presets" role="group" aria-label="Question count presets">
+                {countPresets.map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className="drill-count-btn"
+                    aria-pressed={previewTotal === preset}
+                    onClick={() => applyTotalPreset(preset)}
+                  >
+                    {preset}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
 
           {showCalculations && (
             <label className="field">

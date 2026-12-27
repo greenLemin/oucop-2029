@@ -3,14 +3,58 @@ import { AsyncLocalStorage } from "node:async_hooks";
 export type WaitUntilFn = (promise: Promise<unknown>) => void;
 
 const WAIT_UNTIL_SYMBOL = Symbol.for("oucop.waitUntilStore");
-type WaitUntilGlobal = typeof globalThis & {
-  [WAIT_UNTIL_SYMBOL]?: AsyncLocalStorage<WaitUntilFn>;
+const SUPABASE_ABORT_SYMBOL = Symbol.for("oucop.supabaseAbortStore");
+
+export type SupabaseRequestContext = {
+  /** Ambient request abort signal (undefined inside detached background scopes). */
+  signal?: AbortSignal;
+  /** Optional default timeout ceiling for Supabase fetches in this scope. */
+  timeoutMs?: number;
 };
 
-const waitUntilStore = ((globalThis as WaitUntilGlobal)[WAIT_UNTIL_SYMBOL] ??=
+type WorkerContextGlobal = typeof globalThis & {
+  [WAIT_UNTIL_SYMBOL]?: AsyncLocalStorage<WaitUntilFn>;
+  [SUPABASE_ABORT_SYMBOL]?: AsyncLocalStorage<SupabaseRequestContext>;
+};
+
+const waitUntilStore = ((globalThis as WorkerContextGlobal)[WAIT_UNTIL_SYMBOL] ??=
   new AsyncLocalStorage<WaitUntilFn>());
+const supabaseAbortStore = ((globalThis as WorkerContextGlobal)[
+  SUPABASE_ABORT_SYMBOL
+] ??= new AsyncLocalStorage<SupabaseRequestContext>());
 
 export const CLEANUP_TIMEOUT_MS = 2_000;
+export const CLEANUP_DEADLINE_MS = 5_000;
+
+export function runWithSupabaseAbortContext<T>(
+  context: SupabaseRequestContext,
+  fn: () => T,
+): T {
+  return supabaseAbortStore.run(context, fn);
+}
+
+export function runWithRequestSignal<T>(
+  signal: AbortSignal | undefined,
+  fn: () => T,
+): T {
+  return supabaseAbortStore.run({ signal }, fn);
+}
+
+export function runWithDetachedSupabaseContext<T>(
+  fn: () => T,
+  options?: { timeoutMs?: number },
+): T {
+  const timeoutMs = options?.timeoutMs;
+  const signal =
+    timeoutMs !== undefined && Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined;
+  return supabaseAbortStore.run({ signal, timeoutMs }, fn);
+}
+
+export function getSupabaseAbortContext(): SupabaseRequestContext | undefined {
+  return supabaseAbortStore.getStore();
+}
 
 export function runWithWaitUntil<T>(waitUntilFn: WaitUntilFn, fn: () => T): T {
   return waitUntilStore.run(waitUntilFn, fn);
@@ -55,15 +99,30 @@ export async function withCleanupTimeout<T>(
 }
 
 /**
- * Register the raw cleanup promise with the Worker execution context so the
+ * Register the cleanup promise with the Worker execution context so the
  * runtime waits for it to settle, while bounding how long the response path
- * awaits that cleanup. Registering the timeout wrapper instead would let the
- * Worker terminate the underlying RPC as soon as the wrapper resolves.
+ * awaits that cleanup. When passed a factory thunk, executes it inside a
+ * detached Supabase abort scope that ignores client disconnect signals while
+ * enforcing a strict bounded cleanup deadline.
  */
 export async function settleCleanup<T>(
-  task: Promise<T>,
+  taskOrFactory: Promise<T> | (() => Promise<T>),
   timeoutMs = CLEANUP_TIMEOUT_MS,
+  deadlineMs = CLEANUP_DEADLINE_MS,
 ): Promise<T | undefined> {
+  const task =
+    typeof taskOrFactory === "function"
+      ? runWithDetachedSupabaseContext(
+          () => {
+            try {
+              return Promise.resolve(taskOrFactory());
+            } catch (error) {
+              return Promise.reject(error);
+            }
+          },
+          { timeoutMs: deadlineMs },
+        )
+      : taskOrFactory;
   waitUntil(task);
   return withCleanupTimeout(task, timeoutMs);
 }
