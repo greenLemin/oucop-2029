@@ -110,9 +110,6 @@ const bundled = await build({
         latestCoursePractice,
         listAttempts,
         getAttempt,
-        latestLauncherPractice,
-        latestLauncherResult,
-        launcherReadiness,
       } from "./lib/finals/attempts";
       export { importGuestDrillRecords } from "./lib/finals/guest-drill-import";
       export { drillPool } from "./lib/finals/catalog";
@@ -200,9 +197,6 @@ type BundleApi = {
     flags: string[];
     questions: { id: string }[];
   }>;
-  latestLauncherPractice: (user: string) => Promise<{ course: string; attempt: { id: string } } | null>;
-  latestLauncherResult: (user: string) => Promise<{ id: string; course: string; title: string } | null>;
-  launcherReadiness: (user: string) => Promise<Record<string, { due: number; latestPercent: number | null }>>;
   importGuestDrillRecords: (userId: string, value: unknown) => Promise<{ acknowledgedIds: string[] }>;
   drillPool: (data: CourseData) => Question[];
   runWithSubrequestBudget: <T>(fn: () => Promise<T>) => Promise<T>;
@@ -326,11 +320,8 @@ try {
   // 1. Homepage SSR (Launcher)
   authState.userId = user;
   const home = await measure(() => api.Launcher());
-  // Steady-state launcher summary/readiness before pending guest-drill imports.
+  // Steady-state launcher summary before pending guest-drill imports.
   const steadySummaryRun = await measure(() => api.launcherSummary(user));
-  const steadyReadiness = await measure(() => api.launcherReadiness(user));
-  const steadyLauncherPractice = await api.latestLauncherPractice(user);
-  const steadyLauncherResult = await api.latestLauncherResult(user);
 
   // 2. Course SSR (latestCoursePractice)
   const courseSsr = await measure(() => api.latestCoursePractice(scope));
@@ -408,24 +399,19 @@ try {
     assert.equal(drillReimport.studyBatches.length, 3, `idempotent re-import must issue 3 study_batch RPCs, got ${drillReimport.studyBatches.length}`);
     assert.deepEqual(drillReimport.result.acknowledgedIds, drillRecords.map((r) => r.id));
 
-    // Edge case 2: Exported launcher helpers match launcherSummary and launcherReadiness takes 1 RPC
+    // Edge case 2: launcherSummary returns resume, recent, and readiness in 1 study_batch RPC
     assert.equal(steadySummaryRun.studyBatches.length, 1, "launcherSummary must issue 1 study_batch RPC");
-    const lp = steadyLauncherPractice;
-    const lr = steadyLauncherResult;
-    const readiness = steadyReadiness;
-    assert.equal(lp?.attempt.id, openId);
-    assert.equal(steadySummaryRun.result.resume?.attempt.id, lp?.attempt.id);
-    assert.equal(lr?.course, course);
-    assert.deepEqual(steadySummaryRun.result.recent, lr);
-    assert.equal(readiness.studyBatches.length, 1, "launcherReadiness should batch due + latest scores in 1 RPC");
-    assert.equal(readiness.result[course]?.due, 1);
-    assert.deepEqual(steadySummaryRun.result.readiness, readiness.result);
+    assert.equal(steadySummaryRun.result.resume?.attempt.id, openId);
+    assert.equal(steadySummaryRun.result.resume?.course, course);
+    assert.equal(steadySummaryRun.result.recent?.id, submittedId);
+    assert.equal(steadySummaryRun.result.recent?.course, course);
+    assert.deepEqual(steadySummaryRun.result.readiness[course], { due: 1, latestPercent: 100 });
 
     // Edge case 2b: launcherSummary preserves resume/recent when readiness statements fail
     failLauncherReadinessOnce = true;
     const degradedSummary = await measure(() => api.launcherSummary(user));
     assert.equal(degradedSummary.result.resume?.attempt.id, openId, "readiness failure preserves resume panel");
-    assert.equal(degradedSummary.result.recent?.id, lr?.id, "readiness failure preserves recent panel");
+    assert.equal(degradedSummary.result.recent?.id, submittedId, "readiness failure preserves recent panel");
     assert.deepEqual(degradedSummary.result.readiness, {}, "readiness panel degrades to empty on statement failure");
     assert.equal(degradedSummary.studyBatches.length, 2, "launcherSummary retries only core panels after readiness batch failure");
 
