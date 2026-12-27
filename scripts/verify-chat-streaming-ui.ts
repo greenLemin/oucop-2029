@@ -58,7 +58,13 @@ import {
   isAuthExpiredError,
   parseChatResponse,
 } from "../components/chat/chat-errors";
-import { SkillsDialog, SourcesDialog } from "../components/chat/ChatDialogs";
+import {
+  SkillsDialog,
+  SourcesDialog,
+  applySourceSelectionUpdate,
+  mergeSourceIds,
+  removeSourceIds,
+} from "../components/chat/ChatDialogs";
 import { ChatSidebar } from "../components/chat/ChatSidebar";
 import {
   classifyStudySyncStatus,
@@ -1925,6 +1931,11 @@ assert.doesNotMatch(
   /No course materials available\./,
   "SourcesDialog does not show empty-library copy while loading",
 );
+assert.doesNotMatch(
+  sourcesLoadingMarkup,
+  /Select visible/,
+  "SourcesDialog hides bulk action bar while loading",
+);
 
 const sourcesErrorMarkup = renderToStaticMarkup(
   createElement(SourcesDialog, {
@@ -1949,6 +1960,11 @@ assert.doesNotMatch(
   /No course materials available\./,
   "SourcesDialog does not show empty-library copy on error",
 );
+assert.doesNotMatch(
+  sourcesErrorMarkup,
+  /Select visible/,
+  "SourcesDialog hides bulk action bar on error",
+);
 
 const sourcesEmptyMarkup = renderToStaticMarkup(
   createElement(SourcesDialog, {
@@ -1964,6 +1980,186 @@ const sourcesEmptyMarkup = renderToStaticMarkup(
   }),
 );
 assert.match(sourcesEmptyMarkup, /No course materials available\./);
+assert.doesNotMatch(
+  sourcesEmptyMarkup,
+  /Select visible/,
+  "SourcesDialog hides bulk action bar when there are no sources",
+);
+
+const sampleSources = [
+  { id: "src-pk-1", label: "Lecture 1: Clearance", course: "Pharmacokinetics" },
+  { id: "src-pk-2", label: "Lecture 2: Half-life", course: "Pharmacokinetics" },
+  { id: "src-pda-1", label: "Beta-lactams", course: "PDA II" },
+];
+
+const sourcesReadyNoneSelectedMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: sampleSources,
+    status: "ready",
+    sourceIds: [],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onSetSourceIds: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesReadyNoneSelectedMarkup, /role="toolbar"/);
+assert.match(sourcesReadyNoneSelectedMarkup, /0 of 3 visible selected/);
+assert.match(
+  sourcesReadyNoneSelectedMarkup,
+  /<button[^>]*>Select visible<\/button>/,
+);
+assert.doesNotMatch(
+  sourcesReadyNoneSelectedMarkup,
+  /<button[^>]*disabled=""[^>]*>Select visible<\/button>/,
+  "Select visible is enabled when none are selected",
+);
+assert.match(
+  sourcesReadyNoneSelectedMarkup,
+  /<button[^>]*disabled=""[^>]*>Clear visible<\/button>/,
+  "Clear visible is disabled when none are selected",
+);
+assert.match(
+  sourcesReadyNoneSelectedMarkup,
+  /aria-label="Select all sources in Pharmacokinetics"/,
+);
+assert.match(
+  sourcesReadyNoneSelectedMarkup,
+  /aria-label="Clear sources in Pharmacokinetics"/,
+);
+assert.match(
+  sourcesReadyNoneSelectedMarkup,
+  /aria-label="Select all sources in PDA II"/,
+);
+assert.match(
+  sourcesReadyNoneSelectedMarkup,
+  /aria-label="Clear sources in PDA II"/,
+);
+assert.equal(
+  (sourcesReadyNoneSelectedMarkup.match(/role="status"/g) ?? []).length,
+  2,
+  "SourcesDialog renders separate polite live regions for filter status and bulk selection",
+);
+
+const sourcesReadyPartialMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: sampleSources,
+    status: "ready",
+    sourceIds: ["src-pda-1"],
+    evidenceOnly: true,
+    onToggleSource: noop,
+    onSetSourceIds: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesReadyPartialMarkup, /1 of 3 visible selected/);
+assert.doesNotMatch(
+  sourcesReadyPartialMarkup,
+  /<button[^>]*disabled=""[^>]*>Select visible<\/button>/,
+  "Select visible is enabled when partially selected",
+);
+assert.doesNotMatch(
+  sourcesReadyPartialMarkup,
+  /<button[^>]*disabled=""[^>]*>Clear visible<\/button>/,
+  "Clear visible is enabled when partially selected",
+);
+assert.match(
+  sourcesReadyPartialMarkup,
+  /<button[^>]*aria-label="Select all sources in PDA II"[^>]*disabled=""[^>]*>Select all<\/button>/,
+  "Course Select all is disabled when all sources in that course are selected",
+);
+assert.match(
+  sourcesReadyPartialMarkup,
+  /<button[^>]*aria-label="Clear sources in Pharmacokinetics"[^>]*disabled=""[^>]*>Clear<\/button>/,
+  "Course Clear is disabled when no sources in that course are selected",
+);
+
+const sourcesReadyAllSelectedMarkup = renderToStaticMarkup(
+  createElement(SourcesDialog, {
+    open: true,
+    onClose: noop,
+    sources: sampleSources,
+    status: "ready",
+    sourceIds: ["src-pk-1", "src-pk-2", "src-pda-1"],
+    evidenceOnly: false,
+    onToggleSource: noop,
+    onSetSourceIds: noop,
+    onToggleEvidenceOnly: noop,
+    onClear: noop,
+  }),
+);
+assert.match(sourcesReadyAllSelectedMarkup, /3 of 3 visible selected/);
+assert.match(
+  sourcesReadyAllSelectedMarkup,
+  /<button[^>]*disabled=""[^>]*>Select visible<\/button>/,
+  "Select visible is disabled when all visible sources are selected",
+);
+assert.doesNotMatch(
+  sourcesReadyAllSelectedMarkup,
+  /<button[^>]*disabled=""[^>]*>Clear visible<\/button>/,
+  "Clear visible is enabled when all visible sources are selected",
+);
+
+// Bulk selection helper logic: deduplication, preserving out-of-scope selections, and fallback toggling
+assert.deepEqual(
+  mergeSourceIds(["src-other", "src-pk-1"], ["src-pk-1", "src-pk-2", "src-pk-2"]),
+  ["src-other", "src-pk-1", "src-pk-2"],
+  "mergeSourceIds deduplicates IDs and preserves existing selections outside the current group/filter",
+);
+assert.deepEqual(
+  removeSourceIds(["src-other", "src-pk-1", "src-pk-2"], ["src-pk-1", "src-pk-2"]),
+  ["src-other"],
+  "removeSourceIds removes only target IDs and preserves selections outside the current group/filter",
+);
+
+let setIdsResult: string[] | null = null;
+const toggledWhenSetProvided: string[] = [];
+applySourceSelectionUpdate({
+  currentIds: ["src-pk-1"],
+  nextIds: ["src-pk-1", "src-pk-2", "src-pk-2"],
+  onSetSourceIds: (ids) => {
+    setIdsResult = ids;
+  },
+  onToggleSource: (id) => {
+    toggledWhenSetProvided.push(id);
+  },
+});
+assert.deepEqual(setIdsResult, ["src-pk-1", "src-pk-2"]);
+assert.deepEqual(toggledWhenSetProvided, []);
+
+const toggledFallbackAdd: string[] = [];
+applySourceSelectionUpdate({
+  currentIds: ["src-other", "src-pk-1"],
+  nextIds: mergeSourceIds(["src-other", "src-pk-1"], ["src-pk-1", "src-pk-2", "src-pda-1"]),
+  onToggleSource: (id) => {
+    toggledFallbackAdd.push(id);
+  },
+});
+assert.deepEqual(
+  toggledFallbackAdd,
+  ["src-pk-2", "src-pda-1"],
+  "Fallback calls onToggleSource only for newly added IDs when onSetSourceIds is absent",
+);
+
+const toggledFallbackRemove: string[] = [];
+applySourceSelectionUpdate({
+  currentIds: ["src-other", "src-pk-1", "src-pk-2"],
+  nextIds: removeSourceIds(["src-other", "src-pk-1", "src-pk-2"], ["src-pk-1", "src-pk-2", "src-unselected"]),
+  onToggleSource: (id) => {
+    toggledFallbackRemove.push(id);
+  },
+});
+assert.deepEqual(
+  toggledFallbackRemove,
+  ["src-pk-1", "src-pk-2"],
+  "Fallback calls onToggleSource only for removed IDs when onSetSourceIds is absent",
+);
 
 const sidebarLoadingMarkup = renderToStaticMarkup(
   createElement(ChatSidebar, {
