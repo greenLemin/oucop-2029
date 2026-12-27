@@ -40,6 +40,7 @@ import {
 } from "../lib/finals/guest-store";
 import type { GuestAttemptSummary, GuestReadinessProjection, GuestRecord, GuestReviewFlagRecord, GuestReviewItem } from "../lib/finals/guest-store";
 import type { Answer, Question } from "../lib/finals/types";
+import { computeObjectiveCoverage } from "../lib/finals/objective-coverage";
 import type { StudyItem } from "../lib/finals/study-items";
 import { dueDrillTitle } from "../lib/finals/review-constants";
 import { planRetryDrillWaves } from "../components/finals/GuestMerge";
@@ -2537,7 +2538,117 @@ function pause() {
   );
 }
 
-// 14. Due review filter across URL state, ReviewQueuePanel, GuestPractice, Exam return links, and course page focusContext.
+// 14. Shared objective coverage: deduplication, newest-first override, blank answers, unsubmitted study checks, duplicate objectiveIds, and stale exclusion.
+{
+  const fake = createFakeIndexedDB();
+  installFakeIndexedDB(fake);
+  try {
+    const objA = course.data.objectives[0]!;
+    const objB = course.data.objectives[1]!;
+    const qBase = all.find((item) => Boolean(item.answer) && item.options.length >= 2)!;
+    const correctChoice = qBase.answer!;
+    const wrongChoice = (["A", "B", "C", "D"] as const).find((c) => c !== correctChoice)!;
+
+    const qRepeated: Question = { ...qBase, id: "cov-q-repeated", objectiveIds: [objA.id, objA.id] };
+    const qBlankOnly: Question = { ...qBase, id: "cov-q-blank", objectiveIds: [objA.id] };
+    const qStudyChecked: Question = { ...qBase, id: "cov-q-study-checked", objectiveIds: [objB.id] };
+    const qTieBreak: Question = { ...qBase, id: "cov-q-tie", objectiveIds: [objB.id] };
+    const qStale: Question = { ...qBase, id: "cov-q-stale", objectiveIds: [objB.id] };
+
+    const t1 = Date.now() - 60_000;
+    const t2 = Date.now() - 30_000;
+    const t3 = Date.now() - 10_000;
+
+    // Older attempt misses qRepeated and leaves qBlankOnly blank.
+    const olderMiss: GuestRecord = {
+      id: "cov-attempt-1", course: course.id, version: null, kind: "drill", title: "Older drill", mode: "exam",
+      createdAt: t1 - 1000, updatedAt: t1, deadline: null, submittedAt: t1,
+      answers: { [qRepeated.id]: wrongChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qRepeated, qBlankOnly],
+    };
+    // Newer attempt answers qRepeated correctly (overrides older miss) and still leaves qBlankOnly blank.
+    const newerHit: GuestRecord = {
+      id: "cov-attempt-2", course: course.id, version: null, kind: "drill", title: "Newer drill", mode: "exam",
+      createdAt: t2 - 1000, updatedAt: t2, deadline: null, submittedAt: t2,
+      answers: { [qRepeated.id]: correctChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qRepeated, qBlankOnly],
+    };
+    // Even newer attempt includes qRepeated again but leaves it blank: must NOT erase newerHit's complete answer.
+    const newestBlank: GuestRecord = {
+      id: "cov-attempt-3", course: course.id, version: null, kind: "drill", title: "Newest blank drill", mode: "exam",
+      createdAt: t3 - 1000, updatedAt: t3, deadline: null, submittedAt: t3,
+      answers: {}, flags: [], checked: [], cursor: 0,
+      questions: [qRepeated],
+    };
+    // Same-timestamp tie-breaking: id DESC ("cov-tie-b" wins over "cov-tie-a"), matching SQL ORDER BY submitted_at DESC, id DESC.
+    const tieOlderId: GuestRecord = {
+      id: "cov-tie-a", course: course.id, version: null, kind: "drill", title: "Tie A", mode: "exam",
+      createdAt: t2 - 500, updatedAt: t2, deadline: null, submittedAt: t2,
+      answers: { [qTieBreak.id]: wrongChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qTieBreak],
+    };
+    const tieNewerId: GuestRecord = {
+      id: "cov-tie-b", course: course.id, version: null, kind: "drill", title: "Tie B", mode: "exam",
+      createdAt: t2 - 500, updatedAt: t2, deadline: null, submittedAt: t2,
+      answers: { [qTieBreak.id]: correctChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qTieBreak],
+    };
+    // Unsubmitted study draft with a checked item: must NOT affect coverage, MUST remain in tutor contexts.
+    const unsubmittedStudy: GuestRecord = {
+      id: "cov-study-draft", course: course.id, version: null, kind: "drill", title: "Study draft", mode: "study",
+      createdAt: t3, updatedAt: t3, deadline: null, submittedAt: null,
+      answers: { [qStudyChecked.id]: wrongChoice }, flags: [], checked: [qStudyChecked.id], cursor: 0,
+      questions: [qStudyChecked],
+    };
+    // Stale premade attempt whose bank cannot be verified against current revisions: must remain excluded from coverage.
+    const stalePremade: GuestRecord = {
+      id: "cov-stale-premade", course: course.id, version: "V1", kind: "premade", title: "Stale V1", mode: "exam",
+      createdAt: t2, updatedAt: t2, deadline: null, submittedAt: t2,
+      answers: { [qStale.id]: correctChoice }, flags: [], checked: [], cursor: 0,
+      questions: [qStale], bankRevision: "stale-rev",
+    };
+
+    const emptyBanks = { revisions: null, load: async () => { throw new Error("unavailable"); } };
+    await guestDashboard(course.id, course.data.objectives, emptyBanks);
+    await putRaw(fake, "attempts", [
+      olderMiss, newerHit, newestBlank, tieOlderId, tieNewerId, unsubmittedStudy, stalePremade,
+    ] as unknown as Record<string, unknown>[]);
+
+    const dash = await guestDashboard(course.id, course.data.objectives, emptyBanks);
+
+    const covA = dash.coverage.find((entry) => entry.id === objA.id);
+    const covB = dash.coverage.find((entry) => entry.id === objB.id);
+    assert.ok(covA && covB, "guestDashboard returns coverage for all course objectives");
+    assert.equal(dash.coverage.length, course.data.objectives.length, "coverage length matches course objectives");
+    assert.equal(dash.staleCount, 1, "stale premade attempt is counted as stale");
+
+    // objA: qRepeated counted once (deduplicated across 3 attempts and duplicate objectiveIds) as correct; qBlankOnly excluded.
+    assert.equal(covA.answered, 1, "repeated question counts once and blank submitted question is excluded");
+    assert.equal(covA.correct, 1, "newer hit overrides older miss and newer blank does not erase it");
+
+    // objB: qTieBreak counted once as correct (id DESC tie-breaker); unsubmitted checked qStudyChecked and stale qStale excluded.
+    assert.equal(covB.answered, 1, "unsubmitted checked study item and stale premade attempt are excluded from coverage");
+    assert.equal(covB.correct, 1, "same-timestamp tie-breaker uses attempt id DESC matching signed-in SQL");
+
+    // Tutor contexts still see the unsubmitted checked study item.
+    const studyCtx = dash.contexts.find((ctx) => ctx.id === unsubmittedStudy.id);
+    assert.ok(studyCtx && studyCtx.questions.some((q) => q.id === qStudyChecked.id),
+      "tutorContexts preserves unsubmitted checked study items for Tutor");
+
+    // Order-independence and direct parity with shared pure helper.
+    const directForward = computeObjectiveCoverage(course.data.objectives, [
+      olderMiss, newerHit, newestBlank, tieOlderId, tieNewerId, unsubmittedStudy,
+    ]);
+    const directReversed = computeObjectiveCoverage(course.data.objectives, [
+      unsubmittedStudy, tieNewerId, tieOlderId, newestBlank, newerHit, olderMiss,
+    ]);
+    assert.deepEqual(directForward, dash.coverage, "guestDashboard coverage matches computeObjectiveCoverage");
+    assert.deepEqual(directReversed, directForward, "computeObjectiveCoverage is independent of input array order");
+  } finally {
+    restoreIndexedDB();
+  }
+}
+// 15. Due review filter across URL state, ReviewQueuePanel, GuestPractice, Exam return links, and course page focusContext.
 {
   const day = 86_400_000;
   const qs = all.filter((item) => Boolean(item.answer)).slice(0, 4);

@@ -4,6 +4,7 @@ import type { CalculationImportItem } from "./calculation-templates";
 import type { GuestDrillExportRecord } from "./guest-drill-contract";
 import { guestBankDigest, type GuestBank } from "./guest-practice";
 import { isGuestDraftContinuationExpired } from "./guest-merge";
+import { computeObjectiveCoverage } from "./objective-coverage";
 import { versionTitle } from "./premade";
 import { dueDrillTitle } from "./review-constants";
 
@@ -771,6 +772,7 @@ export async function guestDashboard(course: string, objectives: Objective[], ba
   return {
     attempts: attempts.sort((a, b) => b.updatedAt - a.updatedAt),
     review: reviewItems(reconciled, resolvedFlags(submitted, flagOverrides), Date.now(), flagOverrides),
+    coverage: computeObjectiveCoverage(objectives, submitted),
     staleCount,
     contexts: tutorContexts(reconciled, objectives),
   };
