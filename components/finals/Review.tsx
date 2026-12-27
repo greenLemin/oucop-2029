@@ -350,7 +350,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
         busy={start.busy || syncingReview}
         flagDisabled={reviewLoading || Boolean(flaggingId)}
         onStartQueuedReview={() => void handleStartQueuedReview()}
-        onStartSpacedReview={() => void start.start({ mode: "study", focus: "due" })}
+        onStartSpacedReview={(batchSize) => void start.start({ mode: "study", focus: "due", batchSize })}
         onToggleFlag={(item) => void toggleFlag(item)}
         unsureSyncBlocked={unsureSyncBlocked}
         syncError={activeSyncError}
@@ -385,7 +385,18 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     {section === "desk" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry study desk</button></section> : <Notice>Loading study desk…</Notice>)}
     {section === "desk" && review && <>
       <NextFocusRibbon coverage={coverage} misses={reviewItems} study={study} clock={reviewClock} hasDrills={canDrill} customOnly={customOnly} />
-      <StudyDesk course={course} coverage={coverage} misses={reviewItems} study={study} hasDrills={canDrill} customOnly={customOnly} initialSection={deskIntent} />
+      <StudyDesk
+        course={course}
+        coverage={coverage}
+        misses={reviewItems}
+        study={study}
+        hasDrills={canDrill}
+        customOnly={customOnly}
+        initialSection={deskIntent}
+        dueQuestionCount={review.dueCount}
+        spacedReviewBusy={start.busy}
+        onStartSpacedReview={(batchSize) => void start.start({ mode: "study", focus: "due", batchSize })}
+      />
     </>}
     <div>
       {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}
