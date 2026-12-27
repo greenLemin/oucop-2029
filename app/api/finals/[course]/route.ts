@@ -12,7 +12,7 @@ import { choices } from "@/lib/finals/types";
 
 export const dynamic = "force-dynamic";
 type Context = { params: Promise<{ course: string }> };
-const uuid = z.string().uuid();
+const uuid = z.uuid();
 const version = z.string().regex(/^V[1-9][0-9]?$/);
 const topic = z.string().trim().min(1).max(115);
 const qid = z.string().min(1).max(100);

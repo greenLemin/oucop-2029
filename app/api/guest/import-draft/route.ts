@@ -8,10 +8,10 @@ import { verifyGuestBuildForImportWithToken } from "@/lib/finals/guest-ai";
 import { stableUuidV5 } from "@/lib/finals/guest-import-utils";
 
 export const dynamic = "force-dynamic";
-const bodySchema = z.object({
+const bodySchema = z.strictObject({
   course: z.string().min(1).max(100),
   continuation: z.string().min(1).max(1_850_000),
-}).strict();
+});
 
 async function draftId(userId: string, continuation: string) {
   return stableUuidV5(userId + "\0guest-ai-draft-v1\0" + continuation);
