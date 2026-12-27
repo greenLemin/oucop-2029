@@ -179,7 +179,7 @@ if (missing.length > 0) {
 if (unregisteredScripts.length > 0) {
   failed = true;
   console.error(
-    "Unregistered verification scripts found in scripts/ (register in ALL_VERIFY_CHECKS in scripts/run-verify.mjs and .github/workflows/ci.yml, or categorize in NON_OFFLINE_VERIFY_SCRIPTS in scripts/verify-ci-parity.mjs):",
+    "Unregistered verification scripts found in scripts/ (register in ALL_VERIFY_CHECKS in scripts/run-verify.mjs or categorize in NON_OFFLINE_VERIFY_SCRIPTS in scripts/verify-ci-parity.mjs):",
   );
   for (const name of unregisteredScripts) {
     console.error(`  - scripts/${name}`);
