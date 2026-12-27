@@ -246,7 +246,7 @@ export function settingsIssue(scope: Scope, settings: CustomSettings) {
   return settings.calculations > capacity ? narrowCalculations : null;
 }
 
-function focusIssue(scope: Scope, settings: CustomSettings) {
+export function focusIssue(scope: Scope, settings: CustomSettings) {
   if (settings.multipleChoice + settings.calculations !== settings.total)
     return "The saved question counts no longer match.";
   const objectives = finalObjectives(scope.data);
@@ -1237,14 +1237,25 @@ async function runBuildStep(
   return { status, issue: state.issue, pause, canceled: false };
 }
 
+export function leaseRetryAfterMs(leaseUntil: number | null | undefined, now = Date.now()) {
+  const remainingLeaseMs = Math.max(0, (leaseUntil ?? 0) - now);
+  return Math.min(Math.max(2_000, remainingLeaseMs), 10_000);
+}
+
 export async function advanceBuild(scope: Scope, id: string, signal: AbortSignal, revision?: number, clientTabId?: string) {
   const token = crypto.randomUUID();
   const row = await claimSaved(scope, id, token, revision, clientTabId);
   if (!row) {
     const current = await findSaved(scope, id);
     const summary = customSummary(current);
-    return current.status === "building" && (current.lease_until ?? 0) > Date.now()
-      ? { ...summary, leaseBusy: true, leaseOwner: leaseOwnerFromToken(current.lease, clientTabId), retryAfterMs: 1_000 }
+    const now = Date.now();
+    return current.status === "building" && (current.lease_until ?? 0) > now
+      ? {
+          ...summary,
+          leaseBusy: true,
+          leaseOwner: leaseOwnerFromToken(current.lease, clientTabId),
+          retryAfterMs: leaseRetryAfterMs(current.lease_until, now),
+        }
       : summary;
   }
   const leaseToken = row.lease ?? token;
@@ -1257,7 +1268,12 @@ export async function advanceBuild(scope: Scope, id: string, signal: AbortSignal
     const saved = await finishSaved(scope, row, leaseToken, state, result.status);
     const summary = customSummary(saved.row);
     return !saved.committed && saved.row.status === "building"
-      ? { ...summary, leaseBusy: true, leaseOwner: leaseOwnerFromToken(saved.row.lease, clientTabId), retryAfterMs: 1_000 }
+      ? {
+          ...summary,
+          leaseBusy: true,
+          leaseOwner: leaseOwnerFromToken(saved.row.lease, clientTabId),
+          retryAfterMs: leaseRetryAfterMs(saved.row.lease_until),
+        }
       : summary;
   } finally {
     await settleCleanup(releaseSaved(scope, id, leaseToken));

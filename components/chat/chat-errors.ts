@@ -10,6 +10,13 @@ export class ChatRequestError extends Error {
   }
 }
 
+export function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  return (
+    "name" in error && (error as { name?: unknown }).name === "AbortError"
+  );
+}
+
 export function isAuthExpiredError(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   if (

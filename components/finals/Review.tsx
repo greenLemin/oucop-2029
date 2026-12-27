@@ -31,7 +31,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
   const canDrill = hasDrills ?? hasPreset;
   const [review, setReview] = useState<ReviewData>();
   const [history, setHistory] = useState<AttemptsData>();
-  const { section, filter, navigate } = useReviewNavigation();
+  const { section, filter, deskIntent, navigate } = useReviewNavigation();
   const [reviewError, setReviewError] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [reviewRetry, setReviewRetry] = useState(0);
@@ -239,7 +239,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
     {section === "desk" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry study desk</button></section> : <Notice>Loading study desk…</Notice>)}
     {section === "desk" && review && <>
       <NextFocusRibbon coverage={coverage} misses={review.items} study={study} clock={reviewClock} hasDrills={canDrill} customOnly={customOnly} />
-      <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} hasDrills={canDrill} customOnly={customOnly} />
+      <StudyDesk course={course} coverage={coverage} misses={review.items} study={study} hasDrills={canDrill} customOnly={customOnly} initialSection={deskIntent} />
     </>}
     <div>
       {section === "objectives" && !review && (reviewError ? <section className="panel"><Notice error>{reviewError}</Notice><button type="button" className="button secondary small" onClick={refreshReview}>Retry objectives</button></section> : <Notice>Loading objectives…</Notice>)}
@@ -251,7 +251,7 @@ export function Review({ customOnly, hasPreset, hasDrills, course, objectives }:
           busy={start.busy}
           customOnly={customOnly}
           showStudyPlan
-          onOpenStudyDesk={() => navigate("desk")}
+          onOpenStudyDesk={() => navigate("desk", filter, { desk: "plan" })}
           headingId="objectives-title"
           onPractice={(id) => void start.start({ mode: "study", focus: id })}
         />

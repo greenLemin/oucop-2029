@@ -33,6 +33,35 @@ export type TopicMasteryGroup = {
   visibleItems: ObjectiveMasteryItem[];
 };
 
+export type AttemptObjectiveScore = Objective & {
+  correct: number;
+  total: number;
+};
+
+export type AttemptObjectiveRow = AttemptObjectiveScore & {
+  pct: number;
+  tone: AccuracyTone;
+  needsReview: boolean;
+};
+
+export type AttemptObjectiveTopicGroup = {
+  topic: string;
+  correct: number;
+  total: number;
+  pct: number;
+  tone: AccuracyTone;
+  weakCount: number;
+  objectives: AttemptObjectiveRow[];
+};
+
+export type AttemptObjectivesSummary = {
+  testedCount: number;
+  weakCount: number;
+  hasWeakObjectives: boolean;
+  summaryLabel: string;
+  groups: AttemptObjectiveTopicGroup[];
+};
+
 export const MASTERY_THRESHOLD = 80;
 export const CAUTION_THRESHOLD = 60;
 
@@ -162,4 +191,65 @@ export function buildTopicGroups(
   }
 
   return groups;
+}
+
+export function summarizeAttemptObjectives(
+  objectives: readonly AttemptObjectiveScore[],
+): AttemptObjectivesSummary {
+  const byTopic = new Map<string, AttemptObjectiveRow[]>();
+  let weakCount = 0;
+
+  for (const objective of objectives) {
+    const pct = objective.total > 0 ? Math.round((objective.correct / objective.total) * 100) : 0;
+    const tone = accuracyTone(pct);
+    const needsReview = pct < MASTERY_THRESHOLD;
+    if (needsReview) weakCount += 1;
+
+    const row: AttemptObjectiveRow = {
+      ...objective,
+      pct,
+      tone,
+      needsReview,
+    };
+    const topic = objective.topic || "General";
+    const list = byTopic.get(topic);
+    if (list) list.push(row);
+    else byTopic.set(topic, [row]);
+  }
+
+  const groups: AttemptObjectiveTopicGroup[] = [];
+  for (const [topic, rows] of byTopic) {
+    rows.sort((a, b) => a.pct - b.pct || a.title.localeCompare(b.title));
+    const correct = rows.reduce((sum, item) => sum + item.correct, 0);
+    const total = rows.reduce((sum, item) => sum + item.total, 0);
+    const pct = total > 0 ? Math.round((correct / total) * 100) : 0;
+    const groupWeakCount = rows.filter((item) => item.needsReview).length;
+    groups.push({
+      topic,
+      correct,
+      total,
+      pct,
+      tone: accuracyTone(pct),
+      weakCount: groupWeakCount,
+      objectives: rows,
+    });
+  }
+
+  groups.sort((a, b) => a.pct - b.pct || a.topic.localeCompare(b.topic));
+
+  const testedCount = objectives.length;
+  const hasWeakObjectives = weakCount > 0;
+  const summaryLabel = hasWeakObjectives
+    ? `${weakCount} ${weakCount === 1 ? "needs" : "need"} review · ${testedCount} tested`
+    : testedCount === 1
+      ? "1 mastered"
+      : `All ${testedCount} mastered`;
+
+  return {
+    testedCount,
+    weakCount,
+    hasWeakObjectives,
+    summaryLabel,
+    groups,
+  };
 }
