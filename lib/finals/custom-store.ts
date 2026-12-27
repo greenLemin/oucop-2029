@@ -1,7 +1,7 @@
 import { encodeLeaseToken } from "./build-progress";
 import {
   applyUserPause,
-  buildSummaryCore,
+  buildSummaryCoreFromStored,
   isRetryBlocked,
   resetPausedBuildState,
 } from "./custom-exam-shared";
@@ -66,6 +66,15 @@ export type BuildState = {
   issue: string | null;
   pause?: BuildPause;
 };
+export type StoredSummary = {
+  hasPending: boolean;
+  settings: CustomSettings;
+  issue: string | null;
+  pause?: BuildPause;
+  readyCount: number;
+  calculationsReady: number;
+  providerFailure?: BuildState["providerFailure"];
+};
 export type SavedRow = {
   id: string;
   title: string;
@@ -73,11 +82,25 @@ export type SavedRow = {
   revision: number;
   updated_at: number;
   state: string;
+  summary_json?: string | null;
   lease: string | null;
   lease_until: number;
   open_attempt_id?: string | null;
   latest_submitted_attempt_id?: string | null;
   has_attempts?: number;
+};
+type SavedSummaryRow = {
+  id: string;
+  title: string;
+  status: CustomStatus;
+  revision: number;
+  updated_at: number;
+  open_attempt_id?: string | null;
+  latest_submitted_attempt_id?: string | null;
+  has_attempts?: number;
+};
+type SavedListRow = SavedSummaryRow & {
+  summary_json: string | null;
 };
 
 const activeAttempt = `(SELECT a.id FROM finals_attempts a
@@ -124,10 +147,58 @@ export function buildState(row: SavedRow): BuildState {
   return parsed;
 }
 
-export function customSummary(row: SavedRow): CustomSummary {
-  const state = buildState(row);
+export function buildStoredSummary(state: BuildState): StoredSummary {
+  const calculationsReady = state.questions.filter((item) => item.fields?.length).length;
   return {
-    ...buildSummaryCore(row.title, state, row.status === "ready"),
+    hasPending: Boolean(state.pending),
+    settings: state.settings,
+    issue: state.issue ?? null,
+    ...(state.pause ? { pause: state.pause } : {}),
+    readyCount: state.questions.length,
+    calculationsReady,
+    ...(state.providerFailure ? { providerFailure: state.providerFailure } : {}),
+  };
+}
+
+export function serializeSummary(state: BuildState): string {
+  return JSON.stringify(buildStoredSummary(state));
+}
+
+function parseStoredSummary(raw: string | null | undefined): StoredSummary | null {
+  if (typeof raw !== "string" || !raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredSummary> | null;
+    if (
+      !parsed ||
+      typeof parsed !== "object" ||
+      Array.isArray(parsed) ||
+      typeof parsed.hasPending !== "boolean" ||
+      !parsed.settings ||
+      typeof parsed.settings !== "object" ||
+      Array.isArray(parsed.settings) ||
+      typeof parsed.readyCount !== "number" ||
+      typeof parsed.calculationsReady !== "number" ||
+      (parsed.issue !== null && typeof parsed.issue !== "string")
+    ) {
+      return null;
+    }
+    return {
+      hasPending: parsed.hasPending,
+      settings: parsed.settings,
+      issue: parsed.issue,
+      ...(parsed.pause ? { pause: parsed.pause } : {}),
+      readyCount: parsed.readyCount,
+      calculationsReady: parsed.calculationsReady,
+      ...(parsed.providerFailure ? { providerFailure: parsed.providerFailure } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function summaryFromStored(row: SavedSummaryRow, summary: StoredSummary): CustomSummary {
+  return {
+    ...buildSummaryCoreFromStored(row.title, summary, row.status === "ready"),
     id: row.id,
     status: row.status,
     updatedAt: row.updated_at,
@@ -136,6 +207,10 @@ export function customSummary(row: SavedRow): CustomSummary {
     latestSubmittedAttemptId: row.latest_submitted_attempt_id ?? null,
     hasAttempts: Boolean(row.has_attempts),
   };
+}
+
+export function customSummary(row: SavedRow): CustomSummary {
+  return summaryFromStored(row, buildStoredSummary(buildState(row)));
 }
 
 export async function findSaved(scope: SavedScope, id: string) {
@@ -160,16 +235,39 @@ export async function deleteSaved(scope: SavedScope, id: string, revision: numbe
 }
 
 export async function listSaved(scope: SavedScope, offset = 0) {
-  const result = await db().prepare(`SELECT e.*, ${activeAttempt} FROM finals_custom_exams e
+  const result = await db().prepare(`SELECT e.id,e.title,e.status,e.revision,e.updated_at,e.summary_json, ${activeAttempt} FROM finals_custom_exams e
     WHERE e.user_id=? AND e.course=? AND e.status<>'deleted' ORDER BY e.updated_at DESC,e.id DESC LIMIT 31 OFFSET ?`)
-    .bind(Date.now(), scope.user, scope.course, offset).all<SavedRow>();
-  return { exams: result.results.slice(0, 30).map(customSummary), more: result.results.length > 30 };
+    .bind(Date.now(), scope.user, scope.course, offset).all<SavedListRow>();
+  const page = result.results.slice(0, 30);
+  const parsed = page.map((row) => parseStoredSummary(row.summary_json));
+  const missingIds = page.filter((_, index) => parsed[index] === null).map((row) => row.id);
+  const fallbackStates = new Map<string, string>();
+  if (missingIds.length) {
+    const fallback = await db().prepare(`SELECT id,state FROM finals_custom_exams WHERE user_id=? AND course=? AND status<>'deleted'
+      AND id IN (${missingIds.map(() => "?").join(",")})`)
+      .bind(scope.user, scope.course, ...missingIds).all<{ id: string; state: string }>();
+    for (const row of fallback.results) fallbackStates.set(row.id, row.state);
+  }
+  const exams: CustomSummary[] = [];
+  for (let index = 0; index < page.length; index++) {
+    const row = page[index];
+    const summary = parsed[index];
+    if (summary) {
+      exams.push(summaryFromStored(row, summary));
+      continue;
+    }
+    const state = fallbackStates.get(row.id);
+    if (state !== undefined) {
+      exams.push(customSummary({ ...row, state, lease: null, lease_until: 0 }));
+    }
+  }
+  return { exams, more: result.results.length > 30 };
 }
 
 export async function createSaved(scope: SavedScope, id: string, title: string, state: BuildState) {
-  await db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,updated_at,state)
-    VALUES (?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
-    .bind(id, scope.user, scope.course, title, state.questions.length===state.settings.total ? "ready" : state.issue ? "paused" : "building", Date.now(), JSON.stringify(state)).run();
+  await db().prepare(`INSERT INTO finals_custom_exams(id,user_id,course,title,status,updated_at,state,summary_json)
+    VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
+    .bind(id, scope.user, scope.course, title, state.questions.length===state.settings.total ? "ready" : state.issue ? "paused" : "building", Date.now(), JSON.stringify(state), serializeSummary(state)).run();
   return findSaved(scope, id);
 }
 
@@ -193,13 +291,15 @@ export async function setSavedStatus(
       if (isRetryBlocked(state.pause)) return row;
       state = resetPausedBuildState(state);
     }
+    const serializedState = JSON.stringify(state);
+    const serializedSummary = serializeSummary(state);
     const result = status === "paused"
-      ? await db().prepare(`UPDATE finals_custom_exams SET status='paused',state=?,updated_at=?,revision=revision+1
+      ? await db().prepare(`UPDATE finals_custom_exams SET status='paused',state=?,summary_json=?,updated_at=?,revision=revision+1
           WHERE id=? AND user_id=? AND course=? AND status IN ('building','paused') AND revision=?`)
-        .bind(JSON.stringify(state), Date.now(), id, scope.user, scope.course, row.revision).run()
-      : await db().prepare(`UPDATE finals_custom_exams SET status='building',state=?,updated_at=?,revision=revision+1
+        .bind(serializedState, serializedSummary, Date.now(), id, scope.user, scope.course, row.revision).run()
+      : await db().prepare(`UPDATE finals_custom_exams SET status='building',state=?,summary_json=?,updated_at=?,revision=revision+1
           WHERE id=? AND user_id=? AND course=? AND status='paused' AND revision=?`)
-        .bind(JSON.stringify(state), Date.now(), id, scope.user, scope.course, row.revision).run();
+        .bind(serializedState, serializedSummary, Date.now(), id, scope.user, scope.course, row.revision).run();
     if (Number(result.meta.changes ?? 0) === 1) return findSaved(scope, id);
     expectedRevision = undefined;
   }
@@ -225,9 +325,9 @@ export async function claimSaved(scope: SavedScope, id: string, token: string, r
 export async function finishSaved(scope: SavedScope, row: SavedRow, token: string, state: BuildState, status: CustomStatus) {
   const json = JSON.stringify(state);
   if (new TextEncoder().encode(json).byteLength > 900_000) throw new FinalsError("This build is too large to save.", 422);
-  const result = await db().prepare(`UPDATE finals_custom_exams SET state=?,status=?,lease=NULL,lease_until=0,updated_at=?,revision=revision+1
+  const result = await db().prepare(`UPDATE finals_custom_exams SET state=?,summary_json=?,status=?,lease=NULL,lease_until=0,updated_at=?,revision=revision+1
     WHERE id=? AND user_id=? AND course=? AND revision=? AND lease=? AND status='building'`)
-    .bind(json, status, Date.now(), row.id, scope.user, scope.course, row.revision, token).run();
+    .bind(json, serializeSummary(state), status, Date.now(), row.id, scope.user, scope.course, row.revision, token).run();
   const saved = await findSaved(scope, row.id);
   return { row: saved, committed: Number(result.meta.changes ?? 0) === 1 };
 }

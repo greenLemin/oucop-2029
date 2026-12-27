@@ -110,22 +110,31 @@ export type BuildSummaryCore = {
   providerProgress?: ProviderProgress;
 };
 
-export function buildSummaryCore(
+export type StoredSummaryCoreInput = {
+  hasPending: boolean;
+  settings: CustomSettings;
+  issue: string | null;
+  pause?: BuildPause;
+  readyCount: number;
+  calculationsReady: number;
+  providerFailure?: BuildState["providerFailure"];
+};
+
+export function buildSummaryCoreFromStored(
   title: string,
-  state: BuildState,
-  ready = state.questions.length === state.settings.total,
+  summary: StoredSummaryCoreInput,
+  ready: boolean,
 ): BuildSummaryCore {
-  const calculationsReady = state.questions.filter((question) => question.fields?.length).length;
-  const failed = state.providerFailure;
+  const failed = summary.providerFailure;
   return {
-    stage: ready ? "ready" : state.pending ? "verifying" : "drafting",
+    stage: ready ? "ready" : summary.hasPending ? "verifying" : "drafting",
     title,
-    settings: state.settings,
-    readyCount: state.questions.length,
-    calculationsReady,
-    multipleChoiceReady: state.questions.length - calculationsReady,
-    issue: state.issue,
-    pause: state.pause,
+    settings: summary.settings,
+    readyCount: summary.readyCount,
+    calculationsReady: summary.calculationsReady,
+    multipleChoiceReady: summary.readyCount - summary.calculationsReady,
+    issue: summary.issue,
+    pause: summary.pause,
     ...(failed
       ? {
           providerProgress: {
@@ -139,6 +148,27 @@ export function buildSummaryCore(
         }
       : {}),
   };
+}
+
+export function buildSummaryCore(
+  title: string,
+  state: BuildState,
+  ready = state.questions.length === state.settings.total,
+): BuildSummaryCore {
+  const calculationsReady = state.questions.filter((question) => question.fields?.length).length;
+  return buildSummaryCoreFromStored(
+    title,
+    {
+      hasPending: Boolean(state.pending),
+      settings: state.settings,
+      issue: state.issue ?? null,
+      pause: state.pause,
+      readyCount: state.questions.length,
+      calculationsReady,
+      providerFailure: state.providerFailure,
+    },
+    ready,
+  );
 }
 
 export function isRetryBlocked(pause?: BuildPause, now = Date.now()): boolean {
