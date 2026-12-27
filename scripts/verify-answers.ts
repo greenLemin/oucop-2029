@@ -77,7 +77,7 @@ assert.equal(canonicalizeUnit("MME/day"), "mme/d");
 assert.equal(canonicalizeUnit("applications/day"), "application/d");
 assert.equal(canonicalizeUnit("mg/day PO"), "mg/d po");
 assert.equal(canonicalizeUnit("units/kg/day"), "unit/d/kg");
-assert.equal(canonicalizeUnit("mg IV q12 hr"), "mg iv q12 h");
+assert.equal(canonicalizeUnit("mg IV q12 hr"), "mg iv q12h");
 assert.equal(canonicalizeUnit("mg / day PO"), "mg/d po");
 assert.equal(canonicalizeUnit("units / kg / day"), "unit/d/kg");
 assert.equal(canonicalizeUnit("applications / days"), "application/d");
@@ -643,5 +643,133 @@ for (const extreme of ["1e100000000", "1e-100000000", "1e999999999", "1e-9999999
   });
 }
 assert.ok(performance.now() - dosStart < 100, "Expected extreme exponent rejection to run in O(n) (< 100ms)");
+
+// 16. Trailing periods on units
+assert.equal(canonicalizeUnit("mg."), "mg");
+assert.equal(canonicalizeUnit("mg/L."), "mg/l");
+assert.equal(canonicalizeUnit("mg IV q12h."), "mg iv q12h");
+assert.equal(canonicalizeUnit("%."), "%");
+assert.equal(canonicalizeUnit("hr^-1."), "1/h");
+assert.equal(canonicalizeUnit("."), "");
+assert.ok(fieldCorrect(numericField("mg", "100", 0), "100 mg."));
+assert.ok(fieldCorrect(numericField("mg/L", "15", 0), "15 mg/L."));
+assert.ok(fieldCorrect(numericField("mg IV q12h", "1000", 0), "1000 mg IV q12h."));
+assert.ok(fieldCorrect(numericField("%", "58.1", 1), "58.1%."));
+assert.ok(fieldCorrect(numericField("hr^-1", "0.125", 3), "0.125 hr^-1."));
+assert.ok(!fieldCorrect(numericField("mg", "100", 0), "100 ."));
+assert.ok(!fieldCorrect(numericField("mg", "100", 0), "100 mg^1.5"));
+
+// 17. Clinical unit synonyms: mOsmol, percent/pct, mg MME/day
+assert.equal(canonicalizeUnit("mOsmol/L"), "mosm/l");
+assert.equal(canonicalizeUnit("mOsmols/L"), "mosm/l");
+assert.equal(canonicalizeUnit("Osmol/L"), "osm/l");
+assert.equal(canonicalizeUnit("percent"), "%");
+assert.equal(canonicalizeUnit("pct"), "%");
+assert.equal(canonicalizeUnit("pct."), "%");
+assert.equal(canonicalizeUnit("mg MME/day"), "mme/d");
+assert.equal(canonicalizeUnit("mg MME/d"), "mme/d");
+assert.equal(canonicalizeUnit("mg MME per day"), "mme/d");
+assert.equal(canonicalizeUnit("mg MME*day^-1"), "mme/d");
+assert.equal(canonicalizeUnit("mg MME"), "mg mme");
+
+const mosmField = numericField("mOsm/L", "290", 0);
+for (const variant of ["290 mOsm/L", "290 mOsmol/L", "290 mOsmols/L", "290 mOsmol per L", "290 mOsmol/L."]) {
+  assert.ok(fieldCorrect(mosmField, variant), `Expected osmolarity variant "${variant}" to pass for mOsm/L`);
+}
+assert.ok(!fieldCorrect(mosmField, "290 Osmol/L"));
+
+const pctField = numericField("%", "58.1", 1);
+for (const variant of ["58.1%", "58.1 %", "58.1 percent", "58.1 pct", "58.1 pct.", "58.1percent"]) {
+  assert.ok(fieldCorrect(pctField, variant), `Expected percent variant "${variant}" to pass for %`);
+}
+assert.ok(!fieldCorrect(pctField, "58.1 mg"));
+
+const mmeDayField = numericField("MME/day", "90", 0);
+for (const variant of ["90 MME/day", "90 mg MME/day", "90 mg MME/d", "90 mg MME per day", "90 mg MME/day."]) {
+  assert.ok(fieldCorrect(mmeDayField, variant), `Expected MME/day variant "${variant}" to pass for MME/day`);
+}
+assert.ok(!fieldCorrect(mmeDayField, "90 mg/day"));
+assert.ok(!fieldCorrect(mmeDayField, "90 mg MME"));
+assert.ok(!fieldCorrect(numericField("mg MME", "128", 0), "128 mg"));
+
+// 18. Exact 1:1 PK concentration equivalence (mcg/mL <-> mg/L) without cross-scale conversion
+for (const unit of ["mcg/mL", "ug/mL", "µg/mL", "μg/mL", "mcg per mL", "mcg*mL^-1", "mcg·mL⁻¹", "mcg/mL."]) {
+  assert.equal(canonicalizeUnit(unit), "mg/l", `Expected "${unit}" to canonicalize to mg/l`);
+}
+const concField = numericField("mg/L", "15", 0);
+for (const variant of ["15 mg/L", "15 mcg/mL", "15 ug/mL", "15 µg/mL", "15 μg/mL", "15 mcg/mL."]) {
+  assert.ok(fieldCorrect(concField, variant), `Expected concentration variant "${variant}" to pass for mg/L`);
+}
+assert.ok(!fieldCorrect(concField, "15 mcg/L"), "Expected mcg/L (1000x scale error) to fail for mg/L");
+assert.ok(!fieldCorrect(concField, "15 mg/mL"), "Expected mg/mL (1000x scale error) to fail for mg/L");
+assert.ok(!fieldCorrect(concField, "15 ng/mL"), "Expected ng/mL (1000x scale error) to fail for mg/L");
+assert.ok(!fieldCorrect(numericField("g", "1", 0), "1000 mg"));
+assert.ok(!fieldCorrect(numericField("h", "1", 0), "60 min"));
+assert.ok(!fieldCorrect(numericField("mcg", "50", 0), "0.05 mg"));
+
+// 19. Dosing interval normalization (q<N>h)
+for (const variant of ["mg IV q12h", "mg IV q12hr", "mg IV q12hrs", "mg IV q12 h", "mg IV q12 hr", "mg IV q12 hours", "mg IV q12hr."]) {
+  assert.equal(canonicalizeUnit(variant), "mg iv q12h", `Expected "${variant}" to canonicalize to mg iv q12h`);
+  assert.ok(fieldCorrect(numericField("mg IV q12h", "1000", 0), `1000 ${variant}`), `Expected "${variant}" to pass for mg IV q12h`);
+}
+assert.ok(fieldCorrect(numericField("mg IV q24h", "1000", 0), "1000 mg IV q24hr"));
+assert.ok(fieldCorrect(numericField("mg IV q24h", "1000", 0), "1000 mg IV q24 h"));
+assert.ok(!fieldCorrect(numericField("mg IV q12h", "1000", 0), "1000 mg IV q24h"));
+assert.ok(!fieldCorrect(numericField("mg IV q12h", "1000", 0), "1000 mg IV q24hr"));
+assert.ok(!fieldCorrect(numericField("mg IV q12h", "1000", 0), "1000 mg IV q12 min"));
+assert.ok(!fieldCorrect(numericField("mg IV q12h", "1000", 0), "1000 mg*IV*q12h"));
+
+// 20. Fold and ratio suffixes
+const foldField = numericField("fold", "3.2", 1);
+for (const variant of ["3.2", "3.2 fold", "3.2fold", "3.2-fold", "3.2 -fold", "3.2–fold", "3.2x", "3.2 x", "3.2×", "3.2x.", "3.2-fold."]) {
+  assert.ok(fieldCorrect(foldField, variant), `Expected fold variant "${variant}" to pass for fold`);
+}
+assert.ok(!fieldCorrect(foldField, "3.2 mg"));
+assert.ok(!fieldCorrect(numericField("mg", "3.2", 1), "3.2x"));
+
+const ratioField = numericField("ratio", "566.7", 1);
+for (const variant of ["566.7", "566.7 ratio", "566.7:1", "566.7 : 1", "566.7:1.", "566.7 ratio."]) {
+  assert.ok(fieldCorrect(ratioField, variant), `Expected ratio variant "${variant}" to pass for ratio`);
+}
+assert.ok(!fieldCorrect(ratioField, "566.7:2"));
+assert.ok(!fieldCorrect(numericField("mg/L", "566.7", 1), "566.7:1"));
+
+// 21. Comma-formatted numbers with trailing decimal points and scientific notation
+const commaExactField = numericField("mcg", "2400", 0, {
+  exactPrecision: true,
+  accepted: ["2400", "2,400", "2400 mcg", "2,400 mcg", "2400mcg", "2,400mcg"],
+});
+for (const variant of ["2,400", "2,400.", "2,400e0", "2,400. mcg", "2,400e0 mcg", "2,400.0e0 ug."]) {
+  assert.ok(fieldCorrect(commaExactField, variant), `Expected comma-formatted variant "${variant}" to pass`);
+}
+assert.ok(!fieldCorrect(commaExactField, "2,40"));
+assert.ok(!fieldCorrect(commaExactField, "2,400e"));
+assert.ok(!fieldCorrect(commaExactField, "2,400,00"));
+
+// 22. Numeric alias matching: trailing punctuation on text aliases and tolerance/unit canonicalization on numeric+unit aliases
+const intervalAliasField = numericField("hr", "24", 0, {
+  accepted: ["q24h", "q24", "daily", "once daily"],
+});
+for (const variant of ["24", "24 hr", "24 hr.", "daily", "daily.", "q24h", "q24h.", "q24hr", "q24 h", "once daily.", "q24."]) {
+  assert.ok(fieldCorrect(intervalAliasField, variant), `Expected interval alias variant "${variant}" to pass`);
+}
+assert.ok(!fieldCorrect(intervalAliasField, "q12h"));
+assert.ok(!fieldCorrect(intervalAliasField, "twice daily."));
+
+const mmeExactAliasField = numericField("mg MME", "128", 0, {
+  exactPrecision: true,
+  accepted: ["128", "128 mg", "128 mg MME", "128 MME"],
+});
+for (const variant of ["128", "128.0", "128 mg", "128.0 mg", "128.0 mg.", "128 MME", "128.0 MME", "128.0 MME.", "128.0 mg MME"]) {
+  assert.ok(fieldCorrect(mmeExactAliasField, variant), `Expected exact MME alias variant "${variant}" to pass`);
+}
+assert.ok(!fieldCorrect(mmeExactAliasField, "128.4 mg"), "Expected exactPrecision to reject 128.4 mg");
+assert.ok(!fieldCorrect(mmeExactAliasField, "128 g"), "Expected wrong unit g to be rejected");
+
+const roundedAliasField = numericField("mg MME", "128", 0, {
+  accepted: ["128 mg", "128 MME"],
+});
+assert.ok(fieldCorrect(roundedAliasField, "128.4 mg"), "Expected roundEqual tolerance to accept 128.4 mg for decimals=0");
+assert.ok(!fieldCorrect(roundedAliasField, "128.6 mg"), "Expected roundEqual tolerance to reject 128.6 mg for decimals=0");
 
 console.log("Verified canonical pharmacy unit normalization, algebraic exponent parsing, clinical suffixes, incompatible unit rejection, and symmetric half-ULP tolerance.");
